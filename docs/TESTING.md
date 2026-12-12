@@ -83,8 +83,9 @@ uv run tests/scripts/test_partition.py --table test-seconds-*/test-seconds.tsv >
 ```
 
 The rewrite validation (`tests/validate.rs`) is too long for every change. The
-[Validate workflow](../.github/workflows/validate.yml) runs it after each push to `main`, split
-over parallel jobs with `VLK_VALIDATE_SHARD`; a newer push cancels it, and the kept answers make
+[Validate workflow](../.github/workflows/validate.yml) runs it once CI has finished on a commit to
+`main`, so the two do not compete for runners, split over parallel jobs with `VLK_VALIDATE_SHARD`;
+a newer commit cancels it, and the kept answers make
 the next run shorter. It reports problems but blocks nothing. The jobs share the fixtures by the
 seconds each took in a run without kept answers, listed in
 [validate_seconds.tsv](../tests/validate_seconds.tsv); update a fixture's row from its progress
