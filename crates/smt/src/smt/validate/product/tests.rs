@@ -4930,3 +4930,82 @@ fn statements_no_instruction_gave_leave_the_others_paired_by_instruction() {
         );
     }
 }
+
+#[test]
+fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // x = (a & m) >> 5; loop { y = *(0x5000 + x * 4); if y & 1 return 1; t = x & m;
+    // u = y & m; if u != b { x = t & m; continue } return x }, where coalescing
+    // drops t, u and the copy back.
+    const M: u64 = 0xffff_ffff;
+    let masked = |index: u16| raw_bin(BinOp::And, r(index), Expr::Const(M));
+    let function = |copies: bool| {
+        let (t, u) = if copies { (12, 13) } else { (10, 11) };
+        let mut tail = Vec::new();
+        if copies {
+            tail.push(assign(12, masked(10)));
+            tail.push(assign(13, masked(11)));
+        }
+        tail.push(Stmt::Brif {
+            at: None,
+            cond: Cond::Ne,
+            lhs: masked(u),
+            rhs: r(9),
+            target: 1,
+        });
+        vec![
+            block(
+                0,
+                vec![
+                    assign(
+                        10,
+                        raw_bin(
+                            BinOp::And,
+                            raw_bin(BinOp::Shr, masked(0), Expr::Const(5)),
+                            Expr::Const(M),
+                        ),
+                    ),
+                    br(2),
+                ],
+            ),
+            block(
+                1,
+                if copies {
+                    vec![assign(10, masked(t))]
+                } else {
+                    Vec::new()
+                },
+            ),
+            block(
+                2,
+                vec![
+                    assign(
+                        11,
+                        Expr::Load {
+                            addr: Box::new(raw_bin(
+                                BinOp::Add,
+                                Expr::Const(0x5000),
+                                raw_bin(BinOp::Mul, r(10), Expr::Const(4)),
+                            )),
+                            width: 4,
+                            signed: false,
+                        },
+                    ),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: raw_bin(BinOp::And, r(11), Expr::Const(1)),
+                        rhs: Expr::Const(0),
+                        target: 5,
+                    },
+                ],
+            ),
+            block(3, tail),
+            block(4, vec![ret(r(10))]),
+            block(5, vec![ret(Expr::Const(1))]),
+        ]
+    };
+    assert_eq!(verdict(function(true), function(false)), Verdict::Proved);
+}

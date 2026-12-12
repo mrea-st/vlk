@@ -339,12 +339,21 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
     // within the mask, as a range the equations can say: a register equal
     // to one on the other side is equal to its masked value too.
     let mut masks: BTreeMap<u16, u64> = BTreeMap::new();
+    let texts = |blocks: &[Block]| -> BTreeSet<String> {
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .map(|stmt| format!("{stmt:?}"))
+            .collect()
+    };
+    let (old_texts, new_texts) = (texts(&application.before), texts(&application.after));
     let assigned = application
         .before
         .iter()
-        .chain(&application.after)
-        .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| {
+        .map(|block| (block, &new_texts))
+        .chain(application.after.iter().map(|block| (block, &old_texts)))
+        .flat_map(|(block, others)| block.stmts.iter().map(move |stmt| (stmt, others)))
+        .filter_map(|(stmt, others)| {
             let Stmt::Assign { dest, value, .. } = stmt else {
                 return None;
             };
@@ -365,12 +374,14 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
                 _ => return None,
             };
             // A 32-bit mask is on nearly every value of a 32-bit architecture: candidates for
-            // it made whole-function queries too slow. Only a 32-bit load gives one where
-            // addresses are 64-bit.
+            // it made whole-function queries too slow. Where addresses are 64-bit, a 32-bit
+            // load gives one, and so does a mask only one side applies, as when a rewrite
+            // drops a 32-bit copy of a value that already fits.
             (mask.wrapping_add(1).is_power_of_two()
                 && (mask < 0xffff_ffff
                     || (mask == 0xffff_ffff
-                        && matches!(value, Expr::Load { .. })
+                        && (matches!(value, Expr::Load { .. })
+                            || !others.contains(&format!("{stmt:?}")))
                         && application.narrow_stack.is_none())))
             .then_some((dest.index, mask))
         });
