@@ -447,6 +447,8 @@ went, one line per application checked as a whole, to `target/validate-profile.t
 statement checks that took five seconds or more in `target/validate-slow.tsv`. A profile line also
 gives the work z3 counted against the queries' resource limits. Unlike the seconds, that count is
 the same on every machine, so it compares two runs that ran on machines of different speed.
+The Validate workflow uploads the log, the profile and these reports of each shard as its
+`validate-profile-N` artifact.
 
 ## Checks by area
 

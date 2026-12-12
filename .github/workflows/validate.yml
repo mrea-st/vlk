@@ -123,7 +123,8 @@ jobs:
           name: validate-kept-${{ matrix.shard }}
           path: target/validate-kept
           retention-days: 1
-      # Where the time of each whole check went, for finding what makes a run slow.
+      # Where the time of each whole check went, for finding what makes a run slow,
+      # and the full report of each application not proved, to study without a rerun.
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -131,6 +132,7 @@ jobs:
           path: |
             validate.log
             target/validate-profile.tsv
+            target/validate/not-proved-*.txt
           retention-days: 7
       - if: always()
         run: |
