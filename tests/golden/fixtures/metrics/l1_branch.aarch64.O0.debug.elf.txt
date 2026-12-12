@@ -10,7 +10,7 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x210184 */
 int classify(int x) {
-    if ((x & 0x80000000) == 0) {
+    if (x >= 0) {
         if (x != 0) {
             return 1;
         }

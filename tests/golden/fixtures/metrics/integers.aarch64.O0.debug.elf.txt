@@ -211,7 +211,7 @@ fn min3 @ 0x2103a8 (size 124)
 -- decompile
 /* vlk pseudo-C: labs_value @ 0x210424 */
 long labs_value(long x) {
-    if ((x & 0x8000000000000000) == 0) {
+    if (x >= 0) {
         return x;
     }
     return -(uint64_t)x;

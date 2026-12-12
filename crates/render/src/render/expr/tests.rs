@@ -804,3 +804,37 @@ fn a_32_bit_addition_of_a_word_with_its_sign_bit_set_is_a_subtraction() {
     let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(text.contains("return a0 - 16;"), "{text}");
 }
+
+#[test]
+fn a_sign_bit_test_of_a_signed_variable_is_a_comparison_with_zero() {
+    let test = |param: CType| {
+        let mut ir = function(
+            vec![
+                Stmt::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0x8000_0000)),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+            &[param],
+        );
+        ir.blocks.push(vlk_ir::ir::Block {
+            start: 0x20,
+            stmts: vec![Stmt::Ret {
+                value: Expr::Const(1),
+                at: None,
+            }],
+        });
+        crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
+    };
+    let signed = test(CType::I32);
+    assert!(signed.contains("a0 >= 0"), "{signed}");
+    let unsigned = test(CType::U32);
+    assert!(unsigned.contains("0x80000000"), "{unsigned}");
+}

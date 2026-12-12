@@ -112,7 +112,7 @@ fn matrix_trace @ 0x2101d4 (size 100)
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x210238 */
 int cleanup_on_error(int a, int b, int *out) {
-    if ((a & 0x80000000) != 0 || b == 0) {
+    if (a < 0 || b == 0) {
         return -1;
     }
     *out = (int64_t)a / b;

@@ -29,6 +29,25 @@ pub(crate) fn condition(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> St
         let value = load(addr, 1, false, ctx).within(7, false).text;
         return format!("{value} {} 0", if cond == Cond::Eq { "==" } else { "!=" });
     }
+    // A test of the sign bit of a signed variable is a comparison with zero.
+    if let (Cond::Ne | Cond::Eq, Expr::Const(0)) = (cond, rhs)
+        && let Expr::Bin {
+            op: BinOp::And,
+            lhs: value,
+            rhs: mask,
+        } = lhs
+        && let (Expr::Reg { index, width }, Expr::Const(mask)) = (value.as_ref(), mask.as_ref())
+        && let Some(bits) = [8u8, 16, 32, 64]
+            .into_iter()
+            .find(|bits| *bits <= *width && *mask == 1 << (bits - 1))
+        && ctx
+            .declared
+            .get(index)
+            .is_some_and(|declared| declared.signed && declared.bits == u32::from(bits))
+    {
+        let signed = if cond == Cond::Eq { Cond::Ge } else { Cond::Lt };
+        return condition(signed, &Expr::reg(*index, bits), rhs, ctx);
+    }
     if let (Cond::Ne | Cond::Eq, Expr::Const(0)) = (cond, rhs)
         && let Some((text, _)) = logic(lhs, cond == Cond::Eq, ctx)
     {

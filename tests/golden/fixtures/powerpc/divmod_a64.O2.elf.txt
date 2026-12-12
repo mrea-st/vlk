@@ -185,7 +185,7 @@ fn sdiv10 @ 0x1001041c (size 28)
 -- decompile
 /* vlk pseudo-C: sdiv16 @ 0x10010438 */
 int sdiv16(int x) {
-    uint32_t v1 = ((x & 0x80000000) != 0) & ((x & 0xf) != 0);
+    uint32_t v1 = (x < 0) & ((x & 0xf) != 0);
     return (x >> 4) + v1;
 }
 -- signature
@@ -375,7 +375,7 @@ fn lmod16 @ 0x10010540 (size 32)
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x10010560 */
 int smod4(int x) {
-    uint32_t v1 = ((x & 0x80000000) != 0) & ((x & 0x3) != 0);
+    uint32_t v1 = (x < 0) & ((x & 0x3) != 0);
     return x - (((x >> 2) + v1) << 2);
 }
 -- signature

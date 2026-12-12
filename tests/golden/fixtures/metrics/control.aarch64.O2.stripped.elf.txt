@@ -112,7 +112,7 @@ fn <unnamed> @ 0x2101d4 (size 100)
 -- decompile
 /* vlk pseudo-C: sub_210238 @ 0x210238 */
 int32_t sub_210238(int32_t a0, int32_t a1, uint32_t *a2) {
-    if ((a0 & 0x80000000) != 0 || a1 == 0) {
+    if (a0 < 0 || a1 == 0) {
         return -1;
     }
     *a2 = (int64_t)a0 / a1;

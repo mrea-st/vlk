@@ -78,7 +78,7 @@ int cleanup_on_error(int a, int b, int *out) {
     uint32_t status; /* [sp-14] */
 
     status = 0xffffffff;
-    if ((a & 0x80000000) == 0) {
+    if (a >= 0) {
         if (b != 0) {
             *out = (int64_t)a / b;
             return 0;

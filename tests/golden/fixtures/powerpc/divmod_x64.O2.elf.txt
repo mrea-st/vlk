@@ -150,7 +150,7 @@ fn u64 @ 0x10010394 (size 20)
 -- decompile
 /* vlk pseudo-C: sdiv16x @ 0x100103a8 */
 int sdiv16x(int x) {
-    uint32_t v1 = ((x & 0x80000000) != 0) & ((x & 0xf) != 0);
+    uint32_t v1 = (x < 0) & ((x & 0xf) != 0);
     return (x >> 4) + v1;
 }
 -- signature
@@ -247,7 +247,7 @@ fn pmod8x @ 0x10010410 (size 8)
 -- decompile
 /* vlk pseudo-C: pmod8s @ 0x10010418 */
 int pmod8s(int x) {
-    uint32_t v1 = ((x & 0x80000000) != 0) & ((x & 0x7) != 0);
+    uint32_t v1 = (x < 0) & ((x & 0x7) != 0);
     return x - (((x >> 3) + v1) << 3);
 }
 -- signature
@@ -365,7 +365,7 @@ fn umod10x @ 0x10010494 (size 56)
 -- decompile
 /* vlk pseudo-C: pdiv64 @ 0x100104cc */
 int pdiv64(int x) {
-    uint32_t v1 = ((x & 0x80000000) != 0) & ((x & 0x3f) != 0);
+    uint32_t v1 = (x < 0) & ((x & 0x3f) != 0);
     return (x >> 6) + v1;
 }
 -- signature

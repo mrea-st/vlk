@@ -10,7 +10,7 @@
 -- decompile
 /* vlk pseudo-C: sub_210184 @ 0x210184 */
 int32_t sub_210184(int32_t a0) {
-    if ((a0 & 0x80000000) == 0) {
+    if (a0 >= 0) {
         if (a0 != 0) {
             return 1;
         }
