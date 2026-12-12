@@ -959,6 +959,18 @@ impl Image {
             found.extend(starts);
         }
         for address in found {
+            // A 32-bit ARM scan marks Thumb starts by their lowest bit.
+            let address = if self.isa == Isa::Arm32 {
+                let start = address & !1;
+                self.arm_modes.entry(start).or_insert(if address & 1 != 0 {
+                    ArmMode::Thumb
+                } else {
+                    ArmMode::Arm
+                });
+                start
+            } else {
+                address
+            };
             // An address inside a function of known size is not a new start;
             // an estimated size may be too long to trust.
             if self

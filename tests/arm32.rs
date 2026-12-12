@@ -698,3 +698,25 @@ fn windows_functions_are_found_from_the_exception_directory() {
         assert!(exported.contains(&span), "{span:x?}");
     }
 }
+
+#[test]
+fn stripped_code_without_an_exception_index_is_scanned_for_functions_in_their_mode() {
+    for (bare, original) in [
+        ("vectors.arm.O2.bare.elf", "arm32/vectors.arm.O2.elf"),
+        ("vectors.thumb.O2.bare.elf", "arm32/vectors.thumb.O2.elf"),
+        ("vectors.arm.O2.be.bare.elf", "arm32be/vectors.arm.O2.elf"),
+        (
+            "vectors.thumb.O2.be.bare.elf",
+            "arm32be/vectors.thumb.O2.elf",
+        ),
+    ] {
+        let bare = vlk::lift::load(&common::root().join("tests/raw_fixtures").join(bare)).unwrap();
+        let original = vlk::lift::load(&common::fixtures_dir().join(original)).unwrap();
+        let starts: Vec<u64> = original.functions.keys().copied().collect();
+        assert!(starts.len() > 30);
+        assert_eq!(bare.functions.keys().copied().collect::<Vec<_>>(), starts);
+        for start in starts {
+            assert_eq!(bare.arm_mode(start), original.arm_mode(start), "{start:#x}");
+        }
+    }
+}

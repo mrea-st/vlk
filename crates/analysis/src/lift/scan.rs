@@ -3,6 +3,7 @@ use vlk_loader::loader::Image;
 use vlk_loader::loader::discover::{Decode, Scan, Step, read_word};
 
 mod aarch64;
+mod arm32;
 #[cfg(test)]
 mod tests;
 mod x86;
@@ -52,6 +53,19 @@ impl Scan for AArch64 {
 
     fn startup_main(&self, image: &Image) -> Option<u64> {
         aarch64::startup_main(image)
+    }
+}
+
+struct Arm32;
+
+impl Scan for Arm32 {
+    fn function_starts(&self, image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
+        arm32::function_starts(image, bytes, base)
+    }
+
+    // The mode of code at the start of a section is not known from its first word.
+    fn opens(&self, _: &[u8]) -> bool {
+        false
     }
 }
 
@@ -124,8 +138,7 @@ impl Scan for PowerPc {
     }
 }
 
-/// What finds the functions in code of `isa`; none for 32-bit ARM, whose
-/// code is not scanned.
+/// What finds the functions in code of `isa`.
 #[must_use]
 pub fn scan(isa: Isa) -> Option<&'static dyn Scan> {
     match isa {
@@ -136,6 +149,7 @@ pub fn scan(isa: Isa) -> Option<&'static dyn Scan> {
         Isa::RiscV64 => Some(&RiscV(super::riscv64::decode::Xlen::Rv64)),
         Isa::Mips32 | Isa::Mips64 => Some(&Mips32),
         Isa::PowerPc | Isa::PowerPc64 => Some(&PowerPc),
-        Isa::Arm32 | Isa::Wasm32 | Isa::Unsupported => None,
+        Isa::Arm32 => Some(&Arm32),
+        Isa::Wasm32 | Isa::Unsupported => None,
     }
 }

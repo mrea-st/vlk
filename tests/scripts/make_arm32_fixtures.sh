@@ -38,6 +38,8 @@ mkdir -p "$ROOT/tests/raw_fixtures"
 for mode in arm thumb; do
     llvm-strip --strip-debug "$OUT/l0_arith.$mode.O2.elf" -o "$ROOT/tests/raw_fixtures/l0_arith.$mode.O2.nodebug.elf"
     llvm-strip --strip-all "$OUT/calls.$mode.O2.elf" -o "$ROOT/tests/raw_fixtures/calls.$mode.O2.stripped.elf"
+    # Without the exception index only the code shows where functions start.
+    llvm-objcopy --strip-all --remove-section .ARM.exidx "$OUT/vectors.$mode.O2.elf" "$ROOT/tests/raw_fixtures/vectors.$mode.O2.bare.elf"
 done
 # Windows on ARM and 32-bit iOS run Thumb code. The Mach-O link needs a linker that still
 # takes -arch armv7, such as the one in the macOS command line tools.
@@ -90,6 +92,7 @@ done
 vectors eb "$BIG" b --be8
 for mode in arm thumb; do
     llvm-strip --strip-all "$BIG/calls.$mode.O2.elf" -o "$ROOT/tests/raw_fixtures/calls.$mode.O2.be.stripped.elf"
+    llvm-objcopy --strip-all --remove-section .ARM.exidx "$BIG/vectors.$mode.O2.elf" "$ROOT/tests/raw_fixtures/vectors.$mode.O2.be.bare.elf"
 done
 if grep -rl "$ROOT" "$OUT" "$BIG"; then
     echo "a local path is left in the fixtures" >&2
