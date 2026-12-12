@@ -214,11 +214,7 @@ impl<'shared> Globals<'shared> {
                 .is_some_and(|end| self.size(&base).is_some_and(|size| end <= size))
             && let Some(pointer) = self.object_pointer(base)
         {
-            return if offset == 0 {
-                format!("(({} *){pointer})", view.ty())
-            } else {
-                format!("(({} *)((uint8_t *){pointer} + {offset}))", view.ty())
-            };
+            return view_pointer(&pointer, "", view.ty(), offset);
         }
         let key = (address, view.key());
         let mut used = self.used.borrow_mut();
@@ -691,6 +687,8 @@ fn view_pointer(pointer: &str, storage_type: &str, view_type: &str, offset: u64)
         pointer.to_owned()
     } else if offset == 0 {
         format!("(({view_type} *){pointer})")
+    } else if view_type == "uint8_t" {
+        format!("((uint8_t *){pointer} + {offset})")
     } else {
         format!("(({view_type} *)((uint8_t *){pointer} + {offset}))")
     }
@@ -699,6 +697,22 @@ fn view_pointer(pointer: &str, storage_type: &str, view_type: &str, offset: u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_byte_view_into_a_global_is_cast_once() {
+        assert_eq!(
+            view_pointer("g", "uint32_t", "uint8_t", 3),
+            "((uint8_t *)g + 3)"
+        );
+        assert_eq!(
+            view_pointer("g", "uint32_t", "uint16_t", 2),
+            "((uint16_t *)((uint8_t *)g + 2))"
+        );
+        assert_eq!(
+            view_pointer("g", "uint32_t", "uint8_t", 0),
+            "((uint8_t *)g)"
+        );
+    }
 
     #[test]
     fn c_keywords_are_not_global_identifiers() {

@@ -332,7 +332,7 @@ compilers/memory.gcc16.elf: 47 lines, 7 prelude lines, 2 variables, 6 casts, 0 r
 compilers/rust_probe.rust1.100: 50767 lines, 2730 prelude lines, 9930 variables, 9900 casts, 4 registers, 0 unsigned, 20 traps, 1228 gotos, 126 indirect calls
 compilers/rust_probe.rust1.66: 45129 lines, 2336 prelude lines, 8041 variables, 7677 casts, 24 registers, 0 unsigned, 14 traps, 980 gotos, 140 indirect calls
 compilers/rust_probe.rust1.75: 52331 lines, 2717 prelude lines, 8911 variables, 8630 casts, 14 registers, 0 unsigned, 15 traps, 1232 gotos, 108 indirect calls
-compilers/rust_probe.rust1.83: 53242 lines, 2815 prelude lines, 10173 variables, 10848 casts, 5 registers, 0 unsigned, 35 traps, 1293 gotos, 130 indirect calls
+compilers/rust_probe.rust1.83: 53242 lines, 2815 prelude lines, 10173 variables, 10847 casts, 5 registers, 0 unsigned, 35 traps, 1293 gotos, 130 indirect calls
 compilers/rust_probe.rust1.92: 54244 lines, 2828 prelude lines, 10768 variables, 11082 casts, 17 registers, 0 unsigned, 33 traps, 1291 gotos, 137 indirect calls
 compilers/structs.clang15.elf: 93 lines, 3 prelude lines, 14 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 compilers/structs.clang16.elf: 93 lines, 3 prelude lines, 14 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
