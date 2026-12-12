@@ -445,3 +445,45 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
         .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&RBP));
     assert!(!reads_rbp, "{}", ir.render());
 }
+
+#[test]
+fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: sp,
+                    width: 64,
+                },
+                value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-0x60_i64 as u64)),
+                at: Some(0x0),
+            },
+            Stmt::Assign {
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+                value: Expr::Const(0),
+                at: Some(0x8),
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: Some(0xc),
+            },
+        ],
+    );
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x40,
+        stmts: vec![Stmt::Ret {
+            value: Expr::Const(1),
+            at: Some(0x40),
+        }],
+    });
+    ir.landing_pads = vec![(0x40, vec![(0x8, 0xc)])];
+    assert_eq!(
+        super::block_entry_frame_offsets(&ir, sp),
+        vec![Some(0), Some(-0x60)]
+    );
+}

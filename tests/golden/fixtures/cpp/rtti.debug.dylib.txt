@@ -85,7 +85,6 @@ uint64_t Virtual__value();
 uint64_t dispatch();
 uint64_t imported_value();
 uint64_t operator_delete_6d0();
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 uint64_t vlk_exception_selector(void);
 uint64_t vlk_exception_value(void);
 void (_Unwind_Resume)(void *);
@@ -845,7 +844,6 @@ fn _dispatch_multiple @ 0x8a8 (size 12)
 -- decompile
 /* vlk pseudo-C: _single @ 0x8b4 */
 int64_t single(int64_t a0) {
-    uint64_t sp = vlk_entry_stack_pointer();
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
     Single__Single_6f4(local_0, a0);
@@ -854,7 +852,7 @@ int64_t single(int64_t a0) {
     return v2;
 /* landing pad: an exception thrown by a call at 0x8d0-0x8d8 arrives here */
 L_8f8:
-    Single___Single_724(sp);
+    Single___Single_724(local_0);
     _Unwind_Resume((void *)vlk_exception_value());
 }
 -- signature
@@ -870,7 +868,7 @@ fn _single @ 0x8b4 (size 88)
     call 0x724((sp + #0xffffffffffffffd0))
     ret v2
   blk2 @ 0x8f8:
-    call 0x724(sp)
+    call 0x724((sp + #0xffffffffffffffd0))
     x0, x1, d0, d1 = call 0xb04(exception)
     trap
 -- card
@@ -929,18 +927,8 @@ fn _virtual_base @ 0x950 (size 64)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_one @ 0x990 */
 int32_t catch_one(void) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v6;
-    uint64_t v7;
-    uint64_t v8;
-    uint64_t v9;
     int32_t v1;
 
-    *(uint64_t *)(sp - 0x20) = v7;
-    *(uint64_t *)(sp - 0x18) = v6;
-    sp = sp - 0x20;
-    *(uint64_t *)(sp + 0x10) = v8;
-    *(uint64_t *)(sp + 0x18) = v9;
     return imported_value();
 L_9a0:
     return v1;
@@ -958,11 +946,6 @@ int32_t ()
 -- ir
 fn _catch_one @ 0x990 (size 48)
   blk0 @ 0x990:
-    store64(x20, (sp + #0xffffffffffffffe0))
-    store64(x19, (sp + #0xffffffffffffffe8))
-    sp = (sp + #0xffffffffffffffe0)
-    store64(x29, (sp + #0x10))
-    store64(x30, (sp + #0x18))
     v1:x0, x1, d0, d1 = call 0xb10
   blk1 @ 0x9a0:
     ret v1
@@ -983,20 +966,10 @@ fn _catch_one @ 0x990 (size 48)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_many @ 0x9c0 */
 int32_t catch_many(void) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v9;
-    uint64_t v10;
-    uint64_t v11;
-    uint64_t v12;
     void *v1;
     uint32_t *v3;
     uint32_t v5;
 
-    *(uint64_t *)(sp - 0x20) = v10;
-    *(uint64_t *)(sp - 0x18) = v9;
-    sp = sp - 0x20;
-    *(uint64_t *)(sp + 0x10) = v11;
-    *(uint64_t *)(sp + 0x18) = v12;
     return (uintptr_t)((void *)(imported_value()));
 L_9d0:
     return (uintptr_t)v1;
@@ -1025,11 +998,6 @@ int32_t ()
 -- ir
 fn _catch_many @ 0x9c0 (size 96)
   blk0 @ 0x9c0:
-    store64(x20, (sp + #0xffffffffffffffe0))
-    store64(x19, (sp + #0xffffffffffffffe8))
-    sp = (sp + #0xffffffffffffffe0)
-    store64(x29, (sp + #0x10))
-    store64(x30, (sp + #0x18))
     v1:x0, x1, d0, d1 = call 0xb10
   blk1 @ 0x9d0:
     ret v1
@@ -1068,18 +1036,8 @@ fn _catch_many @ 0x9c0 (size 96)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_nested @ 0xa20 */
 int64_t catch_nested(void) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v6;
-    uint64_t v7;
-    uint64_t v8;
-    uint64_t v14;
     void *v1;
 
-    *(uint64_t *)(sp - 0x20) = v7;
-    *(uint64_t *)(sp - 0x18) = v6;
-    sp = sp - 0x20;
-    *(uint64_t *)(sp + 0x10) = v8;
-    *(uint64_t *)(sp + 0x18) = v14;
     return (uintptr_t)((void *)(imported_value()));
 L_a30:
     return (uintptr_t)v1;
@@ -1115,11 +1073,6 @@ int64_t ()
 -- ir
 fn _catch_nested @ 0xa20 (size 120)
   blk0 @ 0xa20:
-    store64(x20, (sp + #0xffffffffffffffe0))
-    store64(x19, (sp + #0xffffffffffffffe8))
-    sp = (sp + #0xffffffffffffffe0)
-    store64(x29, (sp + #0x10))
-    store64(x30, (sp + #0x18))
     v1:x0, x1, d0, d1 = call 0xb10
   blk1 @ 0xa30:
     ret v1
@@ -1158,29 +1111,20 @@ fn _catch_nested @ 0xa20 (size 120)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_cleanup @ 0xa98 */
 int32_t catch_cleanup(int64_t a0) {
-    uint64_t sp = vlk_entry_stack_pointer();
     uint64_t v2;
-    uint64_t v3;
-    uint64_t v4;
-    uint64_t v5;
-    uint64_t v6;
+    _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
-    sp = sp - 0x30;
-    *(uint64_t *)(sp + 0x10) = v4;
-    *(uint64_t *)(sp + 0x18) = v3;
-    *(uint64_t *)(sp + 0x20) = v5;
-    *(uint64_t *)(sp + 0x28) = v6;
     v2 = a0;
-    Single__Single_6f4(sp, v2);
-    a0 = Single__value(sp);
+    Single__Single_6f4(local_0, v2);
+    a0 = Single__value(local_0);
     int32_t v1 = imported_value();
-    Single___Single_724(sp);
+    Single___Single_724(local_0);
     return v1;
 L_acc:
     return v1;
 /* landing pad: an exception thrown by a call at 0xabc-0xac0 arrives here */
 L_ae0:
-    Single___Single_724(sp);
+    Single___Single_724(local_0);
     __cxa_begin_catch((void *)vlk_exception_value());
     __cxa_end_catch();
     return -2;
@@ -1192,21 +1136,16 @@ int32_t (int64_t a0)
 -- ir
 fn _catch_cleanup @ 0xa98 (size 104)
   blk0 @ 0xa98:
-    sp = (sp - #0x30)
-    store64(x20, (sp + #0x10))
-    store64(x19, (sp + #0x18))
-    store64(x29, (sp + #0x20))
-    store64(x30, (sp + #0x28))
     x1 = x0
-    call 0x6f4(sp, x1)
-    x0 = call 0x6f8(sp)
+    call 0x6f4((sp + #0xffffffffffffffd0), x1)
+    x0 = call 0x6f8((sp + #0xffffffffffffffd0))
     v1:x0, x1, d0, d1 = call 0xb10
   blk1 @ 0xac0:
-    call 0x724(sp)
+    call 0x724((sp + #0xffffffffffffffd0))
   blk2 @ 0xacc:
     ret v1
   blk3 @ 0xae0:
-    call 0x724(sp)
+    call 0x724((sp + #0xffffffffffffffd0))
     x0, x1, d0, d1 = call 0xb1c(exception)
     x0, x1, d0, d1 = call 0xb28()
     v1 = #0xfffffffe

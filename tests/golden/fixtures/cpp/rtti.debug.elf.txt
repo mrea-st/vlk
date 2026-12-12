@@ -72,7 +72,6 @@ uint64_t Virtual__value();
 uint64_t dispatch();
 uint64_t imported_value();
 uint64_t operator_delete_201a5a();
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 uint64_t vlk_exception_selector(void);
 uint64_t vlk_exception_value(void);
 void (_Unwind_Resume)(void *);
@@ -683,7 +682,6 @@ fn dispatch_multiple @ 0x201be8 (size 6)
 -- decompile
 /* vlk pseudo-C: single @ 0x201bf0 */
 int single(int value) {
-    uint64_t rsp = vlk_entry_stack_pointer();
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
     Single__Single(local_0, value & 0xffffffff);
@@ -692,7 +690,7 @@ int single(int value) {
     return v3;
 /* landing pad: an exception thrown by a call at 0x201c02-0x201c0a arrives here */
 L_201c1c:
-    Single___Single_201a80(rsp);
+    Single___Single_201a80(local_0);
     _Unwind_Resume((void *)vlk_exception_value());
 }
 -- signature
@@ -709,7 +707,7 @@ fn single @ 0x201bf0 (size 63)
     rax = call 0x201a80((rsp + #0xffffffffffffffe8))
     ret (v3 & #0xffffffff)
   blk2 @ 0x201c1c:
-    rax = call 0x201a80(rsp)
+    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
     rax, rdx, xmm0, xmm1 = call 0x201de0(exception)
     trap
 -- card
@@ -808,20 +806,10 @@ fn catch_one @ 0x201c90 (size 27)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: catch_many @ 0x201cb0 */
 int catch_many(int value) {
-    uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v5;
-    uint64_t v9;
-    uint64_t v10;
     int32_t v1;
     uint32_t *v4;
     int32_t v7;
 
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v10;
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v9;
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v5;
     return imported_value();
 L_201cb8:
     return v1;
@@ -851,12 +839,6 @@ int (int value)
 -- ir
 fn catch_many @ 0x201cb0 (size 69)
   blk0 @ 0x201cb0:
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(rbp, rsp)
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(rbx, rsp)
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(rax, rsp)
     v1:rax, rdx, xmm0, xmm1 = call 0x201df0
   blk1 @ 0x201cb8:
     ret v1
@@ -894,18 +876,8 @@ fn catch_many @ 0x201cb0 (size 69)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: catch_nested @ 0x201d00 */
 int catch_nested(int value) {
-    uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v5;
-    uint64_t v7;
-    uint64_t v8;
     int32_t v1;
 
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v8;
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v7;
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v5;
     return imported_value();
 L_201d09:
     return v1;
@@ -941,12 +913,6 @@ int (int value)
 -- ir
 fn catch_nested @ 0x201d00 (size 92)
   blk0 @ 0x201d00:
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(r14, rsp)
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(rbx, rsp)
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(rax, rsp)
     v1:rax, rdx, xmm0, xmm1 = call 0x201df0
   blk1 @ 0x201d09:
     ret v1
@@ -985,23 +951,18 @@ fn catch_nested @ 0x201d00 (size 92)
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: catch_cleanup @ 0x201d60 */
 int catch_cleanup(int value) {
-    uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v5;
+    _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    rsp = rsp - 0x8;
-    *(uint64_t *)(rsp) = v5;
-    rsp = rsp - 0x10;
-    uint64_t *v2 = (uint64_t *)rsp;
-    Single__Single(rsp, value & 0xffffffff);
-    int32_t v8 = imported_value(((uint32_t)(Single__value(rsp))));
+    Single__Single(local_0, value & 0xffffffff);
+    int32_t v8 = imported_value(((uint32_t)(Single__value(local_0))));
     int32_t v6 = v8;
-    Single___Single_201a80(rsp);
+    Single___Single_201a80(local_0);
     return v6;
 L_201d8b:
     return v6;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */
 L_201d93:
-    Single___Single_201a80(rsp);
+    Single___Single_201a80(local_0);
     __cxa_begin_catch((void *)vlk_exception_value());
     __cxa_end_catch();
     return -2;
@@ -1013,20 +974,17 @@ int (int value)
 -- ir
 fn catch_cleanup @ 0x201d60 (size 82)
   blk0 @ 0x201d60:
-    rsp = (rsp + #0xfffffffffffffff8)
-    store64(rbx, rsp)
-    rsp = (rsp - #0x10)
-    v2 = rsp
+    v2 = (rsp + #0xffffffffffffffe8)
     rax = call 0x201a60(v2, (rdi & #0xffffffff))
     v3:rax = call 0x201a78(v2)
     v3:rax, rdx, xmm0, xmm1 = call 0x201df0((v3 & #0xffffffff))
   blk1 @ 0x201d81:
     v6 = (v3 & #0xffffffff)
-    rax = call 0x201a80(rsp)
+    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
   blk2 @ 0x201d8b:
     ret (v6 & #0xffffffff)
   blk3 @ 0x201d93:
-    rax = call 0x201a80(rsp)
+    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
     rax, rdx, xmm0, xmm1 = call 0x201e00(exception)
     rax, rdx, xmm0, xmm1 = call 0x201e10()
     v6 = #0xfffffffe

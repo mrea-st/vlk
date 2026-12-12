@@ -665,8 +665,8 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
     }
     frames[0] = Some(0);
     // A landing pad starts in the frame of the calls that unwind into it:
-    // that of the block holding the first of them.
-    let pads: Vec<(usize, usize)> = ir
+    // that at the first of them, within the block holding it.
+    let pads: Vec<(usize, usize, u64)> = ir
         .landing_pads
         .iter()
         .filter_map(|(pad, sites)| {
@@ -687,17 +687,34 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                 return None;
             };
             let holder = containing_block.0;
-            Some((pad, holder))
+            Some((pad, holder, *site))
         })
         .collect();
     for _ in 0..ir.blocks.len().max(1) * 4 {
         let mut changed = false;
-        for (pad, holder) in &pads {
+        for (pad, holder, site) in &pads {
             if frames[*pad].is_none()
-                && let Some(frame) = frames[*holder]
+                && let Some(entry) = frames[*holder]
             {
-                frames[*pad] = Some(frame);
-                changed = true;
+                let mut frame = entry;
+                for stmt in &ir.blocks[*holder].stmts {
+                    if stmt.origin().is_none_or(|at| at >= *site) {
+                        break;
+                    }
+                    if let Stmt::Assign { dest, value, .. } = stmt
+                        && dest.index == sp
+                    {
+                        match stack.step(frame, value) {
+                            Step::Moves(next) => frame = next,
+                            Step::Unknown => frame = i64::MIN,
+                            Step::Other => {}
+                        }
+                    }
+                }
+                if frame != i64::MIN {
+                    frames[*pad] = Some(frame);
+                    changed = true;
+                }
             }
         }
         for position in 0..ir.blocks.len() {

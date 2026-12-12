@@ -2,7 +2,7 @@
 C/C++ debug: 1186 -> 0; 5223; 0; 0
 C/C++ stripped: 398 -> 0; 2089; 0; 0
 Go: 21165 -> 0; 97369; 1381; 2
-Rust: 14413 -> 0; 94622; 1091; 189
+Rust: 14406 -> 0; 94625; 1091; 189
 # alt.o | C/C++ stripped: 1 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -333,11 +333,11 @@ Rust: 14413 -> 0; 94622; 1091; 189
 # compilers/memory.gcc14.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/memory.gcc15.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/memory.gcc16.elf | C/C++ debug: 0 -> 0; 1; 0; 0
-# compilers/rust_probe.rust1.100 | Rust: 1342 -> 0; 8428; 94; 0
+# compilers/rust_probe.rust1.100 | Rust: 1340 -> 0; 8428; 94; 0
 # compilers/rust_probe.rust1.66 | Rust: 923 -> 0; 7500; 91; 0
-# compilers/rust_probe.rust1.75 | Rust: 1097 -> 0; 8562; 102; 0
+# compilers/rust_probe.rust1.75 | Rust: 1097 -> 0; 8565; 102; 0
 # compilers/rust_probe.rust1.83 | Rust: 1363 -> 0; 9224; 91; 0
-# compilers/rust_probe.rust1.92 | Rust: 1417 -> 0; 9653; 100; 0
+# compilers/rust_probe.rust1.92 | Rust: 1415 -> 0; 9653; 100; 0
 # compilers/structs.clang15.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # compilers/structs.clang16.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # compilers/structs.clang17.elf | C/C++ debug: 0 -> 0; 5; 0; 0
@@ -1391,12 +1391,12 @@ Rust: 14413 -> 0; 94622; 1091; 189
 # riscv64/tail_indirect.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # riscv64/tail_indirect.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # riscv64/tail_indirect.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 0; 0; 0
-# rust_demo | Rust: 1409 -> 0; 9632; 97; 0
+# rust_demo | Rust: 1408 -> 0; 9632; 97; 0
 # rust_demo_arm64 | Rust: 1362 -> 0; 7457; 107; 63
-# rust_probe | Rust: 1409 -> 0; 9632; 97; 0
+# rust_probe | Rust: 1408 -> 0; 9632; 97; 0
 # rust_probe_arm64 | Rust: 1362 -> 0; 7457; 107; 63
 # rust_probe_arm64_stripped | Rust: 1320 -> 0; 7445; 108; 63
-# rust_probe_stripped | Rust: 1409 -> 0; 9632; 97; 0
+# rust_probe_stripped | Rust: 1408 -> 0; 9632; 97; 0
 # seh.O0.dll | C/C++ stripped: 0 -> 0; 0; 0; 0
 # seh.O2.dll | C/C++ stripped: 0 -> 0; 0; 0; 0
 # seh_cpp.O0.dll | C/C++ stripped: 0 -> 0; 0; 0; 0
