@@ -346,8 +346,11 @@ a time, the application is checked as a whole:
   values and switch indexes are still compared whole.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
   sides.
-- Where only constants move a side's stack pointer, the check computes its distance from the entry
-  value at the start of each block, which must be the same on every path.
+- Where a side sets its stack pointer only to itself or to a register it set from it, plus or
+  minus constants, the check computes its distance from the entry value at the start of each
+  block, which must be the same on every path. Such a register holds its distance until it is
+  written, whatever memory holds, as the stack pointer does
+  ([`stack_offsets`](../crates/ir/src/ir/memory.rs)).
 
 ### Assumptions
 

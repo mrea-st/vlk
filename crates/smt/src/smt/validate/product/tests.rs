@@ -725,6 +725,25 @@ fn functions_are_compared_across_blocks_and_loops() {
     );
     assert_eq!(at(&[block(0, vec![assign(4, r(5)), ret(r(0))])]), None);
     assert_eq!(
+        at(&[block(
+            0,
+            vec![
+                assign(5, plus(4, -32)),
+                assign(4, plus(5, 8)),
+                assign(5, r(0)),
+                assign(4, r(5)),
+            ]
+        )]),
+        None
+    );
+    assert_eq!(
+        at(&[block(
+            0,
+            vec![assign(5, plus(4, -32)), assign(4, plus(5, 8)), ret(r(0))]
+        )]),
+        Some(vec![vec![Some(0), Some(0), Some(-24)]])
+    );
+    assert_eq!(
         at(&[
             block(
                 0,
@@ -2719,6 +2738,38 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     assert_eq!(past(8, false), Verdict::Proved);
     assert!(not_proved(&past(32, false)));
     assert!(not_proved(&past(8, true)));
+}
+
+#[test]
+fn a_stack_pointer_set_from_a_frame_base_places_the_frame_slots() {
+    // *(sp + slot) = *p; return *(sp + slot), rewritten to return *p, with the
+    // stack pointer moved through another register.
+    let checked = |slot: i64| {
+        let pointed = Expr::Load {
+            addr: Box::new(r(6)),
+            width: 8,
+            signed: false,
+        };
+        let function = |returned: Expr| {
+            vec![block(
+                0x1000,
+                vec![
+                    assign(5, plus(4, -32)),
+                    assign(4, r(5)),
+                    store(plus(4, slot), pointed.clone()),
+                    ret(returned),
+                ],
+            )]
+        };
+        check(
+            &followed(function(frame_load(slot)), function(pointed.clone())),
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked(8), Verdict::Proved);
+    // A slot past the entry stack pointer, which an argument may point to.
+    assert!(not_proved(&checked(32)));
 }
 
 #[test]

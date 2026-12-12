@@ -514,39 +514,36 @@ pub fn split_offset(addr: &Expr) -> (&Expr, i64) {
 
 /// How far each statement of each block finds the stack pointer from its
 /// value on entry; none in a block no edge from the entry reaches, and none
-/// at all when a statement moves it other than by a constant or two edges
-/// bring it to a block at different places.
+/// at all when a statement sets it other than to a register holding a known
+/// distance from it, plus or minus constants, or two edges bring it to a
+/// block at different places. The registers set to the stack pointer plus or
+/// minus constants hold their distances until written, like the stack
+/// pointer, whatever memory holds.
 pub fn stack_offsets(blocks: &[Block], sp: u16) -> Option<Vec<Vec<Option<i64>>>> {
     let mut offsets: Vec<Vec<Option<i64>>> = blocks
         .iter()
         .map(|block| vec![None; block.stmts.len()])
         .collect();
-    let step = |offset: &mut i64, (block, position): (usize, usize), stmt: &Stmt| {
-        offsets[block][position] = Some(*offset);
+    let step = |bases: &mut FrameBases, (block, position): (usize, usize), stmt: &Stmt| {
+        offsets[block][position] = bases.get(&sp).copied();
         match stmt {
-            Stmt::Assign { dest, value, .. } if dest.index == sp => {
-                let Expr::Bin { op, lhs, rhs } = value else {
-                    return None;
-                };
-                let (Expr::Reg { index, width: 64 }, Expr::Const(constant)) = (&**lhs, &**rhs)
-                else {
-                    return None;
-                };
-                if dest.width != 64 || *index != sp {
-                    return None;
+            Stmt::Assign { dest, value, .. } => assign_frame_base(bases, *dest, value),
+            other => {
+                for register in super::visit::statement_writes(other) {
+                    bases.remove(&register);
                 }
-                *offset = match op {
-                    BinOp::Add => offset.wrapping_add(*constant as i64),
-                    BinOp::Sub => offset.wrapping_sub(*constant as i64),
-                    _ => return None,
-                };
-                Some(())
             }
-            _ => (!super::visit::statement_writes(stmt).contains(&sp)).then_some(()),
         }
+        bases.contains_key(&sp).then_some(())
     };
-    follow(blocks, 0, step, |known, other| {
-        (known == other).then_some(*known)
+    follow(blocks, FrameBases::from([(sp, 0)]), step, |known, other| {
+        (known.get(&sp) == other.get(&sp)).then(|| {
+            known
+                .iter()
+                .filter(|(register, at)| other.get(register) == Some(at))
+                .map(|(register, at)| (*register, *at))
+                .collect()
+        })
     })?;
     Some(offsets)
 }
