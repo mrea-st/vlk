@@ -1069,7 +1069,7 @@ void runtime_printunlock();
 /* vlk pseudo-C: runtime.printstring @ 0x42fc80 */
 void runtime_printstring(const void *a0, int64_t a1) {
     uint8_t *arg_8 = runtime_printstring_42fc80_arg_8;
-    struct go_string string = { .ptr = (uint8_t *)(uintptr_t)a0, .len = (int64_t)a1 };
+    struct go_string string = { .ptr = (uint8_t *)a0, .len = a1 };
 
     *(uint64_t *)(arg_8) = (uintptr_t)string.ptr;
     runtime_gwrite(string.ptr, string.len, string.len);

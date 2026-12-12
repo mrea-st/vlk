@@ -159,7 +159,7 @@ pub(super) fn groups(
             for (param, (field, field_ty, _)) in ir.stack_params.iter().zip(fields) {
                 group
                     .initial
-                    .push(initializer(field, &field_ty, &param.name));
+                    .push(initializer(field, &field_ty, &param.name, &param.ty));
                 group.stack_fields.push((
                     param.name.clone(),
                     format!("{}.{field}", group.name),
@@ -212,7 +212,7 @@ pub(super) fn groups(
             if let Some(param) = ir.params.iter().find(|param| param.index == index) {
                 group
                     .initial
-                    .push(initializer(field, &field_ty, &param.name));
+                    .push(initializer(field, &field_ty, &param.name, &param.ty));
             }
             types.insert(index, field_ty.clone());
             used.insert(index);
@@ -289,8 +289,10 @@ pub(super) fn bind_stack(groups: &[Group], ctx: &mut super::Ctx<'_>) {
     }
 }
 
-fn initializer(field: &str, ty: &CType, source: &str) -> String {
-    let value = if ty.is_pointer() {
+fn initializer(field: &str, ty: &CType, source: &str, source_ty: &CType) -> String {
+    let value = if source_ty.to_string() == ty.to_string() {
+        source.to_owned()
+    } else if ty.is_pointer() && !source_ty.is_pointer() {
         format!("({ty})(uintptr_t){source}")
     } else {
         format!("({ty}){source}")
@@ -303,6 +305,26 @@ mod tests {
     use super::*;
     use vlk_base::target::Isa;
     use vlk_types::types::{CallKind, Param};
+
+    #[test]
+    fn an_initializer_casts_only_a_value_of_another_type() {
+        let int = CType::int(8, true);
+        let bytes = CType::pointer_to(CType::int(1, false));
+        let opaque = CType::pointer_to(CType::Void);
+        assert_eq!(initializer("len", &int, "a1", &int), ".len = a1");
+        assert_eq!(
+            initializer("ptr", &bytes, "a0", &int),
+            ".ptr = (uint8_t *)(uintptr_t)a0"
+        );
+        assert_eq!(
+            initializer("ptr", &bytes, "a0", &opaque),
+            ".ptr = (uint8_t *)a0"
+        );
+        assert_eq!(
+            initializer("len", &int, "a1", &CType::int(8, false)),
+            ".len = (int64_t)a1"
+        );
+    }
 
     #[test]
     fn unrelated_repeated_or_narrow_words_keep_scalar_storage() {
