@@ -584,13 +584,32 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
                     return Some(field.ty);
                 }
             }
+            let byte_target = |pointer: &Expr| {
+                pointer_target(pointer, ctx)
+                    .filter(|target| CType::pointer_to(target.clone()).pointee_size() == Some(1))
+            };
+            if let Expr::Bin {
+                op: BinOp::Sub,
+                lhs,
+                rhs,
+            } = expr
+                && !matches!(rhs.as_ref(), Expr::Const(_))
+            {
+                return byte_target(lhs).filter(|_| pointer_target(rhs, ctx).is_none());
+            }
             let mut terms = Vec::new();
             sum_terms(expr, false, &mut terms);
             let mut bases = terms.iter().filter_map(|(term, negative)| {
                 if super::expr::byte_pointer(term, ctx).is_some() {
                     Some((*term, *negative, 0))
+                } else if let Some((_, size)) = element_pointer(term, ctx) {
+                    Some((*term, *negative, size))
                 } else {
-                    element_pointer(term, ctx).map(|(_, size)| (*term, *negative, size))
+                    // A register pointing to bytes, which C adds to unscaled.
+                    matches!(term, Expr::Reg { .. })
+                        .then(|| byte_target(term))
+                        .flatten()
+                        .map(|_| (*term, *negative, 1))
                 }
             });
             let Some((base, false, size)) = bases.next() else {

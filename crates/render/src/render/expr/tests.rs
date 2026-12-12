@@ -838,3 +838,23 @@ fn a_sign_bit_test_of_a_signed_variable_is_a_comparison_with_zero() {
     let unsigned = test(CType::U32);
     assert!(unsigned.contains("0x80000000"), "{unsigned}");
 }
+
+#[test]
+fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
+    let bytes = CType::pointer_to(CType::int(1, false));
+    let text = |params: &[CType]| {
+        let mut ir = function(
+            vec![Stmt::Ret {
+                value: Expr::bin(BinOp::Sub, Expr::reg(7, 64), Expr::reg(6, 64)),
+                at: None,
+            }],
+            params,
+        );
+        ir.ret_type = bytes.clone();
+        crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
+    };
+    let byte = text(&[bytes.clone(), CType::U64]);
+    assert!(byte.contains("return a0 - a1;"), "{byte}");
+    let word = text(&[pointer(), CType::U64]);
+    assert!(word.contains("return (uint8_t *)"), "{word}");
+}
