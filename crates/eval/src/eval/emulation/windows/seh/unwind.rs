@@ -85,6 +85,9 @@ fn epilogue(image: &Image, frame: &Frame, frame_register: usize, mut pc: u64) ->
 
 impl Runner<'_> {
     fn exception_frame(&self, pc: u64) -> Result<Option<Frame>, Stop> {
+        if self.program.image.isa != vlk_base::target::Isa::X86_64 {
+            return Ok(None);
+        }
         let Some((base, entries)) =
             vlk_loader::loader::seh::exception_directory(&self.program.image)
         else {

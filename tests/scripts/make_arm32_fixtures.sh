@@ -47,6 +47,18 @@ for optimization in O0 O2; do
     exports=$(llvm-nm --defined-only "$base.obj" | awk '$2 == "T" { printf " /export:%s", $3 }')
     # shellcheck disable=SC2086
     lld-link /nologo /machine:arm /dll /noentry /force:unresolved $exports "/out:$base.dll" "$base.obj" >/dev/null
+    if [ "$optimization" = O2 ]; then
+        # Without exports only the exception directory names the functions; each bare image
+        # sits beside an exported one from the same object.
+        raw="$ROOT/tests/raw_fixtures/calls.windows"
+        cp "$base.dll" "$raw.O2.dll"
+        lld-link /nologo /machine:arm /dll /noentry /force:unresolved "/out:$raw.O2.bare.dll" "$base.obj" >/dev/null
+        clang --target=aarch64-windows-msvc -O2 -fno-inline -c "$ROOT/tests/cases/c/calls.c" -o "$base.arm64.obj"
+        # shellcheck disable=SC2086
+        lld-link /nologo /machine:arm64 /dll /noentry /force:unresolved $exports "/out:$raw.arm64.O2.dll" "$base.arm64.obj" >/dev/null
+        lld-link /nologo /machine:arm64 /dll /noentry /force:unresolved "/out:$raw.arm64.O2.bare.dll" "$base.arm64.obj" >/dev/null
+        rm -f "$base.arm64.obj" "$raw.O2.bare.lib" "$raw.arm64.O2.lib" "$raw.arm64.O2.bare.lib"
+    fi
     rm -f "$base.obj" "$base.lib"
     if command -v ld >/dev/null && ld -v 2>&1 | grep -q PROGRAM:ld; then
         base="$OUT/calls.ios.$optimization"

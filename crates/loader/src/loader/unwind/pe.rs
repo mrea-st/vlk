@@ -3,8 +3,11 @@ use crate::loader::Image;
 use vlk_base::target::Isa;
 
 pub(super) fn frames(image: &Image) -> Vec<Frame> {
-    if image.isa != Isa::X86_64 {
-        return Vec::new();
+    match image.isa {
+        Isa::X86_64 => {}
+        Isa::Arm32 => return arm_frames(image, 2),
+        Isa::AArch64 => return arm_frames(image, 4),
+        _ => return Vec::new(),
     }
     let Some((base, entries)) = crate::loader::seh::exception_directory(image) else {
         return Vec::new();
@@ -56,6 +59,61 @@ pub(super) fn frames(image: &Image) -> Vec<Frame> {
             start,
             size: end - start,
             kind: FrameKind::Entry,
+        });
+    }
+    frames.sort_by_key(|frame| frame.start);
+    frames.dedup_by_key(|frame| frame.start);
+    frames
+}
+
+/// The functions of a 32-bit or 64-bit ARM image, whose exception directory gives each
+/// one's start and either packed unwind data or the address of its unwind record, both
+/// with the function's length in units of `unit` bytes. Packed data with the second
+/// flag, or a 32-bit ARM record with its fragment bit, describes code split off a
+/// function. A 32-bit ARM start has the Thumb bit set.
+fn arm_frames(image: &Image, unit: u64) -> Vec<Frame> {
+    let Some((base, entries)) = crate::loader::seh::exception_directory(image) else {
+        return Vec::new();
+    };
+    let mut frames = Vec::new();
+    for entry in entries.as_chunks::<8>().0 {
+        let start = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let unwind = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        let Some(start) = base.checked_add(u64::from(start & !1)) else {
+            continue;
+        };
+        let (length, fragment) = match unwind & 3 {
+            0 => {
+                let Some(record) = base
+                    .checked_add(u64::from(unwind))
+                    .and_then(|address| image.read_vaddr(address, 4))
+                else {
+                    continue;
+                };
+                let header = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
+                (header & 0x3_ffff, unit == 2 && header >> 22 & 1 != 0)
+            }
+            flag @ (1 | 2) => (unwind >> 2 & 0x7ff, flag == 2),
+            _ => continue,
+        };
+        let size = u64::from(length) * unit;
+        let Some(section) = image.section_at(start) else {
+            continue;
+        };
+        if size == 0
+            || !section.executable
+            || start + size > section.vaddr.saturating_add(section.size)
+        {
+            continue;
+        }
+        frames.push(Frame {
+            start,
+            size,
+            kind: if fragment {
+                FrameKind::Fragment
+            } else {
+                FrameKind::Entry
+            },
         });
     }
     frames.sort_by_key(|frame| frame.start);

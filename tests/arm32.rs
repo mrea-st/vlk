@@ -661,3 +661,40 @@ fn stripped_code_is_found_from_the_exception_index_in_its_mode() {
         }
     }
 }
+
+#[test]
+fn windows_functions_are_found_from_the_exception_directory() {
+    let raw = common::root().join("tests/raw_fixtures");
+    let load = |path: std::path::PathBuf| vlk::lift::load(&path).unwrap();
+    let spans = |image: &vlk::loader::Image| {
+        image
+            .functions
+            .values()
+            .map(|function| (function.addr, function.size))
+            .collect::<Vec<_>>()
+    };
+    let unwound = |image: &vlk::loader::Image| {
+        image
+            .functions
+            .values()
+            .filter(|function| function.sources.contains(&vlk::loader::NameSource::Unwind))
+            .map(|function| (function.addr, function.size))
+            .collect::<Vec<_>>()
+    };
+    // Every 32-bit ARM function has an entry, so the bare image finds them all, in Thumb.
+    let bare = load(raw.join("calls.windows.O2.bare.dll"));
+    let exported = load(raw.join("calls.windows.O2.dll"));
+    assert!(!spans(&exported).is_empty());
+    assert_eq!(unwound(&bare), spans(&exported));
+    for start in bare.functions.keys() {
+        assert_eq!(bare.arm_mode(*start), ArmMode::Thumb, "{start:#x}");
+    }
+    // AArch64 leaf functions that keep no frame have no entry.
+    let bare = load(raw.join("calls.windows.arm64.O2.bare.dll"));
+    let exported = spans(&load(raw.join("calls.windows.arm64.O2.dll")));
+    let found = unwound(&bare);
+    assert!(!found.is_empty());
+    for span in found {
+        assert!(exported.contains(&span), "{span:x?}");
+    }
+}

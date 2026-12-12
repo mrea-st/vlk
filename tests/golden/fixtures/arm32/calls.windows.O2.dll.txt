@@ -1,15 +1,15 @@
 # arm32/calls.windows.O2.dll: pe arm32 no entry, 11 functions, 0 lift failures, 0 unsupported, 0 gotos
-0x10001000 12 twice dynamic
-0x1000100c 12 square dynamic
-0x10001018 34 pick_op dynamic
-0x1000103a 62 apply_table dynamic
-0x10001078 24 apply_pointer dynamic
-0x10001090 128 factorial dynamic
-0x10001110 24 is_odd dynamic
-0x10001128 24 is_even dynamic
-0x10001140 40 sum9 dynamic
-0x10001168 56 call_sum9 dynamic
-0x100011a0 208 sum_varargs dynamic
+0x10001000 12 twice dynamic,unwind
+0x1000100c 12 square dynamic,unwind
+0x10001018 34 pick_op dynamic,unwind
+0x1000103a 62 apply_table dynamic,unwind
+0x10001078 18 apply_pointer dynamic,unwind
+0x10001090 128 factorial dynamic,unwind
+0x10001110 24 is_odd dynamic,unwind
+0x10001128 24 is_even dynamic,unwind
+0x10001140 40 sum9 dynamic,unwind
+0x10001168 50 call_sum9 dynamic,unwind
+0x100011a0 208 sum_varargs dynamic,unwind
 /* vlk prelude */
 #include <stdbool.h>
 #include <stdint.h>
@@ -68,7 +68,7 @@ fn twice @ 0x10001000 (size 12)
   blk0 @ 0x10001000:
     ret ((r0 << #0x1) & #0xffffffff)
 -- card
-{"addr":"0x10001000","approxTokens":120,"blocks":1,"hardReasons":[],"name":"twice","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001000","approxTokens":120,"blocks":1,"hardReasons":[],"name":"twice","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x1000100c square
 -- decompile
@@ -85,7 +85,7 @@ fn square @ 0x1000100c (size 12)
   blk0 @ 0x1000100c:
     ret ((r0 * r0) & #0xffffffff)
 -- card
-{"addr":"0x1000100c","approxTokens":120,"blocks":1,"hardReasons":[],"name":"square","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x1000100c","approxTokens":120,"blocks":1,"hardReasons":[],"name":"square","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x10001018 pick_op
 -- decompile
@@ -110,7 +110,7 @@ fn pick_op @ 0x10001018 (size 34)
   blk2 @ 0x10001034:
     ret v1
 -- card
-{"addr":"0x10001018","approxTokens":162,"blocks":3,"hardReasons":[],"name":"pick_op","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":34,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001018","approxTokens":162,"blocks":3,"hardReasons":[],"name":"pick_op","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":34,"unsupported":0}
 
 == 0x1000103a apply_table
 -- decompile
@@ -152,7 +152,7 @@ fn apply_table @ 0x1000103a (size 62)
     v4:r0 = call 0x10001000(r1)
     ret v4
 -- card
-{"addr":"0x1000103a","approxTokens":216,"blocks":7,"hardReasons":[],"name":"apply_table","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":62,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x1000103a","approxTokens":216,"blocks":7,"hardReasons":[],"name":"apply_table","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":62,"unsupported":0}
 
 == 0x10001078 apply_pointer
 -- decompile
@@ -165,12 +165,12 @@ int32_t (int64_t a0, int64_t a1)
 -- references
 
 -- ir
-fn apply_pointer @ 0x10001078 (size 24)
+fn apply_pointer @ 0x10001078 (size 18)
   blk0 @ 0x10001078:
     v4:r0, r1 = call *r0(r1)
     ret ((v4 + #0x1) & #0xffffffff)
 -- card
-{"addr":"0x10001078","approxTokens":156,"blocks":1,"hardReasons":[],"name":"apply_pointer","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001078","approxTokens":138,"blocks":1,"hardReasons":[],"name":"apply_pointer","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x10001090 factorial
 -- decompile
@@ -268,7 +268,7 @@ fn factorial @ 0x10001090 (size 128)
   blk13 @ 0x100010f4:
     ret v1
 -- card
-{"addr":"0x10001090","approxTokens":240,"blocks":14,"hardReasons":[],"name":"factorial","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001090","approxTokens":240,"blocks":14,"hardReasons":[],"name":"factorial","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
 
 == 0x10001110 is_odd
 -- decompile
@@ -293,7 +293,7 @@ fn is_odd @ 0x10001110 (size 24)
   blk2 @ 0x10001122:
     ret #0x0
 -- card
-{"addr":"0x10001110","approxTokens":144,"blocks":3,"hardReasons":[],"name":"is_odd","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001110","approxTokens":144,"blocks":3,"hardReasons":[],"name":"is_odd","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10001128 is_even
 -- decompile
@@ -318,7 +318,7 @@ fn is_even @ 0x10001128 (size 24)
   blk2 @ 0x1000113a:
     ret #0x1
 -- card
-{"addr":"0x10001128","approxTokens":144,"blocks":3,"hardReasons":[],"name":"is_even","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001128","approxTokens":144,"blocks":3,"hardReasons":[],"name":"is_even","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10001140 sum9
 -- decompile
@@ -335,7 +335,7 @@ fn sum9 @ 0x10001140 (size 40)
   blk0 @ 0x10001140:
     ret ((((((((((r0 + r1) + r2) + r3) + load32(sp)) + load32((sp + #0x4))) + load32((sp + #0x8))) & #0xffffffff) + load32((sp + #0xc))) + load32((sp + #0x10))) & #0xffffffff)
 -- card
-{"addr":"0x10001140","approxTokens":180,"blocks":1,"hardReasons":[],"name":"sum9","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001140","approxTokens":180,"blocks":1,"hardReasons":[],"name":"sum9","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x10001168 call_sum9
 -- decompile
@@ -348,12 +348,12 @@ int32_t (int64_t a0)
 -- references
 
 -- ir
-fn call_sum9 @ 0x10001168 (size 56)
+fn call_sum9 @ 0x10001168 (size 50)
   blk0 @ 0x10001168:
     v1:r0 = call 0x10001140(r0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
     ret v1
 -- card
-{"addr":"0x10001168","approxTokens":216,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x10001168","approxTokens":198,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":0}
 
 == 0x100011a0 sum_varargs
 -- decompile
@@ -521,4 +521,4 @@ fn sum_varargs @ 0x100011a0 (size 208)
   blk22 @ 0x1000124a:
     ret v12
 -- card
-{"addr":"0x100011a0","approxTokens":240,"blocks":23,"hardReasons":[],"name":"sum_varargs","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":208,"sizeEstimated":true,"unsupported":0}
+{"addr":"0x100011a0","approxTokens":240,"blocks":23,"hardReasons":[],"name":"sum_varargs","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":208,"unsupported":0}

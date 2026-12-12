@@ -39,16 +39,15 @@ fn code(image: &Image, address: u64) -> bool {
 }
 
 pub fn exception_directory(image: &Image) -> Option<(u64, &[u8])> {
-    let Ok(file) = object::read::pe::PeFile64::parse(image.bytes.as_slice()) else {
-        return None;
-    };
-    let Some(directory) = file.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION) else {
-        return None;
-    };
-    let Ok(directory_bytes) = directory.data(file.data(), &file.section_table()) else {
-        return None;
-    };
-    Some((file.relative_address_base(), directory_bytes))
+    fn read<Pe: object::read::pe::ImageNtHeaders>(bytes: &[u8]) -> Option<(u64, &[u8])> {
+        let file = object::read::pe::PeFile::<Pe>::parse(bytes).ok()?;
+        let directory = file.data_directory(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION)?;
+        let bytes = directory.data(file.data(), &file.section_table()).ok()?;
+        Some((file.relative_address_base(), bytes))
+    }
+    let bytes = image.bytes.as_slice();
+    read::<object::pe::ImageNtHeaders64>(bytes)
+        .or_else(|| read::<object::pe::ImageNtHeaders32>(bytes))
 }
 
 pub fn read(image: &Image) -> Vec<Handler> {
