@@ -1,51 +1,51 @@
 # arm32be/vectors.arm.O2.elf: elf arm32 no entry, 47 functions, 0 lift failures, 2 unsupported, 0 gotos
-0x20254 168 add_words symtab,dwarf
-0x202fc 148 scale_halves symtab,dwarf
-0x20390 160 mask_bytes symtab,dwarf
-0x20430 152 select_max symtab,dwarf
-0x204c8 152 select_min_unsigned symtab,dwarf
-0x20560 124 absolute symtab,dwarf
-0x205dc 124 negate_bytes symtab,dwarf
-0x20658 168 average_bytes symtab,dwarf
-0x20700 160 halve_sum symtab,dwarf
-0x207a0 148 saturate_add symtab,dwarf
-0x20834 124 clamp_words symtab,dwarf
-0x208b0 152 difference symtab,dwarf
-0x20948 152 widen_bytes symtab,dwarf
-0x209e0 132 widen_signed symtab,dwarf
-0x20a64 104 narrow_words symtab,dwarf
-0x20acc 104 high_halves symtab,dwarf
-0x20b34 128 shift_right symtab,dwarf
-0x20bb4 140 shift_accumulate symtab,dwarf
-0x20c40 160 shift_by symtab,dwarf
-0x20ce0 152 insert_bits symtab,dwarf
-0x20d78 124 sum_words symtab,dwarf
-0x20df4 156 sum_bytes symtab,dwarf
-0x20e90 140 dot symtab,dwarf
-0x20f1c 128 max_words symtab,dwarf
-0x20f9c 148 count_equal symtab,dwarf
-0x21030 156 compare_masks symtab,dwarf
-0x210cc 152 test_bits symtab,dwarf
-0x21164 200 blend symtab,dwarf
-0x2122c 152 count_bits symtab,dwarf
-0x212c4 120 leading_zeros symtab,dwarf
-0x2133c 140 reverse_words symtab,dwarf
-0x213c8 32 swap_bytes symtab,dwarf
-0x213e8 200 interleave symtab,dwarf
-0x214b0 232 deinterleave symtab,dwarf
-0x21598 192 gather_rgb symtab,dwarf
-0x21658 88 fill_words symtab,dwarf
-0x216b0 124 widening_multiply symtab,dwarf
-0x2172c 152 sum_longs symtab,dwarf
-0x217c4 112 to_float symtab,dwarf
-0x21834 112 from_float symtab,dwarf
-0x218a4 124 fixed_point symtab,dwarf
-0x21920 232 saxpy symtab,dwarf
-0x21a08 148 float_max symtab,dwarf
-0x21a9c 120 float_abs symtab,dwarf
-0x21b14 116 float_sum symtab,dwarf
-0x21b88 144 float_equal symtab,dwarf
-0x21c18 20 copy_block symtab,dwarf
+0x20254 168 add_words symtab,dwarf,unwind
+0x202fc 148 scale_halves symtab,dwarf,unwind
+0x20390 160 mask_bytes symtab,dwarf,unwind
+0x20430 152 select_max symtab,dwarf,unwind
+0x204c8 152 select_min_unsigned symtab,dwarf,unwind
+0x20560 124 absolute symtab,dwarf,unwind
+0x205dc 124 negate_bytes symtab,dwarf,unwind
+0x20658 168 average_bytes symtab,dwarf,unwind
+0x20700 160 halve_sum symtab,dwarf,unwind
+0x207a0 148 saturate_add symtab,dwarf,unwind
+0x20834 124 clamp_words symtab,dwarf,unwind
+0x208b0 152 difference symtab,dwarf,unwind
+0x20948 152 widen_bytes symtab,dwarf,unwind
+0x209e0 132 widen_signed symtab,dwarf,unwind
+0x20a64 104 narrow_words symtab,dwarf,unwind
+0x20acc 104 high_halves symtab,dwarf,unwind
+0x20b34 128 shift_right symtab,dwarf,unwind
+0x20bb4 140 shift_accumulate symtab,dwarf,unwind
+0x20c40 160 shift_by symtab,dwarf,unwind
+0x20ce0 152 insert_bits symtab,dwarf,unwind
+0x20d78 124 sum_words symtab,dwarf,unwind
+0x20df4 156 sum_bytes symtab,dwarf,unwind
+0x20e90 140 dot symtab,dwarf,unwind
+0x20f1c 128 max_words symtab,dwarf,unwind
+0x20f9c 148 count_equal symtab,dwarf,unwind
+0x21030 156 compare_masks symtab,dwarf,unwind
+0x210cc 152 test_bits symtab,dwarf,unwind
+0x21164 200 blend symtab,dwarf,unwind
+0x2122c 152 count_bits symtab,dwarf,unwind
+0x212c4 120 leading_zeros symtab,dwarf,unwind
+0x2133c 140 reverse_words symtab,dwarf,unwind
+0x213c8 32 swap_bytes symtab,dwarf,unwind
+0x213e8 200 interleave symtab,dwarf,unwind
+0x214b0 232 deinterleave symtab,dwarf,unwind
+0x21598 192 gather_rgb symtab,dwarf,unwind
+0x21658 88 fill_words symtab,dwarf,unwind
+0x216b0 124 widening_multiply symtab,dwarf,unwind
+0x2172c 152 sum_longs symtab,dwarf,unwind
+0x217c4 112 to_float symtab,dwarf,unwind
+0x21834 112 from_float symtab,dwarf,unwind
+0x218a4 124 fixed_point symtab,dwarf,unwind
+0x21920 232 saxpy symtab,dwarf,unwind
+0x21a08 148 float_max symtab,dwarf,unwind
+0x21a9c 120 float_abs symtab,dwarf,unwind
+0x21b14 116 float_sum symtab,dwarf,unwind
+0x21b88 144 float_equal symtab,dwarf,unwind
+0x21c18 20 copy_block symtab,dwarf,unwind
 /* vlk prelude */
 #include <math.h>
 #include <stdbool.h>
@@ -657,7 +657,7 @@ fn add_words @ 0x20254 (size 168)
   blk19 @ 0x202f8:
     br 0x202b0
 -- card
-{"addr":"0x20254","approxTokens":240,"blocks":20,"hardReasons":[],"name":"add_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":0}
+{"addr":"0x20254","approxTokens":240,"blocks":20,"hardReasons":[],"name":"add_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":0}
 
 == 0x202fc scale_halves
 -- decompile
@@ -800,7 +800,7 @@ fn scale_halves @ 0x202fc (size 148)
   blk18 @ 0x20388:
     ret #0x0
 -- card
-{"addr":"0x202fc","approxTokens":240,"blocks":19,"hardReasons":[],"name":"scale_halves","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
+{"addr":"0x202fc","approxTokens":240,"blocks":19,"hardReasons":[],"name":"scale_halves","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x20390 mask_bytes
 -- decompile
@@ -951,7 +951,7 @@ fn mask_bytes @ 0x20390 (size 160)
   blk19 @ 0x2042c:
     br 0x203e8
 -- card
-{"addr":"0x20390","approxTokens":240,"blocks":20,"hardReasons":[],"name":"mask_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}
+{"addr":"0x20390","approxTokens":240,"blocks":20,"hardReasons":[],"name":"mask_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}
 
 == 0x20430 select_max
 -- decompile
@@ -1110,7 +1110,7 @@ fn select_max @ 0x20430 (size 152)
   blk21 @ 0x204c4:
     br 0x20488
 -- card
-{"addr":"0x20430","approxTokens":240,"blocks":22,"hardReasons":[],"name":"select_max","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x20430","approxTokens":240,"blocks":22,"hardReasons":[],"name":"select_max","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x204c8 select_min_unsigned
 -- decompile
@@ -1267,7 +1267,7 @@ fn select_min_unsigned @ 0x204c8 (size 152)
   blk21 @ 0x2055c:
     br 0x20520
 -- card
-{"addr":"0x204c8","approxTokens":240,"blocks":22,"hardReasons":[],"name":"select_min_unsigned","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x204c8","approxTokens":240,"blocks":22,"hardReasons":[],"name":"select_min_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x20560 absolute
 -- decompile
@@ -1386,7 +1386,7 @@ fn absolute @ 0x20560 (size 124)
   blk16 @ 0x205d4:
     ret #0x0
 -- card
-{"addr":"0x20560","approxTokens":240,"blocks":17,"hardReasons":[],"name":"absolute","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
+{"addr":"0x20560","approxTokens":240,"blocks":17,"hardReasons":[],"name":"absolute","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x205dc negate_bytes
 -- decompile
@@ -1495,7 +1495,7 @@ fn negate_bytes @ 0x205dc (size 124)
   blk14 @ 0x20650:
     ret #0x0
 -- card
-{"addr":"0x205dc","approxTokens":240,"blocks":15,"hardReasons":[],"name":"negate_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
+{"addr":"0x205dc","approxTokens":240,"blocks":15,"hardReasons":[],"name":"negate_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x20658 average_bytes
 -- decompile
@@ -1646,7 +1646,7 @@ fn average_bytes @ 0x20658 (size 168)
   blk19 @ 0x206fc:
     br 0x206b4
 -- card
-{"addr":"0x20658","approxTokens":240,"blocks":20,"hardReasons":[],"name":"average_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":0}
+{"addr":"0x20658","approxTokens":240,"blocks":20,"hardReasons":[],"name":"average_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":0}
 
 == 0x20700 halve_sum
 -- decompile
@@ -1797,7 +1797,7 @@ fn halve_sum @ 0x20700 (size 160)
   blk19 @ 0x2079c:
     br 0x20758
 -- card
-{"addr":"0x20700","approxTokens":240,"blocks":20,"hardReasons":[],"name":"halve_sum","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}
+{"addr":"0x20700","approxTokens":240,"blocks":20,"hardReasons":[],"name":"halve_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}
 
 == 0x207a0 saturate_add
 -- decompile
@@ -1946,7 +1946,7 @@ fn saturate_add @ 0x207a0 (size 148)
   blk19 @ 0x20830:
     br 0x207f4
 -- card
-{"addr":"0x207a0","approxTokens":240,"blocks":20,"hardReasons":[],"name":"saturate_add","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
+{"addr":"0x207a0","approxTokens":240,"blocks":20,"hardReasons":[],"name":"saturate_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x20834 clamp_words
 -- decompile
@@ -2048,7 +2048,7 @@ fn clamp_words @ 0x20834 (size 124)
   blk12 @ 0x208a8:
     ret #0x0
 -- card
-{"addr":"0x20834","approxTokens":240,"blocks":13,"hardReasons":[],"name":"clamp_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
+{"addr":"0x20834","approxTokens":240,"blocks":13,"hardReasons":[],"name":"clamp_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x208b0 difference
 -- decompile
@@ -2209,7 +2209,7 @@ fn difference @ 0x208b0 (size 152)
   blk21 @ 0x20944:
     br 0x20908
 -- card
-{"addr":"0x208b0","approxTokens":240,"blocks":22,"hardReasons":[],"name":"difference","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x208b0","approxTokens":240,"blocks":22,"hardReasons":[],"name":"difference","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x20948 widen_bytes
 -- decompile
@@ -2348,7 +2348,7 @@ fn widen_bytes @ 0x20948 (size 152)
   blk18 @ 0x209d4:
     ret #0x0
 -- card
-{"addr":"0x20948","approxTokens":240,"blocks":19,"hardReasons":[],"name":"widen_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x20948","approxTokens":240,"blocks":19,"hardReasons":[],"name":"widen_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x209e0 widen_signed
 -- decompile
@@ -2459,7 +2459,7 @@ fn widen_signed @ 0x209e0 (size 132)
   blk12 @ 0x20a58:
     ret #0x0
 -- card
-{"addr":"0x209e0","approxTokens":240,"blocks":13,"hardReasons":[],"name":"widen_signed","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":132,"unsupported":0}
+{"addr":"0x209e0","approxTokens":240,"blocks":13,"hardReasons":[],"name":"widen_signed","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":132,"unsupported":0}
 
 == 0x20a64 narrow_words
 -- decompile
@@ -2559,7 +2559,7 @@ fn narrow_words @ 0x20a64 (size 104)
   blk12 @ 0x20ac4:
     ret #0x0
 -- card
-{"addr":"0x20a64","approxTokens":240,"blocks":13,"hardReasons":[],"name":"narrow_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
+{"addr":"0x20a64","approxTokens":240,"blocks":13,"hardReasons":[],"name":"narrow_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
 
 == 0x20acc high_halves
 -- decompile
@@ -2659,7 +2659,7 @@ fn high_halves @ 0x20acc (size 104)
   blk12 @ 0x20b2c:
     ret #0x0
 -- card
-{"addr":"0x20acc","approxTokens":240,"blocks":13,"hardReasons":[],"name":"high_halves","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
+{"addr":"0x20acc","approxTokens":240,"blocks":13,"hardReasons":[],"name":"high_halves","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
 
 == 0x20b34 shift_right
 -- decompile
@@ -2767,7 +2767,7 @@ fn shift_right @ 0x20b34 (size 128)
   blk14 @ 0x20bac:
     ret #0x0
 -- card
-{"addr":"0x20b34","approxTokens":240,"blocks":15,"hardReasons":[],"name":"shift_right","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
+{"addr":"0x20b34","approxTokens":240,"blocks":15,"hardReasons":[],"name":"shift_right","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
 
 == 0x20bb4 shift_accumulate
 -- decompile
@@ -2905,7 +2905,7 @@ fn shift_accumulate @ 0x20bb4 (size 140)
   blk18 @ 0x20c38:
     ret #0x0
 -- card
-{"addr":"0x20bb4","approxTokens":240,"blocks":19,"hardReasons":[],"name":"shift_accumulate","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}
+{"addr":"0x20bb4","approxTokens":240,"blocks":19,"hardReasons":[],"name":"shift_accumulate","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}
 
 == 0x20c40 shift_by
 -- decompile
@@ -3056,7 +3056,7 @@ fn shift_by @ 0x20c40 (size 160)
   blk19 @ 0x20cdc:
     br 0x20c98
 -- card
-{"addr":"0x20c40","approxTokens":240,"blocks":20,"hardReasons":[],"name":"shift_by","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}
+{"addr":"0x20c40","approxTokens":240,"blocks":20,"hardReasons":[],"name":"shift_by","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}
 
 == 0x20ce0 insert_bits
 -- decompile
@@ -3209,7 +3209,7 @@ fn insert_bits @ 0x20ce0 (size 152)
   blk19 @ 0x20d74:
     br 0x20d38
 -- card
-{"addr":"0x20ce0","approxTokens":240,"blocks":20,"hardReasons":[],"name":"insert_bits","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x20ce0","approxTokens":240,"blocks":20,"hardReasons":[],"name":"insert_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x20d78 sum_words
 -- decompile
@@ -3313,7 +3313,7 @@ fn sum_words @ 0x20d78 (size 124)
   blk13 @ 0x20de8:
     ret #0x0
 -- card
-{"addr":"0x20d78","approxTokens":240,"blocks":14,"hardReasons":[],"name":"sum_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
+{"addr":"0x20d78","approxTokens":240,"blocks":14,"hardReasons":[],"name":"sum_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x20df4 sum_bytes
 -- decompile
@@ -3435,7 +3435,7 @@ fn sum_bytes @ 0x20df4 (size 156)
   blk14 @ 0x20e80:
     ret v4
 -- card
-{"addr":"0x20df4","approxTokens":240,"blocks":15,"hardReasons":[],"name":"sum_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":156,"unsupported":0}
+{"addr":"0x20df4","approxTokens":240,"blocks":15,"hardReasons":[],"name":"sum_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":156,"unsupported":0}
 
 == 0x20e90 dot
 -- decompile
@@ -3556,7 +3556,7 @@ fn dot @ 0x20e90 (size 140)
   blk14 @ 0x20f10:
     ret v4
 -- card
-{"addr":"0x20e90","approxTokens":240,"blocks":15,"hardReasons":[],"name":"dot","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}
+{"addr":"0x20e90","approxTokens":240,"blocks":15,"hardReasons":[],"name":"dot","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}
 
 == 0x20f1c max_words
 -- decompile
@@ -3671,7 +3671,7 @@ fn max_words @ 0x20f1c (size 128)
   blk15 @ 0x20f94:
     ret v1
 -- card
-{"addr":"0x20f1c","approxTokens":240,"blocks":16,"hardReasons":[],"name":"max_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
+{"addr":"0x20f1c","approxTokens":240,"blocks":16,"hardReasons":[],"name":"max_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
 
 == 0x20f9c count_equal
 -- decompile
@@ -3807,7 +3807,7 @@ fn count_equal @ 0x20f9c (size 148)
   blk16 @ 0x21024:
     ret v4
 -- card
-{"addr":"0x20f9c","approxTokens":240,"blocks":17,"hardReasons":[],"name":"count_equal","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
+{"addr":"0x20f9c","approxTokens":240,"blocks":17,"hardReasons":[],"name":"count_equal","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x21030 compare_masks
 -- decompile
@@ -3968,7 +3968,7 @@ fn compare_masks @ 0x21030 (size 156)
   blk21 @ 0x210c8:
     br 0x2108c
 -- card
-{"addr":"0x21030","approxTokens":240,"blocks":22,"hardReasons":[],"name":"compare_masks","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":156,"unsupported":0}
+{"addr":"0x21030","approxTokens":240,"blocks":22,"hardReasons":[],"name":"compare_masks","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":156,"unsupported":0}
 
 == 0x210cc test_bits
 -- decompile
@@ -4131,7 +4131,7 @@ fn test_bits @ 0x210cc (size 152)
   blk21 @ 0x21160:
     br 0x21124
 -- card
-{"addr":"0x210cc","approxTokens":240,"blocks":22,"hardReasons":[],"name":"test_bits","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x210cc","approxTokens":240,"blocks":22,"hardReasons":[],"name":"test_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x21164 blend
 -- decompile
@@ -4311,7 +4311,7 @@ fn blend @ 0x21164 (size 200)
   blk21 @ 0x21228:
     br 0x211d8
 -- card
-{"addr":"0x21164","approxTokens":240,"blocks":22,"hardReasons":[],"name":"blend","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":200,"unsupported":0}
+{"addr":"0x21164","approxTokens":240,"blocks":22,"hardReasons":[],"name":"blend","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":200,"unsupported":0}
 
 == 0x2122c count_bits
 -- decompile
@@ -4424,7 +4424,7 @@ fn count_bits @ 0x2122c (size 152)
   blk14 @ 0x212bc:
     ret #0x0
 -- card
-{"addr":"0x2122c","approxTokens":240,"blocks":15,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x2122c","approxTokens":240,"blocks":15,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x212c4 leading_zeros
 -- decompile
@@ -4537,7 +4537,7 @@ fn leading_zeros @ 0x212c4 (size 120)
   blk14 @ 0x21334:
     ret #0x0
 -- card
-{"addr":"0x212c4","approxTokens":240,"blocks":15,"hardReasons":[],"name":"leading_zeros","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
+{"addr":"0x212c4","approxTokens":240,"blocks":15,"hardReasons":[],"name":"leading_zeros","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 
 == 0x2133c reverse_words
 -- decompile
@@ -4668,7 +4668,7 @@ fn reverse_words @ 0x2133c (size 140)
   blk18 @ 0x213c0:
     ret #0x0
 -- card
-{"addr":"0x2133c","approxTokens":240,"blocks":19,"hardReasons":[],"name":"reverse_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}
+{"addr":"0x2133c","approxTokens":240,"blocks":19,"hardReasons":[],"name":"reverse_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}
 
 == 0x213c8 swap_bytes
 -- decompile
@@ -4708,7 +4708,7 @@ fn swap_bytes @ 0x213c8 (size 32)
   blk4 @ 0x213e4:
     ret #0x0
 -- card
-{"addr":"0x213c8","approxTokens":144,"blocks":5,"hardReasons":[],"name":"swap_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
+{"addr":"0x213c8","approxTokens":144,"blocks":5,"hardReasons":[],"name":"swap_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x213e8 interleave
 -- decompile
@@ -4899,7 +4899,7 @@ fn interleave @ 0x213e8 (size 200)
   blk25 @ 0x214ac:
     br 0x21474
 -- card
-{"addr":"0x213e8","approxTokens":240,"blocks":26,"hardReasons":[],"name":"interleave","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":200,"unsupported":0}
+{"addr":"0x213e8","approxTokens":240,"blocks":26,"hardReasons":[],"name":"interleave","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":200,"unsupported":0}
 
 == 0x214b0 deinterleave
 -- decompile
@@ -5097,7 +5097,7 @@ fn deinterleave @ 0x214b0 (size 232)
   blk31 @ 0x21594:
     br 0x2155c
 -- card
-{"addr":"0x214b0","approxTokens":240,"blocks":32,"hardReasons":[],"name":"deinterleave","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":232,"unsupported":0}
+{"addr":"0x214b0","approxTokens":240,"blocks":32,"hardReasons":[],"name":"deinterleave","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":232,"unsupported":0}
 
 == 0x21598 gather_rgb
 -- decompile
@@ -5243,7 +5243,7 @@ fn gather_rgb @ 0x21598 (size 192)
   blk18 @ 0x21650:
     ret #0x0
 -- card
-{"addr":"0x21598","approxTokens":240,"blocks":19,"hardReasons":[],"name":"gather_rgb","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":192,"unsupported":0}
+{"addr":"0x21598","approxTokens":240,"blocks":19,"hardReasons":[],"name":"gather_rgb","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":192,"unsupported":0}
 
 == 0x21658 fill_words
 -- decompile
@@ -5327,7 +5327,7 @@ fn fill_words @ 0x21658 (size 88)
   blk12 @ 0x216a8:
     ret #0x0
 -- card
-{"addr":"0x21658","approxTokens":228,"blocks":13,"hardReasons":[],"name":"fill_words","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
+{"addr":"0x21658","approxTokens":228,"blocks":13,"hardReasons":[],"name":"fill_words","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x216b0 widening_multiply
 -- decompile
@@ -5440,7 +5440,7 @@ fn widening_multiply @ 0x216b0 (size 124)
   blk12 @ 0x21724:
     ret #0x0
 -- card
-{"addr":"0x216b0","approxTokens":240,"blocks":13,"hardReasons":[],"name":"widening_multiply","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
+{"addr":"0x216b0","approxTokens":240,"blocks":13,"hardReasons":[],"name":"widening_multiply","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x2172c sum_longs
 -- decompile
@@ -5561,7 +5561,7 @@ fn sum_longs @ 0x2172c (size 152)
   blk15 @ 0x217b8:
     ret (v3 | (v2 << #0x20))
 -- card
-{"addr":"0x2172c","approxTokens":240,"blocks":16,"hardReasons":[],"name":"sum_longs","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
+{"addr":"0x2172c","approxTokens":240,"blocks":16,"hardReasons":[],"name":"sum_longs","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x217c4 to_float
 -- decompile
@@ -5666,7 +5666,7 @@ fn to_float @ 0x217c4 (size 112)
   blk12 @ 0x2182c:
     ret #0x0
 -- card
-{"addr":"0x217c4","approxTokens":240,"blocks":13,"hardReasons":[],"name":"to_float","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
+{"addr":"0x217c4","approxTokens":240,"blocks":13,"hardReasons":[],"name":"to_float","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
 
 == 0x21834 from_float
 -- decompile
@@ -5771,7 +5771,7 @@ fn from_float @ 0x21834 (size 112)
   blk12 @ 0x2189c:
     ret #0x0
 -- card
-{"addr":"0x21834","approxTokens":240,"blocks":13,"hardReasons":[],"name":"from_float","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
+{"addr":"0x21834","approxTokens":240,"blocks":13,"hardReasons":[],"name":"from_float","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
 
 == 0x218a4 fixed_point
 -- decompile
@@ -5876,7 +5876,7 @@ fn fixed_point @ 0x218a4 (size 124)
   blk12 @ 0x21914:
     ret #0x0
 -- card
-{"addr":"0x218a4","approxTokens":240,"blocks":13,"hardReasons":[],"name":"fixed_point","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
+{"addr":"0x218a4","approxTokens":240,"blocks":13,"hardReasons":[],"name":"fixed_point","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x21920 saxpy
 -- decompile
@@ -6194,7 +6194,7 @@ fn saxpy @ 0x21920 (size 232)
   blk25 @ 0x21a04:
     br 0x219b4
 -- card
-{"addr":"0x21920","approxTokens":240,"blocks":26,"hardReasons":[],"name":"saxpy","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":232,"unsupported":1}
+{"addr":"0x21920","approxTokens":240,"blocks":26,"hardReasons":[],"name":"saxpy","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":232,"unsupported":1}
 
 == 0x21a08 float_max
 -- decompile
@@ -6389,7 +6389,7 @@ fn float_max @ 0x21a08 (size 148)
   blk19 @ 0x21a98:
     br 0x21a5c
 -- card
-{"addr":"0x21a08","approxTokens":240,"blocks":20,"hardReasons":[],"name":"float_max","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
+{"addr":"0x21a08","approxTokens":240,"blocks":20,"hardReasons":[],"name":"float_max","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x21a9c float_abs
 -- decompile
@@ -6502,7 +6502,7 @@ fn float_abs @ 0x21a9c (size 120)
   blk14 @ 0x21b0c:
     ret #0x0
 -- card
-{"addr":"0x21a9c","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_abs","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
+{"addr":"0x21a9c","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_abs","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 
 == 0x21b14 float_sum
 -- decompile
@@ -6672,7 +6672,7 @@ fn float_sum @ 0x21b14 (size 116)
   blk14 @ 0x21b80:
     ret v11
 -- card
-{"addr":"0x21b14","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_sum","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":1}
+{"addr":"0x21b14","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":1}
 
 == 0x21b88 float_equal
 -- decompile
@@ -6811,7 +6811,7 @@ fn float_equal @ 0x21b88 (size 144)
   blk14 @ 0x21c10:
     ret #0x0
 -- card
-{"addr":"0x21b88","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_equal","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":144,"unsupported":0}
+{"addr":"0x21b88","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_equal","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":144,"unsupported":0}
 
 == 0x21c18 copy_block
 -- decompile
@@ -6852,4 +6852,4 @@ fn copy_block @ 0x21c18 (size 20)
     store64(v5, ((v6 + #0x8) & #0xffffffff))
     ret #0x0
 -- card
-{"addr":"0x21c18","approxTokens":126,"blocks":1,"hardReasons":[],"name":"copy_block","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+{"addr":"0x21c18","approxTokens":126,"blocks":1,"hardReasons":[],"name":"copy_block","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}

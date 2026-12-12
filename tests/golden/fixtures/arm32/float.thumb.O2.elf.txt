@@ -1,9 +1,9 @@
 # arm32/float.thumb.O2.elf: elf arm32 no entry, 5 functions, 0 lift failures, 5 unsupported, 1 gotos
-0x20104 206 average symtab,dwarf
-0x201d4 28 lerp symtab,dwarf
-0x201f0 8 truncate_to_int symtab,dwarf
-0x201f8 16 widen symtab,dwarf
-0x20208 50 compare_doubles symtab,dwarf
+0x20104 206 average symtab,dwarf,unwind
+0x201d4 28 lerp symtab,dwarf,unwind
+0x201f0 8 truncate_to_int symtab,dwarf,unwind
+0x201f8 16 widen symtab,dwarf,unwind
+0x20208 50 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
 
@@ -209,7 +209,7 @@ fn average @ 0x20104 (size 206)
   blk20 @ 0x201cc:
     ret v45
 -- card
-{"addr":"0x20104","approxTokens":240,"blocks":21,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":206,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };"],"unsupported":1}
+{"addr":"0x20104","approxTokens":240,"blocks":21,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":206,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };"],"unsupported":1}
 
 == 0x201d4 lerp
 -- decompile
@@ -270,7 +270,7 @@ fn lerp @ 0x201d4 (size 28)
     v15 = load32((sp + #0xfffffffffffffff8))
     ret v12
 -- card
-{"addr":"0x201d4","approxTokens":162,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":1}
+{"addr":"0x201d4","approxTokens":162,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":1}
 
 == 0x201f0 truncate_to_int
 -- decompile
@@ -308,7 +308,7 @@ fn truncate_to_int @ 0x201f0 (size 8)
     v3 = load32((sp + #0xfffffffffffffff8))
     ret v2
 -- card
-{"addr":"0x201f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":1}
+{"addr":"0x201f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":1}
 
 == 0x201f8 widen
 -- decompile
@@ -347,7 +347,7 @@ fn widen @ 0x201f8 (size 16)
     v8 = load32((sp + #0xfffffffffffffff8))
     ret v7
 -- card
-{"addr":"0x201f8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":1}
+{"addr":"0x201f8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":1}
 
 == 0x20208 compare_doubles
 -- decompile
@@ -427,4 +427,4 @@ fn compare_doubles @ 0x20208 (size 50)
   blk4 @ 0x20234:
     ret v7
 -- card
-{"addr":"0x20208","approxTokens":216,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":1}
+{"addr":"0x20208","approxTokens":216,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":1}

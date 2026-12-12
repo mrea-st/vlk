@@ -1,5 +1,5 @@
 # arm32be/switch_jumptable.thumb.O0.elf: elf arm32 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
-0x20104 480 d7 symtab,dwarf
+0x20104 480 d7 symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
 
@@ -273,4 +273,4 @@ fn d7 @ 0x20104 (size 480)
   blk74 @ 0x202d6:
     ret load32(#0x302e4)
 -- card
-{"addr":"0x20104","approxTokens":240,"blocks":75,"hardReasons":[],"name":"d7","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":480,"unsupported":0}
+{"addr":"0x20104","approxTokens":240,"blocks":75,"hardReasons":[],"name":"d7","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":480,"unsupported":0}

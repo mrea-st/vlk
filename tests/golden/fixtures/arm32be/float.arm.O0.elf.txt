@@ -1,9 +1,9 @@
 # arm32be/float.arm.O0.elf: elf arm32 no entry, 5 functions, 0 lift failures, 5 unsupported, 0 gotos
-0x20108 168 average symtab,dwarf
-0x201b0 56 lerp symtab,dwarf
-0x201e8 36 truncate_to_int symtab,dwarf
-0x2020c 40 widen symtab,dwarf
-0x20234 104 compare_doubles symtab,dwarf
+0x20108 168 average symtab,dwarf,unwind
+0x201b0 56 lerp symtab,dwarf,unwind
+0x201e8 36 truncate_to_int symtab,dwarf,unwind
+0x2020c 40 widen symtab,dwarf,unwind
+0x20234 104 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
 
@@ -90,7 +90,7 @@ fn average @ 0x20108 (size 168)
   blk8 @ 0x2019c:
     ret v3
 -- card
-{"addr":"0x20108","approxTokens":240,"blocks":9,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":1}
+{"addr":"0x20108","approxTokens":240,"blocks":9,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":1}
 
 == 0x201b0 lerp
 -- decompile
@@ -138,7 +138,7 @@ fn lerp @ 0x201b0 (size 56)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret r0
 -- card
-{"addr":"0x201b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":1}
+{"addr":"0x201b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":1}
 
 == 0x201e8 truncate_to_int
 -- decompile
@@ -176,7 +176,7 @@ fn truncate_to_int @ 0x201e8 (size 36)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret v3
 -- card
-{"addr":"0x201e8","approxTokens":150,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":1}
+{"addr":"0x201e8","approxTokens":150,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":1}
 
 == 0x2020c widen
 -- decompile
@@ -213,7 +213,7 @@ fn widen @ 0x2020c (size 40)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret r0
 -- card
-{"addr":"0x2020c","approxTokens":156,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":1}
+{"addr":"0x2020c","approxTokens":156,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":1}
 
 == 0x20234 compare_doubles
 -- decompile
@@ -287,4 +287,4 @@ fn compare_doubles @ 0x20234 (size 104)
   blk8 @ 0x20290:
     ret load32((sp + #0xffffffffffffffe4))
 -- card
-{"addr":"0x20234","approxTokens":240,"blocks":9,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":1}
+{"addr":"0x20234","approxTokens":240,"blocks":9,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":1}

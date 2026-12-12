@@ -869,6 +869,7 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
         );
     }
     image.add_unwind_functions();
+    image.add_arm_exception_index_functions();
     macho::add_functions(file, image);
     objc::read(image);
     image.exception_handlers = seh::read(image);
@@ -1075,6 +1076,100 @@ impl Image {
                 self.functions.remove(&frame.start);
                 self.fragments.insert(frame.start, frame.size);
             }
+        }
+    }
+
+    /// Adds the functions the ARM exception index lists, each entry's first
+    /// word a 31-bit offset from itself to a function's start. The index does
+    /// not tell the instruction set. Where no symbol places code in one, a
+    /// function is ARM by the share of its words that carry the condition
+    /// "always", which nearly every ARM instruction does and Thumb code read
+    /// as words seldom does: over three quarters is ARM, under a fifth Thumb,
+    /// and a share between, as literal pools and conditional code leave in
+    /// short functions, goes by the share over all of them.
+    fn add_arm_exception_index_functions(&mut self) {
+        if self.isa != Isa::Arm32 {
+            return;
+        }
+        let Some(index) = self
+            .sections
+            .iter()
+            .find(|section| section.name == ".ARM.exidx")
+        else {
+            return;
+        };
+        let Some(bytes) = self.read_vaddr(index.vaddr, index.size) else {
+            return;
+        };
+        let big = self.byte_order == Some(object::Endianness::Big);
+        let word = |bytes: [u8; 4], big: bool| {
+            if big {
+                u32::from_be_bytes(bytes)
+            } else {
+                u32::from_le_bytes(bytes)
+            }
+        };
+        let mut starts: Vec<u64> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(entry, bytes)| {
+                let first = [bytes[0], bytes[1], bytes[2], bytes[3]];
+                let offset = i64::from(((word(first, big) << 1) as i32) >> 1);
+                (index.vaddr + entry as u64 * 8).wrapping_add_signed(offset) & !1
+            })
+            .filter(|start| {
+                self.section_at(*start).is_some_and(|section| {
+                    section.executable && *start < section.vaddr + section.size
+                })
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        if self.arm_modes.is_empty() {
+            // Instructions may be stored in either byte order in a big-endian image.
+            let shares: Vec<(usize, usize)> = starts
+                .iter()
+                .enumerate()
+                .map(|(position, &start)| {
+                    let end = starts.get(position + 1).copied().unwrap_or_else(|| {
+                        self.section_at(start)
+                            .map_or(start, |section| section.vaddr + section.size)
+                    });
+                    let code = self.read_vaddr(start, end - start).unwrap_or_default();
+                    let always = [false, true]
+                        .into_iter()
+                        .map(|big| {
+                            code.as_chunks::<4>()
+                                .0
+                                .iter()
+                                .filter(|bytes| word(**bytes, big) >> 28 == 0xe)
+                                .count()
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    (always, code.len() / 4)
+                })
+                .collect();
+            let (always, words) = shares
+                .iter()
+                .fold((0, 0), |(a, w), (always, words)| (a + always, w + words));
+            let arm_overall = always * 8 >= words * 3;
+            for (&start, &(always, words)) in starts.iter().zip(&shares) {
+                let arm = if always * 4 > words * 3 {
+                    true
+                } else if always * 5 < words {
+                    false
+                } else {
+                    arm_overall
+                };
+                self.arm_modes
+                    .insert(start, if arm { ArmMode::Arm } else { ArmMode::Thumb });
+            }
+        }
+        for start in starts {
+            upsert(&mut self.functions, start, None, None, NameSource::Unwind);
         }
     }
 

@@ -1,5 +1,5 @@
 # arm32be/switch_value_table.arm.O2.elf: elf arm32 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
-0x200ec 32 dispatch symtab,dwarf
+0x200ec 32 dispatch symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
 /* end vlk prelude */
@@ -49,4 +49,4 @@ fn dispatch @ 0x200ec (size 32)
   blk6 @ 0x20104:
     ret v2
 -- card
-{"addr":"0x200ec","approxTokens":138,"blocks":7,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
+{"addr":"0x200ec","approxTokens":138,"blocks":7,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

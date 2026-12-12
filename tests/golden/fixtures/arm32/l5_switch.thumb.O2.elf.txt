@@ -1,22 +1,22 @@
 # arm32/l5_switch.thumb.O2.elf: elf arm32 no entry, 18 functions, 0 lift failures, 0 unsupported, 0 gotos
-0x2018c 172 dense symtab,dwarf
-0x20238 16 c0 symtab,dwarf
-0x20248 18 c1 symtab,dwarf
-0x2025c 16 c2 symtab,dwarf
-0x2026c 18 c3 symtab,dwarf
-0x20280 16 c4 symtab,dwarf
-0x20290 18 c5 symtab,dwarf
-0x202a4 16 c6 symtab,dwarf
-0x202b4 18 c7 symtab,dwarf
-0x202c8 16 c8 symtab,dwarf
-0x202d8 18 c9 symtab,dwarf
-0x202ec 16 c10 symtab,dwarf
-0x202fc 18 c11 symtab,dwarf
-0x20310 16 c12 symtab,dwarf
-0x20320 18 c13 symtab,dwarf
-0x20334 16 c14 symtab,dwarf
-0x20344 18 c15 symtab,dwarf
-0x20358 32 sparse symtab,dwarf
+0x2018c 172 dense symtab,dwarf,unwind
+0x20238 16 c0 symtab,dwarf,unwind
+0x20248 18 c1 symtab,dwarf,unwind
+0x2025c 16 c2 symtab,dwarf,unwind
+0x2026c 18 c3 symtab,dwarf,unwind
+0x20280 16 c4 symtab,dwarf,unwind
+0x20290 18 c5 symtab,dwarf,unwind
+0x202a4 16 c6 symtab,dwarf,unwind
+0x202b4 18 c7 symtab,dwarf,unwind
+0x202c8 16 c8 symtab,dwarf,unwind
+0x202d8 18 c9 symtab,dwarf,unwind
+0x202ec 16 c10 symtab,dwarf,unwind
+0x202fc 18 c11 symtab,dwarf,unwind
+0x20310 16 c12 symtab,dwarf,unwind
+0x20320 18 c13 symtab,dwarf,unwind
+0x20334 16 c14 symtab,dwarf,unwind
+0x20344 18 c15 symtab,dwarf,unwind
+0x20358 32 sparse symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
 
@@ -168,7 +168,7 @@ fn dense @ 0x2018c (size 172)
     store32(#0x0, #0x30378)
     ret load32(#0x30378)
 -- card
-{"addr":"0x2018c","approxTokens":240,"blocks":20,"hardReasons":[],"name":"dense","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":172,"unsupported":0}
+{"addr":"0x2018c","approxTokens":240,"blocks":20,"hardReasons":[],"name":"dense","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":172,"unsupported":0}
 
 == 0x20238 c0
 -- decompile
@@ -187,7 +187,7 @@ fn c0 @ 0x20238 (size 16)
     store32((load32(#0x30378) + #0xb), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20238","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c0","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x20238","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c0","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20248 c1
 -- decompile
@@ -206,7 +206,7 @@ fn c1 @ 0x20248 (size 18)
     store32((load32(#0x30378) ^ #0x12), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20248","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c1","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x20248","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c1","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x2025c c2
 -- decompile
@@ -225,7 +225,7 @@ fn c2 @ 0x2025c (size 16)
     store32((load32(#0x30378) - #0x19), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x2025c","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c2","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x2025c","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c2","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x2026c c3
 -- decompile
@@ -244,7 +244,7 @@ fn c3 @ 0x2026c (size 18)
     store32((load32(#0x30378) | #0x20), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x2026c","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x2026c","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x20280 c4
 -- decompile
@@ -263,7 +263,7 @@ fn c4 @ 0x20280 (size 16)
     store32((load32(#0x30378) + #0x27), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20280","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c4","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x20280","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c4","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20290 c5
 -- decompile
@@ -282,7 +282,7 @@ fn c5 @ 0x20290 (size 18)
     store32((load32(#0x30378) ^ #0x2e), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20290","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c5","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x20290","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c5","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x202a4 c6
 -- decompile
@@ -301,7 +301,7 @@ fn c6 @ 0x202a4 (size 16)
     store32((load32(#0x30378) - #0x35), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x202a4","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c6","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x202a4","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c6","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x202b4 c7
 -- decompile
@@ -320,7 +320,7 @@ fn c7 @ 0x202b4 (size 18)
     store32((load32(#0x30378) | #0x3c), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x202b4","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c7","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x202b4","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c7","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x202c8 c8
 -- decompile
@@ -339,7 +339,7 @@ fn c8 @ 0x202c8 (size 16)
     store32((load32(#0x30378) + #0x43), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x202c8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c8","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x202c8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c8","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x202d8 c9
 -- decompile
@@ -358,7 +358,7 @@ fn c9 @ 0x202d8 (size 18)
     store32((load32(#0x30378) ^ #0x4a), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x202d8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c9","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x202d8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x202ec c10
 -- decompile
@@ -377,7 +377,7 @@ fn c10 @ 0x202ec (size 16)
     store32((load32(#0x30378) - #0x51), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x202ec","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x202ec","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x202fc c11
 -- decompile
@@ -396,7 +396,7 @@ fn c11 @ 0x202fc (size 18)
     store32((load32(#0x30378) | #0x58), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x202fc","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c11","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x202fc","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c11","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x20310 c12
 -- decompile
@@ -415,7 +415,7 @@ fn c12 @ 0x20310 (size 16)
     store32((load32(#0x30378) + #0x5f), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20310","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c12","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x20310","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c12","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20320 c13
 -- decompile
@@ -434,7 +434,7 @@ fn c13 @ 0x20320 (size 18)
     store32((load32(#0x30378) ^ #0x66), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20320","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c13","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x20320","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c13","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x20334 c14
 -- decompile
@@ -453,7 +453,7 @@ fn c14 @ 0x20334 (size 16)
     store32((load32(#0x30378) - #0x6d), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20334","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c14","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+{"addr":"0x20334","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c14","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20344 c15
 -- decompile
@@ -472,7 +472,7 @@ fn c15 @ 0x20344 (size 18)
     store32((load32(#0x30378) | #0x74), #0x30378)
     ret #0x0
 -- card
-{"addr":"0x20344","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c15","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
+{"addr":"0x20344","approxTokens":132,"blocks":1,"hardReasons":[],"name":"c15","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x20358 sparse
 -- decompile
@@ -544,4 +544,4 @@ fn sparse @ 0x20358 (size 32)
   blk12 @ 0x20376:
     ret r0
 -- card
-{"addr":"0x20358","approxTokens":174,"blocks":13,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
+{"addr":"0x20358","approxTokens":174,"blocks":13,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

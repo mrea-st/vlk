@@ -631,3 +631,33 @@ fn windows_and_ios_thumb_code_decompiles_like_the_elf_build() {
         );
     }
 }
+
+#[test]
+fn stripped_code_is_found_from_the_exception_index_in_its_mode() {
+    for (stripped, original) in [
+        ("calls.arm.O2.stripped.elf", "arm32/calls.arm.O2.elf"),
+        ("calls.thumb.O2.stripped.elf", "arm32/calls.thumb.O2.elf"),
+        ("calls.arm.O2.be.stripped.elf", "arm32be/calls.arm.O2.elf"),
+        (
+            "calls.thumb.O2.be.stripped.elf",
+            "arm32be/calls.thumb.O2.elf",
+        ),
+    ] {
+        let stripped =
+            vlk::lift::load(&common::root().join("tests/raw_fixtures").join(stripped)).unwrap();
+        let original = vlk::lift::load(&common::fixtures_dir().join(original)).unwrap();
+        let starts: Vec<u64> = original.functions.keys().copied().collect();
+        assert!(!starts.is_empty());
+        assert_eq!(
+            stripped.functions.keys().copied().collect::<Vec<_>>(),
+            starts
+        );
+        for start in starts {
+            assert_eq!(
+                stripped.arm_mode(start),
+                original.arm_mode(start),
+                "{start:#x}"
+            );
+        }
+    }
+}

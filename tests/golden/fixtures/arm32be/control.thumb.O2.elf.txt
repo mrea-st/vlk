@@ -1,11 +1,11 @@
 # arm32be/control.thumb.O2.elf: elf arm32 no entry, 7 functions, 0 lift failures, 0 unsupported, 2 gotos
-0x20118 418 matrix_trace symtab,dwarf
-0x202bc 26 cleanup_on_error symtab,dwarf
-0x202d8 20 fallthrough symtab,dwarf
-0x202ec 46 sparse symtab,dwarf
-0x2031c 44 short_circuit symtab,dwarf
-0x20348 136 skip_negatives symtab,dwarf
-0x203d0 146 find_pair symtab,dwarf
+0x20118 418 matrix_trace symtab,dwarf,unwind
+0x202bc 26 cleanup_on_error symtab,dwarf,unwind
+0x202d8 20 fallthrough symtab,dwarf,unwind
+0x202ec 46 sparse symtab,dwarf,unwind
+0x2031c 44 short_circuit symtab,dwarf,unwind
+0x20348 136 skip_negatives symtab,dwarf,unwind
+0x203d0 146 find_pair symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdbool.h>
 #include <stdint.h>
@@ -523,7 +523,7 @@ fn matrix_trace @ 0x20118 (size 418)
   blk113 @ 0x202b6:
     ret v5
 -- card
-{"addr":"0x20118","approxTokens":240,"blocks":114,"hardReasons":[],"name":"matrix_trace","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":418,"unsupported":0}
+{"addr":"0x20118","approxTokens":240,"blocks":114,"hardReasons":[],"name":"matrix_trace","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":418,"unsupported":0}
 
 == 0x202bc cleanup_on_error
 -- decompile
@@ -561,7 +561,7 @@ fn cleanup_on_error @ 0x202bc (size 26)
   blk5 @ 0x202d4:
     ret v3
 -- card
-{"addr":"0x202bc","approxTokens":162,"blocks":6,"hardReasons":[],"name":"cleanup_on_error","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"unsupported":0}
+{"addr":"0x202bc","approxTokens":162,"blocks":6,"hardReasons":[],"name":"cleanup_on_error","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"unsupported":0}
 
 == 0x202d8 fallthrough
 -- decompile
@@ -613,7 +613,7 @@ fn fallthrough @ 0x202d8 (size 20)
   blk8 @ 0x202ea:
     ret r0
 -- card
-{"addr":"0x202d8","approxTokens":138,"blocks":9,"hardReasons":[],"name":"fallthrough","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+{"addr":"0x202d8","approxTokens":138,"blocks":9,"hardReasons":[],"name":"fallthrough","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x202ec sparse
 -- decompile
@@ -711,7 +711,7 @@ fn sparse @ 0x202ec (size 46)
   blk19 @ 0x20318:
     br 0x20302
 -- card
-{"addr":"0x202ec","approxTokens":222,"blocks":20,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"unsupported":0}
+{"addr":"0x202ec","approxTokens":222,"blocks":20,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"unsupported":0}
 
 == 0x2031c short_circuit
 -- decompile
@@ -775,7 +775,7 @@ fn short_circuit @ 0x2031c (size 44)
   blk9 @ 0x20346:
     ret v3
 -- card
-{"addr":"0x2031c","approxTokens":204,"blocks":10,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+{"addr":"0x2031c","approxTokens":204,"blocks":10,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x20348 skip_negatives
 -- decompile
@@ -905,7 +905,7 @@ fn skip_negatives @ 0x20348 (size 136)
   blk18 @ 0x203cc:
     ret v5
 -- card
-{"addr":"0x20348","approxTokens":240,"blocks":19,"hardReasons":[],"name":"skip_negatives","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };"],"unsupported":0}
+{"addr":"0x20348","approxTokens":240,"blocks":19,"hardReasons":[],"name":"skip_negatives","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };"],"unsupported":0}
 
 == 0x203d0 find_pair
 -- decompile
@@ -1046,4 +1046,4 @@ fn find_pair @ 0x203d0 (size 146)
   blk31 @ 0x2045a:
     ret #0xffffffff
 -- card
-{"addr":"0x203d0","approxTokens":240,"blocks":32,"hardReasons":[],"name":"find_pair","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":146,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"},{"offset":"0x10","size":4,"type":"uint32_t"}],"minimumSize":20,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; };"],"unsupported":0}
+{"addr":"0x203d0","approxTokens":240,"blocks":32,"hardReasons":[],"name":"find_pair","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":146,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"},{"offset":"0x10","size":4,"type":"uint32_t"}],"minimumSize":20,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; };"],"unsupported":0}

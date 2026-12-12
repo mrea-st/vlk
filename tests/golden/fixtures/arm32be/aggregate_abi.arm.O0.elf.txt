@@ -1,15 +1,15 @@
 # arm32be/aggregate_abi.arm.O0.elf: elf arm32 no entry, 11 functions, 0 lift failures, 11 unsupported, 0 gotos
-0x20134 136 abi_pair_adjust symtab,dwarf
-0x201bc 124 abi_mixed_adjust symtab,dwarf
-0x20238 56 abi_hfa1_adjust symtab,dwarf
-0x20270 76 abi_hfa2_adjust symtab,dwarf
-0x202bc 88 abi_hfa3_adjust symtab,dwarf
-0x20314 108 abi_hfa4_adjust symtab,dwarf
-0x20380 392 abi_exhaust_five symtab,dwarf
-0x20508 508 abi_exhaust_seven symtab,dwarf
-0x20704 168 abi_indirect_make symtab,dwarf
-0x207ac 392 abi_exhaust_five_aligned symtab,dwarf
-0x20934 508 abi_exhaust_seven_aligned symtab,dwarf
+0x20134 136 abi_pair_adjust symtab,dwarf,unwind
+0x201bc 124 abi_mixed_adjust symtab,dwarf,unwind
+0x20238 56 abi_hfa1_adjust symtab,dwarf,unwind
+0x20270 76 abi_hfa2_adjust symtab,dwarf,unwind
+0x202bc 88 abi_hfa3_adjust symtab,dwarf,unwind
+0x20314 108 abi_hfa4_adjust symtab,dwarf,unwind
+0x20380 392 abi_exhaust_five symtab,dwarf,unwind
+0x20508 508 abi_exhaust_seven symtab,dwarf,unwind
+0x20704 168 abi_indirect_make symtab,dwarf,unwind
+0x207ac 392 abi_exhaust_five_aligned symtab,dwarf,unwind
+0x20934 508 abi_exhaust_seven_aligned symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
 
@@ -100,7 +100,7 @@ fn abi_pair_adjust @ 0x20134 (size 136)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret v14
 -- card
-{"addr":"0x20134","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_pair_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"unsupported":1}
+{"addr":"0x20134","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_pair_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"unsupported":1}
 
 == 0x201bc abi_mixed_adjust
 -- decompile
@@ -184,7 +184,7 @@ fn abi_mixed_adjust @ 0x201bc (size 124)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret v12
 -- card
-{"accesses":["a1 +0x0:uint64_t"],"addr":"0x201bc","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_mixed_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":1}
+{"accesses":["a1 +0x0:uint64_t"],"addr":"0x201bc","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_mixed_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":1}
 
 == 0x20238 abi_hfa1_adjust
 -- decompile
@@ -229,7 +229,7 @@ fn abi_hfa1_adjust @ 0x20238 (size 56)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret r0
 -- card
-{"addr":"0x20238","approxTokens":180,"blocks":1,"hardReasons":[],"name":"abi_hfa1_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":1}
+{"addr":"0x20238","approxTokens":180,"blocks":1,"hardReasons":[],"name":"abi_hfa1_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":1}
 
 == 0x20270 abi_hfa2_adjust
 -- decompile
@@ -287,7 +287,7 @@ fn abi_hfa2_adjust @ 0x20270 (size 76)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (sp + #0xfffffffffffffff0)
 -- card
-{"addr":"0x20270","approxTokens":210,"blocks":1,"hardReasons":[],"name":"abi_hfa2_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":1}
+{"addr":"0x20270","approxTokens":210,"blocks":1,"hardReasons":[],"name":"abi_hfa2_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":1}
 
 == 0x202bc abi_hfa3_adjust
 -- decompile
@@ -351,7 +351,7 @@ fn abi_hfa3_adjust @ 0x202bc (size 88)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (sp + #0xfffffffffffffff0)
 -- card
-{"addr":"0x202bc","approxTokens":228,"blocks":1,"hardReasons":[],"name":"abi_hfa3_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":1}
+{"addr":"0x202bc","approxTokens":228,"blocks":1,"hardReasons":[],"name":"abi_hfa3_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":1}
 
 == 0x20314 abi_hfa4_adjust
 -- decompile
@@ -427,7 +427,7 @@ fn abi_hfa4_adjust @ 0x20314 (size 108)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (sp + #0xfffffffffffffff0)
 -- card
-{"addr":"0x20314","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_hfa4_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":1}
+{"addr":"0x20314","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_hfa4_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":1}
 
 == 0x20380 abi_exhaust_five
 -- decompile
@@ -642,7 +642,7 @@ fn abi_exhaust_five @ 0x20380 (size 392)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (v62 | (v64 << #0x20))
 -- card
-{"addr":"0x20380","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":392,"unsupported":1}
+{"addr":"0x20380","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":392,"unsupported":1}
 
 == 0x20508 abi_exhaust_seven
 -- decompile
@@ -902,7 +902,7 @@ fn abi_exhaust_seven @ 0x20508 (size 508)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (v76 | (v78 << #0x20))
 -- card
-{"addr":"0x20508","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":508,"unsupported":1}
+{"addr":"0x20508","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":508,"unsupported":1}
 
 == 0x20704 abi_indirect_make
 -- decompile
@@ -994,7 +994,7 @@ fn abi_indirect_make @ 0x20704 (size 168)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret v17
 -- card
-{"addr":"0x20704","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_indirect_make","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":1}
+{"addr":"0x20704","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_indirect_make","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":1}
 
 == 0x207ac abi_exhaust_five_aligned
 -- decompile
@@ -1209,7 +1209,7 @@ fn abi_exhaust_five_aligned @ 0x207ac (size 392)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (v62 | (v64 << #0x20))
 -- card
-{"addr":"0x207ac","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five_aligned","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":392,"unsupported":1}
+{"addr":"0x207ac","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five_aligned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":392,"unsupported":1}
 
 == 0x20934 abi_exhaust_seven_aligned
 -- decompile
@@ -1469,4 +1469,4 @@ fn abi_exhaust_seven_aligned @ 0x20934 (size 508)
     r11 = load32((sp + #0xfffffffffffffff8))
     ret (v76 | (v78 << #0x20))
 -- card
-{"addr":"0x20934","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven_aligned","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":508,"unsupported":1}
+{"addr":"0x20934","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven_aligned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":508,"unsupported":1}
