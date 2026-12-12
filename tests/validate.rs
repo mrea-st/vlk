@@ -497,7 +497,7 @@ fn check_one(
 
 /// The fixtures of shard `index` of `count`, by the seconds a run without kept answers
 /// took on each, from the progress lines ("N/M fixture: …, Ss of Ts"); one not listed
-/// counts as a second. A fixture listed with another whose checks it repeats runs
+/// counts as the median of those listed. A fixture listed with another whose checks it repeats runs
 /// right after that one in its shard, finding the answers kept, and is listed with the
 /// seconds of such a run. Each fixture with those repeating it goes, largest first, to
 /// the shard with the least work so far.
@@ -520,7 +520,16 @@ fn shard_fixtures(
             .unwrap_or(own);
         units.entry(first).or_default().push(fixture);
     }
-    let cost = |fixture: &std::path::Path| table.seconds.get(&name(fixture)).copied().unwrap_or(1);
+    let mut known: Vec<u64> = table.seconds.values().copied().collect();
+    known.sort_unstable();
+    let unknown = known.get(known.len() / 2).copied().unwrap_or(1);
+    let cost = |fixture: &std::path::Path| {
+        table
+            .seconds
+            .get(&name(fixture))
+            .copied()
+            .unwrap_or(unknown)
+    };
     let mut order: Vec<_> = units.iter().collect();
     order.sort_by_key(|(_, members)| {
         std::cmp::Reverse(members.iter().map(|member| cost(member)).sum::<u64>())
