@@ -6,20 +6,22 @@ use crate::smt::validate::{expressions, registers_read, shape, unmodeled};
 use vlk_ir::ir::{Block, Expr, Stmt};
 
 /// The statements of the two sides that come from the same instruction, in
-/// order, when each statement knows its instruction and the statements of
-/// an instruction both sides keep are as many on each: a rewrite that drops
-/// a copy leaves the rest paired with what they replace.
+/// order, when the statements of an instruction both sides keep are as many
+/// on each: a rewrite that drops a copy leaves the rest paired with what they
+/// replace. Statements no instruction gave are left unpaired.
 fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt, &'a Stmt)>> {
     let groups = |stmts: &'a [Stmt]| -> Option<Vec<(u64, Vec<&'a Stmt>)>> {
         let mut groups: Vec<(u64, Vec<&'a Stmt>)> = Vec::new();
         for stmt in stmts {
-            let at = stmt.origin()?;
+            let Some(at) = stmt.origin() else {
+                continue;
+            };
             match groups.last_mut() {
                 Some((last, members)) if *last == at => members.push(stmt),
                 _ => groups.push((at, vec![stmt])),
             }
         }
-        Some(groups)
+        (!groups.is_empty()).then_some(groups)
     };
     let (old, new) = (groups(old)?, groups(new)?);
     let mut paired = Vec::new();

@@ -4793,3 +4793,34 @@ fn a_partial_write_suggests_an_equation_of_the_bits_it_keeps() {
     let kept = raw_bin(BinOp::And, r(14), high);
     assert!(found.contains(&(kept.clone(), kept)), "{found:?}");
 }
+
+#[test]
+fn statements_no_instruction_gave_leave_the_others_paired_by_instruction() {
+    let at = |stmt: Stmt, address: u64| stmt.with_origin(Some(address));
+    // A copy the rewrite drops, which no instruction gave, sits between
+    // statements both sides keep.
+    let before = vec![block(
+        0,
+        vec![
+            at(assign(10, raw_bin(BinOp::Sub, r(4), Expr::Const(2))), 0x10),
+            assign(11, r(10)),
+            at(assign(12, raw_bin(BinOp::And, r(4), r(10))), 0x12),
+            ret(r(12)),
+        ],
+    )];
+    let after = vec![block(
+        0,
+        vec![
+            at(assign(20, raw_bin(BinOp::Sub, r(5), Expr::Const(2))), 0x10),
+            at(assign(12, raw_bin(BinOp::And, r(5), r(20))), 0x12),
+            ret(r(12)),
+        ],
+    )];
+    let found = candidates(&application(before, after));
+    for (old, new) in [(10, 20), (4, 5)] {
+        assert!(
+            found.contains(&(Expr::reg(old, 64), Expr::reg(new, 64))),
+            "r{old} with r{new}: {found:?}"
+        );
+    }
+}
