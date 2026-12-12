@@ -388,10 +388,10 @@ flattened_x86_64_O2.o: 86 lines, 3 prelude lines, 13 variables, 2 casts, 0 regis
 frame_bounds_a64.o: 19 lines, 3 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 frame_bounds_x64.o: 18 lines, 3 prelude lines, 3 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 go_probe: 60202 lines, 6783 prelude lines, 13065 variables, 11165 casts, 149 registers, 0 unsigned, 18 traps, 55 gotos, 121 indirect calls
-go_probe_arm64: 66633 lines, 7206 prelude lines, 14786 variables, 16020 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
-go_probe_arm64_1_27: 80558 lines, 9109 prelude lines, 18506 variables, 19147 casts, 791 registers, 0 unsigned, 21 traps, 83 gotos, 135 indirect calls
+go_probe_arm64: 66633 lines, 7206 prelude lines, 14786 variables, 15978 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
+go_probe_arm64_1_27: 80558 lines, 9109 prelude lines, 18506 variables, 19097 casts, 791 registers, 0 unsigned, 21 traps, 83 gotos, 135 indirect calls
 go_stripped: 60133 lines, 6781 prelude lines, 13052 variables, 11159 casts, 149 registers, 0 unsigned, 18 traps, 55 gotos, 121 indirect calls
-go_stripped_arm64: 66572 lines, 7204 prelude lines, 14777 variables, 16013 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
+go_stripped_arm64: 66572 lines, 7204 prelude lines, 14777 variables, 15971 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
 i386_switch.elf: 68 lines, 13 prelude lines, 2 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 l0_arith_a64.o: 16 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 l0_arith_x64.o: 16 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls

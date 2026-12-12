@@ -1,4 +1,4 @@
-use super::expr::{Ctx, render_expr};
+use super::expr::{Ctx, render_expr, render_word};
 use vlk_ir::ir::{Expr, MachineInstruction, RegRef};
 
 fn expected_in_output(inputs: &[Expr], outputs: &[RegRef], width: u8, ctx: &Ctx<'_>) -> bool {
@@ -40,6 +40,7 @@ fn render_inner(
     tested: bool,
 ) -> String {
     let input = |index| render_expr(&inputs[index], ctx);
+    let word = |index| render_word(&inputs[index], ctx);
     let address = || match &inputs[0] {
         // Keep fixed memory addresses even when they name strings or functions.
         Expr::Const(_) | Expr::Select { .. } => input(0),
@@ -97,18 +98,18 @@ fn render_inner(
                 )
             } else if pair {
                 format!(
-                    "__asm__ volatile (\"{mnemonic} %w0, {reg}2, {reg}3, [%1]\" : \"=&r\"({}) : \"r\"((uint64_t)({})), \"r\"((uint64_t)({})), \"r\"((uint64_t)({})) : \"memory\");",
+                    "__asm__ volatile (\"{mnemonic} %w0, {reg}2, {reg}3, [%1]\" : \"=&r\"({}) : \"r\"((uint64_t)({})), \"r\"({}), \"r\"({}) : \"memory\");",
                     output(0),
                     address(),
-                    input(1),
-                    input(2)
+                    word(1),
+                    word(2)
                 )
             } else {
                 format!(
-                    "__asm__ volatile (\"{mnemonic} %w0, {reg}2, [%1]\" : \"=&r\"({}) : \"r\"((uint64_t)({})), \"r\"((uint64_t)({})) : \"memory\");",
+                    "__asm__ volatile (\"{mnemonic} %w0, {reg}2, [%1]\" : \"=&r\"({}) : \"r\"((uint64_t)({})), \"r\"({}) : \"memory\");",
                     output(0),
                     address(),
-                    input(1)
+                    word(1)
                 )
             }
         }
@@ -150,7 +151,7 @@ fn render_inner(
                 if result_single { "w" } else { "d" }
             ));
             let bound: Vec<String> = (0..inputs.len())
-                .map(|index| format!("\"r\"((uint64_t)({}))", input(index)))
+                .map(|index| format!("\"r\"({})", word(index)))
                 .collect();
             format!(
                 "__asm__ volatile (\"{template}\" : \"=&r\"({}) : {} : \"ft0\", \"ft1\", \"ft2\");",
@@ -183,13 +184,13 @@ fn render_inner(
                     output(0)
                 ),
                 (false, true) => format!(
-                    "__asm__ volatile (\"csr{name} {register:#x}, %0\" : : \"r\"((uint64_t)({})) : \"memory\");",
-                    input(0)
+                    "__asm__ volatile (\"csr{name} {register:#x}, %0\" : : \"r\"({}) : \"memory\");",
+                    word(0)
                 ),
                 (false, false) => format!(
-                    "__asm__ volatile (\"csrr{name} %0, {register:#x}, %1\" : \"=&r\"({}) : \"r\"((uint64_t)({})) : \"memory\");",
+                    "__asm__ volatile (\"csrr{name} %0, {register:#x}, %1\" : \"=&r\"({}) : \"r\"({}) : \"memory\");",
                     output(0),
-                    input(0)
+                    word(0)
                 ),
             }
         }
@@ -204,8 +205,8 @@ fn render_inner(
             );
             if write {
                 format!(
-                    "__asm__ volatile (\"msr {name}, %0\" : : \"r\"((uint64_t)({})) : \"memory\");",
-                    input(0)
+                    "__asm__ volatile (\"msr {name}, %0\" : : \"r\"({}) : \"memory\");",
+                    word(0)
                 )
             } else {
                 format!(

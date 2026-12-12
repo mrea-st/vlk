@@ -311,6 +311,16 @@ pub(crate) fn render_expr(value: &Expr, ctx: &Ctx<'_>) -> String {
     print_in(value, ctx, 64, ConstantUse::Hex).text
 }
 
+/// A whole 64-bit register's worth, as an inline assembly operand takes it.
+pub(crate) fn render_word(value: &Expr, ctx: &Ctx<'_>) -> String {
+    let printed = print_in(value, ctx, 64, ConstantUse::Hex);
+    if printed.kind == ValueKind::Integer && printed.ty.bits == 64 && printed.exact == ALL {
+        printed.text
+    } else {
+        format!("(uint64_t)({})", printed.text)
+    }
+}
+
 pub(crate) fn render_at(value: &Expr, ctx: &Ctx<'_>, bits: u32) -> String {
     print(value, ctx, bits).text
 }
