@@ -86,7 +86,7 @@ fn default_sets_agree_with_all_library_symbols() {
             }
         }
     }
-    for (library, expected) in [("zlib", 26), ("xxhash", 114)] {
+    for (library, expected) in [("zlib", 26), ("xxhash", 117)] {
         let mut correct = 0;
         for row in &measurements {
             if row["library"] == library {
