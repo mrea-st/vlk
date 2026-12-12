@@ -253,9 +253,10 @@ a time, the application is checked as a whole:
   four times the comparisons, and bounds of 8 or less decided fewer.
 - Each block is checked from entry states related by inferred invariants: equations between the
   two sides that every edge preserves. Candidates come from where paired statements differ, from
-  registers joined by copies, masks or renaming, from values kept within a mask, and from bounds
-  that branches place on compared registers. On an edge with many candidates, a few states of
-  the edge's premises are found first, with the first side's inputs guessed, and the candidates
+  registers joined by copies, masks or renaming, from values kept within a mask, from the bits a
+  partial write `r = (r & m) | x` keeps, which may agree where the written bits do not, and from
+  bounds that branches place on compared registers. On an edge with many candidates, a few states
+  of the edge's premises are found first, with the first side's inputs guessed, and the candidates
   false in them are dropped; the solver keeps the premises between these states and is sent only
   the guesses. The rest are tested together and then in halves, and those not proved are dropped;
   when a model drops some of a group, the rest of the group is tested again at once. The inference

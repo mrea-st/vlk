@@ -4676,3 +4676,78 @@ fn a_load_both_sides_split_differently_compares_its_address_alike() {
         Verdict::Proved
     );
 }
+
+#[test]
+fn a_partial_write_suggests_an_equation_of_the_bits_it_keeps() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // The low byte the loop writes last is never read before the head
+    // writes it again; the bits above it, which a narrow store reads, stay
+    // the same on both sides.
+    let high = Expr::Const(!0xff);
+    let partial = |low: Expr| {
+        assign(
+            14,
+            raw_bin(
+                BinOp::Or,
+                raw_bin(BinOp::And, r(14), high.clone()),
+                raw_bin(BinOp::And, low, Expr::Const(0xff)),
+            ),
+        )
+    };
+    let function = |last: Stmt| {
+        vec![
+            block(
+                0,
+                vec![
+                    partial(r(1)),
+                    Stmt::Store {
+                        at: None,
+                        addr: Expr::Const(0x1000),
+                        value: r(14),
+                        width: 4,
+                    },
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Eq,
+                        lhs: r(2),
+                        rhs: Expr::Const(0),
+                        target: 2,
+                    },
+                ],
+            ),
+            block(
+                1,
+                vec![last, assign(1, plus(1, 3)), assign(2, plus(2, -1)), br(0)],
+            ),
+            block(2, vec![ret(Expr::Const(0))]),
+        ]
+    };
+    // The equations alone, as the Horn clauses may find the relation too.
+    let equations = |after: Vec<Block>| {
+        let mut solver = Solver::start().expect("z3");
+        check_model(
+            &application(function(partial(r(3))), after),
+            &mut solver,
+            50_000_000,
+            1_000_000_000,
+            false,
+        )
+    };
+    assert_eq!(
+        equations(function(assign(
+            14,
+            raw_bin(BinOp::And, r(14), high.clone())
+        ))),
+        Verdict::Proved
+    );
+    assert!(not_proved(&equations(function(assign(
+        14,
+        raw_bin(BinOp::And, r(14), Expr::Const(!0x1ff))
+    )))));
+    let before = function(partial(r(3)));
+    let found = candidates(&application(before.clone(), before));
+    let kept = raw_bin(BinOp::And, r(14), high);
+    assert!(found.contains(&(kept.clone(), kept)), "{found:?}");
+}

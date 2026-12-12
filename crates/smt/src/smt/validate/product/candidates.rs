@@ -100,6 +100,28 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
         }
     }
     let mut seen: BTreeSet<String> = found.iter().map(|pair| format!("{pair:?}")).collect();
+    // A partial write keeps the register's bits under a mask, which may agree
+    // on the two sides where the bits it writes do not.
+    for stmt in application
+        .before
+        .iter()
+        .chain(&application.after)
+        .flat_map(|block| &block.stmts)
+    {
+        if let Stmt::Assign { dest, value, .. } = stmt {
+            for mask in kept_masks(value, dest.index) {
+                let kept = Expr::Bin {
+                    op: vlk_ir::ir::BinOp::And,
+                    lhs: Box::new(Expr::reg(dest.index, 64)),
+                    rhs: Box::new(Expr::Const(mask)),
+                };
+                let pair = (kept.clone(), kept);
+                if seen.insert(format!("{pair:?}")) {
+                    found.push(pair);
+                }
+            }
+        }
+    }
     // The registers a statement of the original reads and the statement in
     // its place does not.
     let mut replaced: BTreeSet<u16> = BTreeSet::new();
@@ -553,6 +575,27 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
     for child in vlk_ir::ir::visit::children(expr) {
         register_widths(child, widths);
     }
+}
+
+/// The masks `expr` reads `register` under, other than masks of low bits,
+/// whose equations the narrow widths give.
+fn kept_masks(expr: &Expr, register: u16) -> Vec<u64> {
+    let mut masks = Vec::new();
+    if let Expr::Bin {
+        op: vlk_ir::ir::BinOp::And,
+        lhs,
+        rhs,
+    } = expr
+        && let (Expr::Reg { index, width: 64 }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+        && *index == register
+        && mask & mask.wrapping_add(1) != 0
+    {
+        masks.push(*mask);
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        masks.extend(kept_masks(child, register));
+    }
+    masks
 }
 
 /// Records that only the low `bits` of `expr` matter, for each register
