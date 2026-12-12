@@ -229,8 +229,8 @@ pub fn private_frame(blocks: &[Block], sp: u16) -> Option<u16> {
     .then_some(sp)
 }
 
-/// An application the time runs out on is undecided unless proved by then: a query cut
-/// short says nothing about the rewrite.
+/// An application the time runs out on is undecided unless proved or refuted by then: a
+/// query cut short says nothing about the rewrite.
 #[must_use]
 pub fn check_measured(
     application: &Application,
@@ -250,12 +250,10 @@ pub fn check_measured(
         );
     };
     let verdict = match check_with(application, &mut solver, rlimit, bounded_rlimit) {
-        Verdict::NotProved { what, .. } | Verdict::Unknown { what, .. } if solver.expired() => {
-            Verdict::Unknown {
-                what,
-                reason: format!("time limit of {} s", seconds.unwrap_or_default()),
-            }
-        }
+        Verdict::Unknown { what, .. } if solver.expired() => Verdict::Unknown {
+            what,
+            reason: format!("time limit of {} s", seconds.unwrap_or_default()),
+        },
         verdict => verdict,
     };
     (verdict, std::mem::take(&mut solver.stats))
@@ -286,7 +284,15 @@ fn check_reading(
     let verdict = check_models(application, solver, rlimit, bounded_rlimit);
     // Candidates dropped by a model of an abstracted query that is not one
     // of the query may have been needed.
-    if matches!(verdict, Verdict::NotProved { .. }) && solver.guessed && !solver.expired() {
+    if let Verdict::NotProved { what, .. } = &verdict
+        && solver.guessed
+    {
+        if solver.expired() {
+            return Verdict::Unknown {
+                what: what.clone(),
+                reason: "no time to check again without guesses".to_owned(),
+            };
+        }
         solver.exact = true;
         let again = check_models(application, solver, rlimit, bounded_rlimit);
         if matches!(again, Verdict::Proved) {

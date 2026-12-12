@@ -26,6 +26,7 @@ impl Bitwuzla {
     /// None when Bitwuzla is not installed.
     pub(super) fn start(megabytes: Option<u32>) -> Option<Self> {
         let mut command = Command::new("bitwuzla");
+        command.arg("--bv-output-format=16");
         if let Some(megabytes) = megabytes {
             command.arg(format!("--memory-limit={megabytes}"));
         }
@@ -75,6 +76,13 @@ impl Bitwuzla {
             }
             other => Reply::Unknown(format!("bitwuzla: {}", other.unwrap_or_default())),
         })
+    }
+
+    /// The values of `symbols` in the model of the last query, which was satisfiable.
+    pub(super) fn model(&mut self, symbols: &[String]) -> Option<String> {
+        let lines = self.exchange(&format!("(get-value ({}))\n", symbols.join(" ")))?;
+        let text = lines.join(" ");
+        (!text.starts_with("(error")).then_some(text)
     }
 
     fn exchange(&mut self, request: &str) -> Option<Vec<String>> {

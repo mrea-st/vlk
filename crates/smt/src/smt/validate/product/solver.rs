@@ -24,6 +24,8 @@ pub(crate) struct Solver {
     pub(super) replies: FxHashMap<(Digest, Strategy, u64), Reply>,
     pub(super) horns: FxHashMap<(Digest, u64), Reply>,
     satisfied: Option<String>,
+    /// The query Bitwuzla last found a model of, which it still holds.
+    second_satisfied: Option<Digest>,
     /// When the process stops answering: z3 exits by itself then, and every
     /// query after it is undecided.
     deadline: Option<Instant>,
@@ -119,6 +121,7 @@ impl Solver {
             replies: FxHashMap::default(),
             horns: FxHashMap::default(),
             satisfied: None,
+            second_satisfied: None,
             deadline,
             megabytes,
             sampler: None,
@@ -448,9 +451,8 @@ impl Solver {
         }
     }
 
-    /// Only a proof, or values that drop invariant candidates, is taken. A model for an
-    /// obligation is left to z3, which then holds it for the counterexample, and so is a
-    /// model of a widened query, which need not be one of the query.
+    /// A proof or a model is taken, except a model of a widened query, which need not be
+    /// one of the query.
     pub(super) fn second(&mut self, query: &str, rlimit: u64, names: &[&str]) -> Option<Reply> {
         if self.expired() || self.misses >= MISSES || matches!(self.bitwuzla, Second::Missing) {
             return None;
@@ -473,6 +475,7 @@ impl Solver {
                 .as_millis();
             milliseconds = milliseconds.min(u64::try_from(left).unwrap_or(u64::MAX).max(1));
         }
+        self.second_satisfied = None;
         let started = Instant::now();
         let reply = process.values(&text, milliseconds, names);
         self.stats.queries[4] += 1;
@@ -487,7 +490,10 @@ impl Solver {
                 None
             }
             Some(Reply::Unsat) => Some(Reply::Unsat),
-            Some(Reply::Sat(values)) if !names.is_empty() && !widened => Some(Reply::Sat(values)),
+            Some(Reply::Sat(values)) if !widened => {
+                self.second_satisfied = Some(digest(query, ""));
+                Some(Reply::Sat(values))
+            }
             Some(_) => None,
         };
         if taken.is_none() {
@@ -635,6 +641,12 @@ impl Solver {
     pub(crate) fn model(&mut self, query: &str, symbols: &[String]) -> String {
         if symbols.is_empty() {
             return String::new();
+        }
+        if self.second_satisfied == Some(digest(query, ""))
+            && let Second::Running(process) = &mut self.bitwuzla
+            && let Some(values) = process.model(symbols)
+        {
+            return values;
         }
         if self.satisfied.as_deref() != Some(query) {
             let wanted = digest(query, "");

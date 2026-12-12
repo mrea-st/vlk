@@ -2066,6 +2066,40 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
         };
         assert_eq!(reason, "time limit of 0 s");
     }
+    // A store that differs only after half a million turns of a loop: the
+    // equations refute it at once, and the Horn clauses take longer than the
+    // limit leaves them. What the equations found before the limit stands.
+    let deep = |stored: Expr| {
+        vec![
+            block(0, vec![assign(1, Expr::Const(0))]),
+            block(
+                1,
+                vec![
+                    store(Expr::Const(0x1000), stored),
+                    assign(1, plus(1, 1)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: r(1),
+                        rhs: Expr::Const(0x10_0000),
+                        target: 1,
+                    },
+                ],
+            ),
+            block(2, vec![ret(Expr::Const(0))]),
+        ]
+    };
+    let refuted = application(
+        deep(Expr::Const(0)),
+        deep(select(
+            Cond::Eq,
+            r(1),
+            Expr::Const(0x8_0000),
+            Expr::Const(1),
+            Expr::Const(0),
+        )),
+    );
+    assert!(not_proved(&limited(&refuted, Some(2))));
     let mut unwinding = renamed(1);
     unwinding.landing_pads = true;
     assert!(matches!(
@@ -3171,8 +3205,16 @@ fn bitwuzla_replies_are_taken_only_where_sound() {
         solver.second(&query, 5_000_000, &[]),
         Some(Reply::Unsat)
     ));
-    let query = format!("{declared}(assert d1)\n");
-    assert!(solver.second(&query, 5_000_000, &[]).is_none());
+    // A model of an obligation is its counterexample, read from Bitwuzla.
+    let query = format!("{declared}(assert (and d1 (= a0 (_ bv1 64))))\n");
+    assert!(matches!(
+        solver.second(&query, 5_000_000, &[]),
+        Some(Reply::Sat(values)) if values.is_empty()
+    ));
+    assert_eq!(
+        solver.model(&query, &["a0".to_owned()]),
+        "((a0 #x0000000000000001))"
+    );
     let float = "(declare-const a0 (_ BitVec 64))\n\
                  (define-fun d0 () Bool (= a0 (fp.to_ieee_bv ((_ to_fp 11 53) a0))))\n";
     assert!(

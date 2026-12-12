@@ -189,11 +189,15 @@ into one store when a run ends, and every job of the next run reads it from
 `target/validate-kept-shared/`, so a check is not repeated because its fixture moved to another
 job.
 
-An application that runs out of time is reported as undecided with the reason `time limit`, never
-as wrong. Because the time depends on the machine and its load, two runs can differ in which
-applications are undecided. Two further bounds limit memory: an application whose number of
-candidate equations times its number of blocks exceeds 300,000 is reported as not checked, and
-the solver process of a time-bounded check may use 1 GB, beyond which the query is undecided.
+An application that runs out of time is reported as undecided with the reason `time limit`. A query
+cut short is undecided, and an obligation that fails after an undecided query is undecided too, so
+the deadline never makes a counterexample; one found before it is reported, even when the Horn
+engine is still running at the deadline. One found after a guess is undecided when no time is left
+to check it again taking no guesses. Because the time depends on the machine and its load, two runs
+can differ in which applications are undecided. Two further bounds limit memory: an application
+whose number of candidate equations times its number of blocks exceeds 300,000 is reported as not
+checked, and the solver process of a time-bounded check may use 1 GB, beyond which the query is
+undecided.
 
 ### What is recorded
 
@@ -278,9 +282,9 @@ a time, the application is checked as a whole:
   as in the final check, so a value both sides compute alike from them is one term, and an
   equation of that term holds without asking the solver.
 - When Bitwuzla is installed, each word-level query goes to it first, with half a second at the
-  first limits and five seconds at the full ones. Its proofs are taken, and so are its models
-  during the inference, where they only drop candidates. A model for an obligation is left to Z3,
-  which then gives the counterexample. Z3's bit pattern of a float, which Bitwuzla does not
+  first limits and five seconds at the full ones. Its proofs and models are taken: a model during
+  the inference drops candidates, and a model of an obligation is the counterexample, which Z3
+  might not find within its limit. Z3's bit pattern of a float, which Bitwuzla does not
   have, becomes an unspecified function of the float there, so that only Bitwuzla's proofs of such
   a query are taken. After eight undecided replies in a row, Bitwuzla is not asked again about
   that application. Without Bitwuzla, the check uses Z3 alone.
