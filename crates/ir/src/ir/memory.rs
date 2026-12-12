@@ -327,7 +327,8 @@ pub struct FrameAddresses {
 
 impl FrameAddresses {
     /// Whether `value` is no frame address: it computes with no register that may
-    /// hold one, and with no load once the frame escaped.
+    /// hold one, and with no load once the frame escaped. A select is one of its two
+    /// values, whatever its comparison reads.
     #[must_use]
     pub fn outside(&self, value: &Expr) -> bool {
         match value {
@@ -335,6 +336,7 @@ impl FrameAddresses {
                 !self.bases.contains_key(index) && !self.others.contains(index)
             }
             Expr::Load { .. } => !self.escaped,
+            Expr::Select { then, els, .. } => self.outside(then) && self.outside(els),
             _ => super::visit::children(value)
                 .into_iter()
                 .all(|child| self.outside(child)),

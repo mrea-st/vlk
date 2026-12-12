@@ -2741,6 +2741,61 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
 }
 
 #[test]
+fn a_select_on_a_frame_address_picks_an_address_outside_the_frame() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // x = (fp & ~0xff) | (c & 0xff), narrowed to c & 0xff where only its low byte is read;
+    // p = (x & 0xff) != 0 ? q : s; a frame slot written; return *p.
+    let select = |low: Expr| Expr::Select {
+        cond: Cond::Ne,
+        lhs: Box::new(raw_bin(BinOp::And, low, Expr::Const(0xff))),
+        rhs: Box::new(Expr::Const(0)),
+        then: Box::new(r(2)),
+        els: Box::new(r(3)),
+    };
+    let function = |merged: Expr| {
+        vec![
+            block(
+                0x1000,
+                vec![
+                    assign(4, plus(4, -32)),
+                    assign(7, raw_bin(BinOp::Add, r(4), r(1))),
+                    assign(6, merged),
+                    assign(0, select(r(6))),
+                    br(0x2000),
+                ],
+            ),
+            block(
+                0x2000,
+                vec![
+                    store(plus(4, 8), r(9)),
+                    ret(Expr::Load {
+                        addr: Box::new(r(0)),
+                        width: 8,
+                        signed: false,
+                    }),
+                ],
+            ),
+        ]
+    };
+    let low = raw_bin(BinOp::And, r(8), Expr::Const(0xff));
+    let kept = raw_bin(
+        BinOp::Or,
+        raw_bin(BinOp::And, r(7), Expr::Const(!0xff)),
+        low.clone(),
+    );
+    assert_eq!(
+        check(
+            &followed(function(kept), function(low)),
+            50_000_000,
+            1_000_000_000,
+        ),
+        Verdict::Proved
+    );
+}
+
+#[test]
 fn a_stack_pointer_set_from_a_frame_base_places_the_frame_slots() {
     // *(sp + slot) = *p; return *(sp + slot), rewritten to return *p, with the
     // stack pointer moved through another register.
