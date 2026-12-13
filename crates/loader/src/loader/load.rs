@@ -9,6 +9,7 @@ use vlk_base::error::{Error, Result};
 use vlk_base::target::{Format, Isa};
 
 use super::discover::{self, Scan, estimate_sizes};
+use super::float_abi;
 use super::{Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, upsert};
 use super::{
     bytes, classes, codeview, container, input, macho, objc, packed, plt, relocate, seh, universal,
@@ -228,6 +229,7 @@ pub fn load(
         arm_be8: arm
             && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                 if e_flags.contains(object::elf::EF_ARM_BE8)),
+        float_abi: float_abi::of(&file),
         entry,
         stripped,
         bytes: match relocated {

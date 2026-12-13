@@ -1,0 +1,171 @@
+use object::read::{File as ObjFile, Object, ObjectSection};
+use vlk_base::target::FloatAbi;
+
+/// The float ABI an ELF file records: RISC-V in its header flags, ARM in
+/// its header flags or build attributes, MIPS in its ABI flags or GNU
+/// attributes, PowerPC in its GNU attributes.
+pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
+    let object::FileFlags::Elf { e_flags, .. } = file.flags() else {
+        return FloatAbi::Double;
+    };
+    let section = |name: &str| {
+        file.section_by_name(name)
+            .and_then(|section| section.data().ok())
+    };
+    let attribute = |vendor: &str, tag: u64| {
+        section(if vendor == "aeabi" {
+            ".ARM.attributes"
+        } else {
+            ".gnu.attributes"
+        })
+        .and_then(|data| file_attribute(data, file.is_little_endian(), vendor, tag))
+    };
+    match file.architecture() {
+        object::Architecture::Riscv32 | object::Architecture::Riscv64 => {
+            match e_flags.riscv_float_abi() {
+                object::elf::EF_RISCV_FLOAT_ABI_SOFT => FloatAbi::Soft,
+                object::elf::EF_RISCV_FLOAT_ABI_SINGLE => FloatAbi::Single,
+                _ => FloatAbi::Double,
+            }
+        }
+        object::Architecture::Arm => {
+            if e_flags.0 & object::elf::EF_ARM_ABI_FLOAT_HARD != 0 {
+                FloatAbi::Double
+            } else if e_flags.0 & object::elf::EF_ARM_ABI_FLOAT_SOFT != 0 {
+                FloatAbi::Soft
+            } else if attribute("aeabi", TAG_ABI_VFP_ARGS) == Some(1) {
+                FloatAbi::Double
+            } else {
+                FloatAbi::Soft
+            }
+        }
+        object::Architecture::Mips | object::Architecture::Mips64 => {
+            let recorded = section(".MIPS.abiflags")
+                .and_then(|data| data.get(7).map(|abi| u64::from(*abi)))
+                .filter(|abi| *abi != 0)
+                .or_else(|| attribute("gnu", TAG_GNU_ABI_FP));
+            match recorded {
+                Some(3) => FloatAbi::Soft,
+                Some(2) => FloatAbi::Single,
+                _ => FloatAbi::Double,
+            }
+        }
+        object::Architecture::PowerPc | object::Architecture::PowerPc64 => {
+            match attribute("gnu", TAG_GNU_ABI_FP).map(|abi| abi & 3) {
+                Some(2) => FloatAbi::Soft,
+                Some(3) => FloatAbi::Single,
+                _ => FloatAbi::Double,
+            }
+        }
+        _ => FloatAbi::Double,
+    }
+}
+
+const TAG_ABI_VFP_ARGS: u64 = 28;
+const TAG_GNU_ABI_FP: u64 = 4;
+
+/// The integer value of a file-wide attribute in the vendor's subsection
+/// of an ELF attributes section.
+fn file_attribute(data: &[u8], little: bool, vendor: &str, wanted: u64) -> Option<u64> {
+    let word = |bytes: &[u8]| -> Option<usize> {
+        let bytes: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+        let value = if little {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        };
+        usize::try_from(value).ok()
+    };
+    let mut rest = data.strip_prefix(b"A")?;
+    while !rest.is_empty() {
+        let length = word(rest)?;
+        let subsection = rest.get(4..length)?;
+        rest = rest.get(length..)?;
+        let end = subsection.iter().position(|byte| *byte == 0)?;
+        if &subsection[..end] != vendor.as_bytes() {
+            continue;
+        }
+        let mut entries = &subsection[end + 1..];
+        while !entries.is_empty() {
+            let scope = entries[0];
+            let size = word(entries.get(1..)?)?;
+            let attributes = entries.get(5..size)?;
+            entries = entries.get(size..)?;
+            if scope == 1 {
+                return find(attributes, vendor == "aeabi", wanted);
+            }
+        }
+    }
+    None
+}
+
+fn find(mut attributes: &[u8], arm: bool, wanted: u64) -> Option<u64> {
+    while !attributes.is_empty() {
+        let tag = uleb(&mut attributes)?;
+        // Odd tags hold strings and even ones integers, except where the
+        // ARM ABI names a processor and the pair of Tag_compatibility.
+        if tag == 32 {
+            uleb(&mut attributes)?;
+            string(&mut attributes)?;
+        } else if tag % 2 == 1 || (arm && matches!(tag, 4 | 5)) {
+            string(&mut attributes)?;
+        } else {
+            let value = uleb(&mut attributes)?;
+            if tag == wanted {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn uleb(bytes: &mut &[u8]) -> Option<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let (&byte, rest) = bytes.split_first()?;
+        *bytes = rest;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn string(bytes: &mut &[u8]) -> Option<()> {
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    *bytes = &bytes[end + 1..];
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(vendor: &str, attributes: &[u8]) -> Vec<u8> {
+        let mut file = vec![1];
+        file.extend((5 + attributes.len() as u32).to_le_bytes());
+        file.extend(attributes);
+        let mut subsection = vendor.as_bytes().to_vec();
+        subsection.push(0);
+        subsection.extend(file);
+        let mut data = vec![b'A'];
+        data.extend((4 + subsection.len() as u32).to_le_bytes());
+        data.extend(subsection);
+        data
+    }
+
+    #[test]
+    fn attributes_are_read_past_strings_and_other_vendors() {
+        // Tag_CPU_name "7-A", Tag_compatibility 1 "x", Tag_ABI_VFP_args 1.
+        let attributes = [5, b'7', b'-', b'A', 0, 32, 1, b'x', 0, 28, 1];
+        let mut data = section("other", &[28, 0]);
+        data.extend_from_slice(&section("aeabi", &attributes)[1..]);
+        assert_eq!(file_attribute(&data, true, "aeabi", 28), Some(1));
+        assert_eq!(file_attribute(&data, true, "aeabi", 26), None);
+        // A GNU subsection reads tag 5 as a string, as every odd tag.
+        let gnu = section("gnu", &[5, b'a', 0, 4, 2]);
+        assert_eq!(file_attribute(&gnu, true, "gnu", 4), Some(2));
+        assert_eq!(file_attribute(&gnu[..gnu.len() - 1], true, "gnu", 4), None);
+    }
+}

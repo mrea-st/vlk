@@ -7,9 +7,10 @@ use vlk_types::types::{
     RegisterClass, SignatureAbi, ValueAbi,
 };
 
-pub(crate) fn aapcs32_words(types: &FunctionTypes) -> bool {
+pub(crate) fn aapcs32_words(types: &FunctionTypes, abi: vlk_base::target::FloatAbi) -> bool {
     let word = |ty: &CType| {
-        ty.integer().is_some_and(|(bits, _)| bits <= 64) || ty.is_pointer() || *ty == CType::Void
+        let ty = crate::lift::pairs32::passed_as(ty, abi);
+        ty.integer().is_some_and(|(bits, _)| bits <= 64) || ty.is_pointer() || ty == CType::Void
     };
     types
         .params

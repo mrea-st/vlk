@@ -127,20 +127,26 @@ pub(super) fn float_registers(
     ir: &FunctionIr,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) -> FxHashMap<u16, vlk_types::types::Precision> {
-    variable_types
+    let precision = |ty: &CType| match ty.to_string().as_str() {
+        "double" => Some(vlk_types::types::Precision::Double),
+        "float" => Some(vlk_types::types::Precision::Single),
+        _ => None,
+    };
+    let mut floats: FxHashMap<_, _> = variable_types
         .iter()
-        .chain(
-            ir.params
-                .iter()
-                .filter(|param| vlk_arch::arch::vector_half(ir.isa, param.index).is_none())
-                .map(|param| (&param.index, &param.ty)),
-        )
-        .filter_map(|(index, ty)| match ty.to_string().as_str() {
-            "double" => Some((*index, vlk_types::types::Precision::Double)),
-            "float" => Some((*index, vlk_types::types::Precision::Single)),
-            _ => None,
-        })
-        .collect()
+        .filter_map(|(index, ty)| Some((*index, precision(ty)?)))
+        .collect();
+    // A parameter holds a float only as its declaration types it.
+    for param in &ir.params {
+        if vlk_arch::arch::vector_half(ir.isa, param.index).is_some() {
+            continue;
+        }
+        match precision(&param.ty) {
+            Some(precision) => floats.insert(param.index, precision),
+            None => floats.remove(&param.index),
+        };
+    }
+    floats
 }
 
 pub(super) fn structure_layouts(ir: &FunctionIr) -> FxHashMap<String, naming::Layout> {

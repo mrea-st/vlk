@@ -255,6 +255,22 @@ fn set_arguments(values: &[Expr]) -> usize {
 }
 
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
+    let text = typed_expression(call, ctx);
+    // A float returned in integer registers comes back as its bits.
+    match call {
+        Stmt::Call {
+            target: Some(target),
+            through: None,
+            ..
+        } => match ctx.ir.callee_soft_floats.get(target) {
+            Some((_, Some(precision))) => super::super::expr::float_bits(text, *precision).text,
+            _ => text,
+        },
+        _ => text,
+    }
+}
+
+fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     if let Some(expression) = super::super::com_calls::expression(call, ctx) {
         return expression;
     }
@@ -291,6 +307,17 @@ pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         for (text, value) in args.iter_mut().zip(values).skip(first) {
             if let Some(precision) = super::super::stmt::value_precision(value, ctx) {
                 *text = super::super::expr::float_operand(value, precision, ctx, 0, false);
+            }
+        }
+    }
+    // A float passed in integer registers goes as its bits.
+    if through.is_none()
+        && let Some((floats, _)) = target.and_then(|target| ctx.ir.callee_soft_floats.get(&target))
+        && let Some(values) = values
+    {
+        for ((text, value), precision) in args.iter_mut().zip(values).zip(floats) {
+            if let Some(precision) = precision {
+                *text = super::super::expr::float_operand(value, *precision, ctx, 0, false);
             }
         }
     }

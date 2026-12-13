@@ -295,7 +295,7 @@ fn entry_state(
                 | Convention::Ilp32
                 | Convention::PowerPc
         )
-        && let Some(locations) = super::locations(image.isa, &params)
+        && let Some(locations) = super::locations(image.isa, image.float_abi, &params)
     {
         for (location, wide) in locations {
             if !wide {
@@ -478,9 +478,9 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                         state.clobber(*convention);
                         let object = Object::Result(*target, state.serial);
                         state.registers.insert(0, Value::Word(object, high_first));
-                        if super::declared_types(image, *target)
-                            .is_none_or(|(_, ret)| super::wide(&ret))
-                        {
+                        if super::declared_types(image, *target).is_none_or(|(_, ret)| {
+                            super::wide(&super::passed_as(&ret, image.float_abi))
+                        }) {
                             state.registers.insert(
                                 if image.isa == Isa::I386 { 2 } else { 1 },
                                 Value::Word(object, !high_first),
@@ -492,9 +492,9 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                             state.register(super::result_registers(image).1)
                         {
                             returned.entry(function.addr).or_default().insert(target);
-                            if super::declared_types(image, function.addr)
-                                .is_some_and(|(_, ret)| super::wide(&ret))
-                            {
+                            if super::declared_types(image, function.addr).is_some_and(
+                                |(_, ret)| super::wide(&super::passed_as(&ret, image.float_abi)),
+                            ) {
                                 results.insert(target);
                             }
                         }

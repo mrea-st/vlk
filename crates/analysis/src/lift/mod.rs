@@ -23,6 +23,7 @@ pub mod pairs32;
 pub mod powerpc;
 pub mod riscv64;
 mod scan;
+pub(crate) mod soft_float;
 pub mod wasm;
 pub use scan::scan;
 mod stack_results;
@@ -194,6 +195,7 @@ pub fn lift_with(
                         _ => None,
                     };
                     let pair = pairs32::call(program, target, &mut stmt);
+                    soft_float::lower(image, target, &mut stmt);
                     let word_remainder = pairs32::word_remainder(image, target, &mut stmt);
                     let remainder = if (pair || word_remainder) && image.isa == Isa::Arm32 {
                         pairs32::remainder_arguments(image, target, &mut stmt)

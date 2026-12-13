@@ -14,8 +14,13 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     };
     for block in &mut ir.blocks {
         let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
+        let mut words: FxHashMap<u16, (Half, Expr)> = FxHashMap::default();
         for stmt in &mut block.stmts {
+            for operand in stmt.operands_mut() {
+                rejoin(operand, &words);
+            }
             simplify_stmt(stmt, &mut constants);
+            record_word(stmt, &mut words);
             if let Stmt::BrIndirect {
                 target: Expr::Const(target),
                 at,
@@ -26,6 +31,90 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
                     target: Some(vlk_arch::arch::code_address(ir.isa, *target)),
                     at: *at,
                 };
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    Low,
+    High,
+}
+
+/// The half of a 64-bit value that `expr` is: its low word masked or
+/// truncated, its high word shifted down, or a register holding either.
+fn half_of(expr: &Expr, words: &FxHashMap<u16, (Half, Expr)>) -> Option<(Half, Expr)> {
+    match expr {
+        Expr::Reg { index, width: 32 } => words.get(index).cloned(),
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+            half_of(lhs, words).or_else(|| Some((Half::Low, lhs.as_ref().clone())))
+        }
+        Expr::Bin {
+            op: BinOp::Shr,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(32)) => Some((Half::High, lhs.as_ref().clone())),
+        _ => None,
+    }
+    .filter(|(_, whole)| vlk_ir::ir::visit::expr_width(whole) == Some(64))
+}
+
+/// Joins the two halves of one 64-bit value back into it.
+fn rejoin(expr: &mut Expr, words: &FxHashMap<u16, (Half, Expr)>) {
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        rejoin(child, words);
+    }
+    let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return;
+    };
+    let Expr::Bin {
+        op: BinOp::Shl,
+        lhs: high,
+        rhs: shift,
+    } = rhs.as_ref()
+    else {
+        return;
+    };
+    if !matches!(shift.as_ref(), Expr::Const(32)) {
+        return;
+    }
+    if let (Some((Half::Low, low)), Some((Half::High, whole))) =
+        (half_of(lhs, words), half_of(high, words))
+        && low == whole
+    {
+        *expr = whole;
+    }
+}
+
+/// Records the half of a value a 32-bit register takes, and forgets the
+/// halves of values whose registers a statement writes.
+fn record_word(stmt: &Stmt, words: &mut FxHashMap<u16, (Half, Expr)>) {
+    let writes = vlk_ir::ir::visit::statement_writes(stmt);
+    words.retain(|register, (_, whole)| {
+        let mut reads = rustc_hash::FxHashSet::default();
+        vlk_ir::ir::visit::expr_reads(whole, &mut reads);
+        !writes.contains(register) && writes.iter().all(|written| !reads.contains(written))
+    });
+    if let Stmt::Assign { dest, value, .. } = stmt {
+        let half = match value {
+            Expr::Reg { width: 64, .. } if dest.width == 32 => Some((Half::Low, value.clone())),
+            _ => half_of(value, words),
+        };
+        let mut reads = rustc_hash::FxHashSet::default();
+        if let Some((half, whole)) = half {
+            vlk_ir::ir::visit::expr_reads(&whole, &mut reads);
+            if !reads.contains(&dest.index) {
+                words.insert(dest.index, (half, whole));
             }
         }
     }

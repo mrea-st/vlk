@@ -638,6 +638,21 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             })
             .collect();
     }
+    ir.callee_soft_floats = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            vlk_ir::ir::Stmt::Call {
+                target: Some(target),
+                through: None,
+                args: Some(_),
+                ..
+            } => Some(*target),
+            _ => None,
+        })
+        .filter_map(|target| Some((target, crate::lift::soft_float::bits(image, target)?)))
+        .collect();
 }
 
 fn cleanup_before_split(

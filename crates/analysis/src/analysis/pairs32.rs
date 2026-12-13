@@ -42,7 +42,7 @@ fn place_named_parameters(
 ) {
     let params: Option<Vec<_>> = parameters.iter().map(|(_, ty)| ty.clone()).collect();
     let Some(params) = params else { return };
-    let Some(locations) = pairs32::locations(ir.isa, &params) else {
+    let Some(locations) = pairs32::locations(ir.isa, ir.float_abi, &params) else {
         return;
     };
     let mut registers = Vec::new();

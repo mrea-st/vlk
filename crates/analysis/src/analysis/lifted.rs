@@ -246,7 +246,10 @@ fn settle_register_return(
     stack_results: bool,
 ) -> RegisterReturn {
     let image = &program.image;
-    if vlk_arch::arch::register_pairs(image.isa) && declared.is_some_and(lift::pairs32::wide) {
+    let declared_bits = declared.map(|ty| lift::pairs32::passed_as(ty, image.float_abi));
+    if vlk_arch::arch::register_pairs(image.isa)
+        && declared_bits.as_ref().is_some_and(lift::pairs32::wide)
+    {
         let (low, high) = lift::pairs32::result_registers(image);
         set_returns(
             blocks,
@@ -255,7 +258,7 @@ fn settle_register_return(
     }
     // A function returning a float returns it in xmm0 or v0.
     let float = match declared {
-        Some(ret) => ret.precision(),
+        Some(_) => declared_bits.as_ref().and_then(CType::precision),
         None if stack_results => None,
         None => float_result_of(blocks, program, function.addr, &|target| {
             summary::summary(program, target).float_return
@@ -619,11 +622,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         entry_alignment: entry_alignment(image, function.addr),
         callee_signatures: Default::default(),
         big_endian: image.byte_order() == Some(object::Endianness::Big),
+        float_abi: image.float_abi,
         callee_results: Default::default(),
         callee_named_arguments: Default::default(),
         callee_float_returns: Default::default(),
         listed_callees: Default::default(),
         callee_floats: Default::default(),
+        callee_soft_floats: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
         addr: function.addr,

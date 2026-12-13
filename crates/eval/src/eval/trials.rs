@@ -175,7 +175,7 @@ pub fn entry_state(image: &Image) -> Vec<(u16, u64)> {
     goroutine.into_iter().chain(zero).collect()
 }
 
-/// The first core register of a logical integer parameter held in two
+/// The first core register of a logical parameter held in two
 /// registers: on ARM32 one of r0 to r3, on MIPS one of a0 to a3, on RV32
 /// one of a0 to a7, on PowerPC one of r3 to r10.
 #[must_use]
@@ -187,7 +187,8 @@ pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Para
         Isa::RiscV32 | Isa::PowerPc => first..first + 8,
         _ => return None,
     };
-    if registers.contains(&param.index) && vlk_analysis::lift::pairs32::wide(&param.ty) {
+    let bits = vlk_analysis::lift::pairs32::passed_as(&param.ty, ir.float_abi);
+    if registers.contains(&param.index) && vlk_analysis::lift::pairs32::wide(&bits) {
         Some(param.index - first)
     } else {
         None

@@ -200,6 +200,7 @@ pub struct Image {
     /// on version 6 and later of the architecture; older big-endian code
     /// stores them big-endian.
     pub arm_be8: bool,
+    pub float_abi: vlk_base::target::FloatAbi,
     pub entry: Option<u64>,
     /// The regular symbol table has no named, defined code symbols.
     pub stripped: bool,
@@ -359,6 +360,7 @@ impl Image {
             literal_relocations: Default::default(),
             constant_sections: Vec::new(),
             arm_be8: false,
+            float_abi: vlk_base::target::FloatAbi::default(),
             byte_order: match isa {
                 Isa::I386
                 | Isa::X86_64

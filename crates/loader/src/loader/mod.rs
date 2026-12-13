@@ -5,6 +5,7 @@ mod codeview;
 mod container;
 pub mod discover;
 pub mod dwarf;
+mod float_abi;
 pub mod go;
 mod image;
 pub mod image_reads;

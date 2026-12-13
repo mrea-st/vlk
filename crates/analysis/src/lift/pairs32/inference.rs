@@ -378,7 +378,7 @@ impl Evidence {
                 narrow: false,
             });
         };
-        let Some(locations) = super::locations(image.isa, &params) else {
+        let Some(locations) = super::locations(image.isa, image.float_abi, &params) else {
             return None;
         };
         let narrow = ret

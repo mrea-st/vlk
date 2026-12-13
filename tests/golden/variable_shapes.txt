@@ -355,7 +355,7 @@ arm32/float.arm.O2.elf 0x2013c:
 arm32/float.arm.O2.elf 0x20148:
 arm32/float.arm.O2.elf 0x20154:
 arm32/float.arm.O2.elf 0x20160: 4if ( 4if (
-arm32/float.thumb.O0.elf 0x20104: 4while ( 4if (
+arm32/float.thumb.O0.elf 0x20104: 4for ( 4if (
 arm32/float.thumb.O0.elf 0x20180:
 arm32/float.thumb.O0.elf 0x201a4:
 arm32/float.thumb.O0.elf 0x201b8:
@@ -1093,7 +1093,7 @@ arm32be/float.arm.O2.elf 0x2013c:
 arm32be/float.arm.O2.elf 0x20148:
 arm32be/float.arm.O2.elf 0x20154:
 arm32be/float.arm.O2.elf 0x20160: 4if ( 4if (
-arm32be/float.thumb.O0.elf 0x20104: 4while ( 4if (
+arm32be/float.thumb.O0.elf 0x20104: 4for ( 4if (
 arm32be/float.thumb.O0.elf 0x20180:
 arm32be/float.thumb.O0.elf 0x201a4:
 arm32be/float.thumb.O0.elf 0x201b8:

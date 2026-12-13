@@ -30,7 +30,7 @@ pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<C
         .functions
         .get(&address)
         .is_some_and(|function| function.sources.contains(&NameSource::Plt))
-        && !wide(&types.1)
+        && !wide(&passed_as(&types.1, image.float_abi))
     {
         return None;
     }
@@ -49,7 +49,12 @@ fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
         let (Some(params), Some(ret)) = (params, types.ret) else {
             return None;
         };
-        if params.iter().chain([&ret]).all(supported) {
+        let abi = super::soft_float::float_abi_at(image, address);
+        if params
+            .iter()
+            .chain([&ret])
+            .all(|ty| supported(&passed_as(ty, abi)))
+        {
             return Some((params, ret));
         }
         return None;
@@ -68,15 +73,26 @@ fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
     };
     if let Some(prototype) = prototype
         && !prototype.variadic
-        && prototype
-            .params
-            .iter()
-            .chain([&prototype.ret])
-            .all(supported)
+        && prototype.params.iter().chain([&prototype.ret]).all(|ty| {
+            supported(&passed_as(
+                ty,
+                super::soft_float::float_abi_at(image, address),
+            ))
+        })
     {
         return Some((prototype.params.clone(), prototype.ret.clone()));
     }
     None
+}
+
+/// The integer whose bits carry a value of `ty` where the convention does
+/// not pass it in a float register, and `ty` itself otherwise.
+pub fn passed_as(ty: &CType, abi: vlk_base::target::FloatAbi) -> CType {
+    match ty.precision() {
+        Some(vlk_types::types::Precision::Single) if !abi.in_registers(4) => CType::U32,
+        Some(vlk_types::types::Precision::Double) if !abi.in_registers(8) => CType::U64,
+        _ => ty.clone(),
+    }
 }
 
 fn supported(ty: &CType) -> bool {
@@ -144,11 +160,16 @@ pub(super) fn pair_starts(isa: Isa) -> u64 {
     }
 }
 
-pub(crate) fn locations(isa: Isa, params: &[CType]) -> Option<Vec<(Location, bool)>> {
+pub(crate) fn locations(
+    isa: Isa,
+    abi: vlk_base::target::FloatAbi,
+    params: &[CType],
+) -> Option<Vec<(Location, bool)>> {
     let registers = register_words(isa);
     let mut word = 0u16;
     let mut result = Vec::new();
     for ty in params {
+        let ty = &passed_as(ty, abi);
         if !supported(ty) || *ty == CType::Void {
             return None;
         }
@@ -222,7 +243,8 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
             None => return false,
         },
     };
-    let Some(locations) = locations(image.isa, &params) else {
+    let abi = super::soft_float::float_abi_at(image, target);
+    let Some(locations) = locations(image.isa, abi, &params) else {
         return false;
     };
     let Stmt::Call {
@@ -281,7 +303,7 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         values.push(value);
     }
     *args = Some(values);
-    if ret.as_ref().is_some_and(wide) {
+    if ret.as_ref().is_some_and(|ret| wide(&passed_as(ret, abi))) {
         logical_result(stmt, 64);
         return true;
     }
@@ -487,7 +509,7 @@ mod tests {
     fn places(isa: Isa, words_before: usize) -> Vec<String> {
         let mut params = vec![CType::U32; words_before];
         params.extend([CType::U64, CType::U32]);
-        locations(isa, &params)
+        locations(isa, vlk_base::target::FloatAbi::Double, &params)
             .expect("scalar parameters have places")
             .into_iter()
             .skip(words_before)

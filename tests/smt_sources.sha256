@@ -35,9 +35,10 @@ a0242bf5503efec30bf53133c773222a839bc32a3c1bbad1d42f5fd5a13c4f6c  crates/analysi
 308b27d99773012374e9db665cf03558b90681e4b6586fc062145d010eb7c586  crates/analysis/src/lift/mod.rs	fn reverse_bytes(
 4541f3cb0a43a9e9e6c89047f59a6a476de54e9cd57ddb112c44fcb25c46567c  crates/analysis/src/lift/mod.rs	fn rotate(
 39c0a8e9071239caa09a265b169244f04f93c5222aa0a0113cbea16d2738223d  crates/analysis/src/lift/pairs32.rs	pub fn join(
-35a08353924684c295f0e01c778ffaa46a87448b11551aa37eb1c08cbb87c812  crates/analysis/src/lift/pairs32.rs	pub(super) fn call(
+cd0a736ea2d7f63e0742dec37a062d974c4111cf0244a3cb8567097d1aed2168  crates/analysis/src/lift/pairs32.rs	pub(super) fn call(
 9a1982393476b6fbbe72a09a6b1a87569dc2adc3ca38f36d64f36ec2b7e1fe74  crates/analysis/src/lift/pairs32.rs	pub(super) fn remainder_value(
 6b18f84c2b4f009abcdf594ef6c0acf86a1576e2461d8fb7612236743f8a31ea  crates/analysis/src/lift/pairs32.rs	pub(super) fn split_result(
+cf35a16c1c3337cad69bf1ea36bcb1dbeb617fe5da88686b72a7b2c2a0014c01  crates/analysis/src/lift/soft_float.rs	fn value(
 0cd4a8f764dc058d61bb3f44a36c900e2f0b871b6ab1d115e201962028c7d39d  crates/analysis/src/lift/x86_64.rs	fn return_address_register(
 cf8f06ba6c2bca4af93de017c65d44afb7be61233a0cd076a45a2fd6d2b1da2a  crates/analysis/src/lift/x86_64.rs	if target == ins.next_ip() || return_register.is_some()
 085ecaaa9ee92ccf53b31d4b8725523b29d2cabfcb7b6a4d1b0e89d7f93da62c  crates/analysis/src/lift/x86_64/operands.rs	pub(super) fn write_operand(
@@ -91,6 +92,7 @@ b9320c1e509ddbf86f93329b2c5fb4662a990ccfee5b9145ff6631a99436f589  crates/analysi
 25ffe570500d18feb54c134b3381bdb5cc9609a3ba968796de77f0b1cc38c688  crates/analysis/src/passes/simplify.rs	fn magic_divisor(
 f1061889d5af6c10e3d11b0d268cfd3084d6e26c94a9798710b8c8d57ac332c2  crates/analysis/src/passes/simplify.rs	fn move_offset_across(
 4bedf4a045cd2d30785a823fd3a01a23d18aff90997da51d4b734936af97a32a  crates/analysis/src/passes/simplify.rs	fn reassembled(
+8c169c98a6a68005f434ad8b1d6140c23e3d3340f8b12ba87e5f949b48107a76  crates/analysis/src/passes/simplify.rs	fn rejoin(
 fa42ab7a72b796809389efb5368cc58dad8ffedf02a1df2c4d6596e81f81c60a  crates/analysis/src/passes/simplify.rs	fn scaled_register(
 9a6b58a7384f61cebf098894ac7e05721fd86b4ca98611c8af23ac70fa5ee0b1  crates/analysis/src/passes/simplify.rs	fn simplify_expr(
 01ac61eff6898bd4a60520610c9b638b5ad740ec88ee99dc66277f1c173c171f  crates/analysis/src/passes/simplify.rs	fn simplify_stmt(

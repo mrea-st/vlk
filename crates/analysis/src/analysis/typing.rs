@@ -1153,7 +1153,12 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
     ) && types
         .params
         .iter()
-        .any(|(_, ty)| ty.as_ref().is_some_and(crate::lift::pairs32::wide))
+        .chain([&(None, types.ret.clone())])
+        .any(|(_, ty)| {
+            ty.as_ref().is_some_and(|ty| {
+                crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(ty, ir.float_abi))
+            })
+        })
     {
         super::pairs32::place_parameters(types, ir);
         return;
@@ -1204,7 +1209,9 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
     // register.
     let (mut words, mut leading_floats) = (0usize, true);
     for (index, (name, ty)) in types.params.iter().enumerate() {
-        let float = ty.as_ref().is_some_and(CType::is_sse_float);
+        let float = ty.as_ref().is_some_and(|ty| {
+            ty.is_sse_float() && crate::lift::pairs32::passed_as(ty, ir.float_abi) == *ty
+        });
         let name = name.clone().unwrap_or_else(|| format!("a{index}"));
         let mut ty = ty.clone().unwrap_or(CType::U64);
         let mut size = slot_bytes;
@@ -1315,7 +1322,8 @@ pub(crate) fn apply_dwarf_types(
     ir.members = types.members.clone();
     ir.debug_globals = types.globals.clone();
     ir.definitions = types.definitions.clone();
-    if ir.convention == vlk_types::types::Convention::Aapcs32 && !super::abi::aapcs32_words(&types)
+    if ir.convention == vlk_types::types::Convention::Aapcs32
+        && !super::abi::aapcs32_words(&types, ir.float_abi)
     {
         return;
     }

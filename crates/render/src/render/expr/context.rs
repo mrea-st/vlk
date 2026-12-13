@@ -121,6 +121,8 @@ impl Ctx<'_> {
             self.isa,
             vlk_base::target::Isa::Arm32 | vlk_base::target::Isa::Mips32
         ) || self.abi.is_some()
+            // Integer registers carry the floats a convention passes as bits.
+            || self.ir.float_abi != vlk_base::target::FloatAbi::Double
             || self.declared.keys().any(|index| self.raw_vector(*index))
             || self
                 .floats

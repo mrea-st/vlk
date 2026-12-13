@@ -28,6 +28,27 @@ impl fmt::Display for Format {
     }
 }
 
+/// The floats a convention passes in float registers; the others go
+/// as integers of their size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FloatAbi {
+    Soft,
+    Single,
+    #[default]
+    Double,
+}
+
+impl FloatAbi {
+    #[must_use]
+    pub fn in_registers(self, bytes: u64) -> bool {
+        match self {
+            Self::Soft => false,
+            Self::Single => bytes <= 4,
+            Self::Double => bytes <= 8,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Isa {
     #[serde(rename = "x86_64")]

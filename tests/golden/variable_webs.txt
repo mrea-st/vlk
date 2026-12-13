@@ -1,5 +1,5 @@
 # group: variables with unrelated webs before -> after splitting; live phi joins; fixed register bindings; variables with unknown successors
-C/C++ debug: 1186 -> 0; 5223; 0; 0
+C/C++ debug: 1210 -> 0; 5223; 0; 0
 C/C++ stripped: 398 -> 0; 2089; 0; 0
 Go: 21290 -> 0; 95297; 771; 2
 Rust: 14405 -> 0; 94582; 1091; 189
@@ -37,8 +37,8 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # arm32/divmod_x64.thumb.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32/float.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32/float.arm.O2.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32/float.thumb.O0.elf | C/C++ debug: 0 -> 0; 1; 0; 0
-# arm32/float.thumb.O2.elf | C/C++ debug: 0 -> 0; 18; 0; 0
+# arm32/float.thumb.O0.elf | C/C++ debug: 6 -> 0; 1; 0; 0
+# arm32/float.thumb.O2.elf | C/C++ debug: 6 -> 0; 18; 0; 0
 # arm32/integers.arm.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # arm32/integers.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # arm32/integers.thumb.O0.elf | C/C++ debug: 0 -> 0; 3; 0; 0
@@ -135,8 +135,8 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # arm32be/divmod_x64.thumb.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32be/float.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32be/float.arm.O2.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32be/float.thumb.O0.elf | C/C++ debug: 0 -> 0; 1; 0; 0
-# arm32be/float.thumb.O2.elf | C/C++ debug: 0 -> 0; 18; 0; 0
+# arm32be/float.thumb.O0.elf | C/C++ debug: 6 -> 0; 1; 0; 0
+# arm32be/float.thumb.O2.elf | C/C++ debug: 6 -> 0; 18; 0; 0
 # arm32be/integers.arm.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # arm32be/integers.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # arm32be/integers.thumb.O0.elf | C/C++ debug: 0 -> 0; 3; 0; 0
