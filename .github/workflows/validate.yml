@@ -4,12 +4,15 @@ name: Validate
 # left more checks undecided in a full run here and took longer. It finds bugs
 # and gates nothing, so on main it starts once CI has finished there and leaves
 # the runners to CI meanwhile; a newer commit cancels the run, and answers kept
-# from earlier runs make the next one shorter.
+# from earlier runs make the next one shorter. Once a week it checks again what
+# earlier runs left undecided, which a later fix to the checks may now decide.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: "0 18 * * 0"
   workflow_dispatch:
     inputs:
       again:
@@ -33,11 +36,13 @@ env:
   COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
   # A run started by hand checks again what earlier checks left undecided, or
   # everything but that: the run to measure the checks without changing them.
-  RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.again == 'undecided' && '1' || '' }}
+  RETRY: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.again == 'undecided') && '1' || '' }}
   FRESH: ${{ github.event_name == 'workflow_dispatch' && inputs.again == 'all' && '1' || '' }}
 
 jobs:
   build:
+    # A CI run a newer push cancelled checked nothing to validate.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -150,11 +155,15 @@ jobs:
             validate.log
             target/validate
 
-  # One store of the answers of all the shards, for the next run.
+  # One store of the answers of all the shards, for the next run. With no shard
+  # run there is nothing to add, and merging nothing would empty the store.
   keep:
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.shard.result != 'skipped' }}
     needs: shard
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -181,3 +190,10 @@ jobs:
         with:
           path: target/validate-kept-shared
           key: validate-kept-shared-${{ github.run_id }}
+      # The store holds every answer the shards' own caches and older stores kept.
+      - run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --key validate-kept- --limit 1000 --json key --jq '.[].key' |
+            grep -vx "validate-kept-shared-${{ github.run_id }}" |
+            while read -r key; do gh cache delete "$key" --repo "$GITHUB_REPOSITORY"; done
+        env:
+          GH_TOKEN: ${{ github.token }}

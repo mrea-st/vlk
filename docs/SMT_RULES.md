@@ -166,8 +166,8 @@ time than the one that left it undecided; an application not proved is always ch
 An undecided application is also filed apart from the source digest, under the solver versions and
 limits alone. A run after the checker changed does not check it again: it took the whole time
 limit and proved nothing, and such checks were two fifths of the checking time of one large
-fixture measured without kept answers. `VLK_VALIDATE_RETRY=1` checks them again, as a run of the workflow started by hand
-does; that is the run to make after a change meant to decide more of them. Started with
+fixture measured without kept answers. `VLK_VALIDATE_RETRY=1` checks them again, as the workflow does once a week and when started by
+hand; a run by hand is the one to make after a change meant to decide more of them. Started with
 `-f again=all`, the workflow instead drops the kept answers and checks everything but the undecided
 ones again, which measures the checks as a change to them would.
 
