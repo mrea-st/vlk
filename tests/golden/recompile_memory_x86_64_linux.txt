@@ -14,8 +14,8 @@
 #   takes an argument that is no integer: 269
 #   takes arguments on the stack: 279
 # runs left out:
-#   reaches memory no page can map: 1177
-#   reads a register that is not a parameter: 3246
+#   reaches memory no page can map: 1153
+#   reads a register that is not a parameter: 3270
 #   step limit: 3066
 #   switch without a matching case: 72
 #   takes a function's address: 108

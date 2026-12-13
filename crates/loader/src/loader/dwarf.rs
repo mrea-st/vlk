@@ -253,8 +253,19 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 continue;
             }
             // An out-of-line copy of an inlined function, or a definition of a
-            // declared one, keeps the type and the parameters at its origin.
-            let sources = origins(&unit, entry);
+            // declared one, keeps the type and the parameters at its origin. A
+            // variant the compiler made of a function, named with a suffix such
+            // as `.isra.0`, may take and return other than its origin does.
+            let variant = image
+                .functions
+                .get(&addr)
+                .and_then(|function| function.name.as_deref())
+                .is_some_and(|name| name.contains('.'));
+            let sources = if variant {
+                Vec::new()
+            } else {
+                origins(&unit, entry)
+            };
             let typed = |name| {
                 attribute(entry, name).or_else(|| {
                     sources.iter().find_map(|offset| {
