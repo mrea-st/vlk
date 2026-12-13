@@ -2,7 +2,9 @@ use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
 use object::read::{File as ObjFile, Object, ObjectSection, ObjectSymbol, ObjectSymbolTable};
-use object::{RelocationFlags, RelocationKind, RelocationTarget, SectionIndex, SectionKind};
+use object::{
+    RelocationFlags, RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex,
+};
 
 /// Base addresses for the sections of an ELF or COFF relocatable object,
 /// whose sections all start at zero: the allocated sections follow one another
@@ -80,10 +82,94 @@ pub(super) fn symbol_address<'data>(
     base.wrapping_add(symbol.address())
 }
 
+/// The symbols an object refers to and leaves to another module, other than
+/// by a branch, each placed past `start` as a linker places what another
+/// module defines; the places are `size` bytes apart.
+pub(super) struct Externals {
+    pub places: FxHashMap<SymbolIndex, u64>,
+    pub named: Vec<(u64, String)>,
+    pub size: u64,
+}
+
+/// Symbols a linker defines itself, which stand for no object of another
+/// module.
+fn linker_defined(name: &str) -> bool {
+    matches!(
+        name,
+        "_gp_disp"
+            | "__gnu_local_gp"
+            | "_gp"
+            | ".TOC."
+            | "_GLOBAL_OFFSET_TABLE_"
+            | "__global_pointer$"
+    )
+}
+
+pub(super) fn externals(
+    file: &ObjFile,
+    bases: &FxHashMap<SectionIndex, u64>,
+    start: u64,
+    room: Option<u64>,
+    branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
+) -> Externals {
+    let mut referred: Vec<SymbolIndex> = Vec::new();
+    for section in file.sections() {
+        if !bases.contains_key(&section.index()) {
+            continue;
+        }
+        for (offset, relocation) in section.relocations() {
+            let RelocationTarget::Symbol(index) = relocation.target() else {
+                continue;
+            };
+            let Ok(symbol) = file.symbol_by_index(index) else {
+                continue;
+            };
+            if !symbol.is_undefined()
+                || symbol
+                    .name()
+                    .is_ok_and(|name| name.is_empty() || linker_defined(name))
+                || branch(&section, offset, &relocation)
+            {
+                continue;
+            }
+            referred.push(index);
+        }
+    }
+    referred.sort_unstable_by_key(|index| index.0);
+    referred.dedup();
+    // Within a window a 16-bit displacement reaches, the places share it.
+    let size = match room {
+        Some(room) => (room / (referred.len() as u64).max(1)).min(0x100) & !0xf,
+        None => 0x100,
+    };
+    let mut externals = Externals {
+        places: FxHashMap::default(),
+        named: Vec::new(),
+        size,
+    };
+    if size == 0 {
+        return externals;
+    }
+    for (position, index) in referred.into_iter().enumerate() {
+        let place = start + position as u64 * size;
+        externals.places.insert(index, place);
+        if let Ok(symbol) = file.symbol_by_index(index)
+            && let Ok(name) = symbol.name()
+        {
+            externals.named.push((place, name.to_owned()));
+        }
+    }
+    externals
+}
+
 /// Where each RISC-V instruction that holds the high part of a pc-relative
 /// address points, by the instruction's address. A relocation for the low
 /// part names that instruction, not the target.
-fn riscv_high_parts(file: &ObjFile, bases: &FxHashMap<SectionIndex, u64>) -> FxHashMap<u64, u64> {
+fn riscv_high_parts(
+    file: &ObjFile,
+    bases: &FxHashMap<SectionIndex, u64>,
+    externals: &Externals,
+) -> FxHashMap<u64, u64> {
     let mut high_parts = FxHashMap::default();
     for section in file.sections() {
         let Some(base) = bases.get(&section.index()) else {
@@ -104,10 +190,15 @@ fn riscv_high_parts(file: &ObjFile, bases: &FxHashMap<SectionIndex, u64>) -> FxH
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
-            if symbol.is_undefined() {
-                continue;
-            }
-            let value = symbol_address(&symbol, bases).wrapping_add_signed(relocation.addend());
+            let address = if symbol.is_undefined() {
+                let Some(place) = externals.places.get(&index) else {
+                    continue;
+                };
+                *place
+            } else {
+                symbol_address(&symbol, bases)
+            };
+            let value = address.wrapping_add_signed(relocation.addend());
             high_parts.insert(base.wrapping_add(offset), value);
         }
     }
@@ -119,6 +210,8 @@ fn riscv_high_parts(file: &ObjFile, bases: &FxHashMap<SectionIndex, u64>) -> FxH
 pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
+    externals: &Externals,
+    branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
     bytes: &mut Cow<'_, [u8]>,
 ) {
     // Debug information is not loaded: it and the offsets into it start at
@@ -135,7 +228,7 @@ pub(super) fn apply(
         object::Architecture::Riscv32 | object::Architecture::Riscv64
     );
     let high_parts = if riscv {
-        riscv_high_parts(file, bases)
+        riscv_high_parts(file, bases, externals)
     } else {
         FxHashMap::default()
     };
@@ -160,7 +253,10 @@ pub(super) fn apply(
                     {
                         toc
                     }
-                    _ => continue,
+                    _ => match externals.places.get(&index) {
+                        Some(place) if !branch(&section, offset, &relocation) => *place,
+                        _ => continue,
+                    },
                 },
                 RelocationTarget::Section(index) => match bases.get(&index) {
                     Some(base) => *base,
@@ -178,6 +274,12 @@ pub(super) fn apply(
                     let value = target.wrapping_add_signed(relocation.addend());
                     patch_riscv(bytes.to_mut(), place, pc, value, r_type, &high_parts);
                 }
+                continue;
+            }
+            if file.architecture() == object::Architecture::Arm
+                && let RelocationFlags::Elf { r_type } = relocation.flags()
+                && patch_arm(bytes.to_mut(), place, target, r_type)
+            {
                 continue;
             }
             if file.architecture() == object::Architecture::PowerPc {
@@ -239,7 +341,9 @@ pub(super) fn end_of_sections(
 pub(super) struct MipsTable {
     pub address: u64,
     pub bytes: Vec<u8>,
-    /// What gp holds: 0x7ff0 past the table's start, as a linker sets it.
+    /// What gp holds: the table's start, from where it reaches the table
+    /// after it and the small data before it, which a linker would place
+    /// after the table instead.
     pub global_pointer: u64,
     pub imports: Vec<(u64, String)>,
     /// The direct calls and jumps to symbols the object does not define:
@@ -252,6 +356,7 @@ pub(super) struct MipsTable {
 pub(super) fn apply_mips(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
+    externals: &Externals,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Option<MipsTable> {
     use object::elf::{
@@ -259,7 +364,7 @@ pub(super) fn apply_mips(
         R_MIPS_LO16, R_MIPS_PC16,
     };
     if file.architecture() == object::Architecture::Mips64 && !bases.is_empty() {
-        return mips64::apply(file, bases, bytes);
+        return mips64::apply(file, bases, externals, bytes);
     }
     if file.architecture() != object::Architecture::Mips || bases.is_empty() {
         return None;
@@ -267,15 +372,13 @@ pub(super) fn apply_mips(
     let Some(address) = end_of_sections(file, bases, 16) else {
         return None;
     };
-    let Some(global_pointer) = address.checked_add(0x7ff0) else {
-        return None;
-    };
+    let global_pointer = address;
     let mut entries: Vec<u64> = Vec::new();
     let mut pages: FxHashMap<u64, usize> = FxHashMap::default();
     let mut symbols: FxHashMap<object::SymbolIndex, usize> = FxHashMap::default();
     let mut imports = Vec::new();
     let mut outside_calls = Vec::new();
-    let displacement = |index: usize| (index as i64 * 4 - 0x7ff0) as u32 & 0xffff;
+    let displacement = |index: usize| (index * 4) as u32 & 0xffff;
     let with_low = |word: u32, low: u32| word & 0xffff_0000 | low & 0xffff;
     let big = !file.is_little_endian();
     let read = |bytes: &[u8], place: usize| {
@@ -314,16 +417,19 @@ pub(super) fn apply_mips(
             let pc = base.wrapping_add(offset);
             let displaced = symbol.name() == Ok("_gp_disp");
             let defined = (!symbol.is_undefined()).then(|| symbol_address(&symbol, bases));
+            // What the instruction holds the address of itself, rather than
+            // through the table, may be another module's.
+            let placed = defined.or_else(|| externals.places.get(&index).copied());
             match r_type {
-                R_MIPS_HI16 if displaced || defined.is_some() => {
-                    waiting.push((place, pc, false, defined, displaced));
+                R_MIPS_HI16 if displaced || placed.is_some() => {
+                    waiting.push((place, pc, false, placed, displaced));
                 }
                 // A local symbol's entry holds the high half of its
                 // address, and a low half follows.
                 R_MIPS_GOT16 if symbol.is_local() && defined.is_some() => {
                     waiting.push((place, pc, true, defined, false));
                 }
-                R_MIPS_LO16 if displaced || defined.is_some() => {
+                R_MIPS_LO16 if displaced || placed.is_some() => {
                     let low = i64::from(word as u16 as i16);
                     for (place, high_pc, entry, target, displaced) in waiting.drain(..) {
                         let Some(high) = read(bytes, place) else {
@@ -355,7 +461,7 @@ pub(super) fn apply_mips(
                             .wrapping_add(4)
                             .wrapping_add_signed(low)
                     } else {
-                        defined.unwrap_or(0).wrapping_add_signed(low)
+                        placed.unwrap_or(0).wrapping_add_signed(low)
                     };
                     write(bytes.to_mut(), place, with_low(word, value as u32));
                 }
@@ -399,7 +505,7 @@ pub(super) fn apply_mips(
                     }
                 }
                 R_MIPS_GPREL16 => {
-                    if let Some(target) = defined {
+                    if let Some(target) = placed {
                         let value = target
                             .wrapping_add_signed(i64::from(word as u16 as i16))
                             .wrapping_sub(global_pointer);
@@ -407,7 +513,7 @@ pub(super) fn apply_mips(
                     }
                 }
                 R_MIPS_GPREL32 => {
-                    if let Some(target) = defined {
+                    if let Some(target) = placed {
                         let value = target
                             .wrapping_add(u64::from(word))
                             .wrapping_sub(global_pointer);
@@ -727,6 +833,49 @@ fn patch_riscv(
     }
 }
 
+/// Patches the 16-bit immediate of a 32-bit ARM or Thumb MOVW or MOVT with half
+/// of the symbol's address plus the addend, which the field holds as a signed
+/// value. Returns whether the relocation is of such a kind.
+fn patch_arm(
+    bytes: &mut [u8],
+    place: usize,
+    symbol: u64,
+    r_type: object::elf::RelocationType,
+) -> bool {
+    use object::elf;
+    let (thumb, high) = match r_type {
+        elf::R_ARM_MOVW_ABS_NC => (false, false),
+        elf::R_ARM_MOVT_ABS => (false, true),
+        elf::R_ARM_THM_MOVW_ABS_NC => (true, false),
+        elf::R_ARM_THM_MOVT_ABS => (true, true),
+        _ => return false,
+    };
+    let Some(word) = read_u32(bytes, place) else {
+        return true;
+    };
+    // A Thumb instruction is two halfwords, the first in the low half here.
+    let (imm16, clear) = if thumb {
+        let (first, second) = (word & 0xffff, word >> 16);
+        (
+            (first & 0xf) << 12 | (first >> 10 & 1) << 11 | (second >> 12 & 7) << 8 | second & 0xff,
+            0x70ff_040f_u32,
+        )
+    } else {
+        ((word >> 16 & 0xf) << 12 | word & 0xfff, 0xf_0fff)
+    };
+    let value = symbol.wrapping_add_signed(i64::from(imm16 as u16 as i16));
+    let field = (if high { value >> 16 } else { value }) as u32 & 0xffff;
+    let encoded = if thumb {
+        (field >> 12 & 0xf)
+            | (field >> 11 & 1) << 10
+            | ((field >> 8 & 7) << 12 | field & 0xff) << 16
+    } else {
+        (field >> 12 & 0xf) << 16 | field & 0xfff
+    };
+    write_u32(bytes, place, word & !clear | encoded);
+    true
+}
+
 fn turned(value: u32, big: bool) -> u32 {
     if big { value.swap_bytes() } else { value }
 }
@@ -741,17 +890,29 @@ fn patch_powerpc(
     r_type: object::elf::RelocationType,
 ) {
     use object::elf;
+    // A half of an address fills the 16-bit field the relocation is at.
+    let half = match r_type {
+        elf::R_PPC_ADDR16_LO => Some(value as u16),
+        elf::R_PPC_ADDR16_HI => Some((value >> 16) as u16),
+        elf::R_PPC_ADDR16_HA => Some((value.wrapping_add(0x8000) >> 16) as u16),
+        _ => None,
+    };
+    if let Some(half) = half {
+        if let Some(field) = place
+            .checked_add(2)
+            .and_then(|end| bytes.get_mut(place..end))
+        {
+            field.copy_from_slice(&half.to_be_bytes());
+        }
+        return;
+    }
     let Some(word) = read_u32(bytes, place).map(u32::swap_bytes) else {
         return;
     };
     let relative = value.wrapping_sub(pc) as u32;
-    let half = |field: u32| word & 0xffff_0000 | field & 0xffff;
     let patched = match r_type {
         elf::R_PPC_ADDR32 => value as u32,
         elf::R_PPC_REL32 => relative,
-        elf::R_PPC_ADDR16_LO => half(value as u32),
-        elf::R_PPC_ADDR16_HI => half((value >> 16) as u32),
-        elf::R_PPC_ADDR16_HA => half((value.wrapping_add(0x8000) >> 16) as u32),
         elf::R_PPC_REL24 | elf::R_PPC_PLTREL24 | elf::R_PPC_LOCAL24PC => {
             word & !0x03ff_fffc | relative & 0x03ff_fffc
         }
@@ -835,30 +996,57 @@ fn patch_powerpc64(
         );
         return;
     }
+    // A half of an address fills the 16-bit field the relocation is at,
+    // keeping the low two bits of a DS form's field.
+    let from_toc = value.wrapping_sub(toc);
+    let high = |field: u64| field >> 16;
+    let adjusted = |field: u64| field.wrapping_add(0x8000) >> 16;
+    let half = match r_type {
+        elf::R_PPC64_ADDR16_LO => Some((value, false)),
+        elf::R_PPC64_ADDR16_LO_DS => Some((value, true)),
+        elf::R_PPC64_ADDR16_HI => Some((high(value), false)),
+        elf::R_PPC64_ADDR16_HA => Some((adjusted(value), false)),
+        elf::R_PPC64_REL16_LO => Some((relative, false)),
+        elf::R_PPC64_REL16_HI => Some((high(relative), false)),
+        elf::R_PPC64_REL16_HA => Some((adjusted(relative), false)),
+        elf::R_PPC64_TOC16 | elf::R_PPC64_TOC16_LO => Some((from_toc, false)),
+        elf::R_PPC64_TOC16_DS | elf::R_PPC64_TOC16_LO_DS => Some((from_toc, true)),
+        elf::R_PPC64_TOC16_HI => Some((high(from_toc), false)),
+        elf::R_PPC64_TOC16_HA => Some((adjusted(from_toc), false)),
+        _ => None,
+    };
+    if let Some((half, ds)) = half {
+        let Some(field) = place
+            .checked_add(2)
+            .and_then(|end| bytes.get_mut(place..end))
+        else {
+            return;
+        };
+        let old = if big {
+            u16::from_be_bytes([field[0], field[1]])
+        } else {
+            u16::from_le_bytes([field[0], field[1]])
+        };
+        let new = if ds {
+            old & 0x3 | half as u16 & 0xfffc
+        } else {
+            half as u16
+        };
+        field.copy_from_slice(&if big {
+            new.to_be_bytes()
+        } else {
+            new.to_le_bytes()
+        });
+        return;
+    }
     let Some(word) = read_u32(bytes, place).map(turn32) else {
         return;
     };
-    let from_toc = value.wrapping_sub(toc);
-    let half = |field: u64| word & 0xffff_0000 | field as u32 & 0xffff;
-    let ds = |field: u64| word & 0xffff_0003 | field as u32 & 0xfffc;
-    let high = |field: u64| field >> 16;
-    let adjusted = |field: u64| field.wrapping_add(0x8000) >> 16;
     let patched = match r_type {
         elf::R_PPC64_ADDR32 => value as u32,
         elf::R_PPC64_REL32 => relative as u32,
         elf::R_PPC64_REL24 => word & !0x03ff_fffc | relative as u32 & 0x03ff_fffc,
         elf::R_PPC64_REL14 => word & !0xfffc | relative as u32 & 0xfffc,
-        elf::R_PPC64_ADDR16_LO => half(value),
-        elf::R_PPC64_ADDR16_LO_DS => ds(value),
-        elf::R_PPC64_ADDR16_HI => half(high(value)),
-        elf::R_PPC64_ADDR16_HA => half(adjusted(value)),
-        elf::R_PPC64_REL16_LO => half(relative),
-        elf::R_PPC64_REL16_HI => half(high(relative)),
-        elf::R_PPC64_REL16_HA => half(adjusted(relative)),
-        elf::R_PPC64_TOC16 | elf::R_PPC64_TOC16_LO => half(from_toc),
-        elf::R_PPC64_TOC16_DS | elf::R_PPC64_TOC16_LO_DS => ds(from_toc),
-        elf::R_PPC64_TOC16_HI => half(high(from_toc)),
-        elf::R_PPC64_TOC16_HA => half(adjusted(from_toc)),
         _ => return,
     };
     write_u32(bytes, place, turn32(patched));

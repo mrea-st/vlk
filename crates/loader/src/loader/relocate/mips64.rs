@@ -22,6 +22,7 @@ const R_MIPS_PC32: RelocationType = RelocationType(248);
 pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
+    externals: &super::Externals,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Option<MipsTable> {
     let address = end_of_sections(file, bases, 16)?;
@@ -72,9 +73,10 @@ pub(super) fn apply(
             };
             let pc = base.wrapping_add(offset);
             let defined = (!symbol.is_undefined()).then(|| symbol_address(&symbol, bases));
-            let value = defined
-                .unwrap_or(0)
-                .wrapping_add_signed(relocation.addend());
+            // What the instruction holds the address of itself, rather than
+            // through the table, may be another module's.
+            let placed = defined.or_else(|| externals.places.get(&index).copied());
+            let value = placed.unwrap_or(0).wrapping_add_signed(relocation.addend());
             let mut table_entry = |entries: &mut Vec<u64>, imports: &mut Vec<(u64, String)>| {
                 if defined.is_some() {
                     *values.entry(value).or_insert_with(|| {
@@ -121,22 +123,22 @@ pub(super) fn apply(
                     });
                     write_field(bytes, place, entry_field(index));
                 }
-                [R_MIPS_GOT_OFST | R_MIPS_LO16, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_GOT_OFST | R_MIPS_LO16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value);
                 }
-                [R_MIPS_HI16, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_HI16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000) >> 16);
                 }
-                [R_MIPS_HIGHER, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_HIGHER, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000_8000) >> 32);
                 }
-                [R_MIPS_HIGHEST, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_HIGHEST, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_add(0x8000_8000_8000) >> 48);
                 }
-                [R_MIPS_GPREL16, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_GPREL16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     write_field(bytes, place, value.wrapping_sub(global_pointer));
                 }
-                [R_MIPS_GPREL32, R_MIPS_64, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_GPREL32, R_MIPS_64, R_MIPS_NONE] if placed.is_some() => {
                     let field = value.wrapping_sub(global_pointer);
                     write_u64(
                         bytes.to_mut(),
@@ -144,7 +146,7 @@ pub(super) fn apply(
                         if big { field.swap_bytes() } else { field },
                     );
                 }
-                [R_MIPS_PC32, R_MIPS_NONE, R_MIPS_NONE] if defined.is_some() => {
+                [R_MIPS_PC32, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
                     let field = value.wrapping_sub(pc) as u32;
                     write_u32(
                         bytes.to_mut(),

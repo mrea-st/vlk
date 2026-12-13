@@ -54,9 +54,9 @@ fn copy_bytes @ 0x10000 (size 40)
 /* vlk pseudo-C: fill_bytes @ 0x10028 */
 /* ref: 0x101d0 .got */
 int32_t fill_bytes(void *a0, int a1, size_t a2) {
-    void *v1 = (void *)0x8198;
+    void *v1 = (void *)0x1a8;
     if ((uint32_t)a2 == 0) {
-        return 0x8198;
+        return 0x1a8;
     }
     return (uint64_t)memset(a0, (uint32_t)a1, (uint32_t)a2);
 }
@@ -67,7 +67,7 @@ int32_t (void * a0, int a1, size_t a2)
 -- ir
 fn fill_bytes @ 0x10028 (size 52)
   blk0 @ 0x10028:
-    v1 = #0x8198
+    v1 = #0x1a8
     brif eq a2, #0x0 -> 0x10054
   blk1 @ 0x10038:
     v1:v0, v1, f0, f2 = call *load32(#0x101d0)(a0, a1, a2)

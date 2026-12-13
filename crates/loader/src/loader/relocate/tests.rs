@@ -231,3 +231,36 @@ fn riscv_sums_and_differences_change_the_stored_value() {
     super::patch_riscv(&mut short, 0, 0, 8, elf::R_RISCV_JAL, &FxHashMap::default());
     assert_eq!(short, [0, 0]);
 }
+
+#[test]
+fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
+    use object::elf;
+    let patched = |word: u32, r_type| {
+        let mut bytes = word.to_le_bytes().to_vec();
+        assert!(super::patch_arm(&mut bytes, 0, 0x1234_5678, r_type));
+        u32::from_le_bytes(bytes.try_into().unwrap())
+    };
+    // movw r1, #4 and movt r1, #4: the addend is in the field.
+    assert_eq!(patched(0xe300_1004, elf::R_ARM_MOVW_ABS_NC), 0xe305_167c);
+    assert_eq!(patched(0xe340_1004, elf::R_ARM_MOVT_ABS), 0xe341_1234);
+    // movw r1, #0xfffc: a negative addend.
+    assert_eq!(patched(0xe30f_1ffc, elf::R_ARM_MOVW_ABS_NC), 0xe305_1674);
+    // Thumb movw r1, #4 and movt r1, #4, the first halfword in the low half.
+    assert_eq!(
+        patched(0x0104_f240, elf::R_ARM_THM_MOVW_ABS_NC),
+        0x617c_f245
+    );
+    assert_eq!(patched(0x0104_f2c0, elf::R_ARM_THM_MOVT_ABS), 0x2134_f2c1);
+    let mut other = 0u32.to_le_bytes().to_vec();
+    assert!(!super::patch_arm(&mut other, 0, 0, elf::R_ARM_ABS32));
+}
+
+#[test]
+fn powerpc_address_halves_fill_the_field_they_name() {
+    use object::elf;
+    // lis 4, 0; lwz 6, 0(4): the relocations are at the second halfword.
+    let mut bytes = [0x3c, 0x80, 0, 0, 0x80, 0xc4, 0, 0].to_vec();
+    super::patch_powerpc(&mut bytes, 2, 2, 0x1234_9678, elf::R_PPC_ADDR16_HA);
+    super::patch_powerpc(&mut bytes, 6, 6, 0x1234_9678, elf::R_PPC_ADDR16_LO);
+    assert_eq!(bytes, [0x3c, 0x80, 0x12, 0x35, 0x80, 0xc4, 0x96, 0x78]);
+}
