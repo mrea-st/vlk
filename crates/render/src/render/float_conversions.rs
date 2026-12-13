@@ -42,7 +42,7 @@ pub(super) fn name(op: Operation) -> Option<String> {
         None => String::new(),
     };
     Some(format!(
-        "{}int{bits}_from_{}{rounding}{results}",
+        "vlk_{}int{bits}_from_{}{rounding}{results}",
         if signed { "" } else { "u" },
         float_type(from)
     ))
@@ -103,8 +103,9 @@ fn definition(name: &str, op: Operation) -> String {
         ),
         None => "x".to_owned(),
     };
+    let guard = name.to_uppercase();
     format!(
-        "#ifndef VLK_{name}\n#define VLK_{name}\nstatic inline {integer} {name}({} x) {{\n    if (x != x) return {};\n    if (x < {}) return {};\n    if (x > {}) return {};\n    return ({integer}){converted};\n}}\n#endif\n\n",
+        "#ifndef {guard}\n#define {guard}\nstatic inline {integer} {name}({} x) {{\n    if (x != x) return {};\n    if (x < {}) return {};\n    if (x > {}) return {};\n    return ({integer}){converted};\n}}\n#endif\n\n",
         float_type(from),
         limit(invalid.nan),
         literal(least, from),

@@ -7,9 +7,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-#ifndef VLK_int32_from_double_or_min
-#define VLK_int32_from_double_or_min
-static inline int32_t int32_from_double_or_min(double x) {
+#ifndef VLK_INT32_FROM_DOUBLE_OR_MIN
+#define VLK_INT32_FROM_DOUBLE_OR_MIN
+static inline int32_t vlk_int32_from_double_or_min(double x) {
     if (x != x) return INT32_MIN;
     if (x < -0x1.00000001fffffp31) return INT32_MIN;
     if (x > 0x1.fffffffffffffp30) return INT32_MIN;
@@ -94,7 +94,7 @@ fn lerp @ 0x201240 (size 13)
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201250 */
 int truncate_to_int(double x) {
-    return int32_from_double_or_min(x);
+    return vlk_int32_from_double_or_min(x);
 }
 -- signature
 int (double x)

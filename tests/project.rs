@@ -624,7 +624,7 @@ fn generated_function_and_macro_names_are_reserved() {
     let fixture = Fixture::new();
     for name in [
         "sub_401000",
-        "VLK_add_lanes32",
+        "VLK_ADD_LANES32",
         "vlk_entry_stack_pointer",
         "va_arg",
     ] {
@@ -642,7 +642,7 @@ fn generated_function_and_macro_names_are_reserved() {
 }
 
 #[test]
-fn operation_helper_collisions_fail_before_c_is_returned() {
+fn a_name_like_an_operation_helper_is_kept_apart_from_it() {
     let fixture = Fixture::new();
     std::fs::copy(
         common::fixtures_dir().join("calls_a64.elf"),
@@ -655,11 +655,15 @@ fn operation_helper_collisions_fail_before_c_is_returned() {
         binary
             .decompile(address, None, None)
             .unwrap()
-            .contains("#define VLK_add_lanes32")
+            .contains("static inline uint64_t vlk_add_lanes32(")
     );
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"add_lanes32"}));
-    let error = binary.decompile(address, None, None).unwrap_err();
-    assert!(error.to_string().contains("name_collision"));
+    let code = binary.decompile(address, None, None).unwrap();
+    assert!(
+        code.contains("add_lanes32(uint64_t a0)") || code.contains(" add_lanes32("),
+        "{code}"
+    );
+    assert!(code.contains("vlk_add_lanes32("), "{code}");
 }
 
 #[test]

@@ -8,9 +8,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#ifndef VLK_int32_from_double_sat
-#define VLK_int32_from_double_sat
-static inline int32_t int32_from_double_sat(double x) {
+#ifndef VLK_INT32_FROM_DOUBLE_SAT
+#define VLK_INT32_FROM_DOUBLE_SAT
+static inline int32_t vlk_int32_from_double_sat(double x) {
     if (x != x) return 0;
     if (x < -0x1.00000001fffffp31) return INT32_MIN;
     if (x > 0x1.fffffffffffffp30) return INT32_MAX;
@@ -101,7 +101,7 @@ int32_t truncate_to_int(void) {
     uint64_t v3;
 
     /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    int32_t v1 = v3 & 0xffffffff00000000 | int32_from_double_sat(((union { uint64_t bits; double value; }){ .bits = v3 }).value);
+    int32_t v1 = v3 & 0xffffffff00000000 | vlk_int32_from_double_sat(((union { uint64_t bits; double value; }){ .bits = v3 }).value);
     int32_t v2 = v1;
     return v2;
 }

@@ -13,9 +13,9 @@ struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32
 
 static const uint32_t g_200120[4] = {7, 6, 4, 8}; /* address: 0x200120 */
 
-#ifndef VLK_add_lanes32
-#define VLK_add_lanes32
-static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -27,9 +27,9 @@ static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_greater_lanes32
-#define VLK_greater_lanes32
-static inline uint64_t greater_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_GREATER_LANES32
+#define VLK_GREATER_LANES32
+static inline uint64_t vlk_greater_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -340,14 +340,14 @@ int skip_negatives(int *p, int n) {
         do {
             struct vlk_vector vector_3 = { .low.u64 = *(uint64_t *)(p + v6 / 4), .high.u64 = *(uint64_t *)(p + (int64_t)((uint64_t)(v6 / 4) + 0x2)) };
             struct vlk_vector vector_4 = { .low.u64 = *(uint64_t *)(p + (int64_t)((uint64_t)(v6 / 4) + 0x4)), .high.u64 = *(uint64_t *)(p + (int64_t)((uint64_t)(v6 / 4) + 0x6)) };
-            vector.low.u64 = add_lanes32(vector.low.u64, greater_lanes32(vector_3.low.u64, 0) & vector_3.low.u64);
-            vector.high.u64 = add_lanes32(vector.high.u64, greater_lanes32(vector_3.high.u64, 0) & vector_3.high.u64);
-            vector_2.low.u64 = add_lanes32(vector_2.low.u64, greater_lanes32(vector_4.low.u64, 0) & vector_4.low.u64);
-            vector_2.high.u64 = add_lanes32(vector_2.high.u64, greater_lanes32(vector_4.high.u64, 0) & vector_4.high.u64);
+            vector.low.u64 = vlk_add_lanes32(vector.low.u64, vlk_greater_lanes32(vector_3.low.u64, 0) & vector_3.low.u64);
+            vector.high.u64 = vlk_add_lanes32(vector.high.u64, vlk_greater_lanes32(vector_3.high.u64, 0) & vector_3.high.u64);
+            vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, vlk_greater_lanes32(vector_4.low.u64, 0) & vector_4.low.u64);
+            vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, vlk_greater_lanes32(vector_4.high.u64, 0) & vector_4.high.u64);
             v6 = (uint64_t)v6 + 32;
         } while (v4 != v6);
-        uint64_t v16 = add_lanes32(add_lanes32(vector_2.high.u64, vector.high.u64), add_lanes32(vector_2.low.u64, vector.low.u64));
-        v3 = add_lanes32(v16 >> 32 | v16 >> 32 << 32, v16);
+        uint64_t v16 = vlk_add_lanes32(vlk_add_lanes32(vector_2.high.u64, vector.high.u64), vlk_add_lanes32(vector_2.low.u64, vector.low.u64));
+        v3 = vlk_add_lanes32(v16 >> 32 | v16 >> 32 << 32, v16);
         if (v2 == (uint32_t)n) {
             return v3;
         }

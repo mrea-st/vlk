@@ -8,9 +8,9 @@
 #include <math.h>
 #include <stdint.h>
 
-#ifndef VLK_int32_from_double_or_max
-#define VLK_int32_from_double_or_max
-static inline int32_t int32_from_double_or_max(double x) {
+#ifndef VLK_INT32_FROM_DOUBLE_OR_MAX
+#define VLK_INT32_FROM_DOUBLE_OR_MAX
+static inline int32_t vlk_int32_from_double_or_max(double x) {
     if (x != x) return INT32_MAX;
     if (x < -0x1.00000001fffffp31) return INT32_MAX;
     if (x > 0x1.fffffffffffffp30) return INT32_MAX;
@@ -79,7 +79,7 @@ fn lerp @ 0x20198 (size 16)
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201a8 */
 int32_t truncate_to_int(double a0) {
-    return int32_from_double_or_max(a0);
+    return vlk_int32_from_double_or_max(a0);
 }
 -- signature
 int32_t (double a0)

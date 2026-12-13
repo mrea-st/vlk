@@ -19,9 +19,9 @@ struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32
 
 extern uint64_t table[]; /* address: 0x220538 */
 
-#ifndef VLK_add_lanes32
-#define VLK_add_lanes32
-static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -33,9 +33,9 @@ static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_mul_lanes32
-#define VLK_mul_lanes32
-static inline uint64_t mul_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_MUL_LANES32
+#define VLK_MUL_LANES32
+static inline uint64_t vlk_mul_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -153,21 +153,21 @@ int32_t factorial(int32_t a0) {
             struct vlk_vector vector = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
             uint32_t v5 = (uint32_t)a0 - 1;
             uint32_t v6 = v5 & 0xfffffff8;
-            struct vlk_vector vector_2 = { .low.u64 = add_lanes32((int64_t)((uint64_t)(a0 & 0xffffffff) * 0x100000001), 0xffffffff00000000), .high.u64 = add_lanes32((int64_t)((uint64_t)(a0 & 0xffffffff) * 0x100000001), 0xfffffffdfffffffe) };
+            struct vlk_vector vector_2 = { .low.u64 = vlk_add_lanes32((int64_t)((uint64_t)(a0 & 0xffffffff) * 0x100000001), 0xffffffff00000000), .high.u64 = vlk_add_lanes32((int64_t)((uint64_t)(a0 & 0xffffffff) * 0x100000001), 0xfffffffdfffffffe) };
             struct vlk_vector vector_3 = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
             v1 = a0 - v6;
             uint32_t v11 = v6;
             do {
-                struct vlk_vector vector_4 = { .low.u64 = add_lanes32(vector_2.low.u64, 0xfffffffcfffffffc), .high.u64 = add_lanes32(vector_2.high.u64, 0xfffffffcfffffffc) };
-                vector_3.low.u64 = mul_lanes32(vector_2.low.u64, vector_3.low.u64);
-                vector_3.high.u64 = mul_lanes32(vector_2.high.u64, vector_3.high.u64);
+                struct vlk_vector vector_4 = { .low.u64 = vlk_add_lanes32(vector_2.low.u64, 0xfffffffcfffffffc), .high.u64 = vlk_add_lanes32(vector_2.high.u64, 0xfffffffcfffffffc) };
+                vector_3.low.u64 = vlk_mul_lanes32(vector_2.low.u64, vector_3.low.u64);
+                vector_3.high.u64 = vlk_mul_lanes32(vector_2.high.u64, vector_3.high.u64);
                 v11 -= 8;
-                vector_2.low.u64 = add_lanes32(vector_2.low.u64, 0xfffffff8fffffff8);
-                vector_2.high.u64 = add_lanes32(vector_2.high.u64, 0xfffffff8fffffff8);
-                vector.low.u64 = mul_lanes32(vector_4.low.u64, vector.low.u64);
-                vector.high.u64 = mul_lanes32(vector_4.high.u64, vector.high.u64);
+                vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, 0xfffffff8fffffff8);
+                vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, 0xfffffff8fffffff8);
+                vector.low.u64 = vlk_mul_lanes32(vector_4.low.u64, vector.low.u64);
+                vector.high.u64 = vlk_mul_lanes32(vector_4.high.u64, vector.high.u64);
             } while (v11 != 0);
-            uint64_t v17 = mul_lanes32(mul_lanes32(vector.low.u64, vector_3.low.u64), mul_lanes32(vector.high.u64, vector_3.high.u64));
+            uint64_t v17 = vlk_mul_lanes32(vlk_mul_lanes32(vector.low.u64, vector_3.low.u64), vlk_mul_lanes32(vector.high.u64, vector_3.high.u64));
             uint32_t v18 = v17 >> 32;
             v2 = v17 * v18;
             if (v5 == v6) {

@@ -544,9 +544,9 @@
 extern uint64_t g_57e48; /* address: 0x57e48 */
 extern uint64_t g_584c8; /* address: 0x584c8 */
 
-#ifndef VLK_equal_lanes8
-#define VLK_equal_lanes8
-static inline uint64_t equal_lanes8(uint64_t a, uint64_t b) {
+#ifndef VLK_EQUAL_LANES8
+#define VLK_EQUAL_LANES8
+static inline uint64_t vlk_equal_lanes8(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 56;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 8) {
@@ -558,9 +558,9 @@ static inline uint64_t equal_lanes8(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_interleave_low8
-#define VLK_interleave_low8
-static inline uint64_t interleave_low8(uint64_t a, uint64_t b) {
+#ifndef VLK_INTERLEAVE_LOW8
+#define VLK_INTERLEAVE_LOW8
+static inline uint64_t vlk_interleave_low8(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 56;
     uint64_t out = 0;
     for (unsigned i = 0; i < 32 / 8; ++i) {
@@ -570,9 +570,9 @@ static inline uint64_t interleave_low8(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_sign_bits8
-#define VLK_sign_bits8
-static inline uint64_t sign_bits8(uint64_t a) {
+#ifndef VLK_SIGN_BITS8
+#define VLK_SIGN_BITS8
+static inline uint64_t vlk_sign_bits8(uint64_t a) {
     const uint64_t mask = UINT64_MAX >> 56;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64 / 8; ++i) out |= ((a >> ((i + 1) * 8 - 1)) & 1) << i;
@@ -636,23 +636,23 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     }
     uint64_t v3 = (uintptr_t)(a2 - v2);
     if (v3 > 15) {
-        uint64_t v7 = interleave_low8((uint32_t)a0, (uint32_t)a0);
+        uint64_t v7 = vlk_interleave_low8((uint32_t)a0, (uint32_t)a0);
         v7 = v7 & 0xffff | (v7 & 0xffff) << 16 | (v7 & 0xffff) << 32 | v7 << 48;
-        if ((uint32_t)(sign_bits8(equal_lanes8(*(uint64_t *)(v2), v7)) | sign_bits8(equal_lanes8(*(uint64_t *)(v2 + 0x8), v7)) << 8) == 0) {
+        if ((uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2), v7)) | vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v7)) << 8) == 0) {
             uint64_t *v12 = (uint64_t *)((v2 & 0xfffffffffffffff0) + 16);
             uint64_t v14 = (uintptr_t)(a2 - 0x40);
             if ((((uintptr_t)v12 <= v14) & (v3 >= 64)) == 1) {
                 v2 = v2 - (v2 & 0xf) + 32;
                 for (;;) {
-                    uint64_t v18 = equal_lanes8(*(uint64_t *)(v2 - 0x10), v7);
-                    uint64_t v19 = equal_lanes8(*(uint64_t *)(v2 - 0x8), v7);
-                    uint64_t v20 = equal_lanes8(*(uint64_t *)(v2), v7);
-                    uint64_t v21 = equal_lanes8(*(uint64_t *)(v2 + 0x8), v7);
-                    uint64_t v22 = equal_lanes8(*(uint64_t *)(v2 + 0x10), v7);
-                    uint64_t v23 = equal_lanes8(*(uint64_t *)(v2 + 0x18), v7);
-                    if ((uint32_t)(sign_bits8(v22 | equal_lanes8(*(uint64_t *)(v2 + 0x20), v7) | (v18 | v20)) | sign_bits8(v23 | equal_lanes8(*(uint64_t *)(v2 + 0x28), v7) | (v19 | v21)) << 8) != 0) {
-                        if ((uint32_t)(sign_bits8(v18) | sign_bits8(v19) << 8) == 0) {
-                            if ((uint32_t)(sign_bits8(v20) | sign_bits8(v21) << 8) != 0 || (uint32_t)(sign_bits8(v22) | sign_bits8(v23) << 8) == 0) {
+                    uint64_t v18 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x10), v7);
+                    uint64_t v19 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x8), v7);
+                    uint64_t v20 = vlk_equal_lanes8(*(uint64_t *)(v2), v7);
+                    uint64_t v21 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v7);
+                    uint64_t v22 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x10), v7);
+                    uint64_t v23 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x18), v7);
+                    if ((uint32_t)(vlk_sign_bits8(v22 | vlk_equal_lanes8(*(uint64_t *)(v2 + 0x20), v7) | (v18 | v20)) | vlk_sign_bits8(v23 | vlk_equal_lanes8(*(uint64_t *)(v2 + 0x28), v7) | (v19 | v21)) << 8) != 0) {
+                        if ((uint32_t)(vlk_sign_bits8(v18) | vlk_sign_bits8(v19) << 8) == 0) {
+                            if ((uint32_t)(vlk_sign_bits8(v20) | vlk_sign_bits8(v21) << 8) != 0 || (uint32_t)(vlk_sign_bits8(v22) | vlk_sign_bits8(v23) << 8) == 0) {
                                 return 1;
                             }
                             return 1;
@@ -670,7 +670,7 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
             uint64_t v40 = (uintptr_t)(a2 - 0x10);
             if ((uintptr_t)v12 <= v40) {
                 do {
-                    if ((uint32_t)(sign_bits8(equal_lanes8(*v12, v7)) | sign_bits8(equal_lanes8(v12[1], v7)) << 8) != 0) {
+                    if ((uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(*v12, v7)) | vlk_sign_bits8(vlk_equal_lanes8(v12[1], v7)) << 8) != 0) {
                         return 1;
                     }
                     v12 += 0x2;
@@ -678,12 +678,12 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
                 if ((uintptr_t)v12 >= (uintptr_t)a2) {
                     return 0;
                 }
-                return (uint32_t)(sign_bits8(equal_lanes8(v7, *(uint64_t *)(a2 - 0x10))) | sign_bits8(equal_lanes8(v7, *(uint64_t *)(a2 - 0x8))) << 8) != 0;
+                return (uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(v7, *(uint64_t *)(a2 - 0x10))) | vlk_sign_bits8(vlk_equal_lanes8(v7, *(uint64_t *)(a2 - 0x8))) << 8) != 0;
             }
             if ((uintptr_t)v12 >= (uintptr_t)a2) {
                 return 0;
             }
-            return (uint32_t)(sign_bits8(equal_lanes8(v7, *(uint64_t *)(a2 - 0x10))) | sign_bits8(equal_lanes8(v7, *(uint64_t *)(a2 - 0x8))) << 8) != 0;
+            return (uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(v7, *(uint64_t *)(a2 - 0x10))) | vlk_sign_bits8(vlk_equal_lanes8(v7, *(uint64_t *)(a2 - 0x8))) << 8) != 0;
         }
         return 1;
     }

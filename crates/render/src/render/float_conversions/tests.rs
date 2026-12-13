@@ -153,7 +153,7 @@ fn names_say_the_type_rounding_and_results() {
             Rounding::TowardZero,
             Unrepresentable::saturating(Limit::Zero)
         ),
-        "int32_from_double_sat"
+        "vlk_int32_from_double_sat"
     );
     assert_eq!(
         named(
@@ -161,7 +161,7 @@ fn names_say_the_type_rounding_and_results() {
             Rounding::Down,
             Unrepresentable::saturating(Limit::Greatest)
         ),
-        "uint32_from_double_floor_sat_nan_max"
+        "vlk_uint32_from_double_floor_sat_nan_max"
     );
     assert_eq!(
         named(
@@ -169,7 +169,7 @@ fn names_say_the_type_rounding_and_results() {
             Rounding::NearestEven,
             Unrepresentable::constant(Limit::Least)
         ),
-        "int32_from_double_rint_or_min"
+        "vlk_int32_from_double_rint_or_min"
     );
     assert_eq!(
         named(
@@ -181,6 +181,6 @@ fn names_say_the_type_rounding_and_results() {
                 above: Limit::Least,
             }
         ),
-        "int32_from_double_nan_zero_below_max_above_min"
+        "vlk_int32_from_double_nan_zero_below_max_above_min"
     );
 }

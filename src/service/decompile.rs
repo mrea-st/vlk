@@ -110,7 +110,7 @@ impl Binary {
         crate::string_decoding::annotate(&mut rendered.code, decoded_strings, &ir, &symbols);
         crate::api_hashes::annotate(&mut rendered.code, &api_hashes);
         if let Some(project) = &self.project
-            && let Err(error) = project.validate_rendered_names(&ir, &rendered.code)
+            && let Err(error) = project.validate_rendered_names(&rendered.code)
         {
             return Err(error);
         }

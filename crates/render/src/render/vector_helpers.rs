@@ -4,12 +4,18 @@ mod aes;
 
 pub(super) const VALUE_DEFINITION: &str = "struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };\n\n";
 
+/// The name of the function the output defines for `op`, in the `vlk_`
+/// namespace the program's own names do not use.
+pub(super) fn name(op: Operation) -> String {
+    format!("vlk_{}", vlk_ir::ir::operation_name(op))
+}
+
 pub(super) fn definitions(ir: &FunctionIr) -> String {
     fn collect(expr: &Expr, found: &mut BTreeMap<String, String>) {
         if let Expr::Apply { op, .. } = expr
             && let Some(body) = definition(*op)
         {
-            found.insert(vlk_ir::ir::operation_name(*op), body);
+            found.insert(name(*op), body);
         }
         for child in vlk_ir::ir::visit::children(expr) {
             collect(child, found);
@@ -29,12 +35,12 @@ fn definition(op: Operation) -> Option<String> {
         return Some(aes::definition(round, high));
     }
     if let Some(body) = table_definition(op) {
-        let name = vlk_ir::ir::operation_name(op);
+        let guard = name(op).to_uppercase();
         return Some(format!(
-            "#ifndef VLK_{name}\n#define VLK_{name}\n{body}#endif\n\n"
+            "#ifndef {guard}\n#define {guard}\n{body}#endif\n\n"
         ));
     }
-    let name = vlk_ir::ir::operation_name(op);
+    let name = name(op);
     let (bits, body) = match op {
         Operation::Lanes(LaneOp::Add, 64) => return None,
         Operation::Lanes(lane, bits) => {
@@ -76,8 +82,9 @@ fn definition(op: Operation) -> Option<String> {
         "uint64_t a, uint64_t b"
     };
     let body = body.replace("BITS", &bits.to_string());
+    let guard = name.to_uppercase();
     Some(format!(
-        "#ifndef VLK_{name}\n#define VLK_{name}\nstatic inline uint64_t {name}({parameters}) {{\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n{body}    return out;\n}}\n#endif\n\n",
+        "#ifndef {guard}\n#define {guard}\nstatic inline uint64_t {name}({parameters}) {{\n    const uint64_t mask = UINT64_MAX >> {};\n    uint64_t out = 0;\n{body}    return out;\n}}\n#endif\n\n",
         64 - bits
     ))
 }
@@ -85,7 +92,7 @@ fn definition(op: Operation) -> Option<String> {
 /// The definitions of the operations on more than two halves, or on a
 /// constant: permutes, GF(2) affine maps, compression and lane masks.
 fn table_definition(op: Operation) -> Option<String> {
-    let name = vlk_ir::ir::operation_name(op);
+    let name = name(op);
     let list = |prefix: &str, count: u8| {
         (0..count)
             .map(|index| format!("{prefix}{index}"))

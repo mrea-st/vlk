@@ -10,9 +10,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-#ifndef VLK_mul_lanes32
-#define VLK_mul_lanes32
-static inline uint64_t mul_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_MUL_LANES32
+#define VLK_MUL_LANES32
+static inline uint64_t vlk_mul_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -24,9 +24,9 @@ static inline uint64_t mul_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_sub_lanes32
-#define VLK_sub_lanes32
-static inline uint64_t sub_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_SUB_LANES32
+#define VLK_SUB_LANES32
+static inline uint64_t vlk_sub_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -44,8 +44,8 @@ static inline uint64_t sub_lanes32(uint64_t a, uint64_t b) {
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x2101dc */
 int rect_area(struct rect *r) {
-    uint64_t v1 = sub_lanes32(*(uint64_t *)((uint8_t *)r + 0x8), *(uint64_t *)(r));
-    return mul_lanes32(v1, (v1 >> 32) * 0x100000001);
+    uint64_t v1 = vlk_sub_lanes32(*(uint64_t *)((uint8_t *)r + 0x8), *(uint64_t *)(r));
+    return vlk_mul_lanes32(v1, (v1 >> 32) * 0x100000001);
 }
 -- signature
 int (struct rect * r)

@@ -310,8 +310,8 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
         | Operation::Permute { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
-        | Operation::LaneMask(_)
-        | Operation::Results => call(&vlk_ir::ir::operation_name(op), None),
+        | Operation::LaneMask(_) => call(&super::super::vector_helpers::name(op), None),
+        Operation::Results => call(&vlk_ir::ir::operation_name(op), None),
         // Any value would do; the comment says none was meant.
         Operation::Undefined => "0 /* undefined */".to_owned(),
         Operation::CountLeadingZeros(bits) => zero_count("clz", bits, &args[0], ctx),

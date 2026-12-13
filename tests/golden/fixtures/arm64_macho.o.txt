@@ -9,9 +9,9 @@
 struct S1 { uint32_t f_0; uint32_t f_4; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
-#ifndef VLK_add_lanes32
-#define VLK_add_lanes32
-static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -23,9 +23,9 @@ static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_sum_lanes32
-#define VLK_sum_lanes32
-static inline uint64_t sum_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_SUM_LANES32
+#define VLK_SUM_LANES32
+static inline uint64_t vlk_sum_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) out += ((a >> i) & mask) + ((b >> i) & mask);
@@ -129,17 +129,17 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
             struct vlk_vector vector_3 = { .low.u64 = *v4, .high.u64 = v4[1] };
             struct vlk_vector vector_4 = { .low.u64 = v4[2], .high.u64 = v4[3] };
             v4 += 0x8;
-            v5 = add_lanes32(vector.low.u64, v5);
-            v6 = add_lanes32(vector.high.u64, v6);
-            v8 = add_lanes32(vector_2.low.u64, v8);
-            v9 = add_lanes32(vector_2.high.u64, v9);
-            v10 = add_lanes32(vector_3.low.u64, v10);
-            v11 = add_lanes32(vector_3.high.u64, v11);
-            v12 = add_lanes32(vector_4.low.u64, v12);
-            v13 = add_lanes32(vector_4.high.u64, v13);
+            v5 = vlk_add_lanes32(vector.low.u64, v5);
+            v6 = vlk_add_lanes32(vector.high.u64, v6);
+            v8 = vlk_add_lanes32(vector_2.low.u64, v8);
+            v9 = vlk_add_lanes32(vector_2.high.u64, v9);
+            v10 = vlk_add_lanes32(vector_3.low.u64, v10);
+            v11 = vlk_add_lanes32(vector_3.high.u64, v11);
+            v12 = vlk_add_lanes32(vector_4.low.u64, v12);
+            v13 = vlk_add_lanes32(vector_4.high.u64, v13);
             v7 -= 16;
         } while (v7 != 0);
-        v3 = sum_lanes32(add_lanes32(v12, add_lanes32(v10, add_lanes32(v8, v5))), add_lanes32(v13, add_lanes32(v11, add_lanes32(v9, v6))));
+        v3 = vlk_sum_lanes32(vlk_add_lanes32(v12, vlk_add_lanes32(v10, vlk_add_lanes32(v8, v5))), vlk_add_lanes32(v13, vlk_add_lanes32(v11, vlk_add_lanes32(v9, v6))));
         if (v2 == (uint32_t)a1) {
             return v3;
         }

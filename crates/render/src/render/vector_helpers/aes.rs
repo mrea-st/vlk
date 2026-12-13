@@ -1,7 +1,8 @@
 use vlk_ir::ir::{AesRound, Operation};
 
 pub(super) fn definition(round: AesRound, high: bool) -> String {
-    let name = vlk_ir::ir::operation_name(Operation::Aes { round, high });
+    let name = super::name(Operation::Aes { round, high });
+    let guard = name.to_uppercase();
     let decrypt = matches!(round, AesRound::Decrypt | AesRound::DecryptLast);
     let substitute = round != AesRound::MixColumns;
     let mix = !matches!(round, AesRound::EncryptLast | AesRound::DecryptLast);
@@ -36,8 +37,8 @@ static inline uint8_t vlk_aes_inverse(uint8_t x) {{
     return out;
 }}
 #endif
-#ifndef VLK_{name}
-#define VLK_{name}
+#ifndef {guard}
+#define {guard}
 static inline uint64_t {name}(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{
     uint8_t bytes[16], shifted[16], result[16];
     const uint8_t matrix[4][4] = {{{matrix}}};

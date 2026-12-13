@@ -13,9 +13,9 @@
 struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 struct S2 { uint64_t f_0; uint64_t f_8; };
 
-#ifndef VLK_add_lanes32
-#define VLK_add_lanes32
-static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -180,8 +180,8 @@ fn big_make @ 0x1800010e0 (size 32)
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x180001100 */
 uint32_t big_sum(struct S2 *a0) {
-    uint64_t v1 = add_lanes32(a0->f_8, a0->f_0);
-    return add_lanes32(v1 >> 32 | v1 >> 32 << 32, v1);
+    uint64_t v1 = vlk_add_lanes32(a0->f_8, a0->f_0);
+    return vlk_add_lanes32(v1 >> 32 | v1 >> 32 << 32, v1);
 }
 -- signature
 uint32_t (struct S1 * a0)

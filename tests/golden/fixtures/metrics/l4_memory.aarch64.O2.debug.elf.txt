@@ -11,9 +11,9 @@ struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32
 extern int g_counter; /* address: 0x2202a8 */
 extern uint64_t banner; /* address: 0x2202a0 */
 
-#ifndef VLK_add_lanes32
-#define VLK_add_lanes32
-static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -25,9 +25,9 @@ static inline uint64_t add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_mul_lanes32
-#define VLK_mul_lanes32
-static inline uint64_t mul_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_MUL_LANES32
+#define VLK_MUL_LANES32
+static inline uint64_t vlk_mul_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) {
@@ -39,9 +39,9 @@ static inline uint64_t mul_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-#ifndef VLK_sum_lanes32
-#define VLK_sum_lanes32
-static inline uint64_t sum_lanes32(uint64_t a, uint64_t b) {
+#ifndef VLK_SUM_LANES32
+#define VLK_SUM_LANES32
+static inline uint64_t vlk_sum_lanes32(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 32;
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 32) out += ((a >> i) & mask) + ((b >> i) & mask);
@@ -56,8 +56,8 @@ static inline uint64_t sum_lanes32(uint64_t a, uint64_t b) {
 /* vlk pseudo-C: point_dot @ 0x2101d4 */
 struct point { __attribute__((aligned(4))) int x; int y; };
 int point_dot(struct point *a, struct point *b) {
-    uint64_t v1 = mul_lanes32(*(uint64_t *)(b), *(uint64_t *)(a));
-    return add_lanes32((v1 >> 32) * 0x100000001, v1);
+    uint64_t v1 = vlk_mul_lanes32(*(uint64_t *)(b), *(uint64_t *)(a));
+    return vlk_add_lanes32((v1 >> 32) * 0x100000001, v1);
 }
 -- signature
 int (struct point * a, struct point * b)
@@ -94,12 +94,12 @@ int array_sum(int *a, int n) {
             struct vlk_vector vector_2 = { .low.u64 = *v8, .high.u64 = v8[1] };
             v9 -= 8;
             v8 += 0x4;
-            v4 = add_lanes32(vector.low.u64, v4);
-            v5 = add_lanes32(vector.high.u64, v5);
-            v6 = add_lanes32(vector_2.low.u64, v6);
-            v7 = add_lanes32(vector_2.high.u64, v7);
+            v4 = vlk_add_lanes32(vector.low.u64, v4);
+            v5 = vlk_add_lanes32(vector.high.u64, v5);
+            v6 = vlk_add_lanes32(vector_2.low.u64, v6);
+            v7 = vlk_add_lanes32(vector_2.high.u64, v7);
         } while (v9 != 0);
-        v3 = sum_lanes32(add_lanes32(v6, v4), add_lanes32(v7, v5));
+        v3 = vlk_sum_lanes32(vlk_add_lanes32(v6, v4), vlk_add_lanes32(v7, v5));
         if (v2 == (uint32_t)n) {
             return v3;
         }

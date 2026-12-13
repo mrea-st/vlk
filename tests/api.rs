@@ -714,7 +714,7 @@ fn batch_decompilation_prints_one_prelude() {
     assert_eq!(
         outcome
             .output
-            .matches("static inline uint64_t add_lanes32")
+            .matches("static inline uint64_t vlk_add_lanes32")
             .count(),
         1
     );

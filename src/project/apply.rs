@@ -163,33 +163,7 @@ impl Project {
         Ok(())
     }
 
-    pub(crate) fn validate_rendered_names(&self, ir: &FunctionIr, code: &str) -> Result<()> {
-        let types = match Types::new(self) {
-            Ok(types) => types,
-            Err(cause) => return Err(cause),
-        };
-        let names = self
-            .annotations
-            .iter()
-            .filter(|entry| match entry.target {
-                Target::Function { .. } | Target::Global { .. } => true,
-                Target::Parameter { function, .. } | Target::Local { function, .. } => {
-                    function == ir.addr
-                }
-                _ => false,
-            })
-            .filter_map(|entry| entry.name.as_ref())
-            .chain(ir.params.iter().map(|param| &param.name))
-            .chain(ir.stack_params.iter().map(|param| &param.name))
-            .chain(types.ordinary_names.iter());
-        for name in names {
-            if code.contains(&format!("#define VLK_{name}\n")) {
-                return Err(error(
-                    "name_collision",
-                    format!("name is used by an operation helper: {name}"),
-                ));
-            }
-        }
+    pub(crate) fn validate_rendered_names(&self, code: &str) -> Result<()> {
         for entry in &self.annotations {
             if let Target::Declaration { name } = &entry.target
                 && let Some(tag) = name

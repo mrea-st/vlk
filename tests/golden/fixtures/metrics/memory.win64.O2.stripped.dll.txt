@@ -12,9 +12,9 @@
 
 extern uint32_t g_180003000[]; /* address: 0x180003000 */
 
-#ifndef VLK_interleave_low8
-#define VLK_interleave_low8
-static inline uint64_t interleave_low8(uint64_t a, uint64_t b) {
+#ifndef VLK_INTERLEAVE_LOW8
+#define VLK_INTERLEAVE_LOW8
+static inline uint64_t vlk_interleave_low8(uint64_t a, uint64_t b) {
     const uint64_t mask = UINT64_MAX >> 56;
     uint64_t out = 0;
     for (unsigned i = 0; i < 32 / 8; ++i) {
@@ -176,7 +176,7 @@ void sub_180001120(uint8_t *a0, int32_t a1, uint32_t a2) {
         uint32_t v3 = a1 & 0xff;
         if (a2 >= 32) {
             v2 = a2 & 0xffffffe0;
-            uint64_t v4 = interleave_low8(v3, v3);
+            uint64_t v4 = vlk_interleave_low8(v3, v3);
             v4 = v4 & 0xffff | (v4 & 0xffff) << 16 | (v4 & 0xffff) << 32 | v4 << 48;
             int64_t i = 0;
             do {
@@ -197,7 +197,7 @@ void sub_180001120(uint8_t *a0, int32_t a1, uint32_t a2) {
         }
         int64_t v8 = v2;
         v2 = a2 & 0xfffffffc;
-        uint32_t v11 = interleave_low8(v3, v3);
+        uint32_t v11 = vlk_interleave_low8(v3, v3);
         v11 = v11 & 0xffff | v11 << 16 | (uint64_t)v11 << 32 | (uint64_t)v11 << 48;
         do {
             *(uint32_t *)(a0 + v8) = v11;
