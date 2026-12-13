@@ -362,18 +362,12 @@ fn call_sum9 @ 0x20228 (size 44)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x20254 */
 int sum_varargs(int count, ...) {
-    uint64_t v8;
-    uint64_t v9;
-    uint64_t v10;
     uintptr_t v1;
     int32_t v3;
     uintptr_t v5;
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x8]; uint32_t f_c; uint32_t f_10; uint32_t f_14; } local_0; /* [sp-18] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x14]; } local_0; /* [sp-18] */
 
-    local_0.f_c = v8;
-    local_0.f_10 = v9;
-    local_0.f_14 = v10;
-    local_0.f_0 = (uintptr_t)(&local_0.f_c);
+    local_0.f_0 = (uintptr_t)(local_0.gap_4 + 0x8);
     if (count >= 1) {
         v1 = local_0.f_0;
         int32_t v2 = count & 0x3;

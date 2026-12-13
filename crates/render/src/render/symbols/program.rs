@@ -28,8 +28,7 @@ pub fn callee_names(program: &Program) -> Symbols {
             .iter()
             .map(|(address, name)| (*address, name.clone()))
             .collect(),
-        target_format: (image.byte_order() == Some(object::Endianness::Little))
-            .then_some(image.format),
+        target_format: image.byte_order().is_some().then_some(image.format),
         library_prototypes: image
             .imports
             .values()

@@ -11,6 +11,7 @@
 0x203e8 84 call_sum9 symtab,dwarf,unwind
 0x2043c 136 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 uint64_t is_even();
@@ -265,24 +266,16 @@ fn call_sum9 @ 0x203e8 (size 84)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x2043c */
 int sum_varargs(int count, ...) {
-    uint64_t v2;
-    uint64_t v3;
-    uint64_t v4;
-    uintptr_t v1;
-    _Alignas(16) struct __attribute__((packed)) { int32_t f_0; uint32_t f_4; uint32_t f_8; int32_t f_c; uint8_t gap_10[0x8]; uint32_t f_18; uint32_t f_1c; uint32_t f_20; } local_0; /* [sp-24] */
+    va_list varargs;
+    va_start(varargs, count);
+    uint32_t result; /* [sp-20] */
+    int32_t i; /* [sp-24] */
 
-    local_0.f_20 = v4;
-    local_0.f_1c = v3;
-    local_0.f_18 = v2;
-    local_0.f_c = count;
-    local_0.f_8 = (uintptr_t)(&local_0.f_18);
-    local_0.f_4 = 0;
-    for (local_0.f_0 = 0; local_0.f_0 < local_0.f_c; local_0.f_0++) {
-        v1 = local_0.f_8;
-        local_0.f_8 = v1 + 4;
-        local_0.f_4 += *(uint32_t *)(v1);
+    result = 0;
+    for (i = 0; i < count; i++) {
+        result += va_arg(varargs, int);
     }
-    return local_0.f_4;
+    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
 -- signature
 int (int count)

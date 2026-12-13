@@ -11,6 +11,7 @@
 0x206b8 120 call_sum9 symtab,dwarf
 0x20730 188 sum_varargs symtab,dwarf
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -261,48 +262,23 @@ fn call_sum9 @ 0x206b8 (size 120)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x20730 */
 int sum_varargs(int count, ...) {
-    uint64_t v3;
-    uint64_t v4;
-    uint64_t v5;
-    uint64_t v6;
-    uint64_t v7;
-    uint64_t v8;
-    uint64_t v9;
-    uint64_t v10;
+    va_list varargs;
+    va_start(varargs, count);
+    uint64_t v2;
     int64_t local_0; /* [sp-48] */
-    int64_t local_1; /* [sp-8] */
-    int64_t local_2; /* [sp-10] */
-    int64_t local_3; /* [sp-18] */
-    int64_t local_4; /* [sp-20] */
-    int64_t local_5; /* [sp-28] */
-    int64_t local_6; /* [sp-30] */
-    int64_t local_7; /* [sp-38] */
-    int32_t local_8; /* [sp-4c] */
-    int32_t *local_9; /* [sp-58] */
     int32_t result; /* [sp-5c] */
-    int32_t local_11; /* [sp-60] */
+    int32_t local_2; /* [sp-60] */
 
-    local_0 = v10;
-    local_1 = v9;
-    local_2 = v8;
-    local_3 = v7;
-    local_4 = v6;
-    local_5 = v5;
-    local_6 = v4;
-    local_7 = v3;
-    local_8 = count;
-    local_9 = (int32_t *)&local_7;
+    local_0 = v2;
     result = 0;
-    local_11 = 0;
+    local_2 = 0;
     while (true) {
-        int32_t v1 = local_11 < local_8;
+        int32_t v1 = local_2 < count;
         if (v1 == 0) break;
-        int32_t *v2 = local_9;
-        local_9 = v2 + 0x2;
-        result += *v2;
-        local_11 += 1;
+        result += va_arg(varargs, int);
+        local_2 += 1;
     }
-    return result;
+    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
 -- signature
 int (int count)

@@ -266,40 +266,20 @@ fn call_sum9 @ 0x203f0 (size 84)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x20448 */
 int sum_varargs(int count, ...) {
-    uint64_t v7;
-    uint64_t v8;
-    uint64_t v9;
-    uint64_t v10;
-    uint64_t v11;
-    uint64_t v12;
-    uint64_t v13;
-    int64_t local_0; /* [sp-8] */
-    int64_t local_1; /* [sp-10] */
-    int64_t local_2; /* [sp-18] */
-    int64_t local_3; /* [sp-20] */
-    int64_t local_4; /* [sp-28] */
-    int64_t local_5; /* [sp-30] */
-    int64_t local_6; /* [sp-38] */
-    int64_t *local_7; /* [sp-40] */
+    uint8_t *local_0; /* [sp-40] */
+    _Alignas(16) uint8_t local_1[0x38]; /* [sp-38] */
 
-    local_0 = v13;
-    local_1 = v12;
-    local_2 = v11;
-    local_3 = v10;
-    local_4 = v9;
-    local_5 = v8;
-    local_6 = v7;
-    local_7 = &local_6;
+    local_0 = local_1;
     if (count <= 0) {
         return 0;
     }
-    int64_t v1 = (uintptr_t)local_7;
+    int64_t v1 = (uintptr_t)local_0;
     uint64_t v2 = ((uint64_t)((int32_t)((uint32_t)count - 1) & 0xffffffff) << 3) + v1;
     uint64_t v3 = v2 + 16;
     int32_t *v4 = (int32_t *)(int64_t)((uint64_t)v1 + 8);
     int32_t v5 = 0;
     do {
-        local_7 = (int64_t *)v4;
+        local_0 = (uint8_t *)v4;
         uint32_t v6 = v4[-1];
         v4 += 0x2;
         v5 += v6;

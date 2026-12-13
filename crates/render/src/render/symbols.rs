@@ -102,7 +102,7 @@ pub struct Symbols {
     pub stack_names: FxHashMap<(u64, i64), String>,
     /// Named parameter counts for functions declared variadic in debug information.
     pub variadic_functions: FxHashMap<u64, usize>,
-    /// The object format of a known little-endian target.
+    /// The object format of a target of known byte order.
     pub target_format: Option<vlk_base::target::Format>,
     /// Target-specific declarations of imported functions, keyed by printed name.
     pub library_prototypes: FxHashMap<String, vlk_prototypes::prototypes::Prototype>,

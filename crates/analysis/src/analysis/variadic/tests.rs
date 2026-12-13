@@ -420,8 +420,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     super::drop_register_saves(&mut declared);
     assert_eq!(declared.blocks[0].stmts.len(), 2);
 
-    // Without the list taking the first address, not at their own places,
-    // or with the first argument register stored too.
+    // Without the list taking the first address, or not at their own places.
     assert!(
         super::register_saves(&elfv2_entry(|stmts| {
             stmts.remove(6);
@@ -455,7 +454,18 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
             );
         }
     });
-    assert!(super::register_saves(&all).is_none());
+    // The named registers may be stored to their places too, but the list
+    // must not start at the first of them.
+    assert_eq!(
+        super::register_saves(&all).unwrap().unnamed,
+        (2..8).collect::<Vec<u16>>()
+    );
+    let mut from_first = all;
+    let Stmt::Store { value, .. } = &mut from_first.blocks[0].stmts[8] else {
+        unreachable!()
+    };
+    **addr_offset(value) = Expr::Const(32);
+    assert!(super::register_saves(&from_first).is_none());
     // A further register read elsewhere is a parameter.
     assert!(
         super::register_saves(&elfv2_entry(|stmts| {
@@ -467,4 +477,155 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
         }))
         .is_none()
     );
+}
+
+/// The entry of `f(a, ...)` under a convention whose list is a pointer into
+/// its argument save area: the registers past the first go to their places
+/// there, and the list starts at the second's.
+fn pointer_entry(isa: Isa, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let convention = vlk_types::types::Convention::of(isa, vlk_base::target::Format::Elf, false);
+    let (area, word) = super::argument_save_area(convention).unwrap();
+    let bits = word * 8;
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let arguments = convention.arguments();
+    let mut stmts: Vec<Stmt> = (1..arguments.len())
+        .map(|position| Stmt::Store {
+            addr: slot(area + i64::from(word) * position as i64),
+            value: Expr::reg(arguments[position], bits),
+            width: word,
+            at: None,
+        })
+        .collect();
+    stmts.push(Stmt::Store {
+        addr: slot(area - 2 * i64::from(word)),
+        value: slot(area + i64::from(word)),
+        width: word,
+        at: None,
+    });
+    stmts.push(Stmt::Ret {
+        value: Expr::reg(arguments[0], bits),
+        at: None,
+    });
+    mutate(&mut stmts);
+    let mut ir = FunctionIr::single_block(isa, stmts);
+    ir.params = arguments
+        .iter()
+        .map(|index| Param {
+            index: *index,
+            name: format!("a{index}"),
+            ty: CType::I64,
+        })
+        .collect();
+    ir
+}
+
+#[test]
+fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
+    use vlk_types::types::Convention;
+    for (isa, convention, area) in [
+        (Isa::Mips64, Convention::N64, (-64, 8)),
+        (Isa::RiscV64, Convention::Lp64, (-64, 8)),
+        (Isa::RiscV32, Convention::Ilp32, (-32, 4)),
+        (Isa::Mips32, Convention::O32, (0, 4)),
+        (Isa::Arm32, Convention::Aapcs32, (-16, 4)),
+    ] {
+        let ir = pointer_entry(isa, |_| {});
+        assert_eq!(ir.convention, convention);
+        assert_eq!(super::argument_save_area(convention), Some(area));
+        let arguments = convention.arguments();
+        let saves = super::register_saves(&ir).unwrap();
+        assert_eq!(saves.unnamed, arguments[1..], "{isa:?}");
+        assert_eq!(
+            saves.stores,
+            (0..arguments.len() - 1)
+                .map(|position| (0, position))
+                .collect::<Vec<_>>()
+        );
+        // An aggregate passed in those registers is stored the same way.
+        let mut marked = ir.clone();
+        super::mark_variadic(&mut marked);
+        assert!(!marked.variadic);
+        let mut declared = ir;
+        declared.variadic = true;
+        super::drop_register_saves(&mut declared);
+        assert_eq!(declared.blocks[0].stmts.len(), 2);
+
+        let last = arguments.len() - 2;
+        // A save missing, one byte off its place, or of the wrong width.
+        assert!(
+            super::register_saves(&pointer_entry(isa, |stmts| {
+                stmts.remove(last);
+            }))
+            .is_none(),
+            "{isa:?}"
+        );
+        assert!(
+            super::register_saves(&pointer_entry(isa, |stmts| {
+                let Stmt::Store { addr, .. } = &mut stmts[last] else {
+                    unreachable!()
+                };
+                let Expr::Const(offset) = addr_offset(addr).as_mut() else {
+                    unreachable!()
+                };
+                *offset += 1;
+            }))
+            .is_none(),
+            "{isa:?}"
+        );
+        assert!(
+            super::register_saves(&pointer_entry(isa, |stmts| {
+                let Stmt::Store { width, .. } = &mut stmts[0] else {
+                    unreachable!()
+                };
+                *width = if *width == 8 { 4 } else { 8 };
+            }))
+            .is_none(),
+            "{isa:?}"
+        );
+        // The list starts at the named register's place.
+        assert!(
+            super::register_saves(&pointer_entry(isa, |stmts| {
+                let Stmt::Store { value, .. } = &mut stmts[last + 1] else {
+                    unreachable!()
+                };
+                let Expr::Const(offset) = addr_offset(value).as_mut() else {
+                    unreachable!()
+                };
+                *offset = offset.wrapping_sub(u64::from(area.1));
+            }))
+            .is_none(),
+            "{isa:?}"
+        );
+        // A register written before its save holds no argument.
+        assert!(
+            super::register_saves(&pointer_entry(isa, |stmts| {
+                stmts.insert(
+                    0,
+                    Stmt::Assign {
+                        dest: vlk_ir::ir::RegRef {
+                            index: arguments[last + 1],
+                            width: 32,
+                        },
+                        value: Expr::Const(0),
+                        at: None,
+                    },
+                );
+            }))
+            .is_none(),
+            "{isa:?}"
+        );
+        // An unnamed register read elsewhere is a parameter.
+        assert!(
+            super::register_saves(&pointer_entry(isa, |stmts| {
+                let ret = stmts.len() - 1;
+                stmts[ret] = Stmt::Ret {
+                    value: Expr::reg(arguments[1], 64),
+                    at: None,
+                };
+            }))
+            .is_none(),
+            "{isa:?}"
+        );
+    }
 }

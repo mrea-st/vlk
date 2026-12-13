@@ -479,6 +479,7 @@ fn promoted_floating_arguments_use_the_floating_register_state() {
     floating_lists_recompile(
         "variadic-float-tests",
         Path::new("clang"),
+        "double",
         "0",
         &[
             ("sysv", "x86_64-unknown-linux-gnu"),
@@ -488,10 +489,12 @@ fn promoted_floating_arguments_use_the_floating_register_state() {
     );
 }
 
-/// Recompiles a sum of doubles that starts from `initial`.
+/// Recompiles a sum of doubles that starts from `initial` and is returned
+/// as `result`.
 fn floating_lists_recompile(
     directory: &str,
     compiler: &Path,
+    result: &str,
     initial: &str,
     targets: &[(&str, &str)],
 ) {
@@ -499,7 +502,7 @@ fn floating_lists_recompile(
     fs::create_dir_all(&dir).expect("the test output directory must be creatable");
     let source = dir.join("input.c");
     let text = SOURCE
-        .replace("int sum(", "double sum(")
+        .replace("int sum(", &format!("{result} sum("))
         .replace("int total = 0", &format!("double total = {initial}"))
         .replace("va_arg(args, int)", "va_arg(args, double)");
     fs::write(&source, &text).expect("the generated test files must be writable");
@@ -682,9 +685,9 @@ fn optimized_integer_lists_recompile() {
     );
 }
 
-/// `VLK_TEST_CC`, or clang, when it builds `PowerPC` objects; the tests that
-/// need one are skipped without it.
-fn powerpc_compiler(directory: &str) -> Option<PathBuf> {
+/// `VLK_TEST_CC`, or clang, when it builds objects for `target`; the tests
+/// that need one are skipped without it.
+fn cross_compiler(directory: &str, target: &str) -> Option<PathBuf> {
     let compiler =
         std::env::var_os("VLK_TEST_CC").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
     let dir = common::root().join("target").join(directory);
@@ -692,14 +695,14 @@ fn powerpc_compiler(directory: &str) -> Option<PathBuf> {
     let source = dir.join("probe.c");
     fs::write(&source, SOURCE).expect("the generated test files must be writable");
     let built = Command::new(&compiler)
-        .args(["-target", "powerpc-unknown-linux-gnu", "-c"])
+        .args(["-target", target, "-c"])
         .arg(&source)
         .arg("-o")
         .arg(dir.join("probe.o"))
         .output()
         .is_ok_and(|output| output.status.success());
     if !built {
-        eprintln!("skipped: {} builds no PowerPC objects", compiler.display());
+        eprintln!("skipped: {} builds no {target} objects", compiler.display());
     }
     built.then_some(compiler)
 }
@@ -711,7 +714,7 @@ const POWERPC_TARGETS: [(&str, &str); 2] = [
 
 #[test]
 fn powerpc_lists_recompile() {
-    let Some(compiler) = powerpc_compiler("variadic-powerpc-tests") else {
+    let Some(compiler) = cross_compiler("variadic-powerpc-tests", POWERPC_TARGETS[0].1) else {
         return;
     };
     let integers: Vec<_> = POWERPC_TARGETS
@@ -724,6 +727,7 @@ fn powerpc_lists_recompile() {
     floating_lists_recompile(
         "variadic-powerpc-float-tests",
         &compiler,
+        "double",
         "count - count",
         &POWERPC_TARGETS,
     );
@@ -732,10 +736,18 @@ fn powerpc_lists_recompile() {
         &compiler,
         &POWERPC_TARGETS[1..],
     );
-    // On the 32-bit machine a 64-bit integer takes an aligned pair of
-    // registers, which the recovery does not follow: the accesses stay.
-    let dir = common::root().join("target/variadic-powerpc-pair-tests");
-    fs::create_dir_all(&dir).unwrap();
+    wide_pairs_keep_their_accesses(
+        "variadic-powerpc-pair-tests",
+        &compiler,
+        POWERPC_TARGETS[0].1,
+    );
+}
+
+/// A 64-bit integer that a 32-bit machine passes in an aligned pair of
+/// registers or words is left to the original accesses.
+fn wide_pairs_keep_their_accesses(directory: &str, compiler: &Path, target: &str) {
+    let dir = common::root().join("target").join(directory);
+    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
     let source = dir.join("input.c");
     fs::write(
         &source,
@@ -744,25 +756,30 @@ fn powerpc_lists_recompile() {
             .replace("int total =", "long long total =")
             .replace("va_arg(args, int)", "va_arg(args, long long)"),
     )
-    .unwrap();
-    let object = dir.join("input.o");
-    let output = Command::new(&compiler)
-        .args(["-target", POWERPC_TARGETS[0].1, "-O0", "-g", "-c"])
+    .expect("the generated test files must be writable");
+    let object = dir.join(format!("{target}.o"));
+    let output = Command::new(compiler)
+        .args(["-target", target, "-O0", "-g", "-c"])
         .arg(&source)
         .arg("-o")
         .arg(&object)
         .output()
-        .unwrap();
+        .expect("the test compiler must be executable");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let mut binary = Binary::open(&object).unwrap();
-    let address = binary.find("sum").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
-    assert!(!code.contains("va_arg("), "{code}");
-    assert!(!code.contains("va_start("), "{code}");
+    let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+    let address = binary
+        .find("sum")
+        .expect("the compiled fixture must contain the requested function")
+        .addr;
+    let code = binary
+        .decompile(address, None, None)
+        .expect("the compiled fixture must support decompilation");
+    assert!(!code.contains("va_arg("), "{target}: {code}");
+    assert!(!code.contains("va_start("), "{target}: {code}");
 }
 
 #[test]
@@ -904,5 +921,195 @@ fn uncertain_powerpc_layouts_keep_the_original_accesses() {
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
         assert!(!code.contains("va_arg("), "mutation {mutation}: {code}");
         assert!(!code.contains("va_start("), "mutation {mutation}: {code}");
+    }
+}
+
+/// Targets whose list is a pointer into the saved argument registers, which
+/// the arguments on the stack follow.
+const POINTER_TARGETS: [(&str, &str); 8] = [
+    ("mips64el", "mips64el-unknown-linux-gnuabi64"),
+    ("mips64", "mips64-unknown-linux-gnuabi64"),
+    ("riscv64", "riscv64-unknown-linux-gnu"),
+    ("riscv32", "riscv32-unknown-linux-gnu"),
+    ("mipsel", "mipsel-unknown-linux-gnu"),
+    ("mips", "mips-unknown-linux-gnu"),
+    ("arm", "armv7-unknown-linux-gnueabihf"),
+    ("thumb", "thumbv7-unknown-linux-gnueabi"),
+];
+
+#[test]
+fn pointer_lists_recompile() {
+    let targets: Vec<_> = POINTER_TARGETS
+        .into_iter()
+        .filter(|(_, target)| cross_compiler("variadic-pointer-probe", target).is_some())
+        .collect();
+    let Some(compiler) = targets
+        .first()
+        .and_then(|(_, target)| cross_compiler("variadic-pointer-probe", target))
+    else {
+        return;
+    };
+    let integers: Vec<_> = targets
+        .iter()
+        .map(|(name, target)| (*name, *target, "-O0"))
+        .collect();
+    integer_lists_recompile("variadic-pointer-tests", &compiler, &integers);
+    // A double returned on 32-bit Arm is not followed; one read and
+    // converted is.
+    let (arm, others): (Vec<_>, Vec<_>) = targets
+        .iter()
+        .partition(|(_, target)| target.starts_with("arm") || target.starts_with("thumb"));
+    floating_lists_recompile(
+        "variadic-pointer-float-tests",
+        &compiler,
+        "double",
+        "count - count",
+        &others,
+    );
+    floating_lists_recompile(
+        "variadic-pointer-arm-float-tests",
+        &compiler,
+        "int",
+        "count - count",
+        &arm,
+    );
+    let (wide, narrow): (Vec<_>, Vec<_>) = targets
+        .iter()
+        .partition(|(_, target)| target.contains("64"));
+    wide_lists_recompile("variadic-pointer-wide-tests", &compiler, &wide);
+    for (_, target) in narrow {
+        wide_pairs_keep_their_accesses("variadic-pointer-pair-tests", &compiler, target);
+    }
+}
+
+#[test]
+fn pointer_fixture_lists_use_stdarg() {
+    for fixture in [
+        "mips64/calls.O0.elf",
+        "mips64be/calls.O0.elf",
+        "riscv64/calls.O0.elf",
+        "riscv32/calls.O0.elf",
+        "mips32/calls.O0.elf",
+        "mips32be/calls.O0.elf",
+        "arm32/calls.arm.O0.elf",
+        "arm32/calls.thumb.O0.elf",
+        "arm32be/calls.arm.O0.elf",
+    ] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let address = binary.find("sum_varargs").unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        assert!(
+            code.contains("va_start(varargs, count);"),
+            "{fixture}: {code}"
+        );
+        assert!(code.contains("va_arg(varargs, int)"), "{fixture}: {code}");
+    }
+}
+
+/// Each change to a pointer list, where it starts, how far an argument moves
+/// it, where the argument is read, the place of a save, the byte order or
+/// the declaration, keeps the original accesses.
+#[test]
+fn uncertain_pointer_lists_keep_the_original_accesses() {
+    use vlk::ir::{BinOp, Expr, Stmt};
+    /// Moves `expr`, a constant distance from the frame when `frame` holds or
+    /// from another register otherwise, from `from` to `to`.
+    fn moved(expr: &mut Expr, sp: u16, frame: bool, from: u64, to: u64) -> bool {
+        let Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } = expr
+        else {
+            return false;
+        };
+        let based = matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp);
+        if based != frame || **rhs != Expr::Const(from) {
+            return false;
+        }
+        **rhs = Expr::Const(to);
+        true
+    }
+    /// Reads every four bytes loaded from outside the frame one byte on.
+    fn misread(expr: &mut Expr, sp: u16) -> bool {
+        match expr {
+            Expr::Load { addr, width: 4, .. }
+                if !matches!(addr.as_ref(), Expr::Bin { lhs, .. }
+                    if matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == sp)) =>
+            {
+                **addr = Expr::bin(BinOp::Add, *addr.clone(), Expr::Const(1));
+                true
+            }
+            Expr::Bin { lhs, rhs, .. } => misread(lhs, sp) | misread(rhs, sp),
+            Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => misread(value, sp),
+            _ => false,
+        }
+    }
+    for fixture in ["mips32/calls.O0.elf", "mips64be/calls.O0.elf"] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let address = binary.find("sum_varargs").unwrap().addr;
+        let original = binary.analysis(address, None).unwrap().ir.clone();
+        assert!(
+            vlk::render::render(
+                &original,
+                &[],
+                &vlk::render::callee_names(binary.program()),
+                &[]
+            )
+            .contains("va_arg(")
+        );
+        let sp = vlk::arch::stack_pointer(original.isa);
+        // The size of a slot, where the list starts and where the last
+        // register is saved.
+        let (word, start, last) = if original.big_endian {
+            (8, -0x38i64 as u64, -8i64 as u64)
+        } else {
+            (4, 4, 0xc)
+        };
+        for mutation in 0..6 {
+            let mut ir = original.clone();
+            let mut symbols = vlk::render::callee_names(binary.program());
+            let mut changed = false;
+            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                changed |= match (mutation, stmt) {
+                    (0, Stmt::Store { value, .. }) => {
+                        moved(value, sp, true, start, start.wrapping_add(word))
+                    }
+                    (1, Stmt::Store { value, .. }) => moved(value, sp, false, word, 2 * word),
+                    (2, stmt) => stmt
+                        .operands_mut()
+                        .into_iter()
+                        .fold(false, |found, operand| misread(operand, sp) | found),
+                    (3, Stmt::Store { addr, .. }) => {
+                        moved(addr, sp, true, last, last.wrapping_add(word))
+                    }
+                    _ => false,
+                };
+            }
+            match mutation {
+                // A word fills its slot in either byte order.
+                4 if word == 4 => continue,
+                4 => {
+                    ir.big_endian = !ir.big_endian;
+                    changed = true;
+                }
+                5 => {
+                    ir.variadic = false;
+                    symbols.variadic_functions.clear();
+                    changed = true;
+                }
+                _ => {}
+            }
+            assert!(changed, "{fixture} mutation {mutation}");
+            let code = vlk::render::render(&ir, &[], &symbols, &[]);
+            assert!(
+                !code.contains("va_arg("),
+                "{fixture} mutation {mutation}: {code}"
+            );
+            assert!(
+                !code.contains("va_start("),
+                "{fixture} mutation {mutation}: {code}"
+            );
+        }
     }
 }

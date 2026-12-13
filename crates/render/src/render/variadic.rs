@@ -31,9 +31,13 @@ pub enum Layout {
     /// floating-point registers taken, a byte each, then the overflow area
     /// and the register save area, which holds r3 to r10 and then f1 to f8.
     PowerPc,
-    /// The 64-bit `PowerPC` ELF v2 list: a pointer into the parameter save
-    /// area, eight bytes an argument.
-    Elfv2,
+    /// A pointer into the area at `area` from the stack pointer on entry
+    /// where the argument registers are saved, `word` bytes each, and the
+    /// arguments past them follow.
+    Pointer {
+        area: i64,
+        word: u8,
+    },
 }
 
 struct LayoutDescriptor {
@@ -89,7 +93,7 @@ impl Layout {
                 slots: [(0, 1), (0, 1)],
                 stack_slots: [(8, None), (8, None)],
             },
-            Self::Apple | Self::Elfv2 => LayoutDescriptor {
+            Self::Apple | Self::Pointer { word: 8, .. } => LayoutDescriptor {
                 offsets: [None, None],
                 stack: 0,
                 tops: [8, 16],
@@ -117,17 +121,31 @@ impl Layout {
                 slots: [(0, 4), (32, 8)],
                 stack_slots: [(4, None), (8, Some(8))],
             },
+            Self::Pointer { .. } => LayoutDescriptor {
+                offsets: [None, None],
+                stack: 0,
+                tops: [4, 8],
+                limits: [0, 0],
+                fields: &[(0, 4)],
+                size: 4,
+                counter: 4,
+                pointer: 4,
+                counters: None,
+                steps: [4, 8],
+                slots: [(0, 1), (0, 1)],
+                stack_slots: [(4, None), (8, Some(8))],
+            },
         }
     }
 
     /// Where the list starts on entry, from the stack pointer then: the
-    /// arguments past the registers, or for ELF v2 the save of the first
-    /// unnamed register.
+    /// arguments past the registers, or the save of the first unnamed
+    /// register.
     fn incoming(self, named: i64) -> i64 {
         match self {
             Self::SysV | Self::PowerPc => 8,
             Self::Aapcs64 | Self::Apple => 0,
-            Self::Elfv2 => 32 + 8 * named,
+            Self::Pointer { area, word } => area + i64::from(word) * named,
         }
     }
 
@@ -200,10 +218,22 @@ impl List {
     }
 
     fn argument_width(&self, width: u8) -> bool {
-        match self.layout {
-            _ if self.floating => width == 8,
-            Layout::PowerPc => width == 4,
-            _ => matches!(width, 4 | 8),
+        if self.floating {
+            width == 8
+        } else if self.layout.descriptor().pointer == 4 {
+            width == 4
+        } else {
+            matches!(width, 4 | 8)
+        }
+    }
+
+    /// Where an argument `width` bytes wide lies in the slot at `slot`: on a
+    /// big-endian machine a narrower one ends where the slot does.
+    fn argument_address(&self, slot: &Expr, width: u8, big_endian: bool) -> Expr {
+        let size = self.layout.descriptor().stack_slots[usize::from(self.floating)].0;
+        match size - i64::from(width) {
+            padding if big_endian && padding > 0 => add(slot.clone(), Expr::Const(padding as u64)),
+            _ => slot.clone(),
         }
     }
 
@@ -229,7 +259,7 @@ impl List {
             Layout::Aapcs64 => ((self.named - 8) * 8..=limit).step_by(8).collect(),
             Layout::PowerPc if self.floating => (0..=limit).collect(),
             Layout::PowerPc => (self.named..=limit).collect(),
-            Layout::Apple | Layout::Elfv2 => vec![0],
+            Layout::Apple | Layout::Pointer { .. } => vec![0],
         }
     }
 }
@@ -469,7 +499,10 @@ impl State {
                     }
                     return Some(value);
                 }
-                if expected == Some(&addr) && list.argument_width(*width) && self.argument.is_none()
+                if expected.is_some_and(|slot| {
+                    list.argument_address(slot, *width, self.big_endian) == addr
+                }) && list.argument_width(*width)
+                    && self.argument.is_none()
                 {
                     let value = Expr::Load {
                         addr: Box::new(Expr::reg(register, 64)),
@@ -502,14 +535,22 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
         return None;
     }
     let layout = match (ir.isa, ir.convention, symbols.target_format) {
-        (Isa::X86_64, Convention::SysV, Some(Format::Elf | Format::MachO | Format::Raw)) => {
+        (Isa::X86_64, Convention::SysV, Some(Format::Elf | Format::MachO | Format::Raw))
+            if !ir.big_endian =>
+        {
             Layout::SysV
         }
-        (Isa::AArch64, Convention::Aapcs64, Some(Format::Elf | Format::Raw)) => Layout::Aapcs64,
-        (Isa::AArch64, Convention::Aapcs64, Some(Format::MachO)) => Layout::Apple,
+        (Isa::AArch64, Convention::Aapcs64, Some(Format::Elf | Format::Raw)) if !ir.big_endian => {
+            Layout::Aapcs64
+        }
+        (Isa::AArch64, Convention::Aapcs64, Some(Format::MachO)) if !ir.big_endian => Layout::Apple,
         (Isa::PowerPc, Convention::PowerPc, _) if ir.big_endian => Layout::PowerPc,
-        (Isa::PowerPc64, Convention::Elfv2, Some(Format::Elf | Format::Raw)) if !ir.big_endian => {
-            Layout::Elfv2
+        // A big-endian 64-bit PowerPC ELF is most likely ELF v1, whose
+        // parameter save area starts elsewhere.
+        (Isa::PowerPc64, _, _) if ir.big_endian => return None,
+        (_, convention, Some(Format::Elf | Format::Raw)) => {
+            let (area, word) = vlk_analysis::analysis::variadic::argument_save_area(convention)?;
+            Layout::Pointer { area, word }
         }
         _ => return None,
     };
@@ -932,7 +973,7 @@ fn valid_initial(ir: &FunctionIr, initial: &State, list: &List) -> bool {
     }
     match list.layout {
         // The list starts at the save of the first unnamed register.
-        Layout::Elfv2 => return true,
+        Layout::Pointer { .. } => return true,
         // No named argument is a float, and the save area starts with r3.
         Layout::PowerPc => {
             let Some(area) = saved(ir.convention.arguments()[0]) else {
@@ -961,7 +1002,7 @@ fn valid_initial(ir: &FunctionIr, initial: &State, list: &List) -> bool {
             gp.checked_add((8 - list.named) * 8),
             fp.checked_add(128),
         ),
-        Layout::Apple | Layout::PowerPc | Layout::Elfv2 => return false,
+        Layout::Apple | Layout::PowerPc | Layout::Pointer { .. } => return false,
     };
     let (Some(gp_top), Some(fp_top)) = (gp_top, fp_top) else {
         return false;
@@ -1273,7 +1314,7 @@ fn recover_access(ir: &mut FunctionIr, list: &List, start: usize, register: u16)
     match list.layout {
         Layout::Apple => recover_apple(ir, list, start, register),
         // A pointer list is read without branches, from anywhere in a block.
-        Layout::Elfv2 => (0..ir.blocks[start].stmts.len())
+        Layout::Pointer { .. } => (0..ir.blocks[start].stmts.len())
             .rev()
             .any(|position| recover_access_from(ir, list, (start, position), register)),
         Layout::SysV | Layout::Aapcs64 | Layout::PowerPc => {
@@ -1323,7 +1364,7 @@ fn recover_access_from(
     let replacement = first.replacement.clone();
     // A pointer list reads integers and doubles alike; the use tells them
     // apart.
-    if matches!(list.layout, Layout::Elfv2)
+    if matches!(list.layout, Layout::Pointer { .. })
         && reads_double(ir, &replacement, register) != list.floating
     {
         return false;
@@ -1663,13 +1704,23 @@ mod tests {
                 vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
             ),
             (
-                Layout::Elfv2,
+                Layout::Pointer { area: 32, word: 8 },
                 false,
                 None,
                 100,
                 100,
                 108,
                 vec![(100, 8)],
+                vec![0],
+            ),
+            (
+                Layout::Pointer { area: -16, word: 4 },
+                true,
+                None,
+                100,
+                100,
+                108,
+                vec![(100, 4)],
                 vec![0],
             ),
         ];
@@ -1729,7 +1780,11 @@ mod tests {
         assert!(!doubles.argument_width(4));
 
         // The layouts of 64-bit machines keep their unaligned eight bytes.
-        for layout in [Layout::SysV, Layout::Aapcs64, Layout::Elfv2] {
+        for layout in [
+            Layout::SysV,
+            Layout::Aapcs64,
+            Layout::Pointer { area: 32, word: 8 },
+        ] {
             let list = List {
                 floating: false,
                 layout,
@@ -1741,8 +1796,61 @@ mod tests {
             assert_eq!(list.saved(16), address(TOP, 16));
             assert!(list.argument_width(4) && list.argument_width(8));
         }
-        assert_eq!(Layout::Elfv2.incoming(2), 48);
+        assert_eq!(Layout::Pointer { area: 32, word: 8 }.incoming(2), 48);
         assert_eq!(Layout::PowerPc.incoming(2), 8);
+    }
+
+    #[test]
+    fn a_32_bit_pointer_list_takes_words_and_aligned_doubles() {
+        let list = |floating| List {
+            floating,
+            layout: Layout::Pointer { area: -16, word: 4 },
+            base: -24,
+            sp: 1,
+            named: 1,
+        };
+        let words = list(false);
+        assert_eq!(words.overflow(), (Expr::reg(STACK, 64), address(STACK, 4)));
+        assert!(words.argument_width(4));
+        assert!(!words.argument_width(8));
+        let doubles = list(true);
+        let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
+        assert_eq!(
+            doubles.overflow(),
+            (
+                aligned.clone(),
+                Expr::bin(BinOp::Add, aligned, Expr::Const(8))
+            )
+        );
+        assert!(doubles.argument_width(8));
+        assert!(!doubles.argument_width(4));
+        assert_eq!(words.low_word(address(1, -12)), address(1, -12));
+        for (area, word, incoming) in [(-16, 4, -12), (0, 4, 4), (-32, 4, -28), (-64, 8, -56)] {
+            assert_eq!(Layout::Pointer { area, word }.incoming(1), incoming);
+        }
+    }
+
+    #[test]
+    fn a_big_endian_machine_keeps_a_narrower_argument_at_the_end_of_its_slot() {
+        let slot = Expr::reg(STACK, 64);
+        let wide = List {
+            floating: false,
+            layout: Layout::Pointer { area: -64, word: 8 },
+            base: -72,
+            sp: 1,
+            named: 1,
+        };
+        assert_eq!(wide.argument_address(&slot, 4, true), address(STACK, 4));
+        assert_eq!(wide.argument_address(&slot, 8, true), slot);
+        assert_eq!(wide.argument_address(&slot, 4, false), slot);
+        // A word fills the slot of a 32-bit list.
+        let narrow = List {
+            layout: Layout::Pointer { area: 0, word: 4 },
+            ..wide
+        };
+        assert_eq!(narrow.argument_address(&slot, 4, true), slot);
+        assert_eq!(powerpc(false).argument_address(&slot, 4, true), slot);
+        assert_eq!(powerpc(true).argument_address(&slot, 8, true), slot);
     }
 
     #[test]

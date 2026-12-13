@@ -1,6 +1,6 @@
-//! Under `SysV`, `AArch64` and the `PowerPC` conventions a variadic function saves
-//! argument registers on entry (`SysV` floats only when al is nonzero); those past
-//! its named parameters are no parameters, and the pseudo-C reads `...` for them.
+//! A variadic function saves argument registers on entry (`SysV` floats only when
+//! al is nonzero); those past its named parameters are no parameters, and the
+//! pseudo-C reads `...` for them.
 
 use rustc_hash::FxHashSet;
 
@@ -23,8 +23,7 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     match ir.convention {
         Convention::SysV | Convention::Aapcs64 => sysv_saves(ir),
         Convention::PowerPc => powerpc_saves(ir),
-        Convention::Elfv2 => elfv2_saves(ir),
-        _ => None,
+        convention => pointer_saves(ir, argument_save_area(convention)?),
     }
 }
 
@@ -289,14 +288,29 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     })
 }
 
-/// A 64-bit `PowerPC` ELF v2 function that takes further arguments stores
-/// the registers past its named ones to their places in the parameter save
-/// area its caller provides, 32 bytes above the stack pointer on entry, where
-/// the arguments past the registers follow.
-fn elfv2_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
+/// Where a convention whose list is a plain pointer keeps its argument
+/// registers, as an offset from the stack pointer on entry, and the bytes
+/// each takes: an area that the arguments past the registers follow. ELF v2
+/// and O32 callers provide it; the callee makes it just below them
+/// otherwise.
+pub fn argument_save_area(convention: Convention) -> Option<(i64, u8)> {
+    match convention {
+        Convention::Elfv2 => Some((32, 8)),
+        Convention::O32 => Some((0, 4)),
+        Convention::N64 | Convention::Lp64 => Some((-64, 8)),
+        Convention::Ilp32 => Some((-32, 4)),
+        Convention::Aapcs32 => Some((-16, 4)),
+        _ => None,
+    }
+}
+
+/// A function whose list is a pointer into its argument save area stores
+/// the registers past its named ones to their places there, and keeps the
+/// address of the first. The named ones may be stored there too.
+fn pointer_saves(ir: &FunctionIr, (area, word): (i64, u8)) -> Option<RegisterSaves> {
     let arguments = ir.convention.arguments();
-    let saves = entry_saves(ir, 8);
-    let place = |position: usize| 32 + 8 * position as u64;
+    let saves = entry_saves(ir, word);
+    let place = |position: usize| area.wrapping_add(i64::from(word) * position as i64) as u64;
     let at = |position: usize| {
         saves
             .iter()
@@ -305,16 +319,14 @@ fn elfv2_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             })
             .map(|(_, _, stmt)| (0, *stmt))
     };
-    let first = (0..arguments.len()).find(|position| at(*position).is_some())?;
-    if first == 0 {
-        return None;
-    }
-    let mut stores = (first..arguments.len())
-        .map(at)
-        .collect::<Option<Vec<_>>>()?;
+    let first = (1..arguments.len()).find(|first| {
+        (*first..arguments.len()).all(|position| at(position).is_some())
+            && address_taken(ir, place(*first))
+    })?;
+    let mut stores: Vec<_> = (first..arguments.len()).filter_map(at).collect();
     stores.sort_unstable();
     let unnamed = arguments[first..].to_vec();
-    if !address_taken(ir, place(first)) || read_elsewhere(ir, &stores, &unnamed) {
+    if read_elsewhere(ir, &stores, &unnamed) {
         return None;
     }
     Some(RegisterSaves {
@@ -500,10 +512,9 @@ fn slot(addr: &Expr, sp: u16) -> Option<u64> {
 }
 
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
-    // An ELF v2 function stores an aggregate it takes in registers to the
-    // parameter save area the same way: only its declaration tells them
-    // apart.
-    if ir.convention == Convention::Elfv2 {
+    // A function stores an aggregate it takes in registers to its argument
+    // save area the same way: only its declaration tells them apart.
+    if argument_save_area(ir.convention).is_some() {
         return;
     }
     let Some(saves) = register_saves(ir) else {
