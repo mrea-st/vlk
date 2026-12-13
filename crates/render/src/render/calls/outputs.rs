@@ -41,9 +41,14 @@ impl ValueType {
         } else if let Some(ty) = ty.filter(|ty| ty.is_pointer()) {
             Self::Pointer(ty.to_string().trim_end().to_owned())
         } else {
+            let word = if super::expression::returns_word(call, ctx) {
+                u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8
+            } else {
+                64
+            };
             let (bits, signed) = ty
                 .and_then(vlk_types::types::CType::integer)
-                .unwrap_or((64, false));
+                .unwrap_or((word, false));
             Self::Integer {
                 bits,
                 signed,

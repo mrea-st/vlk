@@ -21,18 +21,7 @@ fn callee_expression(call: &Stmt, named_syscall: Option<&str>, ctx: &Ctx<'_>) ->
         "uint64_t"
     };
     match (through, target) {
-        _ if matches!(
-            convention,
-            vlk_types::types::Convention::SyscallI386
-                | vlk_types::types::Convention::SyscallX86
-                | vlk_types::types::Convention::SyscallArm
-                | vlk_types::types::Convention::SyscallRiscv
-                | vlk_types::types::Convention::SyscallMips
-                | vlk_types::types::Convention::SyscallMips64
-                | vlk_types::types::Convention::SyscallPowerPc
-                | vlk_types::types::Convention::SyscallPowerPc64
-        ) =>
-        {
+        _ if syscall(*convention) => {
             named_syscall.map_or_else(|| "syscall".to_owned(), |name| format!("linux_{name}"))
         }
         (Some(Expr::Load { addr, width, .. }), _)
@@ -59,6 +48,48 @@ fn callee_expression(call: &Stmt, named_syscall: Option<&str>, ctx: &Ctx<'_>) ->
                 .map_or_else(|| word_type.to_owned(), super::super::results::type_name),
             ctx.call_outputs.dynamic_target
         ),
+    }
+}
+
+fn syscall(convention: vlk_types::types::Convention) -> bool {
+    matches!(
+        convention,
+        vlk_types::types::Convention::SyscallI386
+            | vlk_types::types::Convention::SyscallX86
+            | vlk_types::types::Convention::SyscallArm
+            | vlk_types::types::Convention::SyscallRiscv
+            | vlk_types::types::Convention::SyscallMips
+            | vlk_types::types::Convention::SyscallMips64
+            | vlk_types::types::Convention::SyscallPowerPc
+            | vlk_types::types::Convention::SyscallPowerPc64
+    )
+}
+
+/// Whether the call prints as a cast to a function returning a machine word, which
+/// is its result's type when no other is known.
+pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
+    let Stmt::Call {
+        target,
+        through,
+        convention,
+        ..
+    } = call
+    else {
+        return false;
+    };
+    if syscall(*convention) || ctx.virtual_tables.callee(call, ctx).is_some() {
+        return false;
+    }
+    match (through, target) {
+        (Some(Expr::Load { addr, width, .. }), _)
+            if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
+                && let Expr::Const(slot) = addr.as_ref()
+                && ctx.symbols.import_name(slot).is_some() =>
+        {
+            false
+        }
+        (Some(_), _) | (None, None) => true,
+        (None, Some(_)) => false,
     }
 }
 

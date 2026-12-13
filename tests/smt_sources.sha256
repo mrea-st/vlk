@@ -124,7 +124,7 @@ f3114559f0c892325d77092de0ced3ddc48d204a92a7572cebf81beec25a5750  crates/ir/src/
 f924f54ba3f12b136fa987407717f0e76d0639f884fb966243593a2cb855542f  crates/loader/src/loader/packed/filter.rs	pub(super) fn decode(
 5760c555832db8e0a585fbbdc3ddfe856efe5388ab64ede4bdda1d20efbaec64  crates/render/src/render/abi_objects.rs	fn rewrite_value(
 290ae75192578b3913455a517551fa2cbe442d94d78226796ed4575ae09ef6bc  crates/render/src/render/calls.rs	fn return_type<'a>(
-bf0921639f0bd36e9e3d116b59d4090c7ce5864f446a661ff5ee722fb36a6bed  crates/render/src/render/calls/outputs.rs	fn returned(call: &Stmt, ctx: &Ctx<'_>) -> Self
+43d795f6085681c26b18ca082e79de5a0700c163cb578b61b029c079cbfca1c9  crates/render/src/render/calls/outputs.rs	fn returned(call: &Stmt, ctx: &Ctx<'_>) -> Self
 4f2b7f2e898ce08f2f2377ccc02992cd0b5e59ef52f90b50f3796f08aa9e67de  crates/render/src/render/com_calls.rs	pub(super) fn prepare(
 83bfd8ffdd9bdff0b9b0450e78ddaebcd71d4dc98de4696a4e4a6f88ea924936  crates/render/src/render/expr.rs	fn arithmetic(
 1a7cd9cb6ff797e5d675c881fd0395bd98ec79d4bd70a9bbd4563e74e906ebb8  crates/render/src/render/expr.rs	fn binary(

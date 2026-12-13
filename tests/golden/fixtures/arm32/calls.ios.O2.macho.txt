@@ -163,7 +163,7 @@ fn _apply_table @ 0x1206 (size 38)
 -- decompile
 /* vlk pseudo-C: _apply_pointer @ 0x122c */
 int32_t apply_pointer(int64_t a0, int64_t a1) {
-    return ((uint32_t)(((uint32_t (*)())(uint32_t)a0)((uint32_t)a1))) + 1;
+    return (((uint32_t (*)())(uint32_t)a0)((uint32_t)a1)) + 1;
 }
 -- signature
 int32_t (int64_t a0, int64_t a1)

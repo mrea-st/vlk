@@ -124,7 +124,7 @@ fn apply_table @ 0x20158 (size 36)
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x2017c */
 int apply_pointer(void *f, int x) {
-    return ((uint32_t)(((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x))) + 1;
+    return (((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x)) + 1;
 }
 -- signature
 int (void * f, int x)
