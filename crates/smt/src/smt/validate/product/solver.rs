@@ -3,7 +3,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use super::bitwuzla::{self, Bitwuzla};
 use super::horn::{Asked, HORN_SECONDS};
 use crate::smt::validate::Strategy;
 
@@ -24,8 +23,6 @@ pub(crate) struct Solver {
     pub(super) replies: FxHashMap<(Digest, Strategy, u64), Reply>,
     pub(super) horns: FxHashMap<(Digest, u64), Reply>,
     satisfied: Option<String>,
-    /// The query Bitwuzla last found a model of, which it still holds.
-    second_satisfied: Option<Digest>,
     /// When the process stops answering: z3 exits by itself then, and every
     /// query after it is undecided.
     deadline: Option<Instant>,
@@ -34,11 +31,6 @@ pub(crate) struct Solver {
     /// that option through a reset, and the tactics that reduce bit-vector
     /// sizes refuse to run with it.
     sampler: Option<Box<Solver>>,
-    pub(super) bitwuzla: Second,
-    /// Bitwuzla's undecided replies in a row: past `MISSES`, the
-    /// function's queries are of a kind it is slow on, and it is asked no
-    /// more.
-    misses: usize,
     /// Whether a model of an abstracted query is taken only when it is one
     /// of the query itself.
     pub(super) exact: bool,
@@ -58,14 +50,6 @@ pub(crate) struct Solver {
     counted: u64,
 }
 
-const MISSES: usize = 8;
-
-pub(super) enum Second {
-    Unstarted,
-    Running(Bitwuzla),
-    Missing,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub blocks: usize,
@@ -73,12 +57,11 @@ pub struct Stats {
     /// Passes of the invariant inference over every edge.
     pub rounds: usize,
     /// Queries, undecided answers and seconds, by strategy: word-level,
-    /// bounded, Horn, integer, Bitwuzla's answers before word-level
-    /// ones, undecided when not taken, and the states found with guessed
-    /// inputs, undecided when none is.
-    pub queries: [usize; 6],
-    pub undecided: [usize; 6],
-    pub seconds: [f64; 6],
+    /// bounded, Horn, integer, and the states found with guessed inputs,
+    /// undecided when none is.
+    pub queries: [usize; 5],
+    pub undecided: [usize; 5],
+    pub seconds: [f64; 5],
     /// The work z3 counted against the queries' resource limits, which
     /// is the same on any machine.
     pub units: u64,
@@ -121,16 +104,9 @@ impl Solver {
             replies: FxHashMap::default(),
             horns: FxHashMap::default(),
             satisfied: None,
-            second_satisfied: None,
             deadline,
             megabytes,
             sampler: None,
-            bitwuzla: if bitwuzla::wanted() {
-                Second::Unstarted
-            } else {
-                Second::Missing
-            },
-            misses: 0,
             exact: false,
             guessed: false,
             guesses: FxHashMap::default(),
@@ -263,12 +239,6 @@ impl Solver {
                 }
                 return reply;
             }
-        }
-        if strategy == Strategy::WordLevel
-            && let Some(reply) = self.second(query, rlimit, names)
-        {
-            self.replies.insert(key, reply.clone());
-            return reply;
         }
         if self.wholly
             && strategy == Strategy::WordLevel
@@ -455,57 +425,6 @@ impl Solver {
         }
     }
 
-    /// A proof or a model is taken, except a model of a widened query, which need not be
-    /// one of the query.
-    pub(super) fn second(&mut self, query: &str, rlimit: u64, names: &[&str]) -> Option<Reply> {
-        if self.expired() || self.misses >= MISSES || matches!(self.bitwuzla, Second::Missing) {
-            return None;
-        }
-        let (text, widened) = bitwuzla::translate(query)?;
-        if matches!(self.bitwuzla, Second::Unstarted) {
-            self.bitwuzla = match Bitwuzla::start(self.megabytes) {
-                Some(process) => Second::Running(process),
-                None => Second::Missing,
-            };
-        }
-        let Second::Running(process) = &mut self.bitwuzla else {
-            return None;
-        };
-        // About as long as z3 takes for the same limit on these queries.
-        let mut milliseconds = (rlimit / 10_000).max(100);
-        if let Some(deadline) = self.deadline {
-            let left = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis();
-            milliseconds = milliseconds.min(u64::try_from(left).unwrap_or(u64::MAX).max(1));
-        }
-        self.second_satisfied = None;
-        let started = Instant::now();
-        let reply = process.values(&text, milliseconds, names);
-        self.stats.queries[4] += 1;
-        self.stats.seconds[4] += started.elapsed().as_secs_f64();
-        self.misses = match &reply {
-            Some(Reply::Unknown(_)) => self.misses + 1,
-            _ => 0,
-        };
-        let taken = match reply {
-            None => {
-                self.bitwuzla = Second::Unstarted;
-                None
-            }
-            Some(Reply::Unsat) => Some(Reply::Unsat),
-            Some(Reply::Sat(values)) if !widened => {
-                self.second_satisfied = Some(digest(query, ""));
-                Some(Reply::Sat(values))
-            }
-            Some(_) => None,
-        };
-        if taken.is_none() {
-            self.stats.undecided[4] += 1;
-        }
-        taken
-    }
-
     /// A model of `query` with the first side's bit-vector inputs assumed to hold values drawn
     /// from `seed`; assumptions the query contradicts are left out, so the model is one of
     /// `query` itself.
@@ -527,10 +446,10 @@ impl Solver {
         let values = sampler.sample_here(query, rlimit, names, seed);
         self.stats.units += std::mem::take(&mut sampler.stats.units);
         self.sampler = Some(sampler);
-        self.stats.queries[5] += 1;
-        self.stats.seconds[5] += started.elapsed().as_secs_f64();
+        self.stats.queries[4] += 1;
+        self.stats.seconds[4] += started.elapsed().as_secs_f64();
         if values.is_none() {
-            self.stats.undecided[5] += 1;
+            self.stats.undecided[4] += 1;
         }
         values
     }
@@ -645,12 +564,6 @@ impl Solver {
     pub(crate) fn model(&mut self, query: &str, symbols: &[String]) -> String {
         if symbols.is_empty() {
             return String::new();
-        }
-        if self.second_satisfied == Some(digest(query, ""))
-            && let Second::Running(process) = &mut self.bitwuzla
-            && let Some(values) = process.model(symbols)
-        {
-            return values;
         }
         if self.satisfied.as_deref() != Some(query) {
             let wanted = digest(query, "");

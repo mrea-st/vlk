@@ -139,8 +139,7 @@ remains.
 
 To cover the rewrites that actually occur, [tests/validate.rs](../tests/validate.rs) checks every
 rewrite the passes make while decompiling each test binary, inside the function where it occurs.
-It needs Z3 and the `validate` feature. With `VLK_VALIDATE_BITWUZLA=1` and the Bitwuzla SMT solver
-on `PATH`, Bitwuzla is asked first, as described under [Checks by area](#checks-by-area):
+It needs Z3 and the `validate` feature:
 
 ```sh
 cargo test --release --features validate --test validate -- --nocapture
@@ -159,7 +158,7 @@ control it:
 
 Answers are kept in `target/validate-kept/` and reused by later runs, so after a change to the
 passes a run repeats only the checks whose queries changed. They are filed under a digest of the
-checker's and the IR's source, the Z3 and Bitwuzla versions and the solver limits, and a change to any of these
+checker's and the IR's source, the Z3 version and the solver limits, and a change to any of these
 discards them. A proved application is reused; an undecided one only when the run allows no more
 time than the one that left it undecided; an application not proved is always checked again.
 
@@ -246,7 +245,7 @@ a time, the application is checked as a whole:
   no assumption. A load passes at most 16 such stores and changes; one that would pass more
   compares with none of them and reads the memory as the first of them leaves it. That read
   leaves the solver every store under it, so comparisons above it only add work: on three Rust
-  checks they made a query 3.3 MB that the solvers left undecided, where the plain read proved
+  checks they made a query 3.3 MB that Z3 left undecided, where the plain read proved
   each in seconds. A load's address, its value, each distance and the bytes before each store
   are named terms the others refer to. A load is so at most a term for each pair of a byte
   it reads and a byte one of those stores wrote, however many stores its block makes, and a load
@@ -281,15 +280,7 @@ a time, the application is checked as a whole:
   directly or through a chain of such equations, are one symbol on both sides, in the inference
   as in the final check, so a value both sides compute alike from them is one term, and an
   equation of that term holds without asking the solver.
-- With `VLK_VALIDATE_BITWUZLA=1` and Bitwuzla installed, each word-level query goes to it first, with half a second at the
-  first limits and five seconds at the full ones. Its proofs and models are taken: a model during
-  the inference drops candidates, and a model of an obligation is the counterexample, which Z3
-  might not find within its limit. Z3's bit pattern of a float, which Bitwuzla does not
-  have, becomes an unspecified function of the float there, so that only Bitwuzla's proofs of such
-  a query are taken. After eight undecided replies in a row, Bitwuzla is not asked again about
-  that application. Otherwise the check uses Z3 alone, which decided more of the fixture set's
-  rewrites within the same limits.
-- A query with computations the solvers reason about slowly is first asked with each of them made
+- A query with computations Z3 reasons about slowly is first asked with each of them made
   an unknown function of the bit-vectors it reads, the same function for the same form: floating-
   point arithmetic that yields a bit-vector or a truth value, products of two values that are not
   constants, and division by one. A proof of that query is one of the query itself. Its models only

@@ -1,7 +1,6 @@
 name: Validate
 
-# Checks every rewrite with z3 alone (tests/validate.rs); asking bitwuzla first
-# left more checks undecided in a full run here and took longer. It finds bugs
+# Checks every rewrite with z3 (tests/validate.rs). It finds bugs
 # and gates nothing, so on main it starts once CI has finished there and leaves
 # the runners to CI meanwhile; a newer commit cancels the run, and answers kept
 # from earlier runs make the next one shorter. Once a week it checks again what

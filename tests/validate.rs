@@ -111,15 +111,6 @@ impl Kept {
             .output()
             .expect("z3 runs")
             .stdout;
-        let second = if product::bitwuzla_wanted() {
-            std::process::Command::new("bitwuzla")
-                .arg("--version")
-                .output()
-                .map(|output| output.stdout)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
         let limits = format!(
             "{RLIMIT} {BOUNDED_RLIMIT} {:?}",
             [Strategy::WordLevel, Strategy::Integer].map(|strategy| strategy.check())
@@ -128,7 +119,6 @@ impl Kept {
             let mut context = sha2::Sha256::new();
             context.update(source.as_bytes());
             context.update(&solver);
-            context.update(&second);
             context.update(limits.as_bytes());
             hex(&context.finalize().into())
         };

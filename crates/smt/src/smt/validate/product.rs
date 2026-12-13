@@ -16,8 +16,6 @@
 //!   leaves them as they are.
 
 mod abstraction;
-mod bitwuzla;
-pub use bitwuzla::wanted as bitwuzla_wanted;
 mod candidates;
 mod dead_stores;
 mod horn;
