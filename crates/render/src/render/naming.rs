@@ -595,7 +595,9 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             } = expr
                 && !matches!(rhs.as_ref(), Expr::Const(_))
             {
-                return byte_target(lhs).filter(|_| pointer_target(rhs, ctx).is_none());
+                // A pointer less a pointer is a count, however little is known of either.
+                return byte_target(lhs)
+                    .filter(|_| !super::expr::print_value_at(rhs, ctx, 64, false).is_pointer());
             }
             let mut terms = Vec::new();
             sum_terms(expr, false, &mut terms);

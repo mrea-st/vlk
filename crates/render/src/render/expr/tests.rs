@@ -857,4 +857,7 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
     assert!(byte.contains("return a0 - a1;"), "{byte}");
     let word = text(&[pointer(), CType::U64]);
     assert!(word.contains("return (uint8_t *)"), "{word}");
+    // Two pointers differ by a count, which C cannot spell as p - q into a pointer.
+    let difference = text(&[bytes.clone(), CType::pointer_to(CType::Void)]);
+    assert!(!difference.contains("return a0 - a1;"), "{difference}");
 }
