@@ -159,7 +159,8 @@ cf07529e3b16e085c1542f7e8d8a947085a0d52d29d24af0655241c497662392  crates/render/
 1cec66f967184a02abb2b27ce450cbed6f1a33de0cd5012e1940bae8dcd593ab  crates/render/src/render/params.rs	fn drop_unused_parameter_outputs(
 4c9cf05188a21b5d8a2182c24a3eb3b0861d35616e56ba7007a7c83bea6f37d7  crates/render/src/render/params.rs	fn fold_parameter_copies(
 4aefc1dccc87463a9b28bc85300909f919730c4e2351e99ff62e82f59d547d83  crates/render/src/render/params.rs	fn replace_loads(
-59f9ba43a838b3d6c0b6aafeae58e14df735573fecff14d7b466c0b84a94b978  crates/render/src/render/prelude/calls.rs	fn conversions<'code>(
+cbc563f25ab641e86defab64a617214caccbdcd402103242b609a177dade540a  crates/render/src/render/prelude/calls.rs	fn conversions<'code>(
+4acdae3a2048dcad21700871478b300fbcd4fea7807220662e8d8ac515b3db7a  crates/render/src/render/prelude/calls.rs	fn same_type_casts(
 f6d2b0045015ba544bb52366dfc3e54acfc9c37a44a54824e871799ca1145187  crates/render/src/render/stack_bytes.rs	fn rewrite_address(
 75d50d9d755c1e79af7666814fb0d744acef9c069461d8abccb345a2c99170de  crates/render/src/render/stmt.rs	fn function_address(value: &Expr, ctx: &Ctx<'_>) -> bool
 decbd6c7740286ffe617020e8d29fbb423822ae4fb0f818467a25f81700d7005  crates/render/src/render/stmt.rs	fn without_update_mask(

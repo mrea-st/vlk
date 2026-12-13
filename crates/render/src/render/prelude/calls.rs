@@ -338,6 +338,7 @@ fn definitions<'code>(
     tokens: &[Token<'code>],
     signatures: &mut FxHashMap<&'code str, Parameters<'code>>,
     returns: &mut FxHashMap<&'code str, Type>,
+    spelled: &mut FxHashMap<&'code str, String>,
 ) -> (
     Vec<(std::ops::Range<usize>, Parameters<'code>)>,
     usize,
@@ -361,6 +362,7 @@ fn definitions<'code>(
                 signatures.insert(name, types.clone());
                 if let Some(ty) = type_name(&tokens[start..at - 1]) {
                     returns.insert(name, ty);
+                    spelled.insert(name, spelling(&tokens[start..at - 1]));
                 }
                 functions.push((end + 2..body_end, types));
                 at = body_end;
@@ -390,7 +392,7 @@ fn conversions<'code>(
     functions: Vec<(std::ops::Range<usize>, Parameters<'code>)>,
     signatures: &FxHashMap<&'code str, Parameters<'code>>,
     returns: &FxHashMap<&'code str, Type>,
-    edits: &mut Vec<(usize, String)>,
+    edits: &mut Vec<Edit>,
 ) {
     for (body, params) in functions {
         // Keyed by the text of the expression typed: a name, a member such
@@ -472,23 +474,103 @@ fn conversions<'code>(
                 let (Some(first), Some(last)) = (argument.first(), argument.last()) else {
                     continue;
                 };
-                edits.push((offset(code, first), format!("({conversion})(")));
-                edits.push((offset(code, last) + last.text.len(), ")".to_owned()));
+                let (start, end) = (offset(code, first), offset(code, last) + last.text.len());
+                edits.push((start, start, format!("({conversion})(")));
+                edits.push((end, end, ")".to_owned()));
             }
         }
     }
 }
 
-fn edited(before: &str, code: &str, mut edits: Vec<(usize, String)>) -> String {
-    edits.sort_by_key(|(at, _)| *at);
-    let inserted: usize = edits.iter().map(|(_, insertion)| insertion.len()).sum();
+fn spelling(tokens: &[Token<'_>]) -> String {
+    tokens
+        .iter()
+        .map(|token| token.text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Drops a cast of a call to the type the callee's definition returns,
+/// `((T)(f(x)))` becoming `f(x)`: a function printed alone casts what it
+/// takes for a callee's word to the type it needs, and the definition it
+/// is combined with may return that type already.
+fn same_type_casts(
+    code: &str,
+    tokens: &[Token<'_>],
+    spelled: &FxHashMap<&str, String>,
+    edits: &mut Vec<Edit>,
+) {
+    for at in 0..tokens.len() {
+        if tokens[at].text != "(" {
+            continue;
+        }
+        let Some(close) = closing(tokens, at) else {
+            continue;
+        };
+        let cast = &tokens[at + 1..close];
+        if cast.is_empty() || type_name(cast).is_none() {
+            continue;
+        }
+        let (Some(open), Some(name), Some(call)) = (
+            tokens.get(close + 1),
+            tokens.get(close + 2),
+            tokens.get(close + 3),
+        ) else {
+            continue;
+        };
+        if open.text != "(" || call.text != "(" {
+            continue;
+        }
+        let (Some(operand_end), Some(call_end)) =
+            (closing(tokens, close + 1), closing(tokens, close + 3))
+        else {
+            continue;
+        };
+        if call_end + 1 != operand_end
+            || spelled
+                .get(name.text)
+                .is_none_or(|ty| *ty != spelling(cast))
+        {
+            continue;
+        }
+        // Parentheses that only group the cast go with it; a call's own stay.
+        let grouped = at > 0
+            && tokens[at - 1].text == "("
+            && closing(tokens, at - 1) == Some(operand_end + 1)
+            && !(at > 1
+                && tokens[at - 2].text != "return"
+                && (tokens[at - 2]
+                    .text
+                    .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    || matches!(tokens[at - 2].text, ")" | "]")));
+        let (first, last) = if grouped {
+            (at - 1, operand_end + 1)
+        } else {
+            (at, operand_end)
+        };
+        edits.push((
+            offset(code, &tokens[first]),
+            offset(code, name),
+            String::new(),
+        ));
+        let end = offset(code, &tokens[last]) + tokens[last].text.len();
+        edits.push((offset(code, &tokens[call_end]) + 1, end, String::new()));
+    }
+}
+
+/// The text from one offset of the code to another, replaced by the string.
+type Edit = (usize, usize, String);
+
+fn edited(before: &str, code: &str, mut edits: Vec<Edit>) -> String {
+    edits.sort_by_key(|(start, end, _)| (*start, *end));
+    let inserted: usize = edits.iter().map(|(_, _, insertion)| insertion.len()).sum();
     let mut output = String::with_capacity(before.len() + code.len() + inserted);
     output.push_str(before);
     let mut copied = 0;
-    for (at, insertion) in edits {
-        output.push_str(&code[copied..at]);
+    for (start, end, insertion) in edits {
+        output.push_str(&code[copied..start.max(copied)]);
         output.push_str(&insertion);
-        copied = at;
+        copied = copied.max(end);
     }
     output.push_str(&code[copied..]);
     output
@@ -536,6 +618,7 @@ fn conform_parts(before: &str, code: &str) -> Option<String> {
     starts.push(code.len());
     let mut signatures = FxHashMap::default();
     let mut returns = FxHashMap::default();
+    let mut spelled = FxHashMap::default();
     let mut parts = Vec::with_capacity(starts.len());
     let mut begin = 0;
     for stop in starts[1..].iter().copied() {
@@ -543,7 +626,8 @@ fn conform_parts(before: &str, code: &str) -> Option<String> {
         if !closed || !balanced(&tokens) {
             return None;
         }
-        let (defined, end, complete) = definitions(&tokens, &mut signatures, &mut returns);
+        let (defined, end, complete) =
+            definitions(&tokens, &mut signatures, &mut returns, &mut spelled);
         if !complete {
             return None;
         }
@@ -556,6 +640,7 @@ fn conform_parts(before: &str, code: &str) -> Option<String> {
             continue;
         }
         let tokens = tokens(&code[part]);
+        same_type_casts(code, &tokens, &spelled, &mut edits);
         conversions(code, &tokens, defined, &signatures, &returns, &mut edits);
     }
     Some(edited(before, code, edits))
@@ -565,8 +650,10 @@ fn conform_whole(before: &str, code: &str) -> String {
     let tokens = tokens(code);
     let mut signatures = FxHashMap::default();
     let mut returns = FxHashMap::default();
+    let mut spelled = FxHashMap::default();
     let mut edits = Vec::new();
-    let (functions, _, _) = definitions(&tokens, &mut signatures, &mut returns);
+    let (functions, _, _) = definitions(&tokens, &mut signatures, &mut returns, &mut spelled);
+    same_type_casts(code, &tokens, &spelled, &mut edits);
     conversions(code, &tokens, functions, &signatures, &returns, &mut edits);
     edited(before, code, edits)
 }
@@ -583,6 +670,18 @@ fn conform(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_cast_to_the_type_its_definition_returns_is_left_bare() {
+        let code = "int64_t count(void) { return -1; }\nuint64_t word(void) { return 1; }\nvoid caller(int64_t x) {\n if (((int64_t)(count())) == -1) {}\n x = (int64_t)(count());\n x = ((uint64_t)(count()));\n x = (int64_t)(word());\n use((int64_t)(count()));\n if ((int64_t)(count())) {}\n}\nint64_t again(void) { return ((int64_t)(count())); }\n";
+        let output = conform(code);
+        assert!(
+            output.contains(" if (count() == -1) {}\n x = count();\n x = ((uint64_t)(count()));\n x = (int64_t)(word());\n use(count());\n if (count()) {}\n"),
+            "{output}"
+        );
+        assert!(output.contains("return count(); }"), "{output}");
+        assert_eq!(conform(&output), output);
+    }
 
     #[test]
     fn only_pointer_integer_arguments_need_conversions() {
