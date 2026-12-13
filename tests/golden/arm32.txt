@@ -31,8 +31,8 @@ arm32/divmod_x64.thumb.O0.elf: functions 18, complete lifts 18, syntax 18/18, do
 arm32/divmod_x64.thumb.O2.elf: functions 18, complete lifts 18, syntax 18/18, does not lift 0
 arm32/float.arm.O0.elf: functions 5, complete lifts 0, syntax 5/5, does not lift 0
 arm32/float.arm.O2.elf: functions 5, complete lifts 0, syntax 5/5, does not lift 0
-arm32/float.thumb.O0.elf: functions 5, complete lifts 0, syntax 5/5, does not lift 0
-arm32/float.thumb.O2.elf: functions 5, complete lifts 0, syntax 5/5, does not lift 0
+arm32/float.thumb.O0.elf: functions 5, complete lifts 5, syntax 5/5, does not lift 0
+arm32/float.thumb.O2.elf: functions 5, complete lifts 5, syntax 5/5, does not lift 0
 arm32/integers.arm.O0.elf: functions 9, complete lifts 9, syntax 9/9, does not lift 0
 arm32/integers.arm.O2.elf: functions 9, complete lifts 9, syntax 9/9, does not lift 0
 arm32/integers.thumb.O0.elf: functions 9, complete lifts 9, syntax 9/9, does not lift 0
