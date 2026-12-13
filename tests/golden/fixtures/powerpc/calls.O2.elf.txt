@@ -330,42 +330,11 @@ fn call_sum9 @ 0x100103e4 (size 68)
 /* vlk pseudo-C: sum_varargs @ 0x10010428 */
 int sum_varargs(int count, ...) {
     uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v1;
-    uint64_t v9;
-    uint64_t v10;
-    uint64_t v11;
-    uint64_t v13;
-    uint64_t v14;
-    uint64_t v15;
-    uint64_t v16;
-    uint64_t v17;
-    uint64_t v18;
-    uint64_t v19;
-    uint64_t v20;
-    uint64_t v21;
-    uint64_t v22;
-    uint64_t v23;
     uintptr_t v4;
     int32_t v12;
-    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x10]; uint32_t f_10; uint32_t f_14; uint32_t f_18; uint32_t f_1c; uint32_t f_20; uint32_t f_24; uint32_t f_28; uint32_t f_2c; int64_t f_30; int64_t f_38; int64_t f_40; int64_t f_48; int64_t f_50; int64_t f_58; int64_t f_60; int64_t f_68; uint8_t gap_70[0x4]; union { uint16_t as_u16; uint8_t as_u8; } f_74; uint8_t gap_76[0x2]; uint32_t f_78; uint32_t f_7c; } local_0; /* [sp-80] */
+    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x74]; union { uint16_t as_u16; uint8_t as_u8; } f_74; uint8_t gap_76[0x2]; uint32_t f_78; uint32_t f_7c; } local_0; /* [sp-80] */
 
-    local_0.f_14 = v1;
-    local_0.f_18 = v9;
-    local_0.f_10 = count;
-    local_0.f_1c = v10;
-    local_0.f_20 = v11;
-    local_0.f_24 = v13;
-    local_0.f_28 = v14;
-    local_0.f_2c = v15;
-    local_0.f_30 = v16;
-    local_0.f_38 = v17;
-    local_0.f_40 = v18;
-    local_0.f_48 = v19;
-    local_0.f_50 = v20;
-    local_0.f_58 = v21;
-    local_0.f_60 = v22;
-    local_0.f_68 = v23;
-    local_0.f_7c = (uintptr_t)(&local_0.f_10);
+    local_0.f_7c = (uintptr_t)(local_0.gap_0 + 0x10);
     local_0.f_78 = sp + 8;
     local_0.f_74.as_u16 = 0x100;
     if (count <= 0) {

@@ -11,10 +11,10 @@
 0x100106f0 108 call_sum9 symtab,dwarf,unwind
 0x10010760 136 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 extern uint64_t table[]; /* address: 0x100207e8 */
-extern uint8_t *sum_varargs_10010760_arg_28; /* entry stack offset: 0x28 */
 
 uint64_t is_even();
 uint64_t is_odd();
@@ -254,35 +254,16 @@ fn call_sum9 @ 0x100106f0 (size 108)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x10010760 */
 int sum_varargs(int count, ...) {
-    uint8_t *arg_28 = sum_varargs_10010760_arg_28;
-    uint64_t v2;
-    uint64_t v3;
-    uint64_t v4;
-    uint64_t v5;
-    uint64_t v6;
-    uint64_t v7;
-    uint64_t v8;
-    int32_t local_0; /* [sp-c] */
-    uint32_t *local_1; /* [sp-18] */
+    va_list varargs;
+    va_start(varargs, count);
     int32_t result; /* [sp-1c] */
     int32_t i; /* [sp-20] */
 
-    *(uint64_t *)(arg_28 + 0x30) = v8;
-    *(uint64_t *)(arg_28 + 0x28) = v7;
-    *(uint64_t *)(arg_28 + 0x20) = v6;
-    *(uint64_t *)(arg_28 + 0x18) = v5;
-    *(uint64_t *)(arg_28 + 0x10) = v4;
-    *(uint64_t *)(arg_28 + 0x8) = v3;
-    *(uint64_t *)(arg_28) = v2;
-    local_0 = count;
-    local_1 = (uint32_t *)(arg_28);
     result = 0;
-    for (i = 0; i < local_0; i++) {
-        uint32_t *v1 = local_1;
-        local_1 = v1 + 0x2;
-        result += *v1;
+    for (i = 0; i < count; i++) {
+        result += va_arg(varargs, int);
     }
-    return result;
+    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
 -- signature
 int (int count)

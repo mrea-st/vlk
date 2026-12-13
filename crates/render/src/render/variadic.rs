@@ -11,6 +11,8 @@ mod optimized;
 
 const TOP: u16 = u16::MAX;
 const STACK: u16 = u16::MAX - 1;
+/// A value the entry blocks compute from memory outside the frame.
+const UNKNOWN: u16 = u16::MAX - 2;
 
 pub(super) struct Plan {
     pub register: u16,
@@ -25,6 +27,13 @@ pub enum Layout {
     SysV,
     Aapcs64,
     Apple,
+    /// The 32-bit `PowerPC` list: the counts of the general and the
+    /// floating-point registers taken, a byte each, then the overflow area
+    /// and the register save area, which holds r3 to r10 and then f1 to f8.
+    PowerPc,
+    /// The 64-bit `PowerPC` ELF v2 list: a pointer into the parameter save
+    /// area, eight bytes an argument.
+    Elfv2,
 }
 
 struct LayoutDescriptor {
@@ -34,6 +43,19 @@ struct LayoutDescriptor {
     limits: [i64; 2],
     fields: &'static [(i64, u8)],
     size: i64,
+    /// The width of each register count and of each pointer field.
+    counter: u8,
+    pointer: u8,
+    /// A store that sets both counts at once.
+    counters: Option<(i64, u8)>,
+    /// How far a count moves for each register an argument takes, and the
+    /// address of the save of the register at count `c`: top + bias + c * scale.
+    steps: [i64; 2],
+    slots: [(i64, i64); 2],
+    /// The bytes an argument takes in the overflow area, and the alignment
+    /// the list first rounds its address up to, where that is more than the
+    /// pointer's.
+    stack_slots: [(i64, Option<i64>); 2],
 }
 
 impl Layout {
@@ -46,6 +68,12 @@ impl Layout {
                 limits: [48, 176],
                 fields: &[(0, 4), (4, 4), (8, 8), (16, 8)],
                 size: 24,
+                counter: 4,
+                pointer: 8,
+                counters: Some((0, 8)),
+                steps: [8, 16],
+                slots: [(0, 1), (0, 1)],
+                stack_slots: [(8, None), (8, None)],
             },
             Self::Aapcs64 => LayoutDescriptor {
                 offsets: [Some(24), Some(28)],
@@ -54,16 +82,57 @@ impl Layout {
                 limits: [0, 0],
                 fields: &[(0, 8), (8, 8), (16, 8), (24, 4), (28, 4)],
                 size: 32,
+                counter: 4,
+                pointer: 8,
+                counters: Some((24, 8)),
+                steps: [8, 16],
+                slots: [(0, 1), (0, 1)],
+                stack_slots: [(8, None), (8, None)],
             },
-            Self::Apple => LayoutDescriptor {
+            Self::Apple | Self::Elfv2 => LayoutDescriptor {
                 offsets: [None, None],
                 stack: 0,
                 tops: [8, 16],
                 limits: [0, 0],
                 fields: &[(0, 8)],
                 size: 8,
+                counter: 4,
+                pointer: 8,
+                counters: None,
+                steps: [8, 16],
+                slots: [(0, 1), (0, 1)],
+                stack_slots: [(8, None), (8, None)],
+            },
+            Self::PowerPc => LayoutDescriptor {
+                offsets: [Some(0), Some(1)],
+                stack: 4,
+                tops: [8, 8],
+                limits: [8, 8],
+                fields: &[(0, 1), (1, 1), (4, 4), (8, 4)],
+                size: 12,
+                counter: 1,
+                pointer: 4,
+                counters: Some((0, 2)),
+                steps: [1, 1],
+                slots: [(0, 4), (32, 8)],
+                stack_slots: [(4, None), (8, Some(8))],
             },
         }
+    }
+
+    /// Where the list starts on entry, from the stack pointer then: the
+    /// arguments past the registers, or for ELF v2 the save of the first
+    /// unnamed register.
+    fn incoming(self, named: i64) -> i64 {
+        match self {
+            Self::SysV | Self::PowerPc => 8,
+            Self::Aapcs64 | Self::Apple => 0,
+            Self::Elfv2 => 32 + 8 * named,
+        }
+    }
+
+    fn has_register_area(self) -> bool {
+        matches!(self, Self::SysV | Self::Aapcs64 | Self::PowerPc)
     }
 }
 
@@ -88,7 +157,54 @@ impl List {
     }
 
     fn step(&self) -> i64 {
-        if self.floating { 16 } else { 8 }
+        self.layout.descriptor().steps[usize::from(self.floating)]
+    }
+
+    fn counter(&self, offset: i64) -> Expr {
+        let bits = u32::from(self.layout.descriptor().counter) * 8;
+        Expr::Const(offset as u64 & vlk_ir::ir::semantics::mask(bits))
+    }
+
+    /// The address of the argument at register count `offset`.
+    fn saved(&self, offset: i64) -> Expr {
+        let (bias, scale) = self.layout.descriptor().slots[usize::from(self.floating)];
+        address(TOP, bias + offset * scale)
+    }
+
+    /// The address of the next argument in the overflow area, and the
+    /// overflow pointer past it.
+    fn overflow(&self) -> (Expr, Expr) {
+        let descriptor = self.layout.descriptor();
+        let (size, alignment) = descriptor.stack_slots[usize::from(self.floating)];
+        let argument = match alignment {
+            Some(alignment) => Expr::bin(
+                BinOp::And,
+                add(Expr::reg(STACK, 64), Expr::Const(alignment as u64 - 1)),
+                Expr::Const(
+                    !(alignment as u64 - 1)
+                        & vlk_ir::ir::semantics::mask(u32::from(descriptor.pointer) * 8),
+                ),
+            ),
+            None => Expr::reg(STACK, 64),
+        };
+        let next = add(argument.clone(), Expr::Const(size as u64));
+        (argument, next)
+    }
+
+    /// The low 32 bits of `value`: all of an address on a 32-bit machine.
+    fn low_word(&self, value: Expr) -> Expr {
+        if self.layout.descriptor().pointer == 4 && address_like(&value, self.sp) {
+            return value;
+        }
+        Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+    }
+
+    fn argument_width(&self, width: u8) -> bool {
+        match self.layout {
+            _ if self.floating => width == 8,
+            Layout::PowerPc => width == 4,
+            _ => matches!(width, 4 | 8),
+        }
     }
 
     fn stack(&self) -> i64 {
@@ -111,7 +227,9 @@ impl List {
             Layout::SysV => (self.named * 8..=limit).step_by(8).collect(),
             Layout::Aapcs64 if self.floating => (-128..=limit).step_by(16).collect(),
             Layout::Aapcs64 => ((self.named - 8) * 8..=limit).step_by(8).collect(),
-            Layout::Apple => vec![0],
+            Layout::PowerPc if self.floating => (0..=limit).collect(),
+            Layout::PowerPc => (self.named..=limit).collect(),
+            Layout::Apple | Layout::Elfv2 => vec![0],
         }
     }
 }
@@ -140,6 +258,29 @@ fn slot(expr: &Expr, sp: u16) -> Option<i64> {
     }
 }
 
+/// Whether `expr` is a constant distance from the frame, the register save
+/// area or the overflow area, or one rounded down from such.
+fn address_like(expr: &Expr, sp: u16) -> bool {
+    match expr {
+        Expr::Reg { index, width: 64 } => *index == sp || *index == TOP || *index == STACK,
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => matches!(rhs.as_ref(), Expr::Const(_)) && address_like(lhs, sp),
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            matches!(rhs.as_ref(), Expr::Const(mask)
+                if *mask <= 0xffff_ffff && (!mask & 0xffff_ffff) & ((!mask & 0xffff_ffff) + 1) == 0)
+                && address_like(lhs, sp)
+        }
+        _ => false,
+    }
+}
+
 fn add(lhs: Expr, rhs: Expr) -> Expr {
     if matches!(lhs, Expr::Const(_)) && !matches!(rhs, Expr::Const(_)) {
         return add(rhs, lhs);
@@ -163,9 +304,17 @@ struct State {
     writes: FxHashSet<(i64, u8)>,
     registers: FxHashSet<u16>,
     argument: Option<Expr>,
+    big_endian: bool,
 }
 
 impl State {
+    fn new(ir: &FunctionIr) -> Self {
+        Self {
+            big_endian: ir.big_endian,
+            ..Self::default()
+        }
+    }
+
     fn read(&self, offset: i64, width: u8) -> Option<Expr> {
         if let Some(value) = self.memory.get(&(offset, width)) {
             return Some(value.clone());
@@ -181,7 +330,11 @@ impl State {
                 && read_end <= end
                 && let Expr::Const(value) = value
             {
-                let shift = (offset - start) * 8;
+                let shift = if self.big_endian {
+                    (end - read_end) * 8
+                } else {
+                    (offset - start) * 8
+                };
                 return Some(Expr::Const(
                     (value >> shift) & vlk_ir::ir::semantics::mask(u32::from(width) * 8),
                 ));
@@ -231,7 +384,7 @@ impl State {
                     return Some(Expr::Const(value & 0xffff_ffff));
                 }
                 Some(if *width == 32 {
-                    Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+                    list.low_word(value)
                 } else {
                     value
                 })
@@ -243,11 +396,35 @@ impl State {
                 let Some(rhs) = self.eval(rhs, list, expected, register) else {
                     return None;
                 };
+                if *op == BinOp::And && rhs == Expr::Const(0xffff_ffff) {
+                    return Some(list.low_word(lhs));
+                }
                 Some(if *op == BinOp::Add {
                     add(lhs, rhs)
                 } else {
                     Expr::bin(*op, lhs, rhs)
                 })
+            }
+            Expr::Select {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+            } => {
+                let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+                let Some(Expr::Const(left)) = self.eval(lhs, list, expected, register) else {
+                    return None;
+                };
+                let Some(Expr::Const(right)) = self.eval(rhs, list, expected, register) else {
+                    return None;
+                };
+                let chosen = if vlk_ir::ir::semantics::holds(*cond, left, right, bits) {
+                    then
+                } else {
+                    els
+                };
+                self.eval(chosen, list, expected, register)
             }
             Expr::SignExtend { value, width } => {
                 if !matches!(width, 1 | 2 | 4 | 8) {
@@ -292,13 +469,7 @@ impl State {
                     }
                     return Some(value);
                 }
-                if expected == Some(&addr)
-                    && (if list.floating {
-                        *width == 8
-                    } else {
-                        matches!(width, 4 | 8)
-                    })
-                    && self.argument.is_none()
+                if expected == Some(&addr) && list.argument_width(*width) && self.argument.is_none()
                 {
                     let value = Expr::Load {
                         addr: Box::new(Expr::reg(register, 64)),
@@ -320,7 +491,6 @@ impl State {
                 }
                 Some(Expr::apply(*op, values))
             }
-            _ => None,
         }
     }
 }
@@ -337,6 +507,10 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
         }
         (Isa::AArch64, Convention::Aapcs64, Some(Format::Elf | Format::Raw)) => Layout::Aapcs64,
         (Isa::AArch64, Convention::Aapcs64, Some(Format::MachO)) => Layout::Apple,
+        (Isa::PowerPc, Convention::PowerPc, _) if ir.big_endian => Layout::PowerPc,
+        (Isa::PowerPc64, Convention::Elfv2, Some(Format::Elf | Format::Raw)) if !ir.big_endian => {
+            Layout::Elfv2
+        }
         _ => return None,
     };
     if ir.params.iter().enumerate().any(|(position, param)| {
@@ -354,7 +528,7 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
         used.extend(writes);
         used.extend(reads);
     }
-    if used.contains(&TOP) || used.contains(&STACK) {
+    if used.contains(&TOP) || used.contains(&STACK) || used.contains(&UNKNOWN) {
         return None;
     }
     let Some(register) =
@@ -395,9 +569,9 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
     let Some(initial) = initial_state(ir, &candidate, layout, sp, init_blocks, register) else {
         return None;
     };
-    let incoming = address(sp, layout.descriptor().stack);
+    let incoming = address(sp, layout.incoming(ir.params.len() as i64));
     for (&(stack, width), value) in &initial.memory {
-        if width != 8 || *value != incoming {
+        if width != layout.descriptor().pointer || *value != incoming {
             continue;
         }
         let Some(base) = stack.checked_sub(layout.descriptor().stack) else {
@@ -441,7 +615,7 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
                 block.stmts.retain(|stmt| !matches!(stmt, Stmt::Store { addr, width, .. }
                 if slot(addr, sp).is_some_and(|offset| list.fields().iter().any(|(field, size)|
                     offset >= *field && offset.checked_add(i64::from(*width)).is_some_and(|end| end <= field + i64::from(*size))
-                ) || (matches!(layout, Layout::SysV | Layout::Aapcs64) && *width == 8 && offset == list.gp_offset()))));
+                ) || layout.descriptor().counters.is_some_and(|(at, size)| *width == size && offset == list.base + at))));
             }
             vlk_analysis::passes::dce::dce_flow(&mut rewritten);
             let saved_ranges: Vec<_> = saves
@@ -653,7 +827,7 @@ fn initial_state(
     init_blocks: usize,
     register: u16,
 ) -> Option<State> {
-    let mut initial = State::default();
+    let mut initial = State::new(candidate);
     let dummy = List {
         floating: false,
         layout,
@@ -665,11 +839,11 @@ fn initial_state(
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Assign { dest, value, .. } => {
-                    let Some(value) = initial.eval(value, &dummy, None, register) else {
-                        return None;
-                    };
+                    let value = initial
+                        .eval(value, &dummy, None, register)
+                        .unwrap_or(Expr::reg(UNKNOWN, 64));
                     let value = match dest.width {
-                        32 => Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff)),
+                        32 => dummy.low_word(value),
                         64 => value,
                         _ => return None,
                     };
@@ -684,9 +858,9 @@ fn initial_state(
                     let Some(offset) = slot(&addr, sp) else {
                         return None;
                     };
-                    let Some(value) = initial.eval(value, &dummy, None, register) else {
-                        return None;
-                    };
+                    let value = initial
+                        .eval(value, &dummy, None, register)
+                        .unwrap_or(Expr::reg(UNKNOWN, 64));
                     if initial.store(offset, *width, value).is_none() {
                         return None;
                     }
@@ -742,6 +916,34 @@ fn valid_initial(ir: &FunctionIr, initial: &State, list: &List) -> bool {
     if saves.unnamed != ir.convention.arguments()[ir.params.len()..] {
         return false;
     }
+    if saves.stores.iter().any(|(block, position)| {
+        let Stmt::Store {
+            addr, value, width, ..
+        } = &ir.blocks[*block].stmts[*position]
+        else {
+            return true;
+        };
+        let Some(offset) = slot(addr, list.sp) else {
+            return true;
+        };
+        initial.read(offset, *width) != State::default().eval(value, list, None, 0)
+    }) {
+        return false;
+    }
+    match list.layout {
+        // The list starts at the save of the first unnamed register.
+        Layout::Elfv2 => return true,
+        // No named argument is a float, and the save area starts with r3.
+        Layout::PowerPc => {
+            let Some(area) = saved(ir.convention.arguments()[0]) else {
+                return false;
+            };
+            return initial.read(list.gp_offset(), 1) == Some(list.counter(list.named))
+                && initial.read(list.base + 1, 1) == Some(Expr::Const(0))
+                && initial.read(list.base + 8, 4) == Some(address(list.sp, area));
+        }
+        Layout::SysV | Layout::Aapcs64 | Layout::Apple => {}
+    }
     let Some(&first) = saves.unnamed.first() else {
         return false;
     };
@@ -759,7 +961,7 @@ fn valid_initial(ir: &FunctionIr, initial: &State, list: &List) -> bool {
             gp.checked_add((8 - list.named) * 8),
             fp.checked_add(128),
         ),
-        Layout::Apple => return false,
+        Layout::Apple | Layout::PowerPc | Layout::Elfv2 => return false,
     };
     let (Some(gp_top), Some(fp_top)) = (gp_top, fp_top) else {
         return false;
@@ -772,20 +974,6 @@ fn valid_initial(ir: &FunctionIr, initial: &State, list: &List) -> bool {
     let Some(fp_offset_field) = descriptor.offsets[1] else {
         return false;
     };
-    if saves.stores.iter().any(|(block, position)| {
-        let Stmt::Store {
-            addr, value, width, ..
-        } = &ir.blocks[*block].stmts[*position]
-        else {
-            return true;
-        };
-        let Some(offset) = slot(addr, list.sp) else {
-            return true;
-        };
-        initial.read(offset, *width).as_ref() != Some(value)
-    }) {
-        return false;
-    }
     initial.read(list.gp_offset(), 4) == Some(Expr::Const(offset as u32 as u64))
         && initial.read(list.base + fp_offset_field, 4)
             == Some(Expr::Const(float_offset as u32 as u64))
@@ -814,36 +1002,45 @@ struct Access {
     registers: FxHashSet<u16>,
 }
 
-fn trace(ir: &FunctionIr, list: &List, start: usize, offset: i64, register: u16) -> Option<Access> {
-    let mut state = State::default();
-    state.memory.insert((list.stack(), 8), Expr::reg(STACK, 64));
+fn trace(
+    ir: &FunctionIr,
+    list: &List,
+    start: (usize, usize),
+    offset: i64,
+    register: u16,
+) -> Option<Access> {
+    let mut state = State::new(ir);
+    let descriptor = list.layout.descriptor();
+    state
+        .memory
+        .insert((list.stack(), descriptor.pointer), Expr::reg(STACK, 64));
     if let Some(field) = list.offset() {
         state
             .memory
-            .insert((field, 4), Expr::Const(offset as u32 as u64));
+            .insert((field, descriptor.counter), list.counter(offset));
     }
-    let descriptor = list.layout.descriptor();
     let top_field = list.base + descriptor.tops[usize::from(list.floating)];
-    if !matches!(list.layout, Layout::Apple) {
-        state.memory.insert((top_field, 8), Expr::reg(TOP, 64));
+    let in_register =
+        list.layout.has_register_area() && offset < descriptor.limits[usize::from(list.floating)];
+    if list.layout.has_register_area() {
+        state
+            .memory
+            .insert((top_field, descriptor.pointer), Expr::reg(TOP, 64));
     }
-    let in_register = match list.layout {
-        Layout::SysV | Layout::Aapcs64 => offset < descriptor.limits[usize::from(list.floating)],
-        Layout::Apple => false,
-    };
+    let (overflow, past_overflow) = list.overflow();
     let expected = if in_register {
-        address(TOP, offset)
+        list.saved(offset)
     } else {
-        Expr::reg(STACK, 64)
+        overflow
     };
     let mut positions = FxHashSet::default();
-    let mut block = start;
+    let (mut block, mut skip) = start;
     for _ in 0..32 {
         let mut next = block.checked_add(1);
         let Some(contents) = ir.blocks.get(block) else {
             return None;
         };
-        for (position, stmt) in contents.stmts.iter().enumerate() {
+        for (position, stmt) in contents.stmts.iter().enumerate().skip(skip) {
             let mut replacement = stmt.clone();
             let mut failed = false;
             for operand in replacement.operands_mut() {
@@ -865,16 +1062,16 @@ fn trace(ir: &FunctionIr, list: &List, start: usize, offset: i64, register: u16)
                     offset
                 };
                 if let Some(field) = list.offset()
-                    && state.read(field, 4) != Some(Expr::Const(expected_offset as u32 as u64))
+                    && state.read(field, descriptor.counter) != Some(list.counter(expected_offset))
                 {
                     return None;
                 }
                 let stack = if in_register {
                     Expr::reg(STACK, 64)
                 } else {
-                    address(STACK, 8)
+                    past_overflow
                 };
-                if state.read(list.stack(), 8) != Some(stack) {
+                if state.read(list.stack(), descriptor.pointer) != Some(stack) {
                     return None;
                 }
                 return Some(Access {
@@ -891,7 +1088,7 @@ fn trace(ir: &FunctionIr, list: &List, start: usize, offset: i64, register: u16)
             match replacement {
                 Stmt::Assign { dest, value, .. } if matches!(dest.width, 32 | 64) => {
                     let value = if dest.width == 32 {
-                        Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+                        list.low_word(value)
                     } else {
                         value
                     };
@@ -908,8 +1105,8 @@ fn trace(ir: &FunctionIr, list: &List, start: usize, offset: i64, register: u16)
                         offset
                             .checked_add(i64::from(width))
                             .is_none_or(|end| offset < field + i64::from(*size) && end > *field)
-                    }) && !((Some(offset) == list.offset() && width == 4)
-                        || (offset == list.stack() && width == 8))
+                    }) && !((Some(offset) == list.offset() && width == descriptor.counter)
+                        || (offset == list.stack() && width == descriptor.pointer))
                     {
                         return None;
                     }
@@ -949,6 +1146,7 @@ fn trace(ir: &FunctionIr, list: &List, start: usize, offset: i64, register: u16)
             return None;
         };
         block = next;
+        skip = 0;
     }
     None
 }
@@ -1072,12 +1270,28 @@ fn entered_from_outside(
 }
 
 fn recover_access(ir: &mut FunctionIr, list: &List, start: usize, register: u16) -> bool {
-    if matches!(list.layout, Layout::Apple) {
-        return recover_apple(ir, list, start, register);
+    match list.layout {
+        Layout::Apple => recover_apple(ir, list, start, register),
+        // A pointer list is read without branches, from anywhere in a block.
+        Layout::Elfv2 => (0..ir.blocks[start].stmts.len())
+            .rev()
+            .any(|position| recover_access_from(ir, list, (start, position), register)),
+        Layout::SysV | Layout::Aapcs64 | Layout::PowerPc => {
+            recover_access_from(ir, list, (start, 0), register)
+        }
     }
+}
+
+fn recover_access_from(
+    ir: &mut FunctionIr,
+    list: &List,
+    from: (usize, usize),
+    register: u16,
+) -> bool {
+    let start = from.0;
     let mut accesses = Vec::new();
     for offset in list.states() {
-        let Some(access) = trace(ir, list, start, offset, register) else {
+        let Some(access) = trace(ir, list, from, offset, register) else {
             return false;
         };
         accesses.push(access);
@@ -1107,7 +1321,17 @@ fn recover_access(ir: &mut FunctionIr, list: &List, start: usize, register: u16)
         .collect();
     let stop = first.stop;
     let replacement = first.replacement.clone();
-    add_empty_paths(ir, start, stop, &mut positions);
+    // A pointer list reads integers and doubles alike; the use tells them
+    // apart.
+    if matches!(list.layout, Layout::Elfv2)
+        && reads_double(ir, &replacement, register) != list.floating
+    {
+        return false;
+    }
+    let within = stop.0 == start;
+    if !within {
+        add_empty_paths(ir, start, stop, &mut positions);
+    }
     let expansion = Access {
         positions,
         stop,
@@ -1138,7 +1362,7 @@ fn recover_access(ir: &mut FunctionIr, list: &List, start: usize, register: u16)
             return false;
         }
     }
-    if entered_from_outside(ir, start, stop.0, &removed) {
+    if !within && entered_from_outside(ir, start, stop.0, &removed) {
         return false;
     }
     let target = ir.blocks[stop.0].start;
@@ -1151,10 +1375,12 @@ fn recover_access(ir: &mut FunctionIr, list: &List, start: usize, register: u16)
             keep
         });
     }
-    ir.blocks[start].stmts.push(Stmt::Br {
-        target: Some(target),
-        at: None,
-    });
+    if !within {
+        ir.blocks[start].stmts.push(Stmt::Br {
+            target: Some(target),
+            at: None,
+        });
+    }
     let mut block_index = 0;
     ir.blocks.retain(|_| {
         let keep = !removed.contains(&block_index);
@@ -1162,6 +1388,36 @@ fn recover_access(ir: &mut FunctionIr, list: &List, start: usize, register: u16)
         keep
     });
     true
+}
+
+/// Whether `stmt` takes the argument at `register` as a double: into a
+/// variable of that type, or as an operand of an operation on doubles.
+fn reads_double(ir: &FunctionIr, stmt: &Stmt, register: u16) -> bool {
+    fn operand(expr: &Expr, register: u16) -> bool {
+        if let Expr::Apply { op, args } = expr
+            && op.argument_precision() == Some(vlk_types::types::Precision::Double)
+            && args.iter().any(|arg| argument(arg, register))
+        {
+            return true;
+        }
+        vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|expr| operand(expr, register))
+    }
+    fn argument(expr: &Expr, register: u16) -> bool {
+        matches!(expr, Expr::Load { addr, width: 8, .. }
+            if matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == register))
+    }
+    if let Stmt::Assign { dest, value, .. } = stmt
+        && argument(value, register)
+    {
+        return vlk_analysis::analysis::variables::types(ir)
+            .get(&dest.index)
+            .is_some_and(|ty| ty.is_sse_float());
+    }
+    stmt.operands()
+        .into_iter()
+        .any(|expr| operand(expr, register))
 }
 
 fn reads_slots(expr: &Expr, sp: u16, writes: &FxHashSet<(i64, u8)>) -> bool {
@@ -1386,6 +1642,36 @@ mod tests {
                 vec![(100, 8)],
                 vec![0],
             ),
+            (
+                Layout::PowerPc,
+                false,
+                Some(100),
+                100,
+                104,
+                108,
+                vec![(100, 1), (101, 1), (104, 4), (108, 4)],
+                vec![2, 3, 4, 5, 6, 7, 8],
+            ),
+            (
+                Layout::PowerPc,
+                true,
+                Some(101),
+                100,
+                104,
+                108,
+                vec![(100, 1), (101, 1), (104, 4), (108, 4)],
+                vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+            ),
+            (
+                Layout::Elfv2,
+                false,
+                None,
+                100,
+                100,
+                108,
+                vec![(100, 8)],
+                vec![0],
+            ),
         ];
         for (layout, floating, offset, gp, stack, top, fields, states) in cases {
             let list = List {
@@ -1405,5 +1691,132 @@ mod tests {
             assert_eq!(list.fields(), fields);
             assert_eq!(list.states(), states);
         }
+    }
+
+    fn powerpc(floating: bool) -> List {
+        List {
+            floating,
+            layout: Layout::PowerPc,
+            base: -20,
+            sp: 1,
+            named: 1,
+        }
+    }
+
+    #[test]
+    fn powerpc_arguments_come_from_their_register_saves_or_the_aligned_overflow_area() {
+        let words = powerpc(false);
+        assert_eq!(words.step(), 1);
+        assert_eq!(words.saved(0), address(TOP, 0));
+        assert_eq!(words.saved(7), address(TOP, 28));
+        assert_eq!(words.counter(3), Expr::Const(3));
+        let (argument, next) = words.overflow();
+        assert_eq!(argument, Expr::reg(STACK, 64));
+        assert_eq!(next, address(STACK, 4));
+        assert!(words.argument_width(4));
+        assert!(!words.argument_width(8));
+
+        // A double is saved past the eight words, and taken from the
+        // overflow area at the next multiple of eight.
+        let doubles = powerpc(true);
+        assert_eq!(doubles.saved(0), address(TOP, 32));
+        assert_eq!(doubles.saved(7), address(TOP, 88));
+        let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
+        let (argument, next) = doubles.overflow();
+        assert_eq!(argument, aligned);
+        assert_eq!(next, Expr::bin(BinOp::Add, aligned, Expr::Const(8)));
+        assert!(doubles.argument_width(8));
+        assert!(!doubles.argument_width(4));
+
+        // The layouts of 64-bit machines keep their unaligned eight bytes.
+        for layout in [Layout::SysV, Layout::Aapcs64, Layout::Elfv2] {
+            let list = List {
+                floating: false,
+                layout,
+                base: 0,
+                sp: 1,
+                named: 1,
+            };
+            assert_eq!(list.overflow(), (Expr::reg(STACK, 64), address(STACK, 8)));
+            assert_eq!(list.saved(16), address(TOP, 16));
+            assert!(list.argument_width(4) && list.argument_width(8));
+        }
+        assert_eq!(Layout::Elfv2.incoming(2), 48);
+        assert_eq!(Layout::PowerPc.incoming(2), 8);
+    }
+
+    #[test]
+    fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
+        let list = powerpc(false);
+        for address in [
+            address(1, -20),
+            Expr::reg(TOP, 64),
+            address(STACK, 4),
+            Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8)),
+        ] {
+            assert_eq!(list.low_word(address.clone()), address);
+        }
+        // Not an address, nor rounded to a power of two.
+        for value in [
+            Expr::reg(5, 64),
+            Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff5)),
+            Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0x1_ffff_fff8)),
+        ] {
+            assert_eq!(
+                list.low_word(value.clone()),
+                Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+            );
+        }
+        let wide = List {
+            layout: Layout::SysV,
+            ..powerpc(false)
+        };
+        assert_eq!(
+            wide.low_word(address(1, -20)),
+            Expr::bin(BinOp::And, address(1, -20), Expr::Const(0xffff_ffff))
+        );
+    }
+
+    #[test]
+    fn a_big_endian_state_reads_the_high_bytes_first() {
+        let mut state = State {
+            big_endian: true,
+            ..State::default()
+        };
+        state.store(-20, 2, Expr::Const(0x0100)).unwrap();
+        assert_eq!(state.read(-20, 1), Some(Expr::Const(1)));
+        assert_eq!(state.read(-19, 1), Some(Expr::Const(0)));
+        state.big_endian = false;
+        assert_eq!(state.read(-20, 1), Some(Expr::Const(0)));
+        assert_eq!(state.read(-19, 1), Some(Expr::Const(1)));
+    }
+
+    #[test]
+    fn decided_selects_take_their_chosen_value() {
+        let list = powerpc(false);
+        let mut state = State::default();
+        let select = |cond, lhs: u64| Expr::Select {
+            cond,
+            lhs: Box::new(Expr::Const(lhs)),
+            rhs: Box::new(Expr::Const(7)),
+            then: Box::new(Expr::Const(1)),
+            els: Box::new(Expr::Const(0)),
+        };
+        assert_eq!(
+            state.eval(&select(vlk_ir::ir::Cond::Hi, 8), &list, None, 0),
+            Some(Expr::Const(1))
+        );
+        assert_eq!(
+            state.eval(&select(vlk_ir::ir::Cond::Hi, 7), &list, None, 0),
+            Some(Expr::Const(0))
+        );
+        let open = Expr::Select {
+            cond: vlk_ir::ir::Cond::Hi,
+            lhs: Box::new(Expr::reg(5, 64)),
+            rhs: Box::new(Expr::Const(7)),
+            then: Box::new(Expr::Const(1)),
+            els: Box::new(Expr::Const(0)),
+        };
+        assert_eq!(state.eval(&open, &list, None, 0), None);
     }
 }

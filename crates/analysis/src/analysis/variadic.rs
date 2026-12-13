@@ -1,6 +1,6 @@
-//! Under `SysV` and `AArch64` a variadic function saves the argument registers past
-//! its named parameters on entry (`SysV` floats only when al is nonzero); those are no
-//! parameters, and the pseudo-C reads `...` for them.
+//! Under `SysV`, `AArch64` and the `PowerPC` conventions a variadic function saves
+//! argument registers on entry (`SysV` floats only when al is nonzero); those past
+//! its named parameters are no parameters, and the pseudo-C reads `...` for them.
 
 use rustc_hash::FxHashSet;
 
@@ -9,14 +9,26 @@ use vlk_types::types::Convention;
 
 pub struct RegisterSaves {
     pub unnamed: Vec<u16>,
+    /// The saved floating-point argument registers that hold no parameter,
+    /// where the analysis would otherwise take them for ones.
+    pub unnamed_floats: Vec<u16>,
     pub stores: Vec<(usize, usize)>,
     pub guard: bool,
 }
 
 pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
-    if !matches!(ir.convention, Convention::SysV | Convention::Aapcs64) || ir.blocks.is_empty() {
+    if ir.blocks.is_empty() {
         return None;
     }
+    match ir.convention {
+        Convention::SysV | Convention::Aapcs64 => sysv_saves(ir),
+        Convention::PowerPc => powerpc_saves(ir),
+        Convention::Elfv2 => elfv2_saves(ir),
+        _ => None,
+    }
+}
+
+fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let index = |start: u64| ir.blocks.iter().position(|block| block.start == start);
     // SysV skips the floating-point saves, which come next, when al is zero.
@@ -149,27 +161,167 @@ pub fn register_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         return None;
     }
     // The unnamed registers are read nowhere else: they hold no parameter.
-    let reads_elsewhere = ir.blocks.iter().enumerate().any(|(block, contents)| {
+    if read_elsewhere(ir, &stores, &unnamed) {
+        return None;
+    }
+    Some(RegisterSaves {
+        unnamed,
+        unnamed_floats: Vec::new(),
+        stores,
+        guard: guard.is_some(),
+    })
+}
+
+/// Whether a statement other than `stores` reads one of `registers`.
+fn read_elsewhere(ir: &FunctionIr, stores: &[(usize, usize)], registers: &[u16]) -> bool {
+    ir.blocks.iter().enumerate().any(|(block, contents)| {
         contents.stmts.iter().enumerate().any(|(position, stmt)| {
             !stores.contains(&(block, position))
                 && (stmt
                     .declared_call_reads()
                     .iter()
-                    .any(|register| unnamed.contains(register))
+                    .any(|register| registers.contains(register))
                     || stmt.operands().into_iter().any(|operand| {
                         let mut read = FxHashSet::default();
                         vlk_ir::ir::visit::collect_reads(operand, &mut read);
-                        unnamed.iter().any(|register| read.contains(register))
+                        registers.iter().any(|register| read.contains(register))
                     }))
         })
-    });
-    if reads_elsewhere {
+    })
+}
+
+/// Whether a statement keeps the frame address at `offset` from the stack
+/// pointer on entry, as `va_start` does with the first saved argument.
+fn address_taken(ir: &FunctionIr, offset: u64) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| match stmt {
+            Stmt::Store { value, .. } | Stmt::Assign { value, .. } => {
+                slot(value, sp) == Some(offset)
+            }
+            _ => false,
+        })
+}
+
+/// The entry stores of the register arguments, from the first block, whose
+/// register is not written before: each register with every frame offset it
+/// is stored to with `width` bytes, whole or as its low part.
+fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let mut saves = Vec::new();
+    let mut written: FxHashSet<u16> = FxHashSet::default();
+    for (position, stmt) in ir.blocks[0].stmts.iter().enumerate() {
+        if let Stmt::Store {
+            addr,
+            value: Expr::Reg {
+                index,
+                width: register,
+            },
+            width: stored,
+            ..
+        } = stmt
+            && *stored == width
+            && (*register == 64 || u32::from(*register) == 8 * u32::from(width))
+            && let Some(offset) = slot(addr, sp)
+            && !written.contains(index)
+        {
+            saves.push((*index, offset, position));
+        }
+        written.extend(vlk_ir::ir::visit::statement_writes(stmt));
+    }
+    saves
+}
+
+/// The 32-bit PowerPC `va_start` needs every argument register in its
+/// register save area: r3 to r10 as words, then f1 to f8 as doubles, from an
+/// address the function takes for the list. The named registers are saved
+/// as well, so the unnamed ones are those past the last one read elsewhere.
+fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
+    let arguments = ir.convention.arguments();
+    let floats = ir.convention.float_arguments();
+    let words = entry_saves(ir, 4);
+    let doubles = entry_saves(ir, 8);
+    let at = |saves: &[(u16, u64, usize)], register: u16, offset: u64| {
+        saves
+            .iter()
+            .find(|(saved, place, _)| *saved == register && *place == offset)
+            .map(|(_, _, position)| (0, *position))
+    };
+    let area = words
+        .iter()
+        .filter(|(register, _, _)| *register == arguments[0])
+        .find_map(|(_, base, _)| {
+            let mut stores = Vec::new();
+            for (position, register) in arguments.iter().enumerate() {
+                stores.push(at(
+                    &words,
+                    *register,
+                    base.wrapping_add(4 * position as u64),
+                )?);
+            }
+            for (position, register) in floats.iter().enumerate() {
+                let offset = base.wrapping_add(32 + 8 * position as u64);
+                stores.push(at(&doubles, *register, offset)?);
+            }
+            address_taken(ir, *base).then_some(stores)
+        });
+    let mut stores = area?;
+    stores.sort_unstable();
+    let unread = |registers: &'static [u16]| {
+        let first = (0..registers.len())
+            .rev()
+            .take_while(|position| !read_elsewhere(ir, &stores, &registers[*position..=*position]))
+            .last()
+            .unwrap_or(registers.len());
+        &registers[first..]
+    };
+    let unnamed = unread(arguments);
+    if unnamed.is_empty() || unnamed.len() == arguments.len() {
+        return None;
+    }
+    Some(RegisterSaves {
+        unnamed: unnamed.to_vec(),
+        unnamed_floats: unread(floats).to_vec(),
+        stores,
+        guard: false,
+    })
+}
+
+/// A 64-bit `PowerPC` ELF v2 function that takes further arguments stores
+/// the registers past its named ones to their places in the parameter save
+/// area its caller provides, 32 bytes above the stack pointer on entry, where
+/// the arguments past the registers follow.
+fn elfv2_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
+    let arguments = ir.convention.arguments();
+    let saves = entry_saves(ir, 8);
+    let place = |position: usize| 32 + 8 * position as u64;
+    let at = |position: usize| {
+        saves
+            .iter()
+            .find(|(register, offset, _)| {
+                *register == arguments[position] && *offset == place(position)
+            })
+            .map(|(_, _, stmt)| (0, *stmt))
+    };
+    let first = (0..arguments.len()).find(|position| at(*position).is_some())?;
+    if first == 0 {
+        return None;
+    }
+    let mut stores = (first..arguments.len())
+        .map(at)
+        .collect::<Option<Vec<_>>>()?;
+    stores.sort_unstable();
+    let unnamed = arguments[first..].to_vec();
+    if !address_taken(ir, place(first)) || read_elsewhere(ir, &stores, &unnamed) {
         return None;
     }
     Some(RegisterSaves {
         unnamed,
+        unnamed_floats: Vec::new(),
         stores,
-        guard: guard.is_some(),
+        guard: false,
     })
 }
 
@@ -348,13 +500,20 @@ fn slot(addr: &Expr, sp: u16) -> Option<u64> {
 }
 
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
+    // An ELF v2 function stores an aggregate it takes in registers to the
+    // parameter save area the same way: only its declaration tells them
+    // apart.
+    if ir.convention == Convention::Elfv2 {
+        return;
+    }
     let Some(saves) = register_saves(ir) else {
         return;
     };
-    ir.params
-        .retain(|param| !saves.unnamed.contains(&param.index));
-    ir.accesses
-        .retain(|access| !saves.unnamed.contains(&access.register));
+    let unnamed = |register: &u16| {
+        saves.unnamed.contains(register) || saves.unnamed_floats.contains(register)
+    };
+    ir.params.retain(|param| !unnamed(&param.index));
+    ir.accesses.retain(|access| !unnamed(&access.register));
     ir.variadic = true;
 }
 

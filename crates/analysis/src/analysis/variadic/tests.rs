@@ -208,3 +208,263 @@ fn declared_input_reads_keep_saved_registers_as_parameters() {
         assert_eq!(ir.params.len(), if attached { 8 } else { 1 });
     }
 }
+
+/// The entry of a 32-bit `PowerPC` `f(int named, ...)`: r3 to r10 as words
+/// from `area`, f1 to f8 as doubles 32 bytes on, and `va_start` keeping the
+/// address of the area; r3 is then read as the named parameter.
+fn powerpc_entry(area: i64, mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let store = |value: Expr, offset: i64, width: u8| Stmt::Store {
+        addr: slot(offset),
+        value,
+        width,
+        at: None,
+    };
+    let convention = vlk_types::types::Convention::PowerPc;
+    let mut stmts: Vec<Stmt> = convention
+        .arguments()
+        .iter()
+        .enumerate()
+        .map(|(position, register)| store(Expr::reg(*register, 32), area + 4 * position as i64, 4))
+        .collect();
+    for (position, register) in convention.float_arguments().iter().enumerate() {
+        stmts.push(store(
+            Expr::reg(*register, 64),
+            area + 32 + 8 * position as i64,
+            8,
+        ));
+    }
+    stmts.push(store(slot(area), -4, 4));
+    stmts.push(Stmt::Ret {
+        value: Expr::reg(0, 64),
+        at: None,
+    });
+    mutate(&mut stmts);
+    let mut ir = FunctionIr::single_block(Isa::PowerPc, stmts);
+    ir.params = (0..8)
+        .map(|index| Param {
+            index,
+            name: format!("a{index}"),
+            ty: CType::I32,
+        })
+        .chain((37..45).map(|index| Param {
+            index,
+            name: format!("f{index}"),
+            ty: CType::Named("double".to_owned()),
+        }))
+        .collect();
+    ir
+}
+
+#[test]
+fn a_powerpc_register_save_area_holds_the_further_arguments() {
+    let mut ir = powerpc_entry(-0x70, |_| {});
+    assert_eq!(ir.convention, vlk_types::types::Convention::PowerPc);
+    let saves = super::register_saves(&ir).unwrap();
+    assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
+    assert_eq!(saves.unnamed_floats, (37..45).collect::<Vec<u16>>());
+    assert_eq!(
+        saves.stores,
+        (0..16).map(|position| (0, position)).collect::<Vec<_>>()
+    );
+    super::mark_variadic(&mut ir);
+    assert!(ir.variadic);
+    assert_eq!(
+        ir.params
+            .iter()
+            .map(|param| param.index)
+            .collect::<Vec<_>>(),
+        vec![0]
+    );
+    super::drop_register_saves(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 2);
+
+    // The saves in another order, with r3 also kept elsewhere, are the
+    // same area.
+    let ir = powerpc_entry(-0x70, |stmts| {
+        stmts[..16].reverse();
+        stmts.insert(16, stmts[15].clone());
+        let Stmt::Store { addr, .. } = &mut stmts[16] else {
+            unreachable!()
+        };
+        *addr = Expr::bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::PowerPc), 64),
+            Expr::Const(-8i64 as u64),
+        );
+    });
+    let saves = super::register_saves(&ir).unwrap();
+    assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
+    assert_eq!(saves.stores.len(), 16);
+    assert!(!saves.stores.contains(&(0, 16)));
+}
+
+#[test]
+fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
+    let reject = |ir: FunctionIr| {
+        assert!(super::register_saves(&ir).is_none());
+        let mut ir = ir;
+        super::mark_variadic(&mut ir);
+        assert!(!ir.variadic);
+        assert_eq!(ir.params.len(), 16);
+    };
+    // No va_start keeps the address of the area.
+    reject(powerpc_entry(-0x70, |stmts| {
+        stmts.remove(16);
+    }));
+    // A missing float save, or a word four bytes off.
+    reject(powerpc_entry(-0x70, |stmts| {
+        stmts.remove(15);
+    }));
+    reject(powerpc_entry(-0x70, |stmts| {
+        let Stmt::Store { addr, .. } = &mut stmts[5] else {
+            unreachable!()
+        };
+        **addr_offset(addr) = Expr::Const((-0x70i64 + 24) as u64);
+    }));
+    // A register written before it is stored holds no argument.
+    reject(powerpc_entry(-0x70, |stmts| {
+        stmts.insert(
+            0,
+            Stmt::Assign {
+                dest: vlk_ir::ir::RegRef {
+                    index: 7,
+                    width: 64,
+                },
+                value: Expr::Const(0),
+                at: None,
+            },
+        );
+    }));
+    // The last register is read: no argument is left unnamed.
+    reject(powerpc_entry(-0x70, |stmts| {
+        let ret = stmts.len() - 1;
+        stmts[ret] = Stmt::Ret {
+            value: Expr::reg(7, 64),
+            at: None,
+        };
+    }));
+    // No register is read: the saves name no parameter, as when an
+    // unoptimized function spills all of them.
+    reject(powerpc_entry(-0x70, |stmts| {
+        let ret = stmts.len() - 1;
+        stmts[ret] = Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        };
+    }));
+}
+
+fn addr_offset(addr: &mut Expr) -> &mut Box<Expr> {
+    let Expr::Bin { rhs, .. } = addr else {
+        unreachable!()
+    };
+    rhs
+}
+
+/// The entry of an ELF v2 `f(a, b, ...)`: r5 to r10 go to their places in
+/// the caller's parameter save area, and the list starts at r5's.
+fn elfv2_entry(mutate: impl FnOnce(&mut Vec<Stmt>)) -> FunctionIr {
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let mut stmts: Vec<Stmt> = (2u16..8)
+        .map(|register| Stmt::Store {
+            addr: slot(32 + 8 * u64::from(register)),
+            value: Expr::reg(register, 64),
+            width: 8,
+            at: None,
+        })
+        .collect();
+    stmts.push(Stmt::Store {
+        addr: slot(-8i64 as u64),
+        value: slot(48),
+        width: 8,
+        at: None,
+    });
+    stmts.push(Stmt::Ret {
+        value: Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64)),
+        at: None,
+    });
+    mutate(&mut stmts);
+    let mut ir = FunctionIr::single_block(Isa::PowerPc64, stmts);
+    ir.params = (0..8)
+        .map(|index| Param {
+            index,
+            name: format!("a{index}"),
+            ty: CType::I64,
+        })
+        .collect();
+    ir
+}
+
+#[test]
+fn elfv2_saves_go_to_the_parameter_save_area() {
+    let ir = elfv2_entry(|_| {});
+    assert_eq!(ir.convention, vlk_types::types::Convention::Elfv2);
+    let saves = super::register_saves(&ir).unwrap();
+    assert_eq!(saves.unnamed, (2..8).collect::<Vec<u16>>());
+    assert!(saves.unnamed_floats.is_empty());
+    assert_eq!(
+        saves.stores,
+        (0..6).map(|position| (0, position)).collect::<Vec<_>>()
+    );
+    // An aggregate passed in those registers is stored the same way, so
+    // only a declaration makes the function variadic.
+    let mut marked = ir.clone();
+    super::mark_variadic(&mut marked);
+    assert!(!marked.variadic);
+    assert_eq!(marked.params.len(), 8);
+    let mut declared = ir;
+    declared.variadic = true;
+    super::drop_register_saves(&mut declared);
+    assert_eq!(declared.blocks[0].stmts.len(), 2);
+
+    // Without the list taking the first address, not at their own places,
+    // or with the first argument register stored too.
+    assert!(
+        super::register_saves(&elfv2_entry(|stmts| {
+            stmts.remove(6);
+        }))
+        .is_none()
+    );
+    assert!(
+        super::register_saves(&elfv2_entry(|stmts| {
+            let Stmt::Store { addr, .. } = &mut stmts[3] else {
+                unreachable!()
+            };
+            **addr_offset(addr) = Expr::Const(0x60);
+        }))
+        .is_none()
+    );
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc64);
+    let all = elfv2_entry(|stmts| {
+        for register in [0u16, 1] {
+            stmts.insert(
+                0,
+                Stmt::Store {
+                    addr: Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(sp, 64),
+                        Expr::Const(32 + 8 * u64::from(register)),
+                    ),
+                    value: Expr::reg(register, 64),
+                    width: 8,
+                    at: None,
+                },
+            );
+        }
+    });
+    assert!(super::register_saves(&all).is_none());
+    // A further register read elsewhere is a parameter.
+    assert!(
+        super::register_saves(&elfv2_entry(|stmts| {
+            let ret = stmts.len() - 1;
+            stmts[ret] = Stmt::Ret {
+                value: Expr::reg(4, 64),
+                at: None,
+            };
+        }))
+        .is_none()
+    );
+}

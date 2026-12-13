@@ -1070,10 +1070,10 @@ powerpc/alt_names.O2.nodebug.elf: 14 lines, 3 prelude lines, 3 variables, 4 cast
 powerpc/arith_mixed.O0.elf: 32 lines, 3 prelude lines, 6 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/arith_mixed.O2.elf: 57 lines, 3 prelude lines, 14 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/arith_mixed.O2.nodebug.elf: 57 lines, 3 prelude lines, 14 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-powerpc/calls.O0.elf: 122 lines, 10 prelude lines, 25 variables, 27 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-powerpc/calls.O2.elf: 163 lines, 12 prelude lines, 40 variables, 20 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-powerpc/calls.O2.nodebug.elf: 156 lines, 12 prelude lines, 33 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-powerpc/calls.O2.o: 156 lines, 12 prelude lines, 33 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+powerpc/calls.O0.elf: 71 lines, 10 prelude lines, 8 variables, 16 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+powerpc/calls.O2.elf: 132 lines, 12 prelude lines, 25 variables, 20 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+powerpc/calls.O2.nodebug.elf: 132 lines, 12 prelude lines, 25 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+powerpc/calls.O2.o: 132 lines, 12 prelude lines, 25 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/control.O0.elf: 139 lines, 4 prelude lines, 22 variables, 27 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/control.O2.elf: 199 lines, 3 prelude lines, 47 variables, 39 casts, 0 registers, 0 unsigned, 0 traps, 1 gotos, 0 indirect calls
 powerpc/control.O2.nodebug.elf: 194 lines, 3 prelude lines, 45 variables, 29 casts, 0 registers, 0 unsigned, 0 traps, 1 gotos, 0 indirect calls
@@ -1151,8 +1151,8 @@ powerpc64/alt_names.O2.nodebug.elf: 14 lines, 3 prelude lines, 3 variables, 17 c
 powerpc64/arith_mixed.O0.elf: 30 lines, 3 prelude lines, 6 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc64/arith_mixed.O2.elf: 121 lines, 20 prelude lines, 43 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 1 gotos, 0 indirect calls
 powerpc64/arith_mixed.O2.nodebug.elf: 120 lines, 21 prelude lines, 43 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 1 gotos, 0 indirect calls
-powerpc64/calls.O0.elf: 93 lines, 12 prelude lines, 24 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
-powerpc64/calls.O2.elf: 319 lines, 80 prelude lines, 111 variables, 58 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls
+powerpc64/calls.O0.elf: 74 lines, 12 prelude lines, 14 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
+powerpc64/calls.O2.elf: 305 lines, 79 prelude lines, 104 variables, 50 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls
 powerpc64/calls.O2.nodebug.elf: 313 lines, 80 prelude lines, 106 variables, 60 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls
 powerpc64/calls.O2.o: 317 lines, 84 prelude lines, 106 variables, 60 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls
 powerpc64/control.O0.elf: 140 lines, 4 prelude lines, 26 variables, 15 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls

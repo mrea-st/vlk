@@ -1,5 +1,5 @@
 # functions left out:
-#   accesses memory: 680
+#   accesses memory: 678
 #   calls: 22340
 #   computes on floats or vectors: 24
 #   does not lift: 9
@@ -11,7 +11,7 @@
 #   returns no integer: 820
 #   returns nothing: 1784
 #   takes an argument that is no integer: 2842
-#   takes arguments on the stack: 303
+#   takes arguments on the stack: 305
 # runs left out:
 #   step limit: 181
 #   takes a function's address: 180

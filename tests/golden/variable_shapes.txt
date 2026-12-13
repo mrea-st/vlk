@@ -27836,7 +27836,7 @@ powerpc/calls.O0.elf 0x10010454: 4if (
 powerpc/calls.O0.elf 0x100104b4: 4if (
 powerpc/calls.O0.elf 0x10010514:
 powerpc/calls.O0.elf 0x10010594:
-powerpc/calls.O0.elf 0x100105ec: 4for ( 8if ( 8else
+powerpc/calls.O0.elf 0x100105ec: 4for (
 powerpc/calls.O2.elf 0x100101e8:
 powerpc/calls.O2.elf 0x100101f0:
 powerpc/calls.O2.elf 0x100101fc: 4if (
