@@ -191,9 +191,11 @@ jobs:
           path: target/validate-kept-shared
           key: validate-kept-shared-${{ github.run_id }}
       # The store holds every answer the shards' own caches and older stores kept.
-      - run: |
+      # Deleting is paced under the API's rate limit; what a run leaves, the next deletes.
+      - continue-on-error: true
+        run: |
           gh cache list --repo "$GITHUB_REPOSITORY" --key validate-kept- --limit 1000 --json key --jq '.[].key' |
-            grep -vx "validate-kept-shared-${{ github.run_id }}" |
-            while read -r key; do gh cache delete "$key" --repo "$GITHUB_REPOSITORY"; done
+            grep -vx "validate-kept-shared-${{ github.run_id }}" | head -n 200 |
+            while read -r key; do gh cache delete "$key" --repo "$GITHUB_REPOSITORY"; sleep 2; done
         env:
           GH_TOKEN: ${{ github.token }}
