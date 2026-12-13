@@ -39,9 +39,6 @@ pub(super) fn function_starts(image: &Image, bytes: &[u8], base: u64) -> Vec<u64
     .collect();
     starts.sort_unstable();
     starts.dedup_by_key(|start| *start & !1);
-    if std::env::var_os("DBGA").is_some() {
-        eprintln!("DBGA arm={arm} {:x?}", starts);
-    }
     starts
 }
 
@@ -56,7 +53,8 @@ fn word(bytes: [u8; 4], big: bool) -> u32 {
 /// What a sweep over the instructions of a section learns.
 #[derive(Default)]
 struct Sweep {
-    calls: Vec<u64>,
+    /// Each call's site and target.
+    calls: Vec<(u64, u64)>,
     /// The targets of conditional and of unconditional branches.
     branches: FxHashSet<u64>,
     jumps: FxHashSet<u64>,
@@ -75,7 +73,7 @@ impl Sweep {
     /// target yet.
     fn call(&mut self, pc: u64, size: u64, target: u64) {
         if target & !1 != pc + size && !self.relocated.contains(&pc) {
-            self.calls.push(target);
+            self.calls.push((pc, target));
         }
     }
 
@@ -100,13 +98,20 @@ impl Sweep {
         self.ends.push((pc + size, false));
     }
 
-    /// The call targets, and the first instruction of the section and after
+    /// The targets of calls from code, and the first instruction of the section and after
     /// each end that is neither padding nor data. A conditional branch to it
     /// keeps it in the function before; so does an unconditional one when a
     /// branch ended that function's code, as when a loop's test follows its
     /// body. An unconditional branch to code after a return is a tail call.
     fn starts(&mut self, base: u64, end: u64, unit: u64, thumb: bool) -> Vec<u64> {
-        let mut starts = std::mem::take(&mut self.calls);
+        // A word a pc-relative load reads is data, whatever call it decodes as.
+        let mut starts: Vec<u64> = std::mem::take(&mut self.calls)
+            .into_iter()
+            .filter(|(site, _)| {
+                !self.data.contains(&(site & !3)) && !self.data.contains(&((site + 2) & !3))
+            })
+            .map(|(_, target)| target)
+            .collect();
         for &(next, jumped) in std::iter::once(&(base, false)).chain(&self.ends) {
             let mut next = next;
             while next < end && (self.padding.contains(&next) || self.data.contains(&(next & !3))) {
@@ -238,8 +243,10 @@ fn thumb_starts(sweep: &mut Sweep, bytes: &[u8], base: u64, big: bool) {
             let sign = u32::from(first >> 10 & 1);
             let j1 = u32::from(second >> 13 & 1);
             let j2 = u32::from(second >> 11 & 1);
+            let link = second & 0x4000 != 0;
             let wide = second & 0x1000 != 0;
-            let offset = if wide {
+            // bl, blx and b.w take S:I1:I2:imm10:imm11; only b<c>.w has the short form.
+            let offset = if link || wide {
                 let i1 = !(j1 ^ sign) & 1;
                 let i2 = !(j2 ^ sign) & 1;
                 let offset = sign << 24
@@ -257,7 +264,7 @@ fn thumb_starts(sweep: &mut Sweep, bytes: &[u8], base: u64, big: bool) {
                 i64::from(((offset << 11) as i32) >> 11)
             };
             let target = pc.wrapping_add_signed(4 + offset);
-            match (second >> 14 & 1 != 0, wide) {
+            match (link, wide) {
                 (true, true) => sweep.call(pc, 4, target | 1),
                 // `blx imm` switches to ARM, from the word-aligned pc.
                 (true, false) => sweep.call(pc, 4, aligned.wrapping_add_signed(offset) & !3),
@@ -286,5 +293,55 @@ fn thumb_starts(sweep: &mut Sweep, bytes: &[u8], base: u64, big: bool) {
             sweep.padding.insert(pc + 2);
         }
         index += 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thumb(halfwords: &[u16]) -> Sweep {
+        let bytes: Vec<u8> = halfwords
+            .iter()
+            .flat_map(|half| half.to_le_bytes())
+            .collect();
+        let mut sweep = Sweep::default();
+        thumb_starts(&mut sweep, &bytes, 0x1000, false);
+        sweep
+    }
+
+    fn arm(words: &[u32]) -> Sweep {
+        let words: Vec<[u8; 4]> = words.iter().map(|word| word.to_le_bytes()).collect();
+        let mut sweep = Sweep::default();
+        arm_starts(&mut sweep, &words, 0x1000, false);
+        sweep
+    }
+
+    #[test]
+    fn thumb_calls_and_branches_reach_their_encoded_targets() {
+        // bl and blx take S:I1:I2:imm10:imm11, blx from the word-aligned pc into ARM code.
+        assert_eq!(thumb(&[0xf000, 0xfffe]).calls, [(0x1000, 0x2001)]);
+        assert_eq!(thumb(&[0xf000, 0xeffe]).calls, [(0x1000, 0x2000)]);
+        assert_eq!(thumb(&[0xf7ff, 0xfffe]).calls, [(0x1000, 0x1001)]);
+        assert!(thumb(&[0xf000, 0xbffe]).jumps.contains(&0x2000));
+        // b<c>.w takes S:J2:J1:imm6:imm11.
+        assert!(thumb(&[0xf000, 0x87fe]).branches.contains(&0x2000));
+        // cbz r0 past four halfwords.
+        assert!(thumb(&[0xb120]).branches.contains(&0x100c));
+    }
+
+    #[test]
+    fn arm_calls_reach_their_encoded_targets_in_their_modes() {
+        assert_eq!(arm(&[0xeb00_0002]).calls, [(0x1000, 0x1010)]);
+        // blx imm adds its H bit as a halfword into Thumb code.
+        assert_eq!(arm(&[0xfa00_0002]).calls, [(0x1000, 0x1011)]);
+        assert_eq!(arm(&[0xfb00_0002]).calls, [(0x1000, 0x1013)]);
+    }
+
+    #[test]
+    fn a_literal_that_decodes_as_a_call_starts_no_function() {
+        // ldr r0, [pc, #0]; bx lr; then the loaded word, which reads as bl.
+        let mut sweep = thumb(&[0x4800, 0x4770, 0xf000, 0xfffe]);
+        assert_eq!(sweep.starts(0x1000, 0x1008, 2, true), [0x1001]);
     }
 }
