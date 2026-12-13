@@ -105,6 +105,8 @@ pub fn wide(ty: &CType) -> bool {
 pub(crate) enum Location {
     Register(u16),
     Stack(i64),
+    /// The low word in the register, the high word at the stack offset.
+    Split(u16, i64),
 }
 
 pub(super) fn register_words(isa: Isa) -> u16 {
@@ -156,11 +158,18 @@ pub(crate) fn locations(isa: Isa, params: &[CType]) -> Option<Vec<(Location, boo
         }
         if word < registers {
             // RISC-V passes the high word of a value that starts in the last
-            // register on the stack, which no location here names.
+            // register in the first word of the stack.
             if pair && word + 1 == registers {
-                return None;
+                if isa != Isa::RiscV32 {
+                    return None;
+                }
+                result.push((
+                    Location::Split(argument_register(isa, word), stack_first(isa)),
+                    pair,
+                ));
+            } else {
+                result.push((Location::Register(argument_register(isa, word)), pair));
             }
-            result.push((Location::Register(argument_register(isa, word)), pair));
         } else {
             let offset = stack_first(isa) + i64::from(word - registers) * 4;
             result.push((Location::Stack(offset), pair));
@@ -242,6 +251,12 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
                 } else {
                     Expr::reg(register, 32)
                 }
+            }
+            Location::Split(register, offset) => {
+                let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
+                    return false;
+                };
+                join(Expr::reg(register, 32), stack_word(image.isa, offset))
             }
             Location::Stack(offset) => {
                 let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
@@ -463,4 +478,34 @@ pub(super) fn split_remainder() -> [Stmt; 2] {
             at: None,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn places(isa: Isa, words_before: usize) -> Vec<String> {
+        let mut params = vec![CType::U32; words_before];
+        params.extend([CType::U64, CType::U32]);
+        locations(isa, &params)
+            .expect("scalar parameters have places")
+            .into_iter()
+            .skip(words_before)
+            .map(|(location, _)| match location {
+                Location::Register(register) => format!("r{register}"),
+                Location::Stack(offset) => format!("sp+{offset}"),
+                Location::Split(register, offset) => format!("r{register}:sp+{offset}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_risc_v_pair_starting_in_the_last_register_ends_on_the_stack() {
+        assert_eq!(places(Isa::RiscV32, 6), ["r6", "sp+0"]);
+        assert_eq!(places(Isa::RiscV32, 7), ["r7:sp+0", "sp+4"]);
+        assert_eq!(places(Isa::RiscV32, 8), ["sp+0", "sp+8"]);
+        assert_eq!(places(Isa::RiscV32, 9), ["sp+8", "sp+16"]);
+        // An aligned pair skips the last register instead.
+        assert_eq!(places(Isa::Arm32, 3), ["sp+0", "sp+8"]);
+    }
 }

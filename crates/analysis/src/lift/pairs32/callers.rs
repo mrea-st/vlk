@@ -314,6 +314,7 @@ fn entry_state(
                 super::Location::Stack(offset) => {
                     entry.objects.insert(Address::Frame(offset), 0);
                 }
+                super::Location::Split(..) => {}
             }
         }
     }

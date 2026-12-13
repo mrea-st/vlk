@@ -165,6 +165,8 @@ fn check_word_pairs(debug: bool) {
                 "right64",
                 "mixed64",
                 "call64",
+                "split64",
+                "call_split64",
                 "div64",
                 "mod64",
                 "guarded_mod64",
@@ -209,6 +211,7 @@ fn check_word_pairs(debug: bool) {
                         ),
                         ("mul64", a.wrapping_mul(b)),
                         ("call64", a.wrapping_add(b) ^ 0x1234_5678_9abc_def0),
+                        ("call_split64", a.wrapping_add(28).wrapping_add(b)),
                     ] {
                         // The byte it replaces is the first in memory: on a
                         // big-endian target that is another byte of the value
@@ -265,6 +268,8 @@ fn check_word_pairs(debug: bool) {
                 "right64",
                 "mixed64",
                 "call64",
+                "split64",
+                "call_split64",
                 "div64",
                 "mod64",
             ] {

@@ -396,6 +396,15 @@ impl Evidence {
                         .copied()
                         .unwrap_or_default(),
                 ),
+                super::Location::Split(register, offset) => {
+                    let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
+                        return None;
+                    };
+                    (
+                        state.registers.get(&register).copied().unwrap_or_default(),
+                        self.eval(&super::stack_word(image.isa, offset), state),
+                    )
+                }
                 super::Location::Stack(offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;

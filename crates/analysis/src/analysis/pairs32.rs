@@ -48,6 +48,7 @@ fn place_named_parameters(
     let mut registers = Vec::new();
     let mut stack = Vec::new();
     let mut reads = Vec::new();
+    let mut high_words = Vec::new();
     for (position, (((name, _), ty), (location, wide))) in
         parameters.iter().zip(params).zip(locations).enumerate()
     {
@@ -86,6 +87,26 @@ fn place_named_parameters(
                     ));
                 }
             }
+            Location::Split(index, offset) => {
+                let parameter = pairs32::PARAMETER_BASE + index;
+                registers.push(Param {
+                    index: parameter,
+                    name,
+                    ty,
+                });
+                reads.push((
+                    index,
+                    Expr::bin(
+                        BinOp::And,
+                        Expr::reg(parameter, 64),
+                        Expr::constant(0xffff_ffff),
+                    ),
+                ));
+                high_words.push((
+                    offset,
+                    Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32)),
+                ));
+            }
             Location::Stack(offset) => stack.push(StackParam {
                 offset,
                 size: if wide { 8 } else { 4 },
@@ -107,6 +128,21 @@ fn place_named_parameters(
         }
         setup.append(&mut entry.stmts);
         entry.stmts = setup;
+    }
+    // The word of the stack holding a split value's high half reads as it.
+    if !high_words.is_empty() {
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let Some(frames) = vlk_ir::ir::memory::stack_offsets(&ir.blocks, sp) else {
+            return;
+        };
+        for (block, frames) in ir.blocks.iter_mut().zip(frames) {
+            for (stmt, frame) in block.stmts.iter_mut().zip(frames) {
+                let Some(frame) = frame else { continue };
+                for operand in stmt.operands_mut() {
+                    replace_high_words(operand, frame, sp, &high_words);
+                }
+            }
+        }
     }
     ir.params = registers;
     ir.stack_params = stack;
@@ -161,6 +197,19 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
         for operand in stmt.operands_mut() {
             walk(operand, &ir.stack_params, sp);
         }
+    }
+}
+
+fn replace_high_words(expr: &mut Expr, frame: i64, sp: u16, words: &[(i64, Expr)]) {
+    if let Expr::Load { addr, width: 4, .. } = expr
+        && let Some(offset) = crate::passes::frame_slots::frame_slot(addr, frame, sp)
+        && let Some((_, value)) = words.iter().find(|(at, _)| *at == offset)
+    {
+        *expr = value.clone();
+        return;
+    }
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        replace_high_words(child, frame, sp, words);
     }
 }
 

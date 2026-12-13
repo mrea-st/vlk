@@ -10,6 +10,11 @@ uint64_t mixed64(uint32_t tag, uint64_t a, uint32_t gap, uint64_t b) {
     return a + b + tag + gap;
 }
 uint64_t call64(uint64_t a, uint64_t b) { return add64(a, b) ^ 0x123456789abcdef0ULL; }
+uint64_t split64(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f,
+                 uint32_t g, uint64_t x) {
+    return x + a + b + c + d + e + f + g;
+}
+uint64_t call_split64(uint64_t a, uint64_t b) { return split64(1, 2, 3, 4, 5, 6, 7, a) + b; }
 uint64_t div64(uint64_t a, uint64_t b) { return a / b; }
 uint64_t mod64(uint64_t a, uint64_t b) { return a % b; }
 uint64_t guarded_mod64(uint64_t a, uint64_t b) { return b ? a % b : a; }
@@ -36,6 +41,7 @@ OBSERVE_BINARY(add64)
 OBSERVE_BINARY(sub64)
 OBSERVE_BINARY(mul64)
 OBSERVE_BINARY(call64)
+OBSERVE_BINARY(call_split64)
 OBSERVE_BINARY(div64)
 OBSERVE_BINARY(mod64)
 OBSERVE_BINARY(guarded_mod64)
