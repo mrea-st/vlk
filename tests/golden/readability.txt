@@ -1120,7 +1120,7 @@ powerpc/loops.O2.nodebug.elf: 67 lines, 4 prelude lines, 13 variables, 13 casts,
 powerpc/memory.O0.elf: 66 lines, 3 prelude lines, 12 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/memory.O2.elf: 62 lines, 7 prelude lines, 5 variables, 45 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/memory.O2.nodebug.elf: 68 lines, 9 prelude lines, 6 variables, 29 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-powerpc/memory.O2.o: 62 lines, 7 prelude lines, 6 variables, 41 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+powerpc/memory.O2.o: 62 lines, 7 prelude lines, 6 variables, 37 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/strings.O0.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/strings.O2.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/strings.O2.nodebug.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls

@@ -1674,3 +1674,32 @@ fn a_counter_returned_beside_a_negative_word_is_narrow() {
         },
     ]));
 }
+
+#[test]
+fn a_32_bit_function_returns_a_pointer_of_its_own_width() {
+    let word = |stmts: Vec<Stmt>| {
+        let mut ir = pointer_case(stmts);
+        ir.isa = Isa::Arm32;
+        ir.ret_type = CType::I32;
+        ir
+    };
+    let mut bare = word(vec![Stmt::Ret {
+        value: Expr::reg(0, 32),
+        at: None,
+    }]);
+    super::apply_pointer_return(&mut bare);
+    assert_eq!(bare.ret_type, CType::pointer_to(CType::Void));
+    // A 32-bit machine's pointer is no 64-bit integer, nor the other way.
+    let mut wide = word(vec![Stmt::Ret {
+        value: Expr::reg(0, 64),
+        at: None,
+    }]);
+    super::apply_pointer_return(&mut wide);
+    assert_eq!(wide.ret_type, CType::I32);
+    let mut long = pointer_case(vec![Stmt::Ret {
+        value: Expr::reg(0, 32),
+        at: None,
+    }]);
+    super::apply_pointer_return(&mut long);
+    assert_eq!(long.ret_type, CType::I64);
+}

@@ -745,10 +745,12 @@ fn reads_register(expr: &vlk_ir::ir::Expr, register: u16) -> bool {
 }
 
 pub fn apply_pointer_return(ir: &mut FunctionIr) {
+    let bits = 8 * vlk_arch::arch::pointer_bytes(ir.isa);
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(stmt, vlk_ir::ir::Stmt::Ret { value, .. } if !matches!(value,
-            vlk_ir::ir::Expr::Reg { index, width: 64 }
-            if ir.params.iter().any(|param| param.index == *index && param.ty.is_pointer())))
+            vlk_ir::ir::Expr::Reg { index, width }
+            if *width == bits
+                && ir.params.iter().any(|param| param.index == *index && param.ty.is_pointer())))
     }) {
         return;
     }
@@ -762,14 +764,14 @@ pub(crate) fn apply_pointer_return_with(
     use rustc_hash::{FxHashMap, FxHashSet};
     use vlk_ir::ir::{Expr, Stmt};
 
-    fn known(value: &Expr, types: &FxHashMap<u16, CType>) -> Option<CType> {
+    fn known(value: &Expr, types: &FxHashMap<u16, CType>, bits: u8) -> Option<CType> {
         match value {
-            Expr::Reg { index, width: 64 } => types.get(index).cloned(),
+            Expr::Reg { index, width } if *width == bits => types.get(index).cloned(),
             Expr::Select { then, els, .. } => {
-                let Some(ty) = known(then, types) else {
+                let Some(ty) = known(then, types, bits) else {
                     return None;
                 };
-                let Some(else_type) = known(els, types) else {
+                let Some(else_type) = known(els, types, bits) else {
                     return None;
                 };
                 (else_type == ty).then_some(ty)
@@ -778,8 +780,10 @@ pub(crate) fn apply_pointer_return_with(
         }
     }
 
+    let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
+    let bits = 8 * bytes;
     if ir.declared_signature.is_some()
-        || !matches!(ir.ret_type, CType::Int { bytes: 8, .. })
+        || !matches!(ir.ret_type, CType::Int { bytes: size, .. } if size == bytes)
         || ir.blocks.is_empty()
     {
         return;
@@ -858,7 +862,7 @@ pub(crate) fn apply_pointer_return_with(
             if prototype.ret.is_pointer()
                 && let Some(output) =
                     vlk_prototypes::prototypes::scalar_call_output(renamed, &prototype.ret)
-                && output.dest.width == 64
+                && output.dest.width == bits
             {
                 types.insert(output.dest.index, prototype.ret.clone());
             }
@@ -868,11 +872,12 @@ pub(crate) fn apply_pointer_return_with(
         let before = types.len();
         for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
             if let Stmt::Assign {
-                dest: vlk_ir::ir::RegRef { index, width: 64 },
+                dest: vlk_ir::ir::RegRef { index, width },
                 value,
                 ..
             } = stmt
-                && let Some(ty) = known(value, &types)
+                && *width == bits
+                && let Some(ty) = known(value, &types, bits)
             {
                 types.insert(*index, ty);
             }
@@ -893,7 +898,7 @@ pub(crate) fn apply_pointer_return_with(
         let Stmt::Ret { value, .. } = stmt else {
             continue;
         };
-        let Some(ty) = known(value, &types) else {
+        let Some(ty) = known(value, &types, bits) else {
             return;
         };
         if returned.as_ref().is_some_and(|previous| *previous != ty) {
