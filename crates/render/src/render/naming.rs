@@ -457,7 +457,13 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place {
             text: match index {
-                Expr::Const(0) => format!("{name}->{}", member.name),
+                Expr::Const(0) => match name
+                    .strip_prefix("(&")
+                    .and_then(|name| name.strip_suffix(')'))
+                {
+                    Some(object) => format!("{object}.{}", member.name),
+                    None => format!("{name}->{}", member.name),
+                },
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,

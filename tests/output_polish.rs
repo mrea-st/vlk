@@ -348,3 +348,40 @@ fn a_value_returned_in_two_registers_is_a_structure_of_both() {
         "{code}"
     );
 }
+
+/// With debug information, a constant place inside a global array or structure
+/// reads and writes as its element or member.
+#[test]
+fn global_elements_and_members_are_named() {
+    let directory = common::root().join("target/global-elements");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("globals.c");
+    let object = directory.join("globals.o");
+    fs::write(
+        &source,
+        "int table[4];\nstruct pair { int a, b; } pr;\n\
+         int get(void) { return table[1] + pr.b; }\nvoid put(int v) { table[3] = v; pr.b = v; }\n",
+    )
+    .unwrap();
+    let compiled = Command::new("clang")
+        .args(["--target=x86_64-linux-gnu", "-O2", "-g", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !compiled.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test("no compiler for x86-64 Linux on PATH");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap();
+    for (function, expected) in [
+        ("get", &["table[1]", "pr.b"][..]),
+        ("put", &["table[3] = v;", "pr.b = v;"]),
+    ] {
+        let address = binary.find(function).unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        for text in expected {
+            assert!(code.contains(text), "{function}:\n{code}");
+        }
+    }
+}

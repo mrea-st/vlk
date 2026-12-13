@@ -21,7 +21,14 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: &u8, ctx: &Ctx<'_>) -> St
     let view = precision
         .filter(|precision| u32::from(precision.bits()) == stored_bits)
         .map_or(globals::View::Unsigned(*width), globals::View::Float);
-    if let Some(target) = naming::global_access_as(addr, view, ctx)
+    // An integer member names the place as a load of it does.
+    let integer_member = precision.is_none()
+        && member
+            .as_ref()
+            .is_some_and(|member| member.integer().is_some() && member.precision().is_none());
+    if let Some(target) = (!integer_member)
+        .then(|| naming::global_access_as(addr, view, ctx))
+        .flatten()
         .or_else(|| naming::array_access_as(addr, *width, view, ctx))
         .or_else(|| naming::flat_array_access_as(addr, *width, view, ctx))
     {
