@@ -39,6 +39,8 @@ static inline uint8_t vlk_aes_inverse(uint8_t x) {{
 #endif
 #ifndef {guard}
 #define {guard}
+static inline uint8_t vlk_aes_multiply(uint8_t a, uint8_t b);
+static inline uint8_t vlk_aes_inverse(uint8_t x);
 static inline uint64_t {name}(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{
     uint8_t bytes[16], shifted[16], result[16];
     const uint8_t matrix[4][4] = {{{matrix}}};

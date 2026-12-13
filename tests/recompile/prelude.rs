@@ -24,7 +24,7 @@ fn combined_vector_prelude_compiles_and_runs() {
         assert!(standalone.starts_with("/* vlk prelude */\n"));
         assert_eq!(
             standalone
-                .matches("static inline uint64_t add_lanes32")
+                .matches("static inline uint64_t vlk_add_lanes32")
                 .count(),
             1
         );
@@ -33,7 +33,7 @@ fn combined_vector_prelude_compiles_and_runs() {
     let combined = vlk::render::combine(&code);
     assert_eq!(
         combined
-            .matches("static inline uint64_t add_lanes32")
+            .matches("static inline uint64_t vlk_add_lanes32")
             .count(),
         1
     );

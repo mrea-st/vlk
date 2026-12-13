@@ -569,7 +569,7 @@ fn printed_aes_round_helpers_preserve_results() {
                 .collect();
             let candidate = printed_candidate(ir, inputs);
             assert!(
-                candidate.code.contains("static inline uint64_t aes"),
+                candidate.code.contains("static inline uint64_t vlk_aes"),
                 "{}",
                 candidate.code
             );

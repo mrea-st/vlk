@@ -659,10 +659,7 @@ fn a_name_like_an_operation_helper_is_kept_apart_from_it() {
     );
     fixture.set(json!({"target":{"kind":"function","address":address},"name":"add_lanes32"}));
     let code = binary.decompile(address, None, None).unwrap();
-    assert!(
-        code.contains("add_lanes32(uint64_t a0)") || code.contains(" add_lanes32("),
-        "{code}"
-    );
+    assert!(code.contains(" add_lanes32("), "{code}");
     assert!(code.contains("vlk_add_lanes32("), "{code}");
 }
 
