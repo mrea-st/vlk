@@ -362,9 +362,9 @@ compilers/switch_jumptable.gcc13.elf: 81 lines, 5 prelude lines, 14 variables, 1
 compilers/switch_jumptable.gcc14.elf: 81 lines, 5 prelude lines, 14 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 compilers/switch_jumptable.gcc15.elf: 84 lines, 5 prelude lines, 16 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 compilers/switch_jumptable.gcc16.elf: 76 lines, 5 prelude lines, 8 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-cpp/rtti.debug.dll: 334 lines, 36 prelude lines, 12 variables, 60 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
+cpp/rtti.debug.dll: 335 lines, 36 prelude lines, 7 variables, 60 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
 cpp/rtti.debug.dylib: 342 lines, 41 prelude lines, 24 variables, 45 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
-cpp/rtti.debug.elf: 299 lines, 35 prelude lines, 27 variables, 56 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+cpp/rtti.debug.elf: 300 lines, 35 prelude lines, 22 variables, 56 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 cpp/rtti.stripped.dll: 348 lines, 35 prelude lines, 18 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
 cpp/rtti.stripped.dylib: 342 lines, 41 prelude lines, 24 variables, 45 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
 cpp/rtti.stripped.elf: 307 lines, 37 prelude lines, 26 variables, 45 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls

@@ -105,18 +105,17 @@ fn Root::Root(int) @ 0x201a30 (size 14)
 -- decompile
 /* vlk pseudo-C: Root::value() const @ 0x201a40 */
 struct Root { uint8_t gap_0x0[0x8]; int number; uint8_t gap_0xc[0x4]; };
-void Root__value(struct Root *this) {
-    int32_t v1 = this->number;
+int Root__value(struct Root *this) {
+    return this->number;
 }
 -- signature
-void (struct Root * this)
+int (struct Root * this)
 -- references
 
 -- ir
 fn Root::value() const @ 0x201a40 (size 4)
   blk0 @ 0x201a40:
-    v1 = load32((rdi + #0x8))
-    ret #0x0
+    ret load32((rdi + #0x8))
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x201a40","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Root::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
@@ -195,18 +194,17 @@ fn Single::Single(int) @ 0x201a60 (size 21)
 == 0x201a78 Single::value() const
 -- decompile
 /* vlk pseudo-C: Single::value() const @ 0x201a78 */
-void Single__value(struct Single *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this + 0x8);
+int Single__value(struct Single *this) {
+    return *(uint32_t *)((uint8_t *)this + 0x8) + 1;
 }
 -- signature
-void (struct Single * this)
+int (struct Single * this)
 -- references
 
 -- ir
 fn Single::value() const @ 0x201a78 (size 6)
   blk0 @ 0x201a78:
-    v1 = load32((rdi + #0x8))
-    ret #0x0
+    ret ((load32((rdi + #0x8)) + #0x1) & #0xffffffff)
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x201a78","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Single::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
@@ -257,16 +255,17 @@ fn Single::~Single() @ 0x201aa0 (size 23)
 == 0x201ab8 Other::other() const
 -- decompile
 /* vlk pseudo-C: Other::other() const @ 0x201ab8 */
-void Other__other(struct Other *this) {
+int Other__other(struct Other *this) {
+    return 7;
 }
 -- signature
-void (struct Other * this)
+int (struct Other * this)
 -- references
 
 -- ir
 fn Other::other() const @ 0x201ab8 (size 6)
   blk0 @ 0x201ab8:
-    ret #0x0
+    ret #0x7
 -- card
 {"addr":"0x201ab8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Other::other() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
@@ -337,36 +336,34 @@ fn Multiple::Multiple(int) @ 0x201ad0 (size 41)
 == 0x201b00 Multiple::value() const
 -- decompile
 /* vlk pseudo-C: Multiple::value() const @ 0x201b00 */
-void Multiple__value(struct Multiple *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this + 0x8);
+int Multiple__value(struct Multiple *this) {
+    return *(uint32_t *)((uint8_t *)this + 0x8) + 2;
 }
 -- signature
-void (struct Multiple * this)
+int (struct Multiple * this)
 -- references
 
 -- ir
 fn Multiple::value() const @ 0x201b00 (size 7)
   blk0 @ 0x201b00:
-    v1 = load32((rdi + #0x8))
-    ret #0x0
+    ret ((load32((rdi + #0x8)) + #0x2) & #0xffffffff)
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x201b00","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Multiple::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x201b08 Multiple::other() const
 -- decompile
 /* vlk pseudo-C: Multiple::other() const @ 0x201b08 */
-void Multiple__other(struct Multiple *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this + 0x8);
+int Multiple__other(struct Multiple *this) {
+    return *(uint32_t *)((uint8_t *)this + 0x8) + 3;
 }
 -- signature
-void (struct Multiple * this)
+int (struct Multiple * this)
 -- references
 
 -- ir
 fn Multiple::other() const @ 0x201b08 (size 7)
   blk0 @ 0x201b08:
-    v1 = load32((rdi + #0x8))
-    ret #0x0
+    ret ((load32((rdi + #0x8)) + #0x3) & #0xffffffff)
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x201b08","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Multiple::other() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
@@ -515,18 +512,17 @@ fn Virtual::Virtual(int) @ 0x201b60 (size 43)
 -- decompile
 /* vlk pseudo-C: Virtual::value() const @ 0x201b90 */
 struct Virtual { uint8_t gap_0x0[0x8]; int extra; uint8_t gap_0xc[0x14]; };
-void Virtual__value(struct Virtual *this) {
-    int32_t v1 = this->extra + *(uint32_t *)((uint8_t *)this + *(uint64_t *)(*(uint64_t *)(this) - 0x18) + 0x8);
+int Virtual__value(struct Virtual *this) {
+    return this->extra + *(uint32_t *)((uint8_t *)this + *(uint64_t *)(*(uint64_t *)(this) - 0x18) + 0x8);
 }
 -- signature
-void (struct Virtual * this)
+int (struct Virtual * this)
 -- references
 
 -- ir
 fn Virtual::value() const @ 0x201b90 (size 15)
   blk0 @ 0x201b90:
-    v1 = ((load32((rdi + #0x8)) + load32(((rdi + load64((load64(rdi) + #0xffffffffffffffe8))) + #0x8))) & #0xffffffff)
-    ret #0x0
+    ret ((load32((rdi + #0x8)) + load32(((rdi + load64((load64(rdi) + #0xffffffffffffffe8))) + #0x8))) & #0xffffffff)
 -- card
 {"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201b90","approxTokens":126,"blocks":1,"hardReasons":[],"name":"Virtual::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 

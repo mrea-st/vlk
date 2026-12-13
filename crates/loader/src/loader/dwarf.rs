@@ -252,16 +252,29 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             if resolve_low(&dwarf, &unit, entry) != Some(addr) {
                 continue;
             }
+            // An out-of-line copy of an inlined function, or a definition of a
+            // declared one, keeps the type and the parameters at its origin.
+            let sources = origins(&unit, entry);
+            let typed = |name| {
+                attribute(entry, name).or_else(|| {
+                    sources.iter().find_map(|offset| {
+                        unit.entry(*offset)
+                            .ok()
+                            .and_then(|origin| attribute(&origin, name))
+                    })
+                })
+            };
+            let ty = typed(gimli::DW_AT_type);
             // A unit made for line numbers alone describes no type: there
             // a subprogram without one says nothing of what it returns.
-            if attribute(entry, gimli::DW_AT_type).is_none() && !describes_types(&unit) {
+            if ty.is_none() && !describes_types(&unit) {
                 return None;
             }
-            let ret_aggregate_size = match attribute(entry, gimli::DW_AT_type) {
+            let ret_aggregate_size = match ty {
                 Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
                 _ => None,
             };
-            let ret_layout = match attribute(entry, gimli::DW_AT_type) {
+            let ret_layout = match ty {
                 None => Ok(None),
                 Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16).map(Some),
                 _ => Err(AbiIssue::UnknownLayout),
@@ -269,7 +282,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             let abi_profile = vlk_types::types::abi::profile(image.isa, image.format)
                 .and_then(|profile| layout::function_profile(&unit, entry).map(|()| profile));
             // A subprogram without a type returns nothing.
-            let ret = match attribute(entry, gimli::DW_AT_type) {
+            let ret = match ty {
                 None => Some(vlk_types::types::CType::Void),
                 Some(value) => match value {
                     AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
@@ -286,42 +299,58 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             let Some(function) = source_id(&unit, entry.offset()) else {
                 continue;
             };
-            let result = match attribute(entry, gimli::DW_AT_type) {
+            let result = match ty {
                 Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
                 _ => None,
             };
-            let depth = entry.depth();
+            // The parameters as the copy lists them, each taking what it does not
+            // say from its own origin; a copy may leave out a parameter it never
+            // reads, so the longer list of the origins is the signature.
+            let own = parameter_entries(&unit, entry.offset());
+            let declared = sources
+                .iter()
+                .map(|offset| parameter_entries(&unit, *offset))
+                .max_by_key(|(parameters, _)| parameters.len())
+                .unwrap_or_default();
+            let (listed, variadic) = if declared.0.len() > own.0.len() {
+                (declared.0, declared.1 || own.1)
+            } else {
+                (own.0, own.1 || declared.1)
+            };
             let mut params = Vec::new();
             let mut param_aggregate_sizes = Vec::new();
             let mut param_layouts = Vec::new();
             let mut parameters = Vec::new();
-            let mut variadic = false;
-            while let Ok(Some(child)) = entries.next_dfs() {
-                if child.depth() <= depth {
-                    break;
-                }
-                if child.depth() == depth + 1 && child.tag() == gimli::DW_TAG_unspecified_parameters
-                {
-                    variadic = true;
-                }
-                if child.depth() != depth + 1 || child.tag() != gimli::DW_TAG_formal_parameter {
+            for offset in listed {
+                let Ok(child) = unit.entry(offset) else {
                     continue;
-                }
-                parameters.push(match attribute(child, gimli::DW_AT_type) {
+                };
+                let child_origins = origins(&unit, &child);
+                let inherited = |name| {
+                    attribute(&child, name).or_else(|| {
+                        child_origins.iter().find_map(|offset| {
+                            unit.entry(*offset)
+                                .ok()
+                                .and_then(|origin| attribute(&origin, name))
+                        })
+                    })
+                };
+                let ty = inherited(gimli::DW_AT_type);
+                parameters.push(match ty {
                     Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
                     _ => None,
                 });
-                param_aggregate_sizes.push(match attribute(child, gimli::DW_AT_type) {
+                param_aggregate_sizes.push(match ty {
                     Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
                     _ => None,
                 });
-                param_layouts.push(match attribute(child, gimli::DW_AT_type) {
+                param_layouts.push(match ty {
                     Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16),
                     _ => Err(AbiIssue::UnknownLayout),
                 });
-                let name = attribute(child, gimli::DW_AT_name)
+                let name = inherited(gimli::DW_AT_name)
                     .and_then(|value| attribute_string(&dwarf, &unit, value));
-                let ty = attribute(child, gimli::DW_AT_type)
+                let ty = ty
                     .and_then(|value| match value {
                         AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
                         _ => None,
@@ -368,6 +397,58 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         }
     }
     None
+}
+
+/// The entries `entry` takes what it does not say from: the abstract instance an
+/// out-of-line copy of an inlined function refers to, or the declaration a
+/// definition completes, and theirs in turn, within the unit.
+fn origins(
+    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
+) -> Vec<gimli::UnitOffset<usize>> {
+    let next = |entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>| {
+        [gimli::DW_AT_abstract_origin, gimli::DW_AT_specification]
+            .into_iter()
+            .find_map(|name| match attribute(entry, name) {
+                Some(AttributeValue::UnitRef(offset)) => Some(offset),
+                _ => None,
+            })
+    };
+    let mut found = Vec::new();
+    let mut current = next(entry);
+    while let Some(offset) = current
+        && !found.contains(&offset)
+        && found.len() < 8
+    {
+        found.push(offset);
+        current = unit.entry(offset).ok().and_then(|origin| next(&origin));
+    }
+    found
+}
+
+/// The formal parameters directly under the subprogram at `offset`, and whether
+/// it also takes unspecified ones.
+fn parameter_entries(
+    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    offset: gimli::UnitOffset<usize>,
+) -> (Vec<gimli::UnitOffset<usize>>, bool) {
+    let mut parameters = Vec::new();
+    let mut variadic = false;
+    let Ok(mut tree) = unit.entries_tree(Some(offset)) else {
+        return (parameters, variadic);
+    };
+    let Ok(root) = tree.root() else {
+        return (parameters, variadic);
+    };
+    let mut children = root.children();
+    while let Ok(Some(child)) = children.next() {
+        match child.entry().tag() {
+            gimli::DW_TAG_formal_parameter => parameters.push(child.entry().offset()),
+            gimli::DW_TAG_unspecified_parameters => variadic = true,
+            _ => {}
+        }
+    }
+    (parameters, variadic)
 }
 
 fn byte_count(value: AttributeValue<EndianSlice<'_, RunTimeEndian>>) -> Option<u64> {

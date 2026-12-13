@@ -112,18 +112,17 @@ fn ??0Root@@QEAA@H@Z @ 0x180001000 (size 32)
 -- decompile
 /* vlk pseudo-C: ?value@Root@@UEBAHXZ @ 0x180001020 */
 struct Root { uint8_t gap_0x0[0x8]; int number; uint8_t gap_0xc[0x4]; };
-void _value_Root__UEBAHXZ(struct Root *this) {
-    int32_t v1 = this->number;
+int _value_Root__UEBAHXZ(struct Root *this) {
+    return this->number;
 }
 -- signature
-void (struct Root * this)
+int (struct Root * this)
 -- references
 
 -- ir
 fn ?value@Root@@UEBAHXZ @ 0x180001020 (size 16)
   blk0 @ 0x180001020:
-    v1 = load32((rcx + #0x8))
-    ret #0x0
+    ret load32((rcx + #0x8))
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x180001020","approxTokens":108,"blocks":1,"hardReasons":[],"name":"?value@Root@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
@@ -169,18 +168,17 @@ fn ??0Single@@QEAA@H@Z @ 0x180001040 (size 32)
 == 0x180001060 ?value@Single@@UEBAHXZ
 -- decompile
 /* vlk pseudo-C: ?value@Single@@UEBAHXZ @ 0x180001060 */
-void _value_Single__UEBAHXZ(struct Single *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this + 0x8);
+int _value_Single__UEBAHXZ(struct Single *this) {
+    return *(uint32_t *)((uint8_t *)this + 0x8) + 1;
 }
 -- signature
-void (struct Single * this)
+int (struct Single * this)
 -- references
 
 -- ir
 fn ?value@Single@@UEBAHXZ @ 0x180001060 (size 16)
   blk0 @ 0x180001060:
-    v1 = load32((rcx + #0x8))
-    ret #0x0
+    ret ((load32((rcx + #0x8)) + #0x1) & #0xffffffff)
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x180001060","approxTokens":114,"blocks":1,"hardReasons":[],"name":"?value@Single@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
@@ -211,16 +209,17 @@ fn ??1Single@@UEAA@XZ @ 0x180001070 (size 32)
 == 0x180001090 ?other@Other@@UEBAHXZ
 -- decompile
 /* vlk pseudo-C: ?other@Other@@UEBAHXZ @ 0x180001090 */
-void _other_Other__UEBAHXZ(struct Other *this) {
+int _other_Other__UEBAHXZ(struct Other *this) {
+    return 7;
 }
 -- signature
-void (struct Other * this)
+int (struct Other * this)
 -- references
 
 -- ir
 fn ?other@Other@@UEBAHXZ @ 0x180001090 (size 16)
   blk0 @ 0x180001090:
-    ret #0x0
+    ret #0x7
 -- card
 {"addr":"0x180001090","approxTokens":108,"blocks":1,"hardReasons":[],"name":"?other@Other@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
@@ -273,36 +272,34 @@ fn ??0Multiple@@QEAA@H@Z @ 0x1800010b0 (size 52)
 == 0x1800010f0 ?value@Multiple@@UEBAHXZ
 -- decompile
 /* vlk pseudo-C: ?value@Multiple@@UEBAHXZ @ 0x1800010f0 */
-void _value_Multiple__UEBAHXZ(struct Multiple *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this + 0x8);
+int _value_Multiple__UEBAHXZ(struct Multiple *this) {
+    return *(uint32_t *)((uint8_t *)this + 0x8) + 2;
 }
 -- signature
-void (struct Multiple * this)
+int (struct Multiple * this)
 -- references
 
 -- ir
 fn ?value@Multiple@@UEBAHXZ @ 0x1800010f0 (size 16)
   blk0 @ 0x1800010f0:
-    v1 = load32((rcx + #0x8))
-    ret #0x0
+    ret ((load32((rcx + #0x8)) + #0x2) & #0xffffffff)
 -- card
 {"accesses":["this +0x8:uint32_t"],"addr":"0x1800010f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"?value@Multiple@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001100 ?other@Multiple@@UEBAHXZ
 -- decompile
 /* vlk pseudo-C: ?other@Multiple@@UEBAHXZ @ 0x180001100 */
-void _other_Multiple__UEBAHXZ(struct Multiple *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this - 0x8);
+int _other_Multiple__UEBAHXZ(struct Multiple *this) {
+    return *(uint32_t *)((uint8_t *)this - 0x8) + 3;
 }
 -- signature
-void (struct Multiple * this)
+int (struct Multiple * this)
 -- references
 
 -- ir
 fn ?other@Multiple@@UEBAHXZ @ 0x180001100 (size 16)
   blk0 @ 0x180001100:
-    v1 = load32((rcx + #0xfffffffffffffff8))
-    ret #0x0
+    ret ((load32((rcx + #0xfffffffffffffff8)) + #0x3) & #0xffffffff)
 -- card
 {"accesses":["this +0xfffffffffffffff8:uint32_t"],"addr":"0x180001100","approxTokens":114,"blocks":1,"hardReasons":[],"name":"?other@Multiple@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
@@ -363,18 +360,17 @@ fn ??0Virtual@@QEAA@H@Z @ 0x180001120 (size 80)
 == 0x180001170 ?value@Virtual@@UEBAHXZ
 -- decompile
 /* vlk pseudo-C: ?value@Virtual@@UEBAHXZ @ 0x180001170 */
-void _value_Virtual__UEBAHXZ(struct Virtual *this) {
-    int32_t v1 = *(uint32_t *)((uint8_t *)this - 0x10) + *(uint32_t *)((uint8_t *)this + *(int32_t *)(*(uint64_t *)((uint8_t *)this - 0x18) + 0x4) - 0x10);
+int _value_Virtual__UEBAHXZ(struct Virtual *this) {
+    return *(uint32_t *)((uint8_t *)this - 0x10) + *(uint32_t *)((uint8_t *)this + *(int32_t *)(*(uint64_t *)((uint8_t *)this - 0x18) + 0x4) - 0x10);
 }
 -- signature
-void (struct Virtual * this)
+int (struct Virtual * this)
 -- references
 
 -- ir
 fn ?value@Virtual@@UEBAHXZ @ 0x180001170 (size 16)
   blk0 @ 0x180001170:
-    v1 = ((load32((rcx + #0xfffffffffffffff0)) + load32(((rcx + sext32(load32((load64((rcx + #0xffffffffffffffe8)) + #0x4)))) + #0xfffffffffffffff0))) & #0xffffffff)
-    ret #0x0
+    ret ((load32((rcx + #0xfffffffffffffff0)) + load32(((rcx + sext32(load32((load64((rcx + #0xffffffffffffffe8)) + #0x4)))) + #0xfffffffffffffff0))) & #0xffffffff)
 -- card
 {"accesses":["this +0xffffffffffffffe8:uint64_t, +0xfffffffffffffff0:uint32_t"],"addr":"0x180001170","approxTokens":126,"blocks":1,"hardReasons":[],"name":"?value@Virtual@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 

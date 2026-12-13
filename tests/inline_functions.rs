@@ -249,3 +249,48 @@ fn summaries_agree_in_cli_javascript_and_mcp() {
         }
     }
 }
+
+/// A function the compiler also inlined keeps its type and parameters on the
+/// abstract instance its out-of-line copy refers to, and a member function defined
+/// outside its class keeps them on the declaration: both still declare what the
+/// function returns.
+#[test]
+fn definitions_take_their_signature_from_their_origin() {
+    let directory = common::root().join("target/dwarf-origins");
+    fs::create_dir_all(&directory).unwrap();
+    for (name, source, function, signature) in [
+        (
+            "inlined.c",
+            "int table[4];\nint get(int k) { return table[k & 3] + 1; }\n\
+             int main(int argc, char **argv) { return get(argc); }\n",
+            "get",
+            "int get(int k) {",
+        ),
+        (
+            "member.cpp",
+            "struct C { int v; int get(int k); };\nint C::get(int k) { return v + k; }\n\
+             int use(C *c) { return c->get(3); }\n",
+            "C::get(int)",
+            "int C__get(struct C *this, int k) {",
+        ),
+    ] {
+        let path = directory.join(name);
+        let object = directory.join(format!("{name}.o"));
+        fs::write(&path, source).unwrap();
+        let compiled = Command::new("clang")
+            .args(["--target=x86_64-linux-gnu", "-O2", "-g", "-c"])
+            .arg(&path)
+            .arg("-o")
+            .arg(&object)
+            .output();
+        if !compiled.is_ok_and(|output| output.status.success()) {
+            vlk_base::skip_test(format!("{name}: no compiler for x86-64 Linux on PATH"));
+            continue;
+        }
+        let mut binary = Binary::open(&object).unwrap();
+        let address = binary.find(function).unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        assert!(code.contains(signature), "{name}:\n{code}");
+        assert!(code.contains("return "), "{name}:\n{code}");
+    }
+}
