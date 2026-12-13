@@ -5,7 +5,8 @@ use std::process::Command;
 use vlk::service::Binary;
 
 /// A direct call in an object file to a function another module defines is named by
-/// its relocation's symbol, on each architecture whose calls carry one. An architecture
+/// its relocation's symbol, on each architecture whose calls carry one, and so is a
+/// jump to one that ends a function. An architecture
 /// the compiler on PATH has no target for is skipped.
 #[test]
 fn object_calls_to_outside_functions_are_named() {
@@ -15,7 +16,8 @@ fn object_calls_to_outside_functions_are_named() {
     std::fs::write(
         &source,
         "int sink(int);\nint other(int, int);\n\
-         int twice(int x) { return sink(x + 1) + other(x, 2); }\n",
+         int twice(int x) { return sink(x + 1) + other(x, 2); }\n\
+         int last(int x) { return other(x, 3); }\n",
     )
     .unwrap();
     let mut checked = 0;
@@ -50,6 +52,11 @@ fn object_calls_to_outside_functions_are_named() {
         assert!(code.contains("sink"), "{target}:\n{code}");
         assert!(code.contains("other"), "{target}:\n{code}");
         assert!(!code.contains("sub_"), "{target}:\n{code}");
+        // A call the function ends with is a jump to the other function.
+        let address = binary.find("last").unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        assert!(code.contains("other("), "{target}:\n{code}");
+        assert!(!code.contains("vlk_dynamic"), "{target}:\n{code}");
         checked += 1;
     }
     eprintln!("checked {checked} architectures");
@@ -58,7 +65,9 @@ fn object_calls_to_outside_functions_are_named() {
 /// A reference in an object file to data, the object's own or another module's, is
 /// named by its symbol: the address its relocation puts in the instruction, or in a
 /// word the instruction loads, is the symbol's place. Position-dependent code holds
-/// the address itself; MIPS also reaches small data from gp.
+/// the address itself; MIPS also reaches small data from gp. Position-independent
+/// code reaches the data through the table of addresses a linker builds, or from
+/// where the code is.
 #[test]
 fn object_references_to_data_are_named() {
     let scratch = common::root().join("target/outside-data");
@@ -71,7 +80,7 @@ fn object_references_to_data_are_named() {
             format!("{declaration}\nint bump(int x) {{ counter += x; return counter; }}\n"),
         )
         .unwrap();
-        for (target, flags) in [
+        for (target, flags, pic) in [
             ("x86_64-linux-gnu", &[][..]),
             ("i386-linux-gnu", &[]),
             ("armv7-linux-gnueabihf", &[]),
@@ -84,11 +93,18 @@ fn object_references_to_data_are_named() {
             ("mipsel-linux-gnu", &["-mno-abicalls", "-G", "0"]),
             ("mipsel-linux-gnu", &["-mno-abicalls", "-G", "8"]),
             ("mips64el-linux-gnuabi64", &["-mno-abicalls", "-G", "8"]),
-        ] {
-            let object = scratch.join(format!("data.{defined}.{target}.{}.o", flags.join("")));
+        ]
+        .into_iter()
+        .flat_map(|(target, flags)| ["-fno-pic", "-fPIC"].map(|pic| (target, flags, pic)))
+        {
+            // MIPS position-independent code calls through its own table.
+            if pic == "-fPIC" && target.starts_with("mips") {
+                continue;
+            }
+            let object = scratch.join(format!("data.{defined}.{target}.{}{pic}.o", flags.join("")));
             let compiled = Command::new("clang")
                 .arg(format!("--target={target}"))
-                .args(["-O1", "-fno-pic", "-c"])
+                .args(["-O1", pic, "-c"])
                 .args(flags)
                 .arg(&source)
                 .arg("-o")
@@ -102,10 +118,13 @@ fn object_references_to_data_are_named() {
             let address = binary.find("bump").unwrap().addr;
             let code = binary.decompile(address, None, None).unwrap();
             let body = &code[code.find("bump(").unwrap()..];
-            assert!(body.contains("counter = "), "{target} {flags:?}:\n{code}");
+            assert!(
+                body.contains("counter = "),
+                "{target} {flags:?} {pic}:\n{code}"
+            );
             assert!(
                 !body.contains("*(uint32_t *)"),
-                "{target} {flags:?}:\n{code}"
+                "{target} {flags:?} {pic}:\n{code}"
             );
             checked += 1;
         }

@@ -89,6 +89,14 @@ pub(super) struct Externals {
     pub places: FxHashMap<SymbolIndex, u64>,
     pub named: Vec<(u64, String)>,
     pub size: u64,
+    pub start: u64,
+}
+
+impl Externals {
+    /// Where the places end.
+    pub fn end(&self) -> u64 {
+        self.start + self.named.len() as u64 * self.size
+    }
 }
 
 /// Symbols a linker defines itself, which stand for no object of another
@@ -146,6 +154,7 @@ pub(super) fn externals(
         places: FxHashMap::default(),
         named: Vec::new(),
         size,
+        start,
     };
     if size == 0 {
         return externals;
@@ -169,6 +178,7 @@ fn riscv_high_parts(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
     externals: &Externals,
+    got: &got::Got,
 ) -> FxHashMap<u64, u64> {
     let mut high_parts = FxHashMap::default();
     for section in file.sections() {
@@ -176,6 +186,10 @@ fn riscv_high_parts(
             continue;
         };
         for (offset, relocation) in section.relocations() {
+            if let Some(entry) = got::riscv_entry(got, &relocation) {
+                high_parts.insert(base.wrapping_add(offset), entry);
+                continue;
+            }
             if !matches!(
                 relocation.flags(),
                 RelocationFlags::Elf {
@@ -211,6 +225,7 @@ pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
     externals: &Externals,
+    got: &got::Got,
     branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
     bytes: &mut Cow<'_, [u8]>,
 ) {
@@ -228,7 +243,7 @@ pub(super) fn apply(
         object::Architecture::Riscv32 | object::Architecture::Riscv64
     );
     let high_parts = if riscv {
-        riscv_high_parts(file, bases, externals)
+        riscv_high_parts(file, bases, externals, got)
     } else {
         FxHashMap::default()
     };
@@ -243,6 +258,24 @@ pub(super) fn apply(
             continue;
         };
         for (offset, relocation) in section.relocations() {
+            if got::reaches_through(file.architecture(), &relocation)
+                && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
+            {
+                let at = got::Place {
+                    place,
+                    pc: base.wrapping_add(offset),
+                };
+                got::patch(
+                    file,
+                    bases,
+                    externals,
+                    got,
+                    bytes.to_mut(),
+                    &at,
+                    &relocation,
+                );
+                continue;
+            }
             let target = match relocation.target() {
                 RelocationTarget::Symbol(index) => match file.symbol_by_index(index) {
                     Ok(symbol) if !symbol.is_undefined() => symbol_address(&symbol, bases)
@@ -277,8 +310,9 @@ pub(super) fn apply(
                 continue;
             }
             if file.architecture() == object::Architecture::Arm
+                && file.is_little_endian()
                 && let RelocationFlags::Elf { r_type } = relocation.flags()
-                && patch_arm(bytes.to_mut(), place, target, r_type)
+                && patch_arm(bytes.to_mut(), place, pc, target, r_type)
             {
                 continue;
             }
@@ -833,16 +867,25 @@ fn patch_riscv(
     }
 }
 
-/// Patches the 16-bit immediate of a 32-bit ARM or Thumb MOVW or MOVT with half
-/// of the symbol's address plus the addend, which the field holds as a signed
-/// value. Returns whether the relocation is of such a kind.
+/// Patches a word holding the distance from itself to the symbol, or the
+/// 16-bit immediate of a 32-bit ARM or Thumb MOVW or MOVT with half of the
+/// symbol's address; the field holds the addend, signed. Returns whether the
+/// relocation is of such a kind.
 fn patch_arm(
     bytes: &mut [u8],
     place: usize,
+    pc: u64,
     symbol: u64,
     r_type: object::elf::RelocationType,
 ) -> bool {
     use object::elf;
+    if r_type == elf::R_ARM_REL32 {
+        if let Some(addend) = read_u32(bytes, place) {
+            let value = symbol.wrapping_add_signed(i64::from(addend as i32));
+            write_u32(bytes, place, value.wrapping_sub(pc) as u32);
+        }
+        return true;
+    }
     let (thumb, high) = match r_type {
         elf::R_ARM_MOVW_ABS_NC => (false, false),
         elf::R_ARM_MOVT_ABS => (false, true),
@@ -1096,6 +1139,7 @@ fn write_u64(bytes: &mut [u8], place: usize, value: u64) {
     }
 }
 
+pub(super) mod got;
 mod mips64;
 
 #[cfg(test)]

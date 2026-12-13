@@ -1,0 +1,292 @@
+//! The global offset table a linker builds for what an object reaches through one:
+//! an entry for each symbol, holding the symbol's place.
+
+use object::elf;
+use object::read::File as ObjFile;
+use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget};
+use object::{SectionIndex, SymbolIndex};
+use rustc_hash::FxHashMap;
+
+use super::{Externals, read_u32, symbol_address, write_u32};
+
+pub(in crate::loader) struct Got {
+    pub address: u64,
+    pub slots: FxHashMap<SymbolIndex, u64>,
+    pub bytes: Vec<u8>,
+    /// The entries of symbols other modules define, which their loader fills
+    /// as it does an executable's.
+    pub imports: Vec<(u64, String)>,
+}
+
+/// How a relocation uses the table: the entry of its symbol from the place,
+/// the entry from the table's start, the table's start from the place, or the
+/// symbol from the table's start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    EntryFromPlace,
+    EntryFromTable,
+    TableFromPlace,
+    SymbolFromTable,
+    AArch64Page,
+    AArch64Offset,
+    RiscvHigh,
+}
+
+fn usage(architecture: object::Architecture, r_type: elf::RelocationType) -> Option<Use> {
+    use object::Architecture;
+    match (architecture, r_type) {
+        (
+            Architecture::X86_64,
+            elf::R_X86_64_GOTPCREL | elf::R_X86_64_GOTPCRELX | elf::R_X86_64_REX_GOTPCRELX,
+        )
+        | (Architecture::Arm, elf::R_ARM_GOT_PREL) => Some(Use::EntryFromPlace),
+        (Architecture::I386, elf::R_386_GOT32 | elf::R_386_GOT32X)
+        | (Architecture::Arm, elf::R_ARM_GOT32) => Some(Use::EntryFromTable),
+        (Architecture::I386, elf::R_386_GOTPC) | (Architecture::Arm, elf::R_ARM_GOTPC) => {
+            Some(Use::TableFromPlace)
+        }
+        (Architecture::I386, elf::R_386_GOTOFF) | (Architecture::Arm, elf::R_ARM_GOTOFF) => {
+            Some(Use::SymbolFromTable)
+        }
+        (Architecture::Aarch64, elf::R_AARCH64_ADR_GOT_PAGE) => Some(Use::AArch64Page),
+        (Architecture::Aarch64, elf::R_AARCH64_LD64_GOT_LO12_NC) => Some(Use::AArch64Offset),
+        (Architecture::Riscv32 | Architecture::Riscv64, elf::R_RISCV_GOT_HI20) => {
+            Some(Use::RiscvHigh)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `relocation` reaches its symbol through the table.
+pub(in crate::loader) fn reaches_through(
+    architecture: object::Architecture,
+    relocation: &object::Relocation,
+) -> bool {
+    matches!(relocation.flags(), RelocationFlags::Elf { r_type } if usage(architecture, r_type).is_some())
+}
+
+/// The entry a RISC-V instruction holding the high part of its distance
+/// reaches, for the low part that names the instruction.
+pub(in crate::loader) fn riscv_entry(got: &Got, relocation: &object::Relocation) -> Option<u64> {
+    if !matches!(
+        relocation.flags(),
+        RelocationFlags::Elf {
+            r_type: elf::R_RISCV_GOT_HI20
+        }
+    ) {
+        return None;
+    }
+    let RelocationTarget::Symbol(index) = relocation.target() else {
+        return None;
+    };
+    got.slots
+        .get(&index)
+        .map(|entry| entry.wrapping_add_signed(relocation.addend()))
+}
+
+fn entry_use(use_: Use) -> bool {
+    matches!(
+        use_,
+        Use::EntryFromPlace
+            | Use::EntryFromTable
+            | Use::AArch64Page
+            | Use::AArch64Offset
+            | Use::RiscvHigh
+    )
+}
+
+/// The table for `file`, at `address`: an entry, a pointer wide, for each symbol
+/// with a place that a relocation reaches through one, in symbol order.
+pub(in crate::loader) fn build(
+    file: &ObjFile,
+    bases: &FxHashMap<SectionIndex, u64>,
+    externals: &Externals,
+    address: u64,
+) -> Got {
+    let mut used: Vec<SymbolIndex> = Vec::new();
+    let mut any = false;
+    for section in file.sections() {
+        if !bases.contains_key(&section.index()) {
+            continue;
+        }
+        for (_, relocation) in section.relocations() {
+            let RelocationFlags::Elf { r_type } = relocation.flags() else {
+                continue;
+            };
+            let Some(use_) = usage(file.architecture(), r_type) else {
+                continue;
+            };
+            any = true;
+            if entry_use(use_)
+                && let RelocationTarget::Symbol(index) = relocation.target()
+            {
+                used.push(index);
+            }
+        }
+    }
+    used.sort_unstable_by_key(|index| index.0);
+    used.dedup();
+    let wide = file.is_64();
+    let big = !file.is_little_endian();
+    let width = if wide { 8 } else { 4 };
+    let mut got = Got {
+        address,
+        slots: FxHashMap::default(),
+        bytes: Vec::new(),
+        imports: Vec::new(),
+    };
+    if !any {
+        return got;
+    }
+    for index in used {
+        let Ok(symbol) = file.symbol_by_index(index) else {
+            continue;
+        };
+        let entry = address + got.bytes.len() as u64;
+        let place = if !symbol.is_undefined() {
+            symbol_address(&symbol, bases)
+        } else if let Some(place) = externals.places.get(&index) {
+            *place
+        } else {
+            let Ok(name) = symbol.name() else {
+                continue;
+            };
+            got.imports.push((entry, name.to_owned()));
+            0
+        };
+        got.slots.insert(index, entry);
+        let mut entry = if big {
+            place.to_be_bytes()
+        } else {
+            place.to_le_bytes()
+        }
+        .to_vec();
+        if !wide {
+            entry = if big {
+                entry.split_off(4)
+            } else {
+                entry[..4].to_vec()
+            };
+        }
+        got.bytes.extend_from_slice(&entry);
+    }
+    // A table holds at least its first word, which a reference to the table
+    // itself may name.
+    if got.bytes.is_empty() {
+        got.bytes.resize(width, 0);
+    }
+    got
+}
+
+fn place(
+    file: &ObjFile,
+    bases: &FxHashMap<SectionIndex, u64>,
+    externals: &Externals,
+    index: SymbolIndex,
+) -> Option<u64> {
+    let symbol = file.symbol_by_index(index).ok()?;
+    if symbol.is_undefined() {
+        externals.places.get(&index).copied()
+    } else {
+        Some(symbol_address(&symbol, bases))
+    }
+}
+
+pub(in crate::loader) struct Place {
+    pub place: usize,
+    pub pc: u64,
+}
+
+/// Applies a relocation that reaches through the table. Returns whether the
+/// relocation is of such a kind; one whose symbol has no entry leaves its place
+/// as it is.
+pub(in crate::loader) fn patch(
+    file: &ObjFile,
+    bases: &FxHashMap<SectionIndex, u64>,
+    externals: &Externals,
+    got: &Got,
+    bytes: &mut [u8],
+    at: &Place,
+    relocation: &object::Relocation,
+) -> bool {
+    let RelocationFlags::Elf { r_type } = relocation.flags() else {
+        return false;
+    };
+    let Some(use_) = usage(file.architecture(), r_type) else {
+        return false;
+    };
+    let symbol = match relocation.target() {
+        RelocationTarget::Symbol(index) => Some(index),
+        _ => None,
+    };
+    let entry = symbol.and_then(|index| got.slots.get(&index).copied());
+    let big = !file.is_little_endian();
+    // The REL formats of i386 and ARM keep the addend in the field.
+    let addend = if relocation.has_implicit_addend() {
+        read_u32(bytes, at.place)
+            .map(|field| if big { field.swap_bytes() } else { field })
+            .map_or(0, |field| i64::from(field as i32))
+    } else {
+        relocation.addend()
+    };
+    let field = match use_ {
+        Use::EntryFromPlace => {
+            entry.map(|entry| entry.wrapping_add_signed(addend).wrapping_sub(at.pc))
+        }
+        Use::EntryFromTable => {
+            entry.map(|entry| entry.wrapping_add_signed(addend).wrapping_sub(got.address))
+        }
+        Use::TableFromPlace => Some(got.address.wrapping_add_signed(addend).wrapping_sub(at.pc)),
+        Use::SymbolFromTable => symbol
+            .and_then(|index| place(file, bases, externals, index))
+            .map(|value| value.wrapping_add_signed(addend).wrapping_sub(got.address)),
+        Use::AArch64Page => {
+            if let Some(entry) = entry {
+                super::patch_aarch64(
+                    bytes,
+                    at.place,
+                    at.pc,
+                    entry.wrapping_add_signed(addend),
+                    elf::R_AARCH64_ADR_PREL_PG_HI21,
+                );
+            }
+            return true;
+        }
+        Use::AArch64Offset => {
+            if let Some(entry) = entry {
+                super::patch_aarch64(
+                    bytes,
+                    at.place,
+                    at.pc,
+                    entry.wrapping_add_signed(addend),
+                    elf::R_AARCH64_LDST64_ABS_LO12_NC,
+                );
+            }
+            return true;
+        }
+        // The low part names the instruction this is at, whose entry
+        // `high_parts` gives it.
+        Use::RiscvHigh => {
+            if let Some(entry) = entry
+                && let Some(instruction) = read_u32(bytes, at.place)
+            {
+                let relative = entry.wrapping_add_signed(addend).wrapping_sub(at.pc);
+                write_u32(
+                    bytes,
+                    at.place,
+                    instruction & 0xfff | (relative.wrapping_add(0x800) as u32 & 0xffff_f000),
+                );
+            }
+            return true;
+        }
+    };
+    if let Some(field) = field {
+        let field = field as u32;
+        write_u32(
+            bytes,
+            at.place,
+            if big { field.swap_bytes() } else { field },
+        );
+    }
+    true
+}

@@ -91,11 +91,19 @@ pub fn load(
     }
     let bases = relocate::layout(&file);
     let externals = externals(&file, &bases, bytes);
+    // The table past the places of what other modules define.
+    let got = relocate::got::build(
+        &file,
+        &bases,
+        &externals,
+        externals.end().next_multiple_of(16),
+    );
     let mut relocated = std::borrow::Cow::Borrowed(bytes);
     relocate::apply(
         &file,
         &bases,
         &externals,
+        &got,
         |section, offset, relocation| branch_or_table(&file, bytes, section, offset, relocation),
         &mut relocated,
     );
@@ -104,6 +112,10 @@ pub fn load(
     let mips_table_offset = relocated.len() as u64;
     if let Some(table) = &mips_table {
         relocated.to_mut().extend_from_slice(&table.bytes);
+    }
+    let got_offset = relocated.len() as u64;
+    if !got.bytes.is_empty() {
+        relocated.to_mut().extend_from_slice(&got.bytes);
     }
     relocate::apply_dynamic(&file, &mut relocated);
     let bindings = match macho::fixups::apply(&file, &mut relocated) {
@@ -115,6 +127,18 @@ pub fn load(
     let load_segments = elf_load_segments(&file, bytes, slice_offset);
     sections.extend(file_sections(&file, &bases, slice_offset));
 
+    if !got.bytes.is_empty() {
+        sections.push(Section {
+            name: ".got".to_owned(),
+            vaddr: got.address,
+            size: got.bytes.len() as u64,
+            file_offset: got_offset.checked_add(slice_offset),
+            file_size: got.bytes.len() as u64,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+    }
     if let Some(table) = &mips_table {
         sections.push(Section {
             name: ".got".to_owned(),
@@ -169,7 +193,11 @@ pub fn load(
         .values()
         .any(|function| function.name.is_some() && function.sources.contains(&NameSource::Symtab));
     let (literal_sections, literal_relocations) = literal_regions(&file, &bases, &externals);
-    let constant_sections = constant_regions(&file, &bases);
+    let mut constant_sections = constant_regions(&file, &bases);
+    // What the table holds is known: nothing writes it.
+    if !got.bytes.is_empty() {
+        constant_sections.push(got.address..got.address + got.bytes.len() as u64);
+    }
     let mut image = Image {
         input_digest,
         debug_path: debug_path(path, bytes),
@@ -242,6 +270,7 @@ pub fn load(
         wasm: None,
     };
 
+    image.imports.extend(got.imports);
     if let Some(table) = mips_table {
         image.global_pointer = Some(table.global_pointer);
         image.imports.extend(table.imports);
@@ -457,14 +486,7 @@ fn branch_relocations(
             };
             // Whether the relocation is of a call or a jump: on x86 the
             // opcode before the field says so below.
-            let branch = typed_branch
-                || x86
-                || matches!(
-                    relocation.flags(),
-                    object::RelocationFlags::Elf {
-                        r_type: object::elf::R_AARCH64_CALL26 | object::elf::R_AARCH64_JUMP26
-                    }
-                ) && isa == Isa::AArch64;
+            let branch = typed_branch || x86;
             if symbol.is_undefined() && !branch {
                 continue;
             }
@@ -529,6 +551,7 @@ fn externals(
         places: FxHashMap::default(),
         named: Vec::new(),
         size: 0,
+        start: 0,
     };
     let Some(end) = relocate::end_of_sections(file, bases, 16) else {
         return empty;
@@ -562,6 +585,16 @@ fn branch_or_table(
     relocation: &object::Relocation,
 ) -> bool {
     let isa = isa_of(file.architecture());
+    // What is reached through the table needs a place, unless it is called
+    // or jumped to through its entry.
+    if relocate::got::reaches_through(file.architecture(), relocation) {
+        return matches!(isa, Isa::I386 | Isa::X86_64)
+            && section.file_range().is_some_and(|(start, _)| {
+                let at = start.saturating_add(offset) as usize;
+                at >= 2 && bytes.get(at - 2..at) == Some(&[0xff, 0x15])
+                    || bytes.get(at.saturating_sub(2)..at) == Some(&[0xff, 0x25])
+            });
+    }
     if matches!(
         relocation.kind(),
         object::RelocationKind::PltRelative
@@ -580,13 +613,6 @@ fn branch_or_table(
         return false;
     };
     match isa {
-        Isa::AArch64 => matches!(
-            r_type,
-            object::elf::R_AARCH64_CALL26
-                | object::elf::R_AARCH64_JUMP26
-                | object::elf::R_AARCH64_ADR_GOT_PAGE
-                | object::elf::R_AARCH64_LD64_GOT_LO12_NC
-        ),
         Isa::Mips32 | Isa::Mips64 => [0, 8, 16]
             .map(|shift| object::elf::RelocationType(r_type.0 >> shift & 0xff))
             .iter()
@@ -622,6 +648,10 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
                 | object::elf::R_ARM_THM_PC22
                 | object::elf::R_ARM_THM_JUMP24
                 | object::elf::R_ARM_PC24
+        ),
+        Isa::AArch64 => matches!(
+            r_type,
+            object::elf::R_AARCH64_CALL26 | object::elf::R_AARCH64_JUMP26
         ),
         Isa::RiscV32 | Isa::RiscV64 => match r_type {
             object::elf::R_RISCV_JAL | object::elf::R_RISCV_RVC_JUMP => true,
@@ -872,11 +902,15 @@ fn literal_regions(
                     _ => false,
                 };
                 let applied = placed
-                    && matches!(
+                    && (matches!(
                         relocation.kind(),
                         object::RelocationKind::Absolute | object::RelocationKind::Relative
-                    )
-                    && relocation.size() == 32;
+                    ) && relocation.size() == 32
+                        || relocation.flags()
+                            == (object::RelocationFlags::Elf {
+                                r_type: object::elf::R_ARM_REL32,
+                            })
+                        || relocate::got::reaches_through(file.architecture(), &relocation));
                 if !applied && !has_branch_type(Isa::Arm32, file, &relocation) {
                     literal_relocations.insert(base.wrapping_add(offset));
                 }
