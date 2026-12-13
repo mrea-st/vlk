@@ -31,7 +31,7 @@ fn tail_target @ 0x20104 (size 16)
 -- decompile
 /* vlk pseudo-C: tail_direct @ 0x20114 */
 int tail_direct(int x) {
-    return ((int32_t)(tail_target((uint32_t)x + 2)));
+    return tail_target((uint32_t)x + 2);
 }
 -- signature
 int (int x)

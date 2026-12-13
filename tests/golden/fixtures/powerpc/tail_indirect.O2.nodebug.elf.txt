@@ -9,7 +9,7 @@
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x10010118 */
 int32_t via_ptr(void *a0, uint32_t a1) {
-    return ((int32_t)(((uint32_t (*)())(uint32_t)(uintptr_t)a0)(a1 + 1)));
+    return ((uint32_t (*)())(uint32_t)(uintptr_t)a0)(a1 + 1);
 }
 -- signature
 int32_t (void * a0, uint32_t a1)

@@ -428,7 +428,8 @@ int find_pair(int *p, int n, int target) {
                 v9 = (uint64_t)(uint32_t)v9 + 4;
                 uint8_t v14 = v13 + v10 == target;
                 if (v14 != 0) {
-                    return v12 + v7 * n;
+                    int32_t v15 = v12 + v7 * n;
+                    return v15;
                 }
                 ++v12;
                 --v11;

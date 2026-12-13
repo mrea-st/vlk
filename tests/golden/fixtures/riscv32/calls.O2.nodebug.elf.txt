@@ -209,7 +209,7 @@ int32_t is_even(uint32_t a0) {
     if (a0 == 0) {
         return 1;
     }
-    return ((int32_t)(is_odd((uint64_t)a0 - 1)));
+    return is_odd((uint64_t)a0 - 1);
 }
 -- signature
 int32_t (uint32_t a0)
@@ -247,11 +247,11 @@ fn sum9 @ 0x11262 (size 20)
 == 0x11276 call_sum9
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x11276 */
-int32_t call_sum9(int32_t a0) {
+int32_t call_sum9(int64_t a0) {
     return sum9((uint32_t)a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 -- signature
-int32_t (int32_t a0)
+int32_t (int64_t a0)
 -- references
 
 -- ir

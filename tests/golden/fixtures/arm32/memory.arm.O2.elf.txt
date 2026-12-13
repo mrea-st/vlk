@@ -154,7 +154,7 @@ fn fill_bytes @ 0x201ac (size 12)
 uint32_t string_length(char *s) {
     uint64_t v2;
 
-    return ((int32_t)(grid_get((uint32_t)(uintptr_t)s, v2)));
+    return grid_get((uint32_t)(uintptr_t)s, v2);
 }
 -- signature
 uint32_t (char * s)

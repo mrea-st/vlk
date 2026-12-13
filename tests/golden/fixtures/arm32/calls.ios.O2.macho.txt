@@ -125,10 +125,10 @@ int32_t apply_table(uint32_t a0, int32_t a1) {
             v4 = a1;
         }
         if (v5 == v6) {
-            return ((int32_t)(square((uint32_t)v4)));
+            return square((uint32_t)v4);
         }
     }
-    return ((int32_t)(twice((uint32_t)a1)));
+    return twice((uint32_t)a1);
 }
 -- signature
 int32_t (uint32_t a0, int32_t a1)
@@ -298,7 +298,7 @@ int32_t is_odd(uint32_t a0) {
     if (v1 == v2) {
         return 0;
     }
-    return ((int32_t)(is_even(a0)));
+    return is_even(a0);
 }
 -- signature
 int32_t (uint32_t a0)
@@ -334,7 +334,7 @@ int32_t is_even(uint32_t a0) {
     if (v1 == v2) {
         return 1;
     }
-    return ((int32_t)(is_odd(a0)));
+    return is_odd(a0);
 }
 -- signature
 int32_t (uint32_t a0)

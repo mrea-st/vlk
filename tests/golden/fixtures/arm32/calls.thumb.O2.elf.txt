@@ -90,9 +90,9 @@ int apply_table(unsigned int index, int x) {
     int32_t v5 = index - v3;
     int32_t v7 = x;
     if (index != v3 && v5 == 1) {
-        return ((int32_t)(square((uint32_t)v7)));
+        return square((uint32_t)v7);
     }
-    return ((int32_t)(twice((uint32_t)v7)));
+    return twice((uint32_t)v7);
 }
 -- signature
 int (unsigned int index, int x)
@@ -261,7 +261,7 @@ int is_odd(int n) {
         n = 0;
     }
     if (v1 != v2) {
-        return ((int32_t)(is_even((uint32_t)n - 1)));
+        return is_even((uint32_t)n - 1);
     }
     return n;
 }
@@ -297,7 +297,7 @@ int is_even(int n) {
         n = 1;
     }
     if (v1 != v2) {
-        return ((int32_t)(is_odd((uint32_t)n - 1)));
+        return is_odd((uint32_t)n - 1);
     }
     return n;
 }

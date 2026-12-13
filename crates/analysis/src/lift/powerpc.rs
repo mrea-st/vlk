@@ -509,7 +509,7 @@ impl<'a> Lifter<'a> {
 
     fn ret(&self) -> Stmt {
         Stmt::Ret {
-            value: Expr::reg(vlk_arch::arch::RETURN, 64),
+            value: Expr::reg(vlk_arch::arch::RETURN, if self.wide { 64 } else { 32 }),
             at: None,
         }
     }

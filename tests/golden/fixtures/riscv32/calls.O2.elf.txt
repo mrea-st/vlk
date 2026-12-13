@@ -209,7 +209,7 @@ int is_even(int n) {
     if (n == 0) {
         return 1;
     }
-    return ((int32_t)(is_odd((uint64_t)(uint32_t)n - 1)));
+    return is_odd((uint64_t)(uint32_t)n - 1);
 }
 -- signature
 int (int n)

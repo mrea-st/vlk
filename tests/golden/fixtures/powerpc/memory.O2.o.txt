@@ -68,15 +68,14 @@ fn copy_bytes @ 0x10000 (size 36)
 == 0x10024 fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10024 */
-int64_t fill_bytes(void *dst, int c, size_t n) {
+int32_t fill_bytes(void *dst, int c, size_t n) {
     if ((uint32_t)n == 0) {
-        return (uintptr_t)dst;
+        return (uint32_t)(uintptr_t)dst;
     }
-    dst = (void *)(uintptr_t)((uint32_t)((uint64_t)memset(dst, (uint32_t)c, (uint32_t)n)));
-    return (uintptr_t)dst;
+    return (uint32_t)(uintptr_t)((void *)(uintptr_t)((uint32_t)((uint64_t)memset(dst, (uint32_t)c, (uint32_t)n))));
 }
 -- signature
-int64_t (void * a0, int a1, size_t a2)
+int32_t (void * a0, int a1, size_t a2)
 -- references
 
 -- ir
@@ -187,14 +186,14 @@ fn read_volatile @ 0x10110 (size 16)
 == 0x10120 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10120 */
-int64_t swap_ints(int64_t a0, int32_t a1) {
+int32_t swap_ints(int32_t a0, int32_t a1) {
     int32_t v1 = *(uint32_t *)((uint32_t)a0);
     *(uint32_t *)((uint32_t)a0) = *(uint32_t *)((uint32_t)a1);
     *(uint32_t *)((uint32_t)a1) = v1;
     return a0;
 }
 -- signature
-int64_t (int64_t a0, int32_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir

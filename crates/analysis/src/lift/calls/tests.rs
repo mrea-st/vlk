@@ -166,7 +166,7 @@ fn a_jump_to_a_function_ends_as_the_function_does() {
         matches!(
             &stmts[2],
             Stmt::Ret {
-                value: Expr::Reg { width: 64, .. },
+                value: Expr::Reg { width: 32, .. },
                 ..
             }
         ),

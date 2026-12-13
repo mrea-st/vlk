@@ -499,8 +499,7 @@ fn ldiv10 @ 0x100105f8 (size 40)
 -- decompile
 /* vlk pseudo-C: __LongThunk___moddi3 @ 0x10010620 */
 int32_t __LongThunk___moddi3(void) {
-    int32_t v1 = (uint32_t)(sub_0());
-    return v1;
+    return sub_0();
 }
 -- signature
 int32_t ()
@@ -518,8 +517,7 @@ fn __LongThunk___moddi3 @ 0x10010620 (size 16)
 -- decompile
 /* vlk pseudo-C: __LongThunk___divdi3 @ 0x10010630 */
 int32_t __LongThunk___divdi3(void) {
-    int32_t v1 = (uint32_t)(sub_0());
-    return v1;
+    return sub_0();
 }
 -- signature
 int32_t ()

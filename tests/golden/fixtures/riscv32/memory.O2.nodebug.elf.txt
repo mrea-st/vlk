@@ -51,7 +51,7 @@ fn copy_bytes @ 0x111ac (size 22)
 == 0x111c2 fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x111c2 */
-int64_t fill_bytes(int64_t a0, int64_t a1, int32_t a2) {
+int32_t fill_bytes(int32_t a0, int64_t a1, int32_t a2) {
     if (a2 == 0) {
         return a0;
     }
@@ -59,7 +59,7 @@ int64_t fill_bytes(int64_t a0, int64_t a1, int32_t a2) {
     }
 }
 -- signature
-int64_t (int64_t a0, int64_t a1, int32_t a2)
+int32_t (int32_t a0, int64_t a1, int32_t a2)
 -- references
 
 -- ir
@@ -170,14 +170,14 @@ fn read_volatile @ 0x11206 (size 8)
 == 0x1120e swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x1120e */
-int64_t swap_ints(int64_t a0, int32_t a1) {
+int32_t swap_ints(int32_t a0, int32_t a1) {
     int32_t v1 = *(uint32_t *)((uint32_t)a0);
     *(uint32_t *)((uint32_t)a0) = *(uint32_t *)((uint32_t)a1);
     *(uint32_t *)((uint32_t)a1) = v1;
     return a0;
 }
 -- signature
-int64_t (int64_t a0, int32_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir

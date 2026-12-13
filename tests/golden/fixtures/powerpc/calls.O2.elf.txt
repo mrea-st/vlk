@@ -243,7 +243,7 @@ int is_odd(int n) {
     if (n == 0) {
         return 0;
     }
-    return ((int32_t)(is_even((uint32_t)n - 1)));
+    return is_even((uint32_t)n - 1);
 }
 -- signature
 int (int n)
@@ -270,7 +270,7 @@ int is_even(int n) {
     if (n == 0) {
         return 1;
     }
-    return ((int32_t)(is_odd((uint32_t)n - 1)));
+    return is_odd((uint32_t)n - 1);
 }
 -- signature
 int (int n)

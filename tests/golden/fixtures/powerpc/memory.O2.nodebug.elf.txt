@@ -70,15 +70,14 @@ fn copy_bytes @ 0x100101e4 (size 36)
 == 0x10010208 fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10010208 */
-int64_t fill_bytes(int64_t a0, int64_t a1, int32_t a2) {
+int32_t fill_bytes(int32_t a0, int64_t a1, int32_t a2) {
     if (a2 == 0) {
         return a0;
     }
-    a0 = (uint32_t)(__LongThunk_memset());
-    return a0;
+    return __LongThunk_memset();
 }
 -- signature
-int64_t (int64_t a0, int64_t a1, int32_t a2)
+int32_t (int32_t a0, int64_t a1, int32_t a2)
 -- references
 
 -- ir
@@ -189,14 +188,14 @@ fn read_volatile @ 0x100102f4 (size 16)
 == 0x10010304 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10010304 */
-int64_t swap_ints(int64_t a0, int32_t a1) {
+int32_t swap_ints(int32_t a0, int32_t a1) {
     int32_t v1 = *(uint32_t *)((uint32_t)a0);
     *(uint32_t *)((uint32_t)a0) = *(uint32_t *)((uint32_t)a1);
     *(uint32_t *)((uint32_t)a1) = v1;
     return a0;
 }
 -- signature
-int64_t (int64_t a0, int32_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir
@@ -213,8 +212,7 @@ fn swap_ints @ 0x10010304 (size 20)
 -- decompile
 /* vlk pseudo-C: __LongThunk_memset @ 0x10010318 */
 int32_t __LongThunk_memset(void) {
-    int32_t v1 = (uint32_t)(sub_0());
-    return v1;
+    return sub_0();
 }
 -- signature
 int32_t ()
@@ -232,8 +230,7 @@ fn __LongThunk_memset @ 0x10010318 (size 16)
 -- decompile
 /* vlk pseudo-C: __LongThunk_strlen @ 0x10010328 */
 int32_t __LongThunk_strlen(void) {
-    int32_t v1 = (uint32_t)(sub_0());
-    return v1;
+    return sub_0();
 }
 -- signature
 int32_t ()

@@ -17,20 +17,20 @@
 == 0x111f0 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x111f0 */
-int64_t abi_pair_adjust(uint64_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+int32_t abi_pair_adjust(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     uint32_t v1 = *(uint32_t *)(a1);
     int32_t v2 = *(uint32_t *)(a1 + 8);
     uint32_t v3 = *(uint32_t *)(a1 + 4);
     int32_t v4 = *(uint32_t *)(a1 + 12);
     uint32_t v6 = a2 + v1;
-    *(uint32_t *)((uint32_t)a0) = v6;
-    *(uint32_t *)((a0 + 4) & 0xffffffff) = (v6 < v1) + (v3 + a3);
-    *(uint32_t *)((a0 + 8) & 0xffffffff) = v2 ^ a2;
-    *(uint32_t *)((a0 + 12) & 0xffffffff) = v4 ^ a3;
+    *(uint32_t *)(a0) = v6;
+    *(uint32_t *)(a0 + 4) = (v6 < v1) + (v3 + a3);
+    *(uint32_t *)(a0 + 8) = v2 ^ a2;
+    *(uint32_t *)(a0 + 12) = v4 ^ a3;
     return a0;
 }
 -- signature
-int64_t (uint64_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 -- references
 
 -- ir
@@ -52,16 +52,16 @@ fn abi_pair_adjust @ 0x111f0 (size 34)
 == 0x11212 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x11212 */
-int64_t abi_mixed_adjust(uint64_t a0, uint32_t a1, int32_t a2, int32_t a3, double a4) {
+int32_t abi_mixed_adjust(uint32_t a0, uint32_t a1, int32_t a2, int32_t a3, double a4) {
     int32_t v2 = *(uint32_t *)(a1 + 8);
     int32_t v3 = *(uint32_t *)(a1 + 12);
-    *(uint64_t *)((uint32_t)a0) = ((union { double value; uint64_t bits; }){ .value = a4 + *(double *)(a1) }).bits;
-    *(uint32_t *)((a0 + 8) & 0xffffffff) = a2 ^ v2;
-    *(uint32_t *)((a0 + 12) & 0xffffffff) = v3 ^ a3;
+    *(uint64_t *)(a0) = ((union { double value; uint64_t bits; }){ .value = a4 + *(double *)(a1) }).bits;
+    *(uint32_t *)(a0 + 8) = a2 ^ v2;
+    *(uint32_t *)(a0 + 12) = v3 ^ a3;
     return a0;
 }
 -- signature
-int64_t (uint64_t a0, uint32_t a1, int32_t a2, int32_t a3, double a4)
+int32_t (uint32_t a0, uint32_t a1, int32_t a2, int32_t a3, double a4)
 -- references
 
 -- ir
@@ -79,11 +79,11 @@ fn abi_mixed_adjust @ 0x11212 (size 22)
 == 0x11228 abi_hfa1_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x11228 */
-int64_t abi_hfa1_adjust(int64_t a0, double a1, double a2) {
+int32_t abi_hfa1_adjust(int32_t a0, double a1, double a2) {
     return a0;
 }
 -- signature
-int64_t (int64_t a0, double a1, double a2)
+int32_t (int32_t a0, double a1, double a2)
 -- references
 
 -- ir
@@ -96,11 +96,11 @@ fn abi_hfa1_adjust @ 0x11228 (size 6)
 == 0x1122e abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x1122e */
-int64_t abi_hfa2_adjust(int64_t a0, float a1, double a2, double a3) {
+int32_t abi_hfa2_adjust(int32_t a0, float a1, double a2, double a3) {
     return a0;
 }
 -- signature
-int64_t (int64_t a0, float a1, double a2, double a3)
+int32_t (int32_t a0, float a1, double a2, double a3)
 -- references
 
 -- ir
@@ -113,23 +113,23 @@ fn abi_hfa2_adjust @ 0x1122e (size 6)
 == 0x11234 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x11234 */
-int64_t abi_hfa3_adjust(uint64_t a0, uint32_t a1, double a2) {
+int32_t abi_hfa3_adjust(uint32_t a0, uint32_t a1, double a2) {
     *(uint64_t *)(a1 + 16) = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)(a1 + 16) }).bits;
     int32_t v3 = *(uint32_t *)(a1 + 4);
     int32_t v4 = *(uint32_t *)(a1 + 8);
     int32_t v5 = *(uint32_t *)(a1 + 12);
     int32_t v6 = *(uint32_t *)(a1 + 16);
     int32_t v7 = *(uint32_t *)(a1 + 20);
-    *(uint32_t *)((uint32_t)a0) = *(uint32_t *)(a1);
-    *(uint32_t *)((a0 + 4) & 0xffffffff) = v3;
-    *(uint32_t *)((a0 + 8) & 0xffffffff) = v4;
-    *(uint32_t *)((a0 + 12) & 0xffffffff) = v5;
-    *(uint32_t *)((a0 + 16) & 0xffffffff) = v6;
-    *(uint32_t *)((a0 + 20) & 0xffffffff) = v7;
+    *(uint32_t *)(a0) = *(uint32_t *)(a1);
+    *(uint32_t *)(a0 + 4) = v3;
+    *(uint32_t *)(a0 + 8) = v4;
+    *(uint32_t *)(a0 + 12) = v5;
+    *(uint32_t *)(a0 + 16) = v6;
+    *(uint32_t *)(a0 + 20) = v7;
     return a0;
 }
 -- signature
-int64_t (uint64_t a0, uint32_t a1, double a2)
+int32_t (uint32_t a0, uint32_t a1, double a2)
 -- references
 
 -- ir
@@ -154,7 +154,7 @@ fn abi_hfa3_adjust @ 0x11234 (size 38)
 == 0x1125a abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x1125a */
-int64_t abi_hfa4_adjust(uint64_t a0, uint32_t a1, double a2) {
+int32_t abi_hfa4_adjust(uint32_t a0, uint32_t a1, double a2) {
     int32_t v2 = *(uint32_t *)(a1);
     int32_t v3 = *(uint32_t *)(a1 + 4);
     int32_t v4 = *(uint32_t *)(a1 + 8);
@@ -164,18 +164,18 @@ int64_t abi_hfa4_adjust(uint64_t a0, uint32_t a1, double a2) {
     *(uint64_t *)(a1 + 24) = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)(a1 + 24) }).bits;
     int32_t v8 = *(uint32_t *)(a1 + 24);
     int32_t v9 = *(uint32_t *)(a1 + 28);
-    *(uint32_t *)((uint32_t)a0) = v2;
-    *(uint32_t *)((a0 + 4) & 0xffffffff) = v3;
-    *(uint32_t *)((a0 + 8) & 0xffffffff) = v4;
-    *(uint32_t *)((a0 + 12) & 0xffffffff) = v5;
-    *(uint32_t *)((a0 + 16) & 0xffffffff) = v6;
-    *(uint32_t *)((a0 + 20) & 0xffffffff) = v7;
-    *(uint32_t *)((a0 + 24) & 0xffffffff) = v8;
-    *(uint32_t *)((a0 + 28) & 0xffffffff) = v9;
+    *(uint32_t *)(a0) = v2;
+    *(uint32_t *)(a0 + 4) = v3;
+    *(uint32_t *)(a0 + 8) = v4;
+    *(uint32_t *)(a0 + 12) = v5;
+    *(uint32_t *)(a0 + 16) = v6;
+    *(uint32_t *)(a0 + 20) = v7;
+    *(uint32_t *)(a0 + 24) = v8;
+    *(uint32_t *)(a0 + 28) = v9;
     return a0;
 }
 -- signature
-int64_t (uint64_t a0, uint32_t a1, double a2)
+int32_t (uint32_t a0, uint32_t a1, double a2)
 -- references
 
 -- ir
@@ -333,22 +333,22 @@ fn abi_exhaust_seven @ 0x11378 (size 312)
 == 0x114b0 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x114b0 */
-int64_t abi_indirect_make(uint64_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+int32_t abi_indirect_make(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     uint32_t v1 = *(uint32_t *)(a1);
     uint32_t v2 = *(uint32_t *)(a1 + 4);
     uint32_t v3 = *(uint32_t *)(a1 + 8);
     uint32_t v4 = *(uint32_t *)(a1 + 12);
     uint32_t v5 = v1 + a2;
-    *(uint32_t *)((uint32_t)a0) = v5;
-    *(uint32_t *)((a0 + 4) & 0xffffffff) = v2 + a3 + (v5 < v1);
-    *(uint32_t *)((a0 + 8) & 0xffffffff) = v3 ^ a2;
-    *(uint32_t *)((a0 + 12) & 0xffffffff) = a3 ^ v4;
-    *(uint32_t *)((a0 + 16) & 0xffffffff) = v1 - v3;
-    *(uint32_t *)((a0 + 20) & 0xffffffff) = v2 - v4 - (v1 < v3);
+    *(uint32_t *)(a0) = v5;
+    *(uint32_t *)(a0 + 4) = v2 + a3 + (v5 < v1);
+    *(uint32_t *)(a0 + 8) = v3 ^ a2;
+    *(uint32_t *)(a0 + 12) = a3 ^ v4;
+    *(uint32_t *)(a0 + 16) = v1 - v3;
+    *(uint32_t *)(a0 + 20) = v2 - v4 - (v1 < v3);
     return a0;
 }
 -- signature
-int64_t (uint64_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 -- references
 
 -- ir

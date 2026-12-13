@@ -831,7 +831,10 @@ impl<'a> Lifter<'a> {
                         self.out.stmts.extend([
                             bare(CallKind::Tail, self.image, None),
                             Stmt::Ret {
-                                value: Expr::reg(vlk_arch::arch::RETURN, 64),
+                                value: Expr::reg(
+                                    vlk_arch::arch::RETURN,
+                                    if self.narrow() { 32 } else { 64 },
+                                ),
                                 at: None,
                             },
                         ]);
@@ -860,7 +863,10 @@ impl<'a> Lifter<'a> {
                 if rd == 0 {
                     if slot(rs1) == Some(RA) && imm == 0 {
                         self.out.stmts.push(Stmt::Ret {
-                            value: Expr::reg(vlk_arch::arch::RETURN, 64),
+                            value: Expr::reg(
+                                vlk_arch::arch::RETURN,
+                                if self.narrow() { 32 } else { 64 },
+                            ),
                             at: None,
                         });
                     } else if let Some(target) = known {

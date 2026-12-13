@@ -29,7 +29,7 @@ uint64_t sub_113de();
 -- decompile
 /* vlk pseudo-C: l3 @ 0x1126c */
 int32_t l3(int64_t a0, int64_t a1) {
-    return ((int32_t)(sub_11274((uint32_t)a0, (uint32_t)a1, 3, 0)));
+    return sub_11274((uint32_t)a0, (uint32_t)a1, 3, 0);
 }
 -- signature
 int32_t (int64_t a0, int64_t a1)
@@ -47,7 +47,7 @@ fn l3 @ 0x1126c (size 18)
 -- decompile
 /* vlk pseudo-C: l10 @ 0x1127e */
 int32_t l10(int64_t a0, int64_t a1) {
-    return ((int32_t)(sub_11286((uint32_t)a0, (uint32_t)a1, 10, 0)));
+    return sub_11286((uint32_t)a0, (uint32_t)a1, 10, 0);
 }
 -- signature
 int32_t (int64_t a0, int64_t a1)
@@ -276,7 +276,7 @@ fn pdiv16l @ 0x113bc (size 26)
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x113d6 */
 int32_t lmod10x(int64_t a0, int64_t a1) {
-    return ((int32_t)(sub_113de((uint32_t)a0, (uint32_t)a1, 10, 0)));
+    return sub_113de((uint32_t)a0, (uint32_t)a1, 10, 0);
 }
 -- signature
 int32_t (int64_t a0, int64_t a1)

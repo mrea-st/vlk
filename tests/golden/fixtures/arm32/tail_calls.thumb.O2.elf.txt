@@ -29,7 +29,7 @@ fn tail_one @ 0x200f4 (size 16)
 -- decompile
 /* vlk pseudo-C: tail_two @ 0x20104 */
 int tail_two(int x) {
-    return ((int32_t)(tail_one((uint32_t)x + 2)));
+    return tail_one((uint32_t)x + 2);
 }
 -- signature
 int (int x)
