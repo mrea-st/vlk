@@ -70,6 +70,9 @@ pub struct Base {
     names: FxHashMap<u64, String>,
     repeated: FxHashSet<String>,
     bindings: FxHashMap<u64, (String, i64)>,
+    /// Named data of a known size and no known type: the places inside one
+    /// are its parts.
+    extents: BTreeMap<u64, u64>,
 }
 
 /// The data one function names. `types`, `sizes` and `names` hold what the
@@ -142,6 +145,16 @@ impl Base {
                 .iter()
                 .map(|(address, variable)| (**address, variable.header.clone()))
                 .collect(),
+            extents: symbols
+                .data_sizes
+                .iter()
+                .filter(|(address, size)| {
+                    names.contains_key(address)
+                        && !variables.iter().any(|(typed, _)| *typed == *address)
+                        && address.checked_add(**size).is_some()
+                })
+                .map(|(address, size)| (*address, *size))
+                .collect(),
             names,
             repeated,
             bindings: symbols
@@ -193,6 +206,19 @@ impl<'shared> Globals<'shared> {
             .copied()
     }
 
+    /// The start of the untyped named datum that holds all of `view` at
+    /// `address`, when that is not its start and has no name of its own.
+    fn part_of(&self, address: u64, view: View) -> Option<u64> {
+        let (start, size) = self.base.extents.range(..=address).next_back()?;
+        (*start != address
+            && self.name(&address).is_none()
+            && !self.types.contains_key(start)
+            && address
+                .checked_add(view.width())
+                .is_some_and(|end| end <= start + size))
+        .then_some(*start)
+    }
+
     pub(super) fn pointer(&self, address: u64, view: View) -> String {
         if let Some(ty) = self.target(address)
             && match view {
@@ -217,15 +243,50 @@ impl<'shared> Globals<'shared> {
             return view_pointer(&pointer, "", view.ty(), offset);
         }
         let key = (address, view.key());
+        let part_of = self.part_of(address, view);
         let mut used = self.used.borrow_mut();
         if let Some(global) = used.views.get(&key) {
             return format!("(&{})", global.name);
+        }
+        // The datum a part belongs to is named, for the part to be written
+        // as a place in it.
+        if let Some(start) = part_of
+            && !used.view_names.contains_key(&start)
+            && let Some(base) = self.name(&start).cloned()
+        {
+            let name = if self.base.repeated.contains(&base) || used.names.contains(&base) {
+                format!("{base}_{start:x}")
+            } else {
+                base
+            };
+            let name = super::vacant_name(&name, &mut used.names);
+            used.view_names.insert(start, name);
         }
         let base = self
             .name(&address)
             .cloned()
             .unwrap_or_else(|| format!("g_{address:x}"));
         let mut name = base.clone();
+        let viewed = used
+            .views
+            .range((address, 0)..=(address, u8::MAX))
+            .next()
+            .is_some();
+        if let Some(name_at_address) = used.view_names.get(&address)
+            && !viewed
+        {
+            // Named for the parts read before it; the name is already vacant.
+            let name = name_at_address.clone();
+            used.views.insert(
+                key,
+                Global {
+                    name: name.clone(),
+                    view,
+                    array: false,
+                },
+            );
+            return format!("(&{name})");
+        }
         if let Some(name_at_address) = used.view_names.get(&address) {
             name = format!("{name_at_address}_{}", view.suffix());
         } else if self.base.repeated.contains(&base) || used.names.contains(&name) {
@@ -433,25 +494,56 @@ impl<'shared> Globals<'shared> {
 
     pub(super) fn finish(&self, body: &str, code: &mut String) -> String {
         let used = self.used.borrow();
-        let mut groups: Vec<Vec<(u64, &Global)>> = Vec::new();
-        let mut end = 0;
-        for ((address, _), global) in &used.views {
-            if !super::function::code_mentions(body, &global.name) {
-                continue;
+        // Views that overlap form one group, and so do the parts of a named
+        // datum with its start: the group's base.
+        let mentioned = || {
+            used.views
+                .iter()
+                .filter(|(_, global)| super::function::code_mentions(body, &global.name))
+        };
+        let datum_of = |address: u64, view: View| {
+            self.part_of(address, view)
+                .filter(|start| used.view_names.contains_key(start))
+                .or_else(|| self.base.extents.contains_key(&address).then_some(address))
+        };
+        // Only a datum read as one array keeps its parts together: other
+        // parts read as themselves, without a cast each.
+        let mut layouts: FxHashMap<u64, Option<u8>> = FxHashMap::default();
+        for ((address, _), global) in mentioned() {
+            if let Some(start) = datum_of(*address, global.view) {
+                let key = (address - start)
+                    .is_multiple_of(global.view.width())
+                    .then_some(global.view.key());
+                layouts
+                    .entry(start)
+                    .and_modify(|layout| {
+                        if *layout != key {
+                            *layout = None;
+                        }
+                    })
+                    .or_insert(key);
             }
-            if groups.is_empty()
-                || (*address >= end
-                    && groups
+        }
+        let mut groups: Vec<(u64, Vec<(u64, &Global)>)> = Vec::new();
+        let mut end = 0;
+        for ((address, _), global) in mentioned() {
+            let datum = datum_of(*address, global.view)
+                .filter(|start| layouts.get(start).is_some_and(Option::is_some));
+            let joins = groups.last().is_some_and(|(base, group)| {
+                datum == Some(*base)
+                    || *address < end
+                    || group
                         .last()
-                        .and_then(|group| group.last())
-                        .is_none_or(|(previous, _)| previous != address))
-            {
-                groups.push(Vec::new());
+                        .is_some_and(|(previous, _)| previous == address)
+            });
+            if !joins {
+                groups.push((datum.unwrap_or(*address), Vec::new()));
             }
             end = end.max(address.saturating_add(global.view.width()));
             groups
                 .last_mut()
                 .expect("a group was just inserted")
+                .1
                 .push((*address, global));
         }
         let mut declarations = self.object_declarations(body);
@@ -459,8 +551,8 @@ impl<'shared> Globals<'shared> {
         for name in used.objects.values() {
             replacements.insert(format!("*(&{name})"), name.clone());
         }
-        for group in groups {
-            let (base, first) = group[0];
+        for (base, group) in groups {
+            let (_, first) = group[0];
             let mut primary = first;
             let mut extent = 0;
             let mut array = false;
@@ -471,12 +563,19 @@ impl<'shared> Globals<'shared> {
                 extent = extent.max((address - base).saturating_add(global.view.width()));
                 array |= global.array;
             }
-            let ty = if extent > primary.view.width() {
+            // A datum read in one width at whole steps is an array of it.
+            let elements = self.base.extents.contains_key(&base)
+                && group.iter().any(|(address, _)| *address != base)
+                && group.iter().all(|(address, global)| {
+                    global.view.key() == primary.view.key()
+                        && (address - base).is_multiple_of(primary.view.width())
+                });
+            let ty = if extent > primary.view.width() && !elements {
                 "uint8_t"
             } else {
                 primary.view.ty()
             };
-            array |= extent > primary.view.width();
+            array |= extent > primary.view.width() || elements;
             let name = &used.view_names[&base];
             let pointer = if array {
                 name.clone()
@@ -485,6 +584,21 @@ impl<'shared> Globals<'shared> {
             };
             for (address, global) in &group {
                 let offset = address - base;
+                if elements {
+                    let index = offset / primary.view.width();
+                    let element_pointer = if index == 0 {
+                        name.clone()
+                    } else {
+                        format!("({name} + {index})")
+                    };
+                    replacements.insert(format!("*(&{})", global.name), format!("{name}[{index}]"));
+                    replacements.insert(format!("(&{})", global.name), element_pointer.clone());
+                    if global.array {
+                        replacements.insert(global.name.clone(), element_pointer.clone());
+                    }
+                    replacements.insert(format!("{}[", global.name), format!("{element_pointer}["));
+                    continue;
+                }
                 let view_pointer = view_pointer(&pointer, ty, global.view.ty(), offset);
                 if !array && offset == 0 && global.view.ty() == ty {
                     replacements.insert(format!("*(&{})", global.name), name.clone());

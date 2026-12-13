@@ -385,3 +385,43 @@ fn global_elements_and_members_are_named() {
         }
     }
 }
+
+/// Without debug information, the symbol table still gives a datum's size: words
+/// read inside it at whole steps of one width are elements of it, whether the
+/// object defines it or another module does.
+#[test]
+fn places_inside_a_sized_symbol_are_its_elements() {
+    let directory = common::root().join("target/symbol-elements");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("symbols.c");
+    let object = directory.join("symbols.o");
+    fs::write(
+        &source,
+        "int table[4];\nextern int outside[4];\n\
+         int get(void) { return table[0] + table[1] + outside[2]; }\n\
+         void put(int v) { table[3] = v; }\n",
+    )
+    .unwrap();
+    let compiled = Command::new("clang")
+        .args(["--target=x86_64-linux-gnu", "-O2", "-fno-pic", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !compiled.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test("no compiler for x86-64 Linux on PATH");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap();
+    for (function, expected) in [
+        ("get", &["table[0]", "table[1]", "outside[2]"][..]),
+        ("put", &["table[3] = a0;"]),
+    ] {
+        let address = binary.find(function).unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        for text in expected {
+            assert!(code.contains(text), "{function}:\n{code}");
+        }
+        assert!(code.contains("extern uint32_t table[];"), "{function}:\n{code}");
+    }
+}

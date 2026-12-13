@@ -159,7 +159,7 @@ pub fn load(
     } = branch_relocations(&file, &bases, bytes, &mut sections);
     relocations.extend(plt::local_branches(&file));
 
-    let mut data_symbols = data_symbols(&file, &bases);
+    let (mut data_symbols, mut data_sizes) = data_symbols(&file, &bases);
     if let Some((first, _)) = externals.named.first() {
         sections.push(Section {
             name: ".extern".to_owned(),
@@ -172,8 +172,10 @@ pub fn load(
             read_only: false,
         });
     }
+    // Each place is the symbol's alone, as far as the next.
     for (place, name) in &externals.named {
         data_symbols.entry(*place).or_insert_with(|| name.clone());
+        data_sizes.entry(*place).or_insert(externals.size);
     }
 
     let arm = isa_of(file.architecture()) == Isa::Arm32;
@@ -243,6 +245,7 @@ pub fn load(
         load_segments,
         functions,
         data_symbols,
+        data_sizes,
         objc_selectors: BTreeMap::new(),
         fragments: BTreeMap::new(),
         call_declarations: Default::default(),
@@ -706,22 +709,26 @@ fn x86_branch_address(
     Some(base.wrapping_add(offset.saturating_sub(1)))
 }
 
+/// The named data, and the size of each the symbol table gives one.
 fn data_symbols(
     file: &ObjFile,
     bases: &FxHashMap<object::SectionIndex, u64>,
-) -> BTreeMap<u64, String> {
+) -> (BTreeMap<u64, String>, BTreeMap<u64, u64>) {
     let mut data_symbols = BTreeMap::new();
+    let mut sizes = BTreeMap::new();
     for sym in file.symbols().chain(file.dynamic_symbols()) {
         if sym.kind() == object::SymbolKind::Data
             && !sym.is_undefined()
             && let Some(name) = symbol_name(&sym)
         {
-            data_symbols
-                .entry(relocate::symbol_address(&sym, bases))
-                .or_insert(name);
+            let address = relocate::symbol_address(&sym, bases);
+            data_symbols.entry(address).or_insert(name);
+            if sym.size() != 0 {
+                sizes.entry(address).or_insert(sym.size());
+            }
         }
     }
-    data_symbols
+    (data_symbols, sizes)
 }
 
 /// Finds the instruction set mode of the code at each address of a 32-bit ARM

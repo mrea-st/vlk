@@ -134,6 +134,7 @@ pub fn callee_names(program: &Program) -> Symbols {
                     .filter(|(address, _)| !image.data_symbols.contains_key(address)),
             )
             .collect(),
+        data_sizes: image.data_sizes.clone(),
         ..Symbols::default()
     };
     super::super::classes::name_tables(image, &mut symbols);

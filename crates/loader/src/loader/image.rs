@@ -210,6 +210,8 @@ pub struct Image {
     pub load_segments: Vec<Section>,
     pub functions: BTreeMap<u64, Function>,
     pub data_symbols: BTreeMap<u64, String>,
+    /// The size of each named datum whose size is known.
+    pub data_sizes: BTreeMap<u64, u64>,
     pub objc_selectors: BTreeMap<u64, String>,
     /// Code split off a function, such as its cold part, by start and size:
     /// it belongs to the functions that branch into it.
@@ -387,6 +389,7 @@ impl Image {
             bytes: code,
             functions: BTreeMap::new(),
             data_symbols: BTreeMap::new(),
+            data_sizes: BTreeMap::new(),
             objc_selectors: BTreeMap::new(),
             fragments: BTreeMap::new(),
             call_declarations: Default::default(),
