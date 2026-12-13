@@ -67,6 +67,23 @@ fn copied_fields(instruction: &Instruction) -> u8 {
     }
 }
 
+/// Whether a division of `dividend` by `divisor` overflows: the divisor is
+/// zero, or, for a signed division whose least value is `least`, the
+/// dividend is that value and the divisor is -1.
+fn divide_overflow(dividend: Expr, divisor: Expr, least: Option<u64>) -> Expr {
+    let by_zero = Expr::truth(Cond::Eq, divisor.clone(), Expr::constant(0));
+    let Some(least) = least else {
+        return by_zero;
+    };
+    let ones = least | (least - 1);
+    let negated = Expr::bin(
+        BinOp::And,
+        Expr::truth(Cond::Eq, dividend, Expr::constant(least)),
+        Expr::truth(Cond::Eq, divisor, Expr::constant(ones)),
+    );
+    Expr::bin(BinOp::Or, by_zero, negated)
+}
+
 fn low(value: Expr) -> Expr {
     match value {
         Expr::Const(value) => Expr::constant(value & WORD),
@@ -726,16 +743,15 @@ impl<'a> Lifter<'a> {
             Arith::Divide
             | Arith::DivideUnsigned
             | Arith::DivideDouble
-            | Arith::DivideDoubleUnsigned
-                if instruction.overflow() =>
-            {
-                self.unsupported(instruction, 0, vec![slot(rt), SO, condition(0)]);
-                return;
-            }
-            Arith::Divide
-            | Arith::DivideUnsigned
-            | Arith::DivideDouble
             | Arith::DivideDoubleUnsigned => {
+                let overflowed = instruction.overflow().then(|| match op {
+                    Arith::Divide => {
+                        divide_overflow(Self::word(ra), Self::word(rb), Some(0x8000_0000))
+                    }
+                    Arith::DivideUnsigned => divide_overflow(Self::word(ra), Self::word(rb), None),
+                    Arith::DivideDouble => divide_overflow(a.clone(), b.clone(), Some(1 << 63)),
+                    _ => divide_overflow(a.clone(), b.clone(), None),
+                });
                 let value = match op {
                     // The quotient of words fills the low word; the high
                     // word is the sign of a signed one.
@@ -746,7 +762,7 @@ impl<'a> Lifter<'a> {
                     Arith::DivideDouble => Expr::bin(BinOp::DivS, a, b),
                     _ => Expr::bin(BinOp::DivU, a, b),
                 };
-                self.finish(rt, value, None, None, instruction);
+                self.finish(rt, value, None, overflowed, instruction);
                 return;
             }
         };
@@ -907,12 +923,19 @@ impl<'a> Lifter<'a> {
                 None,
                 None,
             ),
-            Arith::Divide | Arith::DivideUnsigned if instruction.overflow() => {
-                self.unsupported(instruction, 0, vec![slot(rt), SO, condition(0)]);
+            Arith::Divide | Arith::DivideUnsigned => {
+                let least = (op == Arith::Divide).then_some(0x8000_0000);
+                let overflowed = instruction
+                    .overflow()
+                    .then(|| divide_overflow(a.clone(), b.clone(), least));
+                let divide = if op == Arith::Divide {
+                    BinOp::DivS
+                } else {
+                    BinOp::DivU
+                };
+                self.finish(rt, Expr::bin(divide, a, b), None, overflowed, instruction);
                 return;
             }
-            Arith::Divide => (Expr::bin(BinOp::DivS, a, b), None, None),
-            Arith::DivideUnsigned => (Expr::bin(BinOp::DivU, a, b), None, None),
             Arith::MultiplyLowDouble
             | Arith::MultiplyHighDouble
             | Arith::MultiplyHighDoubleUnsigned

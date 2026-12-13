@@ -178,6 +178,85 @@ fn a_carry_goes_from_one_addition_to_the_next() {
 }
 
 #[test]
+fn a_division_that_records_overflow_sets_it_for_a_zero_or_negated_least_divisor() {
+    for (divide, signed) in [(0x7c6327d7, true), (0x7c632797, false)] {
+        let quotient = lifted(&[divide, RETURN]);
+        // li 5, 0; mtxer 5; then the division; mfcr 3; rlwinm 3, 3, 4, 31, 31:
+        // the summary overflow bit of cr0.
+        let overflow = lifted(&[
+            0x38a0_0000,
+            0x7ca1_03a6,
+            divide,
+            0x7c60_0026,
+            0x546327fe,
+            RETURN,
+        ]);
+        assert_eq!(run(&quotient, 7, 2) & 0xffff_ffff, 3);
+        assert_eq!(run(&overflow, 7, 2), 0);
+        // A zero divisor leaves the quotient undefined, which the evaluator
+        // does not run past.
+        assert!(
+            overflow.render().contains("eq r4, #0x0"),
+            "{}",
+            overflow.render()
+        );
+        assert_eq!(run(&overflow, 0x8000_0000, 0xffff_ffff), u64::from(signed));
+        assert_eq!(run(&overflow, 0x8000_0001, 0xffff_ffff), 0);
+    }
+}
+
+#[test]
+fn a_doubleword_division_that_records_overflow_sets_it_for_a_negated_least_divisor() {
+    let lifted = |words: &[u32]| {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let size = bytes.len() as u64;
+        let program =
+            vlk_program::program::Program::new(Image::from_code(Isa::PowerPc64, 0x1000, bytes));
+        let mut ir = FunctionIr::single_block(Isa::PowerPc64, Vec::new());
+        ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
+        ir
+    };
+    let run = |ir: &FunctionIr, r3: u64, r4: u64| {
+        let registers = [(0, r3), (1, r4), (vlk_arch::arch::powerpc::SP, 0x7f00_0000)];
+        let setup = eval::Setup {
+            seed: 0,
+            convention: eval::Convention {
+                arguments: &[],
+                clobbered: &[],
+            },
+            registers: &registers,
+            memory: &[],
+            step_limit: 100,
+        };
+        match eval::run(ir, &setup) {
+            eval::Outcome::Return { value, .. } => value,
+            outcome => panic!("{outcome:?}\n{}", ir.render()),
+        }
+    };
+    for (divide, signed) in [(0x7c6327d3, true), (0x7c632793, false)] {
+        let quotient = lifted(&[divide, RETURN]);
+        // li 5, 0; mtxer 5; the division; mfcr 3; rlwinm 3, 3, 4, 31, 31.
+        let overflow = lifted(&[
+            0x38a0_0000,
+            0x7ca1_03a6,
+            divide,
+            0x7c60_0026,
+            0x546327fe,
+            RETURN,
+        ]);
+        assert_eq!(run(&quotient, 1 << 40, 2), 1 << 39);
+        assert_eq!(run(&overflow, 7, 2), 0);
+        assert_eq!(run(&overflow, 1 << 63, u64::MAX), u64::from(signed));
+        assert_eq!(run(&overflow, 0x8000_0000, 0xffff_ffff), 0);
+        assert!(
+            overflow.render().contains("eq r4, #0x0"),
+            "{}",
+            overflow.render()
+        );
+    }
+}
+
+#[test]
 fn the_frame_link_and_the_saved_return_address_are_not_stores() {
     // mflr 0; stwu 1, -16(1); stw 0, 20(1); addi 1, 1, 16; mtlr 0; blr
     let ir = lifted(&[
