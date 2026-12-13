@@ -79,10 +79,10 @@ fn pick_op @ 0x2012c0 (size 17)
 /* vlk pseudo-C: apply_table @ 0x2012e0 */
 /* ref: 0x200160 .rodata */
 int apply_table(unsigned int index, int x) {
-    int32_t v2 = index / 3 * 3;
-    int64_t v3 = index - v2;
-    int64_t v4 = table[v3];
-    return ((uint64_t (*)())v4)(x & 0xffffffff, x, 0xaaaaaaab);
+    int32_t v1 = index / 3 * 3;
+    int64_t v2 = index - v1;
+    int64_t v3 = table[v2];
+    return ((uint64_t (*)())v3)(x & 0xffffffff);
 }
 -- signature
 int (unsigned int index, int x)
@@ -91,11 +91,11 @@ int (unsigned int index, int x)
 -- ir
 fn apply_table @ 0x2012e0 (size 32)
   blk0 @ 0x2012e0:
-    v2 = ((((rdi & #0xffffffff) / #0x3) * #0x3) & #0xffffffff)
-    v3 = (((rdi & #0xffffffff) - (v2 & #0xffffffff)) & #0xffffffff)
-    v4 = load64(((v3 * #0x8) + #0x200160))
-    v4:rax, rdx, xmm0, xmm1 = call *v4((rsi & #0xffffffff), rsi, #0xaaaaaaab)
-    ret v4
+    v1 = ((((rdi & #0xffffffff) / #0x3) * #0x3) & #0xffffffff)
+    v2 = (((rdi & #0xffffffff) - (v1 & #0xffffffff)) & #0xffffffff)
+    v3 = load64(((v2 * #0x8) + #0x200160))
+    v3:rax, rdx, xmm0, xmm1 = call *v3((rsi & #0xffffffff))
+    ret v3
 -- card
 {"addr":"0x2012e0","approxTokens":150,"blocks":1,"hardReasons":[],"name":"apply_table","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 

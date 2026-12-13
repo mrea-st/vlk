@@ -521,11 +521,7 @@ fn <unnamed> @ 0x180001290 (size 32)
 /* vlk pseudo-C: catch_one @ 0x1800012b0 */
 /* ref: 0x180002488 .rdata */
 int32_t catch_one(void) {
-    uint32_t local_1; /* [sp-1c] */
-
-    int32_t v1 = _imported_value__YAHH_Z();
-    local_1 = v1;
-    return v1;
+    return _imported_value__YAHH_Z();
 }
 -- signature
 int32_t ()
@@ -534,9 +530,7 @@ int32_t ()
 -- ir
 fn catch_one @ 0x1800012b0 (size 36)
   blk0 @ 0x1800012b0:
-    store64(#0xfffffffffffffffe, (rsp + #0xffffffffffffffe8))
-    v1:rax, xmm0 = call *load64(#0x180002488)
-    store32(v1, (rsp + #0xffffffffffffffe4))
+    v1:rax, xmm0 = call *load64(#0x180002488)()
     ret (v1 & #0xffffffff)
 -- card
 {"addr":"0x1800012b0","approxTokens":156,"blocks":1,"hardReasons":[],"name":"catch_one","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
@@ -579,11 +573,7 @@ fn catch_one__catch_0 @ 0x1800012e0 (size 36)
 /* vlk pseudo-C: catch_many @ 0x180001310 */
 /* ref: 0x180002488 .rdata */
 int32_t catch_many(void) {
-    uint32_t local_1; /* [sp-24] */
-
-    int32_t v1 = _imported_value__YAHH_Z();
-    local_1 = v1;
-    return v1;
+    return _imported_value__YAHH_Z();
 }
 -- signature
 int32_t ()
@@ -592,9 +582,7 @@ int32_t ()
 -- ir
 fn catch_many @ 0x180001310 (size 36)
   blk0 @ 0x180001310:
-    store64(#0xfffffffffffffffe, (rsp + #0xffffffffffffffe0))
-    v1:rax, xmm0 = call *load64(#0x180002488)
-    store32(v1, (rsp + #0xffffffffffffffdc))
+    v1:rax, xmm0 = call *load64(#0x180002488)()
     ret (v1 & #0xffffffff)
 -- card
 {"addr":"0x180001310","approxTokens":156,"blocks":1,"hardReasons":[],"name":"catch_many","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
@@ -689,11 +677,7 @@ fn catch_many__catch_2 @ 0x1800013a0 (size 34)
 /* vlk pseudo-C: catch_nested @ 0x1800013d0 */
 /* ref: 0x180002488 .rdata */
 int32_t catch_nested(void) {
-    uint32_t local_1; /* [sp-24] */
-
-    int32_t v1 = _imported_value__YAHH_Z();
-    local_1 = v1;
-    return v1;
+    return _imported_value__YAHH_Z();
 }
 -- signature
 int32_t ()
@@ -702,9 +686,7 @@ int32_t ()
 -- ir
 fn catch_nested @ 0x1800013d0 (size 36)
   blk0 @ 0x1800013d0:
-    store64(#0xfffffffffffffffe, (rsp + #0xffffffffffffffe0))
-    v1:rax, xmm0 = call *load64(#0x180002488)
-    store32(v1, (rsp + #0xffffffffffffffdc))
+    v1:rax, xmm0 = call *load64(#0x180002488)()
     ret (v1 & #0xffffffff)
 -- card
 {"addr":"0x1800013d0","approxTokens":156,"blocks":1,"hardReasons":[],"name":"catch_nested","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

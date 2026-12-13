@@ -117,6 +117,22 @@ impl Calls {
         let stmt = &mut stmts[index];
         vlk_ir::ir::visit::replace_reads(stmt, &fixed);
         match stmt {
+            // A register that keeps an address is read as it, so its own
+            // write can stay as the machine computes it where it reads an
+            // argument register: that register is used there, and is no
+            // argument of a later call.
+            Stmt::Assign {
+                dest,
+                value: assigned,
+                ..
+            } if self.rules.fixed.contains(&dest.index) && {
+                let mut reads = rustc_hash::FxHashSet::default();
+                vlk_ir::ir::visit::collect_reads(assigned, &mut reads);
+                Convention::of(image.isa, image.format, image.go)
+                    .arguments()
+                    .iter()
+                    .any(|register| reads.contains(register))
+            } => {}
             Stmt::Assign {
                 value: assigned, ..
             } => {

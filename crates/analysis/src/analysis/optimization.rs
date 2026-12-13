@@ -30,6 +30,7 @@ pub(super) fn optimize(
         has_jump_tables,
         types,
     } = lifted;
+    let consumed = super::call_arguments::consumed_writes(&ir);
     prepare_frame(&mut ir, image, types.as_ref());
     let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
         || go_types::runtime(image, ir.addr).is_some();
@@ -38,9 +39,14 @@ pub(super) fn optimize(
             Ok(value) => value,
             Err(error) => return Err(error),
         };
-    if let Err(error) =
-        split_into_variables(&mut ir, program, types.as_ref(), has_jump_tables, deadline)
-    {
+    if let Err(error) = split_into_variables(
+        &mut ir,
+        program,
+        types.as_ref(),
+        &consumed,
+        has_jump_tables,
+        deadline,
+    ) {
         return Err(error);
     }
     if let Err(error) = apply_types(&mut ir, program, types, &uniform_32, deadline) {
@@ -134,6 +140,7 @@ fn split_into_variables(
     ir: &mut FunctionIr,
     program: &Program,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
+    consumed: &FxHashSet<(u64, u16)>,
     has_jump_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -145,7 +152,7 @@ fn split_into_variables(
         return Err(error);
     }
     passes::checked("analysis::set_up_arguments", ir, |ir| {
-        set_up_arguments(ir, types)
+        set_up_arguments(ir, types, consumed)
     });
     if let Err(error) = passed(deadline) {
         return Err(error);

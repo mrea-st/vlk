@@ -839,7 +839,7 @@ int (int value)
 -- ir
 fn catch_many @ 0x201cb0 (size 69)
   blk0 @ 0x201cb0:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0
+    v1:rax, rdx, xmm0, xmm1 = call 0x201df0()
   blk1 @ 0x201cb8:
     ret v1
   blk2 @ 0x201cbf:
@@ -913,7 +913,7 @@ int (int value)
 -- ir
 fn catch_nested @ 0x201d00 (size 92)
   blk0 @ 0x201d00:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0
+    v1:rax, rdx, xmm0, xmm1 = call 0x201df0()
   blk1 @ 0x201d09:
     ret v1
   blk2 @ 0x201d11:

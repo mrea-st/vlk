@@ -182,7 +182,7 @@ int32_t ()
 fn puts @ 0x1430 (size 16)
   blk0 @ 0x1430:
     v1 = load32(#0x34e0)
-    a0, a1, fa0, fa1 = call *v1
+    a0, a1, fa0, fa1 = call *v1()
     trap
 -- card
 {"addr":"0x1430","approxTokens":120,"blocks":1,"hardReasons":[],"name":"puts","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
@@ -197,7 +197,7 @@ int32_t ()
 fn strlen @ 0x1440 (size 16)
   blk0 @ 0x1440:
     v1 = load32(#0x34e4)
-    a0, a1, fa0, fa1 = call *v1
+    a0, a1, fa0, fa1 = call *v1()
     trap
 -- card
 {"addr":"0x1440","approxTokens":120,"blocks":1,"hardReasons":[],"name":"strlen","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
@@ -212,7 +212,7 @@ int32_t ()
 fn memcpy @ 0x1450 (size 16)
   blk0 @ 0x1450:
     v1 = load32(#0x34e8)
-    a0, a1, fa0, fa1 = call *v1
+    a0, a1, fa0, fa1 = call *v1()
     trap
 -- card
 {"addr":"0x1450","approxTokens":120,"blocks":1,"hardReasons":[],"name":"memcpy","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}

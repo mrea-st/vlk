@@ -83,7 +83,7 @@ int apply_table(unsigned int index, int x) {
     uint32_t v4 = (uint64_t)index * 0xaaaaaaab >> 32;
     uint64_t v7 = index - ((uint64_t)(v4 >> 1) + (v4 & 0xfffffffe));
     int64_t v1 = *(uint64_t *)((uintptr_t)table + (v7 << 3 & 0x7fffffff8));
-    int32_t v2 = ((uint64_t (*)())v1)(x, v1, 0x10028800);
+    int32_t v2 = ((uint64_t (*)())v1)(x);
     return v2;
 }
 -- signature
@@ -97,7 +97,7 @@ fn apply_table @ 0x100103a0 (size 184)
     v4 = ((v3 * #0xaaaaaaab) >> #0x20)
     v7 = (v3 - ((v4 >> #0x1) + (v4 & #0xfffffffe)))
     v1 = load64((#0x100207e8 + ((v7 << #0x3) & #0x7fffffff8)))
-    v2:r3, r4, f1, f2 = call *v1(sext32(r4), v1, #0x10028800)
+    v2:r3, r4, f1, f2 = call *v1(sext32(r4))
     ret sext32(v2)
 -- card
 {"addr":"0x100103a0","approxTokens":240,"blocks":1,"hardReasons":[],"name":"apply_table","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":184,"unsupported":0}
@@ -106,7 +106,7 @@ fn apply_table @ 0x100103a0 (size 184)
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x10010460 */
 int apply_pointer(void *f, int x) {
-    int32_t v2 = ((uint64_t (*)())f)(x, f, 0x10028800);
+    int32_t v2 = ((uint64_t (*)())f)(x);
     return (uint32_t)v2 + 1;
 }
 -- signature
@@ -117,7 +117,7 @@ int (void * f, int x)
 fn apply_pointer @ 0x10010460 (size 124)
   blk0 @ 0x10010460:
     v1 = r3
-    v2:r3, r4, f1, f2 = call *v1(sext32(r4), v1, #0x10028800)
+    v2:r3, r4, f1, f2 = call *v1(sext32(r4))
     ret sext32((v2 + #0x1))
 -- card
 {"addr":"0x10010460","approxTokens":240,"blocks":1,"hardReasons":[],"name":"apply_pointer","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}

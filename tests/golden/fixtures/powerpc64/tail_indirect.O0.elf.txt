@@ -9,7 +9,7 @@
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x10010220 */
 int via_ptr(void *f, int x) {
-    int32_t v2 = ((uint64_t (*)())f)((int32_t)((uint32_t)x + 1), f, 0x100282c8);
+    int32_t v2 = ((uint64_t (*)())f)((int32_t)((uint32_t)x + 1));
     return v2;
 }
 -- signature
@@ -20,7 +20,7 @@ int (void * f, int x)
 fn via_ptr @ 0x10010220 (size 124)
   blk0 @ 0x10010220:
     v1 = r3
-    v2:r3, r4, f1, f2 = call *v1(sext32(((r4 & #0xffffffff) + #0x1)), v1, #0x100282c8)
+    v2:r3, r4, f1, f2 = call *v1(sext32(((r4 & #0xffffffff) + #0x1)))
     ret sext32(v2)
 -- card
 {"addr":"0x10010220","approxTokens":240,"blocks":1,"hardReasons":[],"name":"via_ptr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}

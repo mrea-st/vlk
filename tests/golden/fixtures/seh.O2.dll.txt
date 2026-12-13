@@ -44,9 +44,7 @@ fn choose_filter @ 0x180001000 (size 16)
 /* ref: 0x1800020f0 .rdata */
 int64_t seh_except(int32_t a0) {
     int64_t v1;
-    uint32_t local_0; /* [sp-c] */
 
-    local_0 = a0;
     return imported_value();
 L_180001024:
     return v1;
@@ -60,8 +58,7 @@ int64_t (int32_t a0)
 -- ir
 fn seh_except @ 0x180001010 (size 33)
   blk0 @ 0x180001010:
-    store32(rcx, (rsp + #0xfffffffffffffff4))
-    v1:rax, xmm0 = call *load64(#0x1800020f0)
+    v1:rax, xmm0 = call *load64(#0x1800020f0)()
   blk1 @ 0x180001024:
     ret v1
   blk2 @ 0x18000102a:
@@ -99,8 +96,7 @@ int32_t seh_finally(int32_t a0) {
     _Alignas(16) uint8_t local_1[0x8]; /* [sp-8] */
 
     result = a0;
-    int32_t v1 = imported_value();
-    result = v1;
+    result = imported_value();
     sub_1800010b0(local_1);
     return result;
 }
@@ -112,7 +108,7 @@ int32_t (int32_t a0)
 fn seh_finally @ 0x180001060 (size 40)
   blk0 @ 0x180001060:
     store32(rcx, (rsp + #0xfffffffffffffff4))
-    v1:rax, xmm0 = call *load64(#0x1800020f0)
+    v1:rax, xmm0 = call *load64(#0x1800020f0)()
     store32(v1, (rsp + #0xfffffffffffffff4))
     call 0x1800010b0((rsp + #0xfffffffffffffff8))
     ret load32((rsp + #0xfffffffffffffff4))

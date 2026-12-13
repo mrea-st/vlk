@@ -139,11 +139,53 @@ fn carried_constant(
         .then_some(value)
 }
 
+/// The writes, by address and register, that a later statement of their block
+/// reads before any call. Simplification can drop such a read, as a store to a
+/// slot nothing reloads, while the value written is no argument.
+pub(super) fn consumed_writes(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
+    let mut consumed = FxHashSet::default();
+    for block in &ir.blocks {
+        let mut last: FxHashMap<u16, u64> = FxHashMap::default();
+        for stmt in &block.stmts {
+            let mut reads = FxHashSet::default();
+            match stmt {
+                Stmt::Call { through, .. } => {
+                    if let Some(through) = through {
+                        vlk_ir::ir::visit::collect_reads(through, &mut reads);
+                    }
+                }
+                stmt => {
+                    for operand in stmt.operands() {
+                        collect_used(operand, &mut reads);
+                    }
+                }
+            }
+            for read in reads {
+                if let Some(at) = last.remove(&read) {
+                    consumed.insert((at, read));
+                }
+            }
+            if matches!(stmt, Stmt::Call { .. }) {
+                last.clear();
+                continue;
+            }
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                match stmt.origin() {
+                    Some(at) => last.insert(register, at),
+                    None => last.remove(&register),
+                };
+            }
+        }
+    }
+    consumed
+}
+
 /// Up to the last argument register written since the previous call and not used
 /// again before it; a load through a register, as a virtual call's, is no such use.
 pub(super) fn set_up_arguments(
     ir: &mut FunctionIr,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
+    consumed: &FxHashSet<(u64, u16)>,
 ) {
     let incoming = incoming_arguments(ir, types);
     // Only the operation of a system call is looked up in the blocks
@@ -177,6 +219,9 @@ pub(super) fn set_up_arguments(
         };
         let mut constants = Constants::default();
         let mut touched: FxHashSet<u16> = FxHashSet::default();
+        // Whether the block wrote a register since the previous call only
+        // for a later statement to read.
+        let mut used = false;
         for stmt in &mut block.stmts {
             touched.extend(vlk_ir::ir::visit::statement_writes(stmt));
             let assigned = match stmt {
@@ -214,7 +259,14 @@ pub(super) fn set_up_arguments(
                 for read in reads {
                     written.remove(&read);
                 }
-                written.extend(vlk_ir::ir::visit::statement_writes(stmt));
+                let at = stmt.origin();
+                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                    if at.is_some_and(|at| consumed.contains(&(at, register))) {
+                        used = true;
+                    } else {
+                        written.insert(register);
+                    }
+                }
                 continue;
             };
             if let Some(through) = through {
@@ -282,6 +334,13 @@ pub(super) fn set_up_arguments(
                         .collect(),
                 );
             }
+            if args.is_none()
+                && used
+                && !registers.iter().any(|register| written.contains(register))
+            {
+                *args = Some(Vec::new());
+            }
+            used = false;
             written.clear();
         }
         exits[position] = written;

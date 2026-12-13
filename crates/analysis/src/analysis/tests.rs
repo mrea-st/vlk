@@ -248,7 +248,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                 ],
             },
         ];
-        super::call_arguments::set_up_arguments(&mut ir, None);
+        super::call_arguments::set_up_arguments(&mut ir, None, &Default::default());
         let Stmt::Call {
             args: Some(args), ..
         } = &ir.blocks[2].stmts[2]
@@ -648,4 +648,77 @@ fn known_float_forwarding_requires_the_fp_output_register() {
             }
         );
     }
+}
+
+#[test]
+fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
+    use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef};
+    use vlk_types::types::{CallKind, Convention};
+    let assign = |register: u16, value: Expr, at: u64| Stmt::Assign {
+        dest: RegRef {
+            index: register,
+            width: 64,
+        },
+        value,
+        at: Some(at),
+    };
+    let call = Stmt::Call {
+        kind: CallKind::Invoke,
+        target: None,
+        through: Some(Expr::reg(0, 64)),
+        convention: Convention::SysV,
+        args: None,
+        floats_named: false,
+        abi: None,
+        clobbers: None,
+        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+        via: None,
+        at: Some(0x100c),
+    };
+    // rdi = 1; rsi = 2; [sp + 8] = rsi; call *rax: the store reads rsi, so
+    // the call takes rdi alone. Once the store is gone as dead, only the
+    // writes as the machine made them still tell.
+    let arguments = |stmts: Vec<Stmt>, dropped: &[usize]| {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = vec![Block {
+            start: 0x1000,
+            stmts,
+        }];
+        let consumed = super::call_arguments::consumed_writes(&ir);
+        for index in dropped.iter().rev() {
+            ir.blocks[0].stmts.remove(*index);
+        }
+        super::call_arguments::set_up_arguments(&mut ir, None, &consumed);
+        let Some(Stmt::Call { args, .. }) = ir.blocks[0]
+            .stmts
+            .iter()
+            .find(|stmt| matches!(stmt, Stmt::Call { .. }))
+        else {
+            panic!("a call");
+        };
+        args.as_ref().map(Vec::len)
+    };
+    let store = Stmt::Store {
+        addr: Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8)),
+        value: Expr::reg(6, 64),
+        width: 8,
+        at: Some(0x1008),
+    };
+    let rdi = assign(7, Expr::Const(1), 0x1000);
+    let rsi = assign(6, Expr::Const(2), 0x1004);
+    assert_eq!(
+        arguments(
+            vec![rdi.clone(), rsi.clone(), store.clone(), call.clone()],
+            &[]
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        arguments(vec![rdi, rsi.clone(), store.clone(), call.clone()], &[2]),
+        Some(1)
+    );
+    // Without rdi the call takes nothing the function set; with no write
+    // at all what it takes stays unknown.
+    assert_eq!(arguments(vec![rsi, store, call.clone()], &[1]), Some(0));
+    assert_eq!(arguments(vec![call], &[]), None);
 }

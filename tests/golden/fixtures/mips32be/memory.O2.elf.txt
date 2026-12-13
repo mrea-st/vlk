@@ -54,13 +54,9 @@ fn copy_bytes @ 0x20150 (size 40)
 /* vlk pseudo-C: fill_bytes @ 0x20178 */
 /* ref: 0x30278 .got */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
-    uint32_t v4;
-    uint32_t local_0; /* [sp-4] */
-
     if (n == 0) {
         return;
     }
-    local_0 = v4;
     int32_t v1 = g_30278;
     ((uint32_t (*)())(uint32_t)v1)();
 }
@@ -73,9 +69,8 @@ fn fill_bytes @ 0x20178 (size 52)
   blk0 @ 0x20178:
     brif eq a2, #0x0 -> 0x201a4
   blk1 @ 0x20188:
-    store32(ra, (sp + #0xfffffffffffffffc))
     v1 = load32(#0x30278)
-    v0, v1, f0, f2 = call *v1
+    v0, v1, f0, f2 = call *v1()
   blk2 @ 0x201a4:
     ret #0x0
 -- card
@@ -97,7 +92,7 @@ uint32_t (char * s)
 fn string_length @ 0x201ac (size 44)
   blk0 @ 0x201ac:
     v1 = load32(#0x3027c)
-    v2:v0, v1, f0, f2 = call *v1
+    v2:v0, v1, f0, f2 = call *v1()
     ret v2
 -- card
 {"addr":"0x201ac","approxTokens":162,"blocks":1,"hardReasons":[],"name":"string_length","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}

@@ -117,9 +117,9 @@ fn <unnamed> @ 0x201310 (size 21)
 /* vlk pseudo-C: sub_201330 @ 0x201330 */
 /* ref: 0x202610 .data.rel.ro */
 int32_t sub_201330(uint32_t a0, int32_t a1) {
-    uint32_t v1 = 0xaaaaaaab * (uint64_t)a0 >> 33;
-    int64_t v2 = a0 - v1 * 3;
-    return ((uint64_t (*)())g_202610[v2])(a1 & 0xffffffff, a1, v1, 0x202610);
+    int32_t v1 = 0xaaaaaaab * (uint64_t)a0 >> 33;
+    int64_t v2 = a0 - (uint32_t)v1 * 3;
+    return ((uint64_t (*)())g_202610[v2])(a1 & 0xffffffff);
 }
 -- signature
 int32_t (uint32_t a0, int32_t a1)
@@ -130,8 +130,8 @@ fn <unnamed> @ 0x201330 (size 34)
   blk0 @ 0x201330:
     v1 = ((#0xaaaaaaab * (rdi & #0xffffffff)) >> #0x21)
     v2 = (((rdi & #0xffffffff) - (v1 * #0x3)) & #0xffffffff)
-    v5:rax, rdx, xmm0, xmm1 = call *load64((#0x202610 + (v2 * #0x8)))((rsi & #0xffffffff), rsi, v1, #0x202610)
-    ret v5
+    v4:rax, rdx, xmm0, xmm1 = call *load64((#0x202610 + (v2 * #0x8)))((rsi & #0xffffffff))
+    ret v4
 -- card
 {"addr":"0x201330","approxTokens":156,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":34,"unsupported":0}
 
