@@ -111,12 +111,15 @@ impl Kept {
             .output()
             .expect("z3 runs")
             .stdout;
-        // Bitwuzla is asked first when it is installed.
-        let second = std::process::Command::new("bitwuzla")
-            .arg("--version")
-            .output()
-            .map(|output| output.stdout)
-            .unwrap_or_default();
+        let second = if product::bitwuzla_wanted() {
+            std::process::Command::new("bitwuzla")
+                .arg("--version")
+                .output()
+                .map(|output| output.stdout)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let limits = format!(
             "{RLIMIT} {BOUNDED_RLIMIT} {:?}",
             [Strategy::WordLevel, Strategy::Integer].map(|strategy| strategy.check())

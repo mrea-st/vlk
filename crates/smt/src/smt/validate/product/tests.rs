@@ -3298,6 +3298,7 @@ fn bitwuzla_replies_are_taken_only_where_sound() {
         eprintln!("bitwuzla is not installed; its replies are not checked");
         return;
     }
+    solver.bitwuzla = super::solver::Second::Unstarted;
     let declared = "(declare-const a0 (_ BitVec 64))\n(declare-const b0 (_ BitVec 64))\n\
                     (define-fun d0 () Bool (= b0 a0))\n\
                     (define-fun d1 () Bool (bvult a0 (_ bv2 64)))\n";

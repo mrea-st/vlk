@@ -139,8 +139,8 @@ remains.
 
 To cover the rewrites that actually occur, [tests/validate.rs](../tests/validate.rs) checks every
 rewrite the passes make while decompiling each test binary, inside the function where it occurs.
-It needs Z3 and the `validate` feature. When the Bitwuzla SMT solver is on `PATH` as well, it is
-asked first, as described under [Checks by area](#checks-by-area):
+It needs Z3 and the `validate` feature. With `VLK_VALIDATE_BITWUZLA=1` and the Bitwuzla SMT solver
+on `PATH`, Bitwuzla is asked first, as described under [Checks by area](#checks-by-area):
 
 ```sh
 cargo test --release --features validate --test validate -- --nocapture
@@ -281,13 +281,14 @@ a time, the application is checked as a whole:
   directly or through a chain of such equations, are one symbol on both sides, in the inference
   as in the final check, so a value both sides compute alike from them is one term, and an
   equation of that term holds without asking the solver.
-- When Bitwuzla is installed, each word-level query goes to it first, with half a second at the
+- With `VLK_VALIDATE_BITWUZLA=1` and Bitwuzla installed, each word-level query goes to it first, with half a second at the
   first limits and five seconds at the full ones. Its proofs and models are taken: a model during
   the inference drops candidates, and a model of an obligation is the counterexample, which Z3
   might not find within its limit. Z3's bit pattern of a float, which Bitwuzla does not
   have, becomes an unspecified function of the float there, so that only Bitwuzla's proofs of such
   a query are taken. After eight undecided replies in a row, Bitwuzla is not asked again about
-  that application. Without Bitwuzla, the check uses Z3 alone.
+  that application. Otherwise the check uses Z3 alone, which decided more of the fixture set's
+  rewrites within the same limits.
 - A query with computations the solvers reason about slowly is first asked with each of them made
   an unknown function of the bit-vectors it reads, the same function for the same form: floating-
   point arithmetic that yields a bit-vector or a truth value, products of two values that are not

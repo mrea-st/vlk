@@ -1,6 +1,6 @@
-//! Bitwuzla, asked before z3 when it is installed: on the product's
-//! queries it finds models z3 searches long for, and settles most others
-//! sooner.
+//! Bitwuzla, asked before z3 when `VLK_VALIDATE_BITWUZLA=1` and it is
+//! installed: on some of the product's queries it finds models z3 searches
+//! long for. Over the whole fixture set z3 alone decided more, sooner.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -20,6 +20,12 @@ impl Drop for Bitwuzla {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Whether the checks ask Bitwuzla first.
+#[must_use]
+pub fn wanted() -> bool {
+    std::env::var_os("VLK_VALIDATE_BITWUZLA").is_some_and(|value| value == "1")
 }
 
 impl Bitwuzla {

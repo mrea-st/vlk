@@ -34,7 +34,7 @@ pub(crate) struct Solver {
     /// that option through a reset, and the tactics that reduce bit-vector
     /// sizes refuse to run with it.
     sampler: Option<Box<Solver>>,
-    bitwuzla: Second,
+    pub(super) bitwuzla: Second,
     /// Bitwuzla's undecided replies in a row: past `MISSES`, the
     /// function's queries are of a kind it is slow on, and it is asked no
     /// more.
@@ -60,7 +60,7 @@ pub(crate) struct Solver {
 
 const MISSES: usize = 8;
 
-enum Second {
+pub(super) enum Second {
     Unstarted,
     Running(Bitwuzla),
     Missing,
@@ -125,7 +125,11 @@ impl Solver {
             deadline,
             megabytes,
             sampler: None,
-            bitwuzla: Second::Unstarted,
+            bitwuzla: if bitwuzla::wanted() {
+                Second::Unstarted
+            } else {
+                Second::Missing
+            },
             misses: 0,
             exact: false,
             guessed: false,
