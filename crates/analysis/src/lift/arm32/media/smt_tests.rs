@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 
 use super::super::Lifter;
 use super::decode;
-use vlk_arch::arch::arm32::GE;
+use vlk_arch::arch::arm32::{GE, Q};
 use vlk_base::target::Isa;
 use vlk_ir::ir::Stmt;
 use vlk_loader::loader::Image;
 use vlk_smt::smt::{self, Proofs};
 
-/// The registers after the instruction, each as a term over r0 to r15 and
-/// the GE mask in r16.
+/// The registers after the instruction, each as a term over r0 to r15, the
+/// GE mask in r16 and the Q flag in r17.
 fn lifted(word: u32) -> BTreeMap<u16, String> {
     let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
     let mut lifter = Lifter {
@@ -32,7 +32,7 @@ fn lifted(word: u32) -> BTreeMap<u16, String> {
         let term = smt::value(value, &registers).term;
         registers.insert(dest.index, smt::low(&term, u32::from(dest.width)));
     }
-    registers.retain(|index, _| *index <= GE);
+    registers.retain(|index, _| *index <= Q);
     registers
 }
 
@@ -234,23 +234,50 @@ fn saturation_follows_the_manual() {
                         smt::constant(u64::from(if amount == 0 { 32 } else { amount }))
                     ),
                 };
-                let expected = smt::low(&clamp(&shifted, low, high), 32);
+                let held = clamp(&shifted, low, high);
                 let name = decode(word, false).unwrap().to_string();
-                proofs.predicate(name, &expected, &lifted(word)[&3]);
+                let registers = lifted(word);
+                proofs.predicate(
+                    format!("{name} Q"),
+                    &q_after(&[(&shifted, &held)]),
+                    &registers[&Q],
+                );
+                proofs.predicate(name, &smt::low(&held, 32), &registers[&3]);
             }
             if field < 16 {
                 let bits = (field & 15) + u32::from(signed);
                 let (low, high) = range(signed, bits);
                 let word = 0xe6a0_3f31 | u32::from(!signed) << 22 | (field & 15) << 16;
-                let lanes: Vec<String> = (0..2)
-                    .map(|index| clamp(&lane(1, index, 16, true), low, high))
-                    .collect();
+                let exact: Vec<String> = (0..2).map(|index| lane(1, index, 16, true)).collect();
+                let lanes: Vec<String> = exact.iter().map(|lane| clamp(lane, low, high)).collect();
                 let name = decode(word, false).unwrap().to_string();
-                proofs.predicate(name, &joined(&lanes, 16), &lifted(word)[&3]);
+                let registers = lifted(word);
+                let pairs = [(&exact[0], &lanes[0]), (&exact[1], &lanes[1])];
+                proofs.predicate(format!("{name} Q"), &q_after(&pairs), &registers[&Q]);
+                proofs.predicate(name, &joined(&lanes, 16), &registers[&3]);
             }
         }
     }
     proofs.check();
+}
+
+/// The Q flag after an instruction that sets it where an exact value
+/// differs from what is kept of it, each pair being the two.
+fn q_after(pairs: &[(&String, &String)]) -> String {
+    let kept = pairs
+        .iter()
+        .map(|(exact, kept)| format!("(= {exact} {kept})"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("(ite (and true {kept}) {} {})", core(17), smt::constant(1))
+}
+
+/// A 64-bit signed value and the 32 bits of it a register keeps, signed.
+fn word_of(value: &str) -> (String, String) {
+    (
+        value.to_owned(),
+        format!("((_ sign_extend 32) ((_ extract 31 0) {value}))"),
+    )
 }
 
 #[test]
@@ -263,20 +290,24 @@ fn saturating_arithmetic_follows_the_manual() {
     for op in 0..4u32 {
         let word = 0xe100_3050 | op << 21 | 2 << 16 | 1;
         let mut operand = lane(2, 0, 32, true);
+        let mut pairs = Vec::new();
         if op >= 2 {
-            operand = clamp(&format!("(bvadd {operand} {operand})"), low, high);
+            let doubled = format!("(bvadd {operand} {operand})");
+            operand = clamp(&doubled, low, high);
+            pairs.push((doubled, operand.clone()));
         }
         let exact = format!(
             "({} {} {operand})",
             if op & 1 == 1 { "bvsub" } else { "bvadd" },
             lane(1, 0, 32, true)
         );
+        let held = clamp(&exact, low, high);
+        pairs.push((exact, held.clone()));
         let name = decode(word, false).unwrap().to_string();
-        proofs.predicate(
-            name,
-            &smt::low(&clamp(&exact, low, high), 32),
-            &lifted(word)[&3],
-        );
+        let registers = lifted(word);
+        let pairs: Vec<(&String, &String)> = pairs.iter().map(|(a, b)| (a, b)).collect();
+        proofs.predicate(format!("{name} Q"), &q_after(&pairs), &registers[&Q]);
+        proofs.predicate(name, &smt::low(&held, 32), &registers[&3]);
     }
     proofs.check();
 }
@@ -301,11 +332,22 @@ fn halfword_multiplies_follow_the_manual() {
                 (0xe163_0281 | halves, None),
             ] {
                 let expected = match addend {
-                    Some(a) => format!("(bvadd {product} {})", core(a)),
+                    Some(a) => format!("(bvadd {product} {})", lane(a, 0, 32, true)),
                     None => product.clone(),
                 };
                 let name = decode(word, false).unwrap().to_string();
-                proofs.predicate(name, &smt::low(&expected, 32), &lifted(word)[&3]);
+                let registers = lifted(word);
+                if addend.is_some() {
+                    let (exact, kept) = word_of(&expected);
+                    proofs.predicate(
+                        format!("{name} Q"),
+                        &q_after(&[(&exact, &kept)]),
+                        &registers[&Q],
+                    );
+                } else {
+                    assert!(!registers.contains_key(&Q), "{name}");
+                }
+                proofs.predicate(name, &smt::low(&expected, 32), &registers[&3]);
             }
             // SMLAL<x><y> r4, r3, r1, r2: r3:r4 plus the product.
             let word = 0xe143_4281 | halves;
@@ -343,8 +385,100 @@ fn halfword_multiplies_follow_the_manual() {
             };
             let expected = format!("((_ zero_extend 32) ((_ extract 47 16) {total}))");
             let name = decode(word, false).unwrap().to_string();
-            proofs.predicate(name, &expected, &lifted(word)[&3]);
+            let registers = lifted(word);
+            if addend {
+                let exact = format!("(bvashr {total} {})", smt::constant(16));
+                let kept = format!("((_ sign_extend 32) ((_ extract 47 16) {total}))");
+                proofs.predicate(
+                    format!("{name} Q"),
+                    &q_after(&[(&exact, &kept)]),
+                    &registers[&Q],
+                );
+            }
+            proofs.predicate(name, &expected, &registers[&3]);
         }
+    }
+    proofs.check();
+}
+
+/// SMLAD, SMLSD, SMUAD, SMUSD and the long SMLALD and SMLSLD, with and
+/// without the exchange of r2's halfwords.
+#[test]
+fn dual_multiplies_follow_the_manual() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for subtract in [false, true] {
+        for exchange in [false, true] {
+            let bits = u32::from(subtract) << 6 | u32::from(exchange) << 5;
+            let (low, high) = if exchange { (1, 0) } else { (0, 1) };
+            let products = format!(
+                "({} (bvmul {} {}) (bvmul {} {}))",
+                if subtract { "bvsub" } else { "bvadd" },
+                lane(1, 0, 16, true),
+                lane(2, low, 16, true),
+                lane(1, 1, 16, true),
+                lane(2, high, 16, true)
+            );
+            // r3 = r1 and r2's products plus r4, or without r4.
+            for (word, addend) in [(0xe703_4211 | bits, true), (0xe703_f211 | bits, false)] {
+                let exact = if addend {
+                    format!("(bvadd {products} {})", lane(4, 0, 32, true))
+                } else {
+                    products.clone()
+                };
+                let name = decode(word, false).unwrap().to_string();
+                let registers = lifted(word);
+                if addend || !subtract {
+                    let (exact, kept) = word_of(&exact);
+                    proofs.predicate(
+                        format!("{name} Q"),
+                        &q_after(&[(&exact, &kept)]),
+                        &registers[&Q],
+                    );
+                } else {
+                    assert!(!registers.contains_key(&Q), "{name}");
+                }
+                proofs.predicate(name, &smt::low(&exact, 32), &registers[&3]);
+            }
+            // r3:r4 plus the products.
+            let word = 0xe743_4211 | bits;
+            let total =
+                format!("(bvadd (concat ((_ extract 31 0) r3) ((_ extract 31 0) r4)) {products})");
+            let registers = lifted(word);
+            let name = decode(word, false).unwrap().to_string();
+            proofs.predicate(format!("{name} low"), &smt::low(&total, 32), &registers[&4]);
+            proofs.predicate(
+                format!("{name} high"),
+                &smt::low(&format!("(bvlshr {total} {})", smt::constant(32)), 32),
+                &registers[&3],
+            );
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn sums_of_absolute_differences_follow_the_manual() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let sum = (0..4)
+        .map(|index| {
+            let (x, y) = (lane(1, index, 8, false), lane(2, index, 8, false));
+            format!("(ite (bvuge {x} {y}) (bvsub {x} {y}) (bvsub {y} {x}))")
+        })
+        .reduce(|sum, difference| format!("(bvadd {sum} {difference})"))
+        .unwrap();
+    // USADA8 r3, r1, r2, r4 and USAD8 r3, r1, r2.
+    for (word, expected) in [
+        (0xe783_4211, format!("(bvadd {sum} {})", core(4))),
+        (0xe783_f211, sum),
+    ] {
+        let name = decode(word, false).unwrap().to_string();
+        proofs.predicate(name, &smt::low(&expected, 32), &lifted(word)[&3]);
     }
     proofs.check();
 }

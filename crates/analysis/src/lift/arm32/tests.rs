@@ -600,9 +600,9 @@ fn mapping_symbols_skip_data_and_switch_instruction_sets() {
 
 #[test]
 fn decoding_goes_on_past_an_undecodable_instruction() {
-    // cmp r0, #2; bge 8; movs r0, #1; bx lr; vtbl.8 d0, {d1}, d2; movs r0, #2; bx lr
+    // cmp r0, #2; bge 8; movs r0, #1; bx lr; vrecpe.u32 d0, d1; movs r0, #2; bx lr
     let halves = [
-        0x2802u16, 0xda01, 0x2001, 0x4770, 0xffb1, 0x0802, 0x2002, 0x4770,
+        0x2802u16, 0xda01, 0x2001, 0x4770, 0xffbb, 0x0401, 0x2002, 0x4770,
     ];
     let code: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
     let mut image = Image::from_code(Isa::Arm32, 0, code);
@@ -615,4 +615,39 @@ fn decoding_goes_on_past_an_undecodable_instruction() {
         Some(Step::Undecodable { .. })
     ));
     assert!(decoded.iter().any(|d| d.pc == 12 && d.next == 14));
+}
+
+#[test]
+fn vector_and_fixed_point_encodings_print_as_the_assembler() {
+    for (word, text) in [
+        (0xeebe_0ac8u32, "vcvt.s32.f32 s0, s0, #16"),
+        (0xeebb_1b66, "vcvt.f64.u16 d1, d1, #3"),
+        (0xeeff_1b40, "vcvt.u16.f64 d17, d17, #16"),
+        (0xeefa_1a67, "vcvt.f32.s16 s3, s3, #1"),
+        (0xeebe_2bc0, "vcvt.s32.f64 d2, d2, #32"),
+        (0xf203_1512, "vqrshl.s8 d1, d2, d3"),
+        (0xf336_2454, "vqshl.u64 q1, q2, q3"),
+        (0xf213_1502, "vrshl.s16 d1, d2, d3"),
+        (0xf302_0954, "vmul.p8 q0, q1, q2"),
+        (0xf211_0b02, "vqdmulh.s16 d0, d1, d2"),
+        (0xf3a2_0d62, "vqrdmulh.s32 q0, q1, d2[1]"),
+        (0xf291_0d02, "vqdmull.s16 q0, d1, d2"),
+        (0xf2a1_0362, "vqdmlal.s32 q0, d1, d2[1]"),
+        (0xf291_0b02, "vqdmlsl.s16 q0, d1, d2"),
+        (0xf281_0e02, "vmull.p8 q0, d1, d2"),
+        (0xf3b1_0a04, "vtbl.8 d0, {d1, d2, d3}, d4"),
+        (0xf3b1_0844, "vtbx.8 d0, {d1}, d4"),
+    ] {
+        let decoded = instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm)
+            .unwrap_or_else(|| panic!("{word:#010x} decodes"));
+        assert_eq!(decoded.to_string(), text, "{word:#010x}");
+    }
+    // A table past d31 and a fixed-point number of more bits than its size
+    // are unpredictable.
+    for word in [0xf3bf_0b84u32, 0xeeba_0a68] {
+        assert!(
+            instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm).is_none(),
+            "{word:#010x}"
+        );
+    }
 }

@@ -309,6 +309,8 @@ pub mod arm32 {
     /// The four GE flags, as a mask with each byte all ones where its flag
     /// is set.
     pub const GE: u16 = 16;
+    /// The sticky Q flag, zero or one.
+    pub const Q: u16 = 17;
 }
 
 /// The supported architectures' register slots: general registers, segment

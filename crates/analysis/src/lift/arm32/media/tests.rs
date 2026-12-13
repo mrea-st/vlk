@@ -1,7 +1,7 @@
 use super::decode;
 
 /// Encodings from an assembler, A32 and T32, with the text they decode to.
-const ENCODINGS: [(u32, Option<u32>, &str); 33] = [
+const ENCODINGS: [(u32, Option<u32>, &str); 52] = [
     (0xe612_1f13, Some(0xfa92_f103), "sadd16 r1, r2, r3"),
     (0xe612_1f33, Some(0xfaa2_f103), "sasx r1, r2, r3"),
     (0xe612_1f53, Some(0xfae2_f103), "ssax r1, r2, r3"),
@@ -35,6 +35,25 @@ const ENCODINGS: [(u32, Option<u32>, &str); 33] = [
     (0xe121_03e2, Some(0xfb32_f113), "smulwt r1, r2, r3"),
     (0xe144_1382, Some(0xfbc2_1483), "smlalbb r1, r4, r2, r3"),
     (0xe144_13a2, Some(0xfbc2_14a3), "smlaltb r1, r4, r2, r3"),
+    (0xe701_4312, Some(0xfb22_4103), "smlad r1, r2, r3, r4"),
+    (0xe701_4332, Some(0xfb22_4113), "smladx r1, r2, r3, r4"),
+    (0xe701_4352, Some(0xfb42_4103), "smlsd r1, r2, r3, r4"),
+    (0xe701_4372, Some(0xfb42_4113), "smlsdx r1, r2, r3, r4"),
+    (0xe701_f312, Some(0xfb22_f103), "smuad r1, r2, r3"),
+    (0xe701_f332, Some(0xfb22_f113), "smuadx r1, r2, r3"),
+    (0xe701_f352, Some(0xfb42_f103), "smusd r1, r2, r3"),
+    (0xe701_f372, Some(0xfb42_f113), "smusdx r1, r2, r3"),
+    (0xe744_1312, Some(0xfbc2_14c3), "smlald r1, r4, r2, r3"),
+    (0xe744_1332, Some(0xfbc2_14d3), "smlaldx r1, r4, r2, r3"),
+    (0xe744_1352, Some(0xfbd2_14c3), "smlsld r1, r4, r2, r3"),
+    (0xe744_1372, Some(0xfbd2_14d3), "smlsldx r1, r4, r2, r3"),
+    (0xe781_f312, Some(0xfb72_f103), "usad8 r1, r2, r3"),
+    (0xe781_4312, Some(0xfb72_4103), "usada8 r1, r2, r3, r4"),
+    (0xe10f_1000, Some(0xf3ef_8100), "mrs r1, apsr"),
+    (0xe128_f002, Some(0xf382_8800), "msr APSR_nzcvq, r2"),
+    (0xe124_f002, Some(0xf382_8400), "msr APSR_g, r2"),
+    (0xe12c_f002, Some(0xf382_8c00), "msr APSR_nzcvqg, r2"),
+    (0xe328_f20f, None, "msr APSR_nzcvq, #0xf0000000"),
 ];
 
 #[test]
@@ -65,6 +84,10 @@ fn reserved_and_unpredictable_encodings_are_refused() {
         (0xe121_13a2, false),
         // The same register for both halves of a long result.
         (0xe141_1382, false),
+        (0xe741_1312, false),
+        // MSR writing neither the flags nor GE, and MRS of the SPSR.
+        (0xe120_f002, false),
+        (0xe14f_1000, false),
         // T32 prefix 11, the stack pointer, and SSAT16 with bits 5 and 4 set.
         (0xfa92_f133, true),
         (0xfa9d_f103, true),

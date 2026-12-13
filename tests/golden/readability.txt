@@ -388,10 +388,10 @@ flattened_x86_64_O2.o: 86 lines, 3 prelude lines, 13 variables, 2 casts, 0 regis
 frame_bounds_a64.o: 19 lines, 3 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 frame_bounds_x64.o: 18 lines, 3 prelude lines, 3 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 go_probe: 60022 lines, 6804 prelude lines, 13014 variables, 11128 casts, 149 registers, 0 unsigned, 18 traps, 55 gotos, 121 indirect calls
-go_probe_arm64: 66368 lines, 7271 prelude lines, 14706 variables, 15917 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
-go_probe_arm64_1_27: 80303 lines, 9147 prelude lines, 18440 variables, 19034 casts, 791 registers, 0 unsigned, 21 traps, 83 gotos, 135 indirect calls
+go_probe_arm64: 66314 lines, 7270 prelude lines, 14705 variables, 15888 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
+go_probe_arm64_1_27: 80249 lines, 9147 prelude lines, 18439 variables, 19005 casts, 791 registers, 0 unsigned, 21 traps, 83 gotos, 135 indirect calls
 go_stripped: 59953 lines, 6802 prelude lines, 13001 variables, 11122 casts, 149 registers, 0 unsigned, 18 traps, 55 gotos, 121 indirect calls
-go_stripped_arm64: 66307 lines, 7269 prelude lines, 14697 variables, 15910 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
+go_stripped_arm64: 66253 lines, 7268 prelude lines, 14696 variables, 15881 casts, 693 registers, 0 unsigned, 20 traps, 67 gotos, 124 indirect calls
 i386_switch.elf: 68 lines, 13 prelude lines, 2 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 l0_arith_a64.o: 16 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 l0_arith_x64.o: 16 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
@@ -449,8 +449,8 @@ metrics/calls.aarch64.O2.debug.elf: 102 lines, 43 prelude lines, 14 variables, 2
 metrics/calls.aarch64.O2.stripped.elf: 102 lines, 41 prelude lines, 14 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
 metrics/calls.win64.O0.debug.dll: 86 lines, 12 prelude lines, 15 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
 metrics/calls.win64.O0.stripped.dll: 86 lines, 12 prelude lines, 15 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
-metrics/calls.win64.O2.debug.dll: 203 lines, 50 prelude lines, 55 variables, 46 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
-metrics/calls.win64.O2.stripped.dll: 197 lines, 48 prelude lines, 53 variables, 47 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
+metrics/calls.win64.O2.debug.dll: 201 lines, 50 prelude lines, 55 variables, 46 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
+metrics/calls.win64.O2.stripped.dll: 195 lines, 48 prelude lines, 53 variables, 47 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls
 metrics/calls.x86_64.O0.debug.elf: 68 lines, 12 prelude lines, 8 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
 metrics/calls.x86_64.O0.stripped.elf: 71 lines, 10 prelude lines, 11 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls
 metrics/calls.x86_64.O2.debug.elf: 160 lines, 52 prelude lines, 34 variables, 27 casts, 2 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls

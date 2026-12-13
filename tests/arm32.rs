@@ -409,6 +409,60 @@ fn thumb_entry_presence_uses_the_tagged_address() {
     assert_eq!(image.arm_mode(0), ArmMode::Thumb);
 }
 
+/// The product of the low signed halfwords plus, or minus, that of the
+/// high ones.
+fn dual(left: u32, right: u32, subtract: bool) -> i64 {
+    let halves = |value: u32| [i64::from(value as i16), i64::from((value >> 16) as i16)];
+    let ([a, b], [c, d]) = (halves(left), halves(right));
+    if subtract {
+        a * c - b * d
+    } else {
+        a * c + b * d
+    }
+}
+
+/// Each lane of `bits` bits of `vector` through `f`.
+fn lanes(vector: u64, bits: u32, f: impl Fn(u64) -> u64) -> u64 {
+    let mask = u64::MAX >> (64 - bits);
+    (0..64 / bits).fold(0, |result, lane| {
+        result | (f(vector >> (bits * lane) & mask) & mask) << (bits * lane)
+    })
+}
+
+/// The lane `value` shifted by the signed low byte of `count` as VSHL and
+/// VRSHL do, in exact arithmetic.
+fn shifted(value: i128, count: u64, bits: u32, round: bool) -> i128 {
+    let count = i32::from(count as u8 as i8).clamp(-(bits as i32) - 1, bits as i32);
+    if count >= 0 {
+        value << count
+    } else {
+        let rounding = if round { 1i128 << (-count - 1) } else { 0 };
+        (value + rounding) >> -count
+    }
+}
+
+fn signed_lane(value: u64, bits: u32) -> i128 {
+    i128::from((value << (64 - bits)) as i64 >> (64 - bits))
+}
+
+/// A value held at the limits of a lane of `bits` bits.
+fn saturated(value: i128, bits: u32, signed: bool) -> u64 {
+    let (low, high) = if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    value.clamp(low, high) as u64
+}
+
+fn absolute_differences(left: u32, right: u32) -> u32 {
+    left.to_le_bytes()
+        .iter()
+        .zip(right.to_le_bytes())
+        .map(|(a, b)| u32::from(a.abs_diff(b)))
+        .sum()
+}
+
 #[test]
 fn extend_divide_bitfield_and_vfp_match_printed_c() {
     let scratch = common::root().join("target/arm32-instructions");
@@ -433,6 +487,26 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
         "vmov s0, r0\nvmov s1, r1\nvcmp.f32 s0, s1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\n{it}movlt r0, #1",
         "vmov s0, r0\nvcvt.f64.f32 d0, s0\nvmov s2, r1\nvcvt.f64.f32 d1, s2\nvcmp.f64 d0, d1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\n{it}movlt r0, #1",
         "rev r0, r0",
+        "smlad r0, r0, r1, r0",
+        "smuad r0, r0, r1",
+        "smusdx r0, r0, r1",
+        "usad8 r0, r0, r1",
+        "usada8 r0, r0, r1, r1",
+        "mov r2, r0\nmov r3, r1\nsmlald r2, r3, r0, r1\neor r0, r2, r3",
+        "msr APSR_nzcvqg, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "cmp r0, r1\nmrs r0, APSR\nand r0, r0, #0xf0000000",
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nqadd r0, r0, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nsmlad r2, r0, r1, r1\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "mov r2, #0\nmsr APSR_nzcvqg, r2\nssat r2, #9, r0\nmrs r0, APSR\nbic r0, r0, #0x3c0\nbic r0, r0, #0x1f",
+        "vmov d0, r0, r1\nvqrshl.s8 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        "vmov d0, r0, r1\nvshl.s16 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        "vmov d0, r0, r1\nvqshl.u32 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        "vmov d0, r0, r1\nvqrdmulh.s16 d1, d0, d0\nvmov r0, r1, d1\neor r0, r0, r1",
+        "vmov d0, r0, r1\nvtbx.8 d0, {d0}, d0\nvmov r0, r1, d0\neor r0, r0, r1",
+        "vmov d0, r0, r1\nvmull.p8 q1, d0, d0\nvmov r0, r1, d2\neor r0, r0, r1",
+        "vmov s0, r0\nvcvt.s32.f32 s0, s0, #16\nvmov r0, s0",
+        "vmov s0, r0\nvcvt.f32.u16 s0, s0, #4\nvmov r0, s0",
+        "vmov s0, r0\nvcvt.f64.f32 d1, s0\nvcvt.s16.f64 d1, d1, #8\nvmov r0, r1, d1\neor r0, r0, r1",
     ];
     let edges = [
         0u32,
@@ -528,6 +602,66 @@ fn extend_divide_bitfield_and_vfp_match_printed_c() {
                         // LT tests N != V: unordered also satisfies it.
                         16 | 17 => u32::from(a < b || a.is_nan() || b.is_nan()),
                         18 => left.swap_bytes(),
+                        19 => (dual(left, right, false) as u32).wrapping_add(left),
+                        20 => dual(left, right, false) as u32,
+                        21 => dual(left, right.rotate_right(16), true) as u32,
+                        22 => absolute_differences(left, right),
+                        23 => absolute_differences(left, right).wrapping_add(right),
+                        24 => {
+                            let total = (u64::from(right) << 32 | u64::from(left))
+                                .wrapping_add(dual(left, right, false) as u64);
+                            (total ^ (total >> 32)) as u32
+                        }
+                        25 => left & 0xf80f_0000,
+                        26 => {
+                            let (difference, overflow) =
+                                (left as i32).overflowing_sub(right as i32);
+                            u32::from(difference < 0) << 31
+                                | u32::from(left == right) << 30
+                                | u32::from(left >= right) << 29
+                                | u32::from(overflow) << 28
+                        }
+                        27 => u32::from((left as i32).checked_add(right as i32).is_none()) << 27,
+                        28 => {
+                            let total = dual(left, right, false) + i64::from(right as i32);
+                            u32::from(total != i64::from(total as i32)) << 27
+                        }
+                        29 => u32::from(!(-256..=255).contains(&(left as i32))) << 27,
+                        30..=35 => {
+                            let vector = u64::from(right) << 32 | u64::from(left);
+                            let result = match index {
+                                30 => lanes(vector, 8, |x| {
+                                    saturated(shifted(signed_lane(x, 8), x, 8, true), 8, true)
+                                }),
+                                31 => lanes(vector, 16, |x| {
+                                    shifted(signed_lane(x, 16), x, 16, false) as u64
+                                }),
+                                32 => lanes(vector, 32, |x| {
+                                    saturated(shifted(i128::from(x), x, 32, false), 32, false)
+                                }),
+                                33 => lanes(vector, 16, |x| {
+                                    let x = i64::from(x as i16);
+                                    ((2 * x * x + (1 << 15)) >> 16).min(0x7fff) as u64
+                                }),
+                                34 => lanes(vector, 8, |x| {
+                                    if x < 8 { vector >> (8 * x) & 255 } else { x }
+                                }),
+                                _ => (0..4).fold(0, |result, lane| {
+                                    let x = vector >> (8 * lane) & 255;
+                                    let product = (0..8)
+                                        .filter(|bit| x >> bit & 1 == 1)
+                                        .fold(0, |product, bit| product ^ x << bit);
+                                    result | product << (16 * lane)
+                                }),
+                            };
+                            (result ^ result >> 32) as u32
+                        }
+                        36 => (a * 65536.0) as i32 as u32,
+                        37 => ((left & 0xffff) as f32 / 16.0).to_bits(),
+                        38 => {
+                            let fixed = (f64::from(a) * 256.0) as i16 as i64 as u64;
+                            (fixed ^ fixed >> 32) as u32
+                        }
                         _ => unreachable!(),
                     };
                     let expected_nan =

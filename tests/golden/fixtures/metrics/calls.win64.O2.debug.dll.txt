@@ -403,7 +403,7 @@ int sum_varargs(int count, ...) {
     uint64_t v8;
     int64_t v3;
     int32_t v5;
-    uint32_t v32;
+    uint32_t v30;
     void *local_0; /* [sp-8] */
 
     local_0 = (void *)v4;
@@ -417,27 +417,25 @@ int sum_varargs(int count, ...) {
     uint64_t *v1 = local_0;
     uint64_t v2 = 0;
     if ((uint32_t)count >= 13) {
-        uint64_t v29 = (uintptr_t)(v1 + ((uint32_t)count - 1));
-        if ((((uintptr_t)&local_0 < v29 + 4) & ((uintptr_t)v1 < (uintptr_t)vlk_return_address_slot())) == 0) {
-            uint8_t v30 = count & 0x3;
-            v2 = (uint64_t)(uint32_t)count - (v30 != 0 ? v30 : 4);
+        uint64_t v27 = (uintptr_t)(v1 + ((uint32_t)count - 1));
+        if ((((uintptr_t)&local_0 < v27 + 4) & ((uintptr_t)v1 < (uintptr_t)vlk_return_address_slot())) == 0) {
+            uint8_t v28 = count & 0x3;
+            v2 = (uint64_t)(uint32_t)count - (v28 != 0 ? v28 : 4);
             v3 = (uintptr_t)(v1 + v2);
-            struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-            uint64_t v11 = v2;
-            struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
+            uint64_t v9 = 0;
+            uint64_t v10 = v2;
+            uint64_t v11 = 0;
             do {
-                uint64_t v14 = v1[1];
-                struct vlk_vector vector_3 = { .low.u32 = v1[2], .high.u64 = v1[3] };
-                vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *v1 & 0xffffffff | v14 << 32);
-                vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, v14);
-                vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_3.low.u32 | vector_3.high.u64 << 32);
-                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_3.high.u64);
+                uint64_t v12 = v1[1];
+                struct vlk_vector vector = { .low.u32 = v1[2], .high.u64 = v1[3] };
+                v11 = vlk_add_lanes32(v11, *v1 & 0xffffffff | v12 << 32);
+                v9 = vlk_add_lanes32(v9, vector.low.u32 | vector.high.u64 << 32);
                 v1 += 0x4;
-                v11 -= 4;
-            } while (v11 != 0);
+                v10 -= 4;
+            } while (v10 != 0);
             local_0 = v1;
-            uint64_t v31 = vlk_add_lanes32(vector.low.u64, vector_2.low.u64);
-            v5 = vlk_add_lanes32(v31 >> 32 | v31 >> 32 << 32, v31);
+            uint64_t v29 = vlk_add_lanes32(v9, v11);
+            v5 = vlk_add_lanes32(v29 >> 32 | v29 >> 32 << 32, v29);
         } else {
             v5 = 0;
             v3 = (uintptr_t)v1;
@@ -446,38 +444,38 @@ int sum_varargs(int count, ...) {
         v5 = 0;
         v3 = (uintptr_t)v1;
     }
-    uint32_t v18 = count - v2 & 0x3;
-    if (v18 == 0) {
-        v32 = v2;
+    uint32_t v16 = count - v2 & 0x3;
+    if (v16 == 0) {
+        v30 = v2;
     } else {
-        v18 = -v18;
+        v16 = -v16;
         uint32_t i = 0;
         do {
-            uint32_t *v21 = (uint32_t *)v3;
+            uint32_t *v19 = (uint32_t *)v3;
             v3 = (uint64_t)v3 + 8;
             local_0 = (void *)v3;
-            v5 += *v21;
+            v5 += *v19;
             --i;
-        } while (v18 != i);
-        v32 = v2 - i;
+        } while (v16 != i);
+        v30 = v2 - i;
     }
     if ((uint32_t)(v2 - count) > 0xfffffffc) {
         return v5;
     }
-    uint32_t v23 = count - v32;
-    uint32_t *v24 = (uint32_t *)(int64_t)((uint64_t)v3 + 16);
+    uint32_t v21 = count - v30;
+    uint32_t *v22 = (uint32_t *)(int64_t)((uint64_t)v3 + 16);
     do {
-        local_0 = v24 - 0x2;
-        v5 += v24[-4];
-        local_0 = v24;
-        v5 += v24[-2];
-        local_0 = v24 + 0x2;
-        v5 += *v24;
-        local_0 = v24 + 0x4;
-        v5 += v24[2];
-        v24 += 0x8;
-        v23 -= 4;
-    } while (v23 != 0);
+        local_0 = v22 - 0x2;
+        v5 += v22[-4];
+        local_0 = v22;
+        v5 += v22[-2];
+        local_0 = v22 + 0x2;
+        v5 += *v22;
+        local_0 = v22 + 0x4;
+        v5 += v22[2];
+        v22 += 0x8;
+        v21 -= 4;
+    } while (v21 != 0);
     return v5;
 }
 -- signature
@@ -512,60 +510,56 @@ fn sum_varargs @ 0x180001260 (size 322)
     v2 = (v7 - select ne v5, #0x0 ? v5, #0x4)
     v3 = (v1 + (v2 * #0x8))
     v9 = #0x0
-    v10 = #0x0
-    v11 = v2
-    v12 = #0x0
-    v13 = #0x0
+    v10 = v2
+    v11 = #0x0
   blk6 @ 0x1800012e0:
-    v14 = load64((v1 + #0x8))
-    v15 = load64((v1 + #0x10))
-    v16 = load64((v1 + #0x18))
-    v12 = add_lanes32(v12, ((load64(v1) & #0xffffffff) | ((v14 & #0xffffffff) << #0x20)))
-    v13 = add_lanes32(v13, v14)
-    v9 = add_lanes32(v9, ((v15 & #0xffffffff) | ((v16 & #0xffffffff) << #0x20)))
-    v10 = add_lanes32(v10, v16)
+    v12 = load64((v1 + #0x8))
+    v13 = load64((v1 + #0x10))
+    v14 = load64((v1 + #0x18))
+    v11 = add_lanes32(v11, ((load64(v1) & #0xffffffff) | ((v12 & #0xffffffff) << #0x20)))
+    v9 = add_lanes32(v9, ((v13 & #0xffffffff) | ((v14 & #0xffffffff) << #0x20)))
     v1 = (v1 + #0x20)
-    v11 = (v11 + #0xfffffffffffffffc)
-    brif ne v11, #0x0 -> 0x1800012e0
+    v10 = (v10 + #0xfffffffffffffffc)
+    brif ne v10, #0x0 -> 0x1800012e0
   blk7 @ 0x180001307:
     store64(v1, (rsp + #0xfffffffffffffff8))
-    v9 = add_lanes32(v9, v12)
+    v9 = add_lanes32(v9, v11)
     v5 = (add_lanes32((((v9 >> #0x20) & #0xffffffff) | (((v9 >> #0x20) & #0xffffffff) << #0x20)), v9) & #0xffffffff)
   blk8 @ 0x18000131c:
-    v18 = (((rcx & #0xffffffff) - (v2 & #0xffffffff)) & #0x3)
-    brif eq v18, #0x0 -> 0x18000134e
+    v16 = (((rcx & #0xffffffff) - (v2 & #0xffffffff)) & #0x3)
+    brif eq v16, #0x0 -> 0x18000134e
   blk9 @ 0x180001328:
-    v18 = ((#0x0 - (v18 & #0xffffffff)) & #0xffffffff)
-    v20 = #0x0
+    v16 = ((#0x0 - (v16 & #0xffffffff)) & #0xffffffff)
+    v18 = #0x0
   blk10 @ 0x180001330:
-    v21 = v3
+    v19 = v3
     v3 = (v3 + #0x8)
     store64(v3, (rsp + #0xfffffffffffffff8))
-    v5 = (((v5 & #0xffffffff) + load32(v21)) & #0xffffffff)
-    v20 = (((v20 & #0xffffffff) - #0x1) & #0xffffffff)
-    brif ne (v18 & #0xffffffff), (v20 & #0xffffffff) -> 0x180001330
+    v5 = (((v5 & #0xffffffff) + load32(v19)) & #0xffffffff)
+    v18 = (((v18 & #0xffffffff) - #0x1) & #0xffffffff)
+    brif ne (v16 & #0xffffffff), (v18 & #0xffffffff) -> 0x180001330
   blk11 @ 0x180001346:
-    v18 = (((v2 & #0xffffffff) - (v20 & #0xffffffff)) & #0xffffffff)
+    v16 = (((v2 & #0xffffffff) - (v18 & #0xffffffff)) & #0xffffffff)
     br 0x180001351
   blk12 @ 0x18000134e:
-    v18 = (v2 & #0xffffffff)
+    v16 = (v2 & #0xffffffff)
   blk13 @ 0x180001351:
     brif hi (((v2 & #0xffffffff) - (rcx & #0xffffffff)) & #0xffffffff), #0xfffffffc -> 0x1800013a0
   blk14 @ 0x18000135a:
-    v23 = (((rcx & #0xffffffff) - (v18 & #0xffffffff)) & #0xffffffff)
-    v24 = (v3 + #0x10)
+    v21 = (((rcx & #0xffffffff) - (v16 & #0xffffffff)) & #0xffffffff)
+    v22 = (v3 + #0x10)
   blk15 @ 0x180001370:
-    store64((v24 + #0xfffffffffffffff8), (rsp + #0xfffffffffffffff8))
-    v5 = (((v5 & #0xffffffff) + load32((v24 + #0xfffffffffffffff0))) & #0xffffffff)
-    store64(v24, (rsp + #0xfffffffffffffff8))
-    v5 = (((v5 & #0xffffffff) + load32((v24 + #0xfffffffffffffff8))) & #0xffffffff)
-    store64((v24 + #0x8), (rsp + #0xfffffffffffffff8))
-    v5 = (((v5 & #0xffffffff) + load32(v24)) & #0xffffffff)
-    store64((v24 + #0x10), (rsp + #0xfffffffffffffff8))
-    v5 = (((v5 & #0xffffffff) + load32((v24 + #0x8))) & #0xffffffff)
-    v24 = (v24 + #0x20)
-    v23 = (((v23 & #0xffffffff) + #0xfffffffffffffffc) & #0xffffffff)
-    brif ne v23, #0x0 -> 0x180001370
+    store64((v22 + #0xfffffffffffffff8), (rsp + #0xfffffffffffffff8))
+    v5 = (((v5 & #0xffffffff) + load32((v22 + #0xfffffffffffffff0))) & #0xffffffff)
+    store64(v22, (rsp + #0xfffffffffffffff8))
+    v5 = (((v5 & #0xffffffff) + load32((v22 + #0xfffffffffffffff8))) & #0xffffffff)
+    store64((v22 + #0x8), (rsp + #0xfffffffffffffff8))
+    v5 = (((v5 & #0xffffffff) + load32(v22)) & #0xffffffff)
+    store64((v22 + #0x10), (rsp + #0xfffffffffffffff8))
+    v5 = (((v5 & #0xffffffff) + load32((v22 + #0x8))) & #0xffffffff)
+    v22 = (v22 + #0x20)
+    v21 = (((v21 & #0xffffffff) + #0xfffffffffffffffc) & #0xffffffff)
+    brif ne v21, #0x0 -> 0x180001370
   blk16 @ 0x1800013a0:
     ret v5
 -- card

@@ -374,6 +374,7 @@ fn table_operations_agree_with_the_interpreter() {
     for constant in [0, 1, 0x63, 0x80, 0xff] {
         operations.push(Operation::Gf2Affine(constant));
     }
+    operations.push(Operation::SumAbsoluteDifferences);
     for bits in [32, 64] {
         for parts in [2, 4, 8] {
             for position in 0..parts {

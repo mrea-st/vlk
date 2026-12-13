@@ -97,6 +97,17 @@ fn data_processing(word: u32) -> Option<Instruction> {
     if word & (1 << 11) == 0 {
         return miscellaneous(word);
     }
+    if (word >> 10) & 3 == 2 && word & (1 << 4) == 0 {
+        let (d, n, m) = (vd(word), vn(word), vm(word));
+        let length = ((word >> 8) & 3) as u8 + 1;
+        return (n + length <= 32).then_some(Instruction::Table {
+            d,
+            n,
+            length,
+            m,
+            extend: word & (1 << 6) != 0,
+        });
+    }
     if (word >> 8) & 15 == 0b1100 && word & (1 << 7) == 0 {
         let imm4 = (word >> 16) & 15;
         let (bits, index) = match imm4.trailing_zeros() {
@@ -170,7 +181,11 @@ fn same_length(word: u32, unsigned: bool) -> Option<Instruction> {
             LaneOp::GreaterEqualSigned,
             LaneOp::GreaterEqualUnsigned,
         )),
-        (4, false) if unsigned => Op::ShiftVariable,
+        (4 | 5, saturate) => Op::ShiftVariable {
+            signed: !unsigned,
+            round: (word >> 8) & 15 == 5,
+            saturate,
+        },
         (6, false) if narrow => Op::Lane(signed_or_unsigned(
             unsigned,
             LaneOp::MaxSigned,
@@ -201,6 +216,8 @@ fn same_length(word: u32, unsigned: bool) -> Option<Instruction> {
             }
         }
         (9, true) if narrow && !unsigned => Op::Lane(LaneOp::Mul),
+        (9, true) if size == 0 => Op::PolynomialMultiply,
+        (11, false) if size == 1 || size == 2 => Op::DoublingMultiplyHigh { round: unsigned },
         (10, minimum) if narrow => {
             return pairwise(
                 Op::Lane(match (minimum, unsigned) {
@@ -422,6 +439,23 @@ fn different_lengths(word: u32, unsigned: bool) -> Option<Instruction> {
         8 => long(Long::MultiplyAdd, false),
         10 => long(Long::MultiplySubtract, false),
         12 => long(Long::Multiply, false),
+        9 | 11 | 13 if !unsigned && bits != 8 => long(
+            match (word >> 8) & 15 {
+                9 => Long::DoublingMultiplyAdd,
+                11 => Long::DoublingMultiplySubtract,
+                _ => Long::DoublingMultiply,
+            },
+            false,
+        ),
+        14 if !unsigned && bits == 8 => (d % 2 == 0).then_some(Instruction::Long {
+            op: Long::PolynomialMultiply,
+            bits,
+            signed: false,
+            d,
+            n,
+            m: Source::Register(m),
+            wide: false,
+        }),
         _ => None,
     }
 }
@@ -466,19 +500,25 @@ fn by_scalar(word: u32, unsigned: bool) -> Option<Instruction> {
         2 => return long(Long::MultiplyAdd),
         6 => return long(Long::MultiplySubtract),
         10 => return long(Long::Multiply),
+        3 if !unsigned => return long(Long::DoublingMultiplyAdd),
+        7 if !unsigned => return long(Long::DoublingMultiplySubtract),
+        11 if !unsigned => return long(Long::DoublingMultiply),
+        12 | 13 => Op::DoublingMultiplyHigh { round: a == 13 },
         _ => return None,
     };
     // Here the bit that elsewhere tells unsigned lanes from signed ones
     // chooses Q registers.
     let count = if unsigned { 2 } else { 1 };
-    (paired(count, &[d, n]) && (a & 1 == 0 || bits == 32)).then_some(Instruction::Lanes {
-        op,
-        bits,
-        d,
-        n,
-        m: Source::Scalar(lane),
-        count,
-    })
+    (paired(count, &[d, n]) && (!matches!(op, Op::Float(_)) || bits == 32)).then_some(
+        Instruction::Lanes {
+            op,
+            bits,
+            d,
+            n,
+            m: Source::Scalar(lane),
+            count,
+        },
+    )
 }
 
 fn miscellaneous(word: u32) -> Option<Instruction> {

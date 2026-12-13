@@ -234,6 +234,15 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 );
             }
         }
+        Operation::SumAbsoluteDifferences => {
+            let b = &args[1].term;
+            for index in 0..8 {
+                let (x, y) = (field(a, 8 * index, 8), field(b, 8 * index, 8));
+                result = format!(
+                    "(bvadd {result} (ite (bvuge {x} {y}) (bvsub {x} {y}) (bvsub {y} {x})))"
+                );
+            }
+        }
         Operation::LaneMask(bits) => {
             let bits = u32::from(bits);
             for lane in 0..64 / bits {

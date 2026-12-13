@@ -427,6 +427,8 @@ pub(super) fn machine_registers(
         .into_iter()
         .filter(|index| {
             (general.contains(index)
+                || (ir.isa == vlk_base::target::Isa::Arm32
+                    && matches!(*index, vlk_arch::arch::arm32::GE | vlk_arch::arch::arm32::Q))
                 || vlk_arch::arch::vector_half(ir.isa, *index).is_some()
                 || vlk_arch::arch::mask_registers(ir.isa).contains(index))
                 && *index != stack_pointer(ir.isa)

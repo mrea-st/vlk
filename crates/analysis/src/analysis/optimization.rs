@@ -312,6 +312,8 @@ fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
             .chain(vlk_arch::arch::powerpc::CR0..vlk_arch::arch::powerpc::SLOTS)
             .chain(crate::lift::powerpc::TEMPORARIES)
             .collect(),
+        // And the GE and Q flags.
+        vlk_base::target::Isa::Arm32 => (0..=vlk_arch::arch::arm32::Q).collect(),
         _ => (0..16).collect(),
     };
     general

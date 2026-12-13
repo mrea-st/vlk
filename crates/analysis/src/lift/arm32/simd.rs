@@ -81,8 +81,21 @@ pub(in crate::lift) enum Op {
         signed: bool,
     },
     /// The second source shifted by the signed low byte of the first's
-    /// lane: left when positive, right when negative.
-    ShiftVariable,
+    /// lane: left when positive, right when negative; a right shift rounded
+    /// to nearest when `round` is set, a left shift held at the lane's
+    /// limits when `saturate` is.
+    ShiftVariable {
+        signed: bool,
+        round: bool,
+        saturate: bool,
+    },
+    /// The product of polynomials over GF(2), cut to the lane.
+    PolynomialMultiply,
+    /// The high half of twice the signed product, rounded to nearest when
+    /// `round` is set and held at the lane's maximum.
+    DoublingMultiplyHigh {
+        round: bool,
+    },
     Float(Float),
 }
 
@@ -177,7 +190,15 @@ pub(in crate::lift) enum Long {
     Multiply,
     MultiplyAdd,
     MultiplySubtract,
-    AbsoluteDifference { accumulate: bool },
+    AbsoluteDifference {
+        accumulate: bool,
+    },
+    PolynomialMultiply,
+    /// Twice the signed product held at the wide lane's limits, then added
+    /// to the destination's lane or taken from it with the same saturation.
+    DoublingMultiply,
+    DoublingMultiplyAdd,
+    DoublingMultiplySubtract,
 }
 
 /// Lanes cut to half their width.
@@ -263,6 +284,16 @@ pub(in crate::lift) struct Structures {
 /// is two for a Q register.
 #[derive(Clone, Copy)]
 pub(in crate::lift) enum Instruction {
+    /// Each byte of `m` choosing a byte of the `length` registers from `n`
+    /// taken as one table; an index past the table gives zero, or with
+    /// `extend` leaves the destination's byte.
+    Table {
+        d: u8,
+        n: u8,
+        length: u8,
+        m: u8,
+        extend: bool,
+    },
     Lanes {
         op: Op,
         bits: u8,
@@ -702,7 +733,25 @@ pub(super) fn lanes(op: Op, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Ex
                 ),
             }
         }
-        Op::ShiftVariable => lanewise(LaneOp::ShiftVariableUnsigned, bits, b, a),
+        Op::ShiftVariable {
+            signed,
+            round,
+            saturate,
+        } => {
+            let shifted = shift_lanes(bits, b.clone(), a.clone(), signed);
+            let result = if round {
+                rounded(bits, b.clone(), a.clone(), signed, shifted.clone())
+            } else {
+                shifted.clone()
+            };
+            if saturate {
+                saturated(bits, b, a, signed, shifted, result)
+            } else {
+                result
+            }
+        }
+        Op::PolynomialMultiply => polynomial_product(bits, a, b),
+        Op::DoublingMultiplyHigh { round } => doubling_multiply_high(bits, a, b, round),
         Op::Float(op) => float_lanes(op, a, b, accumulator),
     }
 }
@@ -888,6 +937,208 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
 
 /// A D register's lanes of `bits` extended to twice the width, as the two
 /// halves of a Q register.
+fn signs(bits: u8, value: Expr) -> Expr {
+    lane_shift(LaneOp::ShiftRightSigned, bits, value, u64::from(bits) - 1)
+}
+
+/// All ones in the lanes whose low byte is negative.
+fn negative_counts(bits: u8, count: Expr) -> Expr {
+    signs(
+        bits,
+        lane_shift(LaneOp::ShiftLeft, bits, count, u64::from(bits) - 8),
+    )
+}
+
+/// Each lane shifted by the signed low byte of the count's lane; a signed
+/// right shift is the logical one of the complement, complemented.
+fn shift_lanes(bits: u8, value: Expr, count: Expr, signed: bool) -> Expr {
+    if !signed {
+        return lanewise(LaneOp::ShiftVariableUnsigned, bits, value, count);
+    }
+    let flip = Expr::bin(
+        BinOp::And,
+        signs(bits, value.clone()),
+        negative_counts(bits, count.clone()),
+    );
+    Expr::bin(
+        BinOp::Xor,
+        lanewise(
+            LaneOp::ShiftVariableUnsigned,
+            bits,
+            Expr::bin(BinOp::Xor, value, flip.clone()),
+            count,
+        ),
+        flip,
+    )
+}
+
+/// The shifted lanes plus the last bit a right shift drops, as VRSHL and
+/// VQRSHL round.
+fn rounded(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> Expr {
+    let one = Expr::constant(replicated(1, bits));
+    let last = shift_lanes(
+        bits,
+        value,
+        lanewise(LaneOp::Add, bits, count.clone(), one.clone()),
+        signed,
+    );
+    lanewise(
+        LaneOp::Add,
+        bits,
+        shifted,
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::And, last, one),
+            negative_counts(bits, count),
+        ),
+    )
+}
+
+/// `result` where the left shift `shifted` of the lane keeps its value, as
+/// shifting it back shows, and the lane's limit of the value's sign where it
+/// does not, as VQSHL and VQRSHL saturate.
+fn saturated(
+    bits: u8,
+    value: Expr,
+    count: Expr,
+    signed: bool,
+    shifted: Expr,
+    result: Expr,
+) -> Expr {
+    let back = shift_lanes(
+        bits,
+        shifted,
+        lanewise(LaneOp::Sub, bits, Expr::constant(0), count.clone()),
+        signed,
+    );
+    let overflow = Expr::bin(
+        BinOp::And,
+        complement(lanewise(LaneOp::Equal, bits, back, value.clone())),
+        complement(negative_counts(bits, count)),
+    );
+    let limit = if signed {
+        Expr::bin(
+            BinOp::Xor,
+            Expr::constant(replicated(ones(u64::from(bits) - 1), bits)),
+            signs(bits, value),
+        )
+    } else {
+        Expr::constant(u64::MAX)
+    };
+    Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::And, result, complement(overflow.clone())),
+        Expr::bin(BinOp::And, limit, overflow),
+    )
+}
+
+/// The exclusive-or of the first source shifted left by each set bit of the
+/// second's low byte.
+fn polynomial_product(bits: u8, a: Expr, b: Expr) -> Expr {
+    (0..8).fold(Expr::constant(0), |product, bit| {
+        let set = Expr::bin(
+            BinOp::Mul,
+            and(
+                Expr::bin(BinOp::Shr, b.clone(), Expr::constant(bit)),
+                replicated(1, bits),
+            ),
+            Expr::constant(ones(u64::from(bits))),
+        );
+        Expr::bin(
+            BinOp::Xor,
+            product,
+            Expr::bin(
+                BinOp::And,
+                lane_shift(LaneOp::ShiftLeft, bits, a.clone(), bit),
+                set,
+            ),
+        )
+    })
+}
+
+/// Only the most negative value squared overflows; it gives the most
+/// negative value, which the maximum replaces.
+fn doubling_multiply_high(bits: u8, a: Expr, b: Expr, round: bool) -> Expr {
+    let lane = u64::from(bits);
+    let low = lanewise(LaneOp::Mul, bits, a.clone(), b.clone());
+    let high = lanewise(LaneOp::MulHighSigned, bits, a.clone(), b.clone());
+    let doubled = Expr::bin(
+        BinOp::Or,
+        lane_shift(LaneOp::ShiftLeft, bits, high, 1),
+        lane_shift(LaneOp::ShiftRight, bits, low.clone(), lane - 1),
+    );
+    let doubled = if round {
+        lanewise(
+            LaneOp::Add,
+            bits,
+            doubled,
+            and(
+                lane_shift(LaneOp::ShiftRight, bits, low, lane - 2),
+                replicated(1, bits),
+            ),
+        )
+    } else {
+        doubled
+    };
+    let minimum = || Expr::constant(replicated(1 << (lane - 1), bits));
+    let overflow = Expr::bin(
+        BinOp::And,
+        lanewise(LaneOp::Equal, bits, a, minimum()),
+        lanewise(LaneOp::Equal, bits, b, minimum()),
+    );
+    Expr::bin(BinOp::Xor, doubled, overflow)
+}
+
+/// Twice the wide product; only the square of the narrow lane's most
+/// negative value overflows, to the wide lane's most negative value.
+fn doubled(wide: u8, product: Expr) -> Expr {
+    let doubled = lanewise(LaneOp::Add, wide, product.clone(), product);
+    let overflow = lanewise(
+        LaneOp::Equal,
+        wide,
+        doubled.clone(),
+        Expr::constant(replicated(1 << (u64::from(wide) - 1), wide)),
+    );
+    Expr::bin(BinOp::Xor, doubled, overflow)
+}
+
+fn table_lookup(n: u8, length: u8, indices: Expr, destination: Option<Expr>) -> Expr {
+    (0..8).fold(Expr::constant(0), |result, byte| {
+        let index = and(
+            Expr::bin(BinOp::Shr, indices.clone(), Expr::constant(8 * byte)),
+            255,
+        );
+        let outside = destination.as_ref().map_or(Expr::constant(0), |value| {
+            and(
+                Expr::bin(BinOp::Shr, value.clone(), Expr::constant(8 * byte)),
+                255,
+            )
+        });
+        let value = (0..length).rev().fold(outside, |value, part| {
+            let byte = and(
+                Expr::bin(
+                    BinOp::Shr,
+                    half(n + part),
+                    Expr::bin(BinOp::Mul, and(index.clone(), 7), Expr::constant(8)),
+                ),
+                255,
+            );
+            select(
+                Cond::Eq,
+                Expr::bin(BinOp::Shr, index.clone(), Expr::constant(3)),
+                Expr::constant(u64::from(part)),
+                byte,
+                value,
+            )
+        });
+        Expr::bin(
+            BinOp::Or,
+            result,
+            Expr::bin(BinOp::Shl, value, Expr::constant(8 * byte)),
+        )
+    })
+}
+
 fn widened(value: &Expr, bits: u8, signed: bool) -> [Expr; 2] {
     [false, true]
         .map(|high| Expr::apply(Operation::Widen { bits, signed, high }, vec![value.clone()]))
@@ -910,6 +1161,20 @@ fn long(op: Long, bits: u8, signed: bool, a: Expr, b: Expr, accumulator: Expr) -
                 difference
             }
         }
+        Long::PolynomialMultiply => polynomial_product(wide, a, b),
+        Long::DoublingMultiply => doubled(wide, product()),
+        Long::DoublingMultiplyAdd => lanewise(
+            LaneOp::AddSaturatingSigned,
+            wide,
+            accumulator,
+            doubled(wide, product()),
+        ),
+        Long::DoublingMultiplySubtract => lanewise(
+            LaneOp::SubSaturatingSigned,
+            wide,
+            accumulator,
+            doubled(wide, product()),
+        ),
     }
 }
 
@@ -1285,6 +1550,13 @@ impl Instruction {
                 m,
                 count,
             } => permute(op, bits, d, m, count),
+            Self::Table {
+                d,
+                n,
+                length,
+                m,
+                extend,
+            } => vec![(d, table_lookup(n, length, half(m), extend.then(|| half(d))))],
             Self::Extract {
                 bytes,
                 d,
@@ -1425,7 +1697,23 @@ fn op_name(op: Op) -> (&'static str, Option<char>) {
             },
             Some(signedness(signed)),
         ),
-        Op::ShiftVariable => ("vshl", Some('u')),
+        Op::ShiftVariable {
+            signed,
+            round,
+            saturate,
+        } => (
+            match (round, saturate) {
+                (false, false) => "vshl",
+                (false, true) => "vqshl",
+                (true, false) => "vrshl",
+                (true, true) => "vqrshl",
+            },
+            Some(signedness(signed)),
+        ),
+        Op::PolynomialMultiply => ("vmul", Some('p')),
+        Op::DoublingMultiplyHigh { round } => {
+            (if round { "vqrdmulh" } else { "vqdmulh" }, Some('s'))
+        }
         Op::Float(op) => (
             match op {
                 Float::Add => "vadd",
@@ -1487,13 +1775,14 @@ impl fmt::Display for Instruction {
             } => {
                 let (name, kind) = op_name(*op);
                 typed(f, name, kind, *bits)?;
-                write!(
-                    f,
-                    "{}, {}, {}",
-                    vector(*d, *count),
-                    vector(*n, *count),
-                    second(m, *count)
-                )
+                let (first, second) = (vector(*n, *count), second(m, *count));
+                // A shift by registers names the shifted one first.
+                let (first, second) = if matches!(op, Op::ShiftVariable { .. }) {
+                    (second, first)
+                } else {
+                    (first, second)
+                };
+                write!(f, "{}, {first}, {second}", vector(*d, *count))
             }
             Self::Pairwise { op, bits, d, n, m } => {
                 let (name, kind) = op_name(*op);
@@ -1596,6 +1885,10 @@ impl fmt::Display for Instruction {
                     Long::MultiplySubtract => "vmlsl",
                     Long::AbsoluteDifference { accumulate: true } => "vabal",
                     Long::AbsoluteDifference { accumulate: false } => "vabdl",
+                    Long::PolynomialMultiply => "vmull",
+                    Long::DoublingMultiply => "vqdmull",
+                    Long::DoublingMultiplyAdd => "vqdmlal",
+                    Long::DoublingMultiplySubtract => "vqdmlsl",
                 };
                 let suffix = match op {
                     Long::Add | Long::Subtract if *wide => "w",
@@ -1605,7 +1898,11 @@ impl fmt::Display for Instruction {
                 typed(
                     f,
                     &format!("{name}{suffix}"),
-                    Some(signedness(*signed)),
+                    Some(if matches!(op, Long::PolynomialMultiply) {
+                        'p'
+                    } else {
+                        signedness(*signed)
+                    }),
                     *bits,
                 )?;
                 write!(
@@ -1695,6 +1992,20 @@ impl fmt::Display for Instruction {
                 };
                 typed(f, name, Some('i'), *bits)?;
                 write!(f, "{}, {}", vector(*d, *count), vector(*m, *count))
+            }
+            Self::Table {
+                d,
+                n,
+                length,
+                m,
+                extend,
+            } => {
+                let list = (0..*length)
+                    .map(|offset| format!("d{}", n + offset))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let name = if *extend { "vtbx" } else { "vtbl" };
+                write!(f, "{name}.8 d{d}, {{{list}}}, d{m}")
             }
             Self::Extract {
                 bytes,

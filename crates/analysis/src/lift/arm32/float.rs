@@ -164,6 +164,17 @@ pub(in crate::lift) enum Instruction {
         signed: bool,
         rounding: Rounding,
     },
+    /// Between a float and a fixed-point number of `bits` bits with
+    /// `fraction` of them below the point, in place: toward zero to fixed
+    /// point, held at its limits, and the fixed-point number extended to the
+    /// register.
+    Fixed {
+        d: Register,
+        to_fixed: bool,
+        signed: bool,
+        bits: u8,
+        fraction: u8,
+    },
     /// The operands of a compare, against zero without `m`, kept for a
     /// later move of the flags.
     Compare {
@@ -370,6 +381,17 @@ fn other(word: u32, precision: Precision, d: Register, m: Register) -> Option<In
             m: single(0, 5),
             signed: high,
         }),
+        0b1010 | 0b1011 | 0b1110 | 0b1111 => {
+            let bits: u8 = if high { 32 } else { 16 };
+            let unused = (((word & 15) << 1) | ((word >> 5) & 1)) as u8;
+            (unused <= bits).then(|| Instruction::Fixed {
+                d,
+                to_fixed: opc2 & 4 != 0,
+                signed: opc2 & 1 == 0,
+                bits,
+                fraction: bits - unused,
+            })
+        }
         0b1100 | 0b1101 => Some(Instruction::ToInteger {
             d: single(12, 22),
             m,
@@ -536,6 +558,77 @@ impl Instruction {
                     vec![m.read()],
                 ),
             ),
+            Self::Fixed {
+                d,
+                to_fixed,
+                signed,
+                bits,
+                fraction,
+            } => {
+                let p = d.precision;
+                // Scaling by a power of two is exact here.
+                let scale = |exponent: i32| {
+                    Expr::constant(match p {
+                        Precision::Single => u64::from(2f32.powi(exponent).to_bits()),
+                        Precision::Double => 2f64.powi(exponent).to_bits(),
+                    })
+                };
+                let width = bits / 8;
+                let value = if to_fixed {
+                    let integer = apply(
+                        Operation::FloatToInt {
+                            signed,
+                            bits,
+                            from: p,
+                            invalid: vlk_ir::ir::Unrepresentable::saturating(
+                                vlk_ir::ir::Limit::Zero,
+                            ),
+                            rounding: Rounding::TowardZero,
+                        },
+                        vec![apply(
+                            Operation::FloatMul(p),
+                            vec![d.read(), scale(fraction.into())],
+                        )],
+                    );
+                    if signed {
+                        Expr::SignExtend {
+                            value: Box::new(integer),
+                            width,
+                        }
+                    } else {
+                        integer
+                    }
+                } else {
+                    let low = Expr::bin(
+                        BinOp::And,
+                        d.read(),
+                        Expr::constant(u64::MAX >> (64 - bits)),
+                    );
+                    let integer = if signed {
+                        Expr::SignExtend {
+                            value: Box::new(low),
+                            width,
+                        }
+                    } else {
+                        low
+                    };
+                    apply(
+                        Operation::FloatMul(p),
+                        vec![
+                            apply(
+                                Operation::IntToFloat {
+                                    signed,
+                                    bits: 64,
+                                    to: p,
+                                },
+                                vec![integer],
+                            ),
+                            scale(-i32::from(fraction)),
+                        ],
+                    )
+                };
+                d.write(lifter, value);
+            }
             Self::Compare { d, m } => {
                 lifter.float_comparison = true;
                 let right = m.map_or(Expr::constant(0), Register::read);
@@ -744,6 +837,21 @@ impl fmt::Display for Instruction {
             }
             Self::Immediate { d, bits } => write!(f, "vmov.{} {d}, #0x{bits:x}", suffix(d)),
             Self::Convert { d, m } => write!(f, "vcvt.{}.{} {d}, {m}", suffix(d), suffix(m)),
+            Self::Fixed {
+                d,
+                to_fixed,
+                signed,
+                bits,
+                fraction,
+            } => {
+                let fixed = format!("{}{bits}", if *signed { "s" } else { "u" });
+                let (to, from) = if *to_fixed {
+                    (fixed, suffix(d).to_string())
+                } else {
+                    (suffix(d).to_string(), fixed)
+                };
+                write!(f, "vcvt.{to}.{from} {d}, {d}, #{fraction}")
+            }
             Self::FromInteger { d, m, signed } => write!(
                 f,
                 "vcvt.{}.{}32 {d}, {m}",

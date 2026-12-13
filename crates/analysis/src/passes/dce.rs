@@ -54,7 +54,42 @@ pub fn dce(ir: &mut FunctionIr) {
     crate::passes::checked("passes::dce::dce", ir, dce_unchecked)
 }
 
+/// Drops the assignments to a register that only those assignments read,
+/// such as a sticky flag set from its own value, where the convention lets
+/// the function leave the register changed and no call or return reads it.
+fn drop_self_updates(ir: &mut FunctionIr) {
+    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    if statements().any(|stmt| matches!(stmt, Stmt::Unsupported { .. })) {
+        return;
+    }
+    let convention = ir.convention;
+    let mut read = rustc_hash::FxHashSet::default();
+    for stmt in statements() {
+        let (_, reads) = statement_registers(stmt);
+        match stmt {
+            Stmt::Assign { dest, .. } => {
+                read.extend(reads.into_iter().filter(|r| *r != dest.index))
+            }
+            _ => read.extend(reads),
+        }
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let faint = |register: u16| {
+        convention.clobbered().contains(&register)
+            && !read.contains(&register)
+            && !convention.call_reads().any(|other| other == register)
+            && !convention.results().contains(&register)
+    };
+    for block in &mut ir.blocks {
+        block.stmts.retain(|stmt| {
+            !matches!(stmt, Stmt::Assign { dest, value, .. }
+                if faint(dest.index) && !reads_outside_frame(value, sp))
+        });
+    }
+}
+
 fn dce_unchecked(ir: &mut FunctionIr) {
+    drop_self_updates(ir);
     // A copy of a register into itself, as a restore after a call that
     // left the register alone becomes, does nothing.
     for block in &mut ir.blocks {

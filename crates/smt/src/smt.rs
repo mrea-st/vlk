@@ -761,6 +761,13 @@ impl Proofs {
             stdin.flush().expect("flush SMT query");
             let mut answer = String::new();
             stdout.read_line(&mut answer).expect("read z3 answer");
+            // Some obligations the tactic gives up on the default strategy settles.
+            if answer.trim() == "unknown" {
+                writeln!(stdin, "(check-sat)").expect("write SMT query");
+                stdin.flush().expect("flush SMT query");
+                answer.clear();
+                stdout.read_line(&mut answer).expect("read z3 answer");
+            }
             let answer = answer.trim();
             if answer != expected {
                 let file_name: String = name

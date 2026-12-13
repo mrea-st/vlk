@@ -116,6 +116,71 @@ fn prove(proofs: &mut Proofs, word: u32, expected: &[(u8, String)]) {
     }
 }
 
+/// A constant of `width` bits.
+fn constant(value: i128, width: u32) -> String {
+    if value < 0 {
+        format!("(bvneg (_ bv{} {width}))", -value)
+    } else {
+        format!("(_ bv{value} {width})")
+    }
+}
+
+/// `value` held between the limits of a lane of `bits` bits, in `width`-bit
+/// arithmetic, and cut to the lane.
+fn saturate_to(value: &str, signed: bool, bits: u32, width: u32) -> String {
+    let (low, high) = if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    let (low, high) = (constant(low, width), constant(high, width));
+    format!(
+        "((_ extract {} 0) (ite (bvsgt {value} {high}) {high} (ite (bvslt {value} {low}) {low} {value})))",
+        bits - 1
+    )
+}
+
+/// VSHL, VRSHL, VQSHL and VQRSHL by register, before saturation: `value`,
+/// the second source's lane extended to 2 * bits + 2 bits, shifted by the
+/// signed low byte of the first's lane `a`, left when positive, plus half the
+/// last place shifted out when rounding. The count is held between
+/// -(bits + 1) and bits, which changes no result, so that the width holds
+/// every value.
+fn shift_by_register(value: &str, bits: u32, a: &str, round: bool) -> String {
+    let width = 2 * bits + 2;
+    let count = format!("((_ sign_extend {}) ((_ extract 7 0) {a}))", width - 8);
+    let (most, least) = (
+        constant(bits.into(), width),
+        constant(-i128::from(bits) - 1, width),
+    );
+    let count = format!(
+        "(ite (bvsgt {count} {most}) {most} (ite (bvslt {count} {least}) {least} {count}))"
+    );
+    let (zero, one) = (constant(0, width), constant(1, width));
+    let right = format!("(bvneg {count})");
+    let rounding = if round {
+        format!("(bvshl {one} (bvsub {right} {one}))")
+    } else {
+        zero.clone()
+    };
+    format!(
+        "(ite (bvslt {count} {zero}) (bvashr (bvadd {value} {rounding}) {right}) (bvshl {value} {count}))"
+    )
+}
+
+/// The product of polynomials over GF(2) of the low byte of `a` and `b`, in
+/// lanes of `bits` bits.
+fn polynomial(a: &str, b: &str, bits: u32) -> String {
+    (0..8)
+        .map(|bit| {
+            format!(
+                "(ite (= ((_ extract {bit} {bit}) {b}) #b1) (bvshl {a} (_ bv{bit} {bits})) (_ bv0 {bits}))"
+            )
+        })
+        .reduce(|left, right| format!("(bvxor {left} {right})"))
+        .unwrap()
+}
+
 /// Three registers of the same length: d0 (or q0), d2 (q1) and d4 (q2).
 fn same(u: u32, size: u32, opc: u32, o1: u32, q: u32) -> u32 {
     0xf200_0000 | u << 24 | size << 20 | 2 << 16 | opc << 8 | q << 6 | o1 << 4 | 4
@@ -155,14 +220,19 @@ fn same_lane(u: u32, size: u32, opc: u32, o1: u32, a: &str, b: &str, d: &str) ->
         (2, 1) => clamp(&difference, signed, bits),
         (3, 0) => mask(&format!("(bvsgt {x} {y})"), bits),
         (3, 1) => mask(&format!("(bvsge {x} {y})"), bits),
-        // VSHL (register), unsigned: the second source's lane shifted by
-        // the signed low byte of the first's, left when positive.
-        (4, 0) if u == 1 => {
-            let count = format!("((_ sign_extend 120) ((_ extract 7 0) {a}))");
-            low(format!(
-                "(ite (bvslt {count} {zero}) (bvlshr {y} (bvneg {count})) (bvshl {y} {count}))",
-                zero = number(0)
-            ))
+        (4 | 5, _) => {
+            let width = 2 * bits + 2;
+            let value = format!(
+                "((_ {}_extend {}) {b})",
+                if signed { "sign" } else { "zero" },
+                width - bits
+            );
+            let exact = shift_by_register(&value, bits, a, opc == 5);
+            if o1 == 1 {
+                saturate_to(&exact, signed, bits, width)
+            } else {
+                format!("((_ extract {} 0) {exact})", bits - 1)
+            }
         }
         (6, 0) => format!("(ite (bvsge {x} {y}) {a} {b})"),
         (6, 1) => format!("(ite (bvsle {x} {y}) {a} {b})"),
@@ -175,6 +245,7 @@ fn same_lane(u: u32, size: u32, opc: u32, o1: u32, a: &str, b: &str, d: &str) ->
         (9, 0) if u == 0 => format!("(bvadd {d} (bvmul {a} {b}))"),
         (9, 0) => format!("(bvsub {d} (bvmul {a} {b}))"),
         (9, 1) if u == 0 => format!("(bvmul {a} {b})"),
+        (9, 1) => polynomial(a, b, 8),
         _ => return None,
     })
 }
@@ -258,6 +329,142 @@ fn integer_lanes_of_the_same_length_follow_the_manual() {
                 })
                 .collect();
             prove(&mut proofs, word, &registers(0, &lanes, bits));
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn doubling_multiplies_follow_the_manual() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for bits in [16u32, 32] {
+        let size = bits.trailing_zeros() - 3;
+        // Twice the product and the accumulation fit 2 * bits + 2 bits.
+        let width = 2 * bits + 2;
+        let extended = |lane: &str, bits: u32| format!("((_ sign_extend {}) {lane})", width - bits);
+        let doubled = |a: &str, b: &str| {
+            format!(
+                "(bvmul {} (bvmul {} {}))",
+                constant(2, width),
+                extended(a, bits),
+                extended(b, bits)
+            )
+        };
+        let high = |a: &str, b: &str, round: bool| {
+            let rounding = constant(if round { 1 << (bits - 1) } else { 0 }, width);
+            saturate_to(
+                &format!(
+                    "(bvashr (bvadd {} {rounding}) {})",
+                    doubled(a, b),
+                    constant(bits.into(), width)
+                ),
+                true,
+                bits,
+                width,
+            )
+        };
+        // The solver does not settle the 32-bit products, which the hardware
+        // tests cover.
+        for round in [false, true].into_iter().filter(|_| bits == 16) {
+            for q in 0..2 {
+                let lanes: Vec<String> = (0..64 * (q + 1) / bits)
+                    .map(|index| high(&lane(2, index, bits), &lane(4, index, bits), round))
+                    .collect();
+                let word = same(u32::from(round), size, 11, 0, q);
+                prove(&mut proofs, word, &registers(0, &lanes, bits));
+            }
+        }
+        // VQDMULL, VQDMLAL and VQDMLSL into q0; the solver has no model of
+        // the 64-bit saturating sums.
+        for opc in [9u32, 11, 13] {
+            if opc != 13 && bits == 32 {
+                continue;
+            }
+            let lanes: Vec<String> = (0..64 / bits)
+                .map(|index| {
+                    let product = extended(
+                        &saturate_to(
+                            &doubled(&lane(2, index, bits), &lane(4, index, bits)),
+                            true,
+                            2 * bits,
+                            width,
+                        ),
+                        2 * bits,
+                    );
+                    let accumulated = extended(&lane(0, index, 2 * bits), 2 * bits);
+                    let sum = |op| format!("({op} {accumulated} {product})");
+                    match opc {
+                        9 => saturate_to(&sum("bvadd"), true, 2 * bits, width),
+                        11 => saturate_to(&sum("bvsub"), true, 2 * bits, width),
+                        _ => format!("((_ extract {} 0) {product})", 2 * bits - 1),
+                    }
+                })
+                .collect();
+            let word = 0xf280_0004 | size << 20 | 2 << 16 | opc << 8;
+            prove(&mut proofs, word, &registers(0, &lanes, 2 * bits));
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn polynomial_multiplies_follow_the_manual() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    // VMULL.P8 into q0.
+    let lanes: Vec<String> = (0..8)
+        .map(|index| {
+            let widened = |register| format!("((_ zero_extend 8) {})", lane(register, index, 8));
+            polynomial(&widened(2), &widened(4), 16)
+        })
+        .collect();
+    prove(
+        &mut proofs,
+        0xf280_0e04 | 2 << 16,
+        &registers(0, &lanes, 16),
+    );
+    proofs.check();
+}
+
+#[test]
+fn table_lookups_follow_the_manual() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for length in 1..=4u32 {
+        let table = (0..length)
+            .rev()
+            .map(|register| format!("r{}", 34 + register))
+            .reduce(|high, low| format!("(concat {high} {low})"))
+            .unwrap();
+        let width = 64 * length;
+        for extend in [false, true] {
+            let lanes: Vec<String> = (0..8)
+                .map(|index| {
+                    let selector = lane(4, index, 8);
+                    let wide_index = format!("((_ zero_extend {}) {selector})", width - 8);
+                    let byte = format!(
+                        "((_ extract 7 0) (bvlshr {table} (bvmul {wide_index} (_ bv8 {width}))))"
+                    );
+                    let outside = if extend {
+                        lane(0, index, 8)
+                    } else {
+                        "(_ bv0 8)".into()
+                    };
+                    format!(
+                        "(ite (bvult {selector} (_ bv{} 8)) {byte} {outside})",
+                        8 * length
+                    )
+                })
+                .collect();
+            let word = 0xf3b2_0804 | (length - 1) << 8 | u32::from(extend) << 6;
+            prove(&mut proofs, word, &registers(0, &lanes, 8));
         }
     }
     proofs.check();

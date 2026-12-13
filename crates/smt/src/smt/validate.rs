@@ -680,9 +680,9 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::Permute { .. }
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
-        | Operation::LaneMask(_) => true,
+        | Operation::LaneMask(_)
+        | Operation::SumAbsoluteDifferences => true,
         Operation::MultiplyAddPairs
-        | Operation::SumAbsoluteDifferences
         | Operation::Results
         | Operation::Undefined
         | Operation::Crc32 { .. }

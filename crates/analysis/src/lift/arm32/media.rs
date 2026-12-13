@@ -2,17 +2,19 @@
 //! saturation, and multiplies of halfwords.
 //!
 //! The four GE flags live in one slot as a mask, each byte all ones where
-//! its flag is set, which is how SEL uses them. The sticky Q flag is not
-//! kept: nothing lifted reads it.
+//! its flag is set, which is how SEL uses them. The sticky Q flag lives in
+//! its own slot as zero or one.
 
 use std::fmt;
 
 use super::Lifter;
 use super::simd::{Op, lanes};
 use crate::lift::Write;
+use crate::lift::flags::{Flags, Test};
 use crate::lift::lanes::{complement, lanewise, replicated};
-use vlk_arch::arch::arm32::GE;
-use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, RegRef, Stmt};
+use vlk_arch::arch::arm32::{GE, Q};
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Stmt};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::lift) enum Arithmetic {
@@ -106,6 +108,42 @@ pub(in crate::lift) enum Instruction {
         n_top: bool,
         m_top: bool,
     },
+    /// The product of the low halfwords plus, or minus, that of the high
+    /// ones, `m`'s halfwords swapped when `exchange` is set, plus `a`.
+    DualMultiply {
+        d: u8,
+        n: u8,
+        m: u8,
+        a: Option<u8>,
+        subtract: bool,
+        exchange: bool,
+    },
+    /// The same added to the 64-bit `high:low`.
+    DualMultiplyLong {
+        low: u8,
+        high: u8,
+        n: u8,
+        m: u8,
+        subtract: bool,
+        exchange: bool,
+    },
+    /// The sum of the absolute differences of the bytes, plus `a`.
+    SumAbsoluteDifferences { d: u8, n: u8, m: u8, a: Option<u8> },
+    /// MRS: the flags, Q and GE as the status register holds them.
+    ReadStatus { d: u8 },
+    /// MSR: the flags and Q, the GE flags, or both, from a register or an
+    /// immediate.
+    WriteStatus {
+        source: Status,
+        flags: bool,
+        ge: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::lift) enum Status {
+    Register(u8),
+    Immediate(u32),
 }
 
 pub(super) fn decode(word: u32, thumb: bool) -> Option<Instruction> {
@@ -121,7 +159,8 @@ pub(super) fn decode(word: u32, thumb: bool) -> Option<Instruction> {
     if registers.iter().any(forbidden) {
         return None;
     }
-    if let Instruction::MultiplyHalvesLong { low, high, .. } = instruction
+    if let Instruction::MultiplyHalvesLong { low, high, .. }
+    | Instruction::DualMultiplyLong { low, high, .. } = instruction
         && low == high
     {
         return None;
@@ -255,6 +294,65 @@ fn decode_arm(word: u32) -> Option<Instruction> {
             }),
         };
     }
+    // The multiplies here also name the destination in bits 19 to 16, the
+    // addend or low word in bits 15 to 12, and `m` in bits 11 to 8.
+    let (high, a, m, n) = (
+        register(word, 16),
+        register(word, 12),
+        register(word, 8),
+        register(word, 0),
+    );
+    let (subtract, exchange) = (word & (1 << 6) != 0, word & (1 << 5) != 0);
+    if word & 0x0ff0_0090 == 0x0700_0010 {
+        return Some(Instruction::DualMultiply {
+            d: high,
+            n,
+            m,
+            a: (a != 15).then_some(a),
+            subtract,
+            exchange,
+        });
+    }
+    if word & 0x0ff0_0090 == 0x0740_0010 {
+        return Some(Instruction::DualMultiplyLong {
+            low: a,
+            high,
+            n,
+            m,
+            subtract,
+            exchange,
+        });
+    }
+    if word & 0x0ff0_00f0 == 0x0780_0010 {
+        return Some(Instruction::SumAbsoluteDifferences {
+            d: high,
+            n,
+            m,
+            a: (a != 15).then_some(a),
+        });
+    }
+    if word & 0x0fff_0fff == 0x010f_0000 {
+        return Some(Instruction::ReadStatus { d });
+    }
+    let (flags, ge) = (word & (1 << 19) != 0, word & (1 << 18) != 0);
+    if !flags && !ge {
+        return None;
+    }
+    if word & 0x0ff3_fff0 == 0x0120_f000 {
+        return Some(Instruction::WriteStatus {
+            source: Status::Register(n),
+            flags,
+            ge,
+        });
+    }
+    if word & 0x0ff3_f000 == 0x0320_f000 {
+        let rotation = (word >> 8) & 15;
+        return Some(Instruction::WriteStatus {
+            source: Status::Immediate((word & 255).rotate_right(2 * rotation)),
+            flags,
+            ge,
+        });
+    }
     None
 }
 
@@ -347,6 +445,41 @@ fn decode_thumb(word: u32) -> Option<Instruction> {
             m,
             n_top,
             m_top,
+        });
+    }
+    let exchange = word & (1 << 4) != 0;
+    if matches!(word & 0xfff0_00e0, 0xfb20_0000 | 0xfb40_0000) {
+        return Some(Instruction::DualMultiply {
+            d,
+            n,
+            m,
+            a: addend,
+            subtract: word & (1 << 22) != 0,
+            exchange,
+        });
+    }
+    if matches!(word & 0xfff0_00e0, 0xfbc0_00c0 | 0xfbd0_00c0) {
+        return Some(Instruction::DualMultiplyLong {
+            low: a,
+            high: d,
+            n,
+            m,
+            subtract: word & (1 << 20) != 0,
+            exchange,
+        });
+    }
+    if word & 0xfff0_00f0 == 0xfb70_0000 {
+        return Some(Instruction::SumAbsoluteDifferences { d, n, m, a: addend });
+    }
+    if word & 0xffff_f0ff == 0xf3ef_8000 {
+        return Some(Instruction::ReadStatus { d });
+    }
+    let (flags, ge) = (word & (1 << 11) != 0, word & (1 << 10) != 0);
+    if word & 0xfff0_f3ff == 0xf380_8000 && (flags || ge) {
+        return Some(Instruction::WriteStatus {
+            source: Status::Register(n),
+            flags,
+            ge,
         });
     }
     None
@@ -472,18 +605,74 @@ fn set_ge(lifter: &mut Lifter<'_>, mask: Expr) {
     });
 }
 
+fn q() -> Expr {
+    Expr::reg(Q, 32)
+}
+
+/// The Q flag `q`, set where `exact` differs from what was `kept` of it.
+fn saturated(q: Expr, exact: Expr, kept: Expr) -> Expr {
+    select(Cond::Ne, exact, kept, Expr::constant(1), q)
+}
+
+/// The Q flag set where the 64-bit signed `sum` does not fit 32 bits.
+fn overflowed(sum: Expr) -> Expr {
+    saturated(q(), sum.clone(), signed_word(sum))
+}
+
+fn set_q(lifter: &mut Lifter<'_>, value: Expr) {
+    lifter.out.preserve(Write::Register(Q, Some(&value)));
+    lifter.out.stmts.push(Stmt::Assign {
+        dest: RegRef {
+            index: Q,
+            width: 64,
+        },
+        value,
+        at: None,
+    });
+}
+
+/// The products of the low halfwords and of the high ones, `m`'s halfwords
+/// swapped when `exchange` is set, combined by `op`.
+fn dual_product(n: u8, m: u8, op: BinOp, exchange: bool) -> Expr {
+    Expr::bin(
+        op,
+        Expr::bin(BinOp::Mul, halfword(n, false), halfword(m, exchange)),
+        Expr::bin(BinOp::Mul, halfword(n, true), halfword(m, !exchange)),
+    )
+}
+
+fn bit(value: &Expr, index: u64) -> Expr {
+    Expr::bin(
+        BinOp::And,
+        Expr::bin(BinOp::Shr, value.clone(), Expr::constant(index)),
+        Expr::constant(1),
+    )
+}
+
 impl Instruction {
     fn registers(&self) -> Vec<u8> {
         match *self {
             Self::Parallel { d, n, m, .. } | Self::Select { d, n, m } => vec![d, n, m],
             Self::Saturate { d, n, .. } | Self::Saturate16 { d, n, .. } => vec![d, n],
             Self::SaturatingArithmetic { d, m, n, .. } => vec![d, m, n],
-            Self::MultiplyHalves { d, n, m, a, .. } | Self::MultiplyWord { d, n, m, a, .. } => {
+            Self::MultiplyHalves { d, n, m, a, .. }
+            | Self::MultiplyWord { d, n, m, a, .. }
+            | Self::DualMultiply { d, n, m, a, .. }
+            | Self::SumAbsoluteDifferences { d, n, m, a } => {
                 [d, n, m].into_iter().chain(a).collect()
             }
             Self::MultiplyHalvesLong {
                 low, high, n, m, ..
+            }
+            | Self::DualMultiplyLong {
+                low, high, n, m, ..
             } => vec![low, high, n, m],
+            Self::ReadStatus { d } => vec![d],
+            Self::WriteStatus {
+                source: Status::Register(n),
+                ..
+            } => vec![n],
+            Self::WriteStatus { .. } => Vec::new(),
         }
     }
 
@@ -569,13 +758,17 @@ impl Instruction {
                     (false, amount) => signed_word(Expr::bin(BinOp::Shl, read(n), amount)),
                 };
                 let (low, high) = range(signed, bits);
-                lifter.assign(d, clamp(value, low, high));
+                let held = clamp(value.clone(), low, high);
+                set_q(lifter, saturated(q(), value, held.clone()));
+                lifter.assign(d, held);
             }
             Self::Saturate16 { signed, bits, d, n } => {
                 let (low, high) = range(signed, bits);
                 let bound = |value: i64| Expr::constant(replicated(value as u64 & 0xffff, 16));
                 let value = lanewise(LaneOp::MaxSigned, 16, read(n), bound(low));
-                lifter.assign(d, lanewise(LaneOp::MinSigned, 16, value, bound(high)));
+                let held = lanewise(LaneOp::MinSigned, 16, value, bound(high));
+                set_q(lifter, saturated(q(), read(n), held.clone()));
+                lifter.assign(d, held);
             }
             Self::SaturatingArithmetic {
                 subtract,
@@ -585,13 +778,18 @@ impl Instruction {
                 n,
             } => {
                 let (low, high) = range(true, 32);
+                let mut flag = q();
                 let mut operand = signed_word(read(n));
                 if double {
-                    operand = clamp(Expr::bin(BinOp::Add, operand.clone(), operand), low, high);
+                    let doubled = Expr::bin(BinOp::Add, operand.clone(), operand);
+                    operand = clamp(doubled.clone(), low, high);
+                    flag = saturated(flag, doubled, operand.clone());
                 }
                 let op = if subtract { BinOp::Sub } else { BinOp::Add };
                 let value = Expr::bin(op, signed_word(read(m)), operand);
-                lifter.assign(d, clamp(value, low, high));
+                let held = clamp(value.clone(), low, high);
+                set_q(lifter, saturated(flag, value, held.clone()));
+                lifter.assign(d, held);
             }
             Self::MultiplyHalves {
                 d,
@@ -603,6 +801,8 @@ impl Instruction {
             } => {
                 let mut value = Expr::bin(BinOp::Mul, halfword(n, n_top), halfword(m, m_top));
                 if let Some(a) = a {
+                    let sum = Expr::bin(BinOp::Add, value.clone(), signed_word(read(a)));
+                    set_q(lifter, overflowed(sum));
                     value = Expr::bin(BinOp::Add, value, read(a));
                 }
                 lifter.assign(d, value);
@@ -611,6 +811,8 @@ impl Instruction {
                 let product = Expr::bin(BinOp::Mul, signed_word(read(n)), halfword(m, m_top));
                 let mut value = Expr::bin(BinOp::Sar, product, Expr::constant(16));
                 if let Some(a) = a {
+                    let sum = Expr::bin(BinOp::Add, value.clone(), signed_word(read(a)));
+                    set_q(lifter, overflowed(sum));
                     value = Expr::bin(BinOp::Add, value, read(a));
                 }
                 lifter.assign(d, value);
@@ -633,6 +835,127 @@ impl Instruction {
                 let total = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
                 lifter.assign(low, total.clone());
                 lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::constant(32)));
+            }
+            Self::DualMultiply {
+                d,
+                n,
+                m,
+                a,
+                subtract,
+                exchange,
+            } => {
+                let mut value = dual_product(
+                    n,
+                    m,
+                    if subtract { BinOp::Sub } else { BinOp::Add },
+                    exchange,
+                );
+                if let Some(a) = a {
+                    value = Expr::bin(BinOp::Add, value, signed_word(read(a)));
+                }
+                // Only a difference without an addend always fits.
+                if a.is_some() || !subtract {
+                    set_q(lifter, overflowed(value.clone()));
+                }
+                lifter.assign(d, value);
+            }
+            Self::DualMultiplyLong {
+                low,
+                high,
+                n,
+                m,
+                subtract,
+                exchange,
+            } => {
+                let value = Expr::bin(
+                    BinOp::Add,
+                    super::super::pairs32::join(read(low), read(high)),
+                    dual_product(
+                        n,
+                        m,
+                        if subtract { BinOp::Sub } else { BinOp::Add },
+                        exchange,
+                    ),
+                );
+                lifter.assign_temp(value);
+                let total = Expr::reg(vlk_ir::ir::EXCHANGE, 64);
+                lifter.assign(low, total.clone());
+                lifter.assign(high, Expr::bin(BinOp::Shr, total, Expr::constant(32)));
+            }
+            Self::SumAbsoluteDifferences { d, n, m, a } => {
+                let mut value =
+                    Expr::apply(Operation::SumAbsoluteDifferences, vec![read(n), read(m)]);
+                if let Some(a) = a {
+                    value = Expr::bin(BinOp::Add, value, read(a));
+                }
+                lifter.assign(d, value);
+            }
+            Self::ReadStatus { d } => {
+                let flag = |cond| {
+                    lifter
+                        .out
+                        .flags
+                        .pending
+                        .as_ref()
+                        .map_or(Test::Unknown, |flags| flags.test(cond, Isa::Arm32))
+                        .select(Expr::constant(1), Expr::constant(0))
+                };
+                let Some(flags) = [Cond::Mi, Cond::Eq, Cond::Cs, Cond::Vs]
+                    .into_iter()
+                    .map(flag)
+                    .collect::<Option<Vec<Expr>>>()
+                else {
+                    lifter
+                        .out
+                        .stmts
+                        .push(Stmt::unsupported("ARM MRS without known flags"));
+                    return;
+                };
+                // The bits User mode reads as UNKNOWN read as zero.
+                let ge = Expr::apply(Operation::SignBits(8), vec![Expr::reg(GE, 32)]);
+                let value = flags
+                    .into_iter()
+                    .chain([Expr::bin(BinOp::And, q(), Expr::constant(1))])
+                    .zip((27..32).rev())
+                    .fold(
+                        Expr::bin(BinOp::Shl, ge, Expr::constant(16)),
+                        |value, (flag, at)| {
+                            Expr::bin(
+                                BinOp::Or,
+                                value,
+                                Expr::bin(BinOp::Shl, flag, Expr::constant(at)),
+                            )
+                        },
+                    );
+                lifter.assign(d, value);
+            }
+            Self::WriteStatus { source, flags, ge } => {
+                let value = match source {
+                    Status::Register(n) => read(n),
+                    Status::Immediate(value) => Expr::constant(u64::from(value)),
+                };
+                if ge {
+                    let bits = Expr::bin(
+                        BinOp::And,
+                        Expr::bin(BinOp::Shr, value.clone(), Expr::constant(16)),
+                        Expr::constant(15),
+                    );
+                    set_ge(lifter, Expr::apply(Operation::LaneMask(8), vec![bits]));
+                }
+                if flags {
+                    set_q(lifter, bit(&value, 27));
+                    // N and Z at bits 7 and 6, and the carry inverted.
+                    let byte = Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(
+                            BinOp::And,
+                            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(24)),
+                            Expr::constant(0xc0),
+                        ),
+                        Expr::bin(BinOp::Xor, bit(&value, 29), Expr::constant(1)),
+                    );
+                    lifter.set_flags(Flags::stored(byte, Some(bit(&value, 28))));
+                }
             }
         }
     }
@@ -730,6 +1053,57 @@ impl fmt::Display for Instruction {
                 half(n_top),
                 half(m_top)
             ),
+            Self::DualMultiply {
+                d,
+                n,
+                m,
+                a,
+                subtract,
+                exchange,
+            } => {
+                let name = match (a.is_some(), subtract) {
+                    (true, false) => "smlad",
+                    (true, true) => "smlsd",
+                    (false, false) => "smuad",
+                    (false, true) => "smusd",
+                };
+                let x = if exchange { "x" } else { "" };
+                write!(f, "{name}{x} r{d}, r{n}, r{m}")?;
+                match a {
+                    Some(a) => write!(f, ", r{a}"),
+                    None => Ok(()),
+                }
+            }
+            Self::DualMultiplyLong {
+                low,
+                high,
+                n,
+                m,
+                subtract,
+                exchange,
+            } => write!(
+                f,
+                "sml{}ld{} r{low}, r{high}, r{n}, r{m}",
+                if subtract { "s" } else { "a" },
+                if exchange { "x" } else { "" }
+            ),
+            Self::SumAbsoluteDifferences { d, n, m, a } => match a {
+                Some(a) => write!(f, "usada8 r{d}, r{n}, r{m}, r{a}"),
+                None => write!(f, "usad8 r{d}, r{n}, r{m}"),
+            },
+            Self::ReadStatus { d } => write!(f, "mrs r{d}, apsr"),
+            Self::WriteStatus { source, flags, ge } => {
+                write!(
+                    f,
+                    "msr APSR_{}{}, ",
+                    if flags { "nzcvq" } else { "" },
+                    if ge { "g" } else { "" }
+                )?;
+                match source {
+                    Status::Register(n) => write!(f, "r{n}"),
+                    Status::Immediate(value) => write!(f, "#{value:#x}"),
+                }
+            }
         }
     }
 }
