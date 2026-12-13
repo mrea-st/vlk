@@ -334,8 +334,11 @@ pub(super) fn set_up_arguments(
                         .collect(),
                 );
             }
+            // Where every argument goes on the stack, the registers say
+            // nothing of them.
             if args.is_none()
                 && used
+                && !registers.is_empty()
                 && !registers.iter().any(|register| written.contains(register))
             {
                 *args = Some(Vec::new());

@@ -303,3 +303,102 @@ fn a_call_passes_the_result_address_last_to_a_callee_that_reads_it() {
         assert_eq!(*args, expected);
     }
 }
+
+fn i386_call() -> Stmt {
+    let image = image(Isa::I386);
+    let mut call = bare(CallKind::Invoke, &image, Some(CALLEE));
+    if let Stmt::Call { convention, .. } = &mut call {
+        *convention = Convention::Cdecl;
+    }
+    call
+}
+
+/// esp plus `offset`, within 32 bits as the lifter writes it.
+fn esp(offset: i64) -> Expr {
+    let masked = |expr: Expr| Expr::bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let sp = masked(Expr::reg(4, 64));
+    masked(if offset < 0 {
+        Expr::bin(BinOp::Sub, sp, Expr::Const(offset.unsigned_abs()))
+    } else {
+        Expr::bin(BinOp::Add, sp, Expr::Const(offset as u64))
+    })
+}
+
+fn store(addr: Expr, value: u64) -> Stmt {
+    Stmt::Store {
+        at: None,
+        addr,
+        value: Expr::Const(value),
+        width: 4,
+    }
+}
+
+fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
+    let mut blocks = vec![vlk_ir::ir::Block {
+        start: START,
+        stmts,
+    }];
+    super::guess_stack_arguments(Isa::I386, &mut blocks);
+    blocks[0].stmts.iter().find_map(|stmt| match stmt {
+        Stmt::Call {
+            target: Some(CALLEE),
+            args,
+            ..
+        } => Some(args.as_ref().map(Vec::len)),
+        _ => None,
+    })?
+}
+
+#[test]
+fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() {
+    // sub esp, 8; mov [esp+4], 2; mov [esp], 1; call
+    let moved = assign(4, esp(-8));
+    assert_eq!(
+        guessed(vec![
+            moved.clone(),
+            store(esp(4), 2),
+            store(esp(0), 1),
+            i386_call()
+        ]),
+        Some(2)
+    );
+    // push 2; push 1; call: each push moves the stack pointer first.
+    assert_eq!(
+        guessed(vec![
+            assign(4, esp(-4)),
+            store(esp(0), 2),
+            assign(4, esp(-4)),
+            store(esp(0), 1),
+            i386_call()
+        ]),
+        Some(2)
+    );
+    // The words count up to the first one left alone.
+    assert_eq!(
+        guessed(vec![moved.clone(), store(esp(4), 2), i386_call()]),
+        None
+    );
+    // A word read again before the call is the caller's own.
+    let read = assign(
+        0,
+        Expr::Load {
+            addr: Box::new(esp(0)),
+            width: 4,
+            signed: false,
+        },
+    );
+    assert_eq!(
+        guessed(vec![moved.clone(), store(esp(0), 1), read, i386_call()]),
+        None
+    );
+    // Stores before the previous call were that call's.
+    assert_eq!(
+        guessed(vec![
+            moved,
+            store(esp(0), 1),
+            bare(CallKind::Invoke, &image(Isa::I386), None),
+            i386_call()
+        ]),
+        None
+    );
+}

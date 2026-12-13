@@ -712,3 +712,123 @@ fn returned(isa: Isa) -> Expr {
 
 #[cfg(test)]
 mod tests;
+
+/// The arguments of a direct call whose callee says nothing of them, under a convention that
+/// passes them all on the stack: the words the block stores from where the stack
+/// pointer is at the call upwards, each before the call and not read again, up to the
+/// first word it leaves alone. A store after the block's previous call is all that
+/// counts, as the callee could not see the stores before it. A call through a
+/// pointer is left to what the pointer's type says.
+pub(super) fn guess_stack_arguments(isa: Isa, blocks: &mut [vlk_ir::ir::Block]) {
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let word = i64::from(vlk_arch::arch::pointer_bytes(isa));
+    let mask = u64::MAX >> (64 - 8 * word);
+    // The stack pointer plus a constant, as the lifter writes it: within the
+    // pointer's width.
+    fn offset(expr: &Expr, sp: u16, mask: u64) -> Option<i64> {
+        match expr {
+            Expr::Reg { index, .. } if *index == sp => Some(0),
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(value) if *value == mask) => {
+                offset(lhs, sp, mask)
+            }
+            Expr::Bin { op, lhs, rhs } if matches!(op, BinOp::Add | BinOp::Sub) => {
+                let Expr::Const(value) = rhs.as_ref() else {
+                    return None;
+                };
+                let base = offset(lhs, sp, mask)?;
+                let value = *value as i64;
+                Some(if *op == BinOp::Add {
+                    base + value
+                } else {
+                    base - value
+                })
+            }
+            _ => None,
+        }
+    }
+    let offset = |expr: &Expr| offset(expr, sp, mask);
+    for block in blocks {
+        for at in 0..block.stmts.len() {
+            let Stmt::Call {
+                kind: CallKind::Invoke,
+                target: Some(_),
+                convention,
+                args: None,
+                ..
+            } = &block.stmts[at]
+            else {
+                continue;
+            };
+            let convention = *convention;
+            if !convention.arguments().is_empty() || convention.stack_arguments().is_none() {
+                continue;
+            }
+            // Where the stack pointer is, from where it is at the call.
+            let mut shift = 0i64;
+            let mut stored: Vec<i64> = Vec::new();
+            let mut read: Vec<i64> = Vec::new();
+            for stmt in block.stmts[..at].iter().rev() {
+                if matches!(stmt, Stmt::Call { .. }) {
+                    break;
+                }
+                let read_by = |expr: &Expr, read: &mut Vec<i64>| {
+                    loads(expr, &mut |addr| {
+                        if let Some(at) = offset(addr) {
+                            read.push(at + shift);
+                        }
+                    });
+                };
+                match stmt {
+                    Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => {
+                        read_by(value, &mut read)
+                    }
+                    Stmt::Store { addr, value, .. } => {
+                        read_by(addr, &mut read);
+                        read_by(value, &mut read);
+                    }
+                    Stmt::Brif { lhs, rhs, .. } => {
+                        read_by(lhs, &mut read);
+                        read_by(rhs, &mut read);
+                    }
+                    _ => break,
+                }
+                match stmt {
+                    Stmt::Store { addr, width, .. } if i64::from(*width) == word => {
+                        if let Some(at) = offset(addr).map(|at| at + shift)
+                            && !read.contains(&at)
+                        {
+                            stored.push(at);
+                        }
+                    }
+                    Stmt::Assign { dest, value, .. } if dest.index == sp => match offset(value) {
+                        Some(moved) => shift -= moved,
+                        None => break,
+                    },
+                    _ => {}
+                }
+            }
+            let count = (0..)
+                .take_while(|slot| stored.contains(&(slot * word)))
+                .count();
+            if count == 0 {
+                continue;
+            }
+            if let Stmt::Call { args, .. } = &mut block.stmts[at] {
+                *args = arguments(CallKind::Invoke, convention, isa, Some(count), count);
+            }
+        }
+    }
+}
+
+fn loads(expr: &Expr, found: &mut impl FnMut(&Expr)) {
+    if let Expr::Load { addr, .. } = expr {
+        found(addr);
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        loads(child, found);
+    }
+}

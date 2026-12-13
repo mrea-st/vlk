@@ -263,7 +263,7 @@ fn unknown_call_arguments_remain_visible_and_compile() {
             .arg("-o")
             .arg(&object),
         &source,
-        "extern int scanf(const char *, ...);\nint uncertain(const char *format) { int value; return scanf(format, &value); }\n",
+        "int uncertain(int (*callback)(int), int value) { return callback(value); }\n",
     );
     let mut binary = vlk::service::Binary::open(&object).expect("call fixture");
     let address = binary.find("uncertain").expect("call function").addr;

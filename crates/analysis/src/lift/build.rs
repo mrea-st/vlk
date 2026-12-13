@@ -383,6 +383,9 @@ fn build<M: Machine>(
             &mut blocks,
         );
     }
+    if image.isa == Isa::I386 {
+        calls::guess_stack_arguments(image.isa, &mut blocks);
+    }
     drop_unread_compare_operands(&mut blocks);
     Ok((blocks, exits, pulled))
 }

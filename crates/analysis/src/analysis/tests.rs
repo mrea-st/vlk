@@ -719,6 +719,16 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
     );
     // Without rdi the call takes nothing the function set; with no write
     // at all what it takes stays unknown.
-    assert_eq!(arguments(vec![rsi, store, call.clone()], &[1]), Some(0));
-    assert_eq!(arguments(vec![call], &[]), None);
+    assert_eq!(
+        arguments(vec![rsi.clone(), store.clone(), call.clone()], &[1]),
+        Some(0)
+    );
+    assert_eq!(arguments(vec![call.clone()], &[]), None);
+    // Under a convention that passes every argument on the stack, the
+    // registers tell nothing.
+    let mut cdecl = call;
+    if let Stmt::Call { convention, .. } = &mut cdecl {
+        *convention = Convention::Cdecl;
+    }
+    assert_eq!(arguments(vec![rsi, store, cdecl], &[1]), None);
 }
