@@ -422,6 +422,9 @@ fn places_inside_a_sized_symbol_are_its_elements() {
         for text in expected {
             assert!(code.contains(text), "{function}:\n{code}");
         }
-        assert!(code.contains("extern uint32_t table[];"), "{function}:\n{code}");
+        assert!(
+            code.contains("extern uint32_t table[];"),
+            "{function}:\n{code}"
+        );
     }
 }
