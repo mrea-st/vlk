@@ -9,8 +9,8 @@
 #   refers to data: 977
 #   requires an external machine-state source: 16
 #   returns no integer: 820
-#   returns nothing: 1784
-#   takes an argument that is no integer: 2842
+#   returns nothing: 1772
+#   takes an argument that is no integer: 2854
 #   takes arguments on the stack: 305
 # runs left out:
 #   step limit: 181
