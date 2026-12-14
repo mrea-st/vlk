@@ -90,7 +90,7 @@ impl State {
             Expr::Reg { index, .. } => self.register(*index),
             Expr::Load { addr, width, .. } => {
                 let address = self.eval(addr, results);
-                use_result(address, results);
+                use_result(address, self.high_first, results);
                 if *width == 8 {
                     return Value::Whole(Object::Load(self.serial));
                 }
@@ -131,13 +131,13 @@ impl State {
                     }
                     _ => {}
                 }
-                use_result(left, results);
-                use_result(right, results);
+                use_result(left, self.high_first, results);
+                use_result(right, self.high_first, results);
                 Value::Unknown
             }
             Expr::SignExtend { value, .. } => {
                 let value = self.eval(value, results);
-                use_result(value, results);
+                use_result(value, self.high_first, results);
                 Value::Unknown
             }
             _ => Value::Unknown,
@@ -209,8 +209,12 @@ impl State {
     }
 }
 
-fn use_result(value: Value, results: &mut FxHashSet<u64>) {
-    if let Value::Word(Object::Result(target, _), true) = value {
+/// Records a read of the word of a call's result held in the second result
+/// register, which a 32-bit result leaves alone.
+fn use_result(value: Value, high_first: bool, results: &mut FxHashSet<u64>) {
+    if let Value::Word(Object::Result(target, _), high) = value
+        && high != high_first
+    {
         results.insert(target);
     }
 }
@@ -434,7 +438,7 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                 match stmt {
                     Stmt::Assign { dest, value, .. } => {
                         let value = state.eval(value, &mut results);
-                        use_result(value, &mut results);
+                        use_result(value, state.high_first, &mut results);
                         state.registers.insert(dest.index, value);
                     }
                     Stmt::Store {
@@ -442,7 +446,7 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                     } => {
                         let address = state.eval(addr, &mut results);
                         let value = state.eval(value, &mut results);
-                        use_result(value, &mut results);
+                        use_result(value, state.high_first, &mut results);
                         state.store(address, value, *width);
                     }
                     Stmt::Call {
