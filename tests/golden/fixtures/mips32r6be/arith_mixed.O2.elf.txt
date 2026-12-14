@@ -1,0 +1,115 @@
+# mips32r6be/arith_mixed.O2.elf: elf mips32 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 12 sum3 symtab,dwarf
+0x2015c 92 helper symtab,dwarf
+0x201b8 16 pair_sum symtab,dwarf
+0x201c8 44 sum_arr symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20150 sum3
+-- decompile
+/* vlk pseudo-C: sum3 @ 0x20150 */
+int sum3(int a, int b, int c) {
+    return (uint32_t)b + a + c;
+}
+-- signature
+int (int a, int b, int c)
+-- references
+
+-- ir
+fn sum3 @ 0x20150 (size 12)
+  blk0 @ 0x20150:
+    ret (((a1 + a0) + a2) & #0xffffffff)
+-- card
+{"addr":"0x20150","approxTokens":114,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+
+== 0x2015c helper
+-- decompile
+/* vlk pseudo-C: helper @ 0x2015c */
+int helper(int x) {
+    if (x <= 0) {
+        return 0;
+    }
+    uint32_t v1 = (uint32_t)x - 2;
+    uint32_t v2 = (uint32_t)x - 1;
+    uint32_t v3 = (uint64_t)v2 * v1 >> 32 << 31;
+    uint32_t v10 = v2 * v1;
+    uint32_t v11 = (v10 & 0xfffffffe) + (v10 >> 1 | v3);
+    return x + (v10 * ((uint32_t)x - 3) >> 1) * 0x55555556 + v11 - 1;
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn helper @ 0x2015c (size 92)
+  blk0 @ 0x2015c:
+    brif le a0, #0x0 -> 0x201b0
+  blk1 @ 0x20160:
+    v1 = (a0 - #0x2)
+    v2 = ((a0 - #0x1) & #0xffffffff)
+    v3 = ((((v2 * v1) >> #0x20) << #0x1f) & #0xffffffff)
+    v1 = (v2 * v1)
+    v2 = (((v1 & #0xfffffffe) + ((v1 >> #0x1) | v3)) & #0xffffffff)
+    ret (((((a0 + ((((v1 * (a0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + v2) - #0x1) & #0xffffffff)
+  blk2 @ 0x201b0:
+    ret #0x0
+-- card
+{"addr":"0x2015c","approxTokens":222,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
+
+== 0x201b8 pair_sum
+-- decompile
+/* vlk pseudo-C: pair_sum @ 0x201b8 */
+int pair_sum(struct pair *p) {
+    return *(uint32_t *)((uint32_t)(uintptr_t)p + 4) + *(uint32_t *)((uint32_t)(uintptr_t)p);
+}
+-- signature
+int (struct pair * p)
+-- references
+
+-- ir
+fn pair_sum @ 0x201b8 (size 16)
+  blk0 @ 0x201b8:
+    ret ((load32(((a0 + #0x4) & #0xffffffff)) + load32(a0)) & #0xffffffff)
+-- card
+{"addr":"0x201b8","approxTokens":120,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+
+== 0x201c8 sum_arr
+-- decompile
+/* vlk pseudo-C: sum_arr @ 0x201c8 */
+int sum_arr(int *p, int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    uint32_t v1 = (uint32_t)(uintptr_t)p + ((uint64_t)n << 2);
+    int32_t v2 = 0;
+    do {
+        uint32_t v3 = *(uint32_t *)((uint32_t)(uintptr_t)p);
+        p = (int *)((uint64_t)(uint32_t)(uintptr_t)p + 4);
+        v2 = v3 + v2;
+    } while ((uint32_t)(uintptr_t)p != v1);
+    return v2;
+}
+-- signature
+int (int * p, int n)
+-- references
+
+-- ir
+fn sum_arr @ 0x201c8 (size 44)
+  blk0 @ 0x201c8:
+    brif le a1, #0x0 -> 0x201ec
+  blk1 @ 0x201cc:
+    v1 = (a0 + ((a1 << #0x2) & #0xffffffff))
+    v2 = #0x0
+  blk2 @ 0x201d8:
+    v3 = load32(a0)
+    a0 = (a0 + #0x4)
+    v2 = ((v3 + v2) & #0xffffffff)
+    brif ne a0, v1 -> 0x201d8
+  blk3 @ 0x201e8:
+    ret v2
+  blk4 @ 0x201ec:
+    ret #0x0
+-- card
+{"addr":"0x201c8","approxTokens":150,"blocks":5,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}

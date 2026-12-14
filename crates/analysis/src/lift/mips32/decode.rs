@@ -1,7 +1,9 @@
-//! Decoding of the MIPS32 and MIPS64 release 2 integer and floating-point
-//! instructions. Every instruction is one word; the other coprocessors'
-//! instructions decode as `Other`, which the lifter does not model. The
-//! doubleword instructions decode only for MIPS64.
+//! Decoding of the MIPS32 and MIPS64 integer and floating-point
+//! instructions of releases 2 and 6. Every instruction is one word; the
+//! other coprocessors' instructions decode as `Other`, which the lifter does
+//! not model. The doubleword instructions decode only for MIPS64.
+
+mod release6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Alu {
@@ -28,6 +30,41 @@ pub enum Branch {
     GreaterZero,
     LessZero,
     GreaterEqualZero,
+}
+
+/// How a compact branch compares `rs` with `rt`; register 0 reads as
+/// zero. The overflow tests ask whether the sum of the two overflows a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compare {
+    Equal,
+    NotEqual,
+    Less,
+    GreaterEqual,
+    LessEqual,
+    Greater,
+    Below,
+    AboveEqual,
+    Overflow,
+    NoOverflow,
+}
+
+/// What a release 6 float selection tests: bit 0 of `fd`, choosing `ft`
+/// when it is set and `fs` when not; or bit 0 of `ft`, choosing `fs` when
+/// it is clear (or set) and zero otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatChoice {
+    Bit,
+    Zero,
+    NotZero,
+}
+
+/// The smaller or larger of two floats, or of their magnitudes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extreme {
+    Min,
+    Max,
+    MinMagnitude,
+    MaxMagnitude,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,6 +321,105 @@ pub enum Op {
         negate: bool,
         double: bool,
     },
+    /// Release 6. A branch by `imm` from the next instruction, with no
+    /// delay slot, when `rs` and `rt` compare as asked; `link` sets `ra`
+    /// to the next instruction whether or not the branch is taken.
+    CompactBranch {
+        compare: Compare,
+        link: bool,
+        /// For a branch with a link: the first of the two steps it is
+        /// lifted as, which leaves for the next instruction when the
+        /// branch is not taken; the second is the call.
+        guard: bool,
+    },
+    /// `bc` and `balc`: always by `imm` from the next instruction.
+    CompactJump {
+        link: bool,
+    },
+    /// `jic` and `jialc`: to `rt` plus `imm`, with no delay slot.
+    JumpIndexed {
+        link: bool,
+    },
+    /// `rt` = the address of the instruction plus `imm`, its low 16 bits
+    /// cleared when `aligned`.
+    AddPc {
+        aligned: bool,
+    },
+    /// `rt` loaded from the address of the instruction plus `imm`; a
+    /// doubleword from that of its doubleword.
+    LoadPc {
+        bytes: u8,
+        signed: bool,
+    },
+    /// `rt = rs + (imm << shift)`: a word for `aui`, a doubleword for
+    /// `daui`, `dahi` and `dati`, which last two name `rs` in `rt` too.
+    AddUpper {
+        shift: u8,
+        double: bool,
+    },
+    /// `rd = (rs << imm) + rt`
+    ShiftAdd {
+        double: bool,
+    },
+    /// `rd = rs` when `rt` is zero (or is not), and zero otherwise.
+    SelectZero {
+        zero: bool,
+    },
+    /// `rd` = the low or high half of the product of `rs` and `rt`.
+    Product {
+        high: bool,
+        signed: bool,
+        double: bool,
+    },
+    /// `rd` = the quotient of `rs` by `rt`, or the remainder.
+    Quotient {
+        remainder: bool,
+        signed: bool,
+        double: bool,
+    },
+    /// `rd` = `rt` shifted up by `imm` bytes, the bytes it leaves filled
+    /// from the top of `rs`.
+    Align {
+        double: bool,
+    },
+    /// The bits of each byte of `rt` reversed, to `rd`.
+    BitSwap {
+        double: bool,
+    },
+    /// `fd` = all ones when `fs` and `ft` compare as the condition asks
+    /// and zero otherwise: bits 0 to 2 as for `FloatCompare`, bit 3 only
+    /// asks for a signal on a quiet NaN, and bit 4 negates the test.
+    FloatCompareMask {
+        condition: u8,
+        double: bool,
+    },
+    /// A branch, with a delay slot, on bit 0 of the float register `rt`.
+    FloatBitBranch {
+        set: bool,
+    },
+    FloatChoose {
+        choice: FloatChoice,
+        double: bool,
+    },
+    /// `fd = fd + fs * ft`, or `fd - fs * ft`, rounded once.
+    FloatFused {
+        subtract: bool,
+        double: bool,
+    },
+    FloatExtreme {
+        extreme: Extreme,
+        double: bool,
+    },
+    /// `fd` = `fs` rounded to an integral value as the control register
+    /// says.
+    FloatRound {
+        double: bool,
+    },
+    /// `fd` = the class of `fs` as a mask: signaling and quiet NaN, then
+    /// infinity, normal, subnormal and zero, negative and then positive.
+    FloatClass {
+        double: bool,
+    },
     /// An instruction this does not model: another coprocessor, cache
     /// control.
     Other,
@@ -308,17 +444,22 @@ impl Instruction {
     pub(crate) fn has_delay_slot(&self) -> bool {
         matches!(
             self.op,
-            Op::Jump { .. } | Op::JumpRegister { .. } | Op::Branch { .. } | Op::FloatBranch { .. }
+            Op::Jump { .. }
+                | Op::JumpRegister { .. }
+                | Op::Branch { .. }
+                | Op::FloatBranch { .. }
+                | Op::FloatBitBranch { .. }
         )
     }
 }
 
-/// How code is read: its words stored most significant byte first, and as
-/// MIPS64.
+/// How code is read: its words stored most significant byte first, as
+/// MIPS64, and as release 6.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Variant {
     pub big: bool,
     pub wide: bool,
+    pub r6: bool,
 }
 
 impl Variant {
@@ -326,6 +467,7 @@ impl Variant {
         Self {
             big: image.byte_order() == Some(object::Endianness::Big),
             wide: image.isa == vlk_base::target::Isa::Mips64,
+            r6: image.mips_r6,
         }
     }
 }
@@ -335,14 +477,16 @@ pub fn decode(bytes: &[u8], variant: Variant) -> Option<Instruction> {
     let Some(&word) = bytes.first_chunk::<4>() else {
         return None;
     };
-    decode_word(
-        if variant.big {
-            u32::from_be_bytes(word)
-        } else {
-            u32::from_le_bytes(word)
-        },
-        variant.wide,
-    )
+    let word = if variant.big {
+        u32::from_be_bytes(word)
+    } else {
+        u32::from_le_bytes(word)
+    };
+    if variant.r6 {
+        release6::decode_word(word, variant.wide)
+    } else {
+        decode_word(word, variant.wide)
+    }
 }
 
 pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
@@ -620,7 +764,14 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
         55 if wide => load(8, false),
         60 if wide => make(Op::StoreConditional { double: true }, signed),
         63 if wide => make(Op::Store { bytes: 8 }, signed),
-        17 => return float(word, &make, signed, wide),
+        17 => {
+            let variant = Variant {
+                big: false,
+                wide,
+                r6: false,
+            };
+            return float(word, &make, signed, variant);
+        }
         19 => {
             let double = function & 1 == 1;
             let op = match function {
@@ -646,12 +797,15 @@ pub(crate) fn decode_word(word: u32, wide: bool) -> Option<Instruction> {
     })
 }
 
+/// The doubleword format decodes on MIPS64 and in release 6.
 fn float(
     word: u32,
     make: &impl Fn(Op, i64) -> Instruction,
     signed: i64,
-    wide: bool,
+    variant: Variant,
 ) -> Option<Instruction> {
+    let Variant { wide, r6, .. } = variant;
+    let longs = wide || r6;
     let format = word >> 21 & 31;
     let ft = (word >> 16 & 31) as u8;
     let fd = i64::from(word >> 6 & 31);
@@ -699,11 +853,11 @@ fn float(
                 14 if ft == 0 => to_word(Rounding::Up),
                 15 if ft == 0 => to_word(Rounding::Down),
                 36 if ft == 0 => to_word(Rounding::Current),
-                8 if wide && ft == 0 => to_long(Rounding::Nearest),
-                9 if wide && ft == 0 => to_long(Rounding::Zero),
-                10 if wide && ft == 0 => to_long(Rounding::Up),
-                11 if wide && ft == 0 => to_long(Rounding::Down),
-                37 if wide && ft == 0 => to_long(Rounding::Current),
+                8 if longs && ft == 0 => to_long(Rounding::Nearest),
+                9 if longs && ft == 0 => to_long(Rounding::Zero),
+                10 if longs && ft == 0 => to_long(Rounding::Up),
+                11 if longs && ft == 0 => to_long(Rounding::Down),
+                37 if longs && ft == 0 => to_long(Rounding::Current),
                 17 if ft & 2 == 0 => make(
                     Op::FloatSelect {
                         test: FloatTest::Flag {
@@ -761,7 +915,7 @@ fn float(
             },
             fd,
         ),
-        21 if wide && ft == 0 && matches!(function, 32 | 33) => make(
+        21 if longs && ft == 0 && matches!(function, 32 | 33) => make(
             Op::FloatConvert {
                 from: FloatFormat::Long,
                 double: function == 33,

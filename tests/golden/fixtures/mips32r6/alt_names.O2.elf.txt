@@ -1,0 +1,57 @@
+# mips32r6/alt_names.O2.elf: elf mips32 no entry, 2 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 12 alt_sum3 symtab,dwarf
+0x2015c 92 alt_helper symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20150 alt_sum3
+-- decompile
+/* vlk pseudo-C: alt_sum3 @ 0x20150 */
+int alt_sum3(int a, int b, int c) {
+    return (uint32_t)b + a + c;
+}
+-- signature
+int (int a, int b, int c)
+-- references
+
+-- ir
+fn alt_sum3 @ 0x20150 (size 12)
+  blk0 @ 0x20150:
+    ret (((a1 + a0) + a2) & #0xffffffff)
+-- card
+{"addr":"0x20150","approxTokens":114,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+
+== 0x2015c alt_helper
+-- decompile
+/* vlk pseudo-C: alt_helper @ 0x2015c */
+int alt_helper(int x) {
+    if (x <= 0) {
+        return 0;
+    }
+    uint32_t v1 = (uint32_t)x - 2;
+    uint32_t v2 = (uint32_t)x - 1;
+    uint32_t v3 = (uint64_t)v2 * v1 >> 32 << 31;
+    uint32_t v10 = v2 * v1;
+    uint32_t v11 = (v10 & 0xfffffffe) + (v10 >> 1 | v3);
+    return x + (v10 * ((uint32_t)x - 3) >> 1) * 0x55555556 + v11 - 1;
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn alt_helper @ 0x2015c (size 92)
+  blk0 @ 0x2015c:
+    brif le a0, #0x0 -> 0x201b0
+  blk1 @ 0x20160:
+    v1 = (a0 - #0x2)
+    v2 = ((a0 - #0x1) & #0xffffffff)
+    v3 = ((((v2 * v1) >> #0x20) << #0x1f) & #0xffffffff)
+    v1 = (v2 * v1)
+    v2 = (((v1 & #0xfffffffe) + ((v1 >> #0x1) | v3)) & #0xffffffff)
+    ret (((((a0 + ((((v1 * (a0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + v2) - #0x1) & #0xffffffff)
+  blk2 @ 0x201b0:
+    ret #0x0
+-- card
+{"addr":"0x2015c","approxTokens":222,"blocks":3,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}

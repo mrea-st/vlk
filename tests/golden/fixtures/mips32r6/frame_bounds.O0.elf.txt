@@ -1,0 +1,109 @@
+# mips32r6/frame_bounds.O0.elf: elf mips32 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 312 frame_bounds symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20150 frame_bounds
+-- decompile
+/* vlk pseudo-C: frame_bounds @ 0x20150 */
+unsigned long long frame_bounds(unsigned long long seed) {
+    uint64_t v4;
+    uintptr_t v2;
+    uintptr_t v11;
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint8_t gap_10[0x4]; uint32_t f_14; uint8_t gap_18[0x200]; uint32_t f_218; uint32_t f_21c; uint32_t f_220; uint8_t gap_224[0x14]; } local_0; /* [sp-228] */
+
+    int32_t v18 = seed >> 32;
+    local_0.f_220 = v4;
+    local_0.f_21c = v18;
+    local_0.f_218 = seed;
+    local_0.f_14 = (uintptr_t)(local_0.gap_18);
+    do {
+        int32_t v1 = local_0.f_218;
+        v2 = local_0.f_14;
+        *(uint32_t *)((v2 + 4) & 0xffffffff) = local_0.f_21c;
+        *(uint32_t *)(v2) = v1;
+        uint32_t v3 = local_0.f_218;
+        uint32_t v19 = ((uint64_t)v3 * 0x19660d >> 32) + local_0.f_21c * 0x19660d;
+        uint32_t v5 = v3 * 0x19660d;
+        uint32_t v20 = v5 + 0x3c6ef35f;
+        local_0.f_218 = v20;
+        local_0.f_21c = v19 + (v20 < v5);
+        uint32_t v21 = local_0.f_14;
+        local_0.f_4 = v21;
+        local_0.f_14 = v21;
+        local_0.f_14 = v21 + 8;
+    } while (local_0.f_14 != (uintptr_t)(&local_0.f_218));
+    local_0.f_c = 0;
+    local_0.f_8 = 0;
+    local_0.f_14 = (uintptr_t)(local_0.gap_18);
+    do {
+        v11 = local_0.f_14;
+        int32_t v22 = *(uint32_t *)((v11 + 4) & 0xffffffff);
+        int32_t v23 = local_0.f_8 ^ *(uint32_t *)(v11);
+        local_0.f_c ^= v22;
+        local_0.f_8 = v23;
+        uint32_t v24 = local_0.f_14;
+        local_0.f_0 = v24;
+        local_0.f_14 = v24;
+        local_0.f_14 = v24 + 8;
+    } while (local_0.f_14 != (uintptr_t)(&local_0.f_218));
+    return local_0.f_8 | (uint64_t)local_0.f_c << 32;
+}
+-- signature
+unsigned long long (unsigned long long seed)
+-- references
+
+-- ir
+fn frame_bounds @ 0x20150 (size 312)
+  blk0 @ 0x20150:
+    a1 = (t99 >> #0x20)
+    store32(fp, (sp + #0xfffffffffffffff8))
+    store32(a1, (sp + #0xfffffffffffffff4))
+    store32(t99, (sp + #0xfffffffffffffff0))
+    store32((sp + #0xfffffffffffffdf0), (sp + #0xfffffffffffffdec))
+    br 0x20174
+  blk1 @ 0x20174:
+    v1 = load32((sp + #0xfffffffffffffff0))
+    v2 = load32((sp + #0xfffffffffffffdec))
+    store32(load32((sp + #0xfffffffffffffff4)), ((v2 + #0x4) & #0xffffffff))
+    store32(v1, v2)
+    v3 = load32((sp + #0xfffffffffffffff0))
+    v1 = (((v3 * #0x19660d) >> #0x20) + ((load32((sp + #0xfffffffffffffff4)) * #0x19660d) & #0xffffffff))
+    v5 = ((v3 * #0x19660d) & #0xffffffff)
+    v3 = ((v5 + #0x3c6ef35f) & #0xffffffff)
+    store32(v3, (sp + #0xfffffffffffffff0))
+    store32((v1 + select cc v3, v5 ? #0x1, #0x0), (sp + #0xfffffffffffffff4))
+    v1 = load32((sp + #0xfffffffffffffdec))
+    store32(v1, (sp + #0xfffffffffffffddc))
+    store32(v1, (sp + #0xfffffffffffffdec))
+    store32((v1 + #0x8), (sp + #0xfffffffffffffdec))
+    br 0x201e4
+  blk2 @ 0x201e4:
+    brif ne load32((sp + #0xfffffffffffffdec)), (sp + #0xfffffffffffffff0) -> 0x20174
+  blk3 @ 0x201f4:
+    br 0x201fc
+  blk4 @ 0x201fc:
+    store32(#0x0, (sp + #0xfffffffffffffde4))
+    store32(#0x0, (sp + #0xfffffffffffffde0))
+    store32((sp + #0xfffffffffffffdf0), (sp + #0xfffffffffffffdec))
+    br 0x20210
+  blk5 @ 0x20210:
+    v11 = load32((sp + #0xfffffffffffffdec))
+    v5 = load32(((v11 + #0x4) & #0xffffffff))
+    v1 = (load32((sp + #0xfffffffffffffde0)) ^ load32(v11))
+    store32((load32((sp + #0xfffffffffffffde4)) ^ v5), (sp + #0xfffffffffffffde4))
+    store32(v1, (sp + #0xfffffffffffffde0))
+    v1 = load32((sp + #0xfffffffffffffdec))
+    store32(v1, (sp + #0xfffffffffffffdd8))
+    store32(v1, (sp + #0xfffffffffffffdec))
+    store32((v1 + #0x8), (sp + #0xfffffffffffffdec))
+    br 0x20254
+  blk6 @ 0x20254:
+    brif ne load32((sp + #0xfffffffffffffdec)), (sp + #0xfffffffffffffff0) -> 0x20210
+  blk7 @ 0x20264:
+    br 0x2026c
+  blk8 @ 0x2026c:
+    ret (load32((sp + #0xfffffffffffffde0)) | (load32((sp + #0xfffffffffffffde4)) << #0x20))
+-- card
+{"addr":"0x20150","approxTokens":240,"blocks":9,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":312,"unsupported":0}

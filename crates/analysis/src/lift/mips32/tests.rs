@@ -1325,3 +1325,314 @@ fn a_function_starts_past_the_delay_slot_of_a_return() {
         [0x101c]
     );
 }
+
+fn lifted_r6(isa: Isa, words: &[u32]) -> FunctionIr {
+    let bytes = code(words);
+    let size = bytes.len() as u64;
+    let mut image = Image::from_code(isa, 0x1000, bytes);
+    image.mips_r6 = true;
+    let program = vlk_program::program::Program::new(image);
+    let mut ir = FunctionIr::single_block(isa, Vec::new());
+    ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
+    ir
+}
+
+const R6: decode::Variant = decode::Variant {
+    big: false,
+    wide: false,
+    r6: true,
+};
+const R6_WIDE: decode::Variant = decode::Variant {
+    big: false,
+    wide: true,
+    r6: true,
+};
+/// jrc $ra
+const COMPACT_RETURN: u32 = 0xd81f_0000;
+
+#[test]
+fn release6_instructions_decode_to_their_usual_text() {
+    for (word, wide, expected) in [
+        (0x0085_10c5u32, false, "lsa $v0, $a0, $a1, 4"),
+        (0x0085_1015, true, "dlsa $v0, $a0, $a1, 1"),
+        (0x0080_1050, false, "clz $v0, $a0"),
+        (0x0080_1053, true, "dclo $v0, $a0"),
+        (0x0085_1098, false, "mul $v0, $a0, $a1"),
+        (0x0085_10d8, false, "muh $v0, $a0, $a1"),
+        (0x0085_1099, false, "mulu $v0, $a0, $a1"),
+        (0x0085_10d9, false, "muhu $v0, $a0, $a1"),
+        (0x0085_109a, false, "div $v0, $a0, $a1"),
+        (0x0085_10da, false, "mod $v0, $a0, $a1"),
+        (0x0085_109b, false, "divu $v0, $a0, $a1"),
+        (0x0085_10db, false, "modu $v0, $a0, $a1"),
+        (0x0085_10dc, true, "dmuh $v0, $a0, $a1"),
+        (0x0085_10df, true, "dmodu $v0, $a0, $a1"),
+        (0x0085_1035, false, "seleqz $v0, $a0, $a1"),
+        (0x0085_1037, false, "selnez $v0, $a0, $a1"),
+        (0x3c82_1234, false, "aui $v0, $a0, 0x1234"),
+        (0x7482_1234, true, "daui $v0, $a0, 0x1234"),
+        (0x0446_1234, true, "dahi $v0, 0x1234"),
+        (0x045e_1234, true, "dati $v0, 0x1234"),
+        (0x7c05_1020, false, "bitswap $v0, $a1"),
+        (0x7c05_1024, true, "dbitswap $v0, $a1"),
+        (0x7c85_1260, false, "align $v0, $a0, $a1, 1"),
+        (0x7c85_12e4, true, "dalign $v0, $a0, $a1, 3"),
+        (0x7c82_0436, false, "ll $v0, 0x8($a0)"),
+        (0x7c82_fc26, false, "sc $v0, -0x8($a0)"),
+        (0x7c82_0837, true, "lld $v0, 0x10($a0)"),
+        (0xec40_0004, false, "addiupc $v0, 0x10"),
+        (0xec48_0004, false, "lwpc $v0, 0x10"),
+        (0xec50_0004, true, "lwupc $v0, 0x10"),
+        (0xec58_0002, true, "ldpc $v0, 0x10"),
+        (0xec5e_1234, false, "auipc $v0, 0x1234"),
+        (0xec5f_1234, false, "aluipc $v0, 0x1234"),
+        (0xc800_0003, false, "bc 0x1010"),
+        (0xebff_ffff, false, "balc 0x1000"),
+        (0x2085_0001, false, "beqc $a0, $a1, 0x1008"),
+        (0x6085_0001, false, "bnec $a0, $a1, 0x1008"),
+        (0x5c85_0001, false, "bltc $a0, $a1, 0x1008"),
+        (0x5885_0001, false, "bgec $a0, $a1, 0x1008"),
+        (0x1c85_0001, false, "bltuc $a0, $a1, 0x1008"),
+        (0x1885_0001, false, "bgeuc $a0, $a1, 0x1008"),
+        (0x20a4_0001, false, "bovc $a1, $a0, 0x1008"),
+        (0x60a4_0001, false, "bnvc $a1, $a0, 0x1008"),
+        (0xd880_0001, false, "beqzc $a0, 0x1008"),
+        (0xf880_0001, false, "bnezc $a0, 0x1008"),
+        (0x5804_0001, false, "blezc $a0, 0x1008"),
+        (0x5884_0001, false, "bgezc $a0, 0x1008"),
+        (0x5c04_0001, false, "bgtzc $a0, 0x1008"),
+        (0x5c84_0001, false, "bltzc $a0, 0x1008"),
+        (0x2004_0001, false, "beqzalc $a0, 0x1008"),
+        (0x6004_0001, false, "bnezalc $a0, 0x1008"),
+        (0x1804_0001, false, "blezalc $a0, 0x1008"),
+        (0x1884_0001, false, "bgezalc $a0, 0x1008"),
+        (0x1c04_0001, false, "bgtzalc $a0, 0x1008"),
+        (0x1c84_0001, false, "bltzalc $a0, 0x1008"),
+        (0xd804_0008, false, "jic $a0, 0x8"),
+        (0xf804_fff8, false, "jialc $a0, -0x8"),
+        (COMPACT_RETURN, false, "jrc $ra"),
+        (0xf819_0000, false, "jalrc $t9"),
+        (0x4522_0001, false, "bc1eqz $f2, 0x1008"),
+        (0x45a2_0001, false, "bc1nez $f2, 0x1008"),
+        (0x4684_1004, false, "cmp.lt.s $f0, $f2, $f4"),
+        (0x46a4_1012, false, "cmp.une.d $f0, $f2, $f4"),
+        (0x4604_1010, false, "sel.s $f0, $f2, $f4"),
+        (0x4624_1014, false, "seleqz.d $f0, $f2, $f4"),
+        (0x4624_1017, false, "selnez.d $f0, $f2, $f4"),
+        (0x4604_1018, false, "maddf.s $f0, $f2, $f4"),
+        (0x4624_1019, false, "msubf.d $f0, $f2, $f4"),
+        (0x4604_101c, false, "min.s $f0, $f2, $f4"),
+        (0x4604_101d, false, "mina.s $f0, $f2, $f4"),
+        (0x4604_101e, false, "max.s $f0, $f2, $f4"),
+        (0x4624_101f, false, "maxa.d $f0, $f2, $f4"),
+        (0x4620_101a, false, "rint.d $f0, $f2"),
+        (0x4600_101b, false, "class.s $f0, $f2"),
+        (0x4620_0809, false, "trunc.l.d $f0, $f1"),
+        (0x0410_0000, false, "bltzal $zero, 0x1004"),
+        (0x0411_ffff, false, "bal 0x1000"),
+        (0x03e0_0009, false, "jr $ra"),
+    ] {
+        let variant = if wide { R6_WIDE } else { R6 };
+        let instruction = decode::decode(&word.to_le_bytes(), variant)
+            .unwrap_or_else(|| panic!("{word:#x} does not decode"));
+        assert_eq!(text::text(&instruction, 0x1000), expected, "{word:#x}");
+    }
+}
+
+#[test]
+fn release6_gives_new_instructions_the_encodings_of_removed_ones() {
+    // addi $a1, $a0, 1 is bovc; beql is gone, as are mult, mfhi, the
+    // multiply-add group, lwl, ll at its old place and c.lt.s.
+    let removed = [
+        0x1085_0001u32,
+        0x5085_0001,
+        0x0085_0018,
+        0x0000_1010,
+        0x7085_1002,
+        0x8880_0000,
+        0xc082_0000,
+        0x4602_003c,
+        0x4500_0002,
+        0x4c42_0121,
+    ];
+    assert!(matches!(
+        decode::decode(&0x20a4_0001u32.to_le_bytes(), R6)
+            .unwrap()
+            .op,
+        decode::Op::CompactBranch { .. }
+    ));
+    assert!(matches!(
+        decode::decode_word(0x20a4_0001, false).unwrap().op,
+        decode::Op::Immediate(decode::Alu::Add)
+    ));
+    for word in &removed[1..] {
+        assert_eq!(decode::decode(&word.to_le_bytes(), R6), None, "{word:#x}");
+        assert!(decode::decode_word(*word, false).is_some(), "{word:#x}");
+    }
+    // The doubleword forms are MIPS64's alone.
+    for word in [0x0085_10dcu32, 0x7482_1234, 0xec58_0002, 0x0085_1015] {
+        assert_eq!(decode::decode(&word.to_le_bytes(), R6), None, "{word:#x}");
+    }
+    // beq stays as it was.
+    assert_eq!(
+        decode::decode(&removed[0].to_le_bytes(), R6),
+        decode::decode_word(removed[0], false)
+    );
+}
+
+#[test]
+fn a_compact_branch_has_no_delay_slot() {
+    // bltc $a0, $a1, +4; addiu $v0, $a1, 3; jrc $ra; addiu $v0, $a0, 0x100; jrc $ra
+    let ir = lifted_r6(
+        Isa::Mips32,
+        &[
+            0x5c85_0002,
+            0x24a2_0003,
+            COMPACT_RETURN,
+            0x2482_0100,
+            COMPACT_RETURN,
+        ],
+    );
+    let first = &ir.blocks[0].stmts;
+    assert!(
+        matches!(
+            first.as_slice(),
+            [Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Lt,
+                target: 0x100c,
+                ..
+            }]
+        ),
+        "{}",
+        ir.render()
+    );
+    assert_eq!(ir.blocks[1].start, 0x1004);
+    assert!(matches!(ir.blocks[1].stmts.last(), Some(Stmt::Ret { .. })));
+}
+
+#[test]
+fn a_compact_branch_that_links_calls_only_when_taken() {
+    // bgezalc $a0, +8; addiu $v0, $v0, 1; jrc $ra; ...
+    let ir = lifted_r6(
+        Isa::Mips32,
+        &[0x1884_0002, 0x2442_0001, COMPACT_RETURN, NOP, NOP],
+    );
+    let rendered = ir.render();
+    let first = &ir.blocks[0].stmts;
+    // The link is set whether or not the branch is taken.
+    assert!(
+        matches!(
+            first.as_slice(),
+            [
+                Stmt::Assign { .. },
+                Stmt::Brif {
+                    cond: vlk_ir::ir::Cond::Lt,
+                    target: 0x1004,
+                    ..
+                }
+            ]
+        ),
+        "{rendered}"
+    );
+    assert!(rendered.contains("ra = #0x1004"), "{rendered}");
+    assert!(
+        ir.blocks[1].stmts.iter().any(|stmt| matches!(
+            stmt,
+            Stmt::Call {
+                target: Some(0x100c),
+                ..
+            }
+        )),
+        "{rendered}"
+    );
+    assert_eq!(ir.blocks[2].start, 0x1004);
+}
+
+#[test]
+fn a_compact_call_returns_to_the_next_instruction() {
+    // balc +4; addiu $v0, $v0, 1; jrc $ra; jrc $ra
+    let ir = lifted_r6(
+        Isa::Mips32,
+        &[0xe800_0002, 0x2442_0001, COMPACT_RETURN, COMPACT_RETURN],
+    );
+    let stmts: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
+    assert!(
+        stmts.iter().any(|stmt| matches!(
+            stmt,
+            Stmt::Call {
+                target: Some(0x100c),
+                ..
+            }
+        )),
+        "{}",
+        ir.render()
+    );
+    assert!(ir.render().contains("v0 = ((v0 + #0x1)"), "{}", ir.render());
+}
+
+#[test]
+fn release6_float_registers_each_hold_a_double_on_mips32() {
+    // mov.d $f3, $f1; mfhc1 $v0, $f3; jrc $ra
+    let ir = lifted_r6(Isa::Mips32, &[0x4620_08c6, 0x4462_1800, COMPACT_RETURN]);
+    let rendered = ir.render();
+    assert!(rendered.contains("f3 = f1"), "{rendered}");
+    assert!(rendered.contains("v0 = ((f3 >> #0x20)"), "{rendered}");
+}
+
+#[test]
+fn a_float_bit_branch_reads_its_register_before_its_slot_writes_it() {
+    // bc1eqz $f4, +8; cmp.lt.s $f4, $f2, $f0; jrc $ra; nop; jrc $ra
+    let ir = lifted_r6(
+        Isa::Mips32,
+        &[
+            0x4524_0002,
+            0x4680_1104,
+            COMPACT_RETURN,
+            NOP,
+            COMPACT_RETURN,
+        ],
+    );
+    let first = &ir.blocks[0].stmts;
+    assert!(
+        matches!(&first[0], Stmt::Assign { dest, .. } if dest.index == HELD[0]),
+        "{}",
+        ir.render()
+    );
+    assert!(matches!(
+        first.last(),
+        Some(Stmt::Brif {
+            lhs: vlk_ir::ir::Expr::Reg { index, .. },
+            cond: vlk_ir::ir::Cond::Eq,
+            target: 0x100c,
+            ..
+        }) if *index == HELD[0]
+    ));
+}
+
+#[test]
+fn a_pc_relative_address_is_a_constant() {
+    // nop; auipc $v0, 0x1; addiupc $v1, -4; jrc $ra
+    let ir = lifted_r6(
+        Isa::Mips64,
+        &[NOP, 0xec5e_0001, 0xec67_ffff, COMPACT_RETURN],
+    );
+    let rendered = ir.render();
+    assert!(rendered.contains("v0 = #0x11004"), "{rendered}");
+    assert!(rendered.contains("v1 = #0x1004"), "{rendered}");
+}
+
+#[test]
+fn a_compact_return_closes_a_function() {
+    // jrc $ra; then a function that opens a frame.
+    let bytes = code(&[
+        0x2402_0001,
+        COMPACT_RETURN,
+        0x27bd_fff0,
+        0x27bd_0010,
+        COMPACT_RETURN,
+    ]);
+    assert_eq!(
+        function_starts(&bytes, 0x1000, R6, &FxHashSet::default()),
+        vec![0x1008]
+    );
+}

@@ -1,0 +1,62 @@
+# mips64r6/l1_branch.O2.nodebug.elf: elf mips64 no entry, 3 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20210 16 classify symtab
+0x20220 40 clamp symtab
+0x20248 16 sign_of symtab
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20210 classify
+-- decompile
+/* vlk pseudo-C: classify @ 0x20210 */
+int32_t classify(int64_t a0) {
+    return (0 < a0) - (a0 < 0);
+}
+-- signature
+int32_t (int64_t a0)
+-- references
+
+-- ir
+fn classify @ 0x20210 (size 16)
+  blk0 @ 0x20210:
+    ret sext32((select lt #0x0, a0 ? #0x1, #0x0 - select lt a0, #0x0 ? #0x1, #0x0))
+-- card
+{"addr":"0x20210","approxTokens":120,"blocks":1,"hardReasons":[],"name":"classify","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+
+== 0x20220 clamp
+-- decompile
+/* vlk pseudo-C: clamp @ 0x20220 */
+int32_t clamp(int64_t a0, int64_t a1, int64_t a2) {
+    int32_t v1 = a0 < a2;
+    int32_t v5 = a0 < a1;
+    return (v5 != 0 ? a1 : 0) | (v5 == 0 ? (v1 != 0 ? a0 : 0) | (v1 == 0 ? a2 : 0) : 0);
+}
+-- signature
+int32_t (int64_t a0, int64_t a1, int64_t a2)
+-- references
+
+-- ir
+fn clamp @ 0x20220 (size 40)
+  blk0 @ 0x20220:
+    v1 = select lt a0, a2 ? #0x1, #0x0
+    v5 = select lt a0, a1 ? #0x1, #0x0
+    ret sext32((select ne v5, #0x0 ? a1, #0x0 | select eq v5, #0x0 ? (select ne v1, #0x0 ? a0, #0x0 | select eq v1, #0x0 ? a2, #0x0), #0x0))
+-- card
+{"addr":"0x20220","approxTokens":156,"blocks":1,"hardReasons":[],"name":"clamp","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x20248 sign_of
+-- decompile
+/* vlk pseudo-C: sign_of @ 0x20248 */
+int32_t sign_of(int64_t a0) {
+    return (0 < a0) - (a0 < 0);
+}
+-- signature
+int32_t (int64_t a0)
+-- references
+
+-- ir
+fn sign_of @ 0x20248 (size 16)
+  blk0 @ 0x20248:
+    ret sext32((select lt #0x0, a0 ? #0x1, #0x0 - select lt a0, #0x0 ? #0x1, #0x0))
+-- card
+{"addr":"0x20248","approxTokens":120,"blocks":1,"hardReasons":[],"name":"sign_of","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}

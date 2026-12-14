@@ -1,12 +1,14 @@
-//! Lifting of MIPS32 and MIPS64 release 2. A transfer runs the instruction
-//! after it, its delay slot, before control leaves; the two are lifted
-//! together, the slot first. A MIPS32 register holds 32 bits, zero-extended,
-//! except that sp and fp are followed at full width for the stack analysis;
-//! a MIPS64 register holds 64 bits, and the word instructions leave their
-//! result sign-extended.
+//! Lifting of MIPS32 and MIPS64 releases 2 and 6. A transfer runs the
+//! instruction after it, its delay slot, before control leaves; the two are
+//! lifted together, the slot first. Release 6 adds compact transfers, which
+//! have no slot. A MIPS32 register holds 32 bits, zero-extended, except that
+//! sp and fp are followed at full width for the stack analysis; a MIPS64
+//! register holds 64 bits, and the word instructions leave their result
+//! sign-extended.
 
 pub mod decode;
 mod formats;
+mod release6;
 mod starts;
 mod steps;
 mod tables;
@@ -16,7 +18,7 @@ pub(super) use formats::count_format;
 pub(crate) use formats::count_from_block_format;
 pub(super) use formats::split_shared_calls;
 pub(crate) use starts::{direct_transfers, function_starts};
-pub(super) use steps::{decode, decode_big, decode64, decode64_big};
+pub(super) use steps::decode_ordered;
 pub(crate) use tables::{fold_fixed_entries, fold_table_slots};
 
 use decode::{Alu, Branch, FloatFormat, FloatOp, FloatTest, Instruction, Op, Rounding};
@@ -25,7 +27,7 @@ use super::Machine;
 use super::calls::bare;
 use super::constants::{Known, Rules};
 use steps::written_register;
-use vlk_arch::arch::mips32::{F0, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
+use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
 use vlk_arch::arch::mips64;
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Stmt};
 use vlk_types::types::{CallKind, Convention, Precision};
@@ -35,6 +37,7 @@ const WORD: u64 = 0xffff_ffff;
 /// which may write the registers they were read from, runs.
 const HELD: [u16; 2] = [vlk_ir::ir::TEMP_BASE + 0x62, vlk_ir::ir::TEMP_BASE + 0x63];
 const HALF_ADDRESS: u16 = vlk_ir::ir::TEMP_BASE + 0x64;
+const SWAPPED: u16 = vlk_ir::ir::TEMP_BASE + 0x65;
 
 pub(super) struct Step {
     instruction: Instruction,
@@ -59,6 +62,9 @@ pub(super) struct Lifter<'a> {
     /// MIPS64 code, whose registers hold 64 bits and whose float
     /// registers each hold a double.
     wide: bool,
+    /// Float registers that pair up to hold a double, as on MIPS32 before
+    /// release 6.
+    paired: bool,
     shared_pairs: u16,
     /// What the block has left in the low two bits of the float control
     /// register, which say how a conversion rounds.
@@ -124,6 +130,7 @@ impl<'a> Lifter<'a> {
             start,
             big: image.byte_order() == Some(object::Endianness::Big),
             wide: image.isa == vlk_base::target::Isa::Mips64,
+            paired: image.isa == vlk_base::target::Isa::Mips32 && !image.mips_r6,
             shared_pairs: u16::MAX,
             control: Control::Unwritten,
             ends: [None; 32],
@@ -166,21 +173,24 @@ impl<'a> Lifter<'a> {
     }
 
     fn float_slot(&self, register: i64) -> u16 {
+        let register = (register & 31) as u16;
         if self.wide {
-            mips64::F0 + (register & 31) as u16
+            mips64::F0 + register
+        } else if self.paired || register & 1 == 0 {
+            F0 + register / 2
         } else {
-            F0 + (register & 31) as u16 / 2
+            F1 + register / 2
         }
     }
 
-    /// A float register's value: on MIPS32 a double is the whole pair, a
-    /// single the half the register is; on MIPS64 a single is the low half
-    /// of its register.
+    /// A float register's value: where registers pair up a double is the
+    /// whole pair, a single the half the register is; elsewhere a single is
+    /// the low half of its register.
     fn read_float(&self, register: i64, p: Precision) -> Expr {
         let whole = Expr::reg(self.float_slot(register), 64);
         match p {
             Precision::Double => whole,
-            Precision::Single if !self.wide && register & 1 == 1 => {
+            Precision::Single if self.paired && register & 1 == 1 => {
                 Expr::bin(BinOp::Shr, whole, Expr::constant(32))
             }
             Precision::Single => low(whole),
@@ -918,7 +928,20 @@ impl<'a> Lifter<'a> {
             | Op::Jump { .. }
             | Op::JumpRegister { .. }
             | Op::Branch { .. }
-            | Op::FloatBranch { .. } => {}
+            | Op::FloatBranch { .. }
+            | Op::FloatBitBranch { .. }
+            | Op::CompactBranch { .. }
+            | Op::CompactJump { .. }
+            | Op::JumpIndexed { .. } => {}
+            Op::AddPc { .. }
+            | Op::LoadPc { .. }
+            | Op::AddUpper { .. }
+            | Op::ShiftAdd { .. }
+            | Op::SelectZero { .. }
+            | Op::Product { .. }
+            | Op::Quotient { .. }
+            | Op::Align { .. }
+            | Op::BitSwap { .. } => self.release6(instruction, pc),
             _ => self.float(instruction, pc),
         }
     }
@@ -951,9 +974,9 @@ impl<'a> Lifter<'a> {
         let whole = Expr::reg(self.float_slot(register), 64);
         // A single leaves the other half of its pair as it was. Where the
         // code keeps nothing in that half, the pair holds the single alone.
-        // A MIPS64 register holds one single, whose upper half the
-        // processor leaves undefined.
-        let alone = self.wide || self.shared_pairs >> ((register & 31) / 2) & 1 == 0;
+        // A register that holds a double by itself holds one single, whose
+        // upper half the processor leaves undefined.
+        let alone = !self.paired || self.shared_pairs >> ((register & 31) / 2) & 1 == 0;
         let value = match p {
             Precision::Double => value,
             Precision::Single if alone => value,
@@ -1065,20 +1088,7 @@ impl<'a> Lifter<'a> {
             Op::FloatToWord { rounding, double } | Op::FloatToLong { rounding, double } => {
                 let long = matches!(op, Op::FloatToLong { .. });
                 let from = precision(double);
-                let rounding = match (rounding, self.control) {
-                    (Rounding::Zero, _) | (Rounding::Current, Control::Rounds(1)) => {
-                        vlk_ir::ir::Rounding::TowardZero
-                    }
-                    (Rounding::Up, _) | (Rounding::Current, Control::Rounds(2)) => {
-                        vlk_ir::ir::Rounding::Up
-                    }
-                    (Rounding::Down, _) | (Rounding::Current, Control::Rounds(3)) => {
-                        vlk_ir::ir::Rounding::Down
-                    }
-                    // A control register the block has not written is
-                    // taken to hold its default.
-                    (Rounding::Nearest | Rounding::Current, _) => vlk_ir::ir::Rounding::NearestEven,
-                };
+                let rounding = self.rounding(rounding);
                 let converted = apply(
                     Operation::FloatToInt {
                         signed: true,
@@ -1105,23 +1115,7 @@ impl<'a> Lifter<'a> {
                 double,
                 flag,
             } => {
-                let p = precision(double);
-                let operands = || vec![self.read_float(fs, p), self.read_float(ft, p)];
-                let mut terms = Vec::new();
-                if condition & 6 == 6 {
-                    terms.push(apply(Operation::FloatLessEqual(p), operands()));
-                } else if condition & 4 != 0 {
-                    terms.push(apply(Operation::FloatLess(p), operands()));
-                } else if condition & 2 != 0 {
-                    terms.push(apply(Operation::FloatEqual(p), operands()));
-                }
-                if condition & 1 != 0 {
-                    terms.push(apply(Operation::FloatUnordered(p), operands()));
-                }
-                let value = terms
-                    .into_iter()
-                    .reduce(|a, b| Expr::bin(BinOp::Or, a, b))
-                    .unwrap_or(Expr::constant(0));
+                let value = self.float_condition(condition, precision(double), fs, ft);
                 self.assign_slot(self.flag_slot(flag), value);
             }
             Op::FloatSelect { test, double } => {
@@ -1154,19 +1148,19 @@ impl<'a> Lifter<'a> {
             Op::FloatTransfer {
                 to_float: false,
                 high,
-            } if self.wide => {
+            } if !self.paired => {
                 let whole = Expr::reg(self.float_slot(fs), 64);
                 let value = if high {
                     Expr::bin(BinOp::Shr, whole, Expr::constant(32))
                 } else {
                     whole
                 };
-                self.write(rt, sign_extend(value));
+                self.write(rt, self.word(value));
             }
             Op::FloatTransfer {
                 to_float: true,
                 high: true,
-            } if self.wide => {
+            } if !self.paired => {
                 let value = Expr::bin(
                     BinOp::Or,
                     self.read_float(fs, Precision::Single),
@@ -1179,7 +1173,7 @@ impl<'a> Lifter<'a> {
             Op::FloatTransfer {
                 to_float: true,
                 high: false,
-            } if self.wide => {
+            } if !self.paired => {
                 let whole = Expr::reg(self.float_slot(fs), 64);
                 let value = Expr::bin(
                     BinOp::Or,
@@ -1272,7 +1266,43 @@ impl<'a> Lifter<'a> {
                     at: None,
                 });
             }
-            _ => {}
+            _ => self.release6_float(instruction, pc),
+        }
+    }
+
+    /// One when `fs` and `ft` compare as the low three bits of a condition
+    /// ask: bit 0 for unordered, bit 1 for equal, bit 2 for less.
+    fn float_condition(&self, condition: u8, p: Precision, fs: i64, ft: i64) -> Expr {
+        let operands = || vec![self.read_float(fs, p), self.read_float(ft, p)];
+        let mut terms = Vec::new();
+        if condition & 6 == 6 {
+            terms.push(apply(Operation::FloatLessEqual(p), operands()));
+        } else if condition & 4 != 0 {
+            terms.push(apply(Operation::FloatLess(p), operands()));
+        } else if condition & 2 != 0 {
+            terms.push(apply(Operation::FloatEqual(p), operands()));
+        }
+        if condition & 1 != 0 {
+            terms.push(apply(Operation::FloatUnordered(p), operands()));
+        }
+        terms
+            .into_iter()
+            .reduce(|a, b| Expr::bin(BinOp::Or, a, b))
+            .unwrap_or(Expr::constant(0))
+    }
+
+    /// How a conversion that names `rounding` rounds. A control register
+    /// the block has not written is taken to hold its default.
+    fn rounding(&self, rounding: Rounding) -> vlk_ir::ir::Rounding {
+        match (rounding, self.control) {
+            (Rounding::Zero, _) | (Rounding::Current, Control::Rounds(1)) => {
+                vlk_ir::ir::Rounding::TowardZero
+            }
+            (Rounding::Up, _) | (Rounding::Current, Control::Rounds(2)) => vlk_ir::ir::Rounding::Up,
+            (Rounding::Down, _) | (Rounding::Current, Control::Rounds(3)) => {
+                vlk_ir::ir::Rounding::Down
+            }
+            (Rounding::Nearest | Rounding::Current, _) => vlk_ir::ir::Rounding::NearestEven,
         }
     }
 
@@ -1507,6 +1537,13 @@ impl<'a> Lifter<'a> {
                 self.float_branch(step, pc);
                 true
             }
+            Op::FloatBitBranch { .. } => {
+                self.float_bit_branch(step, pc);
+                true
+            }
+            Op::CompactBranch { .. } => self.compact_branch(&step.instruction, pc & !3),
+            Op::CompactJump { link } => self.compact_jump(&step.instruction, pc, link),
+            Op::JumpIndexed { link } => self.jump_indexed(&step.instruction, pc, link),
             Op::Jump { link } => self.jump(step, pc, link),
             Op::JumpRegister { link } => self.jump_register(step, pc, link),
             Op::Break => {
@@ -1546,15 +1583,25 @@ impl Machine for Lifter<'_> {
             Op::Branch { likely: true, .. } | Op::FloatBranch { likely: true, .. } => {
                 Some(pc.wrapping_add(8))
             }
-            Op::Branch { link: false, .. } | Op::FloatBranch { .. } | Op::Jump { link: false } => {
-                text::target(&step.instruction, pc)
-            }
+            Op::CompactBranch { guard: true, .. } => Some(pc.wrapping_add(4)),
+            Op::Branch { link: false, .. }
+            | Op::FloatBranch { .. }
+            | Op::FloatBitBranch { .. }
+            | Op::Jump { link: false }
+            | Op::CompactBranch { link: false, .. }
+            | Op::CompactJump { link: false } => text::target(&step.instruction, pc),
             _ => None,
         }
     }
 
     fn step(&mut self, instruction: &Step, pc: u64) -> bool {
         Lifter::step(self, instruction, pc)
+    }
+
+    /// The call of a compact branch that links lies between its own
+    /// address and the next.
+    fn origin(&self, _: &Step, pc: u64) -> u64 {
+        pc & !3
     }
 
     fn rules(&self) -> Rules {

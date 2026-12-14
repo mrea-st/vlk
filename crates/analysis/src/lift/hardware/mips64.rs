@@ -314,7 +314,7 @@ const WORD_OPERANDS: [&str; 8] = [
     "sra", "srav", "madd", "maddu", "msub", "msubu", "mthi", "mtlo",
 ];
 
-const EDGES: [u64; 40] = [
+pub(super) const EDGES: [u64; 40] = [
     0,
     1,
     2,

@@ -1,0 +1,113 @@
+# mips64r6be/instruction_addresses.O2.nodebug.elf: elf mips64 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20210 28 address_effect symtab
+0x20230 8 address_add symtab
+0x20238 12 address_store symtab
+0x20248 36 address_branch symtab
+0x20270 68 address_call symtab
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t address_effect_value; /* address: 0x302e0 */
+
+uint64_t address_effect();
+/* end vlk prelude */
+
+== 0x20210 address_effect
+-- decompile
+/* vlk pseudo-C: address_effect @ 0x20210 */
+/* ref: 0x302e0 .bss */
+int64_t address_effect(int64_t a0) {
+    address_effect_value = a0;
+    return a0;
+}
+-- signature
+int64_t (int64_t a0)
+-- references
+0x302e0 .bss
+-- ir
+fn address_effect @ 0x20210 (size 28)
+  blk0 @ 0x20210:
+    store32(a0, #0x302e0)
+    ret a0
+-- card
+{"addr":"0x20210","approxTokens":138,"blocks":1,"hardReasons":[],"name":"address_effect","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
+
+== 0x20230 address_add
+-- decompile
+/* vlk pseudo-C: address_add @ 0x20230 */
+int32_t address_add(int32_t a0) {
+    return (uint32_t)a0 + 7;
+}
+-- signature
+int32_t (int32_t a0)
+-- references
+
+-- ir
+fn address_add @ 0x20230 (size 8)
+  blk0 @ 0x20230:
+    ret sext32((a0 + #0x7))
+-- card
+{"addr":"0x20230","approxTokens":108,"blocks":1,"hardReasons":[],"name":"address_add","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
+
+== 0x20238 address_store
+-- decompile
+/* vlk pseudo-C: address_store @ 0x20238 */
+int32_t address_store(uint32_t *a0, uint32_t a1) {
+    int32_t v1 = a1 + 3;
+    *a0 = v1;
+    return v1;
+}
+-- signature
+int32_t (uint32_t * a0, uint32_t a1)
+-- references
+
+-- ir
+fn address_store @ 0x20238 (size 12)
+  blk0 @ 0x20238:
+    v1 = (a1 + #0x3)
+    store32(v1, a0)
+    ret sext32(v1)
+-- card
+{"accesses":["a0 +0x0:uint32_t"],"addr":"0x20238","approxTokens":114,"blocks":1,"hardReasons":[],"name":"address_store","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+
+== 0x20248 address_branch
+-- decompile
+/* vlk pseudo-C: address_branch @ 0x20248 */
+int32_t address_branch(uint32_t *a0, int64_t a1) {
+    int32_t v1 = a1 & 0x1;
+    int32_t v4 = (v1 == 0 ? a1 ^ 0x55 : 0) | (v1 != 0 ? (int32_t)(int64_t)((uint64_t)a1 + 3) : 0);
+    *a0 = v4;
+    return (uint32_t)v4 + 7;
+}
+-- signature
+int32_t (uint32_t * a0, int64_t a1)
+-- references
+
+-- ir
+fn address_branch @ 0x20248 (size 36)
+  blk0 @ 0x20248:
+    v1 = (a1 & #0x1)
+    v4 = (select eq v1, #0x0 ? (a1 ^ #0x55), #0x0 | select ne v1, #0x0 ? sext32((a1 + #0x3)), #0x0)
+    store32(v4, a0)
+    ret sext32((v4 + #0x7))
+-- card
+{"accesses":["a0 +0x0:uint32_t"],"addr":"0x20248","approxTokens":150,"blocks":1,"hardReasons":[],"name":"address_branch","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
+
+== 0x20270 address_call
+-- decompile
+/* vlk pseudo-C: address_call @ 0x20270 */
+int32_t address_call(int32_t a0) {
+    address_effect(a0 & 0xffffffff);
+    return (uint32_t)a0 + 7;
+}
+-- signature
+int32_t (int32_t a0)
+-- references
+
+-- ir
+fn address_call @ 0x20270 (size 68)
+  blk0 @ 0x20270:
+    v0 = call 0x20210((a0 & #0xffffffff))
+    ret sext32((a0 + #0x7))
+-- card
+{"addr":"0x20270","approxTokens":198,"blocks":1,"hardReasons":[],"name":"address_call","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

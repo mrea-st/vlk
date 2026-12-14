@@ -1,0 +1,130 @@
+# mips32r6/float.O2.elf: elf mips32 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 64 average symtab,dwarf
+0x20190 20 lerp symtab,dwarf
+0x201a4 12 truncate_to_int symtab,dwarf
+0x201b0 12 widen symtab,dwarf
+0x201bc 44 compare_doubles symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+
+#ifndef VLK_INT32_FROM_DOUBLE_SAT
+#define VLK_INT32_FROM_DOUBLE_SAT
+static inline int32_t vlk_int32_from_double_sat(double x) {
+    if (x != x) return 0;
+    if (x < -0x1.00000001fffffp31) return INT32_MIN;
+    if (x > 0x1.fffffffffffffp30) return INT32_MAX;
+    return (int32_t)x;
+}
+#endif
+/* end vlk prelude */
+
+== 0x20150 average
+-- decompile
+/* vlk pseudo-C: average @ 0x20150 */
+double average(double *values, int n) {
+    if (n <= 0) {
+        return 0.0;
+    }
+    uint32_t v1 = (uint32_t)(uintptr_t)values + ((uint64_t)n << 3);
+    double v3 = 0.0;
+    do {
+        double v4 = *(double *)((uint32_t)(uintptr_t)values);
+        values = (double *)((uint64_t)(uint32_t)(uintptr_t)values + 8);
+        v3 = v3 + v4;
+    } while ((uint32_t)(uintptr_t)values != v1);
+    return v3 / n;
+}
+-- signature
+double (double * values, int n)
+-- references
+
+-- ir
+fn average @ 0x20150 (size 64)
+  blk0 @ 0x20150:
+    brif le a1, #0x0 -> 0x20184
+  blk1 @ 0x20154:
+    v1 = (a0 + ((a1 << #0x3) & #0xffffffff))
+    v3 = #0x0
+  blk2 @ 0x20164:
+    v4 = load64(a0)
+    a0 = (a0 + #0x8)
+    v3 = fadd.d(v3, v4)
+    brif ne a0, v1 -> 0x20164
+  blk3 @ 0x20174:
+    ret fdiv.d(v3, s32tof.d(a1))
+  blk4 @ 0x20184:
+    ret #0x0
+-- card
+{"addr":"0x20150","approxTokens":174,"blocks":5,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
+
+== 0x20190 lerp
+-- decompile
+/* vlk pseudo-C: lerp @ 0x20190 */
+float lerp(float a, float b, uint32_t t) {
+    return (b - a) * ((union { uint32_t bits; float value; }){ .bits = t }).value + a;
+}
+-- signature
+float (float a, float b, uint32_t t)
+-- references
+
+-- ir
+fn lerp @ 0x20190 (size 20)
+  blk0 @ 0x20190:
+    ret fadd.s(fmul.s(fsub.s(f14, f12), a2), f12)
+-- card
+{"addr":"0x20190","approxTokens":126,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+
+== 0x201a4 truncate_to_int
+-- decompile
+/* vlk pseudo-C: truncate_to_int @ 0x201a4 */
+int truncate_to_int(double x) {
+    return vlk_int32_from_double_sat(x);
+}
+-- signature
+int (double x)
+-- references
+
+-- ir
+fn truncate_to_int @ 0x201a4 (size 12)
+  blk0 @ 0x201a4:
+    ret f.dtos32.sat(f12)
+-- card
+{"addr":"0x201a4","approxTokens":114,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+
+== 0x201b0 widen
+-- decompile
+/* vlk pseudo-C: widen @ 0x201b0 */
+double widen(float x) {
+    return x + (double)x;
+}
+-- signature
+double (float x)
+-- references
+
+-- ir
+fn widen @ 0x201b0 (size 12)
+  blk0 @ 0x201b0:
+    ret fadd.d(f.stof.d(f12), f.stof.d(f12))
+-- card
+{"addr":"0x201b0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+
+== 0x201bc compare_doubles
+-- decompile
+/* vlk pseudo-C: compare_doubles @ 0x201bc */
+int compare_doubles(double a, double b) {
+    int32_t v1 = (a < b ? -1 : 0) & 0x1;
+    int32_t v2 = (b < a ? -1 : 0) & 0x1;
+    return (v1 != 0 ? 0xffffffff : 0) | (v1 == 0 ? v2 : 0);
+}
+-- signature
+int (double a, double b)
+-- references
+
+-- ir
+fn compare_doubles @ 0x201bc (size 44)
+  blk0 @ 0x201bc:
+    v1 = (select ne flt.d(f12, f14), #0x0 ? #0xffffffffffffffff, #0x0 & #0x1)
+    v2 = (select ne flt.d(f14, f12), #0x0 ? #0xffffffffffffffff, #0x0 & #0x1)
+    ret (select ne v1, #0x0 ? #0xffffffff, #0x0 | select eq v1, #0x0 ? v2, #0x0)
+-- card
+{"addr":"0x201bc","approxTokens":162,"blocks":1,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}

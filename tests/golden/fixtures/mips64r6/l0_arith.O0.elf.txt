@@ -1,0 +1,93 @@
+# mips64r6/l0_arith.O0.elf: elf mips64 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20210 84 add3 symtab,dwarf
+0x20268 64 scale symtab,dwarf
+0x202a8 104 pick symtab,dwarf
+0x20310 60 negate symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20210 add3
+-- decompile
+/* vlk pseudo-C: add3 @ 0x20210 */
+int add3(int a, int b, int c) {
+    return (uint32_t)a + b + c;
+}
+-- signature
+int (int a, int b, int c)
+-- references
+
+-- ir
+fn add3 @ 0x20210 (size 84)
+  blk0 @ 0x20210:
+    ret sext32(((a0 + a1) + a2))
+-- card
+{"addr":"0x20210","approxTokens":222,"blocks":1,"hardReasons":[],"name":"add3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
+
+== 0x20268 scale
+-- decompile
+/* vlk pseudo-C: scale @ 0x20268 */
+int scale(int x) {
+    return (uint32_t)x * 7 + 3;
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn scale @ 0x20268 (size 64)
+  blk0 @ 0x20268:
+    ret sext32((((a0 & #0xffffffff) * #0x7) + #0x3))
+-- card
+{"addr":"0x20268","approxTokens":192,"blocks":1,"hardReasons":[],"name":"scale","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
+
+== 0x202a8 pick
+-- decompile
+/* vlk pseudo-C: pick @ 0x202a8 */
+int pick(int a, int b) {
+    if (b >= a) {
+        int32_t v5 = b;
+        return v5;
+    }
+    int32_t v6 = a;
+    return v6;
+}
+-- signature
+int (int a, int b)
+-- references
+
+-- ir
+fn pick @ 0x202a8 (size 104)
+  blk0 @ 0x202a8:
+    v3 = (a0 & #0xffffffff)
+    v4 = (a1 & #0xffffffff)
+    brif ge (a1 & #0xffffffff), (a0 & #0xffffffff) -> 0x202e8
+  blk1 @ 0x202d4:
+    br 0x202dc
+  blk2 @ 0x202dc:
+    v5 = (sext32(v3) & #0xffffffff)
+    br 0x202f4
+  blk3 @ 0x202e8:
+    v5 = (sext32(v4) & #0xffffffff)
+    br 0x202f4
+  blk4 @ 0x202f4:
+    ret sext32(v5)
+-- card
+{"addr":"0x202a8","approxTokens":240,"blocks":5,"hardReasons":[],"name":"pick","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
+
+== 0x20310 negate
+-- decompile
+/* vlk pseudo-C: negate @ 0x20310 */
+int negate(int x) {
+    return -(uint32_t)x;
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn negate @ 0x20310 (size 60)
+  blk0 @ 0x20310:
+    ret sext32((#0x0 - a0))
+-- card
+{"addr":"0x20310","approxTokens":186,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}

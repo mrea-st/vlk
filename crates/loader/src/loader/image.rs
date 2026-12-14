@@ -205,6 +205,9 @@ pub struct Image {
     /// uses: a NaN converts to zero and other invalid values to the nearest
     /// limit, where legacy code gets the greatest value for all of them.
     pub mips_nan2008: bool,
+    /// MIPS release 6 code, whose encodings reuse those of instructions
+    /// the release removed, and whose float registers each hold a double.
+    pub mips_r6: bool,
     pub entry: Option<u64>,
     /// The regular symbol table has no named, defined code symbols.
     pub stripped: bool,
@@ -366,6 +369,7 @@ impl Image {
             arm_be8: false,
             float_abi: vlk_base::target::FloatAbi::default(),
             mips_nan2008: false,
+            mips_r6: false,
             byte_order: match isa {
                 Isa::I386
                 | Isa::X86_64

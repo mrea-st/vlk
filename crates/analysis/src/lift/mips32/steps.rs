@@ -25,7 +25,13 @@ pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
         | Op::SignExtendByte
         | Op::SignExtendHalf
         | Op::SwapBytesInHalves
-        | Op::SelectOnFlag { .. } => rd,
+        | Op::SelectOnFlag { .. }
+        | Op::ShiftAdd { .. }
+        | Op::SelectZero { .. }
+        | Op::Product { .. }
+        | Op::Quotient { .. }
+        | Op::Align { .. }
+        | Op::BitSwap { .. } => rd,
         Op::Immediate(_)
         | Op::DoubleImmediate
         | Op::Lui
@@ -39,6 +45,9 @@ pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
         | Op::LoadLinked { .. }
         | Op::StoreConditional { .. }
         | Op::ReadHardware
+        | Op::AddPc { .. }
+        | Op::LoadPc { .. }
+        | Op::AddUpper { .. }
         | Op::DoubleTransfer { to_float: false }
         | Op::FloatControl { write: false }
         | Op::FloatTransfer {
@@ -46,6 +55,35 @@ pub(super) fn written_register(instruction: &Instruction) -> Option<u8> {
         } => rt,
         _ => return None,
     })
+}
+
+/// The float register an instruction writes.
+pub(super) fn written_float(instruction: &Instruction) -> Option<i64> {
+    let Instruction {
+        op, rt, rd, imm, ..
+    } = *instruction;
+    Some(
+        match op {
+            Op::FloatArithmetic { .. }
+            | Op::FloatMultiplyAdd { .. }
+            | Op::FloatConvert { .. }
+            | Op::FloatToWord { .. }
+            | Op::FloatToLong { .. }
+            | Op::FloatSelect { .. }
+            | Op::FloatLoadIndexed { .. }
+            | Op::FloatCompareMask { .. }
+            | Op::FloatChoose { .. }
+            | Op::FloatFused { .. }
+            | Op::FloatExtreme { .. }
+            | Op::FloatRound { .. }
+            | Op::FloatClass { .. } => imm,
+            Op::FloatLoad { .. } => i64::from(rt),
+            Op::FloatTransfer { to_float: true, .. } | Op::DoubleTransfer { to_float: true } => {
+                i64::from(rd)
+            }
+            _ => return None,
+        } & 31,
+    )
 }
 
 /// The bytes an unaligned access reaches, past the first: 3 for a word, 7
@@ -211,47 +249,7 @@ pub(super) fn separated_pair(
     None
 }
 
-pub(in crate::lift) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, Option<String>) {
-    decode_ordered(bytes, addr, Variant::default())
-}
-
-pub(in crate::lift) fn decode_big(bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, Option<String>) {
-    decode_ordered(
-        bytes,
-        addr,
-        Variant {
-            big: true,
-            wide: false,
-        },
-    )
-}
-
-pub(in crate::lift) fn decode64(bytes: &[u8], addr: u64) -> (Vec<Decoded<Step>>, Option<String>) {
-    decode_ordered(
-        bytes,
-        addr,
-        Variant {
-            big: false,
-            wide: true,
-        },
-    )
-}
-
-pub(in crate::lift) fn decode64_big(
-    bytes: &[u8],
-    addr: u64,
-) -> (Vec<Decoded<Step>>, Option<String>) {
-    decode_ordered(
-        bytes,
-        addr,
-        Variant {
-            big: true,
-            wide: true,
-        },
-    )
-}
-
-pub(super) fn decode_ordered(
+pub(in crate::lift) fn decode_ordered(
     bytes: &[u8],
     addr: u64,
     variant: Variant,
@@ -370,6 +368,39 @@ pub(super) fn decode_ordered(
                 Some(format!("instruction address overflows at 0x{pc:x}")),
             );
         };
+        // A compact branch that links is a call only when taken: a step
+        // that leaves for the next instruction when it is not, then the
+        // call, at an address between the two.
+        if let Op::CompactBranch {
+            compare,
+            link: true,
+            ..
+        } = step.instruction.op
+        {
+            let guard = Instruction {
+                op: Op::CompactBranch {
+                    compare,
+                    link: true,
+                    guard: true,
+                },
+                ..step.instruction
+            };
+            decoded.push(Decoded {
+                pc,
+                next: pc + 1,
+                instruction: Step {
+                    instruction: guard,
+                    ..step
+                },
+            });
+            decoded.push(Decoded {
+                pc: pc + 1,
+                next,
+                instruction: step,
+            });
+            index += 1;
+            continue;
+        }
         decoded.push(Decoded {
             pc,
             next,
@@ -381,9 +412,10 @@ pub(super) fn decode_ordered(
 }
 
 /// Whether a branch is taken whatever its registers hold: `b` and `bal`,
-/// which compare $zero with itself.
+/// which compare $zero with itself, and `bc` and `balc`.
 pub(super) fn always_taken(instruction: &Instruction) -> bool {
     match instruction.op {
+        Op::CompactJump { .. } => true,
         Op::Branch {
             test: Branch::Equal,
             ..

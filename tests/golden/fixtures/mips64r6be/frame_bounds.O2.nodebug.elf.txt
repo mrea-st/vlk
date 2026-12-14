@@ -1,0 +1,52 @@
+# mips64r6be/frame_bounds.O2.nodebug.elf: elf mips64 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20210 84 frame_bounds symtab
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20210 frame_bounds
+-- decompile
+/* vlk pseudo-C: frame_bounds @ 0x20210 */
+int64_t frame_bounds(uint64_t a0) {
+    _Alignas(16) uint8_t local_0[0x200]; /* [sp-200] */
+
+    uint64_t *v1 = (uint64_t *)(local_0);
+    int64_t v2 = (uintptr_t)(local_0 + 0x200);
+    do {
+        *v1 = a0;
+        a0 = a0 * 0x19660d + 0x3c6ef35f;
+        ++v1;
+    } while ((uintptr_t)v1 != v2);
+    int64_t result = 0;
+    uint64_t *v5 = (uint64_t *)(local_0);
+    do {
+        result = *v5 ^ result;
+        ++v5;
+    } while (v2 != (uintptr_t)v5);
+    return result;
+}
+-- signature
+int64_t (uint64_t a0)
+-- references
+
+-- ir
+fn frame_bounds @ 0x20210 (size 84)
+  blk0 @ 0x20210:
+    v1 = (sp + #0xfffffffffffffe00)
+    v2 = sp
+  blk1 @ 0x2022c:
+    store64(a0, v1)
+    a0 = ((a0 * #0x19660d) + #0x3c6ef35f)
+    v1 = (v1 + #0x8)
+    brif ne v1, v2 -> 0x2022c
+  blk2 @ 0x20240:
+    v4 = #0x0
+    v5 = (sp + #0xfffffffffffffe00)
+  blk3 @ 0x20248:
+    v4 = (load64(v5) ^ v4)
+    v5 = (v5 + #0x8)
+    brif ne v2, v5 -> 0x20248
+  blk4 @ 0x20258:
+    ret v4
+-- card
+{"addr":"0x20210","approxTokens":222,"blocks":5,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

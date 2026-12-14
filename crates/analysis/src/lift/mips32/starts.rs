@@ -90,8 +90,15 @@ pub(crate) fn function_starts(
                     starts.insert(target);
                 }
             }
+            Op::CompactJump { link: true } | Op::CompactBranch { link: true, .. } => {
+                if inside(target) && target != pc.wrapping_add(4) {
+                    starts.insert(target);
+                }
+            }
             Op::Branch { .. } if !always => spans.push((pc.min(target), pc.max(target))),
-            Op::FloatBranch { .. } => spans.push((pc.min(target), pc.max(target))),
+            Op::FloatBranch { .. } | Op::FloatBitBranch { .. } | Op::CompactBranch { .. } => {
+                spans.push((pc.min(target), pc.max(target)));
+            }
             _ => jumps.entry(target).or_default().push(pc),
         }
     }
@@ -148,8 +155,8 @@ pub(crate) fn function_starts(
         };
         let sets_gp = begins_gp(&instructions, index);
         // A call that does not return has the next function right after
-        // its delay slot.
-        let after_call = index >= 2
+        // its delay slot, or right after it when it has none.
+        let after_call = (index >= 2
             && instructions[index - 2].is_some_and(|before| {
                 matches!(
                     before.op,
@@ -160,7 +167,14 @@ pub(crate) fn function_starts(
                 // A call to the instruction past its slot only reads
                 // the address it runs at.
                 && text::target(&before, pc.wrapping_sub(8)) != Some(pc)
-            });
+            }))
+            || (index >= 1
+                && instructions[index - 1].is_some_and(|before| {
+                    matches!(
+                        before.op,
+                        Op::CompactJump { link: true } | Op::JumpIndexed { link: true }
+                    ) && text::target(&before, pc.wrapping_sub(4)) != Some(pc)
+                }));
         // Or second, after it opens its frame.
         let frame_then_gp = opens_frame(instruction)
             && instructions
@@ -205,8 +219,12 @@ pub(crate) fn function_starts(
         {
             closing = 1;
         }
-        // A break has no delay slot: the code ends with it.
-        if instruction.op == Op::Break {
+        // A break and the compact jumps have no delay slot: the code ends
+        // with them.
+        if instruction.op == Op::Break
+            || matches!(instruction.op, Op::CompactJump { link: false })
+            || (matches!(instruction.op, Op::JumpIndexed { link: false }) && !previous_add)
+        {
             closed = true;
         }
     }

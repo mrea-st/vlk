@@ -1,5 +1,6 @@
 use super::decode::{
-    Alu, Branch, FloatFormat, FloatOp, FloatTest, Instruction, Op, Rounding, Trap,
+    Alu, Branch, Compare, Extreme, FloatChoice, FloatFormat, FloatOp, FloatTest, Instruction, Op,
+    Rounding, Trap,
 };
 
 const NAMES: [&str; 32] = [
@@ -47,9 +48,11 @@ pub fn target(instruction: &Instruction, pc: u64) -> Option<u64> {
         0xffff_ffff
     };
     match instruction.op {
-        Op::Branch { .. } | Op::FloatBranch { .. } => {
-            Some(slot.wrapping_add(instruction.imm as u64) & addresses)
-        }
+        Op::Branch { .. }
+        | Op::FloatBranch { .. }
+        | Op::FloatBitBranch { .. }
+        | Op::CompactBranch { .. }
+        | Op::CompactJump { .. } => Some(slot.wrapping_add(instruction.imm as u64) & addresses),
         Op::Jump { .. } => Some(slot & addresses & !0x0fff_ffff | instruction.imm as u64),
         _ => None,
     }
@@ -551,5 +554,193 @@ pub fn text(instruction: &Instruction, pc: u64) -> String {
             f(rt.into())
         ),
         Op::Other => format!(".word 0x{word:08x}"),
+        _ => release6(instruction, pc),
+    }
+}
+
+fn release6(instruction: &Instruction, pc: u64) -> String {
+    let Instruction {
+        op,
+        rs,
+        rt,
+        rd,
+        imm,
+        word,
+        wide,
+    } = *instruction;
+    let r = |register: u8| format!("${}", register_name(register, wide));
+    let destination = target(instruction, pc).unwrap_or(0);
+    let d = |double: bool| if double { "d" } else { "" };
+    match op {
+        Op::CompactBranch { compare, link, .. } => {
+            let name = match compare {
+                Compare::Equal => "eq",
+                Compare::NotEqual => "ne",
+                Compare::Less => "lt",
+                Compare::GreaterEqual => "ge",
+                Compare::LessEqual => "le",
+                Compare::Greater => "gt",
+                Compare::Below => "ltu",
+                Compare::AboveEqual => "geu",
+                Compare::Overflow => "ov",
+                Compare::NoOverflow => "nv",
+            };
+            let overflow = matches!(compare, Compare::Overflow | Compare::NoOverflow);
+            if link {
+                format!("b{name}zalc {}, 0x{destination:x}", r(rs))
+            } else if rt == 0 && !overflow {
+                format!("b{name}zc {}, 0x{destination:x}", r(rs))
+            } else {
+                format!("b{name}c {}, {}, 0x{destination:x}", r(rs), r(rt))
+            }
+        }
+        Op::CompactJump { link } => {
+            format!("{} 0x{destination:x}", if link { "balc" } else { "bc" })
+        }
+        Op::JumpIndexed { link } if imm == 0 => {
+            format!("{} {}", if link { "jalrc" } else { "jrc" }, r(rt))
+        }
+        Op::JumpIndexed { link } => format!(
+            "{} {}, {}",
+            if link { "jialc" } else { "jic" },
+            r(rt),
+            hex(imm)
+        ),
+        Op::AddPc { aligned } => {
+            let name = match (aligned, word >> 19 & 3) {
+                (true, _) => "aluipc",
+                (false, 3) => "auipc",
+                _ => "addiupc",
+            };
+            let shown = if name == "addiupc" { imm } else { imm >> 16 };
+            format!("{name} {}, {}", r(rt), hex(shown))
+        }
+        Op::LoadPc { bytes, signed } => {
+            let name = match (bytes, signed) {
+                (8, _) => "ldpc",
+                (_, true) => "lwpc",
+                _ => "lwupc",
+            };
+            format!("{name} {}, {}", r(rt), hex(imm))
+        }
+        Op::AddUpper { shift, double } => match (shift, double) {
+            (16, false) => format!("aui {}, {}, {}", r(rt), r(rs), hex(imm)),
+            (16, true) => format!("daui {}, {}, {}", r(rt), r(rs), hex(imm)),
+            (32, _) => format!("dahi {}, {}", r(rs), hex(imm)),
+            _ => format!("dati {}, {}", r(rs), hex(imm)),
+        },
+        Op::ShiftAdd { double } => {
+            format!("{}lsa {}, {}, {}, {}", d(double), r(rd), r(rs), r(rt), imm)
+        }
+        Op::SelectZero { zero } => format!(
+            "{} {}, {}, {}",
+            if zero { "seleqz" } else { "selnez" },
+            r(rd),
+            r(rs),
+            r(rt)
+        ),
+        Op::Product {
+            high,
+            signed,
+            double,
+        } => format!(
+            "{}mu{}{} {}, {}, {}",
+            d(double),
+            if high { "h" } else { "l" },
+            if signed { "" } else { "u" },
+            r(rd),
+            r(rs),
+            r(rt)
+        ),
+        Op::Quotient {
+            remainder,
+            signed,
+            double,
+        } => {
+            let name = match (remainder, double) {
+                (false, false) => "div",
+                (true, false) => "mod",
+                (false, true) => "ddiv",
+                (true, true) => "dmod",
+            };
+            format!(
+                "{name}{} {}, {}, {}",
+                if signed { "" } else { "u" },
+                r(rd),
+                r(rs),
+                r(rt)
+            )
+        }
+        Op::Align { double } => {
+            format!("{}align {}, {}, {}, {imm}", d(double), r(rd), r(rs), r(rt))
+        }
+        Op::BitSwap { double } => format!("{}bitswap {}, {}", d(double), r(rd), r(rt)),
+        Op::FloatCompareMask { condition, double } => {
+            const CONDITIONS: [&str; 16] = [
+                "af", "un", "eq", "ueq", "lt", "ult", "le", "ule", "saf", "sun", "seq", "sueq",
+                "slt", "sult", "sle", "sule",
+            ];
+            let name = match condition {
+                17 => "or",
+                18 => "une",
+                19 => "ne",
+                25 => "sor",
+                26 => "sune",
+                27 => "sne",
+                _ => CONDITIONS[usize::from(condition & 15)],
+            };
+            format!(
+                "cmp.{name}.{} {}, {}, {}",
+                precision(double),
+                f(imm),
+                f(rd.into()),
+                f(rt.into())
+            )
+        }
+        Op::FloatBitBranch { set } => format!(
+            "bc1{} {}, 0x{destination:x}",
+            if set { "nez" } else { "eqz" },
+            f(rt.into())
+        ),
+        Op::FloatChoose { choice, double } => format!(
+            "{}.{} {}, {}, {}",
+            match choice {
+                FloatChoice::Bit => "sel",
+                FloatChoice::Zero => "seleqz",
+                FloatChoice::NotZero => "selnez",
+            },
+            precision(double),
+            f(imm),
+            f(rd.into()),
+            f(rt.into())
+        ),
+        Op::FloatFused { subtract, double } => format!(
+            "{}f.{} {}, {}, {}",
+            if subtract { "msub" } else { "madd" },
+            precision(double),
+            f(imm),
+            f(rd.into()),
+            f(rt.into())
+        ),
+        Op::FloatExtreme { extreme, double } => format!(
+            "{}.{} {}, {}, {}",
+            match extreme {
+                Extreme::Min => "min",
+                Extreme::Max => "max",
+                Extreme::MinMagnitude => "mina",
+                Extreme::MaxMagnitude => "maxa",
+            },
+            precision(double),
+            f(imm),
+            f(rd.into()),
+            f(rt.into())
+        ),
+        Op::FloatRound { double } => {
+            format!("rint.{} {}, {}", precision(double), f(imm), f(rd.into()))
+        }
+        Op::FloatClass { double } => {
+            format!("class.{} {}, {}", precision(double), f(imm), f(rd.into()))
+        }
+        _ => format!(".word 0x{word:08x}"),
     }
 }

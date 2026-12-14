@@ -324,7 +324,7 @@ fn float_cases(case: &mut impl FnMut(&str)) {
     );
 }
 
-const EDGES: [u32; 38] = [
+pub(super) const EDGES: [u32; 38] = [
     0,
     1,
     2,

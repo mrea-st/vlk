@@ -1,0 +1,191 @@
+# mips32r6be/memory.O2.elf: elf mips32 no entry, 8 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 32 copy_bytes symtab,dwarf
+0x20170 44 fill_bytes symtab,dwarf
+0x2019c 40 string_length symtab,dwarf
+0x201c4 48 grid_get symtab,dwarf
+0x201f4 48 grid_set symtab,dwarf
+0x20224 12 pointer_distance symtab,dwarf
+0x20230 16 read_volatile symtab,dwarf
+0x20240 20 swap_ints symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+
+extern int grid[]; /* address: 0x30280 */
+extern uint32_t g_30268; /* address: 0x30268 */
+extern uint32_t g_3026c; /* address: 0x3026c */
+/* end vlk prelude */
+
+== 0x20150 copy_bytes
+-- decompile
+/* vlk pseudo-C: copy_bytes @ 0x20150 */
+void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
+    if (n == 0) {
+        return;
+    }
+    uint32_t v1 = (uint32_t)(uintptr_t)dst + n;
+    do {
+        *(uint8_t *)((uint32_t)(uintptr_t)dst) = *(uint8_t *)((uint32_t)(uintptr_t)src);
+        dst = (unsigned char *)((uint64_t)(uint32_t)(uintptr_t)dst + 1);
+        src = (unsigned char *)((uint64_t)(uint32_t)(uintptr_t)src + 1);
+    } while ((uint32_t)(uintptr_t)dst != v1);
+}
+-- signature
+void (unsigned char * dst, unsigned char * src, uint32_t n)
+-- references
+
+-- ir
+fn copy_bytes @ 0x20150 (size 32)
+  blk0 @ 0x20150:
+    brif eq a2, #0x0 -> 0x2016c
+  blk1 @ 0x20154:
+    v1 = (a0 + a2)
+  blk2 @ 0x20158:
+    store8((load8(a1) & #0xffffffff), a0)
+    a0 = (a0 + #0x1)
+    a1 = (a1 + #0x1)
+    brif ne a0, v1 -> 0x20158
+  blk3 @ 0x2016c:
+    ret #0x0
+-- card
+{"addr":"0x20150","approxTokens":144,"blocks":4,"hardReasons":[],"name":"copy_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
+
+== 0x20170 fill_bytes
+-- decompile
+/* vlk pseudo-C: fill_bytes @ 0x20170 */
+/* ref: 0x30268 .got */
+void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
+    if (n == 0) {
+        return;
+    }
+    int32_t v1 = g_30268;
+    ((uint32_t (*)())(uint32_t)v1)();
+}
+-- signature
+void (unsigned char * dst, unsigned char value, uint32_t n)
+-- references
+0x30268 .got
+-- ir
+fn fill_bytes @ 0x20170 (size 44)
+  blk0 @ 0x20170:
+    brif eq a2, #0x0 -> 0x20198
+  blk1 @ 0x20180:
+    v1 = load32(#0x30268)
+    v0, v1, f0, f2 = call *v1()
+  blk2 @ 0x20198:
+    ret #0x0
+-- card
+{"addr":"0x20170","approxTokens":162,"blocks":3,"hardReasons":[],"name":"fill_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+
+== 0x2019c string_length
+-- decompile
+/* vlk pseudo-C: string_length @ 0x2019c */
+/* ref: 0x3026c .got */
+uint32_t string_length(char *s) {
+    int32_t v1 = g_3026c;
+    return ((uint32_t (*)())(uint32_t)v1)();
+}
+-- signature
+uint32_t (char * s)
+-- references
+0x3026c .got
+-- ir
+fn string_length @ 0x2019c (size 40)
+  blk0 @ 0x2019c:
+    v1 = load32(#0x3026c)
+    v2:v0, v1, f0, f2 = call *v1()
+    ret v2
+-- card
+{"addr":"0x2019c","approxTokens":156,"blocks":1,"hardReasons":[],"name":"string_length","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x201c4 grid_get
+-- decompile
+/* vlk pseudo-C: grid_get @ 0x201c4 */
+/* ref: 0x30280 .bss */
+int grid_get(int row, int col) {
+    return grid[(row & 0x3) * 8 + (col & 0x7)];
+}
+-- signature
+int (int row, int col)
+-- references
+0x30280 .bss
+-- ir
+fn grid_get @ 0x201c4 (size 48)
+  blk0 @ 0x201c4:
+    ret load32(((#0x30280 + ((a0 & #0x3) << #0x5)) + ((a1 & #0x7) << #0x2)))
+-- card
+{"addr":"0x201c4","approxTokens":168,"blocks":1,"hardReasons":[],"name":"grid_get","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
+
+== 0x201f4 grid_set
+-- decompile
+/* vlk pseudo-C: grid_set @ 0x201f4 */
+/* ref: 0x30280 .bss */
+void grid_set(int row, int col, int value) {
+    grid[(row & 0x3) * 8 + (col & 0x7)] = value;
+}
+-- signature
+void (int row, int col, int value)
+-- references
+0x30280 .bss
+-- ir
+fn grid_set @ 0x201f4 (size 48)
+  blk0 @ 0x201f4:
+    store32(a2, ((#0x30280 + ((a0 & #0x3) << #0x5)) + ((a1 & #0x7) << #0x2)))
+    ret #0x0
+-- card
+{"addr":"0x201f4","approxTokens":168,"blocks":1,"hardReasons":[],"name":"grid_set","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
+
+== 0x20224 pointer_distance
+-- decompile
+/* vlk pseudo-C: pointer_distance @ 0x20224 */
+int32_t pointer_distance(int *begin, int *end) {
+    return (int32_t)((uint32_t)(uintptr_t)end - (uint32_t)(uintptr_t)begin) >> 2;
+}
+-- signature
+int32_t (int * begin, int * end)
+-- references
+
+-- ir
+fn pointer_distance @ 0x20224 (size 12)
+  blk0 @ 0x20224:
+    ret (((a1 - a0) & #0xffffffff) >>> #0x2)
+-- card
+{"addr":"0x20224","approxTokens":114,"blocks":1,"hardReasons":[],"name":"pointer_distance","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+
+== 0x20230 read_volatile
+-- decompile
+/* vlk pseudo-C: read_volatile @ 0x20230 */
+int read_volatile(int *p) {
+    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint32_t)(uintptr_t)p);
+}
+-- signature
+int (int * p)
+-- references
+
+-- ir
+fn read_volatile @ 0x20230 (size 16)
+  blk0 @ 0x20230:
+    ret ((load32(a0) + load32(a0)) & #0xffffffff)
+-- card
+{"addr":"0x20230","approxTokens":120,"blocks":1,"hardReasons":[],"name":"read_volatile","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
+
+== 0x20240 swap_ints
+-- decompile
+/* vlk pseudo-C: swap_ints @ 0x20240 */
+void swap_ints(int *a, int *b) {
+    int32_t v1 = *(uint32_t *)((uint32_t)(uintptr_t)a);
+    *(uint32_t *)((uint32_t)(uintptr_t)a) = *(uint32_t *)((uint32_t)(uintptr_t)b);
+    *(uint32_t *)((uint32_t)(uintptr_t)b) = v1;
+}
+-- signature
+void (int * a, int * b)
+-- references
+
+-- ir
+fn swap_ints @ 0x20240 (size 20)
+  blk0 @ 0x20240:
+    v1 = load32(a0)
+    store32(load32(a1), a0)
+    store32(v1, a1)
+    ret #0x0
+-- card
+{"addr":"0x20240","approxTokens":126,"blocks":1,"hardReasons":[],"name":"swap_ints","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}

@@ -1,0 +1,75 @@
+# mips64r6/switch_value_table.O0.elf: elf mips64 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20230 188 dispatch symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20230 dispatch
+-- decompile
+/* vlk pseudo-C: dispatch @ 0x20230 */
+/* ref: 0x10208 .rodata */
+int dispatch(int x) {
+    int64_t local_0; /* [sp-20] */
+    int32_t result; /* [sp-14] */
+
+    int32_t v2 = (uint32_t)x - 10;
+    local_0 = v2 & 0xffffffff;
+    if ((uint32_t)v2 < 5) {
+        switch (local_0) {
+        case 0:
+            result = 1;
+            return result;
+        case 1:
+            result = 3;
+            return result;
+        case 2:
+            result = 7;
+            return result;
+        case 3:
+            result = 9;
+            return result;
+        case 4:
+            result = 11;
+            return result;
+        default:
+            break;
+        }
+    }
+    result = 0;
+    return result;
+}
+-- signature
+int (int x)
+-- references
+0x10208 .rodata
+-- ir
+fn dispatch @ 0x20230 (size 188)
+  blk0 @ 0x20230:
+    store32(a0, (sp + #0xffffffffffffffe8))
+    v2 = ((load32((sp + #0xffffffffffffffe8))s & #0xffffffff) - #0xa)
+    store64((sext32(v2) & #0xffffffff), (sp + #0xffffffffffffffe0))
+    brif eq select cc v2, #0x5 ? #0x1, #0x0, #0x0 -> 0x202cc
+  blk1 @ 0x20270:
+    switch load64((sp + #0xffffffffffffffe0)) [0->0x20290, 1->0x2029c, 2->0x202a8, 3->0x202b4, 4->0x202c0] default 0x202cc
+  blk2 @ 0x20290:
+    store32(#0x1, (sp + #0xffffffffffffffec))
+    br 0x202d4
+  blk3 @ 0x2029c:
+    store32(#0x3, (sp + #0xffffffffffffffec))
+    br 0x202d4
+  blk4 @ 0x202a8:
+    store32(#0x7, (sp + #0xffffffffffffffec))
+    br 0x202d4
+  blk5 @ 0x202b4:
+    store32(#0x9, (sp + #0xffffffffffffffec))
+    br 0x202d4
+  blk6 @ 0x202c0:
+    store32(#0xb, (sp + #0xffffffffffffffec))
+    br 0x202d4
+  blk7 @ 0x202cc:
+    store32(#0x0, (sp + #0xffffffffffffffec))
+    br 0x202d4
+  blk8 @ 0x202d4:
+    ret sext32(load32((sp + #0xffffffffffffffec))s)
+-- card
+{"addr":"0x20230","approxTokens":240,"blocks":9,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":188,"unsupported":0}

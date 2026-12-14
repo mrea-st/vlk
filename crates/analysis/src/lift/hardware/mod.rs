@@ -12,6 +12,7 @@ mod avx512;
 mod i386;
 mod mips32;
 mod mips64;
+mod mips_r6;
 mod powerpc;
 mod powerpc64;
 mod riscv32;

@@ -164,6 +164,10 @@ pub mod mips32 {
     pub const F0: u16 = 34;
     /// The first of the eight condition flags a float comparison sets.
     pub const FLAG0: u16 = 50;
+    /// f1: where each float register holds a double, as in release 6, the
+    /// odd registers have slots of their own, f1 to f31 in order; the even
+    /// ones keep the slots of their pairs.
+    pub const F1: u16 = 58;
 
     /// The slot of general register `number`; None for $zero.
     #[must_use]
@@ -183,12 +187,13 @@ pub mod mips32 {
         })
     }
 
-    pub const NAMES: [&str; 58] = [
+    pub const NAMES: [&str; 74] = [
         "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8",
         "t9", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "at", "k0", "k1", "gp", "sp", "fp",
         "ra", "hi", "lo", "tp", "f0", "f2", "f4", "f6", "f8", "f10", "f12", "f14", "f16", "f18",
         "f20", "f22", "f24", "f26", "f28", "f30", "fcc0", "fcc1", "fcc2", "fcc3", "fcc4", "fcc5",
-        "fcc6", "fcc7",
+        "fcc6", "fcc7", "f1", "f3", "f5", "f7", "f9", "f11", "f13", "f15", "f17", "f19", "f21",
+        "f23", "f25", "f27", "f29", "f31",
     ];
 }
 
@@ -361,9 +366,9 @@ pub fn vector_half(isa: Isa, index: u16) -> Option<bool> {
         // Each slot is a pair of float registers: one double, or two
         // singles.
         Isa::Mips32 => {
-            return (mips32::F0..mips32::F0 + 16)
-                .contains(&index)
-                .then_some(false);
+            return ((mips32::F0..mips32::F0 + 16).contains(&index)
+                || (mips32::F1..mips32::F1 + 16).contains(&index))
+            .then_some(false);
         }
         Isa::Mips64 => {
             return (mips64::F0..mips64::F0 + 32)

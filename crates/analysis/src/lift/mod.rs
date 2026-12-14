@@ -462,15 +462,7 @@ fn lift_bytes(
             || execution::Located::new(mips32::Lifter::new(image, addr), mode),
             addr,
             bytes,
-            match (
-                image.isa == Isa::Mips64,
-                image.byte_order() == Some(object::Endianness::Big),
-            ) {
-                (false, false) => &mips32::decode,
-                (false, true) => &mips32::decode_big,
-                (true, false) => &mips32::decode64,
-                (true, true) => &mips32::decode64_big,
-            },
+            &|bytes, at| mips32::decode_ordered(bytes, at, mips32::decode::Variant::of(image)),
             extra_targets,
         ),
         Isa::PowerPc | Isa::PowerPc64 => lift_continuing(

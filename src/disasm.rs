@@ -445,7 +445,12 @@ fn mips32(
             _ => None,
         };
         let reference = match instruction.op {
-            Op::Branch { .. } | Op::FloatBranch { .. } | Op::Jump { .. } => {
+            Op::Branch { .. }
+            | Op::FloatBranch { .. }
+            | Op::FloatBitBranch { .. }
+            | Op::Jump { .. }
+            | Op::CompactBranch { .. }
+            | Op::CompactJump { .. } => {
                 crate::lift::mips32::text::target(&instruction, pc).map(|address| Reference {
                     address,
                     kind: ReferenceKind::Branch,
@@ -475,6 +480,10 @@ fn mips32(
         };
         let returns =
             matches!(instruction.op, Op::JumpRegister { link: false }) && instruction.rs == 31;
+        // A compact return has no delay slot.
+        let compact_return = matches!(instruction.op, Op::JumpIndexed { link: false })
+            && instruction.rt == 31
+            && instruction.imm == 0;
         lines.push(RawInstruction {
             addr: pc,
             end,
@@ -482,7 +491,7 @@ fn mips32(
             reference,
         });
         // The instruction after a return still runs.
-        if stop_after_slot {
+        if stop_after_slot || (extent == Extent::FirstExit && compact_return) {
             break;
         }
         stop_after_slot = extent == Extent::FirstExit && returns;

@@ -1,0 +1,106 @@
+# mips32r6/l6_abi.O0.elf: elf mips32 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 64 tail_target symtab,dwarf
+0x20190 68 tail_direct symtab,dwarf
+0x201d4 60 tail_indirect symtab,dwarf
+0x20210 104 six_args symtab,dwarf
+0x20278 84 wide_add symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+
+uint64_t tail_target();
+/* end vlk prelude */
+
+== 0x20150 tail_target
+-- decompile
+/* vlk pseudo-C: tail_target @ 0x20150 */
+int tail_target(int x) {
+    return (uint32_t)x * 3 + 1;
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn tail_target @ 0x20150 (size 64)
+  blk0 @ 0x20150:
+    ret (((a0 * #0x3) + #0x1) & #0xffffffff)
+-- card
+{"addr":"0x20150","approxTokens":192,"blocks":1,"hardReasons":[],"name":"tail_target","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
+
+== 0x20190 tail_direct
+-- decompile
+/* vlk pseudo-C: tail_direct @ 0x20190 */
+int tail_direct(int x) {
+    return tail_target((uint32_t)x + 2);
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn tail_direct @ 0x20190 (size 68)
+  blk0 @ 0x20190:
+    v1:v0 = call 0x20150(((a0 + #0x2) & #0xffffffff))
+    ret v1
+-- card
+{"addr":"0x20190","approxTokens":198,"blocks":1,"hardReasons":[],"name":"tail_direct","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
+
+== 0x201d4 tail_indirect
+-- decompile
+/* vlk pseudo-C: tail_indirect @ 0x201d4 */
+int tail_indirect(void *f, int x) {
+    return ((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x + 1);
+}
+-- signature
+int (void * f, int x)
+-- references
+
+-- ir
+fn tail_indirect @ 0x201d4 (size 60)
+  blk0 @ 0x201d4:
+    v3:v0, v1, f0, f2 = call *a0(((a1 + #0x1) & #0xffffffff))
+    ret v3
+-- card
+{"addr":"0x201d4","approxTokens":186,"blocks":1,"hardReasons":[],"name":"tail_indirect","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
+
+== 0x20210 six_args
+-- decompile
+/* vlk pseudo-C: six_args @ 0x20210 */
+int six_args(int a, int b, int c, int d, int e, int f) {
+    return (uint32_t)a + b + c + d + e + f;
+}
+-- signature
+int (int a, int b, int c, int d)
+-- references
+
+-- ir
+fn six_args @ 0x20210 (size 104)
+  blk0 @ 0x20210:
+    ret ((((((a0 + a1) + a2) + a3) + load32((sp + #0x10))) + load32((sp + #0x14))) & #0xffffffff)
+-- card
+{"addr":"0x20210","approxTokens":240,"blocks":1,"hardReasons":[],"name":"six_args","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
+
+== 0x20278 wide_add
+-- decompile
+/* vlk pseudo-C: wide_add @ 0x20278 */
+unsigned long long wide_add(unsigned long long a, unsigned long long b) {
+    uint32_t v4 = a >> 32;
+    uint32_t v5 = b >> 32;
+    uint32_t v1 = a;
+    uint32_t v2 = v1 + b;
+    return v2 | (uint64_t)(v4 + v5 + (v2 < v1)) << 32;
+}
+-- signature
+unsigned long long (unsigned long long a, unsigned long long b)
+-- references
+
+-- ir
+fn wide_add @ 0x20278 (size 84)
+  blk0 @ 0x20278:
+    a1 = (t99 >> #0x20)
+    a3 = (t101 >> #0x20)
+    v1 = (t99 & #0xffffffff)
+    v2 = (v1 + (t101 & #0xffffffff))
+    ret (v2 | ((((a1 + a3) + select cc v2, v1 ? #0x1, #0x0) & #0xffffffff) << #0x20))
+-- card
+{"addr":"0x20278","approxTokens":222,"blocks":1,"hardReasons":[],"name":"wide_add","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

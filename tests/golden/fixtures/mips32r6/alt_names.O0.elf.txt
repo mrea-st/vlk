@@ -1,0 +1,59 @@
+# mips32r6/alt_names.O0.elf: elf mips32 no entry, 2 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20150 68 alt_sum3 symtab,dwarf
+0x20194 116 alt_helper symtab,dwarf
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x20150 alt_sum3
+-- decompile
+/* vlk pseudo-C: alt_sum3 @ 0x20150 */
+int alt_sum3(int a, int b, int c) {
+    return (uint32_t)a + b + c;
+}
+-- signature
+int (int a, int b, int c)
+-- references
+
+-- ir
+fn alt_sum3 @ 0x20150 (size 68)
+  blk0 @ 0x20150:
+    ret (((a0 + a1) + a2) & #0xffffffff)
+-- card
+{"addr":"0x20150","approxTokens":198,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
+
+== 0x20194 alt_helper
+-- decompile
+/* vlk pseudo-C: alt_helper @ 0x20194 */
+int alt_helper(int x) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < x; i = (uint32_t)i + 1) {
+        result += (uint32_t)i * i;
+    }
+    return result;
+}
+-- signature
+int (int x)
+-- references
+
+-- ir
+fn alt_helper @ 0x20194 (size 116)
+  blk0 @ 0x20194:
+    v2 = a0
+    v3 = #0x0
+    v4 = #0x0
+    br 0x201b4
+  blk1 @ 0x201b4:
+    brif ge v4, v2 -> 0x201f0
+  blk2 @ 0x201c0:
+    br 0x201c8
+  blk3 @ 0x201c8:
+    v3 = ((v3 + (v4 * v4)) & #0xffffffff)
+    br 0x201e0
+  blk4 @ 0x201e0:
+    v4 = ((v4 + #0x1) & #0xffffffff)
+    br 0x201b4
+  blk5 @ 0x201f0:
+    ret v3
+-- card
+{"addr":"0x20194","approxTokens":240,"blocks":6,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}

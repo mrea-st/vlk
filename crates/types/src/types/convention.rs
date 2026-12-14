@@ -547,10 +547,12 @@ impl Convention {
                 39, 42, 43, 44, 45, 46, 47, 48, 49, 60, 61, 62, 63,
             ],
             // v0, v1, a0 to a3, t0 to t9, at, gp, which a callee sets for
-            // itself, ra, HI and LO; f0 to f18 and the condition flags.
+            // itself, ra, HI and LO; f0 to f18, the condition flags, and the
+            // odd float registers where each holds a double.
             Self::O32 => &[
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 24, 27, 30, 31, 32, 34, 35,
-                36, 37, 38, 39, 40, 41, 42, 43, 50, 51, 52, 53, 54, 55, 56, 57,
+                36, 37, 38, 39, 40, 41, 42, 43, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+                63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
             ],
             // v0, v1, a0 to a7, t0 to t3, t8, t9, at, ra, HI and LO; f0 to
             // f23 and the condition flags. Unlike o32, gp is the callee's
