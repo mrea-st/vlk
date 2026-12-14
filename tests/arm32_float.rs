@@ -806,6 +806,7 @@ fn advanced_simd_float_instructions_match_the_pseudocode_and_printed_c() {
                     level,
                 ])
                 .arg(&source)
+                .arg("-lm")
                 .arg("-o")
                 .arg(&executable)
                 .output()
