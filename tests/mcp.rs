@@ -352,6 +352,7 @@ fn discovery_and_fresh_scripts_work_over_stdio() {
             "vlk_classes",
             "vlk_emulate",
             "vlk_explore",
+            "vlk_next_page",
             "vlk_read_api",
             "vlk_run_script",
             "vlk_solve"
@@ -461,9 +462,9 @@ fn large_results_are_bounded_and_slices_retrieve_the_rest() {
             ),
         ),
     ]);
-    assert_eq!(text(&responses[0]).chars().count(), 4_000);
-    assert_eq!(text(&responses[1]).chars().count(), 256);
-    assert!(text(&responses[1]).contains("truncated"));
+    assert!((3_900..=4_000).contains(&text(&responses[0]).chars().count()));
+    assert!(text(&responses[1]).chars().count() <= 256);
+    assert!(text(&responses[1]).contains("call vlk_next_page"));
     for response in &responses {
         assert_eq!(response["result"]["isError"], false, "{response}");
     }

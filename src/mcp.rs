@@ -1,7 +1,9 @@
 //! Serves analysis requests over the Model Context Protocol.
 #![deny(missing_docs)]
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -23,6 +25,48 @@ const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
 
 const TRUNCATION_NOTICE: &str = "\n[truncated; filter or slice inside the script]";
+const KEPT_PAGES: usize = 16;
+
+/// The rest of recent outputs too long for one reply, for `vlk_next_page`.
+static PAGES: Mutex<Pages> = Mutex::new(Pages {
+    next: 0,
+    kept: VecDeque::new(),
+});
+
+struct Pages {
+    next: u64,
+    kept: VecDeque<(u64, String)>,
+}
+
+impl Pages {
+    fn keep(&mut self, text: String) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        if self.kept.len() == KEPT_PAGES {
+            self.kept.pop_front();
+        }
+        self.kept.push_back((id, text));
+        id
+    }
+}
+
+fn more_notice(id: u64, offset: usize, remaining: usize) -> String {
+    format!("\n[{remaining} more characters; call vlk_next_page with cursor \"{id}:{offset}\"]")
+}
+
+/// Takes up to `limit` characters of `text` from `offset`, ending with how
+/// to get the rest when some is left.
+fn page(id: u64, text: &str, offset: usize, limit: usize) -> String {
+    let total = text.chars().count();
+    let left = total.saturating_sub(offset);
+    if left <= limit {
+        return text.chars().skip(offset).collect();
+    }
+    let room = limit.saturating_sub(more_notice(id, total, total).chars().count());
+    let mut out: String = text.chars().skip(offset).take(room).collect();
+    out.push_str(&more_notice(id, offset + room, left - room));
+    out
+}
 
 const RUN_DESCRIPTION: &str = "Run synchronous JavaScript against the cached binary-analysis API. \
 Start with vlk_read_api, then e.g. const b = vlk.open('/path/to/binary'); \
@@ -30,7 +74,7 @@ For bounded unpacking of an ELF or a PE pass {unpack:{stepLimit:1000000}} to vlk
 b.functions().slice(0, 5).map(f => ({addr:f.addr,name:f.name})). \
 Each call has fresh JS variables; binaries and analysis remain cached. \
 Return console output, then the final value, limited to 4000 characters by default. \
-Slice arrays or C text inside the script to retrieve subsequent pages. \
+Longer output ends with a cursor; pass it to vlk_next_page for the rest, or filter inside the script. \
 Select one function with b.getFunction(nameOrAddr); '*' is not supported. \
 First navigation queries build a whole-binary index and may need a larger timeout_ms.";
 
@@ -174,6 +218,24 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "vlk_next_page",
+            "description": "Continue an output that vlk_run_script or vlk_classes cut short, from the cursor its last line gives. The server keeps the last 16 such outputs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "cursor": { "type": "string" },
+                    "max_output_chars": {
+                        "type": "integer",
+                        "minimum": MIN_OUTPUT_CHARS,
+                        "maximum": MAX_OUTPUT_CHARS,
+                        "default": DEFAULT_OUTPUT_CHARS
+                    }
+                },
+                "required": ["cursor"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "vlk_read_api",
             "description": READ_DESCRIPTION,
             "inputSchema": {
@@ -286,6 +348,7 @@ fn call_tool(engine: &Engine, request: &Value) -> std::result::Result<Value, Rpc
             )
         }
         Some("vlk_read_api") => read_api(arguments),
+        Some("vlk_next_page") => next_page(arguments),
         Some(_) => return Err((-32602, "unknown tool")),
         None => return Err((-32602, "missing tool name")),
     };
@@ -355,16 +418,40 @@ fn run_script(engine: &Engine, arguments: &Value) -> (String, bool) {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .clamp(1, MAX_TIMEOUT_MS);
-    let limit = arguments
-        .get("max_output_chars")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_OUTPUT_CHARS as u64)
-        .clamp(MIN_OUTPUT_CHARS as u64, MAX_OUTPUT_CHARS as u64) as usize;
+    let limit = output_limit(arguments);
     let outcome = evaluate_script(engine, code, millis);
     (
         script_output(&outcome.output, outcome.error.as_deref(), limit),
         outcome.error.is_some(),
     )
+}
+
+fn output_limit(arguments: &Value) -> usize {
+    arguments
+        .get("max_output_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_OUTPUT_CHARS as u64)
+        .clamp(MIN_OUTPUT_CHARS as u64, MAX_OUTPUT_CHARS as u64) as usize
+}
+
+fn next_page(arguments: &Value) -> (String, bool) {
+    let cursor = arguments.get("cursor").and_then(Value::as_str);
+    let Some((id, offset)) = cursor
+        .and_then(|cursor| cursor.split_once(':'))
+        .and_then(|(id, offset)| Some((id.parse::<u64>().ok()?, offset.parse::<usize>().ok()?)))
+    else {
+        return ("missing or malformed cursor".to_owned(), true);
+    };
+    let pages = PAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match pages.kept.iter().find(|(kept, _)| *kept == id) {
+        Some((_, text)) => (page(id, text, offset, output_limit(arguments)), false),
+        None => (
+            "unknown or expired cursor; run the script again".to_owned(),
+            true,
+        ),
+    }
 }
 
 fn read_api(arguments: &Value) -> (String, bool) {
@@ -394,29 +481,44 @@ fn script_output(output: &str, error: Option<&str>, limit: usize) -> String {
     let output_chars = output.chars().count();
     let error_chars = error.chars().count();
     let separator = usize::from(output_chars > 0 && error_chars > 0);
-    let truncated = output_chars + error_chars + separator > limit || error_chars > MAX_ERROR_CHARS;
-    let body = limit.saturating_sub(if truncated {
-        TRUNCATION_NOTICE.chars().count()
-    } else {
-        0
-    });
-    let kept_error = error_chars.min(MAX_ERROR_CHARS).min(body);
+    if output_chars + error_chars + separator <= limit && error_chars <= MAX_ERROR_CHARS {
+        return fit(output, &error, limit, 0).0;
+    }
+    let (mut text, room) = fit(output, &error, limit, TRUNCATION_NOTICE.chars().count());
+    if room >= output_chars {
+        text.push_str(TRUNCATION_NOTICE);
+        return text;
+    }
+    let mut pages = PAGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = pages.next;
+    let longest = more_notice(id, output_chars, output_chars).chars().count();
+    let (mut text, room) = fit(output, &error, limit, longest);
+    pages.keep(output.to_owned());
+    text.push_str(&more_notice(id, room, output_chars - room));
+    text
+}
+
+/// The start of `output` and then `error`, within `limit` less `notice`
+/// characters, and how many characters of `output` it kept.
+fn fit(output: &str, error: &str, limit: usize, notice: usize) -> (String, usize) {
+    let body = limit.saturating_sub(notice);
+    let kept_error = error.chars().count().min(MAX_ERROR_CHARS).min(body);
     let room = if kept_error > 0 {
         body.saturating_sub(kept_error + 1)
     } else {
         body
     };
     let mut text: String = output.chars().take(room).collect();
+    let room = text.chars().count();
     if kept_error > 0 {
         if !text.is_empty() {
             text.push('\n');
         }
         text.extend(error.chars().take(kept_error));
     }
-    if truncated {
-        text.push_str(TRUNCATION_NOTICE);
-    }
-    text
+    (text, room)
 }
 
 #[cfg(test)]
@@ -468,8 +570,46 @@ mod tests {
             }
             let (text, is_error) = run_script(&engine, &arguments);
             assert!(!is_error, "{text}");
-            assert_eq!(text.chars().count(), expected);
-            assert!(text.ends_with(TRUNCATION_NOTICE), "{text}");
+            let count = text.chars().count();
+            assert!(
+                count <= expected && count + 80 > expected,
+                "{count} {expected}"
+            );
+            assert!(text.ends_with("\"]"), "{text}");
+        }
+    }
+
+    /// Follows the cursors of a cut output and joins what they give.
+    fn pages_after(first: &str) -> String {
+        let mut text = String::new();
+        let mut reply = first.to_owned();
+        loop {
+            let Some(at) = reply.rfind("\n[") else {
+                text.push_str(&reply);
+                return text;
+            };
+            text.push_str(&reply[..at]);
+            let cursor = reply[at..].split('"').nth(1).expect("a cursor").to_owned();
+            let (next, is_error) = next_page(&json!({ "cursor": cursor }));
+            assert!(!is_error, "{next}");
+            assert!(next.chars().count() <= DEFAULT_OUTPUT_CHARS);
+            reply = next;
+        }
+    }
+
+    #[test]
+    fn a_cut_output_continues_through_its_cursors() {
+        let output: String = (0..3000).map(|line| format!("line {line}\n")).collect();
+        let first = script_output(&output, None, MIN_OUTPUT_CHARS);
+        assert!(first.chars().count() <= MIN_OUTPUT_CHARS);
+        assert_eq!(pages_after(&first), output);
+    }
+
+    #[test]
+    fn an_unknown_cursor_is_an_error() {
+        for cursor in [json!("nope"), json!("999999999:0"), Value::Null] {
+            let (_, is_error) = next_page(&json!({ "cursor": cursor }));
+            assert!(is_error);
         }
     }
 
@@ -477,12 +617,8 @@ mod tests {
     fn unicode_output_keeps_a_safe_prefix_inside_the_complete_budget() {
         let output = "あ🦀e\u{301}".repeat(500);
         let text = script_output(&output, None, MIN_OUTPUT_CHARS);
-        let prefix = output
-            .chars()
-            .take(MIN_OUTPUT_CHARS - TRUNCATION_NOTICE.chars().count())
-            .collect::<String>();
-        assert_eq!(text, format!("{prefix}{TRUNCATION_NOTICE}"));
-        assert_eq!(text.chars().count(), MIN_OUTPUT_CHARS);
+        assert!(text.chars().count() <= MIN_OUTPUT_CHARS);
+        assert_eq!(pages_after(&text), output);
         for output in ["x".repeat(MIN_OUTPUT_CHARS), "🦀".repeat(MIN_OUTPUT_CHARS)] {
             assert_eq!(script_output(&output, None, MIN_OUTPUT_CHARS), output);
         }
@@ -513,7 +649,7 @@ mod tests {
         );
         assert!(is_error);
         assert!(text.contains("error: Error: boom"), "{text}");
-        assert!(text.ends_with(TRUNCATION_NOTICE), "{text}");
+        assert!(text.contains("call vlk_next_page"), "{text}");
         assert!(text.chars().count() <= MIN_OUTPUT_CHARS, "{text}");
     }
 
