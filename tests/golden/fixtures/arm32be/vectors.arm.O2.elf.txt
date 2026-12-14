@@ -6502,7 +6502,6 @@ fn float_abs @ 0x21a9c (size 120)
 -- decompile
 /* vlk pseudo-C: float_sum @ 0x21b14 */
 float float_sum(float *a, int n) {
-    uint64_t v3;
     uint32_t t2;
     uint32_t t3;
     float t4;
@@ -6511,14 +6510,14 @@ float float_sum(float *a, int n) {
     float t8;
     float t9;
     float t10;
-    uint64_t v1;
+    float v1;
     uint32_t v2;
     uintptr_t v6;
     uintptr_t v11;
 
     if (n >= 1) {
         if ((uint32_t)n < 4) {
-            v1 = v3 & 0xffffffff00000000;
+            v1 = 0.0f;
             v2 = 0;
         } else {
             struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
@@ -6562,10 +6561,10 @@ float float_sum(float *a, int n) {
             t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
             t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
             t10 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value + ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits) }).value;
-            v1 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits)) << 32;
-            v1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = v1 }).value + ((union { uint32_t bits; float value; }){ .bits = v1 >> 32 }).value }).bits;
+            uint64_t v10 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits)) << 32;
+            v1 = ((union { uint32_t bits; float value; }){ .bits = v10 }).value + ((union { uint32_t bits; float value; }){ .bits = v10 >> 32 }).value;
             if (n == v2) {
-                return ((union { uint32_t bits; float value; }){ .bits = (uint32_t)v1 }).value;
+                return v1;
             }
         }
         v11 = (uint32_t)(uintptr_t)a + ((uint64_t)v2 << 2);
@@ -6574,10 +6573,10 @@ float float_sum(float *a, int n) {
             float v13 = *(float *)((uint32_t)v11);
             v11 = (uint64_t)(uint32_t)v11 + 4;
             --v12;
-            v1 = ((union { float value; uint32_t bits; }){ .value = v13 + ((union { uint32_t bits; float value; }){ .bits = v1 }).value }).bits;
+            v1 = v13 + v1;
             if (v12 == 0) break;
         }
-        return ((union { uint32_t bits; float value; }){ .bits = (uint32_t)v1 }).value;
+        return v1;
     }
     return 0.0f;
 }
@@ -6596,7 +6595,7 @@ fn float_sum @ 0x21b14 (size 116)
   blk3 @ 0x21b21:
     br 0x21b38
   blk4 @ 0x21b24:
-    v1 = (d0 & #0xffffffff00000000)
+    v1 = #0x0
     v2 = #0x0
     br 0x21b68
   blk5 @ 0x21b30:
@@ -6646,8 +6645,8 @@ fn float_sum @ 0x21b14 (size 116)
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select eq (fadd.s(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5, select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9)
-    v1 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
-    v1 = fadd.s((v1 & #0xffffffff), (v1 >> #0x20))
+    v10 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
+    v1 = fadd.s((v10 & #0xffffffff), (v10 >> #0x20))
     brif ne r1, v2 -> 0x21b68
   blk10 @ 0x21b65:
     ret v1

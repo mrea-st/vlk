@@ -278,10 +278,10 @@ compilers/float.gcc13.elf: 0
 compilers/float.gcc14.elf: 0
 compilers/float.gcc15.elf: 0
 compilers/float.gcc16.elf: 0
-compilers/go_probe.go1.19: 689
-compilers/go_probe.go1.20: 653
-compilers/go_probe.go1.21: 720
-compilers/go_probe.go1.22: 782
+compilers/go_probe.go1.19: 687
+compilers/go_probe.go1.20: 651
+compilers/go_probe.go1.21: 718
+compilers/go_probe.go1.22: 781
 compilers/go_probe.go1.23: 872
 compilers/go_probe.go1.24: 888
 compilers/go_probe.go1.25: 916
@@ -333,7 +333,7 @@ compilers/rust_probe.rust1.100: 396
 compilers/rust_probe.rust1.66: 320
 compilers/rust_probe.rust1.75: 360
 compilers/rust_probe.rust1.83: 382
-compilers/rust_probe.rust1.92: 403
+compilers/rust_probe.rust1.92: 404
 compilers/structs.clang15.elf: 5
 compilers/structs.clang16.elf: 5
 compilers/structs.clang17.elf: 5

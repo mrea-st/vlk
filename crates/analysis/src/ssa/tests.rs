@@ -1227,6 +1227,60 @@ fn a_loop_back_to_the_entry_joins_the_entry_value() {
 }
 
 #[test]
+fn a_kept_half_no_read_looks_at_is_zero() {
+    // v = d0 & ~0xffffffff writes zero to the low half and keeps the upper
+    // one; only the low half is stored, so v is zero.
+    let program = |store_width: u8| {
+        FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                assign(
+                    11,
+                    Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(!0xffff_ffff)),
+                ),
+                Stmt::Store {
+                    addr: Expr::reg(7, 64),
+                    value: Expr::reg(11, 64),
+                    width: store_width,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::reg(0, 64),
+                    at: None,
+                },
+            ],
+        )
+    };
+    let mut ir = program(4);
+    super::narrow_partial_writes(&mut ir);
+    assert!(
+        matches!(
+            &ir.blocks[0].stmts[0],
+            Stmt::Assign {
+                value: Expr::Const(0),
+                ..
+            }
+        ),
+        "{}",
+        ir.render()
+    );
+    // Stored whole, the kept half is read.
+    let mut ir = program(8);
+    super::narrow_partial_writes(&mut ir);
+    assert!(
+        matches!(
+            &ir.blocks[0].stmts[0],
+            Stmt::Assign {
+                value: Expr::Bin { op: BinOp::And, .. },
+                ..
+            }
+        ),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
 fn partial_write_drops_unread_upper_bits() {
     // r11b = 4; store8(r11): the bits r11 kept are never read.
     let keep = Expr::bin(BinOp::And, Expr::reg(11, 64), Expr::Const(!0xff));

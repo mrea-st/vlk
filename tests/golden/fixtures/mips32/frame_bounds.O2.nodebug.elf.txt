@@ -9,7 +9,7 @@
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
 int32_t frame_bounds(uint32_t a0, uint32_t a1) {
     uintptr_t v1;
-    uintptr_t v9;
+    uintptr_t i;
     _Alignas(16) uint8_t local_0[0x210]; /* [sp-200] */
 
     v1 = (uintptr_t)(local_0);
@@ -25,13 +25,11 @@ int32_t frame_bounds(uint32_t a0, uint32_t a1) {
         v1 = (v1 + 8) & 0xffffffff;
     } while ((uint32_t)v1 != (uint32_t)v2);
     int32_t result = 0;
-    v9 = (uintptr_t)(local_0);
-    int32_t v10 = 0;
+    i = (uintptr_t)(local_0);
     do {
-        v10 = *(uint32_t *)((v9 + 4) & 0xffffffff) ^ v10;
-        result = *(uint32_t *)((uint32_t)v9) ^ result;
-        v9 = (uint64_t)(uint32_t)v9 + 8;
-    } while ((uint32_t)v9 != (uint32_t)v2);
+        result = *(uint32_t *)((uint32_t)i) ^ result;
+        i = (uint64_t)(uint32_t)i + 8;
+    } while ((uint32_t)i != (uint32_t)v2);
     return result;
 }
 -- signature
@@ -56,9 +54,7 @@ fn frame_bounds @ 0x20150 (size 128)
   blk2 @ 0x201a0:
     v8 = #0x0
     v9 = (sp + #0xfffffffffffffe00)
-    v10 = #0x0
   blk3 @ 0x201ac:
-    v10 = (load32(((v9 + #0x4) & #0xffffffff)) ^ v10)
     v8 = (load32(v9) ^ v8)
     v9 = (v9 + #0x8)
     brif ne v9, v2 -> 0x201ac

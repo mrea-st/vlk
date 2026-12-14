@@ -342,7 +342,7 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
 
 /// A partial write keeps the register's other bits: `v = (r & ~m) | x`.
 /// When no read of `v` looks at the kept bits, they never matter and the
-/// write is just `v = x`.
+/// write is just `v = x`; with nothing written, `v = r & ~m`, it is zero.
 pub fn narrow_partial_writes(ir: &mut FunctionIr) {
     crate::passes::checked(
         "ssa::demand::narrow_partial_writes",
@@ -357,7 +357,7 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             stmt,
             Stmt::Assign {
                 value: Expr::Bin {
-                    op: vlk_ir::ir::BinOp::Or,
+                    op: vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::And,
                     ..
                 },
                 ..
@@ -384,6 +384,19 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
         let Stmt::Assign { dest, value, .. } = stmt else {
             continue;
         };
+        let needed = demand.get(&dest.index).copied().unwrap_or(0);
+        if let Expr::Bin {
+            op: vlk_ir::ir::BinOp::And,
+            rhs,
+            ..
+        } = value
+            && let Expr::Const(keep) = rhs.as_ref()
+            && needed & keep == 0
+        {
+            *value = Expr::Const(0);
+            changed = true;
+            continue;
+        }
         let Expr::Bin {
             op: vlk_ir::ir::BinOp::Or,
             lhs,
@@ -404,7 +417,6 @@ fn narrow_partial_writes_unchecked(ir: &mut FunctionIr) {
             },
             _ => None,
         };
-        let needed = demand.get(&dest.index).copied().unwrap_or(0);
         let unread = |kept_side: &Expr| kept(kept_side).is_some_and(|keep| needed & keep == 0);
         let written = if unread(lhs) {
             rhs

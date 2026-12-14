@@ -3,7 +3,6 @@
 #   computes on floats or vectors: 305
 #   computes on registers alone: 3877
 #   does not lift: 9
-#   has an unsupported instruction: 6
 #   jumps indirectly: 4
 #   keeps the address of a local in memory: 10
 #   reads a register that is not a parameter: 326
@@ -11,7 +10,7 @@
 #   refers to data: 1764
 #   requires an external machine-state source: 17
 #   returns no integer: 617
-#   takes an argument that is no integer: 269
+#   takes an argument that is no integer: 275
 #   takes arguments on the stack: 279
 # runs left out:
 #   reaches memory no page can map: 1153
