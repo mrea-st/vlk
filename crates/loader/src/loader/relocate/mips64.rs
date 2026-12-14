@@ -154,6 +154,24 @@ pub(super) fn apply(
                         if big { field.swap_bytes() } else { field },
                     );
                 }
+                [r_type, R_MIPS_NONE, R_MIPS_NONE]
+                    if let Some(form @ (_, scale)) = super::pc_relative(r_type) =>
+                {
+                    let target = if scale == 3 || r_type == super::R_MIPS_PC19_S2 {
+                        placed
+                    } else {
+                        defined
+                    };
+                    if target.is_some() {
+                        if let Some(word) = read(bytes, place) {
+                            let field = super::with_pc_offset(word, form, pc, value);
+                            write(bytes.to_mut(), place, field);
+                        }
+                    } else if r_type == super::R_MIPS_PC26_S2 {
+                        let index = table_entry(&mut entries, &mut imports);
+                        outside_calls.push((pc, address + index as u64 * 8));
+                    }
+                }
                 [R_MIPS_26, R_MIPS_NONE, R_MIPS_NONE] => {
                     if defined.is_some() {
                         if let Some(word) = read(bytes, place) {

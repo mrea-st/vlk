@@ -605,3 +605,59 @@ fn mips_r6_object_files_are_relocated() {
         }
     }
 }
+
+/// The PC-relative relocations of release 6 place a load's data, a compact
+/// call within the object, and a compact call or jump to a symbol another
+/// module defines.
+#[test]
+fn mips_r6_pc_relative_relocations_are_applied() {
+    let scratch = common::root().join("target/mips-r6-relocations");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let source = "\t.text\n\t.globl f\n\t.type f, @function\nf:\n\tlwpc $2, value\n\
+                  \tbeqzc $4, 1f\n\tbalc g\n\tbalc local\n1:\n\tjrc $31\n\
+                  \t.type local, @function\nlocal:\n\tjrc $31\n\
+                  \t.globl h\n\t.type h, @function\nh:\n\tbc g\n\
+                  \t.data\nvalue:\n\t.word 42\n";
+    let mut compiled = 0;
+    for target in [
+        "mipsisa32r6el-linux-gnu",
+        "mipsisa32r6-linux-gnu",
+        "mipsisa64r6el-linux-gnuabi64",
+        "mipsisa64r6-linux-gnuabi64",
+    ] {
+        let object = scratch.join(format!("{target}.o"));
+        let output = common::compiler::run(
+            std::process::Command::new("clang")
+                .arg(format!("--target={target}"))
+                .args(["-c", "-x", "assembler", "-o"])
+                .arg(&object)
+                .arg("-"),
+            Some(source),
+        );
+        if !output.status.success() {
+            vlk_base::skip_test(format!("no assembler for {target} on PATH"));
+            continue;
+        }
+        let mut binary = Binary::open(&object).expect("open object");
+        let names: Vec<_> = binary
+            .functions()
+            .iter()
+            .filter_map(|function| function.name.clone())
+            .collect();
+        assert_eq!(names.len(), 3, "{target}: {names:?}");
+        let address = binary.find("f").expect("f").addr;
+        let f = binary.decompile(address, None, None).expect("decompile f");
+        assert!(
+            f.contains("g()") && f.contains("local()") && !f.contains("vlk_jump_target"),
+            "{target}: {f}"
+        );
+        assert!(f.contains("/* ref: 0x"), "{target}: {f}");
+        let address = binary.find("h").expect("h").addr;
+        let h = binary.decompile(address, None, None).expect("decompile h");
+        assert!(h.contains("return g();"), "{target}: {h}");
+        compiled += 1;
+    }
+    if compiled == 0 {
+        vlk_base::skip_test("no assembler for release 6 on PATH");
+    }
+}

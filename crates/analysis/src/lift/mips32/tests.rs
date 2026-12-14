@@ -277,14 +277,26 @@ fn code_that_read_only_data_points_at_is_a_case_unless_it_begins_a_function() {
     ]);
     let tabled = FxHashSet::from_iter([0x1010]);
     assert_eq!(
-        function_starts(&bytes, 0x1000, decode::Variant::default(), &tabled),
+        function_starts(
+            &bytes,
+            0x1000,
+            decode::Variant::default(),
+            &tabled,
+            &FxHashSet::default()
+        ),
         [0x101c]
     );
     // It begins one when it opens a frame: addiu $sp, $sp, -24
     let mut framed = bytes;
     framed[16..20].copy_from_slice(&0x27bd_ffe8u32.to_le_bytes());
     assert_eq!(
-        function_starts(&framed, 0x1000, decode::Variant::default(), &tabled),
+        function_starts(
+            &framed,
+            0x1000,
+            decode::Variant::default(),
+            &tabled,
+            &FxHashSet::default()
+        ),
         [0x1010, 0x101c]
     );
     // Or when padding comes before it.
@@ -302,7 +314,13 @@ fn code_that_read_only_data_points_at_is_a_case_unless_it_begins_a_function() {
     ]);
     let tabled = FxHashSet::from_iter([0x1014]);
     assert_eq!(
-        function_starts(&padded, 0x1000, decode::Variant::default(), &tabled),
+        function_starts(
+            &padded,
+            0x1000,
+            decode::Variant::default(),
+            &tabled,
+            &FxHashSet::default()
+        ),
         [0x1014, 0x1020]
     );
 }
@@ -956,21 +974,33 @@ fn code_that_sets_gp_after_a_call_or_a_jump_to_it_begins_a_function() {
         NOP,
     ]);
     assert_eq!(
-        function_starts(&after_call, 0x1000, decode::Variant::default(), &none),
+        function_starts(
+            &after_call,
+            0x1000,
+            decode::Variant::default(),
+            &none,
+            &none
+        ),
         [0x1008, 0x1020]
     );
     // A call to the instruction past its slot reads where the code
     // runs, and the code goes on: bal <next>
     let reads_address = code(&[0x0411_0001, NOP, 0x3c1c_005a, 0x279c_4c90, RETURN, NOP]);
     assert_eq!(
-        function_starts(&reads_address, 0x1000, decode::Variant::default(), &none),
+        function_starts(
+            &reads_address,
+            0x1000,
+            decode::Variant::default(),
+            &none,
+            &none
+        ),
         [0u64; 0]
     );
     // A function that ends by going on to the next: b <next>
     let mut goes_on = reads_address;
     goes_on[0..4].copy_from_slice(&0x1000_0001u32.to_le_bytes());
     assert_eq!(
-        function_starts(&goes_on, 0x1000, decode::Variant::default(), &none),
+        function_starts(&goes_on, 0x1000, decode::Variant::default(), &none, &none),
         [0x1008]
     );
     // Code that does not set gp there is a part of the same function:
@@ -978,7 +1008,7 @@ fn code_that_sets_gp_after_a_call_or_a_jump_to_it_begins_a_function() {
     goes_on[8..12].copy_from_slice(&0x0080_1025u32.to_le_bytes());
     goes_on[12..16].copy_from_slice(&NOP.to_le_bytes());
     assert_eq!(
-        function_starts(&goes_on, 0x1000, decode::Variant::default(), &none),
+        function_starts(&goes_on, 0x1000, decode::Variant::default(), &none, &none),
         [0u64; 0]
     );
     // gp may be set second, after the frame is opened:
@@ -993,7 +1023,7 @@ fn code_that_sets_gp_after_a_call_or_a_jump_to_it_begins_a_function() {
         NOP,
     ]);
     assert_eq!(
-        function_starts(&framed, 0x1000, decode::Variant::default(), &none),
+        function_starts(&framed, 0x1000, decode::Variant::default(), &none, &none),
         [0x1008]
     );
 }
@@ -1007,6 +1037,7 @@ fn a_jump_back_to_the_code_past_a_return_is_that_code_s_own() {
             &bytes,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0x1008]
@@ -1032,6 +1063,7 @@ fn code_the_function_before_it_jumps_into_is_a_part_of_that_function() {
             &bytes,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0u64; 0]
@@ -1045,6 +1077,7 @@ fn code_the_function_before_it_jumps_into_is_a_part_of_that_function() {
             &apart,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0x1008]
@@ -1265,6 +1298,7 @@ fn a_function_starts_past_the_delay_slot_of_a_return() {
             &bytes,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0x1010, 0x101c]
@@ -1277,6 +1311,7 @@ fn a_function_starts_past_the_delay_slot_of_a_return() {
             &bytes,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0u64; 0]
@@ -1297,6 +1332,7 @@ fn a_function_starts_past_the_delay_slot_of_a_return() {
             &bytes,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0u64; 0]
@@ -1320,6 +1356,7 @@ fn a_function_starts_past_the_delay_slot_of_a_return() {
             &bytes,
             0x1000,
             decode::Variant::default(),
+            &FxHashSet::default(),
             &FxHashSet::default()
         ),
         [0x101c]
@@ -1632,7 +1669,13 @@ fn a_compact_return_closes_a_function() {
         COMPACT_RETURN,
     ]);
     assert_eq!(
-        function_starts(&bytes, 0x1000, R6, &FxHashSet::default()),
+        function_starts(
+            &bytes,
+            0x1000,
+            R6,
+            &FxHashSet::default(),
+            &FxHashSet::default()
+        ),
         vec![0x1008]
     );
 }

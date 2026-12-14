@@ -372,6 +372,32 @@ pub(super) fn end_of_sections(
 /// What relocating a MIPS object adds to it: the global offset table a
 /// linker would build, through which position-independent code reaches
 /// what it names.
+/// The release 6 PC-relative relocations: a branch or call's 21- or
+/// 26-bit word offset, a load's 19-bit word or 18-bit doubleword offset.
+pub(super) const R_MIPS_PC21_S2: object::elf::RelocationType = object::elf::RelocationType(60);
+pub(super) const R_MIPS_PC26_S2: object::elf::RelocationType = object::elf::RelocationType(61);
+pub(super) const R_MIPS_PC18_S3: object::elf::RelocationType = object::elf::RelocationType(62);
+pub(super) const R_MIPS_PC19_S2: object::elf::RelocationType = object::elf::RelocationType(63);
+
+/// The field width and scale of a release 6 PC-relative relocation.
+pub(super) fn pc_relative(r_type: object::elf::RelocationType) -> Option<(u32, u32)> {
+    match r_type {
+        R_MIPS_PC21_S2 => Some((21, 2)),
+        R_MIPS_PC26_S2 => Some((26, 2)),
+        R_MIPS_PC18_S3 => Some((18, 3)),
+        R_MIPS_PC19_S2 => Some((19, 2)),
+        _ => None,
+    }
+}
+
+/// `word` with its low `bits` bits set to the distance from `pc` to
+/// `value`, scaled; a doubleword load counts from its aligned address.
+pub(super) fn with_pc_offset(word: u32, (bits, scale): (u32, u32), pc: u64, value: u64) -> u32 {
+    let mask = (1u32 << bits) - 1;
+    let from = if scale == 3 { pc & !7 } else { pc };
+    word & !mask | (value.wrapping_sub(from) >> scale) as u32 & mask
+}
+
 pub(super) struct MipsTable {
     pub address: u64,
     pub bytes: Vec<u8>,
@@ -513,6 +539,30 @@ pub(super) fn apply_mips(
                         entries.len() - 1
                     });
                     write(bytes.to_mut(), place, with_low(word, displacement(index)));
+                }
+                _ if let Some(form @ (bits, scale)) = pc_relative(r_type) => {
+                    let shift = 32 - bits;
+                    let addend = i64::from(((word << shift) as i32) >> shift) << scale;
+                    // A load reads what is placed; a branch reaches code.
+                    let target = if scale == 3 || r_type == R_MIPS_PC19_S2 {
+                        placed
+                    } else {
+                        defined
+                    };
+                    if let Some(target) = target {
+                        let value = target.wrapping_add_signed(addend);
+                        write(bytes.to_mut(), place, with_pc_offset(word, form, pc, value));
+                    } else if r_type == R_MIPS_PC26_S2
+                        && let Ok(name) = symbol.name()
+                    {
+                        let index = *symbols.entry(index).or_insert_with(|| {
+                            entries.push(0);
+                            let slot = address + (entries.len() as u64 - 1) * 4;
+                            imports.push((slot, name.to_owned()));
+                            entries.len() - 1
+                        });
+                        outside_calls.push((pc, address + index as u64 * 4));
+                    }
                 }
                 R_MIPS_26 => {
                     if let Some(target) = defined {

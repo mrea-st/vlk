@@ -744,7 +744,10 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
                     bytes,
                     section.vaddr,
                     crate::lift::mips32::decode::Variant::of(image),
-                ) {
+                )
+                .into_iter()
+                .filter(|(site, _)| !image.outside_calls.contains_key(site))
+                {
                     out.entry(target).or_default().push(site);
                 }
             }

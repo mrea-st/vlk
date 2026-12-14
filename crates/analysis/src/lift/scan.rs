@@ -106,6 +106,7 @@ impl Scan for Mips32 {
             base,
             super::mips32::decode::Variant::of(image),
             &image.code_addresses_in_data(),
+            &image.outside_calls.keys().copied().collect(),
         )
     }
 

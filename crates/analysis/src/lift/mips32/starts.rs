@@ -65,6 +65,7 @@ pub(crate) fn function_starts(
     base: u64,
     variant: Variant,
     tabled: &FxHashSet<u64>,
+    outside: &FxHashSet<u64>,
 ) -> Vec<u64> {
     let words = bytes.as_chunks::<4>().0;
     let inside = |address: u64| address >= base && address - base < bytes.len() as u64;
@@ -80,6 +81,10 @@ pub(crate) fn function_starts(
             continue;
         };
         let pc = base.wrapping_add(index as u64 * 4);
+        // A call of another module's function names no address here.
+        if outside.contains(&pc) {
+            continue;
+        }
         let Some(target) = text::target(instruction, pc) else {
             continue;
         };
