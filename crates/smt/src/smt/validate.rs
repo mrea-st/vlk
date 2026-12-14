@@ -385,8 +385,13 @@ fn record(
                     })
                     .unwrap_or_default()
             });
-            let frame_addresses =
-                [&before, &ir.blocks].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, sp));
+            let frame_addresses = [&before, &ir.blocks].map(|blocks| {
+                vlk_ir::ir::memory::frame_addresses(
+                    blocks,
+                    sp,
+                    vlk_arch::arch::pointer_bytes(ir.isa) == 4,
+                )
+            });
             let scratch_reads =
                 vlk_analysis::ssa::split::scratch_call_reads(&vlk_ir::ir::FunctionIr {
                     blocks: before.clone(),

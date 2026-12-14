@@ -389,8 +389,7 @@ pub(super) fn run(
                 after.memory.clone_from(&before.memory);
                 if let Some(frame) = &before.frame
                     && let [Some(old_entry), Some(new_entry)] = &entered[..]
-                    && let Some(writes) = match vlk_ir::ir::memory::frame_offset(addr, &frame.bases)
-                    {
+                    && let Some(writes) = match frame.offset(addr) {
                         Some(start) => Some(Writes::Frame(start, start + i64::from(*width))),
                         None => frame.outside(addr).then(|| Writes::Keeps {
                             sp: (*sp, pointer_bits),

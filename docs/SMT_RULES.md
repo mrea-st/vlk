@@ -357,9 +357,9 @@ The whole-function check assumes the following:
   reads besides its arguments, AArch64's x8 or SysV's al, does not hold a value the function also
   computes with.
 - On a 32-bit architecture, the general registers enter the function with 32-bit values, and the
-  stack pointer starts more than any frame away from address zero and from the top of the address
-  space. A parameter passed in two registers is one variable holding both, the high register's
-  value above the low one's.
+  stack pointer starts at least 2^20 bytes, more than any frame, from address zero and from the
+  top of the address space. A parameter passed in two registers is one variable holding both, the
+  high register's value above the low one's.
 - When the function before the pass hands out no address in its frame, a callee writes nothing
   of the caller's frame at or above the end of its stack arguments: eight bytes for each
   argument past those the convention passes in registers, counted from where the convention
@@ -390,6 +390,9 @@ The whole-function check assumes the following:
 - The stack pointer, and a register the function sets to a frame base plus or minus constants,
   are the frame bases; an address is at a known distance when it is a frame base plus or minus
   constants, however a pass groups them, so both sides of a check place the same address alike.
+  With 32-bit addresses, a frame base read at 32 bits, or such an address masked to 32 bits, is
+  that address where it lies less than 2^20 bytes from the stack pointer's entry value; a register
+  set at 32 bits to such an address is a frame base as well.
   Where the function has no unsupported statement, moves its stack pointer
   only by adding constants, and reaches every block with the stack pointer at one distance from
   its entry value, a frame base holds a known distance from the entry stack pointer on every run,

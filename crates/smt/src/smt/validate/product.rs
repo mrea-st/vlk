@@ -202,7 +202,10 @@ fn half(register: &str, shift: u32) -> String {
 /// Where a 32-bit architecture's stack pointer is when a function starts:
 /// clear of address zero and of the top of the address space by more than
 /// any frame, so frame addresses computed in 32 bits do not wrap.
-const NARROW_STACK: (u64, u64) = (1 << 20, (1 << 32) - (1 << 20));
+const NARROW_STACK: (u64, u64) = (
+    vlk_ir::ir::memory::NARROW_FRAME as u64,
+    (1 << 32) - vlk_ir::ir::memory::NARROW_FRAME as u64,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {

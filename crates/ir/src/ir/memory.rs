@@ -126,6 +126,11 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
     )
 }
 
+/// How far a frame address may lie from the stack pointer's entry value on a
+/// 32-bit architecture, whose stack pointer starts farther than this from
+/// both ends of the address space.
+pub const NARROW_FRAME: i64 = 1 << 20;
+
 /// The registers holding an address in the function's frame, each with how
 /// far past the stack pointer's entry value it points.
 pub type FrameBases = BTreeMap<u16, i64>;
@@ -323,6 +328,8 @@ pub struct FrameAddresses {
     pub others: BTreeSet<u16>,
     /// Whether memory and callees may hold a frame address.
     pub escaped: bool,
+    /// Whether addresses are 32 bits wide.
+    pub narrow: bool,
 }
 
 impl FrameAddresses {
@@ -343,10 +350,56 @@ impl FrameAddresses {
         }
     }
 
+    /// How far past the stack pointer's entry value `value` points, when it is
+    /// a frame base plus or minus constants. With 32-bit addresses, a base read
+    /// at 32 bits, or such an address masked to 32 bits, is the address itself
+    /// within [`NARROW_FRAME`] of the entry value.
+    #[must_use]
+    pub fn offset(&self, value: &Expr) -> Option<i64> {
+        if !self.narrow {
+            return frame_offset(value, &self.bases);
+        }
+        fn near(offset: i64) -> Option<i64> {
+            (offset.unsigned_abs() < NARROW_FRAME.unsigned_abs()).then_some(offset)
+        }
+        fn narrow(value: &Expr, bases: &FrameBases) -> Option<i64> {
+            match value {
+                Expr::Reg { index, width: 64 } => bases.get(index).copied(),
+                Expr::Reg { index, width: 32 } => near(*bases.get(index)?),
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                } if **rhs == Expr::Const(0xffff_ffff) => near(narrow(lhs, bases)? as i32 as i64),
+                Expr::Bin { op, lhs, rhs } => match (op, rhs.as_ref()) {
+                    (BinOp::Add, Expr::Const(constant)) => {
+                        Some(narrow(lhs, bases)?.wrapping_add(*constant as i64))
+                    }
+                    (BinOp::Sub, Expr::Const(constant)) => {
+                        Some(narrow(lhs, bases)?.wrapping_sub(*constant as i64))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        narrow(value, &self.bases)
+    }
+
     /// Sets `dest`'s place after `dest = value`.
     pub fn assign(&mut self, dest: super::RegRef, value: &Expr) {
         let outside = self.outside(value);
-        assign_frame_base(&mut self.bases, dest, value);
+        match self.offset(value) {
+            Some(offset) if dest.width == 64 => self.bases.insert(dest.index, offset),
+            Some(offset)
+                if self.narrow
+                    && dest.width == 32
+                    && offset.unsigned_abs() < NARROW_FRAME.unsigned_abs() =>
+            {
+                self.bases.insert(dest.index, offset)
+            }
+            _ => self.bases.remove(&dest.index),
+        };
         if self.bases.contains_key(&dest.index) || outside {
             self.others.remove(&dest.index);
         } else {
@@ -399,6 +452,7 @@ impl FrameAddresses {
         let mut joined = Self {
             bases: FrameBases::new(),
             others: self.others.union(&other.others).copied().collect(),
+            narrow: self.narrow,
             escaped: self.escaped || other.escaped,
         };
         for (register, at) in self.bases.iter().chain(&other.bases) {
@@ -415,12 +469,14 @@ impl FrameAddresses {
 /// What the registers and memory hold of the frame on entry to each block, when
 /// [`FrameAddresses::step`] follows every statement and every block is reached
 /// along the edges from the entry with the stack pointer at one place. Nothing
-/// outside the function holds a frame address on entry.
-pub fn frame_addresses(blocks: &[Block], sp: u16) -> Option<Vec<FrameAddresses>> {
+/// outside the function holds a frame address on entry. `narrow` is whether
+/// addresses are 32 bits wide.
+pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<FrameAddresses>> {
     let start = FrameAddresses {
         bases: FrameBases::from([(sp, 0)]),
         others: BTreeSet::new(),
         escaped: false,
+        narrow,
     };
     let entries = follow(
         blocks,
@@ -434,7 +490,7 @@ pub fn frame_addresses(blocks: &[Block], sp: u16) -> Option<Vec<FrameAddresses>>
 /// Whether no statement lets a frame address escape, where [`frame_addresses`] follows
 /// the function: the frame bases are its only frame addresses, and no callee is handed one.
 pub fn frame_kept(blocks: &[Block], sp: u16) -> bool {
-    let Some(entries) = frame_addresses(blocks, sp) else {
+    let Some(entries) = frame_addresses(blocks, sp, false) else {
         return false;
     };
     blocks.iter().zip(entries).all(|(block, mut state)| {

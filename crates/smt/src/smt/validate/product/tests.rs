@@ -2649,7 +2649,7 @@ fn followed(before: Vec<Block>, after: Vec<Block>) -> Application {
     Application {
         stack_entries: (4, [entries(&before), entries(&after)]),
         frame_addresses: [&before, &after]
-            .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4)),
+            .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
         ..application(before, after)
     }
 }
@@ -2744,6 +2744,54 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     assert_eq!(past(8, false), Verdict::Proved);
     assert!(not_proved(&past(32, false)));
     assert!(not_proved(&past(8, true)));
+}
+
+#[test]
+fn a_frame_address_computed_in_32_bits_is_a_frame_base_with_32_bit_addresses() {
+    // sp -= 32; p = slot 0; *p = v; q = ((sp & mask) + 16) & mask; return *q,
+    // rewritten to read the slot at sp + 16 directly.
+    let mask = |value| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let word = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let function = |read: Expr| {
+        vec![block(
+            0x1000,
+            vec![
+                assign(4, plus(4, -32)),
+                assign(0, word(r(4))),
+                Stmt::Store {
+                    at: None,
+                    addr: Expr::reg(0, 32),
+                    value: Expr::reg(3, 32),
+                    width: 4,
+                },
+                assign(1, mask(raw_bin(BinOp::Add, mask(r(4)), Expr::Const(16)))),
+                assign(2, word(read)),
+                assign(4, plus(4, 32)),
+                ret(r(2)),
+            ],
+        )]
+    };
+    let checked = |narrow: bool| {
+        let (before, after) = (function(Expr::reg(1, 32)), function(plus(4, 16)));
+        let frame_addresses =
+            [&before, &after].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, narrow));
+        check(
+            &Application {
+                narrow_stack: narrow.then_some(4),
+                frame_addresses,
+                ..followed(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked(true), Verdict::Proved);
+    // With 64-bit addresses the masked address need not be the slot.
+    assert!(not_proved(&checked(false)));
 }
 
 #[test]
@@ -4988,7 +5036,7 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
         ]);
         let before = body(Vec::new());
         let frame_addresses =
-            [&before, &after].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 28));
+            [&before, &after].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 28, true));
         let entries = vec![Some(0), Some(-512), Some(-512), Some(-512), Some(-512)];
         check(
             &Application {

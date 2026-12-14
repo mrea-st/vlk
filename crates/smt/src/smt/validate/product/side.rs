@@ -148,10 +148,7 @@ impl Side {
                 addr,
                 base: script.define(BITS, base),
                 offset,
-                frame: self
-                    .frame
-                    .as_ref()
-                    .and_then(|frame| vlk_ir::ir::memory::frame_offset(addr, &frame.bases)),
+                frame: self.frame.as_ref().and_then(|frame| frame.offset(addr)),
                 address,
                 width,
             };
@@ -430,7 +427,7 @@ impl Side {
         let offset = self
             .frame
             .as_ref()
-            .and_then(|frame| vlk_ir::ir::memory::frame_offset(addr, &frame.bases))
+            .and_then(|frame| frame.offset(addr))
             .map(|offset| offset + i64::from(byte));
         let kept = match (writes, offset) {
             (Writes::Frame(start, end), Some(offset)) => offset < *start || offset >= *end,
@@ -452,13 +449,12 @@ impl Side {
                 _,
             ) => {
                 let through_frame = match vlk_ir::ir::memory::split_offset(addr).0 {
-                    Expr::Reg { index, width } => {
+                    base @ Expr::Reg { index, width } => {
                         (*index == sp.0 && *width >= sp.1)
-                            || (*width == 64
-                                && self
-                                    .frame
-                                    .as_ref()
-                                    .is_some_and(|frame| frame.bases.contains_key(index)))
+                            || self
+                                .frame
+                                .as_ref()
+                                .is_some_and(|frame| frame.offset(base).is_some())
                     }
                     _ => false,
                 };
