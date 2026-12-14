@@ -26,7 +26,8 @@ fn analysis_output_matches_golden_files() {
     let mut expected_files = Vec::new();
     let mut readability = String::from(
         "# fixture: function lines, prelude lines, declared variables, casts, register names, \
-         unsigned comments, traps, gotos, indirect calls\n",
+         unsigned comments, traps, gotos, indirect calls, unknown values, \
+         deepest nesting summed over functions\n",
     );
     let mut cast_counts = String::from(
         "# fixture: lines; memory pointer, byte pointer, other pointer, address integer, scalar casts\n",
@@ -267,6 +268,8 @@ struct Readability {
     traps: usize,
     gotos: usize,
     indirect_calls: usize,
+    unknowns: usize,
+    nesting: usize,
 }
 
 impl Readability {
@@ -293,13 +296,19 @@ impl Readability {
 
     fn add(&mut self, decompiled: &str) {
         let mut in_function = false;
+        let mut deepest = 0;
         for line in decompiled.lines() {
             if !line.starts_with(char::is_whitespace) {
                 if line.ends_with(") {") {
                     in_function = true;
                 } else if line == "}" {
                     in_function = false;
+                    self.nesting += deepest;
+                    deepest = 0;
                 }
+            } else if in_function && !line.trim().is_empty() {
+                let indent = line.len() - line.trim_start_matches(' ').len();
+                deepest = deepest.max((indent / 4).saturating_sub(1));
             }
             self.lines += 1;
             let code = line.split("/*").next().unwrap_or("");
@@ -333,6 +342,17 @@ impl Readability {
         self.unsigned += decompiled.matches("/* unsigned */").count();
         self.traps += decompiled.matches("__builtin_trap").count();
         self.gotos += decompiled.matches("goto ").count();
+        // Values the code depends on that C cannot name.
+        self.unknowns += [
+            "/* undefined */",
+            "vlk_entry_stack_pointer(",
+            "vlk_return_address_slot(",
+            "vlk_jump_target(",
+            "vlk_dynamic_call_target(",
+        ]
+        .iter()
+        .map(|marker| decompiled.matches(marker).count())
+        .sum::<usize>();
     }
 }
 
@@ -341,7 +361,7 @@ impl std::fmt::Display for Readability {
         write!(
             f,
             "{} lines, {} prelude lines, {} variables, {} casts, {} registers, {} unsigned, {} traps, {} gotos, \
-             {} indirect calls",
+             {} indirect calls, {} unknowns, {} nesting",
             self.lines,
             self.prelude_lines,
             self.variables,
@@ -350,7 +370,9 @@ impl std::fmt::Display for Readability {
             self.unsigned,
             self.traps,
             self.gotos,
-            self.indirect_calls
+            self.indirect_calls,
+            self.unknowns,
+            self.nesting
         )
     }
 }
