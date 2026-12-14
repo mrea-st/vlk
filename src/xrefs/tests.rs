@@ -54,7 +54,10 @@ fn packed_narrow_strings_are_not_read_as_wide_text() {
         .collect();
     assert_eq!(at_start, [("opening", "ascii")]);
     // Wide text whose first bytes are printable but not ended by a NUL there.
-    let mut bytes: Vec<u8> = "数据库表".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut bytes: Vec<u8> = "数据库表"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
     bytes.extend([0, 0]);
     let mut wide = Vec::new();
     extract(&bytes, 0, ".rodata", &mut wide);

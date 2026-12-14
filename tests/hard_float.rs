@@ -36,40 +36,37 @@ fn driver() -> String {
         "NAN",
     ];
     let finite = ["0.0", "1.0", "-2.5", "3.0", "100.25"];
-    let mut main = String::from("int main(void) {\n");
+    // The sign of a NaN is not part of a result IEEE 754 fixes.
+    let mut main = String::from(
+        "static void show(double value) { if (value != value) puts(\"nan\"); else printf(\"%a\\n\", value); }\nint main(void) {\n",
+    );
     let mut line = |text: String| {
         main.push_str(&text);
         main.push('\n');
     };
     for a in doubles {
-        line(format!("printf(\"%a\\n\", narrow({a}));"));
-        line(format!("printf(\"%a\\n\", widen((float){a}));"));
+        line(format!("show(narrow({a}));"));
+        line(format!("show(widen((float){a}));"));
         for b in doubles {
+            line(format!("show(fscale((float){a}, (float){b}));"));
+            line(format!("show(mixed((float){a}, {b}, (float){b}, 7));"));
             line(format!(
-                "printf(\"%a\\n\", fscale((float){a}, (float){b}));"
-            ));
-            line(format!(
-                "printf(\"%a\\n\", mixed((float){a}, {b}, (float){b}, 7));"
-            ));
-            line(format!(
-                "printf(\"%a\\n\", backfill((float){a}, {b}, (float){b}, {a}, 0.25f));"
+                "show(backfill((float){a}, {b}, (float){b}, {a}, 0.25f));"
             ));
             line(format!("printf(\"%d\\n\", compare({a}, (float){b}));"));
             line(format!(
-                "printf(\"%a\\n\", many({a}, {b}, {a}, {b}, {a}, {b}, {a}, {b}, {a}, 9, (float){b}));"
+                "show(many({a}, {b}, {a}, {b}, {a}, {b}, {a}, {b}, {a}, 9, (float){b}));"
             ));
             line(format!(
-                "printf(\"%a\\n\", pile((float){a}, (float){b}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, (float){b}, -3));"
+                "show(pile((float){a}, (float){b}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, (float){b}, -3));"
             ));
-            line(format!(
-                "printf(\"%a\\n\", words(1LL << 40, (float){a}, 3, {b}, -5));"
-            ));
+            line(format!("show(words(1LL << 40, (float){a}, 3, {b}, -5));"));
         }
     }
     for a in finite {
-        line(format!("printf(\"%a\\n\", call_pile((float){a}));"));
+        line(format!("show(call_pile((float){a}));"));
         for b in finite {
-            line(format!("printf(\"%a\\n\", call_all({a}, (float){b}));"));
+            line(format!("show(call_all({a}, (float){b}));"));
         }
     }
     main.push_str("return 0;\n}\n");
