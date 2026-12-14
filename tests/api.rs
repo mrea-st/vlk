@@ -279,6 +279,7 @@ JSON.stringify({{
     xrefs: b.xrefs(f.addr),
     callers: b.callers(f.addr),
     callees: b.callees(f.addr),
+    callSites: b.callSites(f.addr),
     path: b.callPath(f.addr, f.addr, {{ depth: 0 }}),
     constants: b.constants("0x1"),
     byteSearch: b.search("00"),
@@ -289,6 +290,7 @@ JSON.stringify({{
     functionXrefs: f.xrefs(),
     functionCallers: f.callers(),
     functionCallees: f.callees(),
+    functionCallSites: f.callSites({{ decompile: true }}),
   }},
   signatures,
   identify: b.identify(signatures.database),
@@ -436,6 +438,7 @@ fn script_results_match_the_declarations() {
             ("xrefs", "XrefResult"),
             ("callers", "GraphResult"),
             ("callees", "GraphResult"),
+            ("callSites", "CallSitesResult"),
             ("path", "PathResult"),
             ("constants", "ConstantsResult"),
             ("byteSearch", "ByteSearchResult"),
@@ -446,6 +449,7 @@ fn script_results_match_the_declarations() {
             ("functionXrefs", "XrefResult"),
             ("functionCallers", "GraphResult"),
             ("functionCallees", "GraphResult"),
+            ("functionCallSites", "CallSitesResult"),
         ] {
             problems.extend(check_interface_fields(
                 &interfaces,

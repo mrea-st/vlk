@@ -61,6 +61,11 @@ pub enum Query {
     Summary {
         target: String,
     },
+    CallSites {
+        target: String,
+        #[serde(default)]
+        decompile: bool,
+    },
 }
 fn one_count() -> u64 {
     1
@@ -99,6 +104,13 @@ pub fn run(binary: &mut Binary, query: Query, deadline: Option<Instant>) -> Resu
             };
             super::constants::search(binary.image(), value, deadline)
                 .map(|matches| json!({ "matches": matches }))
+        }
+        Query::CallSites { target, decompile } => {
+            let addr = match binary.find_address(&target) {
+                Ok(addr) => addr,
+                Err(error) => return Err(error),
+            };
+            binary.call_sites(addr, decompile, deadline)
         }
         Query::Summary { target } => {
             let addr = match binary.find_address(&target) {

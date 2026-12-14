@@ -465,6 +465,104 @@ impl Binary {
         }))
     }
 
+    /// The direct calls of `addr` that its callers make, with the arguments
+    /// each passes as the analysis recovered them, and the callers' C when
+    /// `decompile` asks for it.
+    pub fn call_sites(
+        &mut self,
+        addr: u64,
+        decompile: bool,
+        deadline: Option<Instant>,
+    ) -> Result<serde_json::Value> {
+        let index = match self.navigation(deadline) {
+            Ok(index) => index,
+            Err(error) => return Err(error),
+        };
+        let callers: std::collections::BTreeSet<u64> = index
+            .to(addr)
+            .into_iter()
+            .filter(|xref| xref.kind.call())
+            .map(|xref| xref.function)
+            .collect();
+        let strings: std::collections::BTreeMap<u64, String> = index
+            .strings()
+            .iter()
+            .map(|literal| (literal.addr, literal.text.clone()))
+            .collect();
+        let mut failures = index.failures.clone();
+        let mut sites = Vec::new();
+        let mut code = serde_json::Map::new();
+        for caller in callers {
+            let name = self.function_name(caller).map(str::to_owned);
+            let analysis = match self.analysis(caller, deadline) {
+                Ok(analysis) => analysis,
+                Err(Error::TimedOut) => return Err(Error::TimedOut),
+                Err(error) => {
+                    failures.push(crate::xrefs::Failure {
+                        function: caller,
+                        error: error.to_string(),
+                    });
+                    continue;
+                }
+            };
+            let isa = analysis.ir.isa;
+            for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
+                let crate::ir::Stmt::Call {
+                    at,
+                    target: Some(target),
+                    args,
+                    ..
+                } = stmt
+                else {
+                    continue;
+                };
+                if *target != addr {
+                    continue;
+                }
+                let args = args.as_ref().map(|args| {
+                    args.iter()
+                        .map(|arg| {
+                            let value = match arg {
+                                crate::ir::Expr::Const(value) => Some(*value),
+                                _ => None,
+                            };
+                            serde_json::json!({
+                                "ir": arg.render(isa),
+                                "value": value.map(crate::addr::format),
+                                "string": value.and_then(|value| strings.get(&value)),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                });
+                sites.push(serde_json::json!({
+                    "function": crate::addr::format(caller),
+                    "name": name,
+                    "at": at.map(crate::addr::format),
+                    "args": args,
+                }));
+            }
+            if decompile {
+                let text = match self.decompile(caller, None, deadline) {
+                    Ok(text) => serde_json::Value::String(text),
+                    Err(Error::TimedOut) => return Err(Error::TimedOut),
+                    Err(error) => {
+                        failures.push(crate::xrefs::Failure {
+                            function: caller,
+                            error: error.to_string(),
+                        });
+                        serde_json::Value::Null
+                    }
+                };
+                code.insert(crate::addr::format(caller), text);
+            }
+        }
+        let mut result = serde_json::json!({ "sites": sites, "failures": failures });
+        if decompile {
+            result["code"] = serde_json::Value::Object(code);
+        }
+        Ok(result)
+    }
+
     /// Resolves an address (`0x1e0` or decimal), an exact name, or a
     /// case-insensitive substring that matches exactly one name.
     pub fn find(&self, target: &str) -> Result<&Function> {

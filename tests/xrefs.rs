@@ -224,3 +224,76 @@ fn summaries_tell_complete_functions_from_partial_ones_and_where_signatures_come
         "debug information"
     );
 }
+
+#[test]
+fn call_sites_give_each_caller_with_the_arguments_it_passes() {
+    let directory = common::root().join("target/call-sites");
+    std::fs::create_dir_all(&directory).unwrap();
+    let object = directory.join("calls.o");
+    let output = common::compiler::run(
+        std::process::Command::new("clang")
+            .args([
+                "--target=x86_64-unknown-linux-gnu",
+                "-O1",
+                "-x",
+                "c",
+                "-c",
+                "-o",
+            ])
+            .arg(&object)
+            .arg("-"),
+        Some(
+            "__attribute__((noinline)) int note(const char *text, int level) { return text[0] + level; }\n\
+             int first(void) { return note(\"opening\", 3); }\n\
+             int second(int level) { return note(\"closing\", level) + 1; }\n",
+        ),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let mut binary = Binary::open(&object).unwrap();
+    let note = binary.find("note").unwrap().addr;
+    let result = binary.call_sites(note, true, None).unwrap();
+    let mut sites: Vec<(String, String, serde_json::Value)> = result["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|site| {
+            let args = site["args"].as_array().expect("known arguments");
+            assert_eq!(args.len(), 2, "{site}");
+            (
+                site["name"].as_str().unwrap().to_owned(),
+                args[0]["string"].as_str().unwrap().to_owned(),
+                args[1]["value"].clone(),
+            )
+        })
+        .collect();
+    sites.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        sites,
+        [
+            (
+                "first".to_owned(),
+                "opening".to_owned(),
+                serde_json::json!("0x3")
+            ),
+            (
+                "second".to_owned(),
+                "closing".to_owned(),
+                serde_json::Value::Null
+            ),
+        ]
+    );
+    let code = result["code"].as_object().unwrap();
+    assert_eq!(code.len(), 2);
+    assert!(
+        code.values()
+            .all(|text| text.as_str().is_some_and(|text| text.contains("note("))),
+        "{code:?}"
+    );
+    assert!(
+        binary
+            .call_sites(note, false, None)
+            .unwrap()
+            .get("code")
+            .is_none()
+    );
+}

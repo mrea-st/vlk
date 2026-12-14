@@ -60,7 +60,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn call(self) -> bool {
+    pub(crate) fn call(self) -> bool {
         matches!(self, Self::Call | Self::TailCall | Self::ResolvedCall)
     }
 }

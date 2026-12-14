@@ -147,7 +147,21 @@ Scripts use `b.xrefs(target, {from})`, `b.callers(target, {depth})`,
 `summary().calls` lists analyzed calls with their block and statement index,
 target, indirect status, calling convention, argument count and candidates.
 Unknown targets and argument counts are null; an empty candidate list means
-no candidates were recovered.
+no candidates were recovered. `summary().status` is `"partial"` when
+`summary().gaps` counts untranslated instructions, unresolved indirect calls or
+unknown argument counts, or the extent is unknown; `summary().signatureSource`
+says whether the signature comes from an annotation, debug information or
+recovery from the code.
+
+`b.callSites(target, {decompile})` and `f.callSites({decompile})` answer who
+calls a function and with what in one call: each direct call with its caller,
+call instruction and arguments (a constant's value and the string literal it
+points to, if any), and with `decompile: true` each caller's pseudo-C:
+
+```js
+const b = vlk.open("/path/to/binary");
+b.callSites("log_message").sites.map(s => ({caller: s.name, args: s.args?.map(a => a.string ?? a.value ?? a.ir)}));
+```
 The navigation index is built once per opened binary and cached in the session.
 These methods return objects containing arrays, not arrays directly. Keep pages
 small, select fields and retain a failure count:

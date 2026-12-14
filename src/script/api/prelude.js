@@ -40,6 +40,7 @@
     xrefs({ from = false } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "xrefs", target: this.addr, from } }); }
     callers({ depth = 1 } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "callers", target: this.addr, depth } }); }
     callees({ depth = 1 } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "callees", target: this.addr, depth } }); }
+    callSites({ decompile = false } = {}) { return call("navigate", { bin: this.#bin, query: { kind: "callSites", target: this.addr, decompile } }); }
   }
 
   class Symbolic {
@@ -131,6 +132,7 @@
     xrefs(target, { from = false } = {}) { return call("navigate", { bin: this.#id, query: { kind: "xrefs", target: String(address(target)), from } }); }
     callers(target, { depth = 1 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "callers", target: String(address(target)), depth } }); }
     callees(target, { depth = 1 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "callees", target: String(address(target)), depth } }); }
+    callSites(target, { decompile = false } = {}) { return call("navigate", { bin: this.#id, query: { kind: "callSites", target: String(address(target)), decompile } }); }
     callPath(from, to, { depth = 32 } = {}) { return call("navigate", { bin: this.#id, query: { kind: "path", from: String(address(from)), to: String(address(to)), depth } }); }
     search(pattern, options = {}) {
       const opts = { ...options };

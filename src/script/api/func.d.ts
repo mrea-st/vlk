@@ -42,6 +42,7 @@ interface Func {
   xrefs(opts?: { from?: boolean }): XrefResult;
   callers(opts?: { depth?: number }): GraphResult;
   callees(opts?: { depth?: number }): GraphResult;
+  callSites(opts?: { decompile?: boolean }): CallSitesResult;
 }
 
 // const f = vlk.open("a.out").getFunction("0x1e0");

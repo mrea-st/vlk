@@ -145,6 +145,31 @@ interface GraphResult {
   failures: NavigationFailure[];
 }
 
+interface CallSite {
+  function: Addr;
+  name: string | null;
+  /** The call instruction, when known. */
+  at: Addr | null;
+  /** Null when the argument count could not be recovered. */
+  args: CallArgument[] | null;
+}
+
+interface CallArgument {
+  /** The argument as the analysis IR writes it. */
+  ir: string;
+  /** Set when the argument is a constant. */
+  value: Addr | null;
+  /** The string literal at `value`, if any. */
+  string: string | null;
+}
+
+interface CallSitesResult {
+  sites: CallSite[];
+  /** Pseudo-C of each calling function by address, present when decompile was requested; null where it failed. */
+  code?: Record<Addr, string | null>;
+  failures: NavigationFailure[];
+}
+
 interface PathResult {
   path: Addr[];
   failures: NavigationFailure[];

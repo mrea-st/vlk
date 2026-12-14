@@ -54,6 +54,8 @@ interface Binary {
   /** Call graph neighbors, excluding candidate indirect calls. Depth defaults to one. */
   callers(target: string | number, opts?: { depth?: number }): GraphResult;
   callees(target: string | number, opts?: { depth?: number }): GraphResult;
+  /** Each direct call of the target with the arguments its caller passes; decompile adds each caller's C. */
+  callSites(target: string | number, opts?: { decompile?: boolean }): CallSitesResult;
   /** Shortest call path including endpoints; empty if unreachable. Default depth: 32. */
   callPath(from: string | number, to: string | number, opts?: { depth?: number }): PathResult;
   /** File literals and recovered text; decode defaults to true. contains filters both arrays. */
