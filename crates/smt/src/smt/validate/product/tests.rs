@@ -3868,57 +3868,6 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
 }
 
 #[test]
-fn equations_through_a_register_neither_side_reads_relate_those_read() {
-    // A parameter in two registers split from its variable on one side, the
-    // registers stored in a loop: the loop's equations of the two registers follow
-    // on entry from those relating each to the variable, which the original never
-    // reads.
-    let high = raw_bin(BinOp::Shr, r(5000), Expr::Const(32));
-    let paired = |high: Expr| {
-        let body = |entry: Vec<Stmt>| {
-            let mut entry = entry;
-            entry.extend([assign(2, r(3)), br(0x10)]);
-            vec![
-                block(0, entry),
-                block(
-                    0x10,
-                    vec![
-                        store(r(2), r(1)),
-                        store(plus(2, 8), r(0)),
-                        assign(2, plus(2, 16)),
-                        Stmt::Brif {
-                            at: None,
-                            cond: Cond::Ne,
-                            lhs: r(2),
-                            rhs: r(6),
-                            target: 0x10,
-                        },
-                    ],
-                ),
-                block(0x20, vec![ret(Expr::Const(0))]),
-            ]
-        };
-        let after = body(vec![
-            assign(0, raw_bin(BinOp::And, r(5000), Expr::Const(0xffff_ffff))),
-            assign(1, high),
-        ]);
-        Application {
-            narrow_registers: [0, 1].into(),
-            entry_pairs: [(5000, (0, 1))].into(),
-            entry_halves: BTreeMap::new(),
-            ..application(body(Vec::new()), after)
-        }
-    };
-    let paired = |high: Expr| check(&paired(high), 50_000_000, 1_000_000_000);
-    assert_eq!(paired(high), Verdict::Proved);
-    assert!(not_proved(&paired(raw_bin(
-        BinOp::And,
-        r(5000),
-        Expr::Const(0xffff_ffff)
-    ))));
-}
-
-#[test]
 fn a_frame_address_written_as_nested_offsets_is_followed_on_both_sides() {
     // A slot written and *p, the slot or *p read back, with the stack pointer
     // moved on the original side and the move folded into the addresses on the
@@ -4927,4 +4876,150 @@ fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
         ]
     };
     assert_eq!(verdict(function(true), function(false)), Verdict::Proved);
+}
+
+#[test]
+fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
+    // A 64-bit parameter whose halves a loop steps and stores, a second loop
+    // folding the stored words back: on the rewritten side the halves come from
+    // the variable, which the original never reads. The loops' equations of the
+    // halves hold on entry only through those relating each half to it.
+    let w = |index| Expr::reg(index, 32);
+    let set = |index, width, value| Stmt::Assign {
+        at: None,
+        dest: RegRef { index, width },
+        value,
+    };
+    let and = |value| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let add = |lhs, rhs| raw_bin(BinOp::Add, lhs, rhs);
+    let word = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let put = |addr, value| Stmt::Store {
+        at: None,
+        addr,
+        value,
+        width: 4,
+    };
+    let until = |lhs, rhs, target| Stmt::Brif {
+        at: None,
+        cond: Cond::Ne,
+        lhs,
+        rhs,
+        target,
+    };
+    let step = raw_bin(BinOp::Mul, w(0), Expr::Const(1_664_525));
+    let body = |entry: Vec<Stmt>| {
+        let mut entry = entry;
+        entry.extend([
+            set(28, 64, plus(28, -512)),
+            set(4352, 32, r(28)),
+            set(4353, 32, plus(28, 512)),
+        ]);
+        vec![
+            block(0, entry),
+            block(
+                0x10,
+                vec![
+                    set(4356, 32, raw_bin(BinOp::Shr, step.clone(), Expr::Const(32))),
+                    set(4357, 32, step.clone()),
+                    put(w(4352), w(0)),
+                    put(and(add(w(4352), Expr::Const(4))), w(1)),
+                    set(0, 64, and(add(w(4357), Expr::Const(1_013_904_223)))),
+                    set(4352, 32, add(w(4352), Expr::Const(8))),
+                    set(
+                        1,
+                        64,
+                        and(add(
+                            and(add(
+                                w(4356),
+                                raw_bin(BinOp::Mul, w(1), Expr::Const(1_664_525)),
+                            )),
+                            Expr::Select {
+                                cond: Cond::Cc,
+                                lhs: Box::new(w(0)),
+                                rhs: Box::new(w(4357)),
+                                then: Box::new(Expr::Const(1)),
+                                els: Box::new(Expr::Const(0)),
+                            },
+                        )),
+                    ),
+                    until(w(4352), w(4353), 0x10),
+                ],
+            ),
+            block(
+                0x20,
+                vec![
+                    set(4359, 64, Expr::Const(0)),
+                    set(4360, 64, Expr::Const(0)),
+                    set(4361, 32, r(28)),
+                ],
+            ),
+            block(
+                0x30,
+                vec![
+                    set(4362, 64, word(w(4361))),
+                    set(4363, 64, word(and(add(w(4361), Expr::Const(4))))),
+                    set(4361, 32, add(w(4361), Expr::Const(8))),
+                    set(4360, 64, and(raw_bin(BinOp::Xor, w(4360), w(4363)))),
+                    set(4359, 64, and(raw_bin(BinOp::Xor, w(4359), w(4362)))),
+                    until(w(4361), w(4353), 0x30),
+                ],
+            ),
+            block(
+                0x40,
+                vec![
+                    set(28, 64, plus(28, 512)),
+                    ret(raw_bin(
+                        BinOp::Or,
+                        w(4359),
+                        raw_bin(BinOp::Shl, w(4360), Expr::Const(32)),
+                    )),
+                ],
+            ),
+        ]
+    };
+    let split = |high: Expr| {
+        let after = body(vec![
+            assign(0, raw_bin(BinOp::And, r(4192), Expr::Const(0xffff_ffff))),
+            assign(1, high),
+        ]);
+        let before = body(Vec::new());
+        let frame_addresses =
+            [&before, &after].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 28));
+        let entries = vec![Some(0), Some(-512), Some(-512), Some(-512), Some(-512)];
+        check(
+            &Application {
+                narrow_stack: Some(28),
+                stack_entries: (28, [entries.clone(), entries]),
+                frame_addresses,
+                convention: vlk_types::types::Convention::Ilp32,
+                entry_alignment: Some((
+                    28,
+                    vlk_types::types::EntryAlignment {
+                        residue: 0,
+                        modulus: 16,
+                    },
+                )),
+                narrow_registers: (0..31)
+                    .filter(|register| ![15, 28].contains(register))
+                    .collect(),
+                entry_pairs: [(4192, (0, 1))].into(),
+                ..application(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(
+        split(raw_bin(BinOp::Shr, r(4192), Expr::Const(32))),
+        Verdict::Proved
+    );
+    assert!(not_proved(&split(raw_bin(
+        BinOp::And,
+        r(4192),
+        Expr::Const(0xffff_ffff)
+    ))));
 }
