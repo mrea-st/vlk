@@ -154,6 +154,16 @@ pub(super) fn apply(
                         if big { field.swap_bytes() } else { field },
                     );
                 }
+                [super::R_MIPS_PCHI16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
+                    write_field(
+                        bytes,
+                        place,
+                        value.wrapping_sub(pc).wrapping_add(0x8000) >> 16,
+                    );
+                }
+                [super::R_MIPS_PCLO16, R_MIPS_NONE, R_MIPS_NONE] if placed.is_some() => {
+                    write_field(bytes, place, value.wrapping_sub(pc));
+                }
                 [r_type, R_MIPS_NONE, R_MIPS_NONE]
                     if let Some(form @ (_, scale)) = super::pc_relative(r_type) =>
                 {

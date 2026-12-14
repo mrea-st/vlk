@@ -617,6 +617,9 @@ fn mips_r6_pc_relative_relocations_are_applied() {
                   \tbeqzc $4, 1f\n\tbalc g\n\tbalc local\n1:\n\tjrc $31\n\
                   \t.type local, @function\nlocal:\n\tjrc $31\n\
                   \t.globl h\n\t.type h, @function\nh:\n\tbc g\n\
+                  \t.globl k\n\t.type k, @function\nk:\n\
+                  \tauipc $3, %pcrel_hi(value)\n\taddiu $3, $3, %pcrel_lo(value+4)\n\
+                  \tlw $2, 0($3)\n\tjrc $31\n\
                   \t.data\nvalue:\n\t.word 42\n";
     let mut compiled = 0;
     for target in [
@@ -644,14 +647,21 @@ fn mips_r6_pc_relative_relocations_are_applied() {
             .iter()
             .filter_map(|function| function.name.clone())
             .collect();
-        assert_eq!(names.len(), 3, "{target}: {names:?}");
+        assert_eq!(names.len(), 4, "{target}: {names:?}");
         let address = binary.find("f").expect("f").addr;
         let f = binary.decompile(address, None, None).expect("decompile f");
         assert!(
             f.contains("g()") && f.contains("local()") && !f.contains("vlk_jump_target"),
             "{target}: {f}"
         );
-        assert!(f.contains("/* ref: 0x"), "{target}: {f}");
+        let reference = f
+            .split("/* ref: ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{target}: {f}"));
+        let address = binary.find("k").expect("k").addr;
+        let k = binary.decompile(address, None, None).expect("decompile k");
+        assert!(k.contains(reference), "{target}: {reference} in {k}");
         let address = binary.find("h").expect("h").addr;
         let h = binary.decompile(address, None, None).expect("decompile h");
         assert!(h.contains("return g();"), "{target}: {h}");

@@ -378,6 +378,8 @@ pub(super) const R_MIPS_PC21_S2: object::elf::RelocationType = object::elf::Relo
 pub(super) const R_MIPS_PC26_S2: object::elf::RelocationType = object::elf::RelocationType(61);
 pub(super) const R_MIPS_PC18_S3: object::elf::RelocationType = object::elf::RelocationType(62);
 pub(super) const R_MIPS_PC19_S2: object::elf::RelocationType = object::elf::RelocationType(63);
+pub(super) const R_MIPS_PCHI16: object::elf::RelocationType = object::elf::RelocationType(64);
+pub(super) const R_MIPS_PCLO16: object::elf::RelocationType = object::elf::RelocationType(65);
 
 /// The field width and scale of a release 6 PC-relative relocation.
 pub(super) fn pc_relative(r_type: object::elf::RelocationType) -> Option<(u32, u32)> {
@@ -458,6 +460,8 @@ pub(super) fn apply_mips(
         // is, its address, whether it is an entry of the table, and what
         // it refers to.
         let mut waiting: Vec<(usize, u64, bool, Option<u64>, bool)> = Vec::new();
+        // The same for the high halves of distances from the instruction.
+        let mut pc_waiting: Vec<(usize, u64, u64)> = Vec::new();
         for (offset, relocation) in section.relocations() {
             let RelocationFlags::Elf { r_type } = relocation.flags() else {
                 continue;
@@ -539,6 +543,23 @@ pub(super) fn apply_mips(
                         entries.len() - 1
                     });
                     write(bytes.to_mut(), place, with_low(word, displacement(index)));
+                }
+                R_MIPS_PCHI16 if let Some(target) = placed => {
+                    pc_waiting.push((place, pc, target));
+                }
+                R_MIPS_PCLO16 if let Some(target) = placed => {
+                    let low = i64::from(word as u16 as i16);
+                    for (place, high_pc, target) in pc_waiting.drain(..) {
+                        let Some(high) = read(bytes, place) else {
+                            continue;
+                        };
+                        let addend = (i64::from(high & 0xffff) << 16).wrapping_add(low);
+                        let distance = target.wrapping_add_signed(addend).wrapping_sub(high_pc);
+                        let field = (distance.wrapping_add(0x8000) >> 16) as u32;
+                        write(bytes.to_mut(), place, with_low(high, field));
+                    }
+                    let distance = target.wrapping_add_signed(low).wrapping_sub(pc);
+                    write(bytes.to_mut(), place, with_low(word, distance as u32));
                 }
                 _ if let Some(form @ (bits, scale)) = pc_relative(r_type) => {
                     let shift = 32 - bits;
