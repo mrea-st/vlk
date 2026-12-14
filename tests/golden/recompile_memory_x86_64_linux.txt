@@ -10,8 +10,8 @@
 #   refers to data: 1943
 #   requires an external machine-state source: 17
 #   returns no integer: 729
-#   takes an argument that is no integer: 306
-#   takes arguments on the stack: 320
+#   takes an argument that is no integer: 290
+#   takes arguments on the stack: 336
 # runs left out:
 #   reaches memory no page can map: 1213
 #   reads a register that is not a parameter: 3457
