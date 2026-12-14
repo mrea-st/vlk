@@ -1084,7 +1084,11 @@ impl<'a> Lifter<'a> {
                         signed: true,
                         bits: if long { 64 } else { 32 },
                         from,
-                        invalid: vlk_ir::ir::Unrepresentable::constant(vlk_ir::ir::Limit::Greatest),
+                        invalid: if self.image.mips_nan2008 {
+                            vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Zero)
+                        } else {
+                            vlk_ir::ir::Unrepresentable::constant(vlk_ir::ir::Limit::Greatest)
+                        },
                         rounding,
                     },
                     vec![self.read_float(fs, from)],

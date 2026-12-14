@@ -8,6 +8,9 @@ use vlk_eval::eval;
 use vlk_ir::ir::FunctionIr;
 
 const SYSTEM: &str = "alpine:3.20";
+const SINGLES: &str = "mtc1 $a0, $f0\nmtc1 $a1, $f2\n";
+const DOUBLES: &str = "mtc1 $a1, $f0\nmtc1 $a0, $f1\nmtc1 $a0, $f2\nmtc1 $a1, $f3\n";
+const WIDE_DOUBLES: &str = "mtc1 $a1, $f0\nmthc1 $a0, $f0\nmtc1 $a0, $f2\nmthc1 $a1, $f2\n";
 
 fn compiler_available() -> bool {
     let probe = Command::new("clang")
@@ -24,7 +27,17 @@ fn compiler_available() -> bool {
     }
 }
 
-fn compile(assembly: &Path, executable: &Path, big: bool) {
+/// The programs the cases run in: little- or big-endian with legacy NaNs,
+/// or little-endian in the 2008 NaN mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Build {
+    Little,
+    Big,
+    Nan2008,
+}
+
+fn compile(assembly: &Path, executable: &Path, build: Build) {
+    let (big, nan2008) = (build == Build::Big, build == Build::Nan2008);
     let build = Command::new("clang")
         .args([
             if big {
@@ -34,7 +47,14 @@ fn compile(assembly: &Path, executable: &Path, big: bool) {
             },
             "-march=mips32r2",
             "-mhard-float",
-            "-mfp32",
+            // The emulator runs code for the 2008 NaN mode on a processor
+            // whose float registers each hold a double.
+            if nan2008 { "-mfp64" } else { "-mfp32" },
+            if nan2008 {
+                "-mnan=2008"
+            } else {
+                "-mnan=legacy"
+            },
             "-fno-pic",
             "-mno-abicalls",
             "-fuse-ld=lld",
@@ -224,8 +244,6 @@ fn cases() -> Vec<String> {
 /// first and the low word of the second. A NaN result is given as one fixed value: the
 /// IR does not model which NaN an operation gives.
 fn float_cases(case: &mut impl FnMut(&str)) {
-    const SINGLES: &str = "mtc1 $a0, $f0\nmtc1 $a1, $f2\n";
-    const DOUBLES: &str = "mtc1 $a1, $f0\nmtc1 $a0, $f1\nmtc1 $a0, $f2\nmtc1 $a1, $f3\n";
     const SINGLE_RESULT: &str = "c.un.s $f4, $f4\nmfc1 $v0, $f4\nbc1f 9f\nnop\nlui $v0, 0x7fc0\n9:";
     const DOUBLE_RESULT: &str = "c.un.d $f4, $f4\nmfc1 $v0, $f4\nmfc1 $t0, $f5\nbc1f 9f\nxor $v0, $v0, $t0\nlui $v0, 0x7ff8\n9:";
     for name in ["add", "sub", "mul", "div"] {
@@ -251,11 +269,7 @@ fn float_cases(case: &mut impl FnMut(&str)) {
     case(&format!("{DOUBLES}cvt.s.d $f4, $f0\n{SINGLE_RESULT}"));
     case(&format!("{SINGLES}cvt.s.w $f4, $f0\n{SINGLE_RESULT}"));
     case(&format!("{SINGLES}cvt.d.w $f4, $f2\n{DOUBLE_RESULT}"));
-    for name in ["round", "trunc", "ceil", "floor", "cvt"] {
-        case(&format!("{SINGLES}{name}.w.s $f4, $f0\nmfc1 $v0, $f4"));
-        case(&format!("{DOUBLES}{name}.w.d $f4, $f0\nmfc1 $v0, $f4"));
-        case(&format!("{DOUBLES}{name}.w.d $f4, $f2\nmfc1 $v0, $f4"));
-    }
+    conversions(case, DOUBLES);
     for condition in [
         "f", "un", "eq", "ueq", "olt", "ult", "ole", "ule", "sf", "ngle", "seq", "ngl", "lt",
         "nge", "le", "ngt",
@@ -353,12 +367,21 @@ const EDGES: [u32; 38] = [
     0x0020_0000,
 ];
 
+/// The conversions to words, whose invalid results the NaN mode decides.
+fn conversions(case: &mut impl FnMut(&str), doubles: &str) {
+    for name in ["round", "trunc", "ceil", "floor", "cvt"] {
+        case(&format!("{SINGLES}{name}.w.s $f4, $f0\nmfc1 $v0, $f4"));
+        case(&format!("{doubles}{name}.w.d $f4, $f0\nmfc1 $v0, $f4"));
+        case(&format!("{doubles}{name}.w.d $f4, $f2\nmfc1 $v0, $f4"));
+    }
+}
+
 #[test]
 fn instructions_match_mips_linux() {
     if !compiler_available() {
         return;
     }
-    matches_mips_linux(false);
+    matches_mips_linux(Build::Little);
 }
 
 #[test]
@@ -366,17 +389,32 @@ fn instructions_match_big_endian_mips_linux() {
     if !compiler_available() {
         return;
     }
-    matches_mips_linux(true);
+    matches_mips_linux(Build::Big);
 }
 
-fn matches_mips_linux(big: bool) {
-    let scratch = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(if big {
-        "target/mips32-hardware-big"
-    } else {
-        "target/mips32-hardware"
+#[test]
+fn conversions_match_mips_linux_in_the_2008_nan_mode() {
+    if !compiler_available() {
+        return;
+    }
+    matches_mips_linux(Build::Nan2008);
+}
+
+fn matches_mips_linux(build: Build) {
+    let big = build == Build::Big;
+    let scratch = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(match build {
+        Build::Little => "target/mips32-hardware",
+        Build::Big => "target/mips32-hardware-big",
+        Build::Nan2008 => "target/mips32-hardware-nan2008",
     });
     fs::create_dir_all(&scratch).unwrap();
-    let cases = cases();
+    let cases = if build == Build::Nan2008 {
+        let mut cases = Vec::new();
+        conversions(&mut |code: &str| cases.push(code.to_owned()), WIDE_DOUBLES);
+        cases
+    } else {
+        cases()
+    };
     let size = cases.len() * EDGES.len() * EDGES.len() * 4;
     let mut source = format!(
         ".set noreorder\n.set noat\n.text\n.globl __start\n.ent __start\n__start:\nlui $s0, %hi(cases)\naddiu $s0, $s0, %lo(cases)\nlui $s1, %hi(results)\naddiu $s1, $s1, %lo(results)\nli $s2, {}\n",
@@ -418,7 +456,7 @@ fn matches_mips_linux(big: bool) {
     let assembly = scratch.join("cases.s");
     let executable = scratch.join("cases.elf");
     fs::write(&assembly, source).unwrap();
-    compile(&assembly, &executable, big);
+    compile(&assembly, &executable, build);
     let Some(output) = run(&scratch, "cases.elf", big) else {
         return;
     };

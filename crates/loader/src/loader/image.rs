@@ -201,6 +201,10 @@ pub struct Image {
     /// stores them big-endian.
     pub arm_be8: bool,
     pub float_abi: vlk_base::target::FloatAbi,
+    /// MIPS code for the IEEE 754-2008 NaN mode, which release 6 always
+    /// uses: a NaN converts to zero and other invalid values to the nearest
+    /// limit, where legacy code gets the greatest value for all of them.
+    pub mips_nan2008: bool,
     pub entry: Option<u64>,
     /// The regular symbol table has no named, defined code symbols.
     pub stripped: bool,
@@ -361,6 +365,7 @@ impl Image {
             constant_sections: Vec::new(),
             arm_be8: false,
             float_abi: vlk_base::target::FloatAbi::default(),
+            mips_nan2008: false,
             byte_order: match isa {
                 Isa::I386
                 | Isa::X86_64

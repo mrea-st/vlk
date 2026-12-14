@@ -230,6 +230,10 @@ pub fn load(
             && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                 if e_flags.contains(object::elf::EF_ARM_BE8)),
         float_abi: float_abi::of(&file),
+        mips_nan2008: matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64)
+            && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
+                if e_flags.contains(object::elf::EF_MIPS_NAN2008)
+                    || matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000)),
         entry,
         stripped,
         bytes: match relocated {
