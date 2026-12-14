@@ -1,4 +1,4 @@
-# 36440 functions, 405613 compared runs
+# 36440 functions, 405620 compared runs
 # runs left unfinished:
 #   cache maintenance requires external memory state (Go): 3
 #   exclusive access requires an external memory monitor (Go): 1299
@@ -10,4 +10,4 @@
 #   switch without a matching case (Rust): 329
 #   unsupported instruction (C and C++): 1548
 #   unsupported instruction (Go): 84
-#   unsupported instruction (Rust): 31
+#   unsupported instruction (Rust): 24

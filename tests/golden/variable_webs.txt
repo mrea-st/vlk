@@ -2,7 +2,7 @@
 C/C++ debug: 1521 -> 0; 5491; 0; 0
 C/C++ stripped: 488 -> 0; 2355; 0; 0
 Go: 21291 -> 0; 95295; 771; 2
-Rust: 14406 -> 0; 94577; 1091; 189
+Rust: 14408 -> 0; 94545; 1091; 189
 # alt.o | C/C++ stripped: 1 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -334,7 +334,7 @@ Rust: 14406 -> 0; 94577; 1091; 189
 # compilers/memory.gcc15.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/memory.gcc16.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/rust_probe.rust1.100 | Rust: 1341 -> 0; 8422; 94; 0
-# compilers/rust_probe.rust1.66 | Rust: 921 -> 0; 7500; 91; 0
+# compilers/rust_probe.rust1.66 | Rust: 923 -> 0; 7468; 91; 0
 # compilers/rust_probe.rust1.75 | Rust: 1096 -> 0; 8564; 102; 0
 # compilers/rust_probe.rust1.83 | Rust: 1361 -> 0; 9223; 91; 0
 # compilers/rust_probe.rust1.92 | Rust: 1414 -> 0; 9649; 100; 0
