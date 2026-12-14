@@ -31,8 +31,6 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   SHARDS: 16
-  # The commit CI checked, or the one a run started by hand is on.
-  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
   # A run started by hand checks again what earlier checks left undecided, or
   # everything but that: the run to measure the checks without changing them.
   RETRY: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.again == 'undecided') && '1' || '' }}
@@ -40,8 +38,13 @@ env:
 
 jobs:
   build:
-    # A CI run a newer push cancelled checked nothing to validate.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    # Only CI runs of pushes to main start a run, and the run checks main as it
+    # is now, never the commit of the event: CI also runs on pull requests, whose
+    # code must not run here. A CI run a newer push cancelled checked nothing.
+    if: >
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -49,8 +52,6 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ env.COMMIT }}
       - uses: ./.github/actions/reference
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -76,8 +77,6 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ env.COMMIT }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: validate-runner
@@ -102,7 +101,7 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/validate-kept
-          key: validate-kept-${{ matrix.shard }}-${{ env.COMMIT }}
+          key: validate-kept-${{ matrix.shard }}-${{ github.sha }}
           restore-keys: validate-kept-${{ matrix.shard }}-
       - if: env.FRESH
         run: mkdir -p target && find target -name '*.jsonl' ! -name 'undecided-*' -delete
@@ -120,7 +119,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/validate-kept
-          key: validate-kept-${{ matrix.shard }}-${{ env.COMMIT }}
+          key: validate-kept-${{ matrix.shard }}-${{ github.sha }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
