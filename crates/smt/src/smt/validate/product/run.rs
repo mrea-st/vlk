@@ -1050,47 +1050,130 @@ fn assign_stretch<'a>(
 /// undefined values, when it is `new` otherwise once the registers earlier statements
 /// set to defined values are replaced by those values: copies a pass propagated. A
 /// register `new` reads stays, and so does one holding an undefined value.
-fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Option<Vec<u16>> {
-    fn substitute(expr: &mut Expr, values: &BTreeMap<u16, Expr>) {
-        if let Expr::Reg { index, width: 64 } = expr
-            && let Some(value) = values.get(index)
-        {
-            *expr = value.clone();
-            return;
+///
+/// A register is followed to its value only where `new` has something other than a
+/// register in its place, so the cost follows `new` and never the full expansion,
+/// which grows exponentially along a chain of reused registers.
+pub(super) fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Option<Vec<u16>> {
+    /// A register's value, read in the registers' values when it was set, with the
+    /// registers it reads once those are replaced in turn.
+    struct Binding<'a> {
+        value: &'a Expr,
+        values: Rc<Values<'a>>,
+        reads: Rc<BTreeSet<u16>>,
+    }
+    type Values<'a> = BTreeMap<u16, Rc<Binding<'a>>>;
+    fn reads(expr: &Expr, values: &Values, out: &mut BTreeSet<u16>) {
+        if let Expr::Reg { index, width } = expr {
+            match values.get(index) {
+                Some(binding) if *width == 64 => out.extend(binding.reads.iter()),
+                _ => {
+                    out.insert(*index);
+                }
+            }
         }
-        for child in vlk_ir::ir::visit::children_mut(expr) {
-            substitute(child, values);
+        for child in vlk_ir::ir::visit::children(expr) {
+            reads(child, values, out);
         }
     }
+    fn matched<'a>(
+        mut old: &'a Expr,
+        mut values: &Values<'a>,
+        new: &Expr,
+        holes: &mut Vec<u16>,
+    ) -> bool {
+        while let Expr::Reg { index, width: 64 } = old
+            && let Some(binding) = values.get(index)
+        {
+            old = binding.value;
+            values = &binding.values;
+        }
+        if matches!(
+            new,
+            Expr::Apply {
+                op: vlk_ir::ir::Operation::Undefined,
+                ..
+            }
+        ) {
+            let Expr::Reg { index, width: 64 } = old else {
+                return false;
+            };
+            holes.push(*index);
+            return true;
+        }
+        let (old_children, new_children) = (
+            vlk_ir::ir::visit::children(old),
+            vlk_ir::ir::visit::children(new),
+        );
+        same_node(old, new)
+            && old_children.len() == new_children.len()
+            && old_children
+                .into_iter()
+                .zip(new_children)
+                .all(|(old, new)| matched(old, values, new, holes))
+    }
+    let Stmt::Assign { value: last, .. } = old.get(position)? else {
+        return None;
+    };
     let mut kept = BTreeSet::new();
     registers_read(new, &mut kept);
-    let mut values: BTreeMap<u16, Expr> = BTreeMap::new();
-    let mut expanded = None;
-    for stmt in &old[..=position] {
+    let mut values: Rc<Values> = Rc::default();
+    for stmt in &old[..position] {
         let Stmt::Assign { dest, value, .. } = stmt else {
             continue;
         };
-        let mut value = value.clone();
-        substitute(&mut value, &values);
-        values.remove(&dest.index);
-        values.retain(|_, value| vlk_ir::ir::visit::count_register(value, dest.index) == 0);
-        if dest.width == 64 && !kept.contains(&dest.index) && undefined_count(&value) == 0 {
-            values.insert(dest.index, value.clone());
+        let mut read = BTreeSet::new();
+        reads(value, &values, &mut read);
+        let mut next = (*values).clone();
+        next.remove(&dest.index);
+        next.retain(|_, binding| !binding.reads.contains(&dest.index));
+        if dest.width == 64 && !kept.contains(&dest.index) && undefined_count(value) == 0 {
+            next.insert(
+                dest.index,
+                Rc::new(Binding {
+                    value,
+                    values: Rc::clone(&values),
+                    reads: Rc::new(read),
+                }),
+            );
         }
-        expanded = Some(value);
+        values = Rc::new(next);
     }
-    let expanded = expanded?;
     let mut holes = Vec::new();
-    if !filled(&expanded, new, &mut holes) || holes.is_empty() {
-        return None;
+    (matched(last, &values, new, &mut holes) && !holes.is_empty()).then_some(holes)
+}
+
+/// Whether `a` and `b` are the same apart from their children.
+fn same_node(a: &Expr, b: &Expr) -> bool {
+    match (a, b) {
+        (Expr::Reg { .. }, Expr::Reg { .. }) | (Expr::Const(_), Expr::Const(_)) => a == b,
+        (Expr::Bin { op: a, .. }, Expr::Bin { op: b, .. }) => a == b,
+        (
+            Expr::Load {
+                width: a,
+                signed: a_signed,
+                ..
+            },
+            Expr::Load {
+                width: b,
+                signed: b_signed,
+                ..
+            },
+        ) => a == b && a_signed == b_signed,
+        (Expr::SignExtend { width: a, .. }, Expr::SignExtend { width: b, .. }) => a == b,
+        (Expr::Select { cond: a, .. }, Expr::Select { cond: b, .. }) => a == b,
+        (
+            Expr::Apply {
+                op: a,
+                args: a_args,
+            },
+            Expr::Apply {
+                op: b,
+                args: b_args,
+            },
+        ) => a == b && a_args.len() == b_args.len(),
+        _ => false,
     }
-    holes
-        .into_iter()
-        .map(|hole| match hole {
-            Expr::Reg { index, width: 64 } => Some(*index),
-            _ => None,
-        })
-        .collect()
 }
 
 /// How many undefined values `expr` applies before `part`, one of its
@@ -1137,18 +1220,11 @@ fn filled<'a>(old: &'a Expr, new: &Expr, holes: &mut Vec<&'a Expr>) -> bool {
     if old == new {
         return undefined_count(new) == 0;
     }
-    let bare = |expr: &Expr| {
-        let mut bare = expr.clone();
-        for child in vlk_ir::ir::visit::children_mut(&mut bare) {
-            *child = Expr::Const(0);
-        }
-        bare
-    };
     let (old_children, new_children) = (
         vlk_ir::ir::visit::children(old),
         vlk_ir::ir::visit::children(new),
     );
-    bare(old) == bare(new)
+    same_node(old, new)
         && old_children.len() == new_children.len()
         && old_children
             .into_iter()

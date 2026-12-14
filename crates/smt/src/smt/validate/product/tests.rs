@@ -3216,6 +3216,91 @@ fn a_run_judges_no_equation_that_applies_an_undefined_value() {
 }
 
 #[test]
+fn copies_are_followed_into_undefined_values_without_expanding_unread_values() {
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let load = || Expr::Load {
+        addr: Box::new(Expr::Const(0x5000)),
+        width: 8,
+        signed: false,
+    };
+    // A register doubled again and again would expand to 2^64 nodes.
+    let doubled = || {
+        let mut stmts = vec![assign(20, load())];
+        stmts.extend((0..64).map(|_| assign(20, raw_bin(BinOp::Add, r(20), r(20)))));
+        stmts
+    };
+    let mut old = doubled();
+    old.extend([
+        assign(10, r(3)),
+        assign(1, raw_bin(BinOp::And, r(10), r(4))),
+    ]);
+    let new = raw_bin(BinOp::And, undefined(), r(4));
+    assert_eq!(
+        run::through_copies(&old, old.len() - 1, &new),
+        Some(vec![3])
+    );
+
+    // Each value of a register assigned again is read as it was then.
+    let mut old = vec![assign(20, load())];
+    old.extend((0..64).map(|_| assign(20, plus(20, 1))));
+    old.push(assign(1, raw_bin(BinOp::Or, r(20), r(3))));
+    let mut expanded = load();
+    for _ in 0..64 {
+        expanded = raw_bin(BinOp::Add, expanded, Expr::Const(1));
+    }
+    let new = raw_bin(BinOp::Or, expanded, undefined());
+    assert_eq!(
+        run::through_copies(&old, old.len() - 1, &new),
+        Some(vec![3])
+    );
+    let new = raw_bin(BinOp::Or, plus(20, 1), undefined());
+    assert_eq!(run::through_copies(&old, old.len() - 1, &new), None);
+
+    // A copy of a register assigned since stays a register, and so does a value
+    // computed from it.
+    let copied = |reassigned: bool| {
+        let mut old = vec![assign(10, r(3)), assign(11, plus(10, 1))];
+        if reassigned {
+            old.push(assign(3, load()));
+        }
+        old.push(assign(1, raw_bin(BinOp::And, r(11), r(4))));
+        run::through_copies(&old, old.len() - 1, &raw_bin(BinOp::And, undefined(), r(4)))
+    };
+    assert_eq!(copied(true), Some(vec![11]));
+    assert_eq!(copied(false), None);
+
+    // The whole check of a block with such a register proves the rewrite.
+    let propagated = |source: Expr| {
+        let stored = |stmts: Vec<Stmt>| {
+            let mut all = doubled();
+            all.extend(stmts);
+            all.extend([
+                store(Expr::Const(0x4000), r(12)),
+                store(Expr::Const(0x4008), r(20)),
+                ret(Expr::Const(0)),
+            ]);
+            all
+        };
+        verdict(
+            vec![block(
+                0,
+                stored(vec![
+                    assign(10, source),
+                    assign(11, raw_bin(BinOp::And, r(3), r(10))),
+                    assign(12, r(11)),
+                ]),
+            )],
+            vec![block(
+                0,
+                stored(vec![assign(12, raw_bin(BinOp::And, r(3), undefined()))]),
+            )],
+        )
+    };
+    assert_eq!(propagated(undefined()), Verdict::Proved);
+    assert!(not_proved(&propagated(r(5))));
+}
+
+#[test]
 fn undefined_bits_handed_on_may_be_anything() {
     let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
     // A byte written over a register left undefined on one path, defined
