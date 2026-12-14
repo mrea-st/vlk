@@ -1355,7 +1355,7 @@ pub(crate) fn apply_dwarf_types(
     }
     // A PowerPC float register holds a float argument or result as a
     // double, which is what the code reads.
-    if ir.isa.powerpc() {
+    if ir.isa.powerpc() && ir.float_abi.in_registers(4) {
         let promoted = |ty: &mut CType| {
             if ty.precision() == Some(vlk_types::types::Precision::Single) {
                 *ty = CType::Named("double".to_owned());

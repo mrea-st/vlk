@@ -113,6 +113,12 @@ fn soft_float_code_prints_the_float_operations_it_calls_for() {
         ("riscv32-linux-gnu", &["-march=rv32imac", "-mabi=ilp32"][..]),
         ("armv7-linux-gnueabi", &["-mfloat-abi=soft", "-marm"]),
         ("armv7-linux-gnueabi", &["-mfloat-abi=soft", "-mthumb"]),
+        ("riscv64-linux-gnu", &["-march=rv64imac", "-mabi=lp64"]),
+        ("mipsel-linux-gnu", &["-msoft-float"]),
+        ("mips-linux-gnu", &["-msoft-float", "-fpic"]),
+        ("mips64el-linux-gnuabi64", &["-msoft-float"]),
+        ("mips64-linux-gnuabi64", &["-msoft-float", "-fpic"]),
+        ("powerpc-linux-gnu", &["-msoft-float"]),
     ] {
         for level in ["-O0", "-O2"] {
             let tag = format!("{target}{}{level}", flags.join(""));

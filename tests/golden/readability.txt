@@ -1083,7 +1083,7 @@ powerpc/divmod_a64.O2.nodebug.elf: 124 lines, 7 prelude lines, 16 variables, 23 
 powerpc/divmod_x64.O0.elf: 136 lines, 7 prelude lines, 53 variables, 39 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/divmod_x64.O2.elf: 130 lines, 7 prelude lines, 46 variables, 39 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/divmod_x64.O2.nodebug.elf: 94 lines, 7 prelude lines, 14 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
-powerpc/float.O0.elf: 47 lines, 15 prelude lines, 9 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
+powerpc/float.O0.elf: 46 lines, 15 prelude lines, 9 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/float.O2.elf: 45 lines, 14 prelude lines, 7 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/float.O2.nodebug.elf: 45 lines, 14 prelude lines, 7 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls
 powerpc/frame_bounds.O0.elf: 43 lines, 3 prelude lines, 13 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls

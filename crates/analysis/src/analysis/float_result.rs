@@ -42,7 +42,8 @@ pub(super) fn float_result(
 }
 
 /// On MIPS a compiler may write the integer return register after the float result,
-/// so there a caller reading the float register after the call decides it.
+/// so there a caller reading the float register after the call decides it. A float
+/// the ABI has no register for is returned as integer bits.
 pub(super) fn float_result_of(
     blocks: &[Block],
     program: &Program,
@@ -55,7 +56,11 @@ pub(super) fn float_result_of(
             .float_readers
             .get_or_init(|| float_readers(program))
             .contains(&addr);
-    float_result_read(blocks, image, callee_float, read)
+    float_result_read(blocks, image, callee_float, read).filter(|precision| {
+        image
+            .float_abi
+            .in_registers(u64::from(precision.bits() / 8))
+    })
 }
 
 pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {

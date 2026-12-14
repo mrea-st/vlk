@@ -1098,13 +1098,29 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
     let prototype = imported
         .then(|| vlk_prototypes::prototypes::for_image(name, image))
         .flatten();
+    // Where the float ABI has no register for a float, its bits go in an
+    // integer register.
+    let in_float_register = |ty: &&vlk_types::types::CType| {
+        ty.is_sse_float()
+            && ty.precision().is_none_or(|precision| {
+                image
+                    .float_abi
+                    .in_registers(u64::from(precision.bits() / 8))
+            })
+    };
     Summary {
-        arity: prototype.map(vlk_prototypes::prototypes::Prototype::fixed),
+        arity: prototype.map(|prototype| {
+            prototype
+                .params
+                .iter()
+                .filter(|ty| !in_float_register(ty))
+                .count()
+        }),
         // A variadic function may read floating-point arguments its format
         // string asks for.
         floats: prototype
             .filter(|prototype| !prototype.variadic)
-            .map(vlk_prototypes::prototypes::Prototype::floats),
+            .map(|prototype| prototype.params.iter().filter(in_float_register).count()),
         inputs: None,
         noreturn,
         stack: 0,
@@ -1113,6 +1129,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         indirect_result: false,
         narrow_return: prototype.is_some_and(vlk_prototypes::prototypes::Prototype::narrow_return),
         float_return: prototype
+            .filter(|prototype| in_float_register(&&prototype.ret))
             .and_then(|prototype| prototype.ret.precision())
             .map_or(0, |precision| precision.bits() / 8),
         clobbers: None,

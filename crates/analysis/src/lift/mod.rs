@@ -190,10 +190,7 @@ pub fn lift_with(
             for block in &mut blocks {
                 let mut statements = Vec::new();
                 for mut stmt in std::mem::take(&mut block.stmts) {
-                    let target = match &stmt {
-                        Stmt::Call { target, .. } => *target,
-                        _ => None,
-                    };
+                    let target = called(image, &stmt);
                     let pair = pairs32::call(program, target, &mut stmt);
                     soft_float::lower(image, target, &mut stmt);
                     let word_remainder = pairs32::word_remainder(image, target, &mut stmt);
@@ -229,6 +226,23 @@ pub fn lift_with(
         }
         blocks
     })
+}
+
+/// The function a call reaches: its target, or for a call through the
+/// entry of an import, the entry, which stands for what it names.
+pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u64> {
+    match stmt {
+        Stmt::Call {
+            target: None,
+            through: Some(Expr::Load { addr: slot, .. }),
+            ..
+        } => match slot.as_ref() {
+            Expr::Const(slot) if image.imports.contains_key(slot) => Some(*slot),
+            _ => None,
+        },
+        Stmt::Call { target, .. } => *target,
+        _ => None,
+    }
 }
 
 /// Every convention lets a call change the zmm bits above ymm, zmm16 to zmm31 and the

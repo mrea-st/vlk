@@ -223,20 +223,22 @@ fn rejoin(expr: &mut Expr, words: &FxHashMap<u16, (Half, Expr)>) {
 /// their accesses: adjacent stores of the halves of one value join, then of
 /// constant words where the function also stores the 64-bit value, then
 /// loads of the two words of one value. The printed
-/// C reads memory in its host's byte order, so on a big-endian target a wide
-/// access among narrow ones to the same bytes would read them differently
-/// there.
+/// C reads memory in its host's byte order, so on a big-endian target, where
+/// the high word comes first, only words on the stack join: the printed C
+/// keeps the frame in variables, while elsewhere a wide access among narrow
+/// ones to the same bytes would read them differently.
 pub fn join_words(ir: &mut FunctionIr) -> bool {
     crate::passes::checked("passes::simplify::join_words", ir, |ir| {
-        if ir.big_endian {
-            return false;
-        }
-        let loads = word_loads(ir);
+        let layout = Layout {
+            big: ir.big_endian,
+            stack: vlk_arch::arch::stack_pointer(ir.isa),
+        };
+        let loads = word_loads(ir, layout);
         let mut wide = FxHashSet::default();
         let mut joined = false;
         for _ in 0..2 {
             for block in &mut ir.blocks {
-                joined |= join_stores(block, &wide, &loads);
+                joined |= join_stores(block, &wide, &loads, layout);
             }
             wide = ir
                 .blocks
@@ -252,12 +254,34 @@ pub fn join_words(ir: &mut FunctionIr) -> bool {
         for block in &mut ir.blocks {
             for stmt in &mut block.stmts {
                 for operand in stmt.operands_mut() {
-                    join_loads(operand, &stores);
+                    join_loads(operand, &stores, layout);
                 }
             }
         }
         joined
     })
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    big: bool,
+    stack: u16,
+}
+
+impl Layout {
+    /// The address of the 64-bit value whose low word is at `low` and high
+    /// word at `high`, where the two are its words.
+    fn whole<'a>(self, low: &'a Expr, high: &'a Expr) -> Option<&'a Expr> {
+        let ((base, offset), (next, next_offset)) = (split_offset(low), split_offset(high));
+        if base != next {
+            return None;
+        }
+        if !self.big {
+            return (next_offset.wrapping_sub(offset) == 4).then_some(low);
+        }
+        let stack = matches!(base, Expr::Reg { index, .. } if *index == self.stack);
+        (stack && offset.wrapping_sub(next_offset) == 4).then_some(high)
+    }
 }
 
 enum Word {
@@ -300,6 +324,7 @@ fn join_stores(
     block: &mut vlk_ir::ir::Block,
     wide: &FxHashSet<Expr>,
     word_loads: &FxHashSet<Expr>,
+    layout: Layout,
 ) -> bool {
     let mut words = FxHashMap::default();
     let mut previous: Option<(Word, Expr)> = None;
@@ -320,22 +345,23 @@ fn join_stores(
                     {
                         whole.clone()
                     }
-                    (Word::Const(low), Word::Const(high)) if wide.contains(low_addr) => {
+                    (Word::Const(low), Word::Const(high))
+                        if layout
+                            .whole(low_addr, high_addr)
+                            .is_some_and(|whole| wide.contains(whole)) =>
+                    {
                         Expr::Const(low | high << 32)
                     }
                     _ => return None,
                 };
-                let ((base, offset), (next, next_offset)) =
-                    (split_offset(low_addr), split_offset(high_addr));
-                (base == next
-                    && next_offset.wrapping_sub(offset) == 4
-                    && !word_loads.contains(low_addr)
-                    && !word_loads.contains(high_addr))
-                .then(|| Stmt::Store {
-                    at: *at,
-                    addr: low_addr.clone(),
-                    value,
-                    width: 8,
+                let whole = layout.whole(low_addr, high_addr)?;
+                (!word_loads.contains(low_addr) && !word_loads.contains(high_addr)).then(|| {
+                    Stmt::Store {
+                        at: *at,
+                        addr: whole.clone(),
+                        value,
+                        width: 8,
+                    }
                 })
             },
         );
@@ -370,14 +396,14 @@ fn word_stores(ir: &FunctionIr) -> FxHashSet<Expr> {
 
 /// A load of words that the function stores one at a time stays one load
 /// per word, the shape of those stores.
-fn join_loads(expr: &mut Expr, word_stores: &FxHashSet<Expr>) {
+fn join_loads(expr: &mut Expr, word_stores: &FxHashSet<Expr>, layout: Layout) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
-        join_loads(child, word_stores);
+        join_loads(child, word_stores, layout);
     }
-    if let Some((low, _)) = loaded_words(expr)
-        .filter(|(low, high)| !word_stores.contains(low) && !word_stores.contains(high))
+    if let Some((_, _, whole)) = loaded_words(expr, layout)
+        .filter(|(low, high, _)| !word_stores.contains(low) && !word_stores.contains(high))
     {
-        let addr = Box::new(low.clone());
+        let addr = Box::new(whole.clone());
         *expr = Expr::Load {
             addr,
             width: 8,
@@ -387,8 +413,8 @@ fn join_loads(expr: &mut Expr, word_stores: &FxHashSet<Expr>) {
 }
 
 /// The addresses of the low and high word that `expr` loads as one 64-bit
-/// value.
-fn loaded_words(expr: &Expr) -> Option<(&Expr, &Expr)> {
+/// value, and of the value.
+fn loaded_words(expr: &Expr, layout: Layout) -> Option<(&Expr, &Expr, &Expr)> {
     let Some((
         Expr::Load {
             addr: low,
@@ -404,30 +430,31 @@ fn loaded_words(expr: &Expr) -> Option<(&Expr, &Expr)> {
     else {
         return None;
     };
-    let ((base, offset), (next, next_offset)) = (split_offset(low), split_offset(high));
-    (base == next && next_offset.wrapping_sub(offset) == 4).then_some((low, high))
+    layout
+        .whole(low, high)
+        .map(|whole| (low.as_ref(), high.as_ref(), whole))
 }
 
 /// The addresses that the function loads single words from, apart from the
 /// loads of the two words of one value.
-fn word_loads(ir: &FunctionIr) -> FxHashSet<Expr> {
-    fn visit(expr: &Expr, loads: &mut FxHashSet<Expr>) {
-        if let Some((low, high)) = loaded_words(expr) {
-            visit(low, loads);
-            visit(high, loads);
+fn word_loads(ir: &FunctionIr, layout: Layout) -> FxHashSet<Expr> {
+    fn visit(expr: &Expr, loads: &mut FxHashSet<Expr>, layout: Layout) {
+        if let Some((low, high, _)) = loaded_words(expr, layout) {
+            visit(low, loads, layout);
+            visit(high, loads, layout);
             return;
         }
         if let Expr::Load { addr, width: 4, .. } = expr {
             loads.insert(addr.as_ref().clone());
         }
         for child in vlk_ir::ir::visit::children(expr) {
-            visit(child, loads);
+            visit(child, loads, layout);
         }
     }
     let mut loads = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for operand in stmt.operands() {
-            visit(operand, &mut loads);
+            visit(operand, &mut loads, layout);
         }
     }
     loads

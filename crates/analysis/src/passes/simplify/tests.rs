@@ -282,11 +282,11 @@ fn folds_constant_register_uses() {
     assert!(rendered.contains("ret #0x55555556"), "{rendered}");
 }
 
-fn word_load(offset: u64) -> Expr {
+fn word_load_from(base: u16, offset: u64) -> Expr {
     Expr::Load {
         addr: Box::new(Expr::bin(
             BinOp::Add,
-            Expr::reg(13, 64),
+            Expr::reg(base, 64),
             Expr::Const(offset),
         )),
         width: 4,
@@ -298,18 +298,23 @@ fn joined_words(low: Expr, high: Expr) -> Expr {
     Expr::bin(BinOp::Or, low, Expr::bin(BinOp::Shl, high, Expr::Const(32)))
 }
 
+/// A big-endian target holds the high word first; there only words on the
+/// stack, which the printed C keeps in variables, join.
 #[test]
-fn loads_of_adjacent_words_become_one_load_on_a_little_endian_target() {
-    for (low, high, big_endian, joined) in [
-        (8, 12, false, true),
-        (8, 16, false, false),
-        (12, 8, false, false),
-        (8, 12, true, false),
+fn loads_of_adjacent_words_become_one_load_in_the_target_byte_order() {
+    for (base, low, high, big_endian, joined) in [
+        (13, 8, 12, false, true),
+        (13, 8, 16, false, false),
+        (13, 12, 8, false, false),
+        (4, 8, 12, false, true),
+        (13, 8, 12, true, false),
+        (13, 12, 8, true, true),
+        (4, 12, 8, true, false),
     ] {
         let mut ir = FunctionIr::single_block(
             Isa::Arm32,
             vec![Stmt::Ret {
-                value: joined_words(word_load(low), word_load(high)),
+                value: joined_words(word_load_from(base, low), word_load_from(base, high)),
                 at: None,
             }],
         );
@@ -317,12 +322,12 @@ fn loads_of_adjacent_words_become_one_load_on_a_little_endian_target() {
         super::join_words(&mut ir);
         let expected = if joined {
             Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::Const(8))),
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8))),
                 width: 8,
                 signed: false,
             }
         } else {
-            joined_words(word_load(low), word_load(high))
+            joined_words(word_load_from(base, low), word_load_from(base, high))
         };
         assert!(
             matches!(&ir.blocks[0].stmts[0], Stmt::Ret { value, .. } if *value == expected),
@@ -374,6 +379,11 @@ fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
             vec![store(8, Expr::reg(4, 64)), store(12, Expr::reg(1, 32))],
             true,
             false,
+        ),
+        (
+            vec![store(12, Expr::reg(4, 64)), store(8, Expr::reg(1, 32))],
+            true,
+            true,
         ),
         (
             vec![store(8, Expr::Const(0)), store(12, Expr::Const(0))],

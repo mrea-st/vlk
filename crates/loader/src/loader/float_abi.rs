@@ -3,7 +3,9 @@ use vlk_base::target::FloatAbi;
 
 /// The float ABI an ELF file records: RISC-V in its header flags, ARM in
 /// its header flags or build attributes, MIPS in its ABI flags or GNU
-/// attributes, PowerPC in its GNU attributes.
+/// attributes, PowerPC in its GNU attributes. Where MIPS or PowerPC
+/// records none, a file that calls the helpers doing float arithmetic in
+/// software has no float registers to pass floats in.
 pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
     let object::FileFlags::Elf { e_flags, .. } = file.flags() else {
         return FloatAbi::Double;
@@ -47,6 +49,7 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
             match recorded {
                 Some(3) => FloatAbi::Soft,
                 Some(2) => FloatAbi::Single,
+                None if calls_arithmetic_helpers(file) => FloatAbi::Soft,
                 _ => FloatAbi::Double,
             }
         }
@@ -54,11 +57,34 @@ pub(super) fn of(file: &ObjFile<'_>) -> FloatAbi {
             match attribute("gnu", TAG_GNU_ABI_FP).map(|abi| abi & 3) {
                 Some(2) => FloatAbi::Soft,
                 Some(3) => FloatAbi::Single,
+                None if calls_arithmetic_helpers(file) => FloatAbi::Soft,
                 _ => FloatAbi::Double,
             }
         }
         _ => FloatAbi::Double,
     }
+}
+
+/// Whether the file names a helper that adds, subtracts, multiplies or
+/// divides floats, which code built for a float unit does with its own
+/// instructions.
+fn calls_arithmetic_helpers(file: &ObjFile<'_>) -> bool {
+    use object::read::ObjectSymbol;
+    file.symbols().chain(file.dynamic_symbols()).any(|symbol| {
+        symbol.name().is_ok_and(|name| {
+            matches!(
+                name,
+                "__addsf3"
+                    | "__subsf3"
+                    | "__mulsf3"
+                    | "__divsf3"
+                    | "__adddf3"
+                    | "__subdf3"
+                    | "__muldf3"
+                    | "__divdf3"
+            )
+        })
+    })
 }
 
 const TAG_ABI_VFP_ARGS: u64 = 28;

@@ -583,7 +583,15 @@ fn render_with(
         local_aggregates: super::aggregates::layouts(&locals.declarations),
         local_views: locals.views,
         local_pointer_types: local_pointer_types(&locals.declarations),
-        local_floats: local_floats(&locals.declarations),
+        local_floats: local_floats(&locals.declarations)
+            .into_iter()
+            .chain(ir.stack_params.iter().filter_map(|param| {
+                param
+                    .ty
+                    .precision()
+                    .map(|precision| (param.name.clone(), precision))
+            }))
+            .collect(),
         signed_locals: signed_locals(&locals.declarations),
         local_element_types: local_element_types(&locals.declarations),
         local_scaled: scaled_locals(&locals.declarations),

@@ -40,6 +40,27 @@ pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<C
     Some(types)
 }
 
+/// The name of the function at `address`, or of the symbol whose import
+/// entry it is, and whether another module defines it.
+pub(crate) fn callee_name(image: &Image, address: u64) -> Option<(&str, bool)> {
+    match image.functions.get(&address) {
+        Some(function) => function
+            .name
+            .as_deref()
+            .map(|name| (name, function.sources.contains(&NameSource::Plt))),
+        None => image
+            .imports
+            .get(&address)
+            .filter(|_| {
+                image
+                    .import_addends
+                    .get(&address)
+                    .is_none_or(|addend| *addend == 0)
+            })
+            .map(|name| (name.as_str(), true)),
+    }
+}
+
 pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
     if !vlk_arch::arch::register_pairs(image.isa) {
         return None;
@@ -62,13 +83,10 @@ pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>,
         }
         return None;
     }
-    let Some(function) = image.functions.get(&address) else {
+    let Some((name, outside)) = callee_name(image, address) else {
         return None;
     };
-    let Some(name) = function.name.as_deref() else {
-        return None;
-    };
-    let prototype = if function.sources.contains(&NameSource::Plt) {
+    let prototype = if outside {
         vlk_prototypes::prototypes::for_image(name, image)
             .or_else(|| vlk_prototypes::prototypes::runtime(name))
     } else {
@@ -493,8 +511,8 @@ pub(super) fn word_remainder(image: &Image, target: Option<u64>, stmt: &mut Stmt
         return false;
     }
     let name = target
-        .and_then(|target| image.functions.get(&target))
-        .and_then(|function| function.name.as_deref());
+        .and_then(|target| callee_name(image, target))
+        .map(|(name, _)| name);
     if !matches!(name, Some("__aeabi_idivmod" | "__aeabi_uidivmod")) {
         return false;
     }
@@ -555,11 +573,7 @@ pub(super) fn remainder_arguments(
     stmt: &mut Stmt,
 ) -> Option<[Stmt; 2]> {
     let Some(target) = target else { return None };
-    let Some(name) = image
-        .functions
-        .get(&target)
-        .and_then(|function| function.name.as_deref())
-    else {
+    let Some((name, _)) = callee_name(image, target) else {
         return None;
     };
     if !matches!(

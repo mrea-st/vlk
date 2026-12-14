@@ -89,8 +89,8 @@ f44c56e849f58fabd1ca2428cc826eda08ce4e18371382d815883daa6944c426  crates/analysi
 48dde1ed3e23e9cfddc5aa100db8a2602bb0c674c04123588deea39cef32e1fb  crates/analysis/src/passes/simplify.rs	fn cancel_round_trip(
 58cbb122b62881ae7f95d812278b43c394915d1a5181f59728e8d42aa3e29ac3  crates/analysis/src/passes/simplify.rs	fn counted_bits(
 b9320c1e509ddbf86f93329b2c5fb4662a990ccfee5b9145ff6631a99436f589  crates/analysis/src/passes/simplify.rs	fn fold_offsets(
-dcd4fe83e7dac347408ee5b4e4c58470ec8a6950e0e55077f57486f5d36903f4  crates/analysis/src/passes/simplify.rs	fn join_loads(
-b70890f24014457bd2df6344b8c4c3138aa595687dceb570e78eb799e95d0209  crates/analysis/src/passes/simplify.rs	fn join_stores(
+ff9cfacbd7d97d23a5acb00e869dacf8fb3d40eddc4d276a7d0e68673f2b2508  crates/analysis/src/passes/simplify.rs	fn join_loads(
+37c416d56a8d62be6e78d35210a0ff1bb68eb485a8eaea61f6614f532c53a06c  crates/analysis/src/passes/simplify.rs	fn join_stores(
 44397586d803cd1b23b6779c60764164adca75b206eb5a4de659ea85deffee6b  crates/analysis/src/passes/simplify.rs	fn joined_words(
 1ac730240514ca620d2262399770256ef6743ad005159d06d5d83f8ac1a315d5  crates/analysis/src/passes/simplify.rs	fn low32(
 25ffe570500d18feb54c134b3381bdb5cc9609a3ba968796de77f0b1cc38c688  crates/analysis/src/passes/simplify.rs	fn magic_divisor(

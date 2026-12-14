@@ -672,6 +672,9 @@ fn cleanup_before_split(
         return Err(error);
     }
     let changes = passes::optimize(ir, has_jump_tables);
+    passes::checked("analysis::lower_soft_float_calls", ir, |ir| {
+        crate::lift::soft_float::lower_calls(ir, &program.image);
+    });
     passes::checked("analysis::constant_spills::forward", ir, |ir| {
         constant_spills::forward(ir, program)
     });

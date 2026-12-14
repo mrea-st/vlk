@@ -185,7 +185,7 @@ impl Printed {
     pub(crate) fn within(&self, parent: u8, right: bool) -> Printed {
         let binds = (self.precedence > parent || (self.precedence == parent && !right))
             && !(parent == 9 && self.precedence == 10)
-            && !(matches!(parent, 4..=6) && matches!(self.precedence, 7 | 8));
+            && !(matches!(parent, 4..=8) && matches!(self.precedence, 7 | 8));
         if binds || self.precedence >= 12 {
             self.clone()
         } else {
