@@ -115,10 +115,7 @@ fn lerp @ 0x10010280 (size 56)
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x100102b8 */
 int truncate_to_int(double x) {
-    int64_t local_0; /* [sp-18] */
-
-    local_0 = (uint32_t)vlk_int32_from_double_sat_nan_min(x);
-    return *(uint32_t *)((uint8_t *)&local_0 + 0x4);
+    return vlk_int32_from_double_sat_nan_min(x);
 }
 -- signature
 int (double x)
@@ -127,8 +124,7 @@ int (double x)
 -- ir
 fn truncate_to_int @ 0x100102b8 (size 44)
   blk0 @ 0x100102b8:
-    store64(f.dtos32.sat.nan_min(f1), (sp + #0xffffffffffffffe8))
-    ret load32((sp + #0xffffffffffffffec))
+    ret (f.dtos32.sat.nan_min(f1) & #0xffffffff)
 -- card
 {"addr":"0x100102b8","approxTokens":162,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 

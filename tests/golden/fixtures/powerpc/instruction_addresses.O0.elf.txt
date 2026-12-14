@@ -77,15 +77,13 @@ fn address_store @ 0x100101f8 (size 56)
 /* vlk pseudo-C: address_branch @ 0x10010230 */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     uint32_t local_0; /* [sp-8] */
-    unsigned int value_2; /* [sp-c] */
 
     local_0 = (uintptr_t)pointer;
-    value_2 = value;
-    if ((*((uint8_t *)&value_2 + 0x3) & 0x1) == 0) {
-        *(uint32_t *)(local_0) = value_2 ^ 0x55;
+    if ((value & 0x1) == 0) {
+        *(uint32_t *)(local_0) = value ^ 0x55;
         return *(uint32_t *)(local_0) + 7;
     }
-    *(uint32_t *)(local_0) = value_2 + 3;
+    *(uint32_t *)(local_0) = value + 3;
     return *(uint32_t *)(local_0) + 7;
 }
 -- signature
@@ -97,7 +95,7 @@ fn address_branch @ 0x10010230 (size 104)
   blk0 @ 0x10010230:
     store32(r3, (sp + #0xfffffffffffffff8))
     store32(r4, (sp + #0xfffffffffffffff4))
-    brif ne select eq ((load8((sp + #0xfffffffffffffff7)) & #0xffffffff) & #0x1), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001026c
+    brif ne select eq (r4 & #0x1), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001026c
   blk1 @ 0x10010254:
     br 0x10010258
   blk2 @ 0x10010258:

@@ -442,7 +442,7 @@ fn promote_slots(
                 })
                 .collect();
             for operand in stmt.operands_mut() {
-                super::forward_expr(operand, &pending);
+                super::forward_expr(operand, &pending, false);
             }
             if let Stmt::Store {
                 addr,
@@ -506,7 +506,7 @@ fn forward_value(expr: &mut Expr, pending: &[(u8, Expr, Expr)]) {
             .iter()
             .any(|(stored_width, stored, _)| stored_width == width && stored == addr.as_ref())
     {
-        super::forward_expr(expr, pending);
+        super::forward_expr(expr, pending, false);
         return;
     }
     let original = matches!(

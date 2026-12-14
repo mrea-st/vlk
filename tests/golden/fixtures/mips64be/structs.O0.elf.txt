@@ -87,28 +87,22 @@ fn record_total @ 0x20260 (size 184)
 == 0x20318 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x20318 */
-int64_t point_add(int64_t a0, int64_t a1) {
-    int64_t local_0; /* [sp-20] */
-    int64_t local_1; /* [sp-28] */
-    int64_t local_2; /* [sp-18] */
+int64_t point_add(uint64_t a0, uint64_t a1) {
+    int64_t local_0; /* [sp-18] */
 
-    local_0 = a0;
-    local_1 = a1;
-    *(uint32_t *)&local_2 = (uint32_t)*(int32_t *)&local_0 + *(int32_t *)&local_1;
-    *(uint32_t *)((uint8_t *)&local_2 + 0x4) = (uint32_t)*(int32_t *)((uint8_t *)&local_0 + 0x4) + *(int32_t *)((uint8_t *)&local_1 + 0x4);
-    return local_2;
+    *(uint32_t *)&local_0 = (a0 >> 32) + (a1 >> 32);
+    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = a0 + a1;
+    return local_0;
 }
 -- signature
-int64_t (int64_t a0, int64_t a1)
+int64_t (uint64_t a0, uint64_t a1)
 -- references
 
 -- ir
 fn point_add @ 0x20318 (size 96)
   blk0 @ 0x20318:
-    store64(a0, (sp + #0xffffffffffffffe0))
-    store64(a1, (sp + #0xffffffffffffffd8))
-    store32((load32((sp + #0xffffffffffffffe0))s + load32((sp + #0xffffffffffffffd8))s), (sp + #0xffffffffffffffe8))
-    store32((load32((sp + #0xffffffffffffffe4))s + load32((sp + #0xffffffffffffffdc))s), (sp + #0xffffffffffffffec))
+    store32(((a0 >> #0x20) + (a1 >> #0x20)), (sp + #0xffffffffffffffe8))
+    store32((a0 + a1), (sp + #0xffffffffffffffec))
     ret load64((sp + #0xffffffffffffffe8))
 -- card
 {"addr":"0x20318","approxTokens":240,"blocks":1,"hardReasons":[],"name":"point_add","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}
@@ -158,63 +152,57 @@ fn big_sum @ 0x203d8 (size 84)
 == 0x20430 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x20430 */
-int32_t word_low_byte(uint32_t a0) {
-    int32_t local_0; /* [sp-14] */
-
-    local_0 = (uint64_t)a0 >> 32;
-    return *(uint8_t *)&local_0;
+uint32_t word_low_byte(int32_t a0) {
+    return (uint64_t)(int32_t)((uint64_t)a0 >> 32) >> 24 & 0xff;
 }
 -- signature
-int32_t (uint32_t a0)
+uint32_t (int32_t a0)
 -- references
 
 -- ir
 fn word_low_byte @ 0x20430 (size 56)
   blk0 @ 0x20430:
-    store32((a0 >> #0x20), (sp + #0xffffffffffffffec))
-    ret sext32((load8((sp + #0xffffffffffffffec)) & #0xffffffff))
+    ret ((sext32((a0 >> #0x20)) >> #0x18) & #0xff)
 -- card
 {"addr":"0x20430","approxTokens":180,"blocks":1,"hardReasons":[],"name":"word_low_byte","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x20468 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x20468 */
-int32_t flags_level(uint32_t a0) {
+int32_t flags_level(int32_t a0) {
     uint32_t local_0; /* [sp-14] */
 
     local_0 = (uint64_t)a0 >> 32;
-    int32_t v1 = *(uint8_t *)&local_0;
-    if (v1 >> 7 == 0) {
-        int32_t v6 = *(uint8_t *)&local_0;
-        int32_t v5 = v6 >> 4 & 0x7;
-        return v5;
+    if (((uint64_t)(int32_t)((uint64_t)a0 >> 32) >> 24 & 0xff) >> 7 == 0) {
+        int32_t v2 = *(uint8_t *)&local_0;
+        int32_t v4 = v2 >> 4 & 0x7;
+        return v4;
     }
-    int32_t v7 = *(uint8_t *)&local_0;
-    int32_t v8 = v7 & 0xf;
-    return v8;
+    int32_t v5 = *(uint8_t *)&local_0;
+    int32_t v6 = v5 & 0xf;
+    return v6;
 }
 -- signature
-int32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir
 fn flags_level @ 0x20468 (size 124)
   blk0 @ 0x20468:
     store32((a0 >> #0x20), (sp + #0xffffffffffffffec))
-    v1 = load8((sp + #0xffffffffffffffec))
-    brif eq ((sext32(v1) & #0xffffffff) >> #0x7), #0x0 -> 0x204b0
+    brif eq ((((sext32((a0 >> #0x20)) >> #0x18) & #0xff) >> #0x7) & #0xffffffff), #0x0 -> 0x204b0
   blk1 @ 0x20494:
     br 0x2049c
   blk2 @ 0x2049c:
-    v1 = load8((sp + #0xffffffffffffffec))
-    v5 = (sext32(v1) & #0xf)
+    v2 = load8((sp + #0xffffffffffffffec))
+    v4 = (sext32(v2) & #0xf)
     br 0x204c4
   blk3 @ 0x204b0:
-    v1 = load8((sp + #0xffffffffffffffec))
-    v5 = ((sext32(v1) >> #0x4) & #0x7)
+    v2 = load8((sp + #0xffffffffffffffec))
+    v4 = ((sext32(v2) >> #0x4) & #0x7)
     br 0x204c4
   blk4 @ 0x204c4:
-    ret sext32(v5)
+    ret sext32(v4)
 -- card
 {"addr":"0x20468","approxTokens":240,"blocks":5,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
@@ -222,10 +210,7 @@ fn flags_level @ 0x20468 (size 124)
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x204e8 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    uint32_t local_0; /* [sp-1c] */
-
-    local_0 = mode;
-    *(uint8_t *)(f) = *(uint8_t *)(f) & 0x8f | (*((uint8_t *)&local_0 + 0x3) & 0x7) << 4;
+    *(uint8_t *)(f) = *(uint8_t *)(f) & 0x8f | (mode & 0x7) << 4;
 }
 -- signature
 void (struct flags * f, unsigned int mode)
@@ -234,9 +219,8 @@ void (struct flags * f, unsigned int mode)
 -- ir
 fn flags_set_mode @ 0x204e8 (size 84)
   blk0 @ 0x204e8:
-    store32(a1, (sp + #0xffffffffffffffe4))
-    v2 = a0
-    store8((((load8(v2) & #0xffffffff) & #0x8f) | (((load8((sp + #0xffffffffffffffe7)) & #0xffffffff) & #0x7) << #0x4)), v2)
+    v1 = a0
+    store8((((load8(v1) & #0xffffffff) & #0x8f) | ((a1 & #0x7) << #0x4)), v1)
     ret #0x0
 -- card
 {"addr":"0x204e8","approxTokens":222,"blocks":1,"hardReasons":[],"name":"flags_set_mode","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

@@ -213,11 +213,9 @@ fn flags_level @ 0x10010378 (size 92)
 /* vlk pseudo-C: flags_set_mode @ 0x100103d4 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
     uintptr_t v2;
-    unsigned int mode_2; /* [sp-c] */
 
-    mode_2 = mode;
     v2 = (uint32_t)(uintptr_t)f;
-    *(uint8_t *)(v2) = *((uint8_t *)&mode_2 + 0x3) << 4 & 0x70 | *(uint8_t *)(v2) & 0xffffff8f;
+    *(uint8_t *)(v2) = mode << 4 & 0x70 | *(uint8_t *)(v2) & 0xffffff8f;
 }
 -- signature
 void (struct flags * f, unsigned int mode)
@@ -226,9 +224,8 @@ void (struct flags * f, unsigned int mode)
 -- ir
 fn flags_set_mode @ 0x100103d4 (size 52)
   blk0 @ 0x100103d4:
-    store32(r4, (sp + #0xfffffffffffffff4))
     v2 = r3
-    store8(((((load8((sp + #0xfffffffffffffff7)) & #0xffffffff) << #0x4) & #0x70) | ((load8(v2) & #0xffffffff) & #0xffffff8f)), v2)
+    store8(((((r4 & #0xff) << #0x4) & #0x70) | ((load8(v2) & #0xffffffff) & #0xffffff8f)), v2)
     ret #0x0
 -- card
 {"addr":"0x100103d4","approxTokens":174,"blocks":1,"hardReasons":[],"name":"flags_set_mode","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}

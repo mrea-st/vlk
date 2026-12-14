@@ -73,14 +73,11 @@ fn address_store @ 0x20298 (size 76)
 /* vlk pseudo-C: address_branch @ 0x202e8 */
 /* struct: value +0x0:uint32_t */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
-    int32_t local_0; /* [sp-1c] */
-
-    local_0 = value;
-    if ((*((uint8_t *)&local_0 + 0x3) & 0x1) == 0) {
-        *pointer = local_0 ^ 0x55;
+    if ((value & 0x1) == 0) {
+        *pointer = (int32_t)value ^ 0x55;
         return *pointer + 7;
     }
-    *pointer = (uint32_t)local_0 + 3;
+    *pointer = (uint32_t)(int32_t)value + 3;
     return *pointer + 7;
 }
 -- signature
@@ -92,7 +89,7 @@ fn address_branch @ 0x202e8 (size 140)
   blk0 @ 0x202e8:
     store64(a0, (sp + #0xffffffffffffffe8))
     store32(a1, (sp + #0xffffffffffffffe4))
-    brif eq (sext32((load8((sp + #0xffffffffffffffe7)) & #0xffffffff)) & #0x1), #0x0 -> 0x20334
+    brif eq (a1 & #0x1), #0x0 -> 0x20334
   blk1 @ 0x20314:
     br 0x2031c
   blk2 @ 0x2031c:

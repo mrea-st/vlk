@@ -279,6 +279,16 @@ fn float_cases(case: &mut impl FnMut(&str)) {
     for name in ["xscvsxddp", "xscvuxddp", "xscvsxdsp", "xscvuxdsp"] {
         float(&format!("mtvsrd 1, 3\n{name} 4, 1\n{RESULT}"));
     }
+    // The word conversions leave the high word undefined.
+    for name in ["fctiw", "fctiwz", "fctiwu", "fctiwuz"] {
+        float(&format!("{DOUBLES}{name} 4, 1\nli 5, 48\nstfiwx 4, 1, 5\n"));
+    }
+    for name in ["fctid", "fctidz", "fctidu", "fctiduz"] {
+        float(&format!("{DOUBLES}{name} 4, 1\nstfd 4, 48(1)\n"));
+    }
+    for name in ["fcfid", "fcfidu", "fcfids", "fcfidus"] {
+        float(&format!("mtvsrd 1, 3\n{name} 4, 1\n{RESULT}"));
+    }
     for name in ["lfiwax", "lfiwzx"] {
         float(&format!("li 5, 32\n{name} 4, 1, 5\nstfd 4, 48(1)\n"));
     }

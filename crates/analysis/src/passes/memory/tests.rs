@@ -748,3 +748,54 @@ fn a_slot_is_forwarded_past_a_call_beyond_its_stack_arguments() {
     assert!(!forwarded_past_call(0, 7));
     assert!(forwarded_past_call(8, 7));
 }
+
+#[test]
+fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
+    let part = |shift: u64, mask: u64| {
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Shr, Expr::reg(3, 64), Expr::Const(shift)),
+            Expr::Const(mask),
+        )
+    };
+    for (big_endian, offset, width, signed, expected) in [
+        (true, 4, 4, false, Some(part(0, 0xffff_ffff))),
+        (true, 0, 4, false, Some(part(32, 0xffff_ffff))),
+        (true, 6, 2, false, Some(part(0, 0xffff))),
+        (true, 1, 1, false, Some(part(48, 0xff))),
+        (
+            true,
+            4,
+            4,
+            true,
+            Some(Expr::SignExtend {
+                value: Box::new(part(0, 0xffff_ffff)),
+                width: 4,
+            }),
+        ),
+        (true, 6, 4, false, None),
+        (false, 4, 4, false, None),
+    ] {
+        let read = Expr::Load {
+            addr: Box::new(slot(-16 + offset)),
+            width,
+            signed,
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::PowerPc,
+            vec![
+                store(-16, Expr::reg(3, 64), 8),
+                Stmt::Ret {
+                    value: read.clone(),
+                    at: None,
+                },
+            ],
+        );
+        ir.big_endian = big_endian;
+        forward_stored_values(&mut ir);
+        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+            panic!("return");
+        };
+        assert_eq!(*value, expected.unwrap_or(read), "{}", ir.render());
+    }
+}

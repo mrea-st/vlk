@@ -32,15 +32,16 @@ fn driver() -> String {
         "-INFINITY",
         "NAN",
     ];
-    let mut main = String::from("int main(void) {\n");
+    // IEEE 754 leaves the sign and payload of most NaN results open.
+    let mut main = String::from(
+        "static void show(double x) {\n    if (x != x) puts(\"nan\");\n    else printf(\"%a\\n\", x);\n}\nint main(void) {\n",
+    );
     for a in doubles {
-        writeln!(main, "printf(\"%a\\n\", narrow({a}));").expect("writing to a String succeeds");
-        writeln!(main, "printf(\"%a\\n\", call_split({a}));")
-            .expect("writing to a String succeeds");
+        writeln!(main, "show(narrow({a}));").expect("writing to a String succeeds");
+        writeln!(main, "show(call_split({a}));").expect("writing to a String succeeds");
         for b in doubles {
-            writeln!(main, "printf(\"%a\\n\", mix({a}, (float){b}, 7));")
-                .expect("writing to a String succeeds");
-            writeln!(main, "printf(\"%a\\n\", fmix((float){a}, (float){b}));")
+            writeln!(main, "show(mix({a}, (float){b}, 7));").expect("writing to a String succeeds");
+            writeln!(main, "show(fmix((float){a}, (float){b}));")
                 .expect("writing to a String succeeds");
             writeln!(main, "printf(\"%d\\n\", compare({a}, {b}));")
                 .expect("writing to a String succeeds");
@@ -64,8 +65,7 @@ fn driver() -> String {
         ),
         ("-9223372036854775807LL - 1", "1u", "1ULL", "-16777217"),
     ] {
-        writeln!(main, "printf(\"%a\\n\", convert({v}, {u}, {w}, {i}));")
-            .expect("writing to a String succeeds");
+        writeln!(main, "show(convert({v}, {u}, {w}, {i}));").expect("writing to a String succeeds");
     }
     main.push_str("return 0;\n}\n");
     main

@@ -182,20 +182,20 @@ fn big_sum @ 0x201c8 (size 28)
 == 0x201e4 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x201e4 */
-int32_t word_low_byte(int32_t a0) {
+int32_t word_low_byte(uint32_t a0) {
     /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    return (uint8_t)a0;
+    int32_t v1 = a0 >> 24;
+    return v1;
 }
 -- signature
-int32_t (int32_t a0)
+int32_t (uint32_t a0)
 -- references
 
 -- ir
 fn word_low_byte @ 0x201e4 (size 12)
   blk0 @ 0x201e4:
     unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r0, (sp + #0xfffffffffffffffc))
-    v1 = load8((sp + #0xfffffffffffffffc))
+    v1 = ((r0 >> #0x18) & #0xff)
     ret v1
 -- card
 {"addr":"0x201e4","approxTokens":126,"blocks":1,"hardReasons":[],"name":"word_low_byte","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":1}
@@ -203,11 +203,11 @@ fn word_low_byte @ 0x201e4 (size 12)
 == 0x201f0 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x201f0 */
-int32_t flags_level(int32_t a0) {
+int32_t flags_level(uint32_t a0) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    uint32_t v1 = (uint8_t)a0;
+    uint32_t v1 = a0 >> 24;
     if (v1 >> 7 != 0) {
         *(uint32_t *)(sp - 0x8) = a0 & 0xf;
         return *(uint32_t *)(sp - 0x8);
@@ -216,7 +216,7 @@ int32_t flags_level(int32_t a0) {
     return *(uint32_t *)(sp - 0x8);
 }
 -- signature
-int32_t (int32_t a0)
+int32_t (uint32_t a0)
 -- references
 
 -- ir
@@ -224,7 +224,7 @@ fn flags_level @ 0x201f0 (size 48)
   blk0 @ 0x201f0:
     unsupported: AAPCS32 multiword, floating-point or aggregate declaration
     store32(r0, (sp + #0xfffffffffffffffc))
-    v1 = load8((sp + #0xfffffffffffffffc))
+    v1 = ((r0 >> #0x18) & #0xff)
     v2 = #0x0
     brif ne #0x0, (v1 >> #0x7) -> 0x20200
   blk1 @ 0x201ff:
@@ -247,11 +247,9 @@ fn flags_level @ 0x201f0 (size 48)
 /* vlk pseudo-C: flags_set_mode @ 0x20220 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
     uintptr_t v2;
-    uint32_t local_0; /* [sp-8] */
 
-    local_0 = mode;
     v2 = (uint32_t)(uintptr_t)f;
-    *(uint8_t *)(v2) = *(uint8_t *)(v2) & 0x8f | (*((uint8_t *)&local_0 + 0x3) & 0x7) << 4;
+    *(uint8_t *)(v2) = *(uint8_t *)(v2) & 0x8f | (mode & 0x7) << 4;
 }
 -- signature
 void (struct flags * f, unsigned int mode)
@@ -260,9 +258,8 @@ void (struct flags * f, unsigned int mode)
 -- ir
 fn flags_set_mode @ 0x20220 (size 32)
   blk0 @ 0x20220:
-    store32(r1, (sp + #0xfffffffffffffff8))
     v2 = r0
-    store8((((load8(v2) & #0xffffffff) & #0x8f) | (((load8((sp + #0xfffffffffffffffb)) & #0xffffffff) & #0x7) << #0x4)), v2)
+    store8((((load8(v2) & #0xffffffff) & #0x8f) | ((r1 & #0x7) << #0x4)), v2)
     ret #0x0
 -- card
 {"addr":"0x20220","approxTokens":168,"blocks":1,"hardReasons":[],"name":"flags_set_mode","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

@@ -77,7 +77,7 @@ dfe1bcec5b55aa4581f665b238fe2d3ebbbf5f044806a16cf433999ce11c1570  crates/analysi
 352ad9b3fda729b3ddb7079562bb7a7b39abba5f3fa3b92fb76dfda8a366c867  crates/analysis/src/passes/mba.rs	fn expression(
 554f5a54b54d617ca6c001e2a6d3b09f6981b94a233b62716df73880bb074069  crates/analysis/src/passes/mba.rs	fn normalize(
 62efeda39c5fe278e4ac317ba766392c452967394d1808f3fbc6845648c41bb7  crates/analysis/src/passes/mba.rs	fn replacement(
-5538efa035a6de95be49ea8200f192d20ccfa03173a450139392e6cbba2b8cf2  crates/analysis/src/passes/memory.rs	fn forward_expr(
+e32c220b591c1fdd3b4355363c1b37aba70b2611cba549ea3fc72157ede4c833  crates/analysis/src/passes/memory.rs	fn forward_expr(
 76f7466da317cba1a315a88e4f9c3577dc54366c455545455007102a02aaf7b2  crates/analysis/src/passes/memory.rs	fn forward_spilled_variables_unchecked(
 5b05a7da6fb09d625db6e57bd77dbff52de8ee7c5289d58de3a897f3ea4fda0c  crates/analysis/src/passes/memory.rs	fn fuse_block(
 338a5038121c25603569732cfcb349c6b3bee3585145a9b3440fbb70adfa84a9  crates/analysis/src/passes/memory.rs	pub fn private_slot(
