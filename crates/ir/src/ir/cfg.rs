@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use crate::ir::visit::statement_registers;
+use crate::ir::visit::{collect_statement_reads, for_each_write};
 use crate::ir::{Block, Expr, FunctionIr, Stmt};
 
 /// How many edges, normal and exceptional, enter each block, by its start.
@@ -324,14 +324,16 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
     };
     let mut uses = vec![vec![0u64; words]; count];
     let mut defs = vec![vec![0u64; words]; count];
+    let mut reads = FxHashSet::default();
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in block.stmts.iter().rev() {
-            let (writes, reads) = statement_registers(stmt);
-            for written in writes {
+            for_each_write(stmt, |written| {
                 clear(&mut uses[index], written);
                 set(&mut defs[index], written);
-            }
-            for read in reads {
+            });
+            reads.clear();
+            collect_statement_reads(stmt, &mut reads);
+            for &read in &reads {
                 set(&mut uses[index], read);
             }
         }

@@ -238,6 +238,9 @@ pub fn statement_destinations_mut(stmt: &mut Stmt) -> Vec<&mut super::RegRef> {
 
 /// The registers `stmt` writes, ascending and each once.
 pub fn statement_writes(stmt: &Stmt) -> Vec<u16> {
+    if let Stmt::Assign { dest, .. } = stmt {
+        return vec![dest.index];
+    }
     use vlk_types::types::Registers;
     let mut machine = Registers::default();
     let mut others = Vec::new();

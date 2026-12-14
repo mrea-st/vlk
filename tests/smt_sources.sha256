@@ -106,7 +106,7 @@ fa42ab7a72b796809389efb5368cc58dad8ffedf02a1df2c4d6596e81f81c60a  crates/analysi
 843da05dd590cce5d7c4a1103accff0e01313d107fdba5c69f4e70f29e992e64  crates/analysis/src/ssa/ranges.rs	fn rewrite_value(
 a093453c920daad48cff954dbdb565f14d85820762d5b31ce9c17bbe5ea4d6a0  crates/analysis/src/ssa/ranges.rs	fn terminate(
 a27614e82b5c798e994391b47a3a2251abc590c0b5a8792f847dc61fe2d6e28c  crates/analysis/src/ssa/sccp.rs	fn substitute(
-38e578afc932b77610265d9f706923952e54cd32ba719fa229654a11b006e706  crates/analysis/src/ssa/sccp.rs	pub fn propagate(
+800ac8000416ca097ba1255cc1cfd9cd68978facd02c897910b16836e73d2a1a  crates/analysis/src/ssa/sccp.rs	pub fn propagate(
 7e6a214c97a5cda4a23524bb41e5ac94a66d0d40aee000aa3d41c931e2668b58  crates/eval/src/eval/emulation/io/formatting.rs	fn signed_magnitude(
 ae4ef04d2c3c57f12d76508725a772048baa879ba91de2bdc48189616bfa1642  crates/eval/src/eval/emulation/io/ucrt.rs	let count = (bytes.len() as u64).min(capacity - 1)
 bfaf324bc4cb783da31fbb7e9734f1d0505228fe26463bd656e8b02a8fbe8b42  crates/eval/src/eval/emulation/strings.rs	fn stored_byte(

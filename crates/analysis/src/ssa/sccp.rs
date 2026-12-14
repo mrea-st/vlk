@@ -336,7 +336,7 @@ pub fn propagate(ssa: &mut Ssa) -> bool {
         let next = fallthrough_start(block, &ssa.ir);
         let stmts = &mut ssa.ir.blocks[block].stmts;
         for stmt in stmts.iter_mut() {
-            let before = format!("{stmt:?}");
+            let before = (!changed).then(|| stmt.clone());
             match stmt {
                 Stmt::Assign { dest, value, .. } => match constants.get(&dest.index) {
                     Some(constant) if !matches!(value, Expr::Const(_)) => {
@@ -360,7 +360,7 @@ pub fn propagate(ssa: &mut Ssa) -> bool {
                 }
                 _ => {}
             }
-            changed |= format!("{stmt:?}") != before;
+            changed |= before.is_some_and(|before| *stmt != before);
         }
         // A branch only one side of which can run becomes a jump, or falls through.
         if let Some(Some(target)) = decided.get(&block) {

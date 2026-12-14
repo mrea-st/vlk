@@ -143,11 +143,11 @@ fn components(functions: &[&mut FunctionIr], data_ranges: &[(u64, u64)]) -> Comp
         };
         Some(Node::Field(i, register, offset))
     };
-    let computed: Vec<BTreeMap<String, usize>> = functions
+    let computed: Vec<FxHashMap<&Expr, usize>> = functions
         .iter()
         .enumerate()
         .map(|(i, ir)| {
-            let mut values = BTreeMap::new();
+            let mut values = FxHashMap::default();
             for value in ir
                 .blocks
                 .iter()
@@ -158,7 +158,7 @@ fn components(functions: &[&mut FunctionIr], data_ranges: &[(u64, u64)]) -> Comp
                     && immutable(value, &|register| stable(i, register))
                 {
                     let next = values.len();
-                    values.entry(format!("{value:?}")).or_insert(next);
+                    values.entry(value).or_insert(next);
                 }
             }
             values
@@ -172,7 +172,7 @@ fn components(functions: &[&mut FunctionIr], data_ranges: &[(u64, u64)]) -> Comp
         },
         Expr::Const(address) if data_address(*address) => Some(Node::Address(*address)),
         Expr::Bin { .. } => computed[i]
-            .get(&format!("{value:?}"))
+            .get(value)
             .map(|index| Node::Computed(i, *index)),
         _ => None,
     };

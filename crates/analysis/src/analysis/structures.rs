@@ -848,11 +848,17 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
                 .entry(dest.index)
                 .or_default()
                 .push((dest.width == 64).then_some(value)),
-            other => {
-                for register in vlk_ir::ir::visit::statement_writes(other) {
-                    values.entry(register).or_default().push(None);
+            _ => {}
+        }
+    }
+    // Only registers some assignment defines can become holders.
+    for stmt in stmts() {
+        if !matches!(stmt, Stmt::Store { .. } | Stmt::Assign { .. }) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                if let Some(definitions) = values.get_mut(&register) {
+                    definitions.push(None);
                 }
-            }
+            });
         }
     }
     let mut holders = PointerSources {
