@@ -196,6 +196,16 @@ pub(in crate::lift) enum Shift {
     /// leaves empty.
     InsertLeft,
     InsertRight,
+    /// Shifted left and held at the lane's limits.
+    SaturatingLeft(Saturation),
+}
+
+/// Signed or unsigned lanes, as `signed` says, held at the limits of
+/// unsigned lanes when `unsigned` is set and of signed ones otherwise.
+#[derive(Clone, Copy)]
+pub(in crate::lift) struct Saturation {
+    signed: bool,
+    unsigned: bool,
 }
 
 /// Lanes extended to twice their width, the first source's already wide
@@ -222,12 +232,13 @@ pub(in crate::lift) enum Long {
 #[derive(Clone, Copy)]
 pub(in crate::lift) enum Narrow {
     Truncate,
-    /// Signed lanes held at the narrow lane's limits, signed or unsigned.
-    SaturateSigned {
-        unsigned: bool,
+    /// Lanes shifted right by `amount`, rounded to nearest when `round` is
+    /// set, and held at the narrow lane's limits.
+    Saturate {
+        lanes: Saturation,
+        round: bool,
+        amount: u8,
     },
-    /// Unsigned lanes held at the narrow lane's limit.
-    SaturateUnsigned,
     ShiftRight {
         round: bool,
         amount: u8,
@@ -1054,6 +1065,26 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
             lane_shift(LaneOp::ShiftLeft, bits, value, amount64),
             and(accumulator, replicated(ones(amount64), bits)),
         ),
+        Shift::SaturatingLeft(lanes) => {
+            let shifted = lane_shift(LaneOp::ShiftLeft, bits, value.clone(), amount64);
+            let Some(within) = left_within(bits, amount, value.clone(), lanes) else {
+                return shifted;
+            };
+            let limit = match (lanes.signed, lanes.unsigned) {
+                (true, false) => Expr::bin(
+                    BinOp::Xor,
+                    Expr::constant(replicated(ones(u64::from(bits) - 1), bits)),
+                    signs(bits, value),
+                ),
+                (true, true) => complement(signs(bits, value)),
+                (false, _) => Expr::constant(u64::MAX),
+            };
+            Expr::bin(
+                BinOp::Or,
+                Expr::bin(BinOp::And, shifted, within.clone()),
+                Expr::bin(BinOp::And, limit, complement(within)),
+            )
+        }
         Shift::InsertRight => Expr::bin(
             BinOp::Or,
             lane_shift(LaneOp::ShiftRight, bits, value, amount64),
@@ -1066,6 +1097,29 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
             ),
         ),
     }
+}
+
+/// All ones in the lanes that `Shift::SaturatingLeft` leaves within the
+/// limits: a signed lane to signed ones whose top `amount + 1` bits are all
+/// equal, an unsigned lane whose top `amount` bits are clear, and a signed
+/// lane to unsigned ones whose sign bit is clear too. None where every lane
+/// is.
+fn left_within(bits: u8, amount: u8, value: Expr, lanes: Saturation) -> Option<Expr> {
+    let (value, below) = match (lanes.signed, lanes.unsigned) {
+        (true, false) => (
+            Expr::bin(BinOp::Xor, value.clone(), signs(bits, value)),
+            bits - 1 - amount,
+        ),
+        (true, true) => (value, bits - amount.max(1)),
+        (false, _) if amount == 0 => return None,
+        (false, _) => (value, bits - amount),
+    };
+    Some(lanewise(
+        LaneOp::Equal,
+        bits,
+        lane_shift(LaneOp::ShiftRight, bits, value, u64::from(below)),
+        Expr::constant(0),
+    ))
 }
 
 /// A D register's lanes of `bits` extended to twice the width, as the two
@@ -1389,29 +1443,62 @@ fn long(op: Long, bits: u8, signed: bool, a: Expr, b: Expr, accumulator: Expr) -
     }
 }
 
+/// The wide lanes of the Q register `n` that the narrow `op` holds at the
+/// narrow lane's limits, when it saturates: shifted right and rounded,
+/// exactly, as a right shift of at least one leaves room for the rounding
+/// bit.
+fn before_saturation(bits: u8, op: Narrow, n: u8) -> [Expr; 2] {
+    let wide = 2 * bits;
+    let halves = [half(n), half(n + 1)];
+    let Narrow::Saturate {
+        lanes: Saturation { signed, .. },
+        round,
+        amount,
+    } = op
+    else {
+        return halves;
+    };
+    halves.map(|value| match (amount, round) {
+        (0, _) => value,
+        (_, true) => rounding_shift(wide, value, u64::from(amount), signed),
+        (_, false) => lane_shift(
+            if signed {
+                LaneOp::ShiftRightSigned
+            } else {
+                LaneOp::ShiftRight
+            },
+            wide,
+            value,
+            u64::from(amount),
+        ),
+    })
+}
+
 fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
     let wide = 2 * bits;
     let halves = |first: u8| [half(first), half(first + 1)];
     let [low, high] = match op {
         Narrow::Truncate => halves(n),
-        Narrow::SaturateSigned { unsigned } => {
-            let [low, high] = halves(n);
-            return Expr::apply(
-                Operation::Pack {
-                    from: wide,
-                    unsigned,
-                },
-                vec![low, high],
-            );
+        Narrow::Saturate { lanes, .. } => {
+            let [low, high] = before_saturation(bits, op, n);
+            if lanes.signed {
+                return Expr::apply(
+                    Operation::Pack {
+                        from: wide,
+                        unsigned: lanes.unsigned,
+                    },
+                    vec![low, high],
+                );
+            }
+            [low, high].map(|value| {
+                lanewise(
+                    LaneOp::MinUnsigned,
+                    wide,
+                    value,
+                    Expr::constant(replicated(ones(u64::from(bits)), wide)),
+                )
+            })
         }
-        Narrow::SaturateUnsigned => halves(n).map(|value| {
-            lanewise(
-                LaneOp::MinUnsigned,
-                wide,
-                value,
-                Expr::constant(replicated(ones(u64::from(bits)), wide)),
-            )
-        }),
         Narrow::ShiftRight { round, amount } => halves(n).map(|value| {
             if round {
                 rounding_shift(wide, value, u64::from(amount), false)
@@ -1727,22 +1814,30 @@ impl Instruction {
                     .map(|(offset, (a, b))| long_saturation(op, bits, a, b, half(d + offset as u8)))
                     .collect::<Option<_>>()?)
             }
+            Self::Shift {
+                op: Shift::SaturatingLeft(lanes),
+                bits,
+                amount,
+                m,
+                count,
+                ..
+            } => any((0..count)
+                .map(|offset| left_within(bits, amount, half(m + offset), lanes).map(complement))
+                .collect::<Option<_>>()?),
             Self::Narrow {
-                op: op @ (Narrow::SaturateSigned { .. } | Narrow::SaturateUnsigned),
+                op: op @ Narrow::Saturate { lanes, .. },
                 bits,
                 n,
                 m,
                 ..
             } => {
-                let unsigned = matches!(
-                    op,
-                    Narrow::SaturateSigned { unsigned: true } | Narrow::SaturateUnsigned
-                );
-                let [low, high] = widened(&narrow(op, bits, n, m), bits, !unsigned);
-                any(vec![
-                    Expr::bin(BinOp::Xor, low, half(n)),
-                    Expr::bin(BinOp::Xor, high, half(n + 1)),
-                ])
+                let result = widened(&narrow(op, bits, n, m), bits, !lanes.unsigned);
+                let exact = before_saturation(bits, op, n);
+                any(result
+                    .into_iter()
+                    .zip(exact)
+                    .map(|(result, exact)| Expr::bin(BinOp::Xor, result, exact))
+                    .collect())
             }
             _ => None,
         }
@@ -2228,6 +2323,14 @@ impl fmt::Display for Instruction {
                     ),
                     Shift::InsertLeft => ("vsli", 'i'),
                     Shift::InsertRight => ("vsri", 'i'),
+                    Shift::SaturatingLeft(Saturation { signed, unsigned }) => (
+                        if *signed && *unsigned {
+                            "vqshlu"
+                        } else {
+                            "vqshl"
+                        },
+                        signedness(*signed),
+                    ),
                 };
                 typed(f, name, Some(kind), *bits)?;
                 write!(
@@ -2300,9 +2403,21 @@ impl fmt::Display for Instruction {
             Self::Narrow { op, bits, d, n, m } => {
                 let (name, kind) = match op {
                     Narrow::Truncate => ("vmovn", 'i'),
-                    Narrow::SaturateSigned { unsigned: true } => ("vqmovun", 's'),
-                    Narrow::SaturateSigned { unsigned: false } => ("vqmovn", 's'),
-                    Narrow::SaturateUnsigned => ("vqmovn", 'u'),
+                    Narrow::Saturate {
+                        lanes: Saturation { signed, unsigned },
+                        round,
+                        amount,
+                    } => (
+                        match (amount, round, *signed && *unsigned) {
+                            (0, _, false) => "vqmovn",
+                            (0, _, true) => "vqmovun",
+                            (_, false, false) => "vqshrn",
+                            (_, false, true) => "vqshrun",
+                            (_, true, false) => "vqrshrn",
+                            (_, true, true) => "vqrshrun",
+                        },
+                        signedness(*signed),
+                    ),
                     Narrow::ShiftRight { round: false, .. } => ("vshrn", 'i'),
                     Narrow::ShiftRight { round: true, .. } => ("vrshrn", 'i'),
                     Narrow::High { subtract, round } => (
@@ -2318,7 +2433,11 @@ impl fmt::Display for Instruction {
                 typed(f, name, Some(kind), 2 * bits)?;
                 write!(f, "d{d}, {}", vector(*n, 2))?;
                 match op {
-                    Narrow::ShiftRight { amount, .. } => write!(f, ", #{amount}"),
+                    Narrow::ShiftRight { amount, .. } | Narrow::Saturate { amount, .. }
+                        if *amount > 0 =>
+                    {
+                        write!(f, ", #{amount}")
+                    }
                     Narrow::High { .. } => write!(f, ", {}", vector(*m, 2)),
                     _ => Ok(()),
                 }

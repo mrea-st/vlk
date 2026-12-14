@@ -920,3 +920,84 @@ fn saturating_lanes_set_the_cumulative_flag() {
     );
     proofs.check();
 }
+
+#[test]
+fn saturating_shifts_by_an_immediate_follow_the_manual() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    // VQSHL signed and unsigned, and VQSHLU: SatQ(Int(lane) << amount).
+    for bits in [8u32, 16, 32, 64] {
+        let long = u32::from(bits == 64);
+        let base = if bits == 64 { 0 } else { bits };
+        for amount in [0, 1, bits / 2, bits - 1] {
+            for (u, opcode, from_signed, to_signed) in [
+                (0, 7, true, true),
+                (1, 7, false, false),
+                (1, 6, true, false),
+            ] {
+                let word = shifted(u, opcode, long, (base + amount) & 63, 1);
+                let exact: Vec<String> = (0..128 / bits)
+                    .map(|index| {
+                        let x = wide(&lane(4, index, bits), bits, from_signed);
+                        format!("(bvshl {x} {})", number(amount.into()))
+                    })
+                    .collect();
+                let lanes: Vec<String> = exact
+                    .iter()
+                    .map(|exact| saturate_to(exact, to_signed, bits, 128))
+                    .collect();
+                prove(&mut proofs, word, &registers(0, &lanes, bits));
+                // An unsigned lane shifted by zero never saturates, and QC
+                // is left alone.
+                if !from_signed && amount == 0 {
+                    assert!(!lifted_registers(word).contains_key(&QC));
+                    continue;
+                }
+                let saturated: Vec<String> = exact
+                    .iter()
+                    .map(|exact| saturates(exact, to_signed, bits, 128))
+                    .collect();
+                prove_cumulative(&mut proofs, word, &saturated);
+            }
+        }
+    }
+    // VQSHRN signed and unsigned and VQSHRUN, and their rounding forms, from
+    // q2 to d0: SatQ((Int(lane) + round_const) >> amount).
+    for bits in [8u32, 16, 32] {
+        for amount in [1, bits / 2, bits] {
+            for (u, opcode, from_signed, to_signed) in [
+                (0, 9, true, true),
+                (1, 9, false, false),
+                (1, 8, true, false),
+            ] {
+                for round in [false, true] {
+                    let word = shifted(u, opcode, 0, 2 * bits - amount, u32::from(round));
+                    let rounding = if round { 1i128 << (amount - 1) } else { 0 };
+                    let exact: Vec<String> = (0..64 / bits)
+                        .map(|index| {
+                            let x = wide(&lane(4, index, 2 * bits), 2 * bits, from_signed);
+                            format!(
+                                "(bvashr (bvadd {x} {}) {})",
+                                number(rounding),
+                                number(amount.into())
+                            )
+                        })
+                        .collect();
+                    let lanes: Vec<String> = exact
+                        .iter()
+                        .map(|exact| saturate_to(exact, to_signed, bits, 128))
+                        .collect();
+                    prove(&mut proofs, word, &registers(0, &lanes, bits));
+                    let saturated: Vec<String> = exact
+                        .iter()
+                        .map(|exact| saturates(exact, to_signed, bits, 128))
+                        .collect();
+                    prove_cumulative(&mut proofs, word, &saturated);
+                }
+            }
+        }
+    }
+    proofs.check();
+}

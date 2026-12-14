@@ -18,6 +18,16 @@ const FUNCTIONS: &[&str] = &[
     "vmov d0, r0, r1\nvmov d1, r2, r3\nvmov d2, r1, r0\nvmov d3, r3, r2\nvqdmlal.s16 q1, d0, d1\nvqdmlsl.s32 q1, d1, d0\nvmrs r0, fpscr\nvmov r1, r2, d3\nadd r0, r0, r1",
     "vmov d0, r0, r1\nvmov d1, r2, r3\nvqdmull.s16 q2, d0, d1\nvqmovun.s32 d6, q0\nvqmovn.u16 d7, q0\nvqmovn.s64 d8, q2\nvmrs r0, fpscr\nvmov r1, r2, d6\nadd r0, r0, r1\nvmov r1, r2, d8\nadd r0, r0, r2",
     "vmov d0, r0, r1\nvqabs.s8 d1, d0\nvqneg.s16 d2, d0\nvmrs r0, fpscr\nvmov r1, r2, d1\nadd r0, r0, r1",
+    // Saturating shifts by an immediate, one to a function.
+    "vmov d0, r0, r1\nvqshl.s8 d2, d0, #3\nvmrs r0, fpscr\nvmov r1, r2, d2\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvmov d1, r2, r3\nvqshlu.s16 q1, q0, #5\nvmrs r0, fpscr\nvmov r1, r2, d2\neor r0, r0, r1\nvmov r1, r2, d3\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvqshl.u32 d2, d0, #7\nvmrs r0, fpscr\nvmov r1, r2, d2\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvqshl.s64 d2, d0, #33\nvmrs r0, fpscr\nvmov r1, r2, d2\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvqshlu.s64 d2, d0, #0\nvmrs r0, fpscr\nvmov r1, r2, d2\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvmov d1, r2, r3\nvqshrn.s32 d4, q0, #5\nvmrs r0, fpscr\nvmov r1, r2, d4\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvmov d1, r2, r3\nvqrshrn.u64 d4, q0, #17\nvmrs r0, fpscr\nvmov r1, r2, d4\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvmov d1, r2, r3\nvqshrun.s16 d4, q0, #3\nvmrs r0, fpscr\nvmov r1, r2, d4\neor r0, r0, r1\neor r0, r0, r2",
+    "vmov d0, r0, r1\nvmov d1, r2, r3\nvqrshrun.s32 d4, q0, #16\nvmrs r0, fpscr\nvmov r1, r2, d4\neor r0, r0, r1\neor r0, r0, r2",
     // The saturation flag, kept across a branch.
     "vmov d0, r0, r1\nvmov d1, r2, r3\nvqadd.u8 d0, d0, d1\ncmp r2, #0\nbeq 1f\nvqsub.s8 d0, d0, d1\n1:\nvmrs r0, fpscr\nlsr r0, r0, #27\nand r0, r0, #1",
     // A comparison whose flags another block moves to the core flags or reads.

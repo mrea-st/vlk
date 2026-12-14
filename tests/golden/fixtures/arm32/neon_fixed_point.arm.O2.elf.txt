@@ -1,0 +1,757 @@
+# arm32/neon_fixed_point.arm.O2.elf: elf arm32 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x20124 40 q31_to_q15 symtab,dwarf,unwind
+0x2014c 60 pixels_to_bytes symtab,dwarf,unwind
+0x20188 40 scaled_unsigned symtab,dwarf,unwind
+0x201b0 40 scaled_to_unsigned symtab,dwarf,unwind
+0x201d8 60 rounded_unsigned symtab,dwarf,unwind
+0x20214 40 gain symtab,dwarf,unwind
+0x2023c 64 unsigned_gain symtab,dwarf,unwind
+0x2027c 40 positive_gain symtab,dwarf,unwind
+0x202a4 68 narrowed symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdbool.h>
+#include <stdint.h>
+
+struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
+
+#ifndef VLK_ADD_LANES16
+#define VLK_ADD_LANES16
+static inline uint64_t vlk_add_lanes16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int16_t)x, sy = (int16_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x + y) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x + y) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_EQUAL_LANES16
+#define VLK_EQUAL_LANES16
+static inline uint64_t vlk_equal_lanes16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int16_t)x, sy = (int16_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x == y ? mask : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_EQUAL_LANES32
+#define VLK_EQUAL_LANES32
+static inline uint64_t vlk_equal_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x == y ? mask : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_EQUAL_LANES8
+#define VLK_EQUAL_LANES8
+static inline uint64_t vlk_equal_lanes8(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 56;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 8) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int8_t)x, sy = (int8_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x == y ? mask : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_MIN_LANES_U16
+#define VLK_MIN_LANES_U16
+static inline uint64_t vlk_min_lanes_u16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int16_t)x, sy = (int16_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x <= y ? x : y) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_MIN_LANES_U32
+#define VLK_MIN_LANES_U32
+static inline uint64_t vlk_min_lanes_u32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x <= y ? x : y) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_NARROW_LANES16
+#define VLK_NARROW_LANES16
+static inline uint64_t vlk_narrow_lanes16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 128 / 16; ++i) {
+        uint64_t half = i < 64 / 16 ? a : b;
+        out |= ((half >> ((i % (64 / 16)) * 16)) & (mask >> (16 / 2))) << (i * 16 / 2);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_NARROW_LANES32
+#define VLK_NARROW_LANES32
+static inline uint64_t vlk_narrow_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 128 / 32; ++i) {
+        uint64_t half = i < 64 / 32 ? a : b;
+        out |= ((half >> ((i % (64 / 32)) * 32)) & (mask >> (32 / 2))) << (i * 32 / 2);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_PACK_LANES16
+#define VLK_PACK_LANES16
+static inline uint64_t vlk_pack_lanes16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 128 / 16; ++i) {
+        uint64_t half = i < 64 / 16 ? a : b;
+        int64_t x = (int16_t)(half >> ((i % (64 / 16)) * 16));
+        int64_t low = -((int64_t)1 << (16 / 2 - 1)), high = ((int64_t)1 << (16 / 2 - 1)) - 1;
+        uint64_t held = (uint64_t)(x < low ? low : (x > high ? high : x));
+        out |= (held & (mask >> (16 / 2))) << (i * 16 / 2);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_PACK_LANES16_U
+#define VLK_PACK_LANES16_U
+static inline uint64_t vlk_pack_lanes16_u(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 128 / 16; ++i) {
+        uint64_t half = i < 64 / 16 ? a : b;
+        int64_t x = (int16_t)(half >> ((i % (64 / 16)) * 16));
+        int64_t low = 0, high = (int64_t)(mask >> (16 / 2));
+        uint64_t held = (uint64_t)(x < low ? low : (x > high ? high : x));
+        out |= (held & (mask >> (16 / 2))) << (i * 16 / 2);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_PACK_LANES32
+#define VLK_PACK_LANES32
+static inline uint64_t vlk_pack_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 128 / 32; ++i) {
+        uint64_t half = i < 64 / 32 ? a : b;
+        int64_t x = (int32_t)(half >> ((i % (64 / 32)) * 32));
+        int64_t low = -((int64_t)1 << (32 / 2 - 1)), high = ((int64_t)1 << (32 / 2 - 1)) - 1;
+        uint64_t held = (uint64_t)(x < low ? low : (x > high ? high : x));
+        out |= (held & (mask >> (32 / 2))) << (i * 32 / 2);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_PACK_LANES32_U
+#define VLK_PACK_LANES32_U
+static inline uint64_t vlk_pack_lanes32_u(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 128 / 32; ++i) {
+        uint64_t half = i < 64 / 32 ? a : b;
+        int64_t x = (int32_t)(half >> ((i % (64 / 32)) * 32));
+        int64_t low = 0, high = (int64_t)(mask >> (32 / 2));
+        uint64_t held = (uint64_t)(x < low ? low : (x > high ? high : x));
+        out |= (held & (mask >> (32 / 2))) << (i * 32 / 2);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_LEFT_LANES16
+#define VLK_SHIFT_LEFT_LANES16
+static inline uint64_t vlk_shift_left_lanes16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int16_t)x, sy = (int16_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(b < 16 ? x << b : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_LEFT_LANES32
+#define VLK_SHIFT_LEFT_LANES32
+static inline uint64_t vlk_shift_left_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(b < 32 ? x << b : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_LEFT_LANES8
+#define VLK_SHIFT_LEFT_LANES8
+static inline uint64_t vlk_shift_left_lanes8(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 56;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 8) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int8_t)x, sy = (int8_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(b < 8 ? x << b : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_RIGHT_LANES16
+#define VLK_SHIFT_RIGHT_LANES16
+static inline uint64_t vlk_shift_right_lanes16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int16_t)x, sy = (int16_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(b < 16 ? x >> b : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_RIGHT_LANES32
+#define VLK_SHIFT_RIGHT_LANES32
+static inline uint64_t vlk_shift_right_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(b < 32 ? x >> b : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_RIGHT_LANES8
+#define VLK_SHIFT_RIGHT_LANES8
+static inline uint64_t vlk_shift_right_lanes8(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 56;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 8) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int8_t)x, sy = (int8_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(b < 8 ? x >> b : 0) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_RIGHT_LANES_S16
+#define VLK_SHIFT_RIGHT_LANES_S16
+static inline uint64_t vlk_shift_right_lanes_s16(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 48;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int16_t)x, sy = (int16_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(sx >> (b < 16 ? b : 16 - 1)) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_SHIFT_RIGHT_LANES_S32
+#define VLK_SHIFT_RIGHT_LANES_S32
+static inline uint64_t vlk_shift_right_lanes_s32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(sx >> (b < 32 ? b : 32 - 1)) & mask) << i;
+    }
+    return out;
+}
+#endif
+#ifndef VLK_WIDEN_HIGH8_S
+#define VLK_WIDEN_HIGH8_S
+static inline uint64_t vlk_widen_high8_s(uint64_t a) {
+    const uint64_t mask = UINT64_MAX >> 56;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 32 / 8; ++i) {
+        uint64_t x = (a >> (32 + i * 8)) & mask;
+        out |= ((uint64_t)(int64_t)(int8_t)x & (UINT64_MAX >> (64 - 2 * 8))) << (2 * i * 8);
+    }
+    return out;
+}
+#endif
+#ifndef VLK_WIDEN_LOW8_S
+#define VLK_WIDEN_LOW8_S
+static inline uint64_t vlk_widen_low8_s(uint64_t a) {
+    const uint64_t mask = UINT64_MAX >> 56;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 32 / 8; ++i) {
+        uint64_t x = (a >> (0 + i * 8)) & mask;
+        out |= ((uint64_t)(int64_t)(int8_t)x & (UINT64_MAX >> (64 - 2 * 8))) << (2 * i * 8);
+    }
+    return out;
+}
+#endif
+/* end vlk prelude */
+
+== 0x20124 q31_to_q15
+-- decompile
+/* vlk pseudo-C: q31_to_q15 @ 0x20124 */
+void q31_to_q15(short *out, int *a, int n) {
+    if (n >= 4) {
+        int32_t v1 = 4;
+        while (true) {
+            uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a);
+            uint64_t v3 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8);
+            a = (int *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            v1 = (uint32_t)v1 + 4;
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = vlk_pack_lanes32(vlk_add_lanes32(vlk_shift_right_lanes_s32(v2, 16), vlk_shift_right_lanes32(v2, 15) & 0x100000001), vlk_add_lanes32(vlk_shift_right_lanes_s32(v3, 16), vlk_shift_right_lanes32(v3, 15) & 0x100000001));
+            out = (short *)((uint64_t)(uint32_t)(uintptr_t)out + 8);
+            if (v1 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (short * out, int * a, int n)
+-- references
+
+-- ir
+fn q31_to_q15 @ 0x20124 (size 40)
+  blk0 @ 0x20124:
+    brif ge r2, #0x4 -> 0x2012c
+  blk1 @ 0x20129:
+    ret #0x0
+  blk2 @ 0x2012c:
+    v1 = #0x4
+  blk3 @ 0x20130:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    v1 = ((v1 + #0x4) & #0xffffffff)
+    store64(pack_lanes32(add_lanes32(shift_right_lanes_s32(v2, #0x10), (shift_right_lanes32(v2, #0xf) & #0x100000001)), add_lanes32(shift_right_lanes_s32(v3, #0x10), (shift_right_lanes32(v3, #0xf) & #0x100000001))), r0)
+    r0 = (r0 + #0x8)
+    brif gt v1, r2 -> 0x20148
+  blk4 @ 0x20145:
+    br 0x20130
+  blk5 @ 0x20148:
+    ret #0x0
+-- card
+{"addr":"0x20124","approxTokens":156,"blocks":6,"hardReasons":[],"name":"q31_to_q15","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x2014c pixels_to_bytes
+-- decompile
+/* vlk pseudo-C: pixels_to_bytes @ 0x2014c */
+void pixels_to_bytes(unsigned char *out, short *a, int n) {
+    if (n >= 8) {
+        int32_t v1 = 0;
+        while (true) {
+            uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a);
+            uint64_t v3 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8);
+            a = (short *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            *(uint64_t *)((uint32_t)(uintptr_t)out + v1) = vlk_pack_lanes16_u(vlk_add_lanes16(vlk_shift_right_lanes_s16(v2, 6), vlk_shift_right_lanes16(v2, 5) & 0x1000100010001), vlk_add_lanes16(vlk_shift_right_lanes_s16(v3, 6), vlk_shift_right_lanes16(v3, 5) & 0x1000100010001));
+            int32_t v4 = (uint32_t)v1 + 16;
+            v1 = (uint32_t)v1 + 8;
+            if (v4 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (unsigned char * out, short * a, int n)
+-- references
+
+-- ir
+fn pixels_to_bytes @ 0x2014c (size 60)
+  blk0 @ 0x2014c:
+    brif ge r2, #0x8 -> 0x20154
+  blk1 @ 0x20151:
+    ret #0x0
+  blk2 @ 0x20154:
+    v1 = #0x0
+  blk3 @ 0x2015c:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    store64(pack_lanes16_u(add_lanes16(shift_right_lanes_s16(v2, #0x6), (shift_right_lanes16(v2, #0x5) & #0x1000100010001)), add_lanes16(shift_right_lanes_s16(v3, #0x6), (shift_right_lanes16(v3, #0x5) & #0x1000100010001))), ((r0 + v1) & #0xffffffff))
+    v4 = (v1 + #0x10)
+    v1 = ((v1 + #0x8) & #0xffffffff)
+    brif gt v4, r2 -> 0x20180
+  blk4 @ 0x2017d:
+    br 0x2015c
+  blk5 @ 0x20180:
+    ret #0x0
+-- card
+{"addr":"0x2014c","approxTokens":186,"blocks":6,"hardReasons":[],"name":"pixels_to_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
+
+== 0x20188 scaled_unsigned
+-- decompile
+/* vlk pseudo-C: scaled_unsigned @ 0x20188 */
+void scaled_unsigned(unsigned short *out, unsigned int *a, int n) {
+    if (n >= 4) {
+        int32_t v1 = 4;
+        while (true) {
+            uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a);
+            uint64_t v3 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8);
+            a = (unsigned int *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            v1 = (uint32_t)v1 + 4;
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(v2, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(v3, 4), 0xffff0000ffff));
+            out = (unsigned short *)((uint64_t)(uint32_t)(uintptr_t)out + 8);
+            if (v1 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (unsigned short * out, unsigned int * a, int n)
+-- references
+
+-- ir
+fn scaled_unsigned @ 0x20188 (size 40)
+  blk0 @ 0x20188:
+    brif ge r2, #0x4 -> 0x20190
+  blk1 @ 0x2018d:
+    ret #0x0
+  blk2 @ 0x20190:
+    v1 = #0x4
+  blk3 @ 0x20194:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    v1 = ((v1 + #0x4) & #0xffffffff)
+    store64(narrow_lanes32(min_lanes_u32(shift_right_lanes32(v2, #0x4), #0xffff0000ffff), min_lanes_u32(shift_right_lanes32(v3, #0x4), #0xffff0000ffff)), r0)
+    r0 = (r0 + #0x8)
+    brif gt v1, r2 -> 0x201ac
+  blk4 @ 0x201a9:
+    br 0x20194
+  blk5 @ 0x201ac:
+    ret #0x0
+-- card
+{"addr":"0x20188","approxTokens":156,"blocks":6,"hardReasons":[],"name":"scaled_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x201b0 scaled_to_unsigned
+-- decompile
+/* vlk pseudo-C: scaled_to_unsigned @ 0x201b0 */
+void scaled_to_unsigned(unsigned short *out, int *a, int n) {
+    if (n >= 4) {
+        int32_t v1 = 4;
+        while (true) {
+            uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a);
+            uint64_t v3 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8);
+            a = (int *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            v1 = (uint32_t)v1 + 4;
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(v2, 12), vlk_shift_right_lanes_s32(v3, 12));
+            out = (unsigned short *)((uint64_t)(uint32_t)(uintptr_t)out + 8);
+            if (v1 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (unsigned short * out, int * a, int n)
+-- references
+
+-- ir
+fn scaled_to_unsigned @ 0x201b0 (size 40)
+  blk0 @ 0x201b0:
+    brif ge r2, #0x4 -> 0x201b8
+  blk1 @ 0x201b5:
+    ret #0x0
+  blk2 @ 0x201b8:
+    v1 = #0x4
+  blk3 @ 0x201bc:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    v1 = ((v1 + #0x4) & #0xffffffff)
+    store64(pack_lanes32_u(shift_right_lanes_s32(v2, #0xc), shift_right_lanes_s32(v3, #0xc)), r0)
+    r0 = (r0 + #0x8)
+    brif gt v1, r2 -> 0x201d4
+  blk4 @ 0x201d1:
+    br 0x201bc
+  blk5 @ 0x201d4:
+    ret #0x0
+-- card
+{"addr":"0x201b0","approxTokens":156,"blocks":6,"hardReasons":[],"name":"scaled_to_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x201d8 rounded_unsigned
+-- decompile
+/* vlk pseudo-C: rounded_unsigned @ 0x201d8 */
+void rounded_unsigned(unsigned char *out, unsigned short *a, int n) {
+    if (n >= 8) {
+        int32_t v1 = 0;
+        while (true) {
+            uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a);
+            uint64_t v3 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8);
+            a = (unsigned short *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            *(uint64_t *)((uint32_t)(uintptr_t)out + v1) = vlk_narrow_lanes16(vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v2, 3), vlk_shift_right_lanes16(v2, 2) & 0x1000100010001), 0xff00ff00ff00ff), vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v3, 3), vlk_shift_right_lanes16(v3, 2) & 0x1000100010001), 0xff00ff00ff00ff));
+            int32_t v4 = (uint32_t)v1 + 16;
+            v1 = (uint32_t)v1 + 8;
+            if (v4 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (unsigned char * out, unsigned short * a, int n)
+-- references
+
+-- ir
+fn rounded_unsigned @ 0x201d8 (size 60)
+  blk0 @ 0x201d8:
+    brif ge r2, #0x8 -> 0x201e0
+  blk1 @ 0x201dd:
+    ret #0x0
+  blk2 @ 0x201e0:
+    v1 = #0x0
+  blk3 @ 0x201e8:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    store64(narrow_lanes16(min_lanes_u16(add_lanes16(shift_right_lanes16(v2, #0x3), (shift_right_lanes16(v2, #0x2) & #0x1000100010001)), #0xff00ff00ff00ff), min_lanes_u16(add_lanes16(shift_right_lanes16(v3, #0x3), (shift_right_lanes16(v3, #0x2) & #0x1000100010001)), #0xff00ff00ff00ff)), ((r0 + v1) & #0xffffffff))
+    v4 = (v1 + #0x10)
+    v1 = ((v1 + #0x8) & #0xffffffff)
+    brif gt v4, r2 -> 0x2020c
+  blk4 @ 0x20209:
+    br 0x201e8
+  blk5 @ 0x2020c:
+    ret #0x0
+-- card
+{"addr":"0x201d8","approxTokens":186,"blocks":6,"hardReasons":[],"name":"rounded_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
+
+== 0x20214 gain
+-- decompile
+/* vlk pseudo-C: gain @ 0x20214 */
+void gain(short *out, short *a, int n) {
+    if (n >= 8) {
+        int32_t v1 = 8;
+        while (true) {
+            struct vlk_vector vector = { .low.u64 = *(uint64_t *)((uint32_t)(uintptr_t)a), .high.u64 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8) };
+            a = (short *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            v1 = (uint32_t)v1 + 8;
+            uint64_t t1 = vlk_shift_right_lanes_s16(vector.low.u64, 15);
+            uint64_t t2 = vlk_equal_lanes16(vlk_shift_right_lanes16(vector.low.u64 ^ t1, 12), 0);
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = vlk_shift_left_lanes16(vector.low.u64, 3) & t2 | (0x7fff7fff7fff7fff ^ t1) & ~t2;
+            t1 = vlk_shift_right_lanes_s16(vector.high.u64, 15);
+            *(uint64_t *)((uint32_t)(uintptr_t)out + 8) = vlk_shift_left_lanes16(vector.high.u64, 3) & vlk_equal_lanes16(vlk_shift_right_lanes16(vector.high.u64 ^ t1, 12), 0) | (0x7fff7fff7fff7fff ^ t1) & ~vlk_equal_lanes16(vlk_shift_right_lanes16(vector.high.u64 ^ t1, 12), 0);
+            out = (short *)((uint64_t)(uint32_t)(uintptr_t)out + 16);
+            if (v1 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (short * out, short * a, int n)
+-- references
+
+-- ir
+fn gain @ 0x20214 (size 40)
+  blk0 @ 0x20214:
+    brif ge r2, #0x8 -> 0x2021c
+  blk1 @ 0x20219:
+    ret #0x0
+  blk2 @ 0x2021c:
+    v1 = #0x8
+  blk3 @ 0x20220:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    v1 = ((v1 + #0x8) & #0xffffffff)
+    t1 = shift_right_lanes_s16(v2, #0xf)
+    t2 = equal_lanes16(shift_right_lanes16((v2 ^ t1), #0xc), #0x0)
+    store64(((shift_left_lanes16(v2, #0x3) & t2) | ((#0x7fff7fff7fff7fff ^ t1) & (t2 ^ #0xffffffffffffffff))), r0)
+    t1 = shift_right_lanes_s16(v3, #0xf)
+    store64(((shift_left_lanes16(v3, #0x3) & equal_lanes16(shift_right_lanes16((v3 ^ t1), #0xc), #0x0)) | ((#0x7fff7fff7fff7fff ^ t1) & (equal_lanes16(shift_right_lanes16((v3 ^ t1), #0xc), #0x0) ^ #0xffffffffffffffff))), ((r0 + #0x8) & #0xffffffff))
+    r0 = (r0 + #0x10)
+    brif gt v1, r2 -> 0x20238
+  blk4 @ 0x20235:
+    br 0x20220
+  blk5 @ 0x20238:
+    ret #0x0
+-- card
+{"addr":"0x20214","approxTokens":156,"blocks":6,"hardReasons":[],"name":"gain","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x2023c unsigned_gain
+-- decompile
+/* vlk pseudo-C: unsigned_gain @ 0x2023c */
+void unsigned_gain(unsigned char *out, unsigned char *a, int n) {
+    if (n >= 8) {
+        int32_t v1 = 0;
+        while (true) {
+            uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a + v1);
+            *(uint64_t *)((uint32_t)(uintptr_t)out + v1) = vlk_shift_left_lanes8(v2, 2) & vlk_equal_lanes8(vlk_shift_right_lanes8(v2, 6), 0) | 0xffffffffffffffff & ~vlk_equal_lanes8(vlk_shift_right_lanes8(v2, 6), 0);
+            int32_t v3 = (uint32_t)v1 + 16;
+            v1 = (uint32_t)v1 + 8;
+            if (v3 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (unsigned char * out, unsigned char * a, int n)
+-- references
+
+-- ir
+fn unsigned_gain @ 0x2023c (size 64)
+  blk0 @ 0x2023c:
+    brif ge r2, #0x8 -> 0x20244
+  blk1 @ 0x20241:
+    ret #0x0
+  blk2 @ 0x20244:
+    v1 = #0x0
+  blk3 @ 0x2024c:
+    v2 = load64(((r1 + v1) & #0xffffffff))
+    store64(((shift_left_lanes8(v2, #0x2) & equal_lanes8(shift_right_lanes8(v2, #0x6), #0x0)) | (#0xffffffffffffffff & (equal_lanes8(shift_right_lanes8(v2, #0x6), #0x0) ^ #0xffffffffffffffff))), ((r0 + v1) & #0xffffffff))
+    v3 = (v1 + #0x10)
+    v1 = ((v1 + #0x8) & #0xffffffff)
+    brif gt v3, r2 -> 0x20274
+  blk4 @ 0x20271:
+    br 0x2024c
+  blk5 @ 0x20274:
+    ret #0x0
+-- card
+{"addr":"0x2023c","approxTokens":192,"blocks":6,"hardReasons":[],"name":"unsigned_gain","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
+
+== 0x2027c positive_gain
+-- decompile
+/* vlk pseudo-C: positive_gain @ 0x2027c */
+void positive_gain(unsigned int *out, int *a, int n) {
+    if (n >= 4) {
+        int32_t v1 = 4;
+        while (true) {
+            struct vlk_vector vector = { .low.u64 = *(uint64_t *)((uint32_t)(uintptr_t)a), .high.u64 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8) };
+            a = (int *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            v1 = (uint32_t)v1 + 4;
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = vlk_shift_left_lanes32(vector.low.u64, 5) & vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0) | ~vlk_shift_right_lanes_s32(vector.low.u64, 31) & ~vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0);
+            *(uint64_t *)((uint32_t)(uintptr_t)out + 8) = vlk_shift_left_lanes32(vector.high.u64, 5) & vlk_equal_lanes32(vlk_shift_right_lanes32(vector.high.u64, 27), 0) | ~vlk_shift_right_lanes_s32(vector.high.u64, 31) & ~vlk_equal_lanes32(vlk_shift_right_lanes32(vector.high.u64, 27), 0);
+            out = (unsigned int *)((uint64_t)(uint32_t)(uintptr_t)out + 16);
+            if (v1 > n) break;
+        }
+        return;
+    }
+}
+-- signature
+void (unsigned int * out, int * a, int n)
+-- references
+
+-- ir
+fn positive_gain @ 0x2027c (size 40)
+  blk0 @ 0x2027c:
+    brif ge r2, #0x4 -> 0x20284
+  blk1 @ 0x20281:
+    ret #0x0
+  blk2 @ 0x20284:
+    v1 = #0x4
+  blk3 @ 0x20288:
+    v2 = load64(r1)
+    v3 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    v1 = ((v1 + #0x4) & #0xffffffff)
+    store64(((shift_left_lanes32(v2, #0x5) & equal_lanes32(shift_right_lanes32(v2, #0x1b), #0x0)) | ((shift_right_lanes_s32(v2, #0x1f) ^ #0xffffffffffffffff) & (equal_lanes32(shift_right_lanes32(v2, #0x1b), #0x0) ^ #0xffffffffffffffff))), r0)
+    store64(((shift_left_lanes32(v3, #0x5) & equal_lanes32(shift_right_lanes32(v3, #0x1b), #0x0)) | ((shift_right_lanes_s32(v3, #0x1f) ^ #0xffffffffffffffff) & (equal_lanes32(shift_right_lanes32(v3, #0x1b), #0x0) ^ #0xffffffffffffffff))), ((r0 + #0x8) & #0xffffffff))
+    r0 = (r0 + #0x10)
+    brif gt v1, r2 -> 0x202a0
+  blk4 @ 0x2029d:
+    br 0x20288
+  blk5 @ 0x202a0:
+    ret #0x0
+-- card
+{"addr":"0x2027c","approxTokens":156,"blocks":6,"hardReasons":[],"name":"positive_gain","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+
+== 0x202a4 narrowed
+-- decompile
+/* vlk pseudo-C: narrowed @ 0x202a4 */
+int narrowed(signed char *out, short *a, int n) {
+    uint32_t t79;
+
+    int32_t v1 = 0;
+    __asm__ volatile ("vmrs %1, fpscr\n\tlsr %1, %1, #28\n\tbfi %0, %1, #28, #4\n\tvmsr fpscr, %0" : "+r"((uint32_t){ 0x0 }), "=&r"((uint32_t){ 0 }));
+    uint32_t v2 = 0;
+    if (n >= 8) {
+        while (true) {
+            uint64_t v3 = *(uint64_t *)((uint32_t)(uintptr_t)a);
+            uint64_t v4 = *(uint64_t *)((uint32_t)(uintptr_t)a + 8);
+            a = (short *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
+            uint64_t t1 = vlk_shift_right_lanes_s16(v3, 2);
+            uint64_t t2 = vlk_shift_right_lanes_s16(v4, 2);
+            v2 |= ((vlk_widen_low8_s(vlk_pack_lanes16(t1, t2)) ^ t1 | vlk_widen_high8_s(vlk_pack_lanes16(t1, t2)) ^ t2) != 0);
+            *(uint64_t *)((uint32_t)(uintptr_t)out + v1) = vlk_pack_lanes16(vlk_shift_right_lanes_s16(v3, 2), vlk_shift_right_lanes_s16(v4, 2));
+            int32_t v5 = (uint32_t)v1 + 16;
+            v1 = (uint32_t)v1 + 8;
+            if (v5 > n) break;
+        }
+    }
+    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t79));
+    return (t79 & 0x7ffffff | v2 << 27) >> 27;
+}
+-- signature
+int (signed char * out, short * a, int n)
+-- references
+
+-- ir
+fn narrowed @ 0x202a4 (size 68)
+  blk0 @ 0x202a4:
+    v1 = #0x0
+    ArmFloatStatus { write: true } [] (#0x0)
+    v2 = #0x0
+    brif ge r2, #0x8 -> 0x202b8
+  blk1 @ 0x202b5:
+    br 0x202dc
+  blk2 @ 0x202b8:
+    v3 = load64(r1)
+    v4 = load64(((r1 + #0x8) & #0xffffffff))
+    r1 = (r1 + #0x10)
+    t1 = shift_right_lanes_s16(v3, #0x2)
+    t2 = shift_right_lanes_s16(v4, #0x2)
+    v2 = (v2 | select ne ((widen_low8_s(pack_lanes16(t1, t2)) ^ t1) | (widen_high8_s(pack_lanes16(t1, t2)) ^ t2)), #0x0 ? #0x1, #0x0)
+    store64(pack_lanes16(shift_right_lanes_s16(v3, #0x2), shift_right_lanes_s16(v4, #0x2)), ((r0 + v1) & #0xffffffff))
+    v5 = (v1 + #0x10)
+    v1 = ((v1 + #0x8) & #0xffffffff)
+    brif gt v5, r2 -> 0x202dc
+  blk3 @ 0x202d9:
+    br 0x202b8
+  blk4 @ 0x202dc:
+    ArmFloatStatus { write: false } [RegRef { index: 4174, width: 64 }] ()
+    ret (((t79 & #0x7ffffff) | (v2 << #0x1b)) >> #0x1b)
+-- card
+{"addr":"0x202a4","approxTokens":198,"blocks":5,"hardReasons":[],"name":"narrowed","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

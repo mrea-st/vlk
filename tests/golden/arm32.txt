@@ -69,6 +69,8 @@ arm32/memory.arm.O0.elf: functions 8, complete lifts 8, syntax 8/8, does not lif
 arm32/memory.arm.O2.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
 arm32/memory.thumb.O0.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
 arm32/memory.thumb.O2.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
+arm32/neon_fixed_point.arm.O2.elf: functions 9, complete lifts 9, syntax 9/9, does not lift 0
+arm32/neon_fixed_point.thumb.O2.elf: functions 9, complete lifts 9, syntax 9/9, does not lift 0
 arm32/neon_float.arm.O2.elf: functions 10, complete lifts 10, syntax 10/10, does not lift 0
 arm32/neon_float.thumb.O2.elf: functions 10, complete lifts 10, syntax 10/10, does not lift 0
 arm32/strings.arm.O0.elf: functions 1, complete lifts 1, syntax 1/1, does not lift 0

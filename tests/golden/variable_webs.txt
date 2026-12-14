@@ -1,5 +1,5 @@
 # group: variables with unrelated webs before -> after splitting; live phi joins; fixed register bindings; variables with unknown successors
-C/C++ debug: 1743 -> 0; 5671; 0; 0
+C/C++ debug: 1755 -> 0; 5767; 0; 0
 C/C++ stripped: 488 -> 0; 2355; 0; 0
 Go: 21291 -> 0; 95295; 771; 2
 Rust: 14408 -> 0; 94545; 1091; 189
@@ -75,6 +75,8 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/memory.arm.O2.elf | C/C++ debug: 1 -> 0; 8; 0; 0
 # arm32/memory.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/memory.thumb.O2.elf | C/C++ debug: 3 -> 0; 2; 0; 0
+# arm32/neon_fixed_point.arm.O2.elf | C/C++ debug: 0 -> 0; 24; 0; 0
+# arm32/neon_fixed_point.thumb.O2.elf | C/C++ debug: 0 -> 0; 24; 0; 0
 # arm32/neon_float.arm.O2.elf | C/C++ debug: 8 -> 0; 45; 0; 0
 # arm32/neon_float.thumb.O2.elf | C/C++ debug: 8 -> 0; 45; 0; 0
 # arm32/strings.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -175,6 +177,8 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/memory.arm.O2.elf | C/C++ debug: 1 -> 0; 8; 0; 0
 # arm32be/memory.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/memory.thumb.O2.elf | C/C++ debug: 3 -> 0; 2; 0; 0
+# arm32be/neon_fixed_point.arm.O2.elf | C/C++ debug: 6 -> 0; 24; 0; 0
+# arm32be/neon_fixed_point.thumb.O2.elf | C/C++ debug: 6 -> 0; 24; 0; 0
 # arm32be/neon_float.arm.O2.elf | C/C++ debug: 14 -> 0; 45; 0; 0
 # arm32be/neon_float.thumb.O2.elf | C/C++ debug: 14 -> 0; 45; 0; 0
 # arm32be/strings.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0

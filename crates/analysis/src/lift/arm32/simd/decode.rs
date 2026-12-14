@@ -5,8 +5,8 @@
 //! general registers share the A32 encoding with the condition always.
 
 use super::{
-    Access, Compare, Float, Instruction, Long, Narrow, Op, Permute, Scalar, Shift, Source,
-    Structures, Unary, Writeback,
+    Access, Compare, Float, Instruction, Long, Narrow, Op, Permute, Saturation, Scalar, Shift,
+    Source, Structures, Unary, Writeback,
 };
 use vlk_ir::ir::LaneOp;
 
@@ -365,16 +365,38 @@ fn shift(word: u32, unsigned: bool) -> Option<Instruction> {
         4 if unsigned => shift(Shift::InsertRight, right),
         5 if unsigned => shift(Shift::InsertLeft, left),
         5 => shift(Shift::Left, left),
-        8 if !unsigned && !long && m % 2 == 0 => Some(Instruction::Narrow {
-            op: Narrow::ShiftRight {
-                round: word & (1 << 6) != 0,
-                amount: right,
-            },
-            bits,
-            d,
-            n: m,
-            m,
-        }),
+        a @ (6 | 7) if unsigned || a == 7 => shift(
+            Shift::SaturatingLeft(Saturation {
+                signed: !unsigned || a == 6,
+                unsigned,
+            }),
+            left,
+        ),
+        a @ (8 | 9) if !long && m % 2 == 0 => {
+            let round = word & (1 << 6) != 0;
+            let op = if a == 8 && !unsigned {
+                Narrow::ShiftRight {
+                    round,
+                    amount: right,
+                }
+            } else {
+                Narrow::Saturate {
+                    lanes: Saturation {
+                        signed: !unsigned || a == 8,
+                        unsigned,
+                    },
+                    round,
+                    amount: right,
+                }
+            };
+            Some(Instruction::Narrow {
+                op,
+                bits,
+                d,
+                n: m,
+                m,
+            })
+        }
         10 if !long && word & (1 << 6) == 0 && d % 2 == 0 => Some(Instruction::ShiftLong {
             bits,
             signed: !unsigned,
@@ -609,9 +631,14 @@ fn miscellaneous(word: u32) -> Option<Instruction> {
                 4 | 5 if narrow && m % 2 == 0 => Some(Instruction::Narrow {
                     op: match (word >> 6) & 3 {
                         0 => Narrow::Truncate,
-                        1 => Narrow::SaturateSigned { unsigned: true },
-                        2 => Narrow::SaturateSigned { unsigned: false },
-                        _ => Narrow::SaturateUnsigned,
+                        kind => Narrow::Saturate {
+                            lanes: Saturation {
+                                signed: kind != 3,
+                                unsigned: kind != 2,
+                            },
+                            round: false,
+                            amount: 0,
+                        },
                     },
                     bits,
                     d,

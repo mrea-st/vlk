@@ -600,9 +600,10 @@ fn mapping_symbols_skip_data_and_switch_instruction_sets() {
 
 #[test]
 fn decoding_goes_on_past_an_undecodable_instruction() {
-    // cmp r0, #2; bge 8; movs r0, #1; bx lr; vqshrn.s16 d0, q1, #1; movs r0, #2; bx lr
+    // cmp r0, #2; bge 8; movs r0, #1; bx lr; an undefined signed VQSHLU;
+    // movs r0, #2; bx lr
     let halves = [
-        0x2802u16, 0xda01, 0x2001, 0x4770, 0xef8f, 0x0912, 0x2002, 0x4770,
+        0x2802u16, 0xda01, 0x2001, 0x4770, 0xef8f, 0x0612, 0x2002, 0x4770,
     ];
     let code: Vec<u8> = halves.iter().flat_map(|half| half.to_le_bytes()).collect();
     let mut image = Image::from_code(Isa::Arm32, 0, code);
@@ -637,14 +638,23 @@ fn vector_and_fixed_point_encodings_print_as_the_assembler() {
         (0xf281_0e02, "vmull.p8 q0, d1, d2"),
         (0xf3b1_0a04, "vtbl.8 d0, {d1, d2, d3}, d4"),
         (0xf3b1_0844, "vtbx.8 d0, {d1}, d4"),
+        (0xf28b_2710, "vqshl.s8 d2, d0, #3"),
+        (0xf395_2650, "vqshlu.s16 q1, q0, #5"),
+        (0xf3bf_27d4, "vqshl.u64 q1, q2, #63"),
+        (0xf29b_4910, "vqshrn.s32 d4, q0, #5"),
+        (0xf3af_4950, "vqrshrn.u64 d4, q0, #17"),
+        (0xf38d_4810, "vqshrun.s16 d4, q0, #3"),
+        (0xf390_4850, "vqrshrun.s32 d4, q0, #16"),
+        (0xf3b6_6240, "vqmovun.s32 d6, q0"),
     ] {
         let decoded = instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm)
             .unwrap_or_else(|| panic!("{word:#010x} decodes"));
         assert_eq!(decoded.to_string(), text, "{word:#010x}");
     }
     // A table past d31 and a fixed-point number of more bits than its size
-    // are unpredictable.
-    for word in [0xf3bf_0b84u32, 0xeeba_0a68] {
+    // are unpredictable, a signed VQSHLU is undefined, and so is a
+    // saturating narrow from an odd register.
+    for word in [0xf3bf_0b84u32, 0xeeba_0a68, 0xf28b_2610, 0xf29b_4911] {
         assert!(
             instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm).is_none(),
             "{word:#010x}"

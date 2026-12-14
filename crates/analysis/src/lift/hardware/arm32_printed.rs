@@ -1,7 +1,7 @@
-//! The C printed for each function of the vectorized-loop and Advanced SIMD
-//! floating-point fixtures, run on an Armv7 processor beside the fixture's
-//! own machine code, loaded at its address: both get the same arguments and
-//! buffers, which must agree afterwards.
+//! The C printed for each function of the vectorized-loop, Advanced SIMD
+//! floating-point and fixed-point fixtures, run on an Armv7 processor beside
+//! the fixture's own machine code, loaded at its address: both get the same
+//! arguments and buffers, which must agree afterwards.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -267,6 +267,11 @@ fn neon_float_printed_c_matches_arm_linux() {
         true,
         10,
     );
+}
+
+#[test]
+fn neon_fixed_point_printed_c_matches_arm_linux() {
+    compare("neon_fixed_point", &["-mfpu=neon"], false, 9);
 }
 
 /// The printed C of each function of the fixtures built from

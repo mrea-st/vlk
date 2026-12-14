@@ -23,9 +23,14 @@ done
 vectors() {
     for source in "$ROOT"/tests/cases/arm32/*.c; do
         name=$(basename "$source" .c)
-        # The intrinsics of neon_float need VFPv4, and its edge values IEEE arithmetic.
-        flags="-mfpu=neon -ffast-math"
-        [ "$name" != neon_float ] || flags="-mfpu=neon-vfpv4 -ffreestanding -ffile-prefix-map=$(clang -print-resource-dir)=clang"
+        # The intrinsics files need no C library. Those of neon_float need VFPv4, and its edge
+        # values IEEE arithmetic.
+        intrinsics="-ffreestanding -ffile-prefix-map=$(clang -print-resource-dir)=clang"
+        case "$name" in
+        neon_float) flags="-mfpu=neon-vfpv4 $intrinsics" ;;
+        neon_*) flags="-mfpu=neon $intrinsics" ;;
+        *) flags="-mfpu=neon -ffast-math" ;;
+        esac
         for mode in arm thumb; do
             base="$2/$name.$mode.O2"
             thumb=

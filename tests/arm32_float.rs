@@ -1,5 +1,6 @@
-//! Advanced SIMD estimates, Newton-Raphson steps, fused multiply-adds and
-//! half-precision conversions, and the floating-point status register,
+//! Advanced SIMD estimates, Newton-Raphson steps, fused multiply-adds,
+//! half-precision conversions and saturating shifts by an immediate, and the
+//! floating-point status register,
 //! lifted from assembled instructions and checked against the manual's
 //! pseudocode written out here: through the interpreter and through the
 //! printed C compiled and run on the host.
@@ -337,6 +338,89 @@ fn folded(value: u64) -> u32 {
     (value ^ value >> 32) as u32
 }
 
+/// The lanes of `bits` bits of a D register, as integers.
+fn integer_lanes(value: u64, bits: u32, signed: bool) -> Vec<i128> {
+    (0..64 / bits)
+        .map(|index| {
+            let lane = (value >> (index * bits)) as u128 & ((1u128 << bits) - 1);
+            if signed && lane >> (bits - 1) == 1 {
+                lane as i128 - (1i128 << bits)
+            } else {
+                lane as i128
+            }
+        })
+        .collect()
+}
+
+/// `SatQ(i, N, unsigned)`: the lane and whether it saturated.
+fn sat_q(value: i128, bits: u32, unsigned: bool) -> (u64, bool) {
+    let (low, high) = if unsigned {
+        (0, (1i128 << bits) - 1)
+    } else {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    };
+    let held = value.clamp(low, high);
+    ((held as u64) & (u64::MAX >> (64 - bits)), held != value)
+}
+
+/// Saturated lanes packed into a D register, and whether any saturated.
+fn packed(lanes: impl Iterator<Item = (u64, bool)>, bits: u32) -> (u64, bool) {
+    lanes
+        .enumerate()
+        .fold((0, false), |(value, any), (index, (lane, saturated))| {
+            (value | lane << (index as u32 * bits), any || saturated)
+        })
+}
+
+/// The source and result lanes of a saturating shift.
+#[derive(Clone, Copy)]
+enum Lanes {
+    Signed,
+    Unsigned,
+    SignedToUnsigned,
+}
+
+impl Lanes {
+    fn signed_source(self) -> bool {
+        !matches!(self, Self::Unsigned)
+    }
+
+    fn unsigned_result(self) -> bool {
+        !matches!(self, Self::Signed)
+    }
+}
+
+/// VQSHL and VQSHLU by an immediate.
+fn saturating_left(value: u64, bits: u32, amount: u32, kind: Lanes) -> (u64, bool) {
+    let lanes = integer_lanes(value, bits, kind.signed_source());
+    packed(
+        lanes
+            .into_iter()
+            .map(|lane| sat_q(lane << amount, bits, kind.unsigned_result())),
+        bits,
+    )
+}
+
+/// VQSHRN, VQRSHRN, VQSHRUN and VQRSHRUN of the Q register `low`, `high`
+/// to lanes of `bits` bits.
+fn saturating_narrow(
+    [low, high]: [u64; 2],
+    bits: u32,
+    amount: u32,
+    round: bool,
+    kind: Lanes,
+) -> (u64, bool) {
+    let rounding = if round { 1i128 << (amount - 1) } else { 0 };
+    let signed = kind.signed_source();
+    let lanes = integer_lanes(low, 2 * bits, signed)
+        .into_iter()
+        .chain(integer_lanes(high, 2 * bits, signed));
+    packed(
+        lanes.map(|lane| sat_q((lane + rounding) >> amount, bits, kind.unsigned_result())),
+        bits,
+    )
+}
+
 struct Case {
     code: &'static str,
     arity: usize,
@@ -443,6 +527,84 @@ const CASES: &[Case] = &[
         code: "vmov d1, r0, r1\nvmov s0, r2\nvcvtb.f16.f64 s0, d1\nvmov r0, s0",
         arity: 3,
         expected: |x| x[2] & 0xffff_0000 | double_to_half(u64::from(x[1]) << 32 | u64::from(x[0])),
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvqshl.s8 d1, d0, #3\nvmov r0, r1, d1\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| folded(saturating_left(word_pair(x, 0), 8, 3, Lanes::Signed).0),
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshlu.s16 q1, q0, #5\nvmov r0, r1, d3\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| {
+            let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
+            folded(saturating_left(swapped, 16, 5, Lanes::SignedToUnsigned).0)
+        },
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvqshl.u32 d1, d0, #31\nvmov r0, r1, d1\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| folded(saturating_left(word_pair(x, 0), 32, 31, Lanes::Unsigned).0),
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvqshl.s64 d1, d0, #17\nvmov r0, r1, d1\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| folded(saturating_left(word_pair(x, 0), 64, 17, Lanes::Signed).0),
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvqshlu.s64 d1, d0, #0\nvmov r0, r1, d1\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| folded(saturating_left(word_pair(x, 0), 64, 0, Lanes::SignedToUnsigned).0),
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshrn.s16 d2, q0, #3\nvmov r0, r1, d2\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| {
+            let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
+            folded(saturating_narrow([word_pair(x, 0), swapped], 8, 3, false, Lanes::Signed).0)
+        },
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqrshrn.u32 d2, q0, #16\nvmov r0, r1, d2\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| {
+            let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
+            folded(saturating_narrow([word_pair(x, 0), swapped], 16, 16, true, Lanes::Unsigned).0)
+        },
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqshrun.s64 d2, q0, #1\nvmov r0, r1, d2\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| {
+            let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
+            folded(
+                saturating_narrow(
+                    [word_pair(x, 0), swapped],
+                    32,
+                    1,
+                    false,
+                    Lanes::SignedToUnsigned,
+                )
+                .0,
+            )
+        },
+    },
+    Case {
+        code: "vmov d0, r0, r1\nvmov d1, r1, r0\nvqrshrun.s16 d2, q0, #8\nvmov r0, r1, d2\neor r0, r0, r1",
+        arity: 2,
+        expected: |x| {
+            let swapped = u64::from(x[0]) << 32 | u64::from(x[1]);
+            folded(
+                saturating_narrow(
+                    [word_pair(x, 0), swapped],
+                    8,
+                    8,
+                    true,
+                    Lanes::SignedToUnsigned,
+                )
+                .0,
+            )
+        },
     },
 ];
 
@@ -705,6 +867,47 @@ const STATUS_CASES: &[StatusCase] = &[
                 .zip(lanes(word_pair(x, 2)))
                 .any(|(a, b)| a == 0x8000 && b == 0x8000);
             status | u32::from(both) << 27
+        },
+    },
+    StatusCase {
+        code: "vmov d0, r0, r1\nvqshlu.s8 d1, d0, #2\nvmrs r0, fpscr",
+        expected: |x, status| {
+            status
+                | u32::from(saturating_left(word_pair(x, 0), 8, 2, Lanes::SignedToUnsigned).1) << 27
+        },
+    },
+    StatusCase {
+        code: "vmov d0, r0, r1\nvqshl.u16 d1, d0, #9\nvmrs r0, fpscr",
+        expected: |x, status| {
+            status | u32::from(saturating_left(word_pair(x, 0), 16, 9, Lanes::Unsigned).1) << 27
+        },
+    },
+    StatusCase {
+        code: "vmov d0, r0, r1\nvmov d1, r2, r3\nvqrshrn.s32 d2, q0, #7\nvmrs r0, fpscr",
+        expected: |x, status| {
+            let saturated = saturating_narrow(
+                [word_pair(x, 0), word_pair(x, 2)],
+                16,
+                7,
+                true,
+                Lanes::Signed,
+            )
+            .1;
+            status | u32::from(saturated) << 27
+        },
+    },
+    StatusCase {
+        code: "vmov d0, r0, r1\nvmov d1, r2, r3\nvqshrun.s16 d2, q0, #2\nvmrs r0, fpscr",
+        expected: |x, status| {
+            let saturated = saturating_narrow(
+                [word_pair(x, 0), word_pair(x, 2)],
+                8,
+                2,
+                false,
+                Lanes::SignedToUnsigned,
+            )
+            .1;
+            status | u32::from(saturated) << 27
         },
     },
     StatusCase {
