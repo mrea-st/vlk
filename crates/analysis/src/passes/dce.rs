@@ -33,6 +33,17 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
                     continue;
                 }
             }
+            // Reading the floating-point status register changes nothing.
+            if let Stmt::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::ArmFloatStatus { write: false },
+                outputs,
+                ..
+            } = stmt
+                && outputs.iter().all(|output| !live.contains(&output.index))
+            {
+                keep[position] = false;
+                continue;
+            }
             for written in &writes {
                 live.remove(written);
             }

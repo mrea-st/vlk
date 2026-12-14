@@ -6,6 +6,7 @@
 mod aarch64;
 mod arm32;
 mod arm32_printed;
+mod arm32_status;
 mod arm32_vector;
 #[cfg(unix)]
 mod avx512;

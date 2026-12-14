@@ -377,6 +377,22 @@ pub enum Operation {
         remainder: bool,
         bits: u8,
     },
+    /// The half-precision float in the low 16 bits as a float of the
+    /// precision, exactly; a NaN stays one, made quiet, its payload at the
+    /// top of the wider fraction.
+    HalfToFloat(Precision),
+    /// A float of the precision rounded to nearest, ties to even, to half
+    /// precision in the low 16 bits; a value too large gives an infinity,
+    /// and a NaN a quiet NaN keeping the top of its payload.
+    FloatToHalf(Precision),
+    /// The estimate Advanced SIMD gives, to 8 bits, of the reciprocal or,
+    /// with `square_root`, of the reciprocal square root of a 32-bit value:
+    /// an unsigned fraction below one, or with `float` a single whose
+    /// subnormals count as zeros and whose NaN results are the default NaN.
+    ReciprocalEstimate {
+        square_root: bool,
+        float: bool,
+    },
 }
 
 impl Operation {
@@ -436,7 +452,10 @@ impl Operation {
             | Operation::ReverseBits(_)
             | Operation::Widen { .. }
             | Operation::SignBits(_)
-            | Operation::LaneMask(_) => 1,
+            | Operation::LaneMask(_)
+            | Operation::HalfToFloat(_)
+            | Operation::FloatToHalf(_)
+            | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::Compress { parts, .. } => 2 + usize::from(parts),
             Operation::Undefined => 0,
@@ -685,6 +704,9 @@ pub enum MachineInstruction {
     /// A MIPS float control register read into the output (`cfc1`), or
     /// written with the input (`ctc1`).
     MipsFloatControl { register: u8, write: bool },
+    /// The 32-bit ARM floating-point status and control register read into
+    /// the output (`vmrs`), or written with the input (`vmsr`).
+    ArmFloatStatus { write: bool },
     /// A RISC-V float instruction that rounds as its mode field says (0 to
     /// the nearest even, 1 toward zero, 2 down, 3 up, 4 to the nearest
     /// away), not as the IR's arithmetic does. The inputs are the bits of

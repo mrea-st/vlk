@@ -14,6 +14,97 @@ pub(super) fn zero_count(a: &str, bits: u32, leading: bool) -> String {
     result
 }
 
+/// The 8-bit estimate the 9-bit `index` term chooses, as a decision on its
+/// bits from the top.
+fn estimate_table(index: &str, square_root: bool) -> String {
+    fn decide(index: &str, square_root: bool, bit: i32, chosen: u32) -> String {
+        if bit < 0 {
+            let lowest = if square_root { 128 } else { 256 };
+            let value = if chosen < lowest {
+                0
+            } else {
+                vlk_ir::ir::semantics::estimate(chosen, square_root)
+            };
+            return constant(u64::from(value));
+        }
+        format!(
+            "(ite (= ((_ extract {bit} {bit}) {index}) #b1) {} {})",
+            decide(index, square_root, bit - 1, chosen | 1 << bit),
+            decide(index, square_root, bit - 1, chosen)
+        )
+    }
+    decide(index, square_root, 8, 0)
+}
+
+fn shift(value: String, by: u64) -> String {
+    format!("(bvshl {value} {})", constant(by))
+}
+
+fn integer_estimate(a: &str, square_root: bool) -> String {
+    let top = field(a, 23, 9);
+    format!(
+        "(ite (bvult {top} {}) {} {})",
+        constant(if square_root { 128 } else { 256 }),
+        constant(0xffff_ffff),
+        shift(estimate_table(&top, square_root), 23)
+    )
+}
+
+fn float_estimate(a: &str, square_root: bool) -> String {
+    let number = |value: u64| constant(value);
+    let exponent = field(a, 23, 8);
+    let fraction = field(a, 0, 23);
+    let sign = format!("(bvand {a} {})", number(0x8000_0000));
+    let estimate = |index: String| {
+        shift(
+            format!(
+                "(bvand {} {})",
+                estimate_table(&index, square_root),
+                number(255)
+            ),
+            15,
+        )
+    };
+    // The fraction's top eight bits after a one, or its top seven after 01.
+    let top = |from: u64| {
+        format!(
+            "(bvor {} (bvlshr {fraction} {}))",
+            number(1 << (23 - from)),
+            number(from)
+        )
+    };
+    let nan = format!(
+        "(and (= {exponent} {}) (not (= {fraction} {})))",
+        number(255),
+        number(0)
+    );
+    let default_nan = number(0x7fc0_0000);
+    let zero = format!("(= {exponent} {})", number(0));
+    let infinity = format!("(bvor {sign} {})", number(0x7f80_0000));
+    if square_root {
+        let scaled = format!(
+            "(ite (= ((_ extract 23 23) {a}) #b1) {} {})",
+            top(16),
+            top(15)
+        );
+        let exponent_term = format!("(bvudiv (bvsub {} {exponent}) {})", number(380), number(2));
+        format!(
+            "(ite {nan} {default_nan} (ite {zero} {infinity} (ite (= ((_ extract 31 31) {a}) #b1) {default_nan} (ite (= {exponent} {}) {} (bvor {} {})))))",
+            number(255),
+            number(0),
+            shift(exponent_term, 23),
+            estimate(scaled)
+        )
+    } else {
+        format!(
+            "(ite {nan} {default_nan} (ite {zero} {infinity} (ite (bvuge {exponent} {}) {sign} (bvor {sign} {} {}))))",
+            number(253),
+            shift(format!("(bvsub {} {exponent})", number(253)), 23),
+            estimate(top(15))
+        )
+    }
+}
+
 pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
     let a = &args[0].term;
     let mut result = constant(0);
@@ -254,6 +345,14 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
                 );
             }
         }
+        Operation::ReciprocalEstimate {
+            square_root,
+            float: false,
+        } => return Some(integer_estimate(a, square_root)),
+        Operation::ReciprocalEstimate {
+            square_root,
+            float: true,
+        } => return Some(float_estimate(a, square_root)),
         Operation::SumLanes(bits) => {
             let bits = u32::from(bits);
             for value in args {

@@ -66,7 +66,9 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::LaneMask(_)
             | Operation::Results => 64,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
-            Operation::Crc32 { .. } => 32,
+            Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
+            Operation::HalfToFloat(precision) => u32::from(precision.bits()),
+            Operation::FloatToHalf(_) => 16,
             Operation::WideDivide { bits, .. } => u32::from(*bits),
             Operation::SignBits(bits) => 64 / u32::from(*bits),
             // A count of up to 64 bits, with no sign.
@@ -345,7 +347,10 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatLessEqual(p)
         | Operation::FloatUnordered(p)
         | Operation::FloatToInt { from: p, .. }
-        | Operation::FloatConvert { from: p, .. } => p.bits(),
+        | Operation::FloatConvert { from: p, .. }
+        | Operation::FloatToHalf(p) => p.bits(),
+        Operation::HalfToFloat(_) => 16,
+        Operation::ReciprocalEstimate { .. } => 32,
         Operation::Lanes(..)
         | Operation::InterleaveLow(_)
         | Operation::InterleaveHigh(_)
@@ -666,6 +671,25 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
                 .filter(|lane| (args[0] >> lane) & 1 == 1)
                 .fold(0, |out, lane| out | mask(bits) << (lane * bits))
         }
+        Operation::HalfToFloat(precision) => {
+            let value = half_to_double(args[0] as u16);
+            match precision {
+                Precision::Double => value,
+                Precision::Single => u64::from(narrow_exactly(value)),
+            }
+        }
+        Operation::FloatToHalf(precision) => u64::from(double_to_half(match precision {
+            Precision::Double => args[0],
+            Precision::Single => widen(args[0] as u32),
+        })),
+        Operation::ReciprocalEstimate {
+            square_root,
+            float: false,
+        } => u64::from(integer_estimate(args[0] as u32, square_root)),
+        Operation::ReciprocalEstimate {
+            square_root,
+            float: true,
+        } => u64::from(float_estimate(args[0] as u32, square_root)),
         Operation::Aes { round, high } => {
             let state = u128::from(args[0]) | (u128::from(args[1]) << 64);
             let key = u128::from(args[2]) | (u128::from(args[3]) << 64);
@@ -677,6 +701,146 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             }
         }
     }
+}
+
+/// A single as a double, NaNs keeping their payload.
+fn widen(single: u32) -> u64 {
+    let value = f32::from_bits(single);
+    if value.is_nan() {
+        u64::from(single >> 31) << 63 | 0x7ff8_0000_0000_0000 | u64::from(single & 0x3f_ffff) << 29
+    } else {
+        f64::from(value).to_bits()
+    }
+}
+
+/// A double a single holds exactly, NaNs keeping the top of their payload.
+fn narrow_exactly(double: u64) -> u32 {
+    let value = f64::from_bits(double);
+    if value.is_nan() {
+        ((double >> 63) as u32) << 31 | 0x7fc0_0000 | ((double >> 29) as u32 & 0x3f_ffff)
+    } else {
+        (value as f32).to_bits()
+    }
+}
+
+fn half_to_double(half: u16) -> u64 {
+    let sign = u64::from(half >> 15) << 63;
+    let exponent = i32::from((half >> 10) & 31);
+    let fraction = u64::from(half & 0x3ff);
+    match exponent {
+        31 if fraction == 0 => sign | 0x7ff0_0000_0000_0000,
+        31 => sign | 0x7ff8_0000_0000_0000 | (fraction & 0x1ff) << 42,
+        0 => sign | (fraction as f64 * 2f64.powi(-24)).to_bits(),
+        _ => sign | ((exponent - 15 + 1023) as u64) << 52 | fraction << 42,
+    }
+}
+
+/// A double rounded to nearest, ties to even, to half precision.
+fn double_to_half(double: u64) -> u16 {
+    let sign = ((double >> 48) & 0x8000) as u16;
+    let exponent = ((double >> 52) & 0x7ff) as i32;
+    let fraction = double & mask(52);
+    if exponent == 0x7ff {
+        return if fraction == 0 {
+            sign | 0x7c00
+        } else {
+            sign | 0x7e00 | ((fraction >> 42) & 0x1ff) as u16
+        };
+    }
+    if exponent == 0 {
+        return sign;
+    }
+    let power = exponent - 1023;
+    let significand = fraction | 1 << 52;
+    // Halves below 2^-14 are multiples of 2^-24.
+    let dropped = 42 + (-14 - power).max(0);
+    if dropped > 54 {
+        return sign;
+    }
+    let kept = significand >> dropped;
+    let rest = significand & mask(dropped as u32);
+    let half = 1 << (dropped - 1);
+    let rounded = kept + u64::from(rest > half || (rest == half && kept & 1 == 1));
+    if power < -14 {
+        // Rounding up to 2^-10 units gives the smallest normal half.
+        return sign | rounded as u16;
+    }
+    let (rounded, power) = if rounded == 1 << 11 {
+        (1 << 10, power + 1)
+    } else {
+        (rounded, power)
+    };
+    if power > 15 {
+        return sign | 0x7c00;
+    }
+    sign | ((power + 15) as u16) << 10 | (rounded & 0x3ff) as u16
+}
+
+/// The 8-bit estimate, from 256 to 511 for 1 to 511/256, of the reciprocal
+/// of `a` / 512, for `a` from 256 to 511, or with `square_root` of the
+/// reciprocal square root of `a` / 512, for `a` from 128 to 511, where `a`
+/// is the top bits of a fraction.
+pub fn estimate(a: u32, square_root: bool) -> u32 {
+    if !square_root {
+        let b: u32 = (1 << 19) / (2 * a + 1);
+        return b.div_ceil(2);
+    }
+    // Twice the operand plus one, in units of 1/1024: past 1/2 only to 1/256.
+    let a = if a < 256 {
+        2 * a + 1
+    } else {
+        2 * ((a & !1) + 1)
+    };
+    let mut b: u64 = 512;
+    while u64::from(a) * (b + 1) * (b + 1) < 1 << 28 {
+        b += 1;
+    }
+    b.div_ceil(2) as u32
+}
+
+/// An operand below 1/2, or below 1/4 for the square root, saturates.
+fn integer_estimate(value: u32, square_root: bool) -> u32 {
+    let top = value >> 23;
+    if top < if square_root { 128 } else { 256 } {
+        u32::MAX
+    } else {
+        estimate(top, square_root) << 23
+    }
+}
+
+fn float_estimate(value: u32, square_root: bool) -> u32 {
+    const DEFAULT_NAN: u32 = 0x7fc0_0000;
+    let sign = value & 0x8000_0000;
+    let exponent = (value >> 23) & 255;
+    let fraction = value & 0x7f_ffff;
+    let infinity = 0x7f80_0000;
+    if exponent == 255 && fraction != 0 {
+        return DEFAULT_NAN;
+    }
+    if exponent == 0 {
+        return sign | infinity;
+    }
+    if !square_root {
+        if exponent >= 253 {
+            return sign;
+        }
+        let estimate = estimate(256 | fraction >> 15, false);
+        return sign | (253 - exponent) << 23 | (estimate & 255) << 15;
+    }
+    if sign != 0 {
+        return DEFAULT_NAN;
+    }
+    if exponent == 255 {
+        return 0;
+    }
+    // An even exponent scales the operand to [1/2, 1), an odd one to [1/4, 1/2).
+    let scaled = if exponent & 1 == 0 {
+        256 | fraction >> 15
+    } else {
+        128 | fraction >> 16
+    };
+    let estimate = estimate(scaled, true);
+    ((380 - exponent) / 2) << 23 | (estimate & 255) << 15
 }
 
 /// The AES S-box, or its inverse: each byte's multiplicative inverse in
@@ -805,6 +969,110 @@ mod tests {
             });
             assert_eq!(crc ^ 0xffff_ffff, check);
         }
+    }
+
+    #[test]
+    fn halves_round_trip_and_round_to_the_nearest_half() {
+        use vlk_types::types::Precision::{Double, Single};
+        for half in 0..=u16::MAX {
+            for precision in [Single, Double] {
+                let wide = apply(Operation::HalfToFloat(precision), &[u64::from(half)]);
+                let back = apply(Operation::FloatToHalf(precision), &[wide]);
+                let nan = half & 0x7c00 == 0x7c00 && half & 0x3ff != 0;
+                assert_eq!(back, u64::from(if nan { half | 0x200 } else { half }));
+            }
+        }
+        let value = |half: u64| f64::from_bits(apply(Operation::HalfToFloat(Double), &[half]));
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        for index in 0..400_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            // Mostly singles within the halves' range and around its ends.
+            let bits = if index % 2 == 0 {
+                (seed as u32 & 0x87ff_ffff) | 0x3000_0000
+            } else {
+                seed as u32
+            };
+            let single = f32::from_bits(bits);
+            let half = apply(Operation::FloatToHalf(Single), &[u64::from(bits)]);
+            let from_double = apply(
+                Operation::FloatToHalf(Double),
+                &[f64::from(single).to_bits()],
+            );
+            if single.is_nan() {
+                assert_eq!(
+                    half,
+                    u64::from(bits >> 16 & 0x8000 | 0x7e00 | (bits >> 13 & 0x1ff))
+                );
+                continue;
+            }
+            assert_eq!(half, from_double);
+            let exact = f64::from(single);
+            let sign = half & 0x8000;
+            let magnitude = half & 0x7fff;
+            if magnitude == 0x7c00 {
+                assert!(exact.abs() >= 65520.0, "{single}");
+                continue;
+            }
+            assert!(magnitude < 0x7c00 && (exact == 0.0 || (sign != 0) == (exact < 0.0)));
+            let error = (value(half) - exact).abs();
+            for neighbour in [magnitude.wrapping_sub(1), magnitude + 1] {
+                if neighbour >= 0x7c00 {
+                    continue;
+                }
+                let other = (value(sign | neighbour) - exact).abs();
+                assert!(
+                    error < other || (error == other && magnitude & 1 == 0),
+                    "{single}: {half:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn estimates_match_the_manuals_real_arithmetic() {
+        for a in 256..512u32 {
+            let q = f64::from(a);
+            let r = 1.0 / ((q + 0.5) / 512.0);
+            assert_eq!(super::estimate(a, false), (256.0 * r + 0.5).floor() as u32);
+        }
+        for a in 128..512u32 {
+            let r = if a < 256 {
+                1.0 / ((f64::from(a) + 0.5) / 512.0).sqrt()
+            } else {
+                1.0 / ((f64::from(a / 2) + 0.5) / 256.0).sqrt()
+            };
+            assert_eq!(super::estimate(a, true), (256.0 * r + 0.5).floor() as u32);
+        }
+        let estimate = |square_root, float, value: u32| {
+            apply(
+                Operation::ReciprocalEstimate { square_root, float },
+                &[u64::from(value)],
+            ) as u32
+        };
+        let single = |value: f32| value.to_bits();
+        assert_eq!(estimate(false, true, single(1.0)), single(0.998_046_9));
+        assert_eq!(estimate(false, true, single(-2.0)), single(-0.499_023_44));
+        assert_eq!(estimate(true, true, single(1.0)), single(0.998_046_9));
+        assert_eq!(estimate(true, true, single(2.0)), single(0.705_078_1));
+        assert_eq!(estimate(true, true, single(4.0)), single(0.499_023_44));
+        for (square_root, value, result) in [
+            (false, 0x8000_0001, 0x7f80_0000 | 0x8000_0000),
+            (false, 0x7e80_0000, 0),
+            (false, 0xff80_0000, 0x8000_0000),
+            (false, 0x7f80_0001, 0x7fc0_0000),
+            (true, 0x8000_0000, 0xff80_0000),
+            (true, 0xbf80_0000, 0x7fc0_0000),
+            (true, 0x7f80_0000, 0),
+            (true, 0x0000_0001, 0x7f80_0000),
+        ] {
+            assert_eq!(estimate(square_root, true, value), result, "{value:#x}");
+        }
+        assert_eq!(estimate(false, false, 0x7fff_ffff), u32::MAX);
+        assert_eq!(estimate(false, false, 0x8000_0000), 511 << 23);
+        assert_eq!(estimate(true, false, 0x3fff_ffff), u32::MAX);
+        assert_eq!(estimate(true, false, 0x4000_0000), 511 << 23);
     }
 
     #[test]

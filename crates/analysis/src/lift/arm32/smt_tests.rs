@@ -36,7 +36,8 @@ fn decoded_extend_add_matches_symbolic_rotation_and_addition() {
                     let mut lifter = Lifter {
                         image: &image,
                         out: crate::lift::Emitter::pending(None),
-                        float_comparison: false,
+                        float_flags: super::FloatFlags::Slot,
+                        float_control: super::FloatControl::Unwritten,
                     };
                     instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
                     let rotated = format!(
@@ -81,7 +82,8 @@ fn carry_arithmetic_is_symbolic() {
                 Expr::reg(3, 32),
                 Expr::constant(1),
             ))),
-            float_comparison: false,
+            float_flags: super::FloatFlags::Slot,
+            float_control: super::FloatControl::Unwritten,
         };
         lifter.out.flags.pending.as_mut().unwrap().width = Some(32);
         let instruction = Instruction {
@@ -253,7 +255,8 @@ fn rotate_through_carry_preserves_value_and_flags() {
         let mut lifter = Lifter {
             image: &image,
             out: crate::lift::Emitter::pending(Some(flags.clone())),
-            float_comparison: false,
+            float_flags: super::FloatFlags::Slot,
+            float_control: super::FloatControl::Unwritten,
         };
         let instruction = Instruction {
             opcode: Opcode::RRX,
@@ -400,7 +403,8 @@ fn high_multiply_is_the_top_word_of_the_signed_product() {
         let mut lifter = Lifter {
             image: &image,
             out: crate::lift::Emitter::pending(None),
-            float_comparison: false,
+            float_flags: super::FloatFlags::Slot,
+            float_control: super::FloatControl::Unwritten,
         };
         instruction.execute(&mut lifter, 0, false);
         let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {
@@ -435,7 +439,8 @@ fn long_multiply_matches_a_wide_product() {
         let mut lifter = Lifter {
             image: &image,
             out: crate::lift::Emitter::pending(None),
-            float_comparison: false,
+            float_flags: super::FloatFlags::Slot,
+            float_control: super::FloatControl::Unwritten,
         };
         let instruction = Instruction {
             opcode,
@@ -569,7 +574,8 @@ fn assigned(image: &Image, instruction: instruction_fallback::Instruction, mode:
     let mut lifter = Lifter {
         image,
         out: crate::lift::Emitter::pending(None),
-        float_comparison: false,
+        float_flags: super::FloatFlags::Slot,
+        float_control: super::FloatControl::Unwritten,
     };
     instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
     let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {

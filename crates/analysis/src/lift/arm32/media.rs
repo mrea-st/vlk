@@ -641,6 +641,21 @@ fn dual_product(n: u8, m: u8, op: BinOp, exchange: bool) -> Expr {
     )
 }
 
+/// The condition flags from bits 31 to 28 of a status register's value.
+pub(super) fn set_status_flags(lifter: &mut Lifter<'_>, value: &Expr) {
+    // N and Z at bits 7 and 6, and the carry inverted.
+    let byte = Expr::bin(
+        BinOp::Or,
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(24)),
+            Expr::constant(0xc0),
+        ),
+        Expr::bin(BinOp::Xor, bit(value, 29), Expr::constant(1)),
+    );
+    lifter.set_flags(Flags::stored(byte, Some(bit(value, 28))));
+}
+
 fn bit(value: &Expr, index: u64) -> Expr {
     Expr::bin(
         BinOp::And,
@@ -944,17 +959,7 @@ impl Instruction {
                 }
                 if flags {
                     set_q(lifter, bit(&value, 27));
-                    // N and Z at bits 7 and 6, and the carry inverted.
-                    let byte = Expr::bin(
-                        BinOp::Or,
-                        Expr::bin(
-                            BinOp::And,
-                            Expr::bin(BinOp::Shr, value.clone(), Expr::constant(24)),
-                            Expr::constant(0xc0),
-                        ),
-                        Expr::bin(BinOp::Xor, bit(&value, 29), Expr::constant(1)),
-                    );
-                    lifter.set_flags(Flags::stored(byte, Some(bit(&value, 28))));
+                    set_status_flags(lifter, &value);
                 }
             }
         }

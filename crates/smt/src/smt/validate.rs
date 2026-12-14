@@ -702,7 +702,10 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::Gf2Affine(_)
         | Operation::Compress { .. }
         | Operation::LaneMask(_)
-        | Operation::SumAbsoluteDifferences => true,
+        | Operation::SumAbsoluteDifferences
+        | Operation::HalfToFloat(_)
+        | Operation::FloatToHalf(_)
+        | Operation::ReciprocalEstimate { .. } => true,
         Operation::MultiplyAddPairs
         | Operation::Results
         | Operation::Undefined

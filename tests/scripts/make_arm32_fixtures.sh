@@ -23,11 +23,14 @@ done
 vectors() {
     for source in "$ROOT"/tests/cases/arm32/*.c; do
         name=$(basename "$source" .c)
+        # The intrinsics of neon_float need VFPv4, and its edge values IEEE arithmetic.
+        flags="-mfpu=neon -ffast-math"
+        [ "$name" != neon_float ] || flags="-mfpu=neon-vfpv4 -ffreestanding -ffile-prefix-map=$(clang -print-resource-dir)=clang"
         for mode in arm thumb; do
             base="$2/$name.$mode.O2"
             thumb=
             [ "$mode" = arm ] || thumb=-mthumb
-            clang "--target=arm$1v7a-linux-gnueabihf" $thumb -mfpu=neon -ffast-math -O2 -g -fno-inline "-ffile-prefix-map=$ROOT=." -c "$source" -o "$base.o"
+            clang "--target=arm$1v7a-linux-gnueabihf" $thumb $flags -O2 -g -fno-inline "-ffile-prefix-map=$ROOT=." -c "$source" -o "$base.o"
             ld.lld -m "armelf$3" $4 --entry=0 --unresolved-symbols=ignore-all -o "$base.elf" "$base.o"
             rm "$base.o"
         done

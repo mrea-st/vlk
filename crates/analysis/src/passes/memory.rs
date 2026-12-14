@@ -201,6 +201,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                         vlk_ir::ir::MachineInstruction::ArmSystem { .. }
                             | vlk_ir::ir::MachineInstruction::RiscvCsr { .. }
                             | vlk_ir::ir::MachineInstruction::MipsFloatControl { .. }
+                            | vlk_ir::ir::MachineInstruction::ArmFloatStatus { .. }
                             | vlk_ir::ir::MachineInstruction::RiscvRounded { .. }
                             | vlk_ir::ir::MachineInstruction::ArmBarrier { .. }
                             | vlk_ir::ir::MachineInstruction::ArmLoadAcquire { .. }

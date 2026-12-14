@@ -601,6 +601,26 @@ arm32/memory.thumb.O2.elf 0x201dc:
 arm32/memory.thumb.O2.elf 0x201f8:
 arm32/memory.thumb.O2.elf 0x20200:
 arm32/memory.thumb.O2.elf 0x20208:
+arm32/neon_float.arm.O2.elf 0x2012c: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x2016c: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x201ac: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x201e4: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x20218: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x20248: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x20270: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x20298: 4if ( 8if ( 12if ( 16while ( 20if ( 16if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x20364: 4if ( 8while ( 12if (
+arm32/neon_float.arm.O2.elf 0x203b4: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x2012c: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x2015e: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x20190: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x201bc: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x201e4: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x20208: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x20224: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x20240: 4if ( 8if ( 12if ( 16while ( 20if ( 16if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x202ee: 4if ( 8while ( 12if (
+arm32/neon_float.thumb.O2.elf 0x20330: 4if ( 8while ( 12if (
 arm32/strings.arm.O0.elf 0x20118:
 arm32/strings.arm.O2.elf 0x20118:
 arm32/strings.thumb.O0.elf 0x20118:
@@ -1339,6 +1359,26 @@ arm32be/memory.thumb.O2.elf 0x201dc:
 arm32be/memory.thumb.O2.elf 0x201f8:
 arm32be/memory.thumb.O2.elf 0x20200:
 arm32be/memory.thumb.O2.elf 0x20208:
+arm32be/neon_float.arm.O2.elf 0x2012c: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x2016c: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x201ac: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x201e4: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x20218: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x20248: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x20270: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x20298: 4if ( 8if ( 12if ( 16while ( 20if ( 16if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x20364: 4if ( 8while ( 12if (
+arm32be/neon_float.arm.O2.elf 0x203c4: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x2012c: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x2015e: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x20190: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x201bc: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x201e4: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x20208: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x20224: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x20240: 4if ( 8if ( 12if ( 16while ( 20if ( 16if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x202ee: 4if ( 8while ( 12if (
+arm32be/neon_float.thumb.O2.elf 0x20340: 4if ( 8while ( 12if (
 arm32be/strings.arm.O0.elf 0x20118:
 arm32be/strings.arm.O2.elf 0x20118:
 arm32be/strings.thumb.O0.elf 0x20118:

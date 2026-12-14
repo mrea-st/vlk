@@ -230,7 +230,7 @@ fn same_length(word: u32, unsigned: bool) -> Option<Instruction> {
             );
         }
         (11, true) if narrow && !unsigned => return pairwise(Op::Lane(LaneOp::Add), bits),
-        (13..=15, _) if size & 1 == 0 => {
+        (12..=15, _) if size & 1 == 0 => {
             let other = size & 2 != 0;
             let float = match ((word >> 8) & 15, second, unsigned, other) {
                 (13, false, false, false) => Float::Add,
@@ -250,6 +250,10 @@ fn same_length(word: u32, unsigned: bool) -> Option<Instruction> {
                 (15, false, true, minimum) => {
                     return pairwise(Op::Float(if minimum { Float::Min } else { Float::Max }), 32);
                 }
+                (12, true, false, false) => Float::FusedMultiplyAdd,
+                (12, true, false, true) => Float::FusedMultiplySubtract,
+                (15, true, false, false) => Float::ReciprocalStep,
+                (15, true, false, true) => Float::ReciprocalSquareRootStep,
                 _ => return None,
             };
             return Some(Instruction::Lanes {
@@ -621,11 +625,28 @@ fn miscellaneous(word: u32) -> Option<Instruction> {
                     d,
                     m,
                 }),
+                12 | 14 if size == 1 && word & (1 << 6) == 0 => {
+                    let to_half = opcode == 12;
+                    (if to_half { m } else { d } % 2 == 0).then_some(Instruction::HalfConvert {
+                        to_half,
+                        d,
+                        m,
+                    })
+                }
                 _ => None,
             }
         }
         _ => {
-            if (word >> 9) & 3 != 3 || size != 2 {
+            if size != 2 {
+                return None;
+            }
+            if (word >> 9) & 3 == 2 {
+                return unary(Unary::Estimate {
+                    square_root: word & (1 << 7) != 0,
+                    float: word & (1 << 8) != 0,
+                });
+            }
+            if (word >> 9) & 3 != 3 {
                 return None;
             }
             let signed = word & (1 << 7) == 0;

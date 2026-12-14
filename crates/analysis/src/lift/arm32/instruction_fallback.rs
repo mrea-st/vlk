@@ -585,13 +585,13 @@ mod tests {
         }
     }
     #[test]
-    fn vmrs_requires_a_comparison_since_the_last_call() {
+    fn vmrs_after_a_call_is_unsupported() {
         use rustc_hash::FxHashSet;
         use vlk_base::target::Isa;
         use vlk_loader::loader::Image;
 
         for (words, supported) in [
-            (vec![0xeef1_fa10, 0xe12f_ff1e], false),
+            (vec![0xeef1_fa10, 0xe12f_ff1e], true),
             (vec![0xeeb4_0b41, 0xeef1_fa10, 0xe12f_ff1e], true),
             (
                 vec![0xeeb4_0b41, 0xeb00_0100, 0xeef1_fa10, 0xe12f_ff1e],

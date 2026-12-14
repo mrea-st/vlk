@@ -375,6 +375,15 @@ fn table_operations_agree_with_the_interpreter() {
         operations.push(Operation::Gf2Affine(constant));
     }
     operations.push(Operation::SumAbsoluteDifferences);
+    for precision in [Precision::Single, Precision::Double] {
+        operations.push(Operation::HalfToFloat(precision));
+        operations.push(Operation::FloatToHalf(precision));
+    }
+    for square_root in [false, true] {
+        for float in [false, true] {
+            operations.push(Operation::ReciprocalEstimate { square_root, float });
+        }
+    }
     for bits in [32, 64] {
         for parts in [2, 4, 8] {
             for position in 0..parts {
@@ -386,11 +395,52 @@ fn table_operations_agree_with_the_interpreter() {
             }
         }
     }
+    // Zeros, infinities, NaNs, subnormals and the ends of the half range, as
+    // halves, singles and doubles.
+    const FLOAT_EDGES: [u64; 24] = [
+        0,
+        1,
+        0x3ff,
+        0x3c00,
+        0x7c00,
+        0xfc00,
+        0x7c01,
+        0xfe00,
+        0x8000_0000,
+        0x0000_0001,
+        0x3f80_0000,
+        0x477f_e000,
+        0x477f_f000,
+        0x3380_0000,
+        0x3300_0000,
+        0x7f80_0000,
+        0xff80_0001,
+        0x7fc0_0001,
+        0x3fff_ffff,
+        0x4000_0000,
+        0x7ff0_0000_0000_0001,
+        0xfff0_0000_0000_0000,
+        0x40ef_fc00_0000_0000,
+        0x3e70_0000_0000_0000,
+    ];
     let mut failures = Vec::new();
     let mut compared = 0;
     for op in operations {
-        for _ in 0..40 {
-            let values: Vec<u64> = (0..op.arity()).map(|_| random.value()).collect();
+        let float = matches!(
+            op,
+            Operation::HalfToFloat(_)
+                | Operation::FloatToHalf(_)
+                | Operation::ReciprocalEstimate { .. }
+        );
+        for trial in 0..if float { 40 + FLOAT_EDGES.len() } else { 40 } {
+            let values: Vec<u64> = (0..op.arity())
+                .map(|_| {
+                    FLOAT_EDGES
+                        .get(trial.wrapping_sub(40))
+                        .copied()
+                        .unwrap_or_else(|| random.value())
+                })
+                .collect();
             let expr = Expr::Apply {
                 op,
                 args: values.iter().map(|value| Expr::Const(*value)).collect(),

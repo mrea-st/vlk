@@ -215,6 +215,8 @@ pub fn reg_name(isa: Isa, index: u16, width: u8) -> String {
             64..=95 => format!("d{}", index - vlk_arch::arch::arm32::D0),
             vlk_arch::arch::arm32::GE => "ge".into(),
             vlk_arch::arch::arm32::Q => "qflag".into(),
+            vlk_arch::arch::arm32::FPSCR_FLAGS => "fpflags".into(),
+            vlk_arch::arch::arm32::QC => "qc".into(),
             13 => "sp".into(),
             14 => "lr".into(),
             15 => "pc".into(),

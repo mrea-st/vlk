@@ -74,6 +74,13 @@ fn unrepresentable_name(invalid: Unrepresentable) -> String {
     }
 }
 
+fn precision_name(precision: Precision) -> &'static str {
+    match precision {
+        Precision::Single => "single",
+        Precision::Double => "double",
+    }
+}
+
 pub fn operation_name(op: Operation) -> String {
     let precision_suffix = |precision: Precision| match precision {
         Precision::Single => "s",
@@ -118,6 +125,13 @@ pub fn operation_name(op: Operation) -> String {
         Operation::FloatConvert { from, to } => {
             format!("f.{}tof.{}", precision_suffix(from), precision_suffix(to))
         }
+        Operation::HalfToFloat(to) => format!("half_to_{}", precision_name(to)),
+        Operation::FloatToHalf(from) => format!("{}_to_half", precision_name(from)),
+        Operation::ReciprocalEstimate { square_root, float } => format!(
+            "reciprocal{}_estimate_{}32",
+            if square_root { "_sqrt" } else { "" },
+            if float { "f" } else { "u" }
+        ),
         Operation::Lanes(op, bits) => format!("{}{bits}", lane_op_name(op)),
         Operation::InterleaveLow(bits) => format!("interleave_low{bits}"),
         Operation::InterleaveHigh(bits) => format!("interleave_high{bits}"),

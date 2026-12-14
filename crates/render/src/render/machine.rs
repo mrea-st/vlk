@@ -172,6 +172,17 @@ fn render_inner(
                 )
             }
         }
+        // The register's condition flags stay as they are: the compiled C
+        // keeps its own comparisons' flags there, and the C reads the
+        // flags the machine code wrote from a variable.
+        MachineInstruction::ArmFloatStatus { write: true } => format!(
+            "__asm__ volatile (\"vmrs %1, fpscr\\n\\tlsr %1, %1, #28\\n\\tbfi %0, %1, #28, #4\\n\\tvmsr fpscr, %0\" : \"+r\"((uint32_t){{ {} }}), \"=&r\"((uint32_t){{ 0 }}));",
+            input(0)
+        ),
+        MachineInstruction::ArmFloatStatus { write: false } => format!(
+            "__asm__ volatile (\"vmrs %0, fpscr\" : \"=r\"({}));",
+            output(0)
+        ),
         MachineInstruction::RiscvCsr { register, change } => {
             let name = match change {
                 1 => "w",

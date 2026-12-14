@@ -124,6 +124,31 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             }
         }
     }
+    // A register read under a mask of its low bits may hold only those bits,
+    // as a flag kept as zero or one does, on either side.
+    let mut ranges = BTreeSet::new();
+    for stmt in application
+        .before
+        .iter()
+        .chain(&application.after)
+        .flat_map(|block| &block.stmts)
+    {
+        for expr in expressions(stmt) {
+            low_masks(expr, &mut ranges);
+        }
+    }
+    for (index, bits) in ranges {
+        let high = Expr::Bin {
+            op: vlk_ir::ir::BinOp::Shr,
+            lhs: Box::new(Expr::reg(index, 64)),
+            rhs: Box::new(Expr::Const(u64::from(bits))),
+        };
+        for pair in [(high.clone(), Expr::Const(0)), (Expr::Const(0), high)] {
+            if seen.insert(format!("{pair:?}")) {
+                found.push(pair);
+            }
+        }
+    }
     // The registers a statement of the original reads and the statement in
     // its place does not.
     let mut replaced: BTreeSet<u16> = BTreeSet::new();
@@ -587,6 +612,25 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
     }
     for child in vlk_ir::ir::visit::children(expr) {
         register_widths(child, widths);
+    }
+}
+
+/// The registers `expr` reads under a mask of their low bits, fewer than
+/// eight, with the number of bits.
+fn low_masks(expr: &Expr, found: &mut BTreeSet<(u16, u32)>) {
+    if let Expr::Bin {
+        op: vlk_ir::ir::BinOp::And,
+        lhs,
+        rhs,
+    } = expr
+        && let (Expr::Reg { index, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+        && mask & mask.wrapping_add(1) == 0
+        && (1..8).contains(&mask.count_ones())
+    {
+        found.insert((*index, mask.count_ones()));
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        low_masks(child, found);
     }
 }
 

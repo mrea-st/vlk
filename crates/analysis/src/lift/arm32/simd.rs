@@ -7,6 +7,9 @@
 //! status value rather than the status register: a subnormal operand counts
 //! as zero of its sign, a result that is subnormal before rounding becomes
 //! zero of its sign, and a NaN result is the default NaN.
+//!
+//! An instruction that saturates a lane sets the status register's sticky
+//! saturation flag.
 
 mod decode;
 
@@ -21,7 +24,7 @@ use crate::lift::lanes::{
     absolute_difference, complement, lane_shift, lanewise, narrowed, ones, replicate, replicated,
     reverse_lanes, rounding_shift, window,
 };
-use vlk_arch::arch::arm32::D0;
+use vlk_arch::arch::arm32::{D0, QC};
 use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
 use vlk_types::types::Precision;
 
@@ -117,6 +120,14 @@ pub(in crate::lift) enum Float {
     AbsoluteGreater,
     Max,
     Min,
+    /// The product added to the destination's lane, or taken from it,
+    /// rounded once.
+    FusedMultiplyAdd,
+    FusedMultiplySubtract,
+    /// Newton-Raphson steps: 2 less the product, and half of 3 less the
+    /// product; an infinity times a zero counts as zero.
+    ReciprocalStep,
+    ReciprocalSquareRootStep,
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +175,12 @@ pub(in crate::lift) enum Unary {
     ToInteger {
         signed: bool,
         fraction: u8,
+    },
+    /// The 8-bit estimate of the reciprocal, or of the reciprocal square
+    /// root, of an unsigned fraction or of a single.
+    Estimate {
+        square_root: bool,
+        float: bool,
     },
 }
 
@@ -374,6 +391,14 @@ pub(in crate::lift) enum Instruction {
         m: u8,
         count: u8,
     },
+    /// The four singles of the Q register `m` to halves in the D register
+    /// `d`, or the four halves of the D register `m` to singles in the Q
+    /// register `d`.
+    HalfConvert {
+        to_half: bool,
+        d: u8,
+        m: u8,
+    },
     Duplicate {
         bits: u8,
         d: u8,
@@ -525,21 +550,17 @@ fn sum(a: Expr, b: Expr, subtract: bool) -> Expr {
 /// smallest normal single it is zero of its sign, and otherwise rounded
 /// once to a single.
 fn product(a: Expr, b: Expr) -> Expr {
-    let widen = |value| {
-        single(
-            Operation::FloatConvert {
-                from: Precision::Single,
-                to: Precision::Double,
-            },
-            vec![flushed(value)],
-        )
-    };
+    quieted(product_or_nan(a, b))
+}
+
+/// The same with a NaN as the arithmetic leaves it.
+fn product_or_nan(a: Expr, b: Expr) -> Expr {
     let exact = single(
         Operation::FloatMul(Precision::Double),
-        vec![widen(a), widen(b)],
+        vec![as_double(flushed(a)), as_double(flushed(b))],
     );
     let smallest_normal = 0x3810_0000_0000_0000;
-    quieted(select(
+    select(
         Cond::Cc,
         and(exact.clone(), 0x7fff_ffff_ffff_ffff),
         Expr::constant(smallest_normal),
@@ -554,7 +575,108 @@ fn product(a: Expr, b: Expr) -> Expr {
             },
             vec![exact],
         ),
+    )
+}
+
+fn as_double(value: Expr) -> Expr {
+    single(
+        Operation::FloatConvert {
+            from: Precision::Single,
+            to: Precision::Double,
+        },
+        vec![value],
+    )
+}
+
+/// The sum of the product of flushed singles and a flushed addend, rounded
+/// once; a result whose exact value is below the smallest normal single is
+/// zero of its sign. Near that bound the double sum of the exact product and
+/// the addend, with its exact error, tells the exact value's side.
+fn fused(a: Expr, b: Expr, addend: Expr) -> Expr {
+    let (a, b, addend) = (flushed(a), flushed(b), flushed(addend));
+    let rounded = single(
+        Operation::FloatMulAdd(Precision::Single),
+        vec![a.clone(), b.clone(), addend.clone()],
+    );
+    let double = |op: fn(Precision) -> Operation, x: Expr, y: Expr| {
+        single(op(Precision::Double), vec![x, y])
+    };
+    let product = double(Operation::FloatMul, as_double(a), as_double(b));
+    let addend = as_double(addend);
+    let sum = double(Operation::FloatAdd, product.clone(), addend.clone());
+    let from_addend = double(Operation::FloatSub, sum.clone(), product.clone());
+    let from_product = double(Operation::FloatSub, sum.clone(), from_addend.clone());
+    let error = double(
+        Operation::FloatAdd,
+        double(Operation::FloatSub, product, from_product),
+        double(Operation::FloatSub, addend, from_addend),
+    );
+    let magnitude = and(sum.clone(), 0x7fff_ffff_ffff_ffff);
+    let smallest_normal = || Expr::constant(0x3810_0000_0000_0000);
+    let below = select(
+        Cond::Eq,
+        magnitude.clone(),
+        smallest_normal(),
+        double(
+            Operation::FloatLess,
+            double(Operation::FloatMul, sum, error),
+            Expr::constant(0),
+        ),
+        double(Operation::FloatLess, magnitude, smallest_normal()),
+    );
+    quieted(select(
+        Cond::Ne,
+        below,
+        Expr::constant(0),
+        and(rounded.clone(), SIGN),
+        rounded,
     ))
+}
+
+/// A Newton-Raphson step: the constant less the product of flushed singles,
+/// or with `halved` half of that, where an infinity times a zero counts as
+/// zero. The difference is zero or at least 2^-22, so neither it nor its
+/// half is subnormal.
+fn step(constant: f32, halved: bool, a: Expr, b: Expr) -> Expr {
+    let test = |value: &Expr, mask: u64, equal: u64| {
+        select(
+            Cond::Eq,
+            and(value.clone(), mask),
+            Expr::constant(equal),
+            Expr::constant(1),
+            Expr::constant(0),
+        )
+    };
+    let infinite = |value: &Expr| test(value, 0x7fff_ffff, 0x7f80_0000);
+    let zero = |value: &Expr| test(value, 0x7f80_0000, 0);
+    let invalid = Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::And, infinite(&a), zero(&b)),
+        Expr::bin(BinOp::And, zero(&a), infinite(&b)),
+    );
+    let float = |value: f32| Expr::constant(u64::from(value.to_bits()));
+    let difference = single(
+        Operation::FloatSub(Precision::Single),
+        vec![float(constant), product_or_nan(a, b)],
+    );
+    let (value, special) = if halved {
+        (
+            single(
+                Operation::FloatMul(Precision::Single),
+                vec![difference, float(0.5)],
+            ),
+            constant / 2.0,
+        )
+    } else {
+        (difference, constant)
+    };
+    select(
+        Cond::Ne,
+        invalid,
+        Expr::constant(0),
+        float(special),
+        quieted(value),
+    )
 }
 
 fn truth(value: Expr) -> Expr {
@@ -645,6 +767,14 @@ fn float_lanes(op: Float, a: Expr, b: Expr, accumulator: Expr) -> Expr {
             Float::AbsoluteGreater => compare(Operation::FloatLess, absolute(b), absolute(a)),
             Float::Max => extreme(a, b, true),
             Float::Min => extreme(a, b, false),
+            Float::FusedMultiplyAdd => fused(a, b, accumulator),
+            Float::FusedMultiplySubtract => fused(
+                Expr::bin(BinOp::Xor, a, Expr::constant(SIGN)),
+                b,
+                accumulator,
+            ),
+            Float::ReciprocalStep => step(2.0, false, a, b),
+            Float::ReciprocalSquareRootStep => step(3.0, true, a, b),
         }
     })
 }
@@ -863,6 +993,9 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
                 )
             }
         }),
+        Unary::Estimate { square_root, float } => singles(&[value], |lane| {
+            single(Operation::ReciprocalEstimate { square_root, float }, lane)
+        }),
         Unary::ToInteger { signed, fraction } => singles(&[value], |mut lane| {
             let value = lane.remove(0);
             let value = if fraction == 0 {
@@ -1005,17 +1138,7 @@ fn saturated(
     shifted: Expr,
     result: Expr,
 ) -> Expr {
-    let back = shift_lanes(
-        bits,
-        shifted,
-        lanewise(LaneOp::Sub, bits, Expr::constant(0), count.clone()),
-        signed,
-    );
-    let overflow = Expr::bin(
-        BinOp::And,
-        complement(lanewise(LaneOp::Equal, bits, back, value.clone())),
-        complement(negative_counts(bits, count)),
-    );
+    let overflow = shift_overflow(bits, value.clone(), count, signed, shifted);
     let limit = if signed {
         Expr::bin(
             BinOp::Xor,
@@ -1030,6 +1153,100 @@ fn saturated(
         Expr::bin(BinOp::And, result, complement(overflow.clone())),
         Expr::bin(BinOp::And, limit, overflow),
     )
+}
+
+/// All ones in the lanes where the left shift `shifted` loses bits.
+fn shift_overflow(bits: u8, value: Expr, count: Expr, signed: bool, shifted: Expr) -> Expr {
+    let back = shift_lanes(
+        bits,
+        shifted,
+        lanewise(LaneOp::Sub, bits, Expr::constant(0), count.clone()),
+        signed,
+    );
+    Expr::bin(
+        BinOp::And,
+        complement(lanewise(LaneOp::Equal, bits, back, value)),
+        complement(negative_counts(bits, count)),
+    )
+}
+
+/// All ones in the lanes where both sources hold the most negative value.
+fn both_minimum(bits: u8, a: Expr, b: Expr) -> Expr {
+    let minimum = || Expr::constant(replicated(1 << (u64::from(bits) - 1), bits));
+    Expr::bin(
+        BinOp::And,
+        lanewise(LaneOp::Equal, bits, a, minimum()),
+        lanewise(LaneOp::Equal, bits, b, minimum()),
+    )
+}
+
+/// Nonzero where a lane of `lanes` saturates. A saturating sum or difference
+/// never equals the wrapped one where it saturates.
+fn lanes_saturation(op: Op, bits: u8, a: Expr, b: Expr) -> Option<Expr> {
+    match op {
+        Op::Lane(
+            lane @ (LaneOp::AddSaturatingSigned
+            | LaneOp::AddSaturatingUnsigned
+            | LaneOp::SubSaturatingSigned
+            | LaneOp::SubSaturatingUnsigned),
+        ) => {
+            let wrapping = if matches!(
+                lane,
+                LaneOp::AddSaturatingSigned | LaneOp::AddSaturatingUnsigned
+            ) {
+                LaneOp::Add
+            } else {
+                LaneOp::Sub
+            };
+            Some(Expr::bin(
+                BinOp::Xor,
+                lanewise(lane, bits, a.clone(), b.clone()),
+                lanewise(wrapping, bits, a, b),
+            ))
+        }
+        Op::ShiftVariable {
+            signed,
+            saturate: true,
+            ..
+        } => {
+            let shifted = shift_lanes(bits, b.clone(), a.clone(), signed);
+            Some(shift_overflow(bits, b, a, signed, shifted))
+        }
+        Op::DoublingMultiplyHigh { .. } => Some(both_minimum(bits, a, b)),
+        _ => None,
+    }
+}
+
+fn long_saturation(op: Long, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> Option<Expr> {
+    let wide = 2 * bits;
+    let doubled = || doubled(wide, lanewise(LaneOp::Mul, wide, a.clone(), b.clone()));
+    let product = || {
+        lanewise(
+            LaneOp::Equal,
+            wide,
+            doubled(),
+            Expr::constant(replicated(ones(u64::from(wide) - 1), wide)),
+        )
+    };
+    let accumulated = |saturating, wrapping| {
+        Expr::bin(
+            BinOp::Or,
+            product(),
+            Expr::bin(
+                BinOp::Xor,
+                lanewise(saturating, wide, accumulator.clone(), doubled()),
+                lanewise(wrapping, wide, accumulator.clone(), doubled()),
+            ),
+        )
+    };
+    match op {
+        Long::DoublingMultiply => Some(product()),
+        Long::DoublingMultiplyAdd => Some(accumulated(LaneOp::AddSaturatingSigned, LaneOp::Add)),
+        Long::DoublingMultiplySubtract => {
+            Some(accumulated(LaneOp::SubSaturatingSigned, LaneOp::Sub))
+        }
+        _ => None,
+    }
 }
 
 /// The exclusive-or of the first source shifted left by each set bit of the
@@ -1080,13 +1297,7 @@ fn doubling_multiply_high(bits: u8, a: Expr, b: Expr, round: bool) -> Expr {
     } else {
         doubled
     };
-    let minimum = || Expr::constant(replicated(1 << (lane - 1), bits));
-    let overflow = Expr::bin(
-        BinOp::And,
-        lanewise(LaneOp::Equal, bits, a, minimum()),
-        lanewise(LaneOp::Equal, bits, b, minimum()),
-    );
-    Expr::bin(BinOp::Xor, doubled, overflow)
+    Expr::bin(BinOp::Xor, doubled, both_minimum(bits, a, b))
 }
 
 /// Twice the wide product; only the square of the narrow lane's most
@@ -1228,6 +1439,45 @@ fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
         }
     };
     narrowed((low, high), wide)
+}
+
+/// Halves to and from singles: a subnormal single counts as zero, halves
+/// are never flushed, and a NaN gives the default NaN.
+fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
+    let lane = |register: u8, index: u64, bits: u64| {
+        and(
+            Expr::bin(BinOp::Shr, half(register), Expr::constant(index * bits)),
+            ones(bits),
+        )
+    };
+    let placed = |value: Expr, at: u64| Expr::bin(BinOp::Shl, value, Expr::constant(at));
+    if to_half {
+        let value = (0..4).fold(Expr::constant(0), |value, index| {
+            let x = lane(m + (index / 2) as u8, index % 2, 32);
+            let converted = select(
+                Cond::Ne,
+                single(
+                    Operation::FloatUnordered(Precision::Single),
+                    vec![x.clone(), x.clone()],
+                ),
+                Expr::constant(0),
+                Expr::constant(0x7e00),
+                single(Operation::FloatToHalf(Precision::Single), vec![flushed(x)]),
+            );
+            Expr::bin(BinOp::Or, value, placed(converted, 16 * index))
+        });
+        return vec![(d, value)];
+    }
+    (0..2)
+        .map(|offset| {
+            let value = (0..2).fold(Expr::constant(0), |value, index| {
+                let x = lane(m, 2 * offset + index, 16);
+                let converted = quieted(single(Operation::HalfToFloat(Precision::Single), vec![x]));
+                Expr::bin(BinOp::Or, value, placed(converted, 32 * index))
+            });
+            (d + offset as u8, value)
+        })
+        .collect()
 }
 
 fn permute(op: Permute, bits: u8, d: u8, m: u8, count: u8) -> Vec<(u8, Expr)> {
@@ -1424,7 +1674,103 @@ impl Structures {
 }
 
 impl Instruction {
+    /// Nonzero when a lane saturates, from the registers before the
+    /// instruction writes any.
+    fn saturation(&self) -> Option<Expr> {
+        let any = |parts: Vec<Expr>| {
+            parts
+                .into_iter()
+                .reduce(|all, part| Expr::bin(BinOp::Or, all, part))
+        };
+        match *self {
+            Self::Lanes {
+                op,
+                bits,
+                n,
+                m,
+                count,
+                ..
+            } => any((0..count)
+                .map(|offset| lanes_saturation(op, bits, half(n + offset), source(m, bits, offset)))
+                .collect::<Option<_>>()?),
+            Self::Unary {
+                op: Unary::SaturatingAbsolute | Unary::SaturatingNegate,
+                bits,
+                m,
+                count,
+                ..
+            } => any((0..count)
+                .map(|offset| {
+                    lanewise(
+                        LaneOp::Equal,
+                        bits,
+                        half(m + offset),
+                        Expr::constant(replicated(1 << (u64::from(bits) - 1), bits)),
+                    )
+                })
+                .collect()),
+            Self::Long {
+                op,
+                bits,
+                signed,
+                d,
+                n,
+                m,
+                wide: false,
+            } => {
+                let a = widened(&half(n), bits, signed);
+                let b = widened(&source(m, bits, 0), bits, signed);
+                any(a
+                    .into_iter()
+                    .zip(b)
+                    .enumerate()
+                    .map(|(offset, (a, b))| long_saturation(op, bits, a, b, half(d + offset as u8)))
+                    .collect::<Option<_>>()?)
+            }
+            Self::Narrow {
+                op: op @ (Narrow::SaturateSigned { .. } | Narrow::SaturateUnsigned),
+                bits,
+                n,
+                m,
+                ..
+            } => {
+                let unsigned = matches!(
+                    op,
+                    Narrow::SaturateSigned { unsigned: true } | Narrow::SaturateUnsigned
+                );
+                let [low, high] = widened(&narrow(op, bits, n, m), bits, !unsigned);
+                any(vec![
+                    Expr::bin(BinOp::Xor, low, half(n)),
+                    Expr::bin(BinOp::Xor, high, half(n + 1)),
+                ])
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
+        if let Some(saturation) = self.saturation() {
+            let value = Expr::bin(
+                BinOp::Or,
+                Expr::reg(QC, 64),
+                select(
+                    Cond::Ne,
+                    saturation,
+                    Expr::constant(0),
+                    Expr::constant(1),
+                    Expr::constant(0),
+                ),
+            );
+            lifter.out.preserve(Write::Register(QC, Some(&value)));
+            lifter.out.stmts.push(Stmt::Assign {
+                dest: RegRef {
+                    index: QC,
+                    width: 64,
+                },
+                value,
+                at: None,
+            });
+        }
         let writes = match self {
             Self::Lanes {
                 op,
@@ -1527,6 +1873,20 @@ impl Instruction {
                 })
                 .collect(),
             Self::Narrow { op, bits, d, n, m } => vec![(d, narrow(op, bits, n, m))],
+            // The standard status value takes the half-precision format
+            // from the status register.
+            Self::HalfConvert { to_half, d, m } => match lifter.float_control {
+                super::FloatControl::Unwritten => half_convert(to_half, d, m),
+                super::FloatControl::Written(value) if value & 1 << 26 == 0 => {
+                    half_convert(to_half, d, m)
+                }
+                _ => {
+                    lifter.out.stmts.push(Stmt::unsupported(format!(
+                        "ARM {self} after a write of the floating-point status register's half-precision format"
+                    )));
+                    return;
+                }
+            },
             Self::Immediate {
                 kind,
                 value,
@@ -1729,6 +2089,10 @@ fn op_name(op: Op) -> (&'static str, Option<char>) {
                 Float::AbsoluteGreater => "vacgt",
                 Float::Max => "vmax",
                 Float::Min => "vmin",
+                Float::FusedMultiplyAdd => "vfma",
+                Float::FusedMultiplySubtract => "vfms",
+                Float::ReciprocalStep => "vrecps",
+                Float::ReciprocalSquareRootStep => "vrsqrts",
             },
             Some('f'),
         ),
@@ -1821,6 +2185,11 @@ impl fmt::Display for Instruction {
                     Unary::ToInteger { signed, .. } => {
                         (format!("vcvt.{}32.f32", signedness(*signed)), None, 32)
                     }
+                    Unary::Estimate { square_root, float } => (
+                        if *square_root { "vrsqrte" } else { "vrecpe" }.into(),
+                        Some(if *float { 'f' } else { 'u' }),
+                        32,
+                    ),
                 };
                 typed(f, &name, kind, bits)?;
                 write!(f, "{}, {}", vector(*d, *count), vector(*m, *count))?;
@@ -1954,6 +2323,16 @@ impl fmt::Display for Instruction {
                     _ => Ok(()),
                 }
             }
+            Self::HalfConvert {
+                to_half: true,
+                d,
+                m,
+            } => write!(f, "vcvt.f16.f32 d{d}, {}", vector(*m, 2)),
+            Self::HalfConvert {
+                to_half: false,
+                d,
+                m,
+            } => write!(f, "vcvt.f32.f16 {}, d{m}", vector(*d, 2)),
             Self::Immediate {
                 kind,
                 value,

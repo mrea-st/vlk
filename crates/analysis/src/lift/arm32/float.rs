@@ -4,17 +4,27 @@
 //! one in the low half; D16 to D31 have no S aliases.
 //!
 //! The arithmetic rounds to nearest, keeps subnormals and propagates NaNs, as
-//! the floating-point status register has it by default.
+//! the floating-point status register has it by default. Of that register
+//! the condition flags and the saturation flag have register slots; reads
+//! and writes of the rest are kept as machine statements. After a write in
+//! the same block, VCVTR rounds as the written value says, and an
+//! instruction whose result the written rounding, flushing or NaN handling
+//! would change is unsupported unless the value keeps the defaults.
 
 use std::fmt;
 
-use super::Lifter;
-use vlk_arch::arch::arm32::D0;
-use vlk_ir::ir::{BinOp, Expr, Operation, RegRef, Rounding, Stmt};
+use super::{FloatControl, FloatFlags, Lifter};
+use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, QC};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Rounding, Stmt};
 use vlk_types::types::Precision;
 
 const COMPARE_LEFT: u16 = vlk_ir::ir::TEMP_BASE + 0x4c;
 const COMPARE_RIGHT: u16 = vlk_ir::ir::TEMP_BASE + 0x4d;
+const STATUS: u16 = vlk_ir::ir::TEMP_BASE + 0x4e;
+/// The status register's half-precision format, default NaN, flush to
+/// zero and rounding bits.
+pub(super) const MODE: u32 = 0x07c0_0000;
+const FLUSH: u32 = 1 << 24;
 
 /// An S register, or a D register.
 #[derive(Clone, Copy)]
@@ -183,6 +193,22 @@ pub(in crate::lift) enum Instruction {
     },
     /// The flags of the last compare moved to the condition flags.
     ReadFlags,
+    /// VMRS: the status register to a general register.
+    ReadStatus {
+        core: u8,
+    },
+    /// VMSR: a general register to the status register.
+    WriteStatus {
+        core: u8,
+    },
+    /// Between half precision, in the bottom or the top half of an S
+    /// register, and a single or a double: the other half is kept.
+    Half {
+        d: Register,
+        m: Register,
+        top: bool,
+        to_half: bool,
+    },
     /// A load or store at a constant offset from a base register.
     Transfer {
         register: Register,
@@ -242,7 +268,14 @@ pub(super) fn decode(word: u32, thumb: bool) -> Option<Instruction> {
                     to_core: word & (1 << 20) != 0,
                 });
             }
-            (word & 0x0fff_ffff == 0x0ef1_fa10).then_some(Instruction::ReadFlags)
+            if word & 0x0fff_ffff == 0x0ef1_fa10 {
+                return Some(Instruction::ReadFlags);
+            }
+            match word & 0x0fff_0fff {
+                0x0ef1_0a10 => Some(Instruction::ReadStatus { core: core(12)? }),
+                0x0ee1_0a10 => Some(Instruction::WriteStatus { core: core(12)? }),
+                _ => None,
+            }
         }
         0b1100 | 0b1101 => memory(word, precision, thumb),
         _ => None,
@@ -362,6 +395,15 @@ fn other(word: u32, precision: Precision, d: Register, m: Register) -> Option<In
         } else {
             Unary::Negate
         }),
+        0b0010 | 0b0011 => {
+            let to_half = opc2 & 1 != 0;
+            Some(Instruction::Half {
+                d: if to_half { single(12, 22) } else { d },
+                m: if to_half { m } else { single(0, 5) },
+                top: high,
+                to_half,
+            })
+        }
         0b0100 => Some(Instruction::Compare { d, m: Some(m) }),
         0b0101 if word & 0x2f == 0 => Some(Instruction::Compare { d, m: None }),
         0b0111 if high => Some(Instruction::Convert {
@@ -462,8 +504,127 @@ fn negate(precision: Precision, value: Expr) -> Expr {
     apply(Operation::FloatNegate(precision), vec![value])
 }
 
+/// The status register read into STATUS and its flags into their slots.
+fn read_status() -> [Stmt; 3] {
+    let flags = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: 64 },
+        value,
+        at: None,
+    };
+    let status = || Expr::reg(STATUS, 32);
+    [
+        Stmt::Machine {
+            at: None,
+            instruction: MachineInstruction::ArmFloatStatus { write: false },
+            inputs: Vec::new(),
+            outputs: vec![RegRef {
+                index: STATUS,
+                width: 64,
+            }],
+        },
+        flags(
+            FPSCR_FLAGS,
+            Expr::bin(BinOp::And, status(), Expr::constant(0xf000_0000)),
+        ),
+        flags(
+            QC,
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Shr, status(), Expr::constant(27)),
+                Expr::constant(1),
+            ),
+        ),
+    ]
+}
+
+/// Gives the flag slots the status register's values on entry, read from
+/// it, when the function reads a slot, so that what is read is what the
+/// register held rather than an unknown entry value. An entry that is also
+/// a branch target keeps the slots as they are.
+pub(super) fn status_on_entry(blocks: &mut [vlk_ir::ir::Block]) {
+    let observed = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+        [FPSCR_FLAGS, QC]
+            .iter()
+            .any(|slot| reads.contains(slot) && !writes.contains(slot))
+    });
+    let reentered = vlk_ir::ir::cfg::all_edges(blocks, &[])
+        .iter()
+        .any(|edges| edges.normal.contains(&0));
+    if !observed || reentered {
+        return;
+    }
+    if let Some(entry) = blocks.first_mut() {
+        entry.stmts.splice(0..0, read_status());
+    }
+}
+
+fn set(lifter: &mut Lifter<'_>, index: u16, value: Expr) {
+    lifter
+        .out
+        .preserve(super::super::Write::Register(index, Some(&value)));
+    lifter.out.stmts.push(Stmt::Assign {
+        dest: RegRef { index, width: 64 },
+        value,
+        at: None,
+    });
+}
+
+/// The constant the block last assigned to a general register, if that is
+/// what it holds.
+fn constant_in(lifter: &Lifter<'_>, core: u8) -> Option<u32> {
+    lifter.out.stmts.iter().rev().find_map(|stmt| match stmt {
+        Stmt::Assign { dest, value, .. } if dest.index == u16::from(core) => Some(match value {
+            Expr::Const(value) => Some(*value as u32),
+            _ => None,
+        }),
+        _ => None,
+    })?
+}
+
 impl Instruction {
+    /// Whether the status register's mode bits can change the result.
+    fn follows_mode(&self) -> bool {
+        !matches!(
+            self,
+            Self::Unary {
+                op: Unary::Move | Unary::Absolute | Unary::Negate,
+                ..
+            } | Self::Immediate { .. }
+                | Self::ToInteger {
+                    rounding: Rounding::TowardZero,
+                    ..
+                }
+                | Self::ReadFlags
+                | Self::ReadStatus { .. }
+                | Self::WriteStatus { .. }
+                | Self::Transfer { .. }
+                | Self::Multiple { .. }
+                | Self::CoreSingle { .. }
+                | Self::CorePair { .. }
+        )
+    }
+
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
+        let mode = match lifter.float_control {
+            FloatControl::Unwritten => Some(0),
+            FloatControl::Written(value) => Some(value & MODE),
+            FloatControl::Unknown => None,
+        };
+        // VCVTR rounds as the status register says.
+        let rounds = matches!(
+            self,
+            Self::ToInteger {
+                rounding: Rounding::NearestEven,
+                ..
+            }
+        ) && mode.is_some_and(|mode| mode & FLUSH == 0);
+        if self.follows_mode() && mode != Some(0) && !rounds {
+            lifter.out.stmts.push(Stmt::unsupported(format!(
+                "ARM {self} after a write of the floating-point status register's rounding, flushing or NaN handling"
+            )));
+            return;
+        }
         match self {
             Self::Arithmetic { op, d, n, m } => {
                 let p = d.precision;
@@ -545,19 +706,32 @@ impl Instruction {
                 m,
                 signed,
                 rounding,
-            } => d.write(
-                lifter,
-                apply(
-                    Operation::FloatToInt {
-                        signed,
-                        bits: 32,
-                        from: m.precision,
-                        invalid: vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Zero),
-                        rounding,
+            } => {
+                let rounding = match (rounding, mode) {
+                    (Rounding::NearestEven, Some(mode)) => match (mode >> 22) & 3 {
+                        0 => Rounding::NearestEven,
+                        1 => Rounding::Up,
+                        2 => Rounding::Down,
+                        _ => Rounding::TowardZero,
                     },
-                    vec![m.read()],
-                ),
-            ),
+                    _ => rounding,
+                };
+                d.write(
+                    lifter,
+                    apply(
+                        Operation::FloatToInt {
+                            signed,
+                            bits: 32,
+                            from: m.precision,
+                            invalid: vlk_ir::ir::Unrepresentable::saturating(
+                                vlk_ir::ir::Limit::Zero,
+                            ),
+                            rounding,
+                        },
+                        vec![m.read()],
+                    ),
+                );
+            }
             Self::Fixed {
                 d,
                 to_fixed,
@@ -630,7 +804,7 @@ impl Instruction {
                 d.write(lifter, value);
             }
             Self::Compare { d, m } => {
-                lifter.float_comparison = true;
+                lifter.float_flags = FloatFlags::Compared;
                 let right = m.map_or(Expr::constant(0), Register::read);
                 for (index, value) in [(COMPARE_LEFT, d.read()), (COMPARE_RIGHT, right)] {
                     // Singles widen exactly, so every compare is of doubles.
@@ -653,22 +827,56 @@ impl Instruction {
                         at: None,
                     });
                 }
+                // N, Z, C and V: 1000 for less, 0110 for equal, 0010 for
+                // greater and 0011 for unordered.
+                let (left, right) = (Expr::reg(COMPARE_LEFT, 64), Expr::reg(COMPARE_RIGHT, 64));
+                let holds = |op: fn(Precision) -> Operation, then: u64, els: Expr| Expr::Select {
+                    cond: Cond::Ne,
+                    lhs: Box::new(apply(
+                        op(Precision::Double),
+                        vec![left.clone(), right.clone()],
+                    )),
+                    rhs: Box::new(Expr::constant(0)),
+                    then: Box::new(Expr::constant(then)),
+                    els: Box::new(els),
+                };
+                let flags = holds(
+                    Operation::FloatUnordered,
+                    0x3000_0000,
+                    holds(
+                        Operation::FloatEqual,
+                        0x6000_0000,
+                        holds(
+                            Operation::FloatLess,
+                            0x8000_0000,
+                            Expr::constant(0x2000_0000),
+                        ),
+                    ),
+                );
+                set(lifter, FPSCR_FLAGS, flags);
             }
-            Self::ReadFlags => {
-                if !lifter.float_comparison {
-                    lifter.out.stmts.push(Stmt::unsupported(
-                        "ARM VMRS without a known floating-point comparison",
-                    ));
-                    lifter.out.flags.pending = None;
-                    lifter.out.flags.touched = true;
-                    return;
-                }
-                lifter.set_flags(super::Flags::float_compare(
+            Self::ReadFlags => match lifter.float_flags {
+                FloatFlags::Compared => lifter.set_flags(super::Flags::float_compare(
                     Expr::reg(COMPARE_LEFT, 64),
                     Expr::reg(COMPARE_RIGHT, 64),
                     Precision::Double,
-                ));
-            }
+                )),
+                FloatFlags::Slot => {
+                    let flags = Expr::bin(
+                        BinOp::And,
+                        Expr::reg(FPSCR_FLAGS, 32),
+                        Expr::constant(0xf000_0000),
+                    );
+                    super::media::set_status_flags(lifter, &flags);
+                }
+                FloatFlags::Unknown => {
+                    lifter.out.stmts.push(Stmt::unsupported(
+                        "ARM VMRS of floating-point flags a call or unsupported instruction may have changed",
+                    ));
+                    lifter.out.flags.pending = None;
+                    lifter.out.flags.touched = true;
+                }
+            },
             Self::Transfer {
                 register,
                 base,
@@ -735,6 +943,96 @@ impl Instruction {
                         address(base, if down { -bytes } else { bytes }, pc, thumb),
                     );
                 }
+            }
+            Self::ReadStatus { core } => {
+                let output = RegRef {
+                    index: STATUS,
+                    width: 64,
+                };
+                lifter
+                    .out
+                    .preserve(super::super::Write::Register(STATUS, None));
+                lifter.out.stmts.push(Stmt::Machine {
+                    at: None,
+                    instruction: MachineInstruction::ArmFloatStatus { write: false },
+                    inputs: Vec::new(),
+                    outputs: vec![output],
+                });
+                let masked =
+                    |index, mask| Expr::bin(BinOp::And, Expr::reg(index, 32), Expr::constant(mask));
+                let value = Expr::bin(
+                    BinOp::Or,
+                    Expr::bin(
+                        BinOp::Or,
+                        masked(STATUS, 0x07ff_ffff),
+                        masked(FPSCR_FLAGS, 0xf000_0000),
+                    ),
+                    Expr::bin(BinOp::Shl, masked(QC, 1), Expr::constant(27)),
+                );
+                lifter.assign(core, value);
+            }
+            Self::WriteStatus { core } => {
+                let value = Expr::reg(u16::from(core), 32);
+                lifter.float_control =
+                    constant_in(lifter, core).map_or(FloatControl::Unknown, FloatControl::Written);
+                lifter.out.stmts.push(Stmt::Machine {
+                    at: None,
+                    instruction: MachineInstruction::ArmFloatStatus { write: true },
+                    inputs: vec![value.clone()],
+                    outputs: Vec::new(),
+                });
+                set(
+                    lifter,
+                    FPSCR_FLAGS,
+                    Expr::bin(BinOp::And, value.clone(), Expr::constant(0xf000_0000)),
+                );
+                set(
+                    lifter,
+                    QC,
+                    Expr::bin(
+                        BinOp::And,
+                        Expr::bin(BinOp::Shr, value, Expr::constant(27)),
+                        Expr::constant(1),
+                    ),
+                );
+                lifter.float_flags = FloatFlags::Slot;
+            }
+            Self::Half {
+                d,
+                m,
+                top,
+                to_half: false,
+            } => {
+                let half = Expr::bin(
+                    BinOp::And,
+                    Expr::bin(
+                        BinOp::Shr,
+                        m.read(),
+                        Expr::constant(if top { 16 } else { 0 }),
+                    ),
+                    Expr::constant(0xffff),
+                );
+                d.write(
+                    lifter,
+                    apply(Operation::HalfToFloat(d.precision), vec![half]),
+                );
+            }
+            Self::Half {
+                d,
+                m,
+                top,
+                to_half: true,
+            } => {
+                let half = apply(Operation::FloatToHalf(m.precision), vec![m.read()]);
+                let (kept, shift) = if top { (0xffff, 16) } else { (0xffff_0000, 0) };
+                d.write(
+                    lifter,
+                    Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(BinOp::And, d.read(), Expr::constant(kept)),
+                        Expr::bin(BinOp::Shl, half, Expr::constant(shift)),
+                    ),
+                );
             }
             Self::CoreSingle {
                 single,
@@ -877,6 +1175,20 @@ impl fmt::Display for Instruction {
             Self::Compare { d, m: Some(m) } => write!(f, "vcmp.{} {d}, {m}", suffix(d)),
             Self::Compare { d, m: None } => write!(f, "vcmp.{} {d}, #0", suffix(d)),
             Self::ReadFlags => write!(f, "vmrs APSR_nzcv, fpscr"),
+            Self::ReadStatus { core } => write!(f, "vmrs r{core}, fpscr"),
+            Self::WriteStatus { core } => write!(f, "vmsr fpscr, r{core}"),
+            Self::Half { d, m, top, to_half } => {
+                let (to, from) = if *to_half {
+                    ("f16".to_owned(), suffix(m))
+                } else {
+                    (suffix(d).to_owned(), "f16")
+                };
+                write!(
+                    f,
+                    "vcvt{}.{to}.{from} {d}, {m}",
+                    if *top { 't' } else { 'b' }
+                )
+            }
             Self::Transfer {
                 register,
                 base,

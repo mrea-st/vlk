@@ -1,12 +1,12 @@
 //! The lifted Advanced SIMD integer instructions against the manual's
 //! pseudocode, written lane by lane in exact 128-bit arithmetic. D register
-//! k is the solver's r(32 + k).
+//! k is the solver's r(32 + k), and the saturation flag QC is r19.
 
 use std::collections::BTreeMap;
 
 use super::super::Lifter;
 use super::decode;
-use vlk_arch::arch::arm32::D0;
+use vlk_arch::arch::arm32::{D0, QC};
 use vlk_base::target::Isa;
 use vlk_ir::ir::Stmt;
 use vlk_loader::loader::Image;
@@ -15,11 +15,24 @@ use vlk_smt::smt::{self, Proofs};
 /// The D registers the instruction writes, each as a term over the D
 /// registers before it.
 fn lifted(word: u32) -> BTreeMap<u8, String> {
+    lifted_registers(word)
+        .into_iter()
+        .filter_map(|(index, term)| {
+            let register = index.checked_sub(D0).filter(|register| *register < 32)?;
+            Some((register as u8, term))
+        })
+        .collect()
+}
+
+/// Every register the instruction writes, as a term over the registers
+/// before it.
+fn lifted_registers(word: u32) -> BTreeMap<u16, String> {
     let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
     let mut lifter = Lifter {
         image: &image,
         out: crate::lift::Emitter::pending(None),
-        float_comparison: false,
+        float_flags: super::super::FloatFlags::Slot,
+        float_control: super::super::FloatControl::Unwritten,
     };
     decode(word, false)
         .unwrap_or_else(|| panic!("{word:#010x} decodes"))
@@ -33,9 +46,7 @@ fn lifted(word: u32) -> BTreeMap<u8, String> {
             panic!("{statement:?}");
         };
         let term = smt::low(&smt::value(value, &registers).term, u32::from(dest.width));
-        if let Some(register) = dest.index.checked_sub(D0).filter(|register| *register < 32) {
-            written.insert(register as u8, term.clone());
-        }
+        written.insert(dest.index, term.clone());
         registers.insert(dest.index, term);
     }
     written
@@ -773,5 +784,139 @@ fn extraction_follows_the_manual() {
             prove(&mut proofs, word, &registers(0, &values, 8));
         }
     }
+    proofs.check();
+}
+
+/// Whether `exact`, of `width` bits, lies outside the limits of a lane of
+/// `bits` bits.
+fn saturates(exact: &str, signed: bool, bits: u32, width: u32) -> String {
+    format!(
+        "(not (= {exact} ((_ {}_extend {}) {})))",
+        if signed { "sign" } else { "zero" },
+        width - bits,
+        saturate_to(exact, signed, bits, width)
+    )
+}
+
+/// QC after the instruction: set where any lane saturates, kept otherwise.
+fn prove_cumulative(proofs: &mut Proofs, word: u32, lanes: &[String]) {
+    let name = decode(word, false).unwrap().to_string();
+    let any = lanes
+        .iter()
+        .cloned()
+        .reduce(|all, lane| format!("(or {all} {lane})"))
+        .unwrap();
+    let expected = format!("(bvor r19 (ite {any} (_ bv1 64) (_ bv0 64)))");
+    let written = lifted_registers(word);
+    let actual = written
+        .get(&QC)
+        .unwrap_or_else(|| panic!("{name} writes QC"));
+    proofs.predicate(format!("{name} QC"), &expected, actual);
+}
+
+#[test]
+fn saturating_lanes_set_the_cumulative_flag() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for size in 0..3u32 {
+        let bits = 8 << size;
+        let width = 2 * bits + 2;
+        for u in 0..2 {
+            let signed = u == 0;
+            let extend = |lane: &str| {
+                format!(
+                    "((_ {}_extend {}) {lane})",
+                    if signed { "sign" } else { "zero" },
+                    width - bits
+                )
+            };
+            for (opc, q) in [(0, 0), (2, 1), (4, 0), (5, 1)] {
+                let word = same(u, size, opc, 1, q);
+                let lanes: Vec<String> = (0..64 * (q + 1) / bits)
+                    .map(|index| {
+                        let (a, b) = (lane(2, index, bits), lane(4, index, bits));
+                        let exact = match opc {
+                            0 => format!("(bvadd {} {})", extend(&a), extend(&b)),
+                            2 => format!("(bvsub {} {})", extend(&a), extend(&b)),
+                            _ => shift_by_register(&extend(&b), bits, &a, opc == 5),
+                        };
+                        saturates(&exact, signed, bits, width)
+                    })
+                    .collect();
+                prove_cumulative(&mut proofs, word, &lanes);
+            }
+        }
+        // VQABS and VQNEG.
+        for opcode in [14, 15] {
+            let lanes: Vec<String> = (0..128 / bits)
+                .map(|index| {
+                    let x = wide(&lane(4, index, bits), bits, true);
+                    let exact = if opcode == 14 {
+                        format!("(ite (bvslt {x} {zero}) (bvneg {x}) {x})", zero = number(0))
+                    } else {
+                        format!("(bvneg {x})")
+                    };
+                    saturates(&exact, true, bits, 128)
+                })
+                .collect();
+            prove_cumulative(&mut proofs, miscellaneous(size, 0, opcode, 1), &lanes);
+        }
+        // VQMOVUN, and VQMOVN signed and unsigned, from q2 to d0.
+        for (opcode, q, from_signed, to_signed) in [
+            (4, 1, true, false),
+            (5, 0, true, true),
+            (5, 1, false, false),
+        ] {
+            let lanes: Vec<String> = (0..64 / bits)
+                .map(|index| {
+                    let x = wide(&lane(4, index, 2 * bits), 2 * bits, from_signed);
+                    saturates(&x, to_signed, bits, 128)
+                })
+                .collect();
+            prove_cumulative(&mut proofs, miscellaneous(size, 2, opcode, q), &lanes);
+        }
+    }
+    // The doubling multiplies, whose only saturation is the most negative
+    // value squared; the solver settles the 16-bit lanes.
+    let bits = 16;
+    let width = 2 * bits + 2;
+    let extended = |lane: &str, bits: u32| format!("((_ sign_extend {}) {lane})", width - bits);
+    let doubled = |a: &str, b: &str| {
+        format!(
+            "(bvmul {} (bvmul {} {}))",
+            constant(2, width),
+            extended(a, bits),
+            extended(b, bits)
+        )
+    };
+    for round in [false, true] {
+        let lanes: Vec<String> = (0..4)
+            .map(|index| {
+                let rounding = constant(if round { 1 << (bits - 1) } else { 0 }, width);
+                let exact = format!(
+                    "(bvashr (bvadd {} {rounding}) {})",
+                    doubled(&lane(2, index, bits), &lane(4, index, bits)),
+                    constant(bits.into(), width)
+                );
+                saturates(&exact, true, bits, width)
+            })
+            .collect();
+        prove_cumulative(&mut proofs, same(u32::from(round), 1, 11, 0, 0), &lanes);
+    }
+    // VQDMULL; the solver does not settle the accumulating forms, which the
+    // hardware tests cover.
+    let lanes: Vec<String> = (0..4)
+        .map(|index| {
+            let exact = doubled(&lane(2, index, bits), &lane(4, index, bits));
+            saturates(&exact, true, 2 * bits, width)
+        })
+        .collect();
+    prove_cumulative(
+        &mut proofs,
+        0xf280_0004 | 1 << 20 | 2 << 16 | 13 << 8,
+        &lanes,
+    );
     proofs.check();
 }

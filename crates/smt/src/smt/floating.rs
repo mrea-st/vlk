@@ -37,7 +37,74 @@ fn rounding(rounding: Rounding) -> &'static str {
     }
 }
 
+/// The conversions to and from half precision; a NaN keeps the top of its
+/// payload, made quiet.
+fn half(op: Operation, raw: &str) -> Option<String> {
+    let bit = |value: &str, index: u32| format!("((_ extract {index} {index}) {value})");
+    let shifted =
+        |value: String, shift: u32| format!("(bvshl {value} {})", constant(u64::from(shift)));
+    let payload = |shift: u32| {
+        format!(
+            "(bvand (bvlshr {raw} {}) {})",
+            constant(u64::from(shift)),
+            constant(0x1ff)
+        )
+    };
+    Some(match op {
+        Operation::HalfToFloat(to) => {
+            let (exponent, significand) = format_widths(to);
+            let (quiet, shift) = match to {
+                Precision::Single => (0x7fc0_0000, 13),
+                Precision::Double => (0x7ff8_0000_0000_0000, 42),
+            };
+            let sign = shifted(
+                format!("((_ zero_extend 63) {})", bit(raw, 15)),
+                u32::from(to.bits()) - 1,
+            );
+            let nan = format!(
+                "(bvor {sign} {} {})",
+                constant(quiet),
+                shifted(format!("(bvand {raw} {})", constant(0x1ff)), shift)
+            );
+            let value = bits(
+                &format!(
+                    "((_ to_fp {exponent} {significand}) RNE ((_ to_fp 5 11) ((_ extract 15 0) {raw})))"
+                ),
+                to,
+            );
+            format!(
+                "(ite (and (= ((_ extract 14 10) {raw}) #b11111) (not (= ((_ extract 9 0) {raw}) #b0000000000))) {nan} {value})"
+            )
+        }
+        Operation::FloatToHalf(from) => {
+            let sign = shifted(
+                format!(
+                    "((_ zero_extend 63) {})",
+                    bit(raw, u32::from(from.bits()) - 1)
+                ),
+                15,
+            );
+            let nan = format!(
+                "(bvor {sign} {} {})",
+                constant(0x7e00),
+                payload(match from {
+                    Precision::Single => 13,
+                    Precision::Double => 42,
+                })
+            );
+            let value = float(raw, from);
+            format!(
+                "(ite (fp.isNaN {value}) {nan} ((_ zero_extend 48) (fp.to_ieee_bv ((_ to_fp 5 11) RNE {value}))))"
+            )
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
+    if let Some(converted) = half(op, &args[0].term) {
+        return Some(converted);
+    }
     let precision = match op {
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)

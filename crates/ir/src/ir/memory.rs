@@ -116,6 +116,7 @@ pub fn memory_ordering_barrier(stmt: &Stmt) -> bool {
                 | MachineInstruction::ArmSystem { .. }
                 | MachineInstruction::RiscvCsr { .. }
                 | MachineInstruction::MipsFloatControl { .. }
+                | MachineInstruction::ArmFloatStatus { .. }
                 | MachineInstruction::RiscvRounded { .. }
                 | MachineInstruction::ArmBarrier { .. }
                 | MachineInstruction::ArmLoadAcquire { .. }

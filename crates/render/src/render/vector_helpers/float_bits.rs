@@ -1,0 +1,138 @@
+use vlk_ir::ir::Operation;
+use vlk_types::types::Precision;
+
+fn guarded(name: &str, body: &str) -> String {
+    let guard = name.to_uppercase();
+    format!("#ifndef {guard}\n#define {guard}\n{body}#endif\n\n")
+}
+
+/// The conversions between half precision and singles or doubles.
+pub(super) fn half(op: Operation) -> Option<String> {
+    let name = super::name(op);
+    let body = match op {
+        Operation::HalfToFloat(precision) => {
+            let (wide, bias, shift, quiet) = match precision {
+                Precision::Single => ("uint32_t", 112, 13, "0x7fc00000u"),
+                Precision::Double => ("uint64_t", 1008, 42, "0x7ff8000000000000u"),
+            };
+            let infinity = match precision {
+                Precision::Single => "0x7f800000u",
+                Precision::Double => "0x7ff0000000000000u",
+            };
+            let (sign_shift, exponent_shift) = match precision {
+                Precision::Single => (16, 23),
+                Precision::Double => (48, 52),
+            };
+            format!(
+                "static inline uint64_t {name}(uint64_t a) {{
+    {wide} sign = ({wide})(a & 0x8000) << {sign_shift}, fraction = ({wide})(a & 0x3ff);
+    int exponent = (int)((a >> 10) & 31);
+    if (exponent == 31) return sign | (fraction ? {quiet} | fraction << {shift} : {infinity});
+    if (exponent == 0) {{
+        if (!fraction) return sign;
+        for (exponent = 1; !(fraction & 0x400); --exponent) fraction <<= 1;
+        fraction &= 0x3ff;
+    }}
+    return sign | ({wide})(exponent + {bias}) << {exponent_shift} | fraction << {shift};
+}}
+"
+            )
+        }
+        Operation::FloatToHalf(precision) => {
+            // A single widens to a double exactly; a NaN keeps the top of its payload.
+            let widen = match precision {
+                Precision::Double => "",
+                Precision::Single => {
+                    "    if ((a & 0x7f800000) == 0x7f800000 && (a & 0x7fffff))
+        return (a >> 16 & 0x8000) | 0x7e00 | (a >> 13 & 0x1ff);
+    union { float single; uint32_t bits; } in = { .bits = (uint32_t)a };
+    union { double value; uint64_t bits; } out = { .value = in.single };
+    a = out.bits;
+"
+                }
+            };
+            format!(
+                "static inline uint64_t {name}(uint64_t a) {{
+{widen}    uint64_t sign = (a >> 48) & 0x8000, fraction = a & 0xfffffffffffffu;
+    int exponent = (int)((a >> 52) & 0x7ff);
+    if (exponent == 0x7ff) return sign | (fraction ? 0x7e00 | ((fraction >> 42) & 0x1ff) : 0x7c00);
+    if (exponent == 0) return sign;
+    int power = exponent - 1023;
+    /* Halves below 2^-14 are multiples of 2^-24. */
+    int dropped = 42 + (power < -14 ? -14 - power : 0);
+    if (dropped > 54) return sign;
+    uint64_t significand = fraction | (uint64_t)1 << 52;
+    uint64_t kept = significand >> dropped, rest = significand & (((uint64_t)1 << dropped) - 1);
+    uint64_t half = (uint64_t)1 << (dropped - 1);
+    kept += rest > half || (rest == half && (kept & 1));
+    if (power < -14) return sign | kept;
+    if (kept == 0x800) {{
+        kept = 0x400;
+        ++power;
+    }}
+    if (power > 15) return sign | 0x7c00;
+    return sign | (uint64_t)(power + 15) << 10 | (kept & 0x3ff);
+}}
+"
+            )
+        }
+        _ => return None,
+    };
+    Some(guarded(&name, &body))
+}
+
+/// The 8-bit reciprocal and reciprocal square root estimates.
+pub(super) fn estimate(op: Operation) -> Option<String> {
+    let Operation::ReciprocalEstimate { square_root, float } = op else {
+        return None;
+    };
+    let name = super::name(op);
+    let shared = guarded(
+        "vlk_estimate",
+        "/* The estimate, from 256 to 511, of the reciprocal of a / 512 for a from 256 to 511, or of
+ * the reciprocal square root of a / 512 for a from 128 to 511. */
+static inline uint32_t vlk_estimate(uint32_t a, int square_root) {
+    if (!square_root) return ((1u << 19) / (2 * a + 1) + 1) / 2;
+    a = a < 256 ? 2 * a + 1 : 2 * ((a & ~1u) + 1);
+    uint64_t b = 512;
+    while (a * (b + 1) * (b + 1) < (uint64_t)1 << 28) ++b;
+    return (uint32_t)((b + 1) / 2);
+}
+",
+    );
+    let flag = u8::from(square_root);
+    let body = match (square_root, float) {
+        (false, false) | (true, false) => format!(
+            "static inline uint64_t {name}(uint64_t a) {{
+    uint32_t top = (uint32_t)a >> 23;
+    if (top < {}) return UINT32_MAX;
+    return (uint64_t)(vlk_estimate(top, {flag}) << 23);
+}}
+",
+            if square_root { 128 } else { 256 }
+        ),
+        (false, true) => format!(
+            "static inline uint64_t {name}(uint64_t a) {{
+    uint32_t x = (uint32_t)a, sign = x & 0x80000000u, exponent = (x >> 23) & 255, fraction = x & 0x7fffff;
+    if (exponent == 255 && fraction) return 0x7fc00000u;
+    if (exponent == 0) return sign | 0x7f800000u;
+    if (exponent >= 253) return sign;
+    return sign | (253 - exponent) << 23 | (vlk_estimate(256 | fraction >> 15, 0) & 255) << 15;
+}}
+"
+        ),
+        (true, true) => format!(
+            "static inline uint64_t {name}(uint64_t a) {{
+    uint32_t x = (uint32_t)a, exponent = (x >> 23) & 255, fraction = x & 0x7fffff;
+    if (exponent == 255 && fraction) return 0x7fc00000u;
+    if (exponent == 0) return (x & 0x80000000u) | 0x7f800000u;
+    if (x & 0x80000000u) return 0x7fc00000u;
+    if (exponent == 255) return 0;
+    uint32_t scaled = exponent & 1 ? 128 | fraction >> 16 : 256 | fraction >> 15;
+    return (380 - exponent) / 2 << 23 | (vlk_estimate(scaled, 1) & 255) << 15;
+}}
+"
+        ),
+    };
+    Some(format!("{shared}{}", guarded(&name, &body)))
+}

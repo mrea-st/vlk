@@ -76,7 +76,8 @@ pub(super) fn lift_in_mode(
                     Lifter {
                         image,
                         out: super::Emitter::default(),
-                        float_comparison: false,
+                        float_flags: FloatFlags::Slot,
+                        float_control: FloatControl::Unwritten,
                     },
                     mode,
                 )
@@ -116,6 +117,7 @@ pub(super) fn lift_in_mode(
     };
     match blocks {
         Ok(mut blocks) => {
+            float::status_on_entry(&mut blocks);
             if unsupported_declaration(image, addr)
                 && let Some(entry) = blocks.first_mut()
             {
@@ -133,7 +135,28 @@ pub(super) fn lift_in_mode(
 struct Lifter<'a> {
     image: &'a Image,
     out: super::Emitter,
-    float_comparison: bool,
+    float_flags: FloatFlags,
+    float_control: FloatControl,
+}
+
+/// Where `vmrs APSR_nzcv, fpscr` finds the floating-point condition flags.
+#[derive(Clone, Copy, PartialEq)]
+enum FloatFlags {
+    /// In their register slot, as on entry to the block or after VMSR.
+    Slot,
+    /// From the operands of the block's last comparison.
+    Compared,
+    /// Nowhere known: a call or an unsupported instruction in the block
+    /// may have changed them.
+    Unknown,
+}
+
+/// What the block has written to the floating-point status register.
+#[derive(Clone, Copy, PartialEq)]
+enum FloatControl {
+    Unwritten,
+    Written(u32),
+    Unknown,
 }
 
 pub(super) fn low(value: Expr) -> Expr {
@@ -342,7 +365,7 @@ impl Lifter<'_> {
         target: Option<u64>,
     ) -> Option<bool> {
         if matches!(instruction.opcode, Opcode::BL | Opcode::BLX) {
-            self.float_comparison = false;
+            self.float_flags = FloatFlags::Unknown;
         }
         let [a, b, c, d] = instruction.operands;
         let carry = self
@@ -1403,7 +1426,8 @@ impl Machine for Lifter<'_> {
     }
 
     fn enter_block(&mut self) {
-        self.float_comparison = false;
+        self.float_flags = FloatFlags::Slot;
+        self.float_control = FloatControl::Unwritten;
     }
 }
 
@@ -1444,7 +1468,7 @@ impl Lifter<'_> {
                             .stmts
                             .push(Stmt::unsupported(format!("ARM {instruction} at 0x{pc:x}")));
                         self.out.flags.pending = None;
-                        self.float_comparison = false;
+                        self.float_flags = FloatFlags::Unknown;
                         self.out.flags.touched = true;
                         false
                     }

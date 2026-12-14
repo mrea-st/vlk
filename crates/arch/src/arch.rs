@@ -316,6 +316,12 @@ pub mod arm32 {
     pub const GE: u16 = 16;
     /// The sticky Q flag, zero or one.
     pub const Q: u16 = 17;
+    /// The floating-point status register's condition flags, in its bits 31
+    /// to 28, the other bits zero.
+    pub const FPSCR_FLAGS: u16 = 18;
+    /// The floating-point status register's sticky saturation flag, zero or
+    /// one.
+    pub const QC: u16 = 19;
 }
 
 /// The supported architectures' register slots: general registers, segment

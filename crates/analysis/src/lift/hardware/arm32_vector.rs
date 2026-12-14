@@ -1,8 +1,9 @@
 //! Random Advanced SIMD, floating-point and integer lane encodings that the
 //! decoder accepts, run on an Armv7 processor and in the interpreter from the
-//! same D registers, general registers, GE and Q flags and memory, which must
-//! agree afterwards. A SEL after each case shows the GE flags, and an MRS
-//! after it the Q flag.
+//! same D registers, general registers, GE and Q flags, floating-point
+//! condition and saturation flags and memory, which must agree afterwards. A
+//! SEL after each case shows the GE flags, an MRS after it the Q flag and a
+//! VMRS the floating-point flags.
 
 use rustc_hash::FxHashSet;
 use std::fmt::Write as _;
@@ -11,7 +12,7 @@ use std::path::Path;
 
 use super::super::arm32::{float_instruction, media_instruction, simd_instruction};
 use super::float_bits;
-use vlk_arch::arch::arm32::{D0, GE, Q};
+use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, GE, Q, QC};
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
 use vlk_ir::ir::FunctionIr;
@@ -27,8 +28,9 @@ const BUFFER_BYTES: u64 = 512;
 /// processor faults on a base not aligned to it, which the lifter does not
 /// model.
 const ALIGNMENT: u32 = 32;
-/// The D registers, then r0 to r6 and the status register.
-const STATE_BYTES: usize = 32 * 8 + 8 * 4;
+/// The D registers, then r0 to r6, the status register and the
+/// floating-point status register.
+const STATE_BYTES: usize = 32 * 8 + 9 * 4;
 const CORE: usize = 7;
 /// sel r4, r5, r6, with r5 all ones and r6 zero, leaves the GE mask in r4.
 const SELECT: [u32; 2] = [0xe685_4fb6, 0xfaa5_f486];
@@ -50,6 +52,9 @@ struct Case {
     /// The GE flags before the instruction.
     ge: u8,
     q: bool,
+    /// The floating-point status register before the instruction: random
+    /// condition and saturation flags, the rest zero.
+    fpscr: u32,
     vectors: [u64; 32],
 }
 
@@ -195,7 +200,10 @@ fn case(seed: u64, thumb: bool) -> Option<Case> {
     };
     let accepted = match group {
         Group::Simd => simd_instruction(word).is_some(),
-        Group::Float => float_instruction(word).is_some_and(|text| !text.starts_with("vcmp")),
+        // Moves to and from the status register hold bits the interpreter
+        // does not model.
+        Group::Float => float_instruction(word)
+            .is_some_and(|text| !text.starts_with("vmrs") && !text.starts_with("vmsr")),
         Group::Media => media_instruction(word, thumb).is_some(),
     };
     if !accepted {
@@ -240,6 +248,7 @@ fn case(seed: u64, thumb: bool) -> Option<Case> {
         registers,
         ge: (hash(seed, 0x41) & 15) as u8,
         q: hash(seed, 0x42) & 1 == 1,
+        fpscr: (hash(seed, 0x43) as u32) & 0xf800_0000,
         vectors,
     })
 }
@@ -307,9 +316,11 @@ fn source(cases: &[Case], mode: &str, seed: u64) -> String {
         }
         writeln!(
             source,
-            "ldr r8, =input_{index}\nvldmia r8!, {{d0-d15}}\nvldmia r8!, {{d16-d31}}\nldr r9, [r8, #{}]\nmsr APSR_nzcvqg, r9\nldm r8, {{r0-r6}}\n{instruction} {word:#010x}\n{instruction} {select:#010x}\nldr r8, =output\nvstmia r8!, {{d0-d15}}\nvstmia r8!, {{d16-d31}}\nstm r8, {{r0-r6}}\nmrs r9, APSR\nstr r9, [r8, #{}]\nldr r1, =output\nmov r2, #{STATE_BYTES}\nbl emit",
+            "ldr r8, =input_{index}\nvldmia r8!, {{d0-d15}}\nvldmia r8!, {{d16-d31}}\nldr r9, [r8, #{}]\nvmsr fpscr, r9\nldr r9, [r8, #{}]\nmsr APSR_nzcvqg, r9\nldm r8, {{r0-r6}}\n{instruction} {word:#010x}\n{instruction} {select:#010x}\nldr r8, =output\nvstmia r8!, {{d0-d15}}\nvstmia r8!, {{d16-d31}}\nstm r8, {{r0-r6}}\nmrs r9, APSR\nstr r9, [r8, #{}]\nvmrs r9, fpscr\nstr r9, [r8, #{}]\nldr r1, =output\nmov r2, #{STATE_BYTES}\nbl emit",
+            4 * CORE + 4,
             4 * CORE,
-            4 * CORE
+            4 * CORE,
+            4 * CORE + 4
         )
         .unwrap();
         if case.memory {
@@ -341,10 +352,11 @@ fn source(cases: &[Case], mode: &str, seed: u64) -> String {
             .collect();
         writeln!(
             source,
-            "input_{index}:\n.quad {}\n.word {},{:#x}",
+            "input_{index}:\n.quad {}\n.word {},{:#x},{:#x}",
             vectors.join(","),
             registers.join(","),
-            u32::from(case.ge) << 16 | u32::from(case.q) << 27
+            u32::from(case.ge) << 16 | u32::from(case.q) << 27,
+            case.fpscr
         )
         .unwrap();
     }
@@ -412,6 +424,8 @@ fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<Strin
         .collect();
     registers.push((GE, case.ge_mask()));
     registers.push((Q, u64::from(case.q)));
+    registers.push((FPSCR_FLAGS, u64::from(case.fpscr & 0xf000_0000)));
+    registers.push((QC, u64::from(case.fpscr >> 27 & 1)));
     registers.extend(
         case.vectors
             .iter()
@@ -465,6 +479,20 @@ fn check(case: &Case, ir: &FunctionIr, output: &[u8], seed: u64) -> Option<Strin
     let lifted = state.get(&Q).map_or(case.q, |value| value & 1 == 1);
     if lifted != processor {
         differences.push(format!("Q: lifted {lifted}, processor {processor}"));
+    }
+    let at = 256 + 4 * CORE + 4;
+    let fpscr = u32::from_le_bytes(output[at..at + 4].try_into().unwrap());
+    let lifted = state
+        .get(&FPSCR_FLAGS)
+        .map_or(case.fpscr & 0xf000_0000, |value| *value as u32)
+        | state
+            .get(&QC)
+            .map_or(case.fpscr & 1 << 27, |value| (*value as u32) << 27);
+    if lifted != fpscr & 0xf800_0000 {
+        differences.push(format!(
+            "FPSCR flags: lifted {lifted:#x}, processor {:#x}",
+            fpscr & 0xf800_0000
+        ));
     }
     if case.memory {
         for (offset, processor) in output[STATE_BYTES..].iter().enumerate() {

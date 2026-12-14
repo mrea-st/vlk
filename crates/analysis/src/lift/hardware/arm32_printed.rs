@@ -1,7 +1,7 @@
-//! The C printed for each function of the vectorized-loop fixtures, run on
-//! an Armv7 processor beside the fixture's own machine code, loaded at its
-//! address: both get the same arguments and buffers, which must agree
-//! afterwards.
+//! The C printed for each function of the vectorized-loop and Advanced SIMD
+//! floating-point fixtures, run on an Armv7 processor beside the fixture's
+//! own machine code, loaded at its address: both get the same arguments and
+//! buffers, which must agree afterwards.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -12,6 +12,31 @@ use std::process::Command;
 /// alone, and the vector loop with and without a tail.
 const COUNTS: [u32; 9] = [0, 1, 3, 4, 8, 15, 16, 33, 100];
 const BUFFER_BYTES: usize = 4096;
+/// Words a buffer of floating-point values gets one in four times: zeros,
+/// subnormals, the smallest normals, infinities, NaNs and the ends of the
+/// half range as singles, and halves of the same kinds in pairs.
+const EDGES: [u32; 20] = [
+    0,
+    0x8000_0000,
+    1,
+    0x807f_ffff,
+    0x0080_0000,
+    0x7f80_0000,
+    0xff80_0000,
+    0x7fc0_0001,
+    0x7f80_0001,
+    0x3f80_0000,
+    0x477f_e000,
+    0x477f_f000,
+    0x3380_0000,
+    0x7f7f_ffff,
+    0x7e80_0000,
+    0x7c00_fc00,
+    0x7e01_7c01,
+    0x03ff_8001,
+    0x8080_8080,
+    0x7f7f_7f7f,
+];
 
 /// A function of the source: its return type, name and parameter types.
 struct Prototype {
@@ -52,7 +77,8 @@ fn prototypes(source: &str) -> Vec<Prototype> {
 /// The harness: each function called with the same arguments and buffer
 /// contents as fixture code and as printed C, reporting the first
 /// difference.
-fn harness(functions: &[(Prototype, u64, String)]) -> String {
+fn harness(functions: &[(Prototype, u64, String)], edges: bool) -> String {
+    let edge_words = EDGES.map(|word| format!("{word:#x}u")).join(", ");
     let mut code = format!(
         r#"#include <stdint.h>
 struct block {{ int words[8]; }};
@@ -71,10 +97,19 @@ static void say(const char *text, uint32_t value) {{
 }}
 static unsigned char native[6][{BUFFER_BYTES}] __attribute__((aligned(16)));
 static unsigned char printed[6][{BUFFER_BYTES}] __attribute__((aligned(16)));
+static const uint32_t edges[] = {{ {edge_words} }};
 static void fill(void) {{
     for (int buffer = 0; buffer < 6; buffer++)
         for (int at = 0; at < {BUFFER_BYTES}; at++)
             native[buffer][at] = printed[buffer][at] = (unsigned char)next();
+    for (int buffer = 0; {} && buffer < 6; buffer++)
+        for (int at = 0; at < {BUFFER_BYTES}; at += 4) {{
+            uint32_t pick = next();
+            if (pick % 4 != 0) continue;
+            uint32_t word = edges[(pick >> 2) % (sizeof edges / sizeof *edges)];
+            for (int byte = 0; byte < 4; byte++)
+                native[buffer][at + byte] = printed[buffer][at + byte] = (unsigned char)(word >> (8 * byte));
+        }}
 }}
 static int same(void) {{
     for (int buffer = 0; buffer < 6; buffer++)
@@ -88,7 +123,8 @@ static int same(void) {{
             }}
     return 1;
 }}
-"#
+"#,
+        u8::from(edges)
     );
     let mut calls = String::new();
     for (index, (prototype, address, signature)) in functions.iter().enumerate() {
@@ -173,7 +209,25 @@ static int same(void) {{
     code
 }
 
-fn build(arguments: &[&str], inputs: &[&Path], output: &Path) {
+/// Writes the <math.h> the printed C includes, which a target without a C
+/// library lacks, with the compiler's own functions standing in, and the
+/// start of a program that exits with what `check` returns and writes with
+/// `vlk_write`.
+pub(super) fn freestanding(scratch: &Path) {
+    fs::create_dir_all(scratch.join("include")).unwrap();
+    fs::write(
+        scratch.join("include/math.h"),
+        "#define fabsf __builtin_fabsf\n#define fabs __builtin_fabs\n#define sqrtf __builtin_sqrtf\n#define sqrt __builtin_sqrt\n#define isunordered __builtin_isunordered\n#define isnan __builtin_isnan\n#define floorf __builtin_floorf\n#define floor __builtin_floor\n#define ceilf __builtin_ceilf\n#define ceil __builtin_ceil\n#define rintf __builtin_rintf\n#define rint __builtin_rint\n#define fmaf __builtin_fmaf\n",
+    )
+    .unwrap();
+    fs::write(
+        scratch.join("start.s"),
+        ".syntax unified\n.arm\n.text\n.global _start\n_start:\nbl check\nmov r7, #1\nsvc #0\n.global vlk_write\nvlk_write:\npush {r7}\nmov r7, #4\nsvc #0\npop {r7}\nbx lr\n",
+    )
+    .unwrap();
+}
+
+pub(super) fn build(arguments: &[&str], inputs: &[&Path], output: &Path) {
     let build = Command::new("clang")
         .args([
             "--target=armv7a-linux-gnueabihf",
@@ -201,27 +255,33 @@ fn build(arguments: &[&str], inputs: &[&Path], output: &Path) {
 
 #[test]
 fn vectorized_loop_printed_c_matches_arm_linux() {
+    compare("vectors", &["-mfpu=vfpv3"], false, 40);
+}
+
+#[test]
+fn neon_float_printed_c_matches_arm_linux() {
+    // The estimate helpers divide, which Cortex-A15 does in one instruction.
+    compare(
+        "neon_float",
+        &["-mcpu=cortex-a15", "-mfpu=neon-vfpv4"],
+        true,
+        10,
+    );
+}
+
+/// The printed C of each function of the fixtures built from
+/// tests/cases/arm32/`name`.c, compiled with `flags`, against the fixture's code, with buffers holding floating-point edge
+/// values when `edges` is set; at least `minimum` functions.
+fn compare(name: &str, flags: &[&str], edges: bool, minimum: usize) {
     let Some(runner) = super::ARM32.runner() else {
         return;
     };
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-    let scratch = root.join("target/arm32-printed-vectors");
-    fs::create_dir_all(scratch.join("include")).unwrap();
-    // The printed C includes <math.h>, which a target without a C library
-    // lacks; the compiler's own functions stand in for the ones it uses.
-    fs::write(
-        scratch.join("include/math.h"),
-        "#define fabsf __builtin_fabsf\n#define fabs __builtin_fabs\n#define sqrtf __builtin_sqrtf\n#define sqrt __builtin_sqrt\n#define isunordered __builtin_isunordered\n#define isnan __builtin_isnan\n",
-    )
-    .unwrap();
-    let source = fs::read_to_string(root.join("tests/cases/arm32/vectors.c")).unwrap();
-    fs::write(
-        scratch.join("start.s"),
-        ".syntax unified\n.arm\n.text\n.global _start\n_start:\nbl check\nmov r7, #1\nsvc #0\n.global vlk_write\nvlk_write:\npush {r7}\nmov r7, #4\nsvc #0\npop {r7}\nbx lr\n",
-    )
-    .unwrap();
+    let scratch = root.join(format!("target/arm32-printed-{name}"));
+    freestanding(&scratch);
+    let source = fs::read_to_string(root.join(format!("tests/cases/arm32/{name}.c"))).unwrap();
     for mode in ["arm", "thumb"] {
-        let fixture = root.join(format!("tests/fixtures/arm32/vectors.{mode}.O2.elf"));
+        let fixture = root.join(format!("tests/fixtures/arm32/{name}.{mode}.O2.elf"));
         let mut binary = vlk::service::Binary::open(&fixture).unwrap();
         let text = binary
             .image()
@@ -258,23 +318,22 @@ fn vectorized_loop_printed_c_matches_arm_linux() {
             // The lane helpers compute exactly in 128 bits, which a 32-bit
             // target lacks; the lanes here are at most 32 bits wide, so 64
             // bits are as exact.
-            build(
-                &[
-                    "-c",
-                    "-D__int128=long long",
-                    "-isystem",
-                    scratch.join("include").to_str().unwrap(),
-                ],
-                &[&file],
-                &object,
-            );
+            let include = scratch.join("include");
+            let mut arguments = vec![
+                "-c",
+                "-D__int128=long long",
+                "-isystem",
+                include.to_str().unwrap(),
+            ];
+            arguments.extend(flags);
+            build(&arguments, &[&file], &object);
             objects.push(object);
             let address = address | u64::from(mode == "thumb");
             functions.push((prototype, address, signature));
         }
-        assert!(functions.len() > 40, "{}", functions.len());
+        assert!(functions.len() >= minimum, "{}", functions.len());
         let check = scratch.join(format!("{mode}-check.c"));
-        fs::write(&check, harness(&functions)).unwrap();
+        fs::write(&check, harness(&functions, edges)).unwrap();
         // The fixture's code, at the address it was linked for.
         let loaded = scratch.join(format!("{mode}-fixture.s"));
         fs::write(
@@ -309,6 +368,6 @@ fn vectorized_loop_printed_c_matches_arm_linux() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        eprintln!("{mode}: {} functions agree", functions.len());
+        eprintln!("{name} {mode}: {} functions agree", functions.len());
     }
 }

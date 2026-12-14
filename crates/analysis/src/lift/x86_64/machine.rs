@@ -78,6 +78,7 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
         | MachineInstruction::ArmSystem { .. }
         | MachineInstruction::RiscvCsr { .. }
         | MachineInstruction::MipsFloatControl { .. }
+        | MachineInstruction::ArmFloatStatus { .. }
         | MachineInstruction::RiscvRounded { .. }
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmLoadAcquire { .. }

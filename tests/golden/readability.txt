@@ -71,6 +71,8 @@ arm32/memory.arm.O0.elf: 60 lines, 7 prelude lines, 9 variables, 25 casts, 0 reg
 arm32/memory.arm.O2.elf: 81 lines, 11 prelude lines, 12 variables, 55 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 arm32/memory.thumb.O0.elf: 61 lines, 5 prelude lines, 10 variables, 26 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 arm32/memory.thumb.O2.elf: 81 lines, 11 prelude lines, 14 variables, 60 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32/neon_float.arm.O2.elf: 442 lines, 168 prelude lines, 118 variables, 521 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 22 nesting
+arm32/neon_float.thumb.O2.elf: 442 lines, 168 prelude lines, 118 variables, 521 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 22 nesting
 arm32/strings.arm.O0.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/strings.arm.O2.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/strings.thumb.O0.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -169,6 +171,8 @@ arm32be/memory.arm.O0.elf: 60 lines, 7 prelude lines, 9 variables, 25 casts, 0 r
 arm32be/memory.arm.O2.elf: 84 lines, 9 prelude lines, 14 variables, 69 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 arm32be/memory.thumb.O0.elf: 61 lines, 5 prelude lines, 10 variables, 26 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 arm32be/memory.thumb.O2.elf: 81 lines, 11 prelude lines, 14 variables, 60 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32be/neon_float.arm.O2.elf: 491 lines, 168 prelude lines, 139 variables, 639 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 22 nesting
+arm32be/neon_float.thumb.O2.elf: 491 lines, 168 prelude lines, 139 variables, 639 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 22 nesting
 arm32be/strings.arm.O0.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32be/strings.arm.O2.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32be/strings.thumb.O0.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
