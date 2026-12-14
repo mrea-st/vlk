@@ -44,8 +44,8 @@ fn definition(op: Operation) -> Option<String> {
     let (bits, body) = match op {
         Operation::Lanes(LaneOp::Add, 64) => return None,
         Operation::Lanes(lane, bits) => {
-            let value = lane_expression(lane);
-            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        __int128 sx = (int{bits}_t)x, sy = (int{bits}_t)y;\n        __int128 low = -((__int128)1 << (BITS - 1)), high = -low - 1;\n        out |= (({value}) & mask) << i;\n    }}\n"))
+            let value = lane_expression(lane, bits);
+            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        int64_t sx = (int{bits}_t)x, sy = (int{bits}_t)y;\n        int64_t high = (int64_t)(mask >> 1), low = -high - 1;\n        out |= ((uint64_t)({value}) & mask) << i;\n    }}\n"))
         }
         Operation::Widen { bits, signed, high } => {
             let start = if high { 32 } else { 0 };
@@ -143,7 +143,9 @@ fn table_definition(op: Operation) -> Option<String> {
     })
 }
 
-fn lane_expression(lane: LaneOp) -> &'static str {
+/// One lane's result in 64-bit arithmetic, which holds every lane's
+/// intermediate values but a 64-bit lane's high product.
+fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
     match lane {
         LaneOp::Add => "x + y",
         LaneOp::Sub => "x - y",
@@ -163,14 +165,62 @@ fn lane_expression(lane: LaneOp) -> &'static str {
         LaneOp::ShiftVariableUnsigned => {
             "(int8_t)y >= BITS || (int8_t)y <= -BITS ? 0 : ((int8_t)y >= 0 ? x << (int8_t)y : x >> -(int8_t)y)"
         }
-        LaneOp::AddSaturatingSigned => "sx + sy < low ? low : (sx + sy > high ? high : sx + sy)",
-        LaneOp::SubSaturatingSigned => "sx - sy < low ? low : (sx - sy > high ? high : sx - sy)",
-        LaneOp::AddSaturatingUnsigned => "(unsigned __int128)x + y > mask ? mask : x + y",
+        LaneOp::AddSaturatingSigned => {
+            "sy > 0 && sx > high - sy ? high : (sy < 0 && sx < low - sy ? low : sx + sy)"
+        }
+        LaneOp::SubSaturatingSigned => {
+            "sy < 0 && sx > high + sy ? high : (sy > 0 && sx < low + sy ? low : sx - sy)"
+        }
+        LaneOp::AddSaturatingUnsigned => "y > mask - x ? mask : x + y",
         LaneOp::SubSaturatingUnsigned => "x < y ? 0 : x - y",
-        LaneOp::Average => "((unsigned __int128)x + y + 1) >> 1",
+        LaneOp::Average => "(x >> 1) + (y >> 1) + ((x | y) & 1)",
+        LaneOp::MulHighSigned if bits == 64 => "((__int128)sx * sy) >> BITS",
+        LaneOp::MulHighUnsigned if bits == 64 => "((unsigned __int128)x * y) >> BITS",
         LaneOp::MulHighSigned => "(sx * sy) >> BITS",
-        LaneOp::MulHighUnsigned => "((unsigned __int128)x * y) >> BITS",
+        LaneOp::MulHighUnsigned => "(x * y) >> BITS",
         LaneOp::PopCount => "__builtin_popcountll(x)",
         LaneOp::CountLeadingZeros => "x ? __builtin_clzll(x) - (64 - BITS) : BITS",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vlk_ir::ir::{LaneOp, Operation};
+
+    #[test]
+    fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {
+        use LaneOp::*;
+        for lane in [
+            Sub,
+            Mul,
+            Equal,
+            GreaterSigned,
+            GreaterUnsigned,
+            GreaterEqualSigned,
+            GreaterEqualUnsigned,
+            MinSigned,
+            MinUnsigned,
+            MaxSigned,
+            MaxUnsigned,
+            ShiftLeft,
+            ShiftRight,
+            ShiftRightSigned,
+            ShiftVariableUnsigned,
+            AddSaturatingSigned,
+            AddSaturatingUnsigned,
+            SubSaturatingSigned,
+            SubSaturatingUnsigned,
+            Average,
+            MulHighSigned,
+            MulHighUnsigned,
+            PopCount,
+            CountLeadingZeros,
+        ] {
+            for bits in [8, 16, 32] {
+                let definition =
+                    super::definition(Operation::Lanes(lane, bits)).expect("a lane helper");
+                assert!(!definition.contains("__int128"), "{definition}");
+            }
+        }
     }
 }

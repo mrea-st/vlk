@@ -551,9 +551,9 @@ static inline uint64_t vlk_equal_lanes8(uint64_t a, uint64_t b) {
     uint64_t out = 0;
     for (unsigned i = 0; i < 64; i += 8) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
-        __int128 sx = (int8_t)x, sy = (int8_t)y;
-        __int128 low = -((__int128)1 << (8 - 1)), high = -low - 1;
-        out |= ((x == y ? mask : 0) & mask) << i;
+        int64_t sx = (int8_t)x, sy = (int8_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((uint64_t)(x == y ? mask : 0) & mask) << i;
     }
     return out;
 }
