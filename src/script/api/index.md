@@ -156,7 +156,8 @@ recovery from the code.
 `b.callSites(target, {decompile})` and `f.callSites({decompile})` answer who
 calls a function and with what in one call: each direct call with its caller,
 call instruction and arguments (a constant's value and the string literal it
-points to, if any), and with `decompile: true` each caller's pseudo-C:
+points to, if any, and the constants a register argument can be when every
+write of it assigns one), and with `decompile: true` each caller's pseudo-C:
 
 ```js
 const b = vlk.open("/path/to/binary");

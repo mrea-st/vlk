@@ -506,6 +506,7 @@ impl Binary {
                 }
             };
             let isa = analysis.ir.isa;
+            let mut entry = None;
             for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
                 let crate::ir::Stmt::Call {
                     at,
@@ -519,17 +520,33 @@ impl Binary {
                 if *target != addr {
                     continue;
                 }
+                let constant = |value: u64| {
+                    serde_json::json!({
+                        "value": crate::addr::format(value),
+                        "string": strings.get(&value),
+                    })
+                };
                 let args = args.as_ref().map(|args| {
                     args.iter()
                         .map(|arg| {
-                            let value = match arg {
-                                crate::ir::Expr::Const(value) => Some(*value),
-                                _ => None,
+                            let (value, values) = match arg {
+                                crate::ir::Expr::Const(value) => (Some(*value), Some(vec![*value])),
+                                crate::ir::Expr::Reg { index, width } => {
+                                    let entry = entry.get_or_insert_with(|| {
+                                        crate::ir::cfg::live_in(&analysis.ir)
+                                            .into_iter()
+                                            .next()
+                                            .unwrap_or_default()
+                                    });
+                                    (None, register_constants(&analysis.ir, entry, *index, *width))
+                                }
+                                _ => (None, None),
                             };
                             serde_json::json!({
                                 "ir": arg.render(isa),
                                 "value": value.map(crate::addr::format),
                                 "string": value.and_then(|value| strings.get(&value)),
+                                "values": values.map(|values| values.into_iter().map(constant).collect::<Vec<_>>()),
                             })
                         })
                         .collect::<Vec<_>>()
@@ -832,6 +849,42 @@ impl Binary {
         };
         Ok(sigs::shape_hash(&analysis.ir))
     }
+}
+
+/// Every constant `register` can hold where it is read at `width` bits:
+/// the ones its writes assign, when each of them assigns one and the
+/// function does not bring the register in.
+fn register_constants(
+    ir: &crate::ir::FunctionIr,
+    entry: &rustc_hash::FxHashSet<u16>,
+    register: u16,
+    width: u8,
+) -> Option<Vec<u64>> {
+    if entry.contains(&register) {
+        return None;
+    }
+    let mask = |bits: u8| u64::MAX >> (64 - u32::from(bits.clamp(1, 64)));
+    let mut values = Vec::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let crate::ir::Stmt::Assign {
+            dest,
+            value: crate::ir::Expr::Const(value),
+            ..
+        } = stmt
+            && dest.index == register
+        {
+            values.push(value & mask(dest.width) & mask(width));
+            continue;
+        }
+        let mut written = false;
+        crate::ir::visit::for_each_write(stmt, |other| written |= other == register);
+        if written {
+            return None;
+        }
+    }
+    values.sort_unstable();
+    values.dedup();
+    (!values.is_empty()).then_some(values)
 }
 
 fn call_records(ir: &crate::ir::FunctionIr) -> (Vec<serde_json::Value>, Vec<(usize, u64)>) {

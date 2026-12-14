@@ -161,6 +161,8 @@ interface CallArgument {
   value: Addr | null;
   /** The string literal at `value`, if any. */
   string: string | null;
+  /** Every constant the argument can be, when each write of its register assigns one; null when unknown. */
+  values: { value: Addr; string: string | null }[] | null;
 }
 
 interface CallSitesResult {

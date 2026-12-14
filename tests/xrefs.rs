@@ -259,6 +259,12 @@ fn call_sites_give_each_caller_with_the_arguments_it_passes() {
         .map(|site| {
             let args = site["args"].as_array().expect("known arguments");
             assert_eq!(args.len(), 2, "{site}");
+            // A parameter passed on can be anything; a constant is just itself.
+            assert_eq!(
+                args[1]["values"].is_null(),
+                args[1]["value"].is_null(),
+                "{site}"
+            );
             (
                 site["name"].as_str().unwrap().to_owned(),
                 args[0]["string"].as_str().unwrap().to_owned(),
