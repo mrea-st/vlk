@@ -416,6 +416,7 @@ pub(crate) fn run(
                 return Err(error);
             }
         }
+        Command::McpInstall { config } => println!("{}", mcp::install(&config)?),
         Command::Serve => {
             if let Err(error) = vlk::serve::serve() {
                 return Err(error);

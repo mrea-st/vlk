@@ -28,7 +28,7 @@ const HELP_STYLES: Styles = Styles::styled()
     group(ArgGroup::new("operation").required(true).multiple(false).args([
         "similar", "compare", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins",
         "api_docs", "functions", "classes", "sections", "card", "decompile", "disasm", "ir",
-        "build_signatures", "identify", "run", "mcp", "serve", "emulate", "explore", "solve", "opaque", "xrefs", "callers", "callees", "path", "strings", "iocs", "constants", "summary", "search", "read_memory", "detect_constants"
+        "build_signatures", "identify", "run", "mcp", "mcp_install", "serve", "emulate", "explore", "solve", "opaque", "xrefs", "callers", "callees", "path", "strings", "iocs", "constants", "summary", "search", "read_memory", "detect_constants"
     ])),
     group(ArgGroup::new("multi_target").args(["decompile", "path"])),
     group(ArgGroup::new("graph").args(["callers", "callees", "path"])),
@@ -193,6 +193,14 @@ pub(super) struct Cli {
     /// Serve the script API over MCP on standard input and output.
     #[arg(short = 'm', long, help_heading = "Operations (choose one)")]
     mcp: bool,
+    /// Add vlk to the `mcpServers` object of an MCP client's JSON configuration, creating the file if needed; an existing vlk entry is kept.
+    #[arg(
+        long,
+        exclusive = true,
+        value_name = "CONFIG",
+        help_heading = "Operations (choose one)"
+    )]
+    mcp_install: Option<PathBuf>,
     /// Serve the script API as newline-delimited JSON.
     #[arg(long, help_heading = "Operations (choose one)")]
     serve: bool,
@@ -423,6 +431,9 @@ pub(super) enum Command {
         script: PathBuf,
     },
     Mcp,
+    McpInstall {
+        config: PathBuf,
+    },
     Serve,
 }
 
@@ -430,6 +441,9 @@ impl Cli {
     pub(super) fn into_command(self) -> Command {
         if let Some(topic) = self.api_docs {
             return Command::Api { topic };
+        }
+        if let Some(config) = self.mcp_install {
+            return Command::McpInstall { config };
         }
         if let Some(target) = self.similar {
             return Command::Similar {

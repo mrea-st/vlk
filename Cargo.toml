@@ -88,6 +88,7 @@ rustc-demangle = "0.1.28"
 rustc-hash = "2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
+indexmap = { version = "2.14.2", features = ["serde"] }
 sha2 = "0.11.1"
 thiserror = "2.0.21"
 yaxpeax-arch = "0.3"

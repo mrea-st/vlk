@@ -67,6 +67,8 @@ pub enum Error {
     Stdio(std::io::Error),
     #[error("script engine: {0}")]
     Engine(String),
+    #[error("{}: {message}", path.display())]
+    ClientConfig { path: PathBuf, message: String },
     #[error("the time allowed ran out")]
     TimedOut,
 }

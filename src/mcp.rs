@@ -521,6 +521,64 @@ fn fit(output: &str, error: &str, limit: usize, notice: usize) -> (String, usize
     (text, room)
 }
 
+type Entries = indexmap::IndexMap<String, Box<serde_json::value::RawValue>>;
+
+/// Adds this executable as the `vlk` server of the JSON configuration at
+/// `config`, keeping the order and text of everything else in it, and
+/// says what it did. An existing `vlk` entry is never replaced.
+pub fn install(config: &std::path::Path) -> Result<String> {
+    let failure = |message: String| Error::ClientConfig {
+        path: config.to_owned(),
+        message,
+    };
+    let io = |source| Error::Io {
+        path: config.to_owned(),
+        source,
+    };
+    let command = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(Error::Stdio)?;
+    let entry = json!({ "command": command, "args": ["--mcp"] });
+    let mut top: Entries = match std::fs::read_to_string(config) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| failure(format!("not a JSON object: {error}")))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Entries::new(),
+        Err(error) => return Err(io(error)),
+    };
+    let mut servers: Entries = match top.get("mcpServers") {
+        Some(raw) => serde_json::from_str(raw.get())
+            .map_err(|error| failure(format!("mcpServers is not an object: {error}")))?,
+        None => Entries::new(),
+    };
+    if let Some(existing) = servers.get("vlk") {
+        if serde_json::from_str::<Value>(existing.get()).ok().as_ref() == Some(&entry) {
+            return Ok(format!("{}: vlk is already registered", config.display()));
+        }
+        return Err(failure(
+            "mcpServers already has a different vlk entry; it was left unchanged".to_owned(),
+        ));
+    }
+    let raw = |value: String| {
+        serde_json::value::RawValue::from_string(value).map_err(|error| failure(error.to_string()))
+    };
+    servers.insert("vlk".to_owned(), raw(entry.to_string())?);
+    let servers = serde_json::to_string(&servers).map_err(|error| failure(error.to_string()))?;
+    top.insert("mcpServers".to_owned(), raw(servers)?);
+    let mut text =
+        serde_json::to_string_pretty(&top).map_err(|error| failure(error.to_string()))?;
+    text.push('\n');
+    let mut partial = config.as_os_str().to_owned();
+    partial.push(".vlk-partial");
+    let partial = std::path::PathBuf::from(partial);
+    std::fs::write(&partial, text).map_err(io)?;
+    std::fs::rename(&partial, config).map_err(io)?;
+    Ok(format!(
+        "{}: registered vlk as {} --mcp",
+        config.display(),
+        command.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -603,6 +661,59 @@ mod tests {
         let first = script_output(&output, None, MIN_OUTPUT_CHARS);
         assert!(first.chars().count() <= MIN_OUTPUT_CHARS);
         assert_eq!(pages_after(&first), output);
+    }
+
+    #[test]
+    fn install_adds_vlk_and_keeps_every_other_entry_and_its_text() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mcp-install");
+        std::fs::create_dir_all(&scratch).expect("a scratch directory");
+        let config = scratch.join("client.json");
+        let original = "{\n  \"zeta\": [1,  2],\n  \"mcpServers\": {\"other\": {\"command\": \"x\"}},\n  \"alpha\": true\n}\n";
+        std::fs::write(&config, original).expect("a configuration");
+        install(&config).expect("an installed entry");
+        let text = std::fs::read_to_string(&config).expect("the configuration");
+        let keys: Vec<&str> = ["zeta", "mcpServers", "alpha", "other", "vlk"]
+            .into_iter()
+            .filter(|key| text.contains(&format!("\"{key}\"")))
+            .collect();
+        assert_eq!(keys.len(), 5, "{text}");
+        assert!(text.find("\"zeta\"") < text.find("\"alpha\""), "{text}");
+        assert!(
+            text.contains("[1,  2]") && text.contains("{\"command\": \"x\"}"),
+            "{text}"
+        );
+        let value: Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(value["mcpServers"]["vlk"]["args"], json!(["--mcp"]));
+        assert!(
+            install(&config)
+                .expect("a second run")
+                .contains("already registered")
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("the configuration"),
+            text
+        );
+
+        let other = "{\"mcpServers\":{\"vlk\":{\"command\":\"/elsewhere\"}}}";
+        std::fs::write(&config, other).expect("a configuration");
+        assert!(install(&config).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&config).expect("the configuration"),
+            other
+        );
+        std::fs::write(&config, "[1]").expect("a configuration");
+        assert!(install(&config).is_err());
+
+        let created = scratch.join("created.json");
+        let _ = std::fs::remove_file(&created);
+        install(&created).expect("a new configuration");
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(&created).expect("the file"))
+                .expect("JSON");
+        assert_eq!(
+            value["mcpServers"].as_object().map(serde_json::Map::len),
+            Some(1)
+        );
     }
 
     #[test]

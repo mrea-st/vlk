@@ -104,6 +104,10 @@ JSON file takes:
 }
 ```
 
+`vlk --mcp-install CONFIG` adds that entry to such a file, creating it if needed, and leaves the
+rest of the file as it was; an existing `vlk` entry is never replaced. A reply longer than its
+limit ends with a cursor that `vlk_next_page` continues from.
+
 The agent calls `vlk_read_api` for the overview and worked examples, then writes short JavaScript
 snippets for `vlk_run_script` that query the binary and return only what it needs:
 

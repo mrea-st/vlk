@@ -28,6 +28,7 @@ Every command names one operation, then the input file, then the operation's arg
 | `--annotate`, `--annotation`, `--annotations`, `--unannotate`, `--export-project`, `--import-project`, `--origins` | Persistent annotations |
 | `-r`, `--run` | Run a JavaScript file against the script API |
 | `-m`, `--mcp` | Serve the script API over MCP on standard input and output |
+| `--mcp-install` | Add vlk to an MCP client's JSON configuration, keeping an existing entry |
 | `--serve` | Serve the script API as newline-delimited JSON |
 | `--api-docs` | List the API topics, or print one topic |
 
