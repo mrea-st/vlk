@@ -281,3 +281,134 @@ fn folds_constant_register_uses() {
     let rendered = ir.render();
     assert!(rendered.contains("ret #0x55555556"), "{rendered}");
 }
+
+fn word_load(offset: u64) -> Expr {
+    Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(13, 64),
+            Expr::Const(offset),
+        )),
+        width: 4,
+        signed: false,
+    }
+}
+
+fn joined_words(low: Expr, high: Expr) -> Expr {
+    Expr::bin(BinOp::Or, low, Expr::bin(BinOp::Shl, high, Expr::Const(32)))
+}
+
+#[test]
+fn loads_of_adjacent_words_become_one_load_on_a_little_endian_target() {
+    for (low, high, big_endian, joined) in [
+        (8, 12, false, true),
+        (8, 16, false, false),
+        (12, 8, false, false),
+        (8, 12, true, false),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::Arm32,
+            vec![Stmt::Ret {
+                value: joined_words(word_load(low), word_load(high)),
+                at: None,
+            }],
+        );
+        ir.big_endian = big_endian;
+        super::join_words(&mut ir);
+        let expected = if joined {
+            Expr::Load {
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::Const(8))),
+                width: 8,
+                signed: false,
+            }
+        } else {
+            joined_words(word_load(low), word_load(high))
+        };
+        assert!(
+            matches!(&ir.blocks[0].stmts[0], Stmt::Ret { value, .. } if *value == expected),
+            "{}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
+fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
+    let address = |offset| Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::Const(offset));
+    let store = |offset, value| Stmt::Store {
+        addr: address(offset),
+        value,
+        width: 4,
+        at: None,
+    };
+    let high = Stmt::Assign {
+        dest: RegRef {
+            index: 1,
+            width: 32,
+        },
+        value: Expr::bin(BinOp::Shr, Expr::reg(4, 64), Expr::Const(32)),
+        at: None,
+    };
+    for (stores, big_endian, joined) in [
+        (
+            vec![store(8, Expr::reg(4, 64)), store(12, Expr::reg(1, 32))],
+            false,
+            true,
+        ),
+        (
+            vec![store(12, Expr::reg(1, 32)), store(8, Expr::reg(4, 64))],
+            false,
+            true,
+        ),
+        (
+            vec![store(8, Expr::reg(1, 32)), store(12, Expr::reg(4, 64))],
+            false,
+            false,
+        ),
+        (
+            vec![store(8, Expr::reg(4, 64)), store(16, Expr::reg(1, 32))],
+            false,
+            false,
+        ),
+        (
+            vec![store(8, Expr::reg(4, 64)), store(12, Expr::reg(1, 32))],
+            true,
+            false,
+        ),
+        (
+            vec![store(8, Expr::Const(0)), store(12, Expr::Const(0))],
+            false,
+            false,
+        ),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::Arm32,
+            [
+                vec![high.clone()],
+                stores,
+                vec![Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                }],
+            ]
+            .concat(),
+        );
+        ir.big_endian = big_endian;
+        super::join_words(&mut ir);
+        let wide: Vec<_> = ir.blocks[0]
+            .stmts
+            .iter()
+            .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+            .collect();
+        if joined {
+            assert!(
+                matches!(wide.as_slice(), [Stmt::Store { addr, value, width: 8, .. }]
+                    if *addr == address(8) && *value == Expr::reg(4, 64)),
+                "{}",
+                ir.render()
+            );
+        } else {
+            assert_eq!(wide.len(), 2, "{}", ir.render());
+        }
+    }
+}

@@ -508,8 +508,16 @@ fn floating_lists_recompile(
     fs::write(&source, &text).expect("the generated test files must be writable");
     for &(name, target) in targets {
         let object = dir.join(format!("{name}.o"));
+        // Compilers differ in whether code for the soft-float convention
+        // uses float instructions; this case reads the doubles with them.
+        let fpu: &[&str] = if target.ends_with("gnueabi") {
+            &["-mfloat-abi=softfp", "-mfpu=vfpv3-d16"]
+        } else {
+            &[]
+        };
         let output = Command::new(compiler)
             .args(["-target", target, "-O0", "-g", "-c"])
+            .args(fpu)
             .arg(&source)
             .arg("-o")
             .arg(&object)

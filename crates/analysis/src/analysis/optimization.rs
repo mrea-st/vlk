@@ -492,6 +492,10 @@ fn settle_frame(
         return Err(error);
     }
     passes::read_once::fold_values_read_once(ir);
+    // The stores of a value's words leave their halves unread.
+    if passes::simplify::join_words(ir) {
+        passes::dce::dce(ir);
+    }
     // Folding the last frame loads can leave their stores unused.
     let plain_frame_stores = ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
         let Stmt::Store {
