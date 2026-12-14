@@ -226,7 +226,12 @@ interface FunctionSummary {
   addr: Addr;
   name: string | null;
   size: number | null;
+  /** "partial" when any of `gaps` is nonzero or true. */
+  status: "complete" | "partial";
+  gaps: SummaryGaps;
   signature: Signature;
+  /** Where the signature comes from; "recovered" means inferred from the code. */
+  signatureSource: "annotation" | "debug information" | "recovered";
   calls: RecoveredCall[];
   callees: Addr[];
   imports: string[];
@@ -234,6 +239,14 @@ interface FunctionSummary {
   incomingXrefs: number;
   outgoingXrefs: number;
   failures: NavigationFailure[];
+}
+
+interface SummaryGaps {
+  untranslatedInstructions: number;
+  /** Indirect calls with neither a target nor candidates. */
+  unresolvedIndirectCalls: number;
+  unknownArgumentCounts: number;
+  extentUnknown: boolean;
 }
 
 /** A name match alone does not establish which library is loaded at runtime. */

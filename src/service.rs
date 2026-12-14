@@ -337,13 +337,17 @@ impl Binary {
             Ok(ir) => ir,
             Err(error) => return Err(error),
         };
-        let mut signature = function_signature(&ir);
+        Ok(self.signature_of(&ir))
+    }
+
+    fn signature_of(&self, ir: &crate::ir::FunctionIr) -> serde_json::Value {
+        let mut signature = function_signature(ir);
         if self.symbols.variadic_functions.get(&ir.addr).copied()
             == Some(ir.params.len().saturating_add(ir.stack_params.len()))
         {
             signature["variadic"] = serde_json::Value::Bool(true);
         }
-        Ok(signature)
+        signature
     }
 
     pub fn summary(&mut self, addr: u64, deadline: Option<Instant>) -> Result<serde_json::Value> {
@@ -352,15 +356,54 @@ impl Binary {
             Err(error) => return Err(error),
         };
         function.name = self.function_name(function.addr).map(str::to_owned);
-        let signature = match self.signature(addr, deadline) {
-            Ok(signature) => signature,
+        let annotated = match self.annotated_ir(addr, deadline) {
+            Ok(ir) => ir,
             Err(error) => return Err(error),
+        };
+        let signature = self.signature_of(&annotated);
+        let annotated_signature = self.project.as_ref().is_some_and(|project| {
+            project.annotations.iter().any(|entry| {
+                matches!(entry.target, crate::project::Target::Signature { function } if function == addr)
+            })
+        });
+        let signature_source = if annotated_signature {
+            "annotation"
+        } else if crate::loader::dwarf::function_types(&self.program.image, addr).is_some() {
+            "debug information"
+        } else {
+            "recovered"
         };
         let (ir, simplification) = match self.analysis(addr, deadline) {
             Ok(analysis) => (&analysis.ir, analysis.simplification),
             Err(error) => return Err(error),
         };
+        let untranslated = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter(|stmt| matches!(stmt, crate::ir::Stmt::Unsupported { .. }))
+            .count();
         let (mut calls, targets) = call_records(ir);
+        let unresolved = calls
+            .iter()
+            .filter(|call| {
+                call["target"].is_null() && call["candidates"].as_array().is_none_or(Vec::is_empty)
+            })
+            .count();
+        let unknown_arguments = calls
+            .iter()
+            .filter(|call| call["argumentCount"].is_null())
+            .count();
+        let complete = untranslated == 0
+            && unresolved == 0
+            && unknown_arguments == 0
+            && function.size.is_some();
+        let gaps = serde_json::json!({
+            "untranslatedInstructions": untranslated,
+            "unresolvedIndirectCalls": unresolved,
+            "unknownArgumentCounts": unknown_arguments,
+            "extentUnknown": function.size.is_none(),
+        });
         for (position, target) in targets {
             if !calls[position]["signature"].is_null()
                 || !self.program.image.functions.contains_key(&target)
@@ -408,7 +451,9 @@ impl Binary {
         let outgoing = index.from(addr);
         Ok(serde_json::json!({
             "addr": crate::addr::format(addr), "name": function.name, "size": function.size,
-            "signature": signature, "calls": calls, "simplification": simplification,
+            "status": if complete { "complete" } else { "partial" }, "gaps": gaps,
+            "signature": signature, "signatureSource": signature_source,
+            "calls": calls, "simplification": simplification,
             "inlineFunctions": inline_functions,
             "apiHashes": api_hashes,
             "callees": index.graph(addr, false, 1).into_iter().map(crate::addr::format).collect::<Vec<_>>(),

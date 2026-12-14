@@ -331,6 +331,10 @@ fn structures_typedefs_enums_and_signatures_apply_and_compile() {
     assert!(caller.contains("int32_t triple(int32_t);"), "{caller}");
     let callee = binary.decompile(triple, None, None).unwrap();
     assert!(callee.contains("triple(int32_t value)"), "{callee}");
+    assert_eq!(
+        binary.summary(triple, None).unwrap()["signatureSource"],
+        "annotation"
+    );
 }
 
 #[test]

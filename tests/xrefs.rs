@@ -187,3 +187,40 @@ fn import_calls_are_queryable_by_name_and_read_the_slot() {
             .any(|name| name == "imported_value")
     );
 }
+
+#[test]
+fn summaries_tell_complete_functions_from_partial_ones_and_where_signatures_come_from() {
+    let mut stripped = fixture("metrics/calls.x86_64.O2.stripped.elf");
+    let mut statuses = Vec::new();
+    for addr in [0x2012f0, 0x201330] {
+        let summary = stripped.summary(addr, None).unwrap();
+        assert_eq!(summary["signatureSource"], "recovered");
+        let gaps = &summary["gaps"];
+        let open = [
+            "untranslatedInstructions",
+            "unresolvedIndirectCalls",
+            "unknownArgumentCounts",
+        ]
+        .iter()
+        .any(|gap| gaps[gap].as_u64() != Some(0))
+            || gaps["extentUnknown"] != false;
+        assert_eq!(summary["status"] == "partial", open, "{summary}");
+        statuses.push((
+            summary["status"].clone(),
+            gaps["unresolvedIndirectCalls"].clone(),
+        ));
+    }
+    assert_eq!(
+        statuses,
+        [
+            (serde_json::json!("complete"), serde_json::json!(0)),
+            (serde_json::json!("partial"), serde_json::json!(1))
+        ]
+    );
+    let mut debug = fixture("arm64_debug.elf");
+    let addr = debug.find("sum3").unwrap().addr;
+    assert_eq!(
+        debug.summary(addr, None).unwrap()["signatureSource"],
+        "debug information"
+    );
+}
