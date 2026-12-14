@@ -237,7 +237,14 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
     use object::elf;
     let patched = |word: u32, r_type| {
         let mut bytes = word.to_le_bytes().to_vec();
-        assert!(super::patch_arm(&mut bytes, 0, 0, 0x1234_5678, r_type));
+        assert!(super::patch_arm(
+            &mut bytes,
+            0,
+            0,
+            0x1234_5678,
+            r_type,
+            false
+        ));
         u32::from_le_bytes(bytes.try_into().unwrap())
     };
     // movw r1, #4 and movt r1, #4: the addend is in the field.
@@ -257,11 +264,30 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
         0,
         0x100,
         0x1000,
-        elf::R_ARM_REL32
+        elf::R_ARM_REL32,
+        false
     ));
     assert_eq!(word, 0xf08u32.to_le_bytes());
+    // A big-endian word holds its addend big-endian.
+    let mut word = 8u32.to_be_bytes().to_vec();
+    assert!(super::patch_arm(
+        &mut word,
+        0,
+        0x100,
+        0x1000,
+        elf::R_ARM_REL32,
+        true
+    ));
+    assert_eq!(word, 0xf08u32.to_be_bytes());
     let mut other = 0u32.to_le_bytes().to_vec();
-    assert!(!super::patch_arm(&mut other, 0, 0, 0, elf::R_ARM_ABS32));
+    assert!(!super::patch_arm(
+        &mut other,
+        0,
+        0,
+        0,
+        elf::R_ARM_ABS32,
+        false
+    ));
 }
 
 #[test]

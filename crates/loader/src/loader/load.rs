@@ -100,6 +100,10 @@ pub fn load(
         externals.end().next_multiple_of(16),
     );
     let mut relocated = std::borrow::Cow::Borrowed(bytes);
+    let arm_be32 = relocate::arm_be32(&file);
+    if arm_be32 {
+        relocate::arm_be32_to_be8(&file, &mut relocated);
+    }
     relocate::apply(
         &file,
         &bases,
@@ -227,8 +231,9 @@ pub fn load(
             object::Endianness::Big
         }),
         arm_be8: arm
-            && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
-                if e_flags.contains(object::elf::EF_ARM_BE8)),
+            && (arm_be32
+                || matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
+                    if e_flags.contains(object::elf::EF_ARM_BE8))),
         float_abi: float_abi::of(&file),
         mips_nan2008: matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64)
             && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }

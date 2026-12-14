@@ -197,8 +197,9 @@ pub struct Image {
     /// is read in; None when unknown.
     pub(super) byte_order: Option<object::Endianness>,
     /// Big-endian ARM code whose instructions are little-endian (`BE8`), as
-    /// on version 6 and later of the architecture; older big-endian code
-    /// stores them big-endian.
+    /// on version 6 and later of the architecture; code that stores them
+    /// big-endian (`BE32`), as objects do, is turned so where its mapping
+    /// symbols tell instructions from data.
     pub arm_be8: bool,
     pub float_abi: vlk_base::target::FloatAbi,
     /// MIPS code for the IEEE 754-2008 NaN mode, which release 6 always

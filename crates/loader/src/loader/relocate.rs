@@ -310,9 +310,16 @@ pub(super) fn apply(
                 continue;
             }
             if file.architecture() == object::Architecture::Arm
-                && file.is_little_endian()
+                && (file.is_little_endian() || arm_be32(file))
                 && let RelocationFlags::Elf { r_type } = relocation.flags()
-                && patch_arm(bytes.to_mut(), place, pc, target, r_type)
+                && patch_arm(
+                    bytes.to_mut(),
+                    place,
+                    pc,
+                    target,
+                    r_type,
+                    !file.is_little_endian(),
+                )
             {
                 continue;
             }
@@ -938,6 +945,71 @@ fn patch_riscv(
     }
 }
 
+/// Whether `file` is big-endian ARM code whose instructions are big-endian too
+/// (`BE32`), with the mapping symbols that tell its instructions from its data.
+pub(super) fn arm_be32(file: &ObjFile) -> bool {
+    file.architecture() == object::Architecture::Arm
+        && !file.is_little_endian()
+        && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
+            if !e_flags.contains(object::elf::EF_ARM_BE8))
+        && file.symbols().any(|symbol| mapping_mode(&symbol).is_some())
+}
+
+/// The mode a mapping symbol starts: Some(true) for Thumb code, Some(false)
+/// for ARM code, None for data or another symbol.
+fn mapping_mode(symbol: &object::Symbol<'_, '_>) -> Option<Option<bool>> {
+    match symbol.name().ok()?.split('.').next()? {
+        "$a" => Some(Some(false)),
+        "$t" => Some(Some(true)),
+        "$d" => Some(None),
+        _ => None,
+    }
+}
+
+/// Turns the instructions of `BE32` code little-endian, as a linker does for
+/// `BE8`: each ARM word and each Thumb halfword from a mapping symbol of its
+/// mode to the next, data left as it is.
+pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
+    for section in file.sections() {
+        if section.kind() != object::SectionKind::Text {
+            continue;
+        }
+        let Some((start, size)) = section.file_range() else {
+            continue;
+        };
+        let mut marks: Vec<(u64, Option<bool>)> = file
+            .symbols()
+            .filter(|symbol| symbol.section_index() == Some(section.index()))
+            .filter_map(|symbol| {
+                let mode = mapping_mode(&symbol)?;
+                Some((symbol.address().checked_sub(section.address())?, mode))
+            })
+            .collect();
+        marks.sort_unstable_by_key(|&(offset, _)| offset);
+        for (position, &(from, mode)) in marks.iter().enumerate() {
+            let Some(thumb) = mode else { continue };
+            let to = marks
+                .get(position + 1)
+                .map_or(size, |&(next, _)| next)
+                .min(size);
+            let unit = if thumb { 2 } else { 4 };
+            let (Ok(from), Ok(to), Ok(start)) = (
+                usize::try_from(from),
+                usize::try_from(to),
+                usize::try_from(start),
+            ) else {
+                continue;
+            };
+            let Some(code) = bytes.to_mut().get_mut(start + from..start + to) else {
+                continue;
+            };
+            for chunk in code.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+        }
+    }
+}
+
 /// Patches a word holding the distance from itself to the symbol, or the
 /// 16-bit immediate of a 32-bit ARM or Thumb MOVW or MOVT with half of the
 /// symbol's address; the field holds the addend, signed. Returns whether the
@@ -948,12 +1020,14 @@ fn patch_arm(
     pc: u64,
     symbol: u64,
     r_type: object::elf::RelocationType,
+    big: bool,
 ) -> bool {
     use object::elf;
     if r_type == elf::R_ARM_REL32 {
         if let Some(addend) = read_u32(bytes, place) {
+            let addend = turned(addend, big);
             let value = symbol.wrapping_add_signed(i64::from(addend as i32));
-            write_u32(bytes, place, value.wrapping_sub(pc) as u32);
+            write_u32(bytes, place, turned(value.wrapping_sub(pc) as u32, big));
         }
         return true;
     }
