@@ -1341,6 +1341,13 @@ fn compute(
             (None, _) if let Some((_, ret)) = crate::lift::pairs32::declared_types(image, addr) => {
                 returned_float(&ret)
             }
+            // A float result the code of an ARM function shows.
+            (None, _)
+                if let Some((_, ret)) = crate::lift::pairs32::types(program, addr)
+                    .filter(|(_, ret)| ret.precision().is_some()) =>
+            {
+                returned_float(&ret)
+            }
             (None, _) if signature.stack_results.is_empty() => {
                 super::float_result::float_result_of(&blocks, program, addr, &|target| {
                     summaries(target).float_return

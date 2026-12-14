@@ -658,7 +658,7 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             } => Some(*target),
             _ => None,
         })
-        .filter_map(|target| Some((target, crate::lift::soft_float::bits(image, target)?)))
+        .filter_map(|target| Some((target, crate::lift::soft_float::bits(program, target)?)))
         .collect();
 }
 
@@ -674,7 +674,7 @@ fn cleanup_before_split(
     }
     let changes = passes::optimize(ir, has_jump_tables);
     passes::checked("analysis::lower_soft_float_calls", ir, |ir| {
-        crate::lift::soft_float::lower_calls(ir, &program.image);
+        crate::lift::soft_float::lower_calls(ir, program);
     });
     passes::checked("analysis::constant_spills::forward", ir, |ir| {
         constant_spills::forward(ir, program)

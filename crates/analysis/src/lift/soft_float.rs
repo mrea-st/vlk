@@ -1,6 +1,7 @@
 use vlk_base::target::{FloatAbi, Isa};
 use vlk_ir::ir::{BinOp, Expr, Operation, Stmt};
 use vlk_loader::loader::Image;
+use vlk_program::program::Program;
 use vlk_types::types::{CType, Precision};
 
 /// The float ABI a call to the function at `address` uses: the ARM run-time
@@ -29,14 +30,19 @@ pub(crate) fn declared_float_abi(image: &Image, address: u64, variadic: bool) ->
 }
 
 /// The precision of each float the function at `address` takes, and of
-/// the float it returns, where its declaration types them and a call passes
-/// their bits: in integer registers, or for arguments in ARM's float
-/// registers. A result in a float register is the call's float result.
+/// the float it returns, where its declaration or its code types them and
+/// a call passes their bits: in integer registers, or for arguments in
+/// ARM's float registers. A result in a float register is the call's float
+/// result.
 pub(crate) fn bits(
-    image: &Image,
+    program: &Program,
     address: u64,
 ) -> Option<(Vec<Option<Precision>>, Option<Precision>)> {
-    let (params, ret) = declared(image, address)?;
+    let image = &program.image;
+    let (params, ret) = declared(image, address).or_else(|| {
+        super::pairs32::inference::declaration(program, address, 2)
+            .map(|declaration| (declaration.params, declaration.ret.unwrap_or(CType::Void)))
+    })?;
     let abi = float_abi_at(image, address);
     let params: Vec<_> = params
         .iter()
@@ -73,13 +79,14 @@ fn declared(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
 /// Where a convention without register pairs passes floats as integer
 /// bits, a call of a helper doing float arithmetic is the operation: once
 /// the values propagated, a call through a table entry is known too.
-pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, image: &Image) {
+pub(crate) fn lower_calls(ir: &mut vlk_ir::ir::FunctionIr, program: &Program) {
+    let image = &program.image;
     if vlk_arch::arch::register_pairs(image.isa) || image.float_abi == FloatAbi::Double {
         return;
     }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let target = super::called(image, stmt);
-        if target.is_some_and(|target| bits(image, target).is_some()) {
+        if target.is_some_and(|target| bits(program, target).is_some()) {
             lower(image, target, stmt);
         }
     }

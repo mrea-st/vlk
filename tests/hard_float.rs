@@ -19,6 +19,34 @@ const FUNCTIONS: [&str; 11] = [
     "call_pile",
 ];
 
+/// Without debug information the parameters come in the order of their
+/// registers, the core ones first, and a float register the code leaves
+/// unread below the last one it reads takes a float too: these call each
+/// such function with the source's arguments in that order.
+const REGISTER_ORDER: &str = "
+static double source_mixed(float a, double b, float c, int n) { return mixed(n, a, c, b); }
+static float source_backfill(float a, double b, float c, double d, float e) {
+    return backfill(a, c, b, d, e);
+}
+static double source_many(double a, double b, double c, double d, double e, double f, double g,
+                          double h, double i, int j, float k) {
+    return many(j, a, b, c, d, e, f, g, h, i, k);
+}
+static float source_pile(float a, float b, float c, float d, float e, float f, float g, float h,
+                         float i, float j, float k, float l, float m, float n, float o, float p,
+                         float q, int r) {
+    return pile(r, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q);
+}
+static double source_words(long long v, float f, int i, double d, long long w) {
+    return words(v, i, f, 0.0f, d, w);
+}
+#define mixed source_mixed
+#define backfill source_backfill
+#define many source_many
+#define pile source_pile
+#define words source_words
+";
+
 /// Calls every function on values that reach each kind of result,
 /// infinities and NaNs among them, and prints what each returns; the
 /// functions that call the others run on a few finite values.
@@ -100,7 +128,8 @@ fn run(source: &Path, executable: &Path) -> String {
 /// floats in s0 to s15 and doubles in d0 to d7, filling a single register a
 /// double's alignment skipped and spilling to the stack once they run out;
 /// the printed C takes and returns the declared floats and computes what
-/// the original source does.
+/// the original source does. Without debug information the code itself
+/// shows which registers hold floats and doubles.
 #[test]
 fn hard_float_code_takes_and_returns_floats_in_float_registers() {
     let scratch = common::root().join("target/hard-float-tests");
@@ -116,8 +145,11 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
         ("armv7-unknown-linux-gnueabihf", "-marm"),
         ("thumbv7-unknown-linux-gnueabihf", "-mthumb"),
     ] {
-        for level in ["-O0", "-O2"] {
-            let tag = format!("{target}{mode}{level}");
+        for (level, debug) in ["-O0", "-O2"]
+            .into_iter()
+            .flat_map(|level| [(level, "-g"), (level, "-g0")])
+        {
+            let tag = format!("{target}{mode}{level}{debug}");
             let object = scratch.join(format!("{tag}.o"));
             let mut compiler = Command::new("clang");
             compiler
@@ -134,7 +166,7 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
                 .arg(&case)
                 .arg("-o")
                 .arg(&object)
-                .arg("-g");
+                .arg(debug);
             if !common::compiler::run(&mut compiler, None).status.success() {
                 vlk_base::skip_test(format!("no compiler for {target} on PATH"));
                 continue;
@@ -148,9 +180,14 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
                 code.push_str(&printed);
             }
             let printed = scratch.join(format!("{tag}.c"));
+            let order = if debug == "-g" { "" } else { REGISTER_ORDER };
             std::fs::write(
                 &printed,
-                format!("{prelude}{}{}", vlk::render::combine(&code), driver()),
+                format!(
+                    "{prelude}{}{order}{}",
+                    vlk::render::combine(&code),
+                    driver()
+                ),
             )
             .expect("write printed C");
             assert_eq!(

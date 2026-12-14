@@ -1,5 +1,6 @@
 mod callers;
 pub(crate) mod inference;
+mod vfp;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, Stmt};

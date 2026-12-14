@@ -5,7 +5,7 @@ use vlk_ir::ir::{BinOp, Cond, Expr, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Precision};
 
 pub(super) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     let Some(Declaration { params, ret }) = declaration(program, address, 2) else {
@@ -18,7 +18,7 @@ pub(crate) fn parameters(program: &Program, address: u64) -> Option<Vec<CType>> 
     declaration(program, address, 2).map(|declaration| declaration.params)
 }
 
-pub(super) fn declaration(program: &Program, address: u64, depth: u8) -> Option<Declaration> {
+pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<Declaration> {
     let image = &program.image;
     if !vlk_arch::arch::register_pairs(image.isa) || image.go {
         return None;
@@ -153,6 +153,12 @@ struct State {
     stack: FxHashMap<i64, Value>,
     expressions: Vec<(u16, Expr)>,
     unknown_stack: bool,
+    /// The single registers s0 to s15 written so far, one bit each.
+    floats_written: u16,
+    /// The precision of the float last written to s0 or d0, and whether r0
+    /// was written after it.
+    float_result: Option<Precision>,
+    core_result: bool,
 }
 
 impl State {
@@ -183,6 +189,28 @@ struct Evidence {
     reads: u64,
     pairs: u64,
     parameter_pairs: u64,
+    /// Where the VFP variant of the ARM standard passes floats in float
+    /// registers.
+    floats: Option<Floats>,
+}
+
+#[derive(Default)]
+struct Floats {
+    /// The single registers s0 to s15 read before written, alone and as
+    /// halves of a double register.
+    singles: u16,
+    doubles: u16,
+    /// The arguments on the stack the code loads into float registers.
+    stack: std::collections::BTreeMap<i64, Precision>,
+    /// At each return, the float result and whether r0 was written after it.
+    returns: Vec<(Option<Precision>, bool)>,
+}
+
+impl Floats {
+    fn read(&mut self, (singles, doubles): (u16, u16), state: &State) {
+        self.singles |= singles & !state.floats_written;
+        self.doubles |= doubles & !state.floats_written;
+    }
 }
 
 impl Evidence {
@@ -373,6 +401,9 @@ impl Evidence {
             });
         let Some(Declaration { params, ret }) = declared else {
             state.invalidate_call_registers(*convention);
+            state.floats_written = u16::MAX;
+            state.float_result = None;
+            state.core_result = true;
             return Some(CallEffects {
                 partial: true,
                 narrow: false,
@@ -399,7 +430,13 @@ impl Evidence {
                         .copied()
                         .unwrap_or_default(),
                 ),
-                super::Location::Float(_) => continue,
+                super::Location::Float(first) => {
+                    if let Some(floats) = &mut self.floats {
+                        let halves = if pair { 3u16 } else { 1 } << first;
+                        floats.read(if pair { (0, halves) } else { (halves, 0) }, state);
+                    }
+                    continue;
+                }
                 super::Location::Split(register, offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;
@@ -441,6 +478,11 @@ impl Evidence {
         }
         self.used |= inputs;
         state.invalidate_call_registers(*convention);
+        state.floats_written = u16::MAX;
+        state.float_result = ret
+            .as_ref()
+            .and_then(|ret| super::float_register(image.isa, &super::passed_as(ret, abi)));
+        state.core_result = state.float_result.is_none();
         let (low_result, high_result) = super::result_registers(image);
         let wide_result = ret.as_ref().is_some_and(super::wide);
         state.registers.insert(
@@ -510,6 +552,59 @@ impl Evidence {
             partial: ret.is_none(),
             narrow,
         })
+    }
+
+    /// What a statement tells of the floats the function takes and returns.
+    fn float_statement(&mut self, stmt: &Stmt, state: &mut State) {
+        let Some(floats) = &mut self.floats else {
+            return;
+        };
+        match stmt {
+            Stmt::Assign { dest, value, .. } => {
+                let (written, read) = super::vfp::written(dest.index, value);
+                floats.read(super::vfp::reads(read), state);
+                if dest
+                    .index
+                    .checked_sub(vlk_arch::arch::arm32::D0)
+                    .is_some_and(|number| number < 32)
+                {
+                    for (address, precision) in super::vfp::loads(read) {
+                        let address = self.eval(address, state);
+                        if let Some(offset) = address.frame.filter(|offset| {
+                            *offset >= super::stack_first(self.isa)
+                                && !state.stack.contains_key(offset)
+                        }) && let Some(floats) = &mut self.floats
+                        {
+                            floats.stack.entry(offset).or_insert(precision);
+                        }
+                    }
+                }
+                state.floats_written |= written;
+                if written & 1 != 0 {
+                    state.float_result = Some(if written & 2 != 0 {
+                        Precision::Double
+                    } else {
+                        Precision::Single
+                    });
+                    state.core_result = false;
+                } else if written & 2 != 0 {
+                    state.float_result = None;
+                }
+                if dest.index == 0 {
+                    state.core_result = true;
+                }
+            }
+            Stmt::Store { addr, value, .. } => {
+                floats.read(super::vfp::reads(addr), state);
+                floats.read(super::vfp::reads(value), state);
+            }
+            Stmt::Brif { lhs, rhs, .. } => {
+                floats.read(super::vfp::reads(lhs), state);
+                floats.read(super::vfp::reads(rhs), state);
+            }
+            Stmt::Ret { .. } => floats.returns.push((state.float_result, state.core_result)),
+            _ => {}
+        }
     }
 
     fn binary(&mut self, op: &BinOp, left: Value, right: Value) -> Value {
@@ -748,6 +843,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         reads: 0,
         pairs: 0,
         parameter_pairs: 0,
+        floats: (image.isa == Isa::Arm32
+            && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
+        .then(Floats::default),
     };
     let mut entry = State::default();
     entry.registers.insert(
@@ -785,6 +883,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         }
         let block = &blocks[index];
         for stmt in &block.stmts {
+            if evidence.floats.is_some() {
+                evidence.float_statement(stmt, &mut state);
+            }
             match stmt {
                 Stmt::Assign { dest, value, .. } => {
                     let expression =
@@ -908,7 +1009,11 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     narrow_call |= effects.narrow;
                 }
                 Stmt::Ret { .. } => {
-                    evidence.used |= state.registers.get(&0).copied().unwrap_or_default().inputs;
+                    // r0 is no result where a float is.
+                    if state.float_result.is_none() || state.core_result {
+                        evidence.used |=
+                            state.registers.get(&0).copied().unwrap_or_default().inputs;
+                    }
                     let (low, high) = super::result_registers(image);
                     returns.push((
                         state.registers.get(&low).copied().unwrap_or_default(),
@@ -999,6 +1104,12 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     } else {
         None
     };
+    if let Some(floats) = evidence.floats.take()
+        && let Some(declaration) =
+            float_declaration(program, address, &blocks, &evidence, &floats, ret.clone())
+    {
+        return Some(declaration);
+    }
     if ret.is_none() {
         evidence.pairs &= evidence.parameter_pairs;
         if evidence.pairs == 0 {
@@ -1029,10 +1140,19 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         evidence.used |= evidence.reads;
     }
     let words = 64 - evidence.used.leading_zeros();
+    Some(Declaration {
+        params: word_params(&evidence, words),
+        ret,
+    })
+}
+
+/// The parameters of the first `words` argument words: a word, or a pair
+/// where one starts, past a word that only aligns a pair.
+fn word_params(evidence: &Evidence, words: u32) -> Vec<CType> {
     let mut params = Vec::new();
     let mut index = 0;
     while index < words {
-        if super::pair_starts(image.isa) >> index & 1 == 0
+        if super::pair_starts(evidence.isa) >> index & 1 == 0
             && evidence.reads & (1 << index) == 0
             && evidence.pairs & (1 << (index + 1)) != 0
         {
@@ -1043,7 +1163,113 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         params.push(if wide { CType::U64 } else { CType::U32 });
         index += if wide { 2 } else { 1 };
     }
-    Some(Declaration { params, ret })
+    params
+}
+
+/// The declaration of a function that takes or returns floats in VFP
+/// registers or loads arguments on the stack into them: the words the code
+/// reads in core registers and on the stack stay words. It returns a float
+/// where every return leaves one in s0 or d0 that r0 was not written after.
+fn float_declaration(
+    program: &Program,
+    address: u64,
+    blocks: &[vlk_ir::ir::Block],
+    evidence: &Evidence,
+    floats: &Floats,
+    ret: Option<CType>,
+) -> Option<Declaration> {
+    let image = &program.image;
+    let result = floats.returns.first().and_then(|(precision, _)| *precision);
+    let result = result.filter(|precision| {
+        floats
+            .returns
+            .iter()
+            .all(|(other, core)| *other == Some(*precision) && !core)
+    });
+    if floats.singles | floats.doubles == 0 && floats.stack.is_empty() && result.is_none() {
+        return None;
+    }
+    // A float result is no read of r0.
+    let mut returning = Vec::new();
+    if let Some(precision) = result {
+        returning = blocks.to_vec();
+        for stmt in returning.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let Stmt::Ret { value, .. } = stmt {
+                *value = Expr::reg(vlk_arch::arch::arm32::D0, precision.bits());
+            }
+        }
+    }
+    let signature = crate::analysis::signature::recover_with(
+        if result.is_some() { &returning } else { blocks },
+        &[],
+        image.isa,
+        crate::lift::convention_of(image, address),
+        false,
+        &|stmt| vlk_prototypes::prototypes::called(image, stmt),
+    );
+    let registers = super::register_words(image.isa);
+    let read = signature.params.len().min(usize::from(registers));
+    let used = evidence.used | evidence.reads | evidence.pairs | ((1 << read) - 1);
+    // A word on the stack loaded into a float register is a float where the
+    // code reads every float register it could otherwise have taken and not
+    // r3, which an integer there would follow; it is a float too once one
+    // before it is.
+    let first = super::stack_first(image.isa);
+    let taken = floats.singles | floats.doubles;
+    let core_taken = used >> (registers - 1) & 1 != 0;
+    let mut float_words = 0u64;
+    let mut stack = std::collections::BTreeMap::new();
+    for (offset, precision) in &floats.stack {
+        let exhausted = match precision {
+            Precision::Single => taken == u16::MAX,
+            Precision::Double => (0..8).all(|pair| taken >> (pair * 2) & 3 != 0),
+        };
+        if !(stack.is_empty() && (core_taken || !exhausted)) {
+            let word = u32::try_from((offset - first) / 4 + i64::from(registers))
+                .ok()
+                .filter(|word| *word < 32)?;
+            let words = if *precision == Precision::Double {
+                3
+            } else {
+                1
+            };
+            float_words |= words << word;
+            stack.insert(*offset, super::vfp::float(*precision));
+        }
+    }
+    if taken == 0 && stack.is_empty() && result.is_none() {
+        return None;
+    }
+    let used = used & !float_words;
+    let core_full = used >> registers != 0;
+    let core_words = if core_full {
+        u32::from(registers)
+    } else {
+        64 - used.leading_zeros()
+    };
+    let words = 64 - used.leading_zeros();
+    let mut word = u32::from(registers);
+    while word < words {
+        let wide = evidence.pairs >> word & 1 != 0;
+        if used >> word & 1 != 0 {
+            stack.insert(
+                first + i64::from(word - u32::from(registers)) * 4,
+                if wide { CType::U64 } else { CType::U32 },
+            );
+        }
+        word += if wide { 2 } else { 1 };
+    }
+    let params = super::vfp::parameters(
+        word_params(evidence, core_words),
+        core_full,
+        floats.singles,
+        floats.doubles,
+        &stack,
+    )?;
+    Some(Declaration {
+        params,
+        ret: result.map(super::vfp::float).or(ret),
+    })
 }
 
 #[derive(PartialEq)]
