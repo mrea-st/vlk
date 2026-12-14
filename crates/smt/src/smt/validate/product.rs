@@ -96,6 +96,9 @@ pub struct Application {
     pub narrow_registers: BTreeSet<u16>,
     /// Parameters the function enters with in two registers, low half first.
     pub entry_pairs: BTreeMap<u16, (u16, u16)>,
+    /// Parameters the function enters with in one half of a register: the
+    /// register and the shift of that half.
+    pub entry_halves: BTreeMap<u16, (u16, u32)>,
     /// Bytes of the binary's constant data that loads of constant addresses read.
     pub constant_reads: BTreeMap<u64, u8>,
 }
@@ -137,6 +140,7 @@ impl Application {
             scratch_reads,
             narrow_registers,
             entry_pairs,
+            entry_halves,
             constant_reads,
         } = self;
         let mut hashing = Hashing(sha2::Sha256::new());
@@ -154,15 +158,20 @@ impl Application {
              narrow_results {narrow_results:?}\n\
              without_result_address {without_result_address:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
-             entry_pairs {entry_pairs:?}\nconstant_reads {constant_reads:?}\n"
+             entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
+             constant_reads {constant_reads:?}\n"
         )
         .expect("hashing does not fail");
         hashing.0.finalize().into()
     }
 
     /// The value register `index` enters the function with, in terms of the
-    /// entry symbols `r{index}`: a parameter in two registers joins them.
+    /// entry symbols `r{index}`: a parameter in two registers joins them,
+    /// one in half a register is that half.
     fn entry(&self, index: u16) -> String {
+        if let Some((register, shift)) = self.entry_halves.get(&index) {
+            return half(&format!("r{register}"), *shift);
+        }
         match self.entry_pairs.get(&index) {
             Some((low, high)) => format!(
                 "(bvor (bvshl r{high} {}) (bvand r{low} {}))",
@@ -179,6 +188,15 @@ impl Application {
             .map(|register| format!("(bvult r{register} {})", constant(1 << 32)))
             .collect()
     }
+}
+
+/// The 32-bit half of `register` at `shift`.
+fn half(register: &str, shift: u32) -> String {
+    format!(
+        "(bvand (bvlshr {register} {}) {})",
+        constant(u64::from(shift)),
+        constant(0xffff_ffff)
+    )
 }
 
 /// Where a 32-bit architecture's stack pointer is when a function starts:

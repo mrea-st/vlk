@@ -436,6 +436,22 @@ fn record(
                         ))
                     })
                     .collect(),
+                entry_halves: ir
+                    .params
+                    .iter()
+                    .filter_map(|param| {
+                        // Two floats share an ARM double register, the even
+                        // one in its low half.
+                        use vlk_arch::arch::arm32::D0;
+                        let single = param
+                            .index
+                            .checked_sub(vlk_analysis::lift::pairs32::PARAMETER_BASE + D0)
+                            .filter(|single| {
+                                *single < 16 && ir.isa == vlk_base::target::Isa::Arm32
+                            })?;
+                        Some((param.index, (D0 + single / 2, 32 * u32::from(single % 2))))
+                    })
+                    .collect(),
                 returned: returned(ir),
                 constant_reads,
             };
@@ -1509,6 +1525,7 @@ mod tests {
                 scratch_reads: BTreeMap::new(),
                 narrow_registers: BTreeSet::new(),
                 entry_pairs: BTreeMap::new(),
+                entry_halves: BTreeMap::new(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,

@@ -83,6 +83,10 @@ pub(super) fn starting(
                 constant(0xffff_ffff)
             ));
         }
+        if let Some(&(whole, shift)) = application.entry_halves.get(&register) {
+            let whole = name(0, whole);
+            facts.push(format!("(= {before} {})", super::half(&whole, shift)));
+        }
     }
     format!("(and true {})", facts.join(" "))
 }
@@ -106,6 +110,12 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
         .entry_pairs
         .values()
         .flat_map(|(low, high)| [*low, *high])
+        .chain(
+            application
+                .entry_halves
+                .values()
+                .map(|(register, _)| *register),
+        )
         .collect();
     halves.extend(entered.iter().copied());
     for &register in &halves {
@@ -128,6 +138,12 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
                 constant(0xffff_ffff)
             ),
         );
+        before.registers.insert(parameter, term.clone());
+        after.registers.insert(parameter, term);
+    }
+    for (&parameter, &(register, shift)) in &application.entry_halves {
+        let whole = before.term(&mut script, register);
+        let term = script.define(BITS, super::half(&whole, shift));
         before.registers.insert(parameter, term.clone());
         after.registers.insert(parameter, term);
     }

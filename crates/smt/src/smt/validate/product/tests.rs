@@ -90,6 +90,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         scratch_reads: BTreeMap::new(),
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),
+        entry_halves: BTreeMap::new(),
         constant_reads: BTreeMap::new(),
     }
 }
@@ -130,6 +131,7 @@ fn assuming(
             scratch_reads: BTreeMap::new(),
             narrow_registers: BTreeSet::new(),
             entry_pairs: BTreeMap::new(),
+            entry_halves: BTreeMap::new(),
             constant_reads: BTreeMap::new(),
         },
         50_000_000,
@@ -164,6 +166,7 @@ fn aligned(
             scratch_reads: BTreeMap::new(),
             narrow_registers: BTreeSet::new(),
             entry_pairs: BTreeMap::new(),
+            entry_halves: BTreeMap::new(),
             constant_reads: BTreeMap::new(),
         },
         50_000_000,
@@ -944,6 +947,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 scratch_reads: BTreeMap::new(),
                 narrow_registers: narrow,
                 entry_pairs: [(5000, (0, 1))].into(),
+                entry_halves: BTreeMap::new(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,
@@ -988,6 +992,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 scratch_reads: BTreeMap::new(),
                 narrow_registers: if narrow { [13].into() } else { BTreeSet::new() },
                 entry_pairs: BTreeMap::new(),
+                entry_halves: BTreeMap::new(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,
@@ -1705,6 +1710,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             scratch_reads: BTreeMap::new(),
             narrow_registers: BTreeSet::new(),
             entry_pairs: BTreeMap::new(),
+            entry_halves: BTreeMap::new(),
             constant_reads: BTreeMap::new(),
         };
         application.without_result_address = without;
@@ -3899,6 +3905,7 @@ fn equations_through_a_register_neither_side_reads_relate_those_read() {
         Application {
             narrow_registers: [0, 1].into(),
             entry_pairs: [(5000, (0, 1))].into(),
+            entry_halves: BTreeMap::new(),
             ..application(body(Vec::new()), after)
         }
     };

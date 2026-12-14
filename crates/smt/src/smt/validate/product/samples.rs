@@ -306,6 +306,10 @@ fn starting(application: &Application, seed: u64) -> Option<State> {
         let joined = (state.register(high) << 32) | (state.register(low) & 0xffff_ffff);
         state.registers.insert(parameter, joined);
     }
+    for (&parameter, &(register, shift)) in &application.entry_halves {
+        let half = (state.register(register) >> shift) & 0xffff_ffff;
+        state.registers.insert(parameter, half);
+    }
     // The frame lies apart from the small values other registers and memory
     // may start with, which address nothing in it.
     let sp = application.stack_entries.0;
