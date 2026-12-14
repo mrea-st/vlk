@@ -44,6 +44,29 @@ fn strings_decode_all_encodings_and_odd_alignment() {
 }
 
 #[test]
+fn packed_narrow_strings_are_not_read_as_wide_text() {
+    let mut result = Vec::new();
+    extract(b"opening\0closing\0", 0x40, ".rodata", &mut result);
+    let at_start: Vec<_> = result
+        .iter()
+        .filter(|literal| literal.addr == 0x40)
+        .map(|literal| (literal.text.as_str(), literal.encoding.as_str()))
+        .collect();
+    assert_eq!(at_start, [("opening", "ascii")]);
+    // Wide text whose first bytes are printable but not ended by a NUL there.
+    let mut bytes: Vec<u8> = "数据库表".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes.extend([0, 0]);
+    let mut wide = Vec::new();
+    extract(&bytes, 0, ".rodata", &mut wide);
+    assert!(
+        wide.iter().any(|literal| literal.addr == 0
+            && literal.text == "数据库表"
+            && literal.encoding == "utf16le"),
+        "{wide:?}"
+    );
+}
+
+#[test]
 fn targeted_string_reads_require_the_exact_start_and_handle_utf16() {
     assert_eq!(
         strings::at_bytes(b"\0hello\0world\0", 0x100, 0x101, ".data").as_deref(),

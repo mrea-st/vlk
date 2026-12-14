@@ -64,6 +64,7 @@ pub(super) fn at_bytes(bytes: &[u8], base: u64, address: u64, section: &str) -> 
 }
 
 pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<StringLiteral>) {
+    let first = result.len();
     let mut add = |start: usize, end: usize, encoding: &str, text: String| {
         if text.chars().count() < 4
             || !text
@@ -147,4 +148,26 @@ pub(super) fn extract(bytes: &[u8], base: u64, section: &str, result: &mut Vec<S
             );
         }
     }
+    // A narrow string whose NUL ends it inside a wide reading of the same
+    // bytes, as text packed after another does, is what they are.
+    let narrow: rustc_hash::FxHashMap<u64, usize> = result[first..]
+        .iter()
+        .filter(|literal| {
+            literal.encoding != "utf16le"
+                && usize::try_from(literal.addr - base)
+                    .ok()
+                    .and_then(|start| bytes.get(start + literal.bytes))
+                    == Some(&0)
+        })
+        .map(|literal| (literal.addr, literal.bytes))
+        .collect();
+    let mut at = first;
+    result.retain(|literal| {
+        at += 1;
+        at <= first
+            || literal.encoding != "utf16le"
+            || narrow
+                .get(&literal.addr)
+                .is_none_or(|bytes| *bytes >= literal.bytes)
+    });
 }
