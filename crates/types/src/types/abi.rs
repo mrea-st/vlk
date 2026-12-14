@@ -263,6 +263,7 @@ fn valid_alignment(layout: &TypeLayout) -> Result<(), AbiIssue> {
 
 pub fn classify(profile: AbiProfile, layout: &TypeLayout) -> Result<ClassifiedValue, AbiIssue> {
     let mut inspection = Inspection {
+        pointer: if profile == AbiProfile::Aapcs32 { 4 } else { 8 },
         budget: 65536,
         ranges: Vec::new(),
         slots: [None; 2],
@@ -330,6 +331,18 @@ pub fn classify(profile: AbiProfile, layout: &TypeLayout) -> Result<ClassifiedVa
         }
         AbiProfile::Win64 if aggregate => ValueClass::Indirect,
         AbiProfile::Win64 => return Err(AbiIssue::UnsupportedType),
+        AbiProfile::Aapcs32 => match homogeneous(layout) {
+            Some(pieces) => ValueClass::Registers(pieces),
+            None => ValueClass::Registers(
+                (0..layout.size.div_ceil(4))
+                    .map(|index| ClassPiece {
+                        object_offset: index * 4,
+                        bytes: (layout.size - index * 4).min(4),
+                        class: RegisterClass::Integer,
+                    })
+                    .collect(),
+            ),
+        },
     };
     if matches!(&passing, ValueClass::Registers(pieces) if pieces.is_empty()) {
         return Err(AbiIssue::UnsupportedType);
@@ -423,6 +436,7 @@ pub fn compatible(
 }
 
 struct Inspection {
+    pointer: u64,
     budget: usize,
     ranges: Vec<(u64, u64)>,
     slots: [Option<RegisterClass>; 2],
@@ -441,7 +455,7 @@ fn inspect_scalar(
             RegisterClass::Simd
         }
         LayoutKind::Float(_) => return Err(AbiIssue::UnsupportedType),
-        LayoutKind::Pointer if layout.size == 8 => RegisterClass::Integer,
+        LayoutKind::Pointer if layout.size == inspection.pointer => RegisterClass::Integer,
         LayoutKind::Boolean if layout.size == 1 && alignment == 1 => RegisterClass::Integer,
         LayoutKind::Integer if matches!(layout.size, 1 | 2 | 4 | 8 | 16) => RegisterClass::Integer,
         _ => return Err(AbiIssue::UnsupportedType),
@@ -694,6 +708,7 @@ pub fn profile(
         (Isa::X86_64, Format::Elf | Format::Raw) => Ok(AbiProfile::SysV),
         (Isa::X86_64, Format::Pe | Format::Coff) => Ok(AbiProfile::Win64),
         (Isa::AArch64, Format::Elf | Format::Raw) => Ok(AbiProfile::Aapcs64),
+        (Isa::Arm32, Format::Elf | Format::Raw) => Ok(AbiProfile::Aapcs32),
         _ => Err(AbiIssue::UnsupportedProfile),
     }
 }

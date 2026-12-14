@@ -9,6 +9,12 @@
 == 0x200f4 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x200f4 */
+struct item {
+    __attribute__((aligned(4))) int32_t key;
+    int count;
+    short kind;
+    uint8_t gap_0xa[0x2];
+};
 int item_weight(struct item *items, int i) {
     return *(int16_t *)((uint32_t)(uintptr_t)items + (uint32_t)i * 12 + 8) * *(uint32_t *)((uint32_t)(uintptr_t)items + (uint32_t)i * 12 + 4);
 }
@@ -26,6 +32,7 @@ fn item_weight @ 0x200f4 (size 80)
 == 0x20144 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x20144 */
+struct cell { __attribute__((aligned(4))) int x; int y; int z; };
 void cell_set(struct cell *cells, int32_t i, int v) {
     uint32_t local_0; /* [sp-c] */
 
@@ -52,6 +59,12 @@ fn cell_set @ 0x20144 (size 92)
 == 0x201a0 item_last_key
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x201a0 */
+struct item {
+    __attribute__((aligned(4))) int32_t key;
+    int count;
+    short kind;
+    uint8_t gap_0xa[0x2];
+};
 int32_t item_last_key(struct item *items, int n) {
     uint32_t result; /* [sp-14] */
     int32_t i; /* [sp-18] */

@@ -5,6 +5,7 @@ use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
 fn object(source: Source) -> Object {
     Object {
         name: "value".to_owned(),
+        offset: 0,
         size: 32,
         source,
         output: false,
@@ -418,4 +419,142 @@ fn output_initialization_intersects_both_sides_of_a_diamond() {
         ]);
         assert_eq!(prepare(&mut ir, &[output]).is_some(), second_written);
     }
+}
+
+fn word(value: Expr) -> Expr {
+    Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+}
+
+fn store32(addr: Expr, value: Expr) -> Stmt {
+    Stmt::Store {
+        addr,
+        value,
+        width: 4,
+        at: None,
+    }
+}
+
+fn load32(addr: Expr) -> Expr {
+    Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    }
+}
+
+fn unknown_call() -> Stmt {
+    Stmt::Call {
+        at: None,
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x100),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs32,
+        args: None,
+        floats_named: false,
+        abi: None,
+        outputs: Vec::new(),
+        clobbers: None,
+        via: None,
+    }
+}
+
+/// An address on a 32-bit target, masked to its word, spilled to the frame
+/// and reloaded: the spill goes and the reload reads through the binding.
+#[test]
+fn a_spilled_word_address_reloads_as_the_object() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
+    let alias = VARIABLE_BASE;
+    let reloaded = VARIABLE_BASE + 1;
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![
+            assign(alias, word(at(sp, 0))),
+            store32(at(sp, -8), Expr::reg(alias, 32)),
+            assign(reloaded, load32(at(sp, -8))),
+            Stmt::Ret {
+                value: load32(at(reloaded, 4)),
+                at: None,
+            },
+        ],
+    );
+    let mut stack = object(Source::Stack(0));
+    stack.size = 8;
+    stack.defined_bits = vec![(0, 64)];
+    let bindings = prepare(&mut ir, &[stack]).unwrap();
+    assert!(
+        !ir.blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Store { .. })),
+        "{}",
+        ir.render()
+    );
+    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(value, &load32(at(bindings[0].register, 4)));
+}
+
+/// A read of half a spilled address, and a call that may read an address
+/// from a register, are refused.
+#[test]
+fn spilled_addresses_read_in_part_or_reachable_by_a_call_are_rejected() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
+    let alias = VARIABLE_BASE;
+    let spill = store32(at(sp, -8), Expr::reg(alias, 32));
+    let half = Expr::Load {
+        addr: Box::new(at(sp, -8)),
+        width: 2,
+        signed: false,
+    };
+    let cases = [
+        vec![
+            spill,
+            Stmt::Ret {
+                value: half,
+                at: None,
+            },
+        ],
+        vec![
+            unknown_call(),
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    ];
+    for (index, tail) in cases.into_iter().enumerate() {
+        let mut stmts = vec![assign(alias, word(at(sp, 0)))];
+        stmts.extend(tail);
+        let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
+        let mut stack = object(Source::Stack(0));
+        stack.size = 8;
+        stack.defined_bits = vec![(0, 64)];
+        assert!(prepare(&mut ir, &[stack]).is_none(), "{index}");
+    }
+}
+
+/// A call with unknown arguments stays when no register holds an address
+/// of an object.
+#[test]
+fn a_call_with_unknown_arguments_is_kept_when_no_register_holds_an_address() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![
+            unknown_call(),
+            Stmt::Ret {
+                value: load32(at(sp, 4)),
+                at: None,
+            },
+        ],
+    );
+    let mut stack = object(Source::Stack(0));
+    stack.size = 8;
+    stack.defined_bits = vec![(0, 64)];
+    let bindings = prepare(&mut ir, &[stack]).unwrap();
+    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(value, &load32(at(bindings[0].register, 4)));
 }

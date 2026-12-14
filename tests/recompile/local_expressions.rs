@@ -920,10 +920,13 @@ fn repeated_parameter_folding_keeps_masked_byte_reads_narrow() {
     let mut binary = Binary::open(&path).unwrap();
     let address = binary.find("word_low_byte").unwrap().addr;
     let code = binary.decompile(address, None, None).unwrap();
-    assert!(code.contains("(uint8_t)a0"), "{code}");
+    assert!(
+        code.contains("unsigned char word_low_byte(union word w)"),
+        "{code}"
+    );
     syntax::run_printed(
         &code,
         "",
-        "return word_low_byte(0x101) != 1 || word_low_byte(-1) != 255;",
+        "return word_low_byte((union word){ .u = 0x101 }) != 1 || word_low_byte((union word){ .u = 0xffffffffu }) != 255;",
     );
 }

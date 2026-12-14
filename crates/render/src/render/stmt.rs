@@ -276,11 +276,7 @@ pub(super) fn stored_value(value: &Expr, bits: u32, ctx: &Ctx<'_>) -> int::Print
 }
 
 pub(super) fn narrow_write(index: u16, width: u8, value: String, ctx: &Ctx<'_>) -> String {
-    if width < 64
-        && ctx
-            .abi
-            .is_some_and(|abi| abi.captures.iter().any(|capture| capture.register == index))
-    {
+    if width < 64 && ctx.abi.is_some_and(|abi| abi.integer_capture(index)) {
         format!("({})({value})", type_of(width / 8, false))
     } else {
         value
@@ -364,9 +360,11 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             ));
             continue;
         }
+        let word = abi.result_word(&result.pieces[index].0);
         lines.push(format!(
-            "    uint64_t {name} = {};",
-            stored_value(value, 64, ctx).text
+            "    {} {name} = {};",
+            type_of(word, false),
+            stored_value(value, u32::from(word) * 8, ctx).text
         ));
     }
     for (index, (piece, name)) in result.pieces.iter().enumerate() {
@@ -378,8 +376,14 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
             .get(index)
             .filter(|members| !members.is_empty())
         {
+            let word = u64::from(abi.result_word(piece));
             for member in members {
-                let shift = (member.offset as u64 - piece.object_offset) * 8;
+                let offset = member.offset as u64 - piece.object_offset;
+                let shift = if abi.big_endian {
+                    (word - offset - member.width) * 8
+                } else {
+                    offset * 8
+                };
                 let value = if shift == 0 {
                     name.clone()
                 } else {
@@ -429,11 +433,7 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
             } else {
                 ctx.register(dest.index, dest.width)
             };
-            if ctx.abi.is_some_and(|abi| {
-                abi.captures
-                    .iter()
-                    .any(|capture| capture.register == dest.index)
-            }) {
+            if ctx.abi.is_some_and(|abi| abi.integer_capture(dest.index)) {
                 let value = stored_value(value, u32::from(dest.width), ctx).text;
                 return format!(
                     "{target} = {};",

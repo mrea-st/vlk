@@ -1327,6 +1327,9 @@ pub(crate) fn apply_dwarf_types(
     if ir.convention == vlk_types::types::Convention::Aapcs32
         && !super::abi::aapcs32_words(&types, ir.float_abi)
     {
+        if super::abi::has_aggregate(&types) {
+            super::pairs32::place_composites(&types, ir);
+        }
         return;
     }
     if super::abi::has_aggregate(&types) {

@@ -335,7 +335,11 @@ fn declared_return(binding: &SignatureAbi) -> Option<Expr> {
             let values: Option<Vec<_>> = pieces
                 .iter()
                 .map(|piece| match piece.location {
-                    AbiLocation::Register(register) => Some(Expr::reg(register, 64)),
+                    AbiLocation::Register(register) => Some(lift::pairs32::result_register(
+                        binding.profile,
+                        register,
+                        piece.bytes,
+                    )),
                     AbiLocation::Stack(_) => None,
                 })
                 .collect();
@@ -518,7 +522,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         function.addr,
         types.as_ref().is_some_and(|types| types.variadic),
     );
-    let declared_signature = types.as_ref().and_then(abi::declaration);
+    let declared_signature = types
+        .as_ref()
+        .and_then(|types| abi::declaration(types, float_abi));
     let inferred = if types.is_none() {
         lift::pairs32::definition_types(program, function.addr)
     } else {
@@ -550,7 +556,10 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         !stack_results.is_empty(),
         float_abi,
     );
+    // The ARM standard's scalar results are settled above.
     if let Some(Ok(binding)) = declared_signature.as_ref().map(|signature| &signature.abi)
+        && (binding.profile != vlk_types::types::AbiProfile::Aapcs32
+            || binding.result.as_ref().is_some_and(|value| value.aggregate))
         && let Some(returned) = declared_return(binding)
     {
         set_returns(&mut blocks, &returned);
@@ -637,6 +646,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         big_endian: image.byte_order() == Some(object::Endianness::Big),
         float_abi,
         callee_results: Default::default(),
+        callee_composites: Default::default(),
         callee_named_arguments: Default::default(),
         callee_float_returns: Default::default(),
         listed_callees: Default::default(),

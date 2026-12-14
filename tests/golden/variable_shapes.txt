@@ -16690,7 +16690,7 @@ cpp_classes_a64.o 0x5c:
 cpp_classes_a64.o 0x70:
 cpp_classes_a64.o 0x8c:
 cpp_classes_a64.o 0xa4:
-cpp_classes_x64.o 0x0: 4if ( 4do { 4while (
+cpp_classes_x64.o 0x0: 4if ( 4for (
 cpp_classes_x64.o 0x50:
 cpp_classes_x64.o 0x70:
 cpp_classes_x64.o 0xa0:

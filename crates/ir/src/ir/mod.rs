@@ -1182,6 +1182,9 @@ pub struct FunctionIr {
     /// their debug information, where every parameter and the result is an
     /// integer or a pointer passed whole as the convention orders.
     pub callee_signatures: std::collections::BTreeMap<u64, DeclaredSignature>,
+    /// The declarations of functions called directly on 32-bit ARM that
+    /// take or return a structure or union, whose words the calls pass.
+    pub callee_composites: std::collections::BTreeMap<u64, DeclaredSignature>,
     pub big_endian: bool,
     pub float_abi: vlk_base::target::FloatAbi,
     /// How many values each Go function called directly returns in the
@@ -1240,6 +1243,7 @@ impl FunctionIr {
             frame_bottom: 0,
             entry_alignment: None,
             callee_signatures: Default::default(),
+            callee_composites: Default::default(),
             big_endian: false,
             float_abi: vlk_base::target::FloatAbi::default(),
             callee_results: Default::default(),

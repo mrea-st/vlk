@@ -65,6 +65,7 @@ fn helper @ 0x20114 (size 48)
 == 0x20144 pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x20144 */
+struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
     return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint32_t)(uintptr_t)p + 4);
 }

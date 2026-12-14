@@ -2,7 +2,7 @@
 ad405ad4a46cb3d3a4c9e7f771b4c4ff0ceb780d945482c6d1e6117d05fb7d18  crates/analysis/src/analysis/indirect.rs	(BinOp::And, value, Value::Const(0xffff_ffff, _))
 9acca9ccd48fe06170efc02902a71f46afb04fd56d8839adbdd12fc8f758fbe3  crates/analysis/src/analysis/indirect.rs	fn pointer_value(
 ca899db7cbd97d936fbee3391014036fdfc2f4ed7fec45a2225211030e60eb42  crates/analysis/src/analysis/pairs32.rs	fn narrow_parameter_loads(
-905b1db135d148d1bc974bee90d6948071906d5acf8e7c053b6eddb1dd0d5e4e  crates/analysis/src/analysis/pairs32.rs	fn place_named_parameters(
+154eee8e46ddc7d301009dcca9befc566602ecf74d443d4eb1dae9b967d25c09  crates/analysis/src/analysis/pairs32.rs	fn place_named_parameters(
 17909a013d5090f627e141180cb140b65aebeb3c32ca1aa3758028cb07ca1c24  crates/analysis/src/analysis/signature/paths.rs	pub(super) fn definite_writes(
 177e73192117ef73bb54cfd98748b81f8c0c792cec5d7f02e5c13629f54945fc  crates/analysis/src/analysis/structures.rs	fn rewrite(
 9be8a5f5d4e7fa822f11008b338df75efc8bbca506540076c1968040a1c35007  crates/analysis/src/analysis/structures.rs	pub(super) fn layout_with_size(
@@ -36,7 +36,7 @@ a0242bf5503efec30bf53133c773222a839bc32a3c1bbad1d42f5fd5a13c4f6c  crates/analysi
 308b27d99773012374e9db665cf03558b90681e4b6586fc062145d010eb7c586  crates/analysis/src/lift/mod.rs	fn reverse_bytes(
 4541f3cb0a43a9e9e6c89047f59a6a476de54e9cd57ddb112c44fcb25c46567c  crates/analysis/src/lift/mod.rs	fn rotate(
 39c0a8e9071239caa09a265b169244f04f93c5222aa0a0113cbea16d2738223d  crates/analysis/src/lift/pairs32.rs	pub fn join(
-9012fd3007d3e2cb0cc118ada0460764611226fdde283f89e3ada3df8b144cc6  crates/analysis/src/lift/pairs32.rs	pub(super) fn call(
+2cfc3f126831a699d08ddc325a68795cf27dd1afb1889b332393c6b4eb6850b1  crates/analysis/src/lift/pairs32.rs	pub(super) fn call(
 9a1982393476b6fbbe72a09a6b1a87569dc2adc3ca38f36d64f36ec2b7e1fe74  crates/analysis/src/lift/pairs32.rs	pub(super) fn remainder_value(
 6b18f84c2b4f009abcdf594ef6c0acf86a1576e2461d8fb7612236743f8a31ea  crates/analysis/src/lift/pairs32.rs	pub(super) fn split_result(
 cf35a16c1c3337cad69bf1ea36bcb1dbeb617fe5da88686b72a7b2c2a0014c01  crates/analysis/src/lift/soft_float.rs	fn value(
@@ -130,8 +130,8 @@ f3114559f0c892325d77092de0ced3ddc48d204a92a7572cebf81beec25a5750  crates/ir/src/
 29dfa59a046d778499a990e755cdfb9178863fd620857a755e5f89084bcddb2b  crates/ir/src/ir/visit.rs	pub fn substitute_values(
 12082a43c6bcc0443a3120923c9416cb9a14b567929f9765fb6ad1a96736d65c  crates/ir/src/ir/visit.rs	pub fn sum_terms
 f924f54ba3f12b136fa987407717f0e76d0639f884fb966243593a2cb855542f  crates/loader/src/loader/packed/filter.rs	pub(super) fn decode(
-5760c555832db8e0a585fbbdc3ddfe856efe5388ab64ede4bdda1d20efbaec64  crates/render/src/render/abi_objects.rs	fn rewrite_value(
-290ae75192578b3913455a517551fa2cbe442d94d78226796ed4575ae09ef6bc  crates/render/src/render/calls.rs	fn return_type<'a>(
+ab4223de532aa7f24401c0cb4f5470efbad133857cf9d2ecfc9c094f2e9dfb63  crates/render/src/render/abi_objects.rs	fn rewrite_value(
+03d83d8d45b55cb7ff84e3b092bd20b50d3308c1afd050181de4ada013443b74  crates/render/src/render/calls.rs	fn return_type<'a>(
 43d795f6085681c26b18ca082e79de5a0700c163cb578b61b029c079cbfca1c9  crates/render/src/render/calls/outputs.rs	fn returned(call: &Stmt, ctx: &Ctx<'_>) -> Self
 4f2b7f2e898ce08f2f2377ccc02992cd0b5e59ef52f90b50f3796f08aa9e67de  crates/render/src/render/com_calls.rs	pub(super) fn prepare(
 83bfd8ffdd9bdff0b9b0450e78ddaebcd71d4dc98de4696a4e4a6f88ea924936  crates/render/src/render/expr.rs	fn arithmetic(
@@ -165,7 +165,7 @@ c6bb61a998da2d3e9d6b14a42ace4f33d51cb7a58ee9fb22d5075f21d48d0ceb  crates/render/
 d465b16acf8c7779ee10c831e3049db72be8d79e536d56523e8a282a367b47eb  crates/render/src/render/locals/returns.rs	fn replace_returns(
 cf07529e3b16e085c1542f7e8d8a947085a0d52d29d24af0655241c497662392  crates/render/src/render/locals/values.rs	pub(in crate::render) fn fold(
 1cec66f967184a02abb2b27ce450cbed6f1a33de0cd5012e1940bae8dcd593ab  crates/render/src/render/params.rs	fn drop_unused_parameter_outputs(
-4c9cf05188a21b5d8a2182c24a3eb3b0861d35616e56ba7007a7c83bea6f37d7  crates/render/src/render/params.rs	fn fold_parameter_copies(
+a2dccb22048fe474ebe6bfd1e3330f69f03e27626bc19780b6803fdbf5678ea1  crates/render/src/render/params.rs	fn fold_parameter_copies(
 4aefc1dccc87463a9b28bc85300909f919730c4e2351e99ff62e82f59d547d83  crates/render/src/render/params.rs	fn replace_loads(
 cbc563f25ab641e86defab64a617214caccbdcd402103242b609a177dade540a  crates/render/src/render/prelude/calls.rs	fn conversions<'code>(
 4acdae3a2048dcad21700871478b300fbcd4fea7807220662e8d8ac515b3db7a  crates/render/src/render/prelude/calls.rs	fn same_type_casts(
@@ -173,7 +173,7 @@ f6d2b0045015ba544bb52366dfc3e54acfc9c37a44a54824e871799ca1145187  crates/render/
 75d50d9d755c1e79af7666814fb0d744acef9c069461d8abccb345a2c99170de  crates/render/src/render/stmt.rs	fn function_address(value: &Expr, ctx: &Ctx<'_>) -> bool
 decbd6c7740286ffe617020e8d29fbb423822ae4fb0f818467a25f81700d7005  crates/render/src/render/stmt.rs	fn without_update_mask(
 4450ceb8bb9563835533b4eb362ef756fd3131153d7bdd7e8ced40b3982545ff  crates/render/src/render/stmt.rs	pub(super) fn conformed(
-6d66b8eacb9df33770d419a62c31c056c11e3de39f10e4c817fc99d2e56a593c  crates/render/src/render/stmt.rs	pub(super) fn narrow_write(
+fef98d0566b883ba03397d7809f66f7bc227b0e8ccd38bfcc88d2326ced57fd3  crates/render/src/render/stmt.rs	pub(super) fn narrow_write(
 5247c9653ce05ebbe30b3fbb34123648f7a375d01b692ad790d1ca1db8d03b93  crates/render/src/render/stmt/stores.rs	fn integer_value(
 80b877c7f01689ed2894023f0daba2a82932a206188d4c683fd9a39f7dc9825d  crates/render/src/render/string_functions.rs	fn comparison(
 088696776a757e8fbc5e1417e50bb560c77f01a40c8ab25da637fe45bd794c47  crates/render/src/render/string_functions.rs	fn evaluate(

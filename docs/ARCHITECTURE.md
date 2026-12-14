@@ -95,9 +95,13 @@ instruction set, such as where functions start in code without symbols, is in
   integer arguments; calls with unknown argument counts are rejected.
 - **ARM32** handles A32 and T32, conditional execution, and AAPCS register and stack arguments:
   declared 64-bit values in register pairs, and declared floats in core registers under the base
-  standard or in s0 to s15 and d0 to d7 under its VFP variant. Function address bits, `bx` /
-  `blx`, and `$a` / `$t` / `$d` mapping symbols select code modes and data. Some SIMD and system
-  instructions, and declared aggregate arguments and results, are unsupported.
+  standard or in s0 to s15 and d0 to d7 under its VFP variant. Declared structures and unions
+  travel as the words their storage holds: in r0 to r3, split between r3 and the stack, or under
+  the VFP variant as homogeneous float aggregates in consecutive VFP registers. Results of up to
+  four bytes return in r0, homogeneous ones in VFP registers, and others in memory at an address
+  passed in r0. Calls to functions whose declarations the file holds pass and receive such values
+  whole. Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code
+  modes and data. Some SIMD and system instructions are unsupported.
 - **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions)
   in ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
   convention: integers in `a0` to `a7`, floats in `fa0` to `fa7`, further arguments on the stack.

@@ -307,3 +307,62 @@ fn unbounded_storage_does_not_become_a_spill_alias() {
         assert_eq!(format!("{ir:?}"), before);
     }
 }
+
+/// A reload of a parameter's spill after a call that clobbers its register
+/// reads the parameter, which the call then leaves unchanged.
+#[test]
+fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
+    let isa = Isa::Arm32;
+    let sp = stack_pointer(isa);
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Store {
+                addr: slot.clone(),
+                value: Expr::reg(0, 32),
+                width: 4,
+                at: None,
+            },
+            Stmt::Call {
+                at: None,
+                kind: vlk_types::types::CallKind::Invoke,
+                target: Some(0x100),
+                through: None,
+                convention: Convention::Aapcs32,
+                args: Some(Vec::new()),
+                floats_named: true,
+                abi: None,
+                outputs: Vec::new(),
+                clobbers: None,
+                via: None,
+            },
+            Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(slot),
+                    width: 4,
+                    signed: false,
+                },
+                at: None,
+            },
+        ],
+    );
+    ir.params.push(Param {
+        index: 0,
+        name: "value".into(),
+        ty: CType::int(4, false),
+    });
+    fold_saved_parameters(&mut ir);
+    let [
+        Stmt::Call {
+            clobbers: Some(clobbers),
+            ..
+        },
+        Stmt::Ret { value, .. },
+    ] = ir.blocks[0].stmts.as_slice()
+    else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(value, &Expr::reg(0, 32), "{}", ir.render());
+    assert!(!clobbers.contains(0) && clobbers.contains(1));
+}

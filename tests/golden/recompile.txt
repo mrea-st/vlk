@@ -7,10 +7,10 @@
 #   reads a register that is not a parameter: 152
 #   refers to data: 1187
 #   requires an external machine-state source: 16
-#   returns no integer: 936
-#   returns nothing: 1972
-#   takes an argument that is no integer: 3138
-#   takes arguments on the stack: 387
+#   returns no integer: 900
+#   returns nothing: 2008
+#   takes an argument that is no integer: 3106
+#   takes arguments on the stack: 419
 # runs left out:
 #   step limit: 213
 #   takes a function's address: 180

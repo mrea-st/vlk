@@ -1,4 +1,4 @@
-# arm32/structs.arm.O2.elf: elf arm32 no entry, 8 functions, 0 lift failures, 5 unsupported, 0 gotos
+# arm32/structs.arm.O2.elf: elf arm32 no entry, 8 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x2011c 24 rect_area symtab,dwarf,unwind
 0x20134 48 record_total symtab,dwarf,unwind
 0x20164 24 point_add symtab,dwarf,unwind
@@ -10,8 +10,6 @@
 /* vlk prelude */
 #include <stdbool.h>
 #include <stdint.h>
-
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 /* end vlk prelude */
 
 == 0x2011c rect_area
@@ -34,6 +32,13 @@ fn rect_area @ 0x2011c (size 24)
 == 0x20134 record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x20134 */
+struct record {
+    __attribute__((aligned(4))) char tag;
+    uint8_t gap_0x1[0x3];
+    int32_t value;
+    short count;
+    uint8_t gap_0xa[0x2];
+};
 int32_t record_total(struct record *items, int n) {
     uintptr_t v1;
 
@@ -84,144 +89,126 @@ fn record_total @ 0x20134 (size 48)
 == 0x20164 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x20164 */
-int32_t point_add(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint32_t v4;
-    uint32_t v5;
-    uint32_t v6;
+struct point { __attribute__((aligned(4))) int x; int y; };
+struct point point_add(struct point a, struct point b) {
+    struct point result = {0};
+    int a_bits = a.x;
+    int a_bits_2 = a.y;
+    int b_bits = b.x;
 
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    *(uint32_t *)(sp - 0x10) = v4;
-    *(uint32_t *)(sp - 0xc) = v5;
-    *(uint32_t *)(sp - 0x8) = v6;
-    uint32_t v1 = *(uint32_t *)(sp);
-    *(uint32_t *)(a0) = a3 + a1;
-    *(uint32_t *)((uint64_t)a0 + 0x4) = v1 + a2;
-    int32_t v2 = *(uint32_t *)(sp - 0x10);
-    int32_t v3 = *(uint32_t *)(sp - 0xc);
-    v6 = *(uint32_t *)(sp - 0x8);
-    return a0;
+    uint32_t v1 = (uint32_t)b.y + a_bits_2;
+    result.x = (uint32_t)b_bits + a_bits;
+    result.y = v1;
+    return result;
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+void (uint32_t a0, int a_bits, int a_bits_2, int b_bits)
 -- references
 
 -- ir
 fn point_add @ 0x20164 (size 24)
   blk0 @ 0x20164:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r4, (sp + #0xfffffffffffffff0))
-    store32(r5, (sp + #0xfffffffffffffff4))
-    store32(r11, (sp + #0xfffffffffffffff8))
-    v1 = load32(sp)
+    v1 = (load32(sp) + r2)
     store32((r3 + r1), r0)
-    store32((v1 + r2), (r0 + #0x4))
-    v2 = load32((sp + #0xfffffffffffffff0))
-    v3 = load32((sp + #0xfffffffffffffff4))
-    r11 = load32((sp + #0xfffffffffffffff8))
-    ret r0
+    store32(v1, (r0 + #0x4))
+    ret #0x0
 -- card
-{"addr":"0x20164","approxTokens":132,"blocks":1,"hardReasons":[],"name":"point_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":1}
+{"addr":"0x20164","approxTokens":132,"blocks":1,"hardReasons":[],"name":"point_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x2017c big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x2017c */
-int32_t big_make(uint32_t *a0, uint32_t a1) {
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    int32_t v1 = a1 << 1;
-    int32_t v2 = a1 * 3;
-    int32_t v3 = a1 + 1;
-    *(uint32_t *)((uint32_t)(uintptr_t)a0) = a1;
-    *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)a0 + 0x4) = v3;
-    *(uint32_t *)((uint32_t)(uintptr_t)a0 + 8) = v1;
-    *(uint32_t *)((uint32_t)(uintptr_t)a0 + 12) = v2;
-    return (uint32_t)(uintptr_t)a0;
+struct big { __attribute__((aligned(4))) int32_t a; int32_t b; int32_t c; int32_t d; };
+struct big big_make(int32_t seed) {
+    struct big result = {0};
+
+    result.a = seed;
+    result.b = (uint32_t)seed + 1;
+    result.c = (uint64_t)seed << 1;
+    result.d = (uint32_t)seed * 3;
+    return result;
 }
 -- signature
-int32_t (uint32_t * a0, uint32_t a1)
+void (uint32_t * a0, int32_t seed)
 -- references
 
 -- ir
 fn big_make @ 0x2017c (size 28)
   blk0 @ 0x2017c:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    v1 = ((r1 << #0x1) & #0xffffffff)
-    v2 = ((r1 * #0x3) & #0xffffffff)
-    v3 = ((r1 + #0x1) & #0xffffffff)
     store32(r1, r0)
-    store32(v3, (r0 + #0x4))
-    store32(v1, ((r0 + #0x8) & #0xffffffff))
-    store32(v2, ((r0 + #0xc) & #0xffffffff))
-    ret r0
+    store32((r1 + #0x1), (r0 + #0x4))
+    store32((r1 << #0x1), ((r0 + #0x8) & #0xffffffff))
+    store32((r1 * #0x3), ((r0 + #0xc) & #0xffffffff))
+    ret #0x0
 -- card
-{"accesses":["a0 +0x0:uint32_t, +0x4:uint32_t"],"addr":"0x2017c","approxTokens":138,"blocks":1,"hardReasons":[],"name":"big_make","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":1}
+{"addr":"0x2017c","approxTokens":138,"blocks":1,"hardReasons":[],"name":"big_make","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x20198 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x20198 */
-int32_t big_sum(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    uint32_t v1 = a0 + a1;
-    uint32_t v2 = v1 + a2;
-    int32_t v3 = v2 + a3;
-    return v3;
+struct big { __attribute__((aligned(4))) int32_t a; int32_t b; int32_t c; int32_t d; };
+int32_t big_sum(struct big value) {
+    int32_t value_bits = value.a;
+    int32_t value_bits_2 = value.b;
+    int32_t value_bits_3 = value.c;
+    int32_t value_bits_4 = value.d;
+
+    return (uint32_t)value_bits + value_bits_2 + value_bits_3 + value_bits_4;
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+int32_t (int32_t value_bits, int32_t value_bits_2, int32_t value_bits_3, int32_t value_bits_4)
 -- references
 
 -- ir
 fn big_sum @ 0x20198 (size 16)
   blk0 @ 0x20198:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    v1 = ((r0 + r1) & #0xffffffff)
-    v2 = ((v1 + r2) & #0xffffffff)
-    v3 = ((v2 + r3) & #0xffffffff)
-    ret v3
+    ret (((((r0 + r1) & #0xffffffff) + r2) + r3) & #0xffffffff)
 -- card
-{"addr":"0x20198","approxTokens":120,"blocks":1,"hardReasons":[],"name":"big_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":1}
+{"addr":"0x20198","approxTokens":120,"blocks":1,"hardReasons":[],"name":"big_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x201a8 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x201a8 */
-int32_t word_low_byte(int32_t a0) {
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    int32_t v1 = a0 & 0xff;
-    return v1;
+union word { __attribute__((aligned(4))) unsigned int u; float f; unsigned char bytes[4]; };
+unsigned char word_low_byte(union word w) {
+    unsigned int w_bits = 0;
+    __builtin_memcpy(&w_bits, &w, 4);
+
+    return w_bits;
 }
 -- signature
-int32_t (int32_t a0)
+int32_t (unsigned int w_bits)
 -- references
 
 -- ir
 fn word_low_byte @ 0x201a8 (size 8)
   blk0 @ 0x201a8:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    v1 = (r0 & #0xff)
-    ret v1
+    ret (r0 & #0xff)
 -- card
-{"addr":"0x201a8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"word_low_byte","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":1}
+{"addr":"0x201a8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"word_low_byte","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201b0 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x201b0 */
-int32_t flags_level(uint32_t a0) {
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    int32_t v1 = a0 >> 4 & 0xf;
-    if ((a0 & 0x1) != 0) {
+struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
+unsigned int flags_level(struct flags f) {
+    uint32_t f_bits = 0;
+    __builtin_memcpy(&f_bits, &f, 4);
+
+    int32_t v1 = f_bits >> 4 & 0xf;
+    if ((f_bits & 0x1) != 0) {
         return v1;
     }
-    int32_t v2 = a0 >> 1 & 0x7;
+    int32_t v2 = f_bits >> 1 & 0x7;
     return v2;
 }
 -- signature
-int32_t (uint32_t a0)
+int32_t (uint32_t f_bits)
 -- references
 
 -- ir
 fn flags_level @ 0x201b0 (size 20)
   blk0 @ 0x201b0:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
     v1 = ((r0 >> #0x4) & #0xf)
     brif ne (r0 & #0x1), #0x0 -> 0x201bc
   blk1 @ 0x201b9:
@@ -229,7 +216,7 @@ fn flags_level @ 0x201b0 (size 20)
   blk2 @ 0x201bc:
     ret v1
 -- card
-{"addr":"0x201b0","approxTokens":126,"blocks":3,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":1}
+{"addr":"0x201b0","approxTokens":126,"blocks":3,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x201c4 flags_set_mode
 -- decompile

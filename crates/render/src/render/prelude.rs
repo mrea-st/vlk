@@ -310,14 +310,55 @@ fn combine_from(code: impl AsRef<str>) -> String {
     let resolved = super::globals::resolve(&named);
     drop(named);
     let mut prelude = Prelude::default();
-    let body = prelude.extract_from(resolved);
+    let body = repeated_definitions_removed(&prelude.extract_from(resolved));
     prelude.bind_definitions(&body);
     calls::conform_after(&prelude.render(), &body)
+}
+
+/// The code without the second and later copies of a structure or union
+/// that several functions define alike before themselves.
+fn repeated_definitions_removed(body: &str) -> String {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut kept = String::with_capacity(body.len());
+    let mut lines = body.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let tag = line
+            .strip_prefix("struct ")
+            .or_else(|| line.strip_prefix("union "))
+            .and_then(|rest| rest.split_once(" {"));
+        let opens = tag.is_some_and(|(name, rest)| {
+            !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && (rest.trim_end().is_empty() || rest.trim_end().ends_with("};"))
+        });
+        if !opens {
+            kept.push_str(line);
+            continue;
+        }
+        let mut definition = line.to_owned();
+        while !definition.trim_end().ends_with("};") {
+            let Some(next) = lines.next() else { break };
+            definition.push_str(next);
+        }
+        if seen.insert(definition.clone()) {
+            kept.push_str(&definition);
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_definition_several_functions_print_alike_is_kept_once() {
+        let code = "struct v2 { float x; float y; };\nfloat f(struct v2 p) {\n    return p.x;\n}\nstruct v2 { float x; float y; };\nfloat g(struct v2 p) {\n    return p.y;\n}\nstruct w {\n    int a;\n};\nint h(struct w w) {\n    return w.a;\n}\nstruct w {\n    int a;\n};\n";
+        let combined = combine(code);
+        assert_eq!(combined.matches("struct v2 {").count(), 1, "{combined}");
+        assert_eq!(combined.matches("struct w {").count(), 1, "{combined}");
+        assert!(combined.contains("float g(struct v2 p)"), "{combined}");
+    }
 
     #[test]
     fn recovered_declarations_use_the_definition_prototype() {

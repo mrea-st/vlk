@@ -798,10 +798,12 @@ impl Uses {
                     vlk_ir::ir::visit::expr_reads(lhs, &mut self.wrapping);
                     vlk_ir::ir::visit::expr_reads(rhs, &mut self.wrapping);
                 }
-                if matches!(op, BinOp::Shr | BinOp::Sar)
-                    && matches!(rhs.as_ref(), Expr::Const(shift) if *shift >= 32 && *shift < 64)
-                    && let Some(index) = copied(lhs)
-                {
+                let upper = match (op, rhs.as_ref()) {
+                    (BinOp::Shr | BinOp::Sar, Expr::Const(shift)) => (32..64).contains(shift),
+                    (BinOp::And, Expr::Const(mask)) => *mask >> 32 != 0,
+                    _ => false,
+                };
+                if upper && let Some(index) = copied(lhs) {
                     self.upper_reads.insert(index);
                 }
                 if !matches!(op, BinOp::Add | BinOp::Sub) {
@@ -899,4 +901,51 @@ pub fn base(addr: &Expr) -> Option<u16> {
         _ => false,
     });
     (registers.next().is_none() && rest_are_offsets).then_some(register)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vlk_ir::ir::{Operation, VARIABLE_BASE};
+
+    /// A value read as a float in its low half and as bits above it holds
+    /// more than a float.
+    #[test]
+    fn a_value_with_upper_bits_read_is_no_float() {
+        let value = VARIABLE_BASE;
+        let float = Expr::apply(
+            Operation::FloatAdd(Precision::Single),
+            vec![Expr::reg(value, 64), Expr::reg(value, 64)],
+        );
+        for upper in [
+            Expr::bin(BinOp::Shr, Expr::reg(value, 64), Expr::Const(32)),
+            Expr::bin(
+                BinOp::And,
+                Expr::reg(value, 64),
+                Expr::Const(0xffff_ffff_0000_0000),
+            ),
+        ] {
+            let ir = FunctionIr::single_block(
+                vlk_base::target::Isa::Arm32,
+                vec![Stmt::Ret {
+                    value: Expr::bin(BinOp::Or, float.clone(), upper),
+                    at: None,
+                }],
+            );
+            let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
+            assert_ne!(
+                types.get(&value).map(ToString::to_string).as_deref(),
+                Some("float")
+            );
+        }
+        let ir = FunctionIr::single_block(
+            vlk_base::target::Isa::Arm32,
+            vec![Stmt::Ret {
+                value: float,
+                at: None,
+            }],
+        );
+        let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
+        assert_eq!(types[&value].to_string(), "float");
+    }
 }

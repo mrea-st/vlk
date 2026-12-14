@@ -15,8 +15,9 @@ pub(super) fn scales(ty: &CType) -> bool {
 }
 
 /// How a register that captures an entry value is declared: as its
-/// parameter's type, or as a 64-bit integer when it is no parameter.
-pub(super) fn capture_declaration(ir: &FunctionIr, register: u16) -> expr::Declared {
+/// parameter's type, or as a 64-bit integer when it is no parameter;
+/// `None` for a float, which reads as one.
+pub(super) fn capture_declaration(ir: &FunctionIr, register: u16) -> Option<expr::Declared> {
     declared(
         &ir.params
             .iter()
@@ -24,7 +25,6 @@ pub(super) fn capture_declaration(ir: &FunctionIr, register: u16) -> expr::Decla
             .map_or(CType::U64, |param| param.ty.clone()),
         false,
     )
-    .expect("an integer")
 }
 
 pub(super) fn register_pointer_types(

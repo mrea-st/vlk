@@ -76,3 +76,95 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
     }
     named > 0 && named == fields.len() && end == definition.size
 }
+
+/// A scalar a structure or union holds at some depth: its access path
+/// from the object, its byte offset, width and type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leaf {
+    pub path: String,
+    pub offset: u64,
+    pub width: u64,
+    pub ty: CType,
+}
+
+/// The scalars of the structure or union `ty` in offset order, arrays of
+/// scalars taken element by element, when they cover every bit `defined`
+/// names and each is an integer or float the member's width holds.
+#[must_use]
+pub fn leaves(
+    members: &[vlk_types::types::Member],
+    ty: &CType,
+    defined: &[(u64, u64)],
+) -> Option<Vec<Leaf>> {
+    let CType::Named(name) = ty else {
+        return None;
+    };
+    let structure = name
+        .strip_prefix("struct ")
+        .or_else(|| name.strip_prefix("union "))?;
+    let mut found = Vec::new();
+    for member in members
+        .iter()
+        .filter(|member| member.structure == structure)
+    {
+        let offset = u64::try_from(member.offset).ok()?;
+        let (element, count) = match &member.ty {
+            CType::Array(element) => {
+                let width = u64::from(scalar_width(element)?);
+                if width == 0 || !member.width.is_multiple_of(width) {
+                    return None;
+                }
+                (element.as_ref(), member.width / width)
+            }
+            ty => (ty, 1),
+        };
+        let width = u64::from(scalar_width(element)?);
+        if count == 1 && width != member.width {
+            return None;
+        }
+        for index in 0..count {
+            let path = if matches!(member.ty, CType::Array(_)) {
+                format!("{}[{index}]", member.name)
+            } else {
+                member.name.clone()
+            };
+            found.push(Leaf {
+                path,
+                offset: offset.checked_add(index * width)?,
+                width,
+                ty: element.clone(),
+            });
+        }
+    }
+    found.sort_by_key(|leaf| leaf.offset);
+    let mut end = 0;
+    for leaf in &found {
+        if leaf.offset < end {
+            return None;
+        }
+        end = leaf.offset + leaf.width;
+    }
+    for &(start, bits) in defined {
+        let mut at = start;
+        while at < start + bits {
+            let leaf = found
+                .iter()
+                .find(|leaf| leaf.offset * 8 <= at && at < (leaf.offset + leaf.width) * 8)?;
+            at = (leaf.offset + leaf.width) * 8;
+        }
+    }
+    Some(found)
+}
+
+/// The width of an integer other than a boolean, or of a float.
+fn scalar_width(ty: &CType) -> Option<u8> {
+    if let Some(precision) = ty.precision() {
+        return Some(precision.bits() / 8);
+    }
+    if matches!(ty, CType::Named(name) if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool")))
+    {
+        return None;
+    }
+    ty.integer()
+        .and_then(|(bits, _)| matches!(bits, 8 | 16 | 32 | 64).then_some((bits / 8) as u8))
+}

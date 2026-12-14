@@ -599,6 +599,25 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
         })
         .collect();
     for block in &mut ir.blocks {
+        // The parameter is one variable: a call only clobbering its register
+        // leaves it as it is, as a C call leaves a variable it is not given.
+        for stmt in &mut block.stmts {
+            if let Stmt::Call {
+                outputs,
+                clobbers,
+                convention,
+                ..
+            } = stmt
+                && !outputs.iter().any(|output| output.register == param)
+            {
+                let mut kept: vlk_types::types::Registers =
+                    convention.clobbered_by(*clobbers).into_iter().collect();
+                if kept.contains(param) {
+                    kept.remove(param);
+                    *clobbers = Some(kept);
+                }
+            }
+        }
         block.stmts.retain(|stmt| match stmt {
             Stmt::Assign { dest, .. } => {
                 dest.index != param && !aliases.contains(&Source::Register(dest.index))

@@ -42,6 +42,32 @@ pub enum Instruction {
         destination: u8,
         source: u8,
     },
+    /// BFI, and BFC without a `source`: bits `start` to `start + width` of
+    /// the destination from the low bits of the source, or cleared.
+    Insert {
+        destination: u8,
+        source: Option<u8>,
+        start: u8,
+        width: u8,
+    },
+    /// SXTB16, UXTB16 and their adding forms: bytes 0 and 2 of the rotated
+    /// source, each extended to a halfword and added to that of `addend`.
+    ExtendPair {
+        destination: u8,
+        addend: Option<u8>,
+        source: u8,
+        rotation: u8,
+        signed: bool,
+    },
+    /// PKHBT, and PKHTB when `top`: one halfword of `kept` and the other of
+    /// `shifted` shifted left, or arithmetically right when `top`.
+    Pack {
+        destination: u8,
+        kept: u8,
+        shifted: u8,
+        shift: u8,
+        top: bool,
+    },
 }
 
 pub(super) fn condition(code: u8) -> ConditionCode {
@@ -71,17 +97,70 @@ pub(super) fn decode(bytes: &[u8], mode: ArmMode) -> Option<Instruction> {
         return Some(Instruction::Media(instruction));
     }
     let register_number = |shift: u32| ((word >> shift) & 15) as u8;
+    let insert = |destination: u8, source: u8, start: u32, end: u32| {
+        let forbidden = destination == 15 || (thumb && (destination == 13 || source == 13));
+        (!forbidden && end >= start).then(|| Instruction::Insert {
+            destination,
+            source: (source != 15).then_some(source),
+            start: start as u8,
+            width: (end - start + 1) as u8,
+        })
+    };
+    let pack = |destination: u8, kept: u8, shifted: u8, shift: u32| {
+        let forbidden = |register: u8| register == 15 || (thumb && register == 13);
+        let top = word & (1 << if thumb { 5 } else { 6 }) != 0;
+        (![destination, kept, shifted].into_iter().any(forbidden)).then_some(Instruction::Pack {
+            destination,
+            kept,
+            shifted,
+            shift: if top && shift == 0 { 32 } else { shift as u8 },
+            top,
+        })
+    };
+    if thumb && word & 0xfff0_8010 == 0xeac0_0000 {
+        return pack(
+            register_number(8),
+            register_number(16),
+            register_number(0),
+            ((word >> 10) & 0x1c) | ((word >> 6) & 3),
+        );
+    }
     if mode == ArmMode::Arm && word >> 28 < 15 {
+        if word & 0x0ff0_0030 == 0x0680_0010 {
+            return pack(
+                register_number(12),
+                register_number(16),
+                register_number(0),
+                (word >> 7) & 31,
+            );
+        }
+        if word & 0x0fe0_0070 == 0x07c0_0010 {
+            return insert(
+                register_number(12),
+                register_number(0),
+                (word >> 7) & 31,
+                (word >> 16) & 31,
+            );
+        }
         if word & 0x0f80_03f0 == 0x0680_0070 {
             let signed = word & (1 << 22) == 0;
+            if register_number(12) == 15 || register_number(0) == 15 {
+                return None;
+            }
             let width = match (word >> 20) & 3 {
+                0 => {
+                    return Some(Instruction::ExtendPair {
+                        destination: register_number(12),
+                        addend: (register_number(16) != 15).then_some(register_number(16)),
+                        source: register_number(0),
+                        rotation: ((word >> 10) & 3) as u8 * 8,
+                        signed,
+                    });
+                }
                 2 => 1,
                 3 => 2,
                 _ => return None,
             };
-            if register_number(12) == 15 || register_number(0) == 15 {
-                return None;
-            }
             return Some(Instruction::Extend {
                 destination: register_number(12),
                 addend: (register_number(16) != 15).then_some(register_number(16)),
@@ -138,6 +217,33 @@ pub(super) fn decode(bytes: &[u8], mode: ArmMode) -> Option<Instruction> {
                 width,
             });
         }
+    }
+    if thumb && word & 0xfff0_8020 == 0xf360_0000 {
+        return insert(
+            register_number(8),
+            register_number(16),
+            ((word >> 10) & 0x1c) | ((word >> 6) & 3),
+            word & 31,
+        );
+    }
+    if thumb && word & 0xffe0_f0c0 == 0xfa20_f080 {
+        let destination = register_number(8);
+        let source = register_number(0);
+        let base = register_number(16);
+        if [destination, source]
+            .iter()
+            .any(|register| matches!(register, 13 | 15))
+            || base == 13
+        {
+            return None;
+        }
+        return Some(Instruction::ExtendPair {
+            destination,
+            addend: (base != 15).then_some(base),
+            source,
+            rotation: ((word >> 4) & 3) as u8 * 8,
+            signed: word & (1 << 20) == 0,
+        });
     }
     if mode == ArmMode::Thumb && word & 0xffa0_f0c0 == 0xfa00_f080 {
         let destination = register_number(8);
@@ -237,6 +343,105 @@ impl Instruction {
                 let value = super::super::reverse_bytes(Expr::reg(u16::from(source), 32), 32, 4);
                 lifter.assign(destination, value);
             }
+            Self::Insert {
+                destination,
+                source,
+                start,
+                width,
+            } => {
+                let field = ((1u64 << width) - 1) << start;
+                let kept = Expr::bin(
+                    BinOp::And,
+                    Expr::reg(u16::from(destination), 32),
+                    Expr::constant(!field & 0xffff_ffff),
+                );
+                let value = match source {
+                    Some(source) => Expr::bin(
+                        BinOp::Or,
+                        kept,
+                        Expr::bin(
+                            BinOp::And,
+                            Expr::bin(
+                                BinOp::Shl,
+                                Expr::reg(u16::from(source), 32),
+                                Expr::constant(u64::from(start)),
+                            ),
+                            Expr::constant(field),
+                        ),
+                    ),
+                    None => kept,
+                };
+                lifter.assign(destination, value);
+            }
+            Self::ExtendPair {
+                destination,
+                addend,
+                source,
+                rotation,
+                signed,
+            } => {
+                let half = |lane: u8| {
+                    let byte = super::extend(
+                        Expr::reg(u16::from(source), 32),
+                        1,
+                        signed,
+                        (rotation + lane * 16) % 32,
+                    );
+                    let sum = match addend {
+                        Some(addend) => Expr::bin(
+                            BinOp::Add,
+                            Expr::bin(
+                                BinOp::Shr,
+                                Expr::reg(u16::from(addend), 32),
+                                Expr::constant(u64::from(lane) * 16),
+                            ),
+                            byte,
+                        ),
+                        None => byte,
+                    };
+                    Expr::bin(BinOp::And, sum, Expr::constant(0xffff))
+                };
+                lifter.assign(
+                    destination,
+                    Expr::bin(
+                        BinOp::Or,
+                        half(0),
+                        Expr::bin(BinOp::Shl, half(1), Expr::constant(16)),
+                    ),
+                );
+            }
+            Self::Pack {
+                destination,
+                kept,
+                shifted,
+                shift,
+                top,
+            } => {
+                let source = Expr::reg(u16::from(shifted), 32);
+                let (moved, mask) = if top {
+                    let signed = Expr::SignExtend {
+                        value: Box::new(source),
+                        width: 4,
+                    };
+                    let amount = Expr::constant(u64::from(shift.min(31)));
+                    (Expr::bin(BinOp::Sar, signed, amount), 0xffff)
+                } else {
+                    let amount = Expr::constant(u64::from(shift));
+                    (Expr::bin(BinOp::Shl, source, amount), 0xffff_0000)
+                };
+                lifter.assign(
+                    destination,
+                    Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(
+                            BinOp::And,
+                            Expr::reg(u16::from(kept), 32),
+                            Expr::constant(!mask & 0xffff_ffff),
+                        ),
+                        Expr::bin(BinOp::And, moved, Expr::constant(mask)),
+                    ),
+                );
+            }
         }
     }
 }
@@ -301,6 +506,47 @@ impl fmt::Display for Instruction {
                 destination,
                 source,
             } => write!(f, "rev r{destination}, r{source}"),
+            Self::Insert {
+                destination,
+                source: Some(source),
+                start,
+                width,
+            } => write!(f, "bfi r{destination}, r{source}, #{start}, #{width}"),
+            Self::Insert {
+                destination,
+                source: None,
+                start,
+                width,
+            } => write!(f, "bfc r{destination}, #{start}, #{width}"),
+            Self::ExtendPair {
+                destination,
+                addend,
+                source,
+                rotation,
+                signed,
+            } => {
+                let kind = if *signed { "s" } else { "u" };
+                match addend {
+                    Some(addend) => write!(
+                        f,
+                        "{kind}xtab16 r{destination}, r{addend}, r{source}, ror #{rotation}"
+                    ),
+                    None => write!(f, "{kind}xtb16 r{destination}, r{source}, ror #{rotation}"),
+                }
+            }
+            Self::Pack {
+                destination,
+                kept,
+                shifted,
+                shift,
+                top,
+            } => {
+                let (name, kind) = if *top { ("tb", "asr") } else { ("bt", "lsl") };
+                write!(
+                    f,
+                    "pkh{name} r{destination}, r{kept}, r{shifted}, {kind} #{shift}"
+                )
+            }
         }
     }
 }
@@ -372,5 +618,46 @@ mod tests {
                 .any(|stmt| matches!(stmt, vlk_ir::ir::Stmt::Unsupported { .. }));
             assert_eq!(!unsupported, supported, "{blocks:?}");
         }
+    }
+
+    #[test]
+    fn bit_field_inserts_and_byte_pair_extensions_decode_in_both_modes() {
+        let thumb = |word: u32| {
+            let high = ((word >> 16) as u16).to_le_bytes();
+            let low = (word as u16).to_le_bytes();
+            decode(&[high[0], high[1], low[0], low[1]], ArmMode::Thumb)
+        };
+        let arm = |word: u32| decode(&word.to_le_bytes(), ArmMode::Arm);
+        for (decoded, text) in [
+            (arm(0xe7cf_0411), "bfi r0, r1, #8, #8"),
+            (arm(0xe7df_041f), "bfc r0, #8, #24"),
+            (thumb(0xf361_200f), "bfi r0, r1, #8, #8"),
+            (thumb(0xf36f_0307), "bfc r3, #0, #8"),
+            (arm(0xe6cf_1071), "uxtb16 r1, r1, ror #0"),
+            (arm(0xe682_1471), "sxtab16 r1, r2, r1, ror #8"),
+            (thumb(0xfa3f_f181), "uxtb16 r1, r1, ror #0"),
+            (thumb(0xfa22_f1b1), "sxtab16 r1, r2, r1, ror #24"),
+            (arm(0xe681_0810), "pkhbt r0, r1, r0, lsl #16"),
+            (arm(0xe681_0052), "pkhtb r0, r1, r2, asr #32"),
+            (thumb(0xeac1_4002), "pkhbt r0, r1, r2, lsl #16"),
+            (thumb(0xeac4_0325), "pkhtb r3, r4, r5, asr #32"),
+        ] {
+            assert_eq!(
+                decoded
+                    .map(|instruction| instruction.to_string())
+                    .as_deref(),
+                Some(text)
+            );
+        }
+        // SBFX and a field ending below its start are no inserts.
+        assert!(
+            thumb(0xf341_200f).is_none_or(|instruction| !instruction.to_string().starts_with("bf"))
+        );
+        assert!(arm(0xe7c7_0411).is_none());
+        assert!(thumb(0xf361_2007).is_none());
+        assert!(
+            thumb(0xead1_4002)
+                .is_none_or(|instruction| !instruction.to_string().starts_with("pkh"))
+        );
     }
 }

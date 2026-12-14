@@ -504,6 +504,26 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let undefined =
         crate::render::render_value(&Expr::apply(vlk_ir::ir::Operation::Undefined, vec![]), ctx);
     let text = expression(call, ctx);
+    if let Some(signature) = super::composites::signature(call, ctx) {
+        let outputs: Vec<_> = used.iter().map(|(_, output)| *output).collect();
+        let assign = |output: &CallOutput, value: String| {
+            render_assignment(
+                output,
+                value,
+                &ValueType::Integer {
+                    bits: 64,
+                    signed: false,
+                    zero_extended: false,
+                },
+                ctx,
+            )
+        };
+        if let Some(lines) =
+            super::composites::returned(call, signature, &text, &outputs, &assign, ctx)
+        {
+            return lines;
+        }
+    }
     if used.is_empty() {
         return format!("{text};");
     }

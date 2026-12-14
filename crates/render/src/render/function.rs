@@ -523,8 +523,10 @@ fn render_with(
     }
     if let Some(logical) = logical {
         for capture in &logical.captures {
-            declared_registers.insert(capture.register, capture_declaration(ir, capture.register));
-            value_bits.remove(&capture.register);
+            if let Some(declared) = capture_declaration(ir, capture.register) {
+                declared_registers.insert(capture.register, declared);
+                value_bits.remove(&capture.register);
+            }
         }
     }
     let caller_argument = locals.caller_argument;

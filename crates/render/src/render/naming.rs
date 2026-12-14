@@ -282,6 +282,9 @@ pub(super) fn object_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
     if let Some((base, offset)) = member_address(addr)
         && let Some(abi) = ctx.abi
         && let Some(binding) = abi.pointers.iter().find(|binding| binding.register == base)
+        && let Some(offset) = i64::try_from(binding.offset)
+            .ok()
+            .and_then(|start| start.checked_add(offset))
     {
         let ty = abi
             .params

@@ -1,18 +1,24 @@
 use rustc_hash::FxHashSet;
 
 use vlk_ir::ir::{FunctionIr, Stmt};
-use vlk_types::types::{AbiLocation, AbiPiece, CType, Param, Passing, RegisterClass, ValueAbi};
+use vlk_types::types::{
+    AbiLocation, AbiPiece, AbiProfile, CType, Param, Passing, RegisterClass, ValueAbi,
+};
 
-use super::{Symbols, abi_objects, declaration, vacant_name};
+use super::{Symbols, abi_objects, declaration, expr, vacant_name};
 use vlk_types::types::sanitize;
 
 mod fields;
+mod words;
 
 pub(super) struct Capture {
     pub register: u16,
     pub name: String,
     pub object: String,
     pub piece: AbiPiece,
+    /// How the capture is declared: as the register's whole 64 bits, or,
+    /// on a 32-bit target, as the word or member the register holds.
+    pub ty: CType,
     parameter: usize,
     field: Option<String>,
     parts: Vec<vlk_types::types::Member>,
@@ -35,6 +41,10 @@ pub(super) struct Plan {
     pub pointers: Vec<abi_objects::Binding>,
     pub result: Option<ResultObject>,
     pointer_parameters: Vec<Option<usize>>,
+    pub big_endian: bool,
+    words: bool,
+    /// The parameters the body reads under their own names, which keep them.
+    fixed: Vec<usize>,
 }
 
 pub(super) fn mask(value: &ValueAbi, piece: &AbiPiece) -> u64 {
@@ -124,6 +134,8 @@ struct ValidatedAbi<'ir> {
     ret: CType,
     demanded: rustc_hash::FxHashMap<u16, u64>,
     captured: FxHashSet<u16>,
+    /// The words whose padding the body reads.
+    padded: FxHashSet<u16>,
 }
 
 /// Whether the definition is printed with the parameters its declaration
@@ -147,11 +159,12 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             .chain(&abi.result)
             .any(|value| value.aggregate)
         || signature.variadic
-        || ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+        || (abi.profile != AbiProfile::Aapcs32
+            && ir
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| matches!(stmt, Stmt::Call { .. })))
     {
         return None;
     }
@@ -199,6 +212,12 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         return None;
     }
     let return_masks: Vec<_> = match abi.result.as_ref().map(|value| (&value.passing, value)) {
+        // The body returns a scalar as one value, whatever words carry it.
+        Some((Passing::Direct(_), value))
+            if abi.profile == AbiProfile::Aapcs32 && !value.aggregate =>
+        {
+            vec![u64::MAX >> (64 - value.size.min(8) * 8)]
+        }
         Some((Passing::Direct(pieces), value)) => {
             pieces.iter().map(|piece| mask(value, piece)).collect()
         }
@@ -208,14 +227,26 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         return None;
     };
     let mut captured = FxHashSet::default();
+    let mut padded = FxHashSet::default();
     for value in &abi.arguments {
+        // A scalar on a 32-bit target stays the parameter the body reads.
+        if abi.profile == AbiProfile::Aapcs32 && !value.aggregate {
+            continue;
+        }
         if let Passing::Direct(pieces) = &value.passing {
             for piece in pieces {
-                if let AbiLocation::Register(index) = piece.location
-                    && (!captured.insert(index)
-                        || demanded.get(&index).copied().unwrap_or(0) & !mask(value, piece) != 0)
-                {
+                let AbiLocation::Register(index) = piece.location else {
+                    continue;
+                };
+                if !captured.insert(index) {
                     return None;
+                }
+                if demanded.get(&index).copied().unwrap_or(0) & !mask(value, piece) != 0 {
+                    // Copied whole, a word carries the padding the object has.
+                    if abi.profile != AbiProfile::Aapcs32 {
+                        return None;
+                    }
+                    padded.insert(index);
                 }
             }
         }
@@ -226,6 +257,7 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
         ret,
         demanded,
         captured,
+        padded,
     })
 }
 
@@ -236,6 +268,7 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
         ret,
         demanded,
         captured,
+        padded,
     }) = validate(ir)
     else {
         return None;
@@ -265,9 +298,18 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
             reserved.insert(vlk_ir::ir::reg_name(ir.isa, dest.index, 64));
         }
     }
-    let Some(mut storage) = parameter_storage(&params, &abi.arguments, &mut reserved) else {
-        return None;
+    let words = abi.profile == AbiProfile::Aapcs32;
+    let mut params = params;
+    let (storage, kept, fixed) = if words {
+        words::storage(ir, &mut params, &abi.arguments)?
+    } else {
+        (
+            parameter_storage(&params, &abi.arguments, &mut reserved)?,
+            Vec::new(),
+            Vec::new(),
+        )
     };
+    let mut storage = storage;
     let Some(result) = result_object(abi.result.as_ref(), &ret, &mut storage, &mut reserved) else {
         return None;
     };
@@ -295,24 +337,30 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
     if rewritten.params.iter().any(|param| {
         !captured.contains(&param.index)
             && !pointer_registers.contains(&param.index)
+            && !kept.iter().any(|kept| kept.index == param.index)
+            && !captures
+                .iter()
+                .any(|capture| capture.register == param.index)
             && demanded.get(&param.index).copied().unwrap_or(0) != 0
     }) {
         return None;
     }
-    rewritten.params = captures
-        .iter()
-        .map(|capture| Param {
+    rewritten.params = kept
+        .into_iter()
+        .chain(captures.iter().map(|capture| Param {
             index: capture.register,
             name: capture.name.clone(),
-            ty: CType::U64,
-        })
+            ty: capture.ty.clone(),
+        }))
         .chain(pointers.iter().map(|binding| Param {
             index: binding.register,
             name: binding.name.clone(),
             ty: CType::pointer_to(CType::int(1, false)),
         }))
         .collect();
-    rewritten.stack_params.clear();
+    if !words {
+        rewritten.stack_params.clear();
+    }
     rewritten.ret_type = ret;
     let mut plan = Plan {
         params,
@@ -321,9 +369,17 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
         pointers,
         result,
         pointer_parameters,
+        big_endian: ir.big_endian,
+        words,
+        fixed,
     };
     fields::project(&mut rewritten, &mut plan, reserved);
     fields::captures(&rewritten, &mut plan);
+    for capture in &mut plan.captures {
+        if padded.contains(&capture.register) {
+            capture.parts.clear();
+        }
+    }
     mark_direct_captures(&rewritten, &mut plan);
     *ir = rewritten;
     Some(plan)
@@ -359,6 +415,7 @@ fn parameter_storage(
                             name: vacant_name(&format!("{object}_bits"), reserved),
                             object: object.clone(),
                             piece: piece.clone(),
+                            ty: CType::U64,
                             parameter,
                             field: None,
                             parts: Vec::new(),
@@ -388,6 +445,7 @@ fn parameter_storage(
                         return None;
                     }
                     storage.objects.push(abi_objects::Object {
+                        offset: 0,
                         name: object.clone(),
                         size: value.size,
                         defined_bits: value.defined_bits.clone(),
@@ -399,6 +457,7 @@ fn parameter_storage(
             }
             Passing::Indirect { pointer, .. } => {
                 storage.objects.push(abi_objects::Object {
+                    offset: 0,
                     name: object.clone(),
                     size: value.size,
                     defined_bits: value.defined_bits.clone(),
@@ -440,6 +499,7 @@ fn result_object(
                     ..
                 } => {
                     storage.objects.push(abi_objects::Object {
+                        offset: 0,
                         name: name.clone(),
                         size: value.size,
                         defined_bits: value.defined_bits.clone(),
@@ -476,7 +536,10 @@ fn mark_direct_captures(rewritten: &FunctionIr, plan: &mut Plan) {
         .flat_map(vlk_ir::ir::visit::statement_writes)
         .collect();
     for capture in &mut plan.captures {
-        if writes.contains(&capture.register) || capture.field.is_some() || capture.piece.bytes != 8
+        if writes.contains(&capture.register)
+            || capture.field.is_some()
+            || capture.piece.bytes != 8
+            || capture.ty != CType::U64
         {
             continue;
         }
@@ -530,6 +593,10 @@ impl Plan {
         }
         let mut rename = Vec::new();
         for (position, (name, _)) in self.params.iter_mut().enumerate() {
+            if self.fixed.contains(&position) {
+                reserved.insert(name.clone());
+                continue;
+            }
             if name.is_empty() || name.starts_with(|character: char| character.is_ascii_digit()) {
                 *name = format!("arg_{position}");
                 rename.push(position);
@@ -566,6 +633,19 @@ impl Plan {
                     .clone(),
             };
         }
+    }
+
+    /// Whether `register` captures an entry word declared as an integer.
+    pub fn integer_capture(&self, register: u16) -> bool {
+        self.captures
+            .iter()
+            .any(|capture| capture.register == register && capture.ty.integer().is_some())
+    }
+
+    /// The type the result's register words are declared with: those of
+    /// a 32-bit target hold four bytes.
+    pub fn result_word(&self, piece: &AbiPiece) -> u8 {
+        if self.words && piece.bytes <= 4 { 4 } else { 8 }
     }
 
     pub fn reserved_names(&self) -> Vec<String> {
@@ -634,36 +714,53 @@ impl Plan {
                 declarations.push(format!("uint64_t {} = {value};", capture.name));
                 continue;
             }
-            if !capture.parts.is_empty() {
+            let word = declaration(&capture.ty, &capture.name);
+            if let [member] = capture.parts.as_slice()
+                && member.ty == capture.ty
+            {
+                declarations.push(format!("{word} = {}.{};", capture.object, member.name));
+                continue;
+            }
+            let word_bytes = match capture.ty.integer() {
+                Some((bits, false)) => u64::from(bits / 8),
+                _ => 0,
+            };
+            if !capture.parts.is_empty() && word_bytes > 0 {
+                let unsigned = vlk_types::types::type_of(word_bytes as u8, false);
                 let parts: Vec<_> = capture
                     .parts
                     .iter()
                     .map(|member| {
                         let access = format!("{}.{}", capture.object, member.name);
-                        let unsigned = vlk_types::types::type_of(member.width as u8, false);
-                        let value = if member.width != 8
-                            && member.ty.integer().is_some_and(|(_, signed)| signed)
-                        {
-                            format!("({unsigned}){access}")
-                        } else {
-                            access
+                        let value = match member.ty.precision() {
+                            Some(precision) => expr::float_bits(access, precision).text,
+                            None if member.width != word_bytes
+                                && member.ty.integer().is_some_and(|(_, signed)| signed) =>
+                            {
+                                format!(
+                                    "({}){access}",
+                                    vlk_types::types::type_of(member.width as u8, false)
+                                )
+                            }
+                            None => access,
                         };
-                        let shift = (member.offset as u64 - capture.piece.object_offset) * 8;
+                        let offset = member.offset as u64 - capture.piece.object_offset;
+                        let shift = if self.big_endian {
+                            (word_bytes - offset - member.width) * 8
+                        } else {
+                            offset * 8
+                        };
                         if shift == 0 {
                             value
                         } else {
-                            format!("(uint64_t){value} << {shift}")
+                            format!("({unsigned}){value} << {shift}")
                         }
                     })
                     .collect();
-                declarations.push(format!(
-                    "uint64_t {} = {};",
-                    capture.name,
-                    parts.join(" | ")
-                ));
+                declarations.push(format!("{word} = {};", parts.join(" | ")));
                 continue;
             }
-            declarations.push(format!("uint64_t {} = 0;", capture.name));
+            declarations.push(format!("{word} = 0;"));
             let address = if capture.piece.object_offset == 0 {
                 format!("&{}", capture.object)
             } else {
@@ -678,10 +775,17 @@ impl Plan {
             ));
         }
         for binding in &self.pointers {
-            declarations.push(format!(
-                "uint8_t *{} = (uint8_t *)&{};",
-                binding.name, binding.object
-            ));
+            if binding.offset == 0 {
+                declarations.push(format!(
+                    "uint8_t *{} = (uint8_t *)&{};",
+                    binding.name, binding.object
+                ));
+            } else {
+                declarations.push(format!(
+                    "uint8_t *{} = (uint8_t *)&{} + 0x{:x};",
+                    binding.name, binding.object, binding.offset
+                ));
+            }
         }
         declarations
     }

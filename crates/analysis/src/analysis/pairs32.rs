@@ -1,4 +1,4 @@
-use crate::lift::pairs32::{self, Location};
+use crate::lift::pairs32::{self, Location, Placed, Word};
 use vlk_arch::arch::arm32::D0;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 use vlk_loader::loader::dwarf::FunctionTypes;
@@ -21,6 +21,46 @@ pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
         return;
     }
     place_named_parameters(&types.params, ir);
+}
+
+/// Places the parameters of a declaration with composites as the ARM
+/// standard passes them: each register word of a composite is a parameter
+/// of its own, and the address of a result returned in memory comes first.
+pub(super) fn place_composites(types: &FunctionTypes, ir: &mut FunctionIr) {
+    let Ok((placed, hidden)) = super::abi::aapcs32_arguments(types, ir.float_abi) else {
+        return;
+    };
+    let Some(params) = types
+        .params
+        .iter()
+        .map(|(_, ty)| ty.clone())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let pointer = hidden.then(|| {
+        ir.params
+            .iter()
+            .find(|param| param.index == 0)
+            .cloned()
+            .unwrap_or_else(|| Param {
+                index: 0,
+                name: "result".to_owned(),
+                ty: vlk_types::types::CType::U32,
+            })
+    });
+    // A word holding one whole scalar of the composite takes its type.
+    let whole = |position: usize, offset: u64, bytes: u64| {
+        let ty = types.params.get(position)?.1.as_ref()?;
+        super::layouts::leaves(&types.members, ty, &[])?
+            .into_iter()
+            .find(|leaf| leaf.offset == offset && leaf.width == bytes)
+            .map(|leaf| leaf.ty)
+    };
+    place(&types.params, params, placed, &whole, ir);
+    if let Some(pointer) = pointer {
+        ir.params.insert(0, pointer);
+    }
 }
 
 pub(super) fn place_inferred(
@@ -46,6 +86,20 @@ fn place_named_parameters(
     let Some(locations) = pairs32::locations(ir.isa, ir.float_abi, &params) else {
         return;
     };
+    let placed = locations
+        .into_iter()
+        .map(|(location, wide)| Placed::Scalar(location, wide))
+        .collect();
+    place(parameters, params, placed, &|_, _, _| None, ir);
+}
+
+fn place(
+    parameters: &[(Option<String>, Option<vlk_types::types::CType>)],
+    params: Vec<vlk_types::types::CType>,
+    locations: Vec<Placed>,
+    whole: &dyn Fn(usize, u64, u64) -> Option<vlk_types::types::CType>,
+    ir: &mut FunctionIr,
+) {
     let mut registers = Vec::new();
     let mut stack = Vec::new();
     let mut reads = Vec::new();
@@ -53,15 +107,89 @@ fn place_named_parameters(
     let mut floats = std::collections::BTreeMap::<u16, Expr>::new();
     let singles: Vec<u8> = locations
         .iter()
-        .filter_map(|(location, wide)| match location {
-            Location::Float(first) if !wide => Some(*first),
-            _ => None,
+        .flat_map(|placed| match placed {
+            Placed::Scalar(Location::Float(first), false) => vec![*first],
+            Placed::Composite(pieces) => pieces
+                .iter()
+                .filter_map(|piece| match piece.at {
+                    Word::Single(single) => Some(single),
+                    _ => None,
+                })
+                .collect(),
+            Placed::Scalar(..) => Vec::new(),
         })
         .collect();
-    for (position, (((name, _), ty), (location, wide))) in
+    let mut single =
+        |first: u8, name: String, ty: vlk_types::types::CType, registers: &mut Vec<Param>| {
+            let slot = D0 + u16::from(first / 2);
+            // A value alone in its double register is that register.
+            if first.is_multiple_of(2) && !singles.contains(&(first + 1)) {
+                registers.push(Param {
+                    index: slot,
+                    name,
+                    ty,
+                });
+                return;
+            }
+            let parameter = pairs32::PARAMETER_BASE + D0 + u16::from(first);
+            registers.push(Param {
+                index: parameter,
+                name,
+                ty,
+            });
+            // Two floats share the register, the even one in its low half.
+            let single = Expr::bin(
+                BinOp::And,
+                Expr::reg(parameter, 64),
+                Expr::constant(0xffff_ffff),
+            );
+            let bits = if first % 2 == 1 {
+                Expr::bin(BinOp::Shl, single, Expr::constant(32))
+            } else {
+                single
+            };
+            let value = match floats.remove(&slot) {
+                Some(other) => Expr::bin(BinOp::Or, other, bits),
+                None => bits,
+            };
+            floats.insert(slot, value);
+        };
+    for (position, (((name, _), ty), placed)) in
         parameters.iter().zip(params).zip(locations).enumerate()
     {
         let name = name.clone().unwrap_or_else(|| format!("a{position}"));
+        let (location, wide) = match placed {
+            Placed::Scalar(location, wide) => (location, wide),
+            Placed::Composite(pieces) => {
+                // The words on the stack stay where the body reads them.
+                let words = pieces.iter().filter_map(|piece| {
+                    let ty =
+                        whole(position, piece.offset, piece.bytes).unwrap_or(if piece.bytes > 4 {
+                            vlk_types::types::CType::U64
+                        } else {
+                            vlk_types::types::CType::U32
+                        });
+                    match piece.at {
+                        Word::Core(index) => Some((index, ty, None)),
+                        Word::Single(first) => Some((0, ty, Some(first))),
+                        Word::Double(number) => Some((D0 + u16::from(number), ty, None)),
+                        Word::Stack(_) => None,
+                    }
+                });
+                for (count, (index, ty, first)) in words.enumerate() {
+                    let name = if count == 0 {
+                        format!("{name}_bits")
+                    } else {
+                        format!("{name}_bits_{}", count + 1)
+                    };
+                    match first {
+                        Some(first) => single(first, name, ty, &mut registers),
+                        None => registers.push(Param { index, name, ty }),
+                    }
+                }
+                continue;
+            }
+        };
         match location {
             Location::Register(index) => {
                 let parameter = if wide {
@@ -116,40 +244,12 @@ fn place_named_parameters(
                     Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32)),
                 ));
             }
-            Location::Float(first) => {
-                let slot = D0 + u16::from(first / 2);
-                // A value alone in its double register is that register.
-                if wide || (first.is_multiple_of(2) && !singles.contains(&(first + 1))) {
-                    registers.push(Param {
-                        index: slot,
-                        name,
-                        ty,
-                    });
-                    continue;
-                }
-                let parameter = pairs32::PARAMETER_BASE + D0 + u16::from(first);
-                registers.push(Param {
-                    index: parameter,
-                    name,
-                    ty,
-                });
-                // Two floats share the register, the even one in its low half.
-                let single = Expr::bin(
-                    BinOp::And,
-                    Expr::reg(parameter, 64),
-                    Expr::constant(0xffff_ffff),
-                );
-                let bits = if first % 2 == 1 {
-                    Expr::bin(BinOp::Shl, single, Expr::constant(32))
-                } else {
-                    single
-                };
-                let value = match floats.remove(&slot) {
-                    Some(other) => Expr::bin(BinOp::Or, other, bits),
-                    None => bits,
-                };
-                floats.insert(slot, value);
-            }
+            Location::Float(first) if wide => registers.push(Param {
+                index: D0 + u16::from(first / 2),
+                name,
+                ty,
+            }),
+            Location::Float(first) => single(first, name, ty, &mut registers),
             Location::Stack(offset) => stack.push(StackParam {
                 offset,
                 size: if wide { 8 } else { 4 },

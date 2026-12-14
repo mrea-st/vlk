@@ -456,3 +456,82 @@ fn wide_scalar_types_require_a_known_spelling_and_matching_layout() {
     assert_eq!(logical_type(&ty, &stack, false), Some(ty.clone()));
     assert!(logical_type(&ty, &stack, true).is_none());
 }
+
+/// `struct half { short lo; short hi; }` passed in r0 on 32-bit ARM, whose
+/// body returns the upper half of r0.
+fn halves(big_endian: bool) -> FunctionIr {
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![Stmt::Ret {
+            value: Expr::bin(vlk_ir::ir::BinOp::Shr, Expr::reg(0, 32), Expr::Const(16)),
+            at: None,
+        }],
+    );
+    ir.big_endian = big_endian;
+    ir.params = vec![Param {
+        index: 0,
+        name: "h_bits".to_owned(),
+        ty: CType::U32,
+    }];
+    ir.definitions = vec![Definition {
+        name: "struct half".to_owned(),
+        members: vec!["int16_t lo;".to_owned(), "int16_t hi;".to_owned()],
+        fields: vec!["lo".to_owned(), "hi".to_owned()],
+        contains: vec![],
+        size: 4,
+        alignment: Some(2),
+        compatible_profiles: vec![AbiProfile::Aapcs32],
+    }];
+    ir.members = ["lo", "hi"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| vlk_types::types::Member {
+            structure: "half".to_owned(),
+            offset: index as i64 * 2,
+            name: name.to_owned(),
+            ty: CType::int(2, true),
+            width: 2,
+        })
+        .collect();
+    let mut argument = value(4, 0, true);
+    argument.alignment = 2;
+    let mut result = value(4, 0, false);
+    result.alignment = 4;
+    ir.declared_signature = Some(DeclaredSignature {
+        params: vec![("h".to_owned(), CType::Named("struct half".to_owned()))],
+        ret: CType::int(4, true),
+        variadic: false,
+        abi: Ok(SignatureAbi {
+            profile: AbiProfile::Aapcs32,
+            arguments: vec![argument],
+            result: Some(result),
+        }),
+    });
+    ir
+}
+
+#[test]
+fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
+    for (big_endian, word) in [
+        (
+            false,
+            "h_bits = (uint16_t)h.lo | (uint32_t)(uint16_t)h.hi << 16;",
+        ),
+        (
+            true,
+            "h_bits = (uint32_t)(uint16_t)h.lo << 16 | (uint16_t)h.hi;",
+        ),
+    ] {
+        let mut ir = halves(big_endian);
+        let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+        let declarations = plan.declarations();
+        assert!(
+            declarations.iter().any(|line| line.contains(word)),
+            "{declarations:?}"
+        );
+    }
+    // A word named as a parameter would hide it.
+    let mut ir = halves(false);
+    ir.params[0].name = "h".to_owned();
+    assert!(prepare(&mut ir, &Symbols::default()).is_none());
+}

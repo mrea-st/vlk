@@ -4072,6 +4072,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         big_endian: false,
         float_abi: Default::default(),
         callee_results: Default::default(),
+        callee_composites: Default::default(),
         callee_named_arguments: Default::default(),
         callee_float_returns: Default::default(),
         listed_callees: Default::default(),

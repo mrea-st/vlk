@@ -61,6 +61,7 @@ pub(super) fn callees(input: &Input<'_>) -> String {
     let mut declared_callees: FxHashMap<String, String> = ir
         .callee_signatures
         .iter()
+        .chain(&ir.callee_composites)
         .filter_map(|(target, signature)| {
             let callee = symbols.function_name(*target);
             if callee == input.own || !mentions.contains(&callee) {

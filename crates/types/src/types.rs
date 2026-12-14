@@ -21,6 +21,8 @@ pub enum AbiProfile {
     SysV,
     Aapcs64,
     Win64,
+    /// The ARM procedure call standard for 32-bit code, either variant.
+    Aapcs32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

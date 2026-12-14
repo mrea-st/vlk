@@ -1,7 +1,7 @@
-arm32be/aggregate_abi.arm.O0.elf: functions 11, complete lifts 0, syntax 11/11, does not lift 0
-arm32be/aggregate_abi.arm.O2.elf: functions 11, complete lifts 0, syntax 11/11, does not lift 0
-arm32be/aggregate_abi.thumb.O0.elf: functions 11, complete lifts 0, syntax 11/11, does not lift 0
-arm32be/aggregate_abi.thumb.O2.elf: functions 11, complete lifts 0, syntax 11/11, does not lift 0
+arm32be/aggregate_abi.arm.O0.elf: functions 11, complete lifts 11, syntax 11/11, does not lift 0
+arm32be/aggregate_abi.arm.O2.elf: functions 11, complete lifts 11, syntax 11/11, does not lift 0
+arm32be/aggregate_abi.thumb.O0.elf: functions 11, complete lifts 11, syntax 11/11, does not lift 0
+arm32be/aggregate_abi.thumb.O2.elf: functions 11, complete lifts 11, syntax 11/11, does not lift 0
 arm32be/alt_names.arm.O0.elf: functions 2, complete lifts 2, syntax 2/2, does not lift 0
 arm32be/alt_names.arm.O2.elf: functions 2, complete lifts 2, syntax 2/2, does not lift 0
 arm32be/alt_names.thumb.O0.elf: functions 2, complete lifts 2, syntax 2/2, does not lift 0
@@ -74,10 +74,10 @@ arm32be/struct_arrays.arm.O0.elf: functions 3, complete lifts 3, syntax 3/3, doe
 arm32be/struct_arrays.arm.O2.elf: functions 3, complete lifts 3, syntax 3/3, does not lift 0
 arm32be/struct_arrays.thumb.O0.elf: functions 3, complete lifts 3, syntax 3/3, does not lift 0
 arm32be/struct_arrays.thumb.O2.elf: functions 3, complete lifts 3, syntax 3/3, does not lift 0
-arm32be/structs.arm.O0.elf: functions 8, complete lifts 3, syntax 8/8, does not lift 0
-arm32be/structs.arm.O2.elf: functions 8, complete lifts 3, syntax 8/8, does not lift 0
-arm32be/structs.thumb.O0.elf: functions 8, complete lifts 3, syntax 8/8, does not lift 0
-arm32be/structs.thumb.O2.elf: functions 8, complete lifts 3, syntax 8/8, does not lift 0
+arm32be/structs.arm.O0.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
+arm32be/structs.arm.O2.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
+arm32be/structs.thumb.O0.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
+arm32be/structs.thumb.O2.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
 arm32be/switch_jumptable.arm.O0.elf: functions 1, complete lifts 1, syntax 1/1, does not lift 0
 arm32be/switch_jumptable.arm.O2.elf: functions 1, complete lifts 1, syntax 1/1, does not lift 0
 arm32be/switch_jumptable.thumb.O0.elf: functions 1, complete lifts 1, syntax 1/1, does not lift 0

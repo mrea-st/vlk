@@ -9,6 +9,20 @@ pub(super) fn captures(ir: &FunctionIr, plan: &mut Plan) {
         }
         let ty = plan.params[capture.parameter].1.to_string();
         capture.parts = integer_members(ir, &ty, &capture.piece);
+        // A word typed as the member it holds reads as that member.
+        if capture.parts.is_empty()
+            && capture.ty != vlk_types::types::CType::U64
+            && let Some(member) = ty.strip_prefix("struct ").and_then(|structure| {
+                ir.members.iter().find(|member| {
+                    member.structure == structure
+                        && member.offset == capture.piece.object_offset as i64
+                        && member.width == capture.piece.bytes
+                        && member.ty == capture.ty
+                })
+            })
+        {
+            capture.parts = vec![member.clone()];
+        }
     }
     if let Some(result) = &mut plan.result
         && result.fields.is_empty()
@@ -324,6 +338,7 @@ fn projection(
                 name: super::vacant_name(&base, &mut reserved),
                 object: capture.object.clone(),
                 piece: capture.piece.clone(),
+                ty: vlk_types::types::CType::U32,
                 parameter: capture.parameter,
                 field: Some(member.name.clone()),
                 parts: Vec::new(),

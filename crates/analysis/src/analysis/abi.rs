@@ -26,6 +26,12 @@ pub(crate) fn aapcs32_words(types: &FunctionTypes, abi: vlk_base::target::FloatA
         && types.param_aggregate_sizes.iter().all(Option::is_none)
 }
 
+/// Whether the ARM standard places every parameter and the result of the
+/// declaration: as words, or with composites among them.
+pub(crate) fn aapcs32_placed(types: &FunctionTypes, abi: vlk_base::target::FloatAbi) -> bool {
+    aapcs32_words(types, abi) || (has_aggregate(types) && aapcs32(types, abi).is_ok())
+}
+
 fn aggregate(layout: &TypeLayout) -> bool {
     matches!(
         layout.kind,
@@ -55,11 +61,308 @@ pub(crate) fn has_aggregate(types: &FunctionTypes) -> bool {
             .is_ok_and(|layout| layout.as_ref().is_some_and(aggregate))
 }
 
-pub(crate) fn declaration(types: &FunctionTypes) -> Option<DeclaredSignature> {
+pub(crate) fn declaration(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> Option<DeclaredSignature> {
     if !has_aggregate(types) {
         return None;
     }
+    if types.abi_profile == Ok(AbiProfile::Aapcs32) {
+        return Some(aapcs32_declaration(types, float_abi));
+    }
     Some(callee_declaration(types))
+}
+
+/// The declaration with where the ARM procedure call standard, in the
+/// variant `float_abi` names, places each parameter and the result.
+pub(crate) fn aapcs32_declaration(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> DeclaredSignature {
+    let mut signature = callee_declaration(types);
+    signature.abi = aapcs32(types, float_abi);
+    signature
+}
+
+/// A value the ARM standard passes: a scalar of its declared type, or the
+/// composite its layout describes, with what classifying the layout found.
+struct Aapcs32Value {
+    classified: ClassifiedValue,
+    composite: Option<crate::lift::pairs32::Composite>,
+}
+
+fn aapcs32_value(layout: &TypeLayout) -> Result<Aapcs32Value, AbiIssue> {
+    let classified = classify(AbiProfile::Aapcs32, &canonical(layout)?)?;
+    let composite = classified.aggregate.then(|| {
+        let simd = match &classified.passing {
+            ValueClass::Registers(pieces) => pieces
+                .iter()
+                .all(|piece| piece.class == RegisterClass::Simd)
+                .then(|| (pieces[0].bytes, pieces.len())),
+            _ => None,
+        };
+        crate::lift::pairs32::Composite {
+            size: classified.size,
+            alignment: classified.alignment,
+            homogeneous: simd.and_then(|(bytes, count)| {
+                let precision = match bytes {
+                    4 => vlk_types::types::Precision::Single,
+                    8 => vlk_types::types::Precision::Double,
+                    _ => return None,
+                };
+                Some((precision, u8::try_from(count).ok()?))
+            }),
+        }
+    });
+    Ok(Aapcs32Value {
+        classified,
+        composite,
+    })
+}
+
+/// Where the ARM standard places each parameter of the declaration, and
+/// whether the result comes back in memory at an address passed first.
+pub(crate) fn aapcs32_arguments(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> Result<(Vec<crate::lift::pairs32::Placed>, bool), AbiIssue> {
+    aapcs32_values(types, float_abi).map(|(_, _, placed, hidden)| (placed, hidden))
+}
+
+type Aapcs32Values = (
+    Vec<Aapcs32Value>,
+    Option<(Aapcs32Value, Option<Vec<crate::lift::pairs32::Piece>>)>,
+    Vec<crate::lift::pairs32::Placed>,
+    bool,
+);
+
+fn aapcs32_values(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> Result<Aapcs32Values, AbiIssue> {
+    use crate::lift::pairs32::{self, Argument};
+    if types.abi_profile? != AbiProfile::Aapcs32 || types.variadic {
+        return Err(AbiIssue::UnsupportedProfile);
+    }
+    if types.params.len() != types.param_layouts.len() {
+        return Err(AbiIssue::UnknownLayout);
+    }
+    let mut values = Vec::with_capacity(types.params.len());
+    for layout in &types.param_layouts {
+        values.push(aapcs32_value(layout.as_ref().map_err(|issue| *issue)?)?);
+    }
+    let returned = match types.ret_layout.as_ref().map_err(|issue| *issue)? {
+        Some(layout) => {
+            let value = aapcs32_value(layout)?;
+            let pieces = value
+                .composite
+                .as_ref()
+                .map(|composite| pairs32::composite_result(float_abi, composite));
+            Some((value, pieces))
+        }
+        None => None,
+    };
+    let hidden = matches!(returned, Some((_, Some(None))));
+    let arguments = values
+        .iter()
+        .zip(&types.params)
+        .map(|(value, (_, ty))| match &value.composite {
+            Some(composite) => Ok(Argument::Composite(*composite)),
+            None => ty
+                .as_ref()
+                .map(Argument::Scalar)
+                .ok_or(AbiIssue::UnknownLayout),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let placed = pairs32::allocate(vlk_base::target::Isa::Arm32, float_abi, &arguments, hidden)
+        .ok_or(AbiIssue::UnsupportedType)?;
+    let returned = returned.map(|(value, pieces)| (value, pieces.flatten()));
+    Ok((values, returned, placed, hidden))
+}
+
+fn aapcs32(
+    types: &FunctionTypes,
+    float_abi: vlk_base::target::FloatAbi,
+) -> Result<SignatureAbi, AbiIssue> {
+    use crate::lift::pairs32::{self, Location, Placed, Word};
+    let (values, returned, placed, hidden) = aapcs32_values(types, float_abi)?;
+    // The function reads a float alone in its double register from that
+    // register, and one sharing it as a parameter of its own.
+    let singles: Vec<u8> = placed
+        .iter()
+        .flat_map(|placed| match placed {
+            Placed::Scalar(Location::Float(first), false) => vec![*first],
+            Placed::Composite(pieces) => pieces
+                .iter()
+                .filter_map(|piece| match piece.at {
+                    Word::Single(single) => Some(single),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let single = |single: u8| {
+        let shared = singles.contains(&(single ^ 1));
+        if single.is_multiple_of(2) && !shared {
+            vlk_arch::arch::arm32::D0 + u16::from(single / 2)
+        } else {
+            pairs32::PARAMETER_BASE + vlk_arch::arch::arm32::D0 + u16::from(single)
+        }
+    };
+    let piece = |offset: u64, bytes: u64, at: Word| {
+        let (location, class) = match at {
+            Word::Core(register) => (
+                AbiLocation::Register(register),
+                Some(RegisterClass::Integer),
+            ),
+            Word::Single(number) => (
+                AbiLocation::Register(single(number)),
+                Some(RegisterClass::Simd),
+            ),
+            Word::Double(number) => (
+                AbiLocation::Register(vlk_arch::arch::arm32::D0 + u16::from(number)),
+                Some(RegisterClass::Simd),
+            ),
+            Word::Stack(offset) => (AbiLocation::Stack(offset), None),
+        };
+        AbiPiece {
+            location,
+            object_offset: offset,
+            bytes,
+            class,
+        }
+    };
+    let arguments = values
+        .iter()
+        .zip(placed)
+        .map(|(value, placed)| {
+            let size = value.classified.size;
+            let pieces = match placed {
+                Placed::Composite(pieces) => pieces
+                    .into_iter()
+                    .map(|word| piece(word.offset, word.bytes, word.at))
+                    .collect(),
+                Placed::Scalar(location, pair) => match location {
+                    Location::Register(register) if pair => vec![
+                        piece(0, 4, Word::Core(register)),
+                        piece(4, 4, Word::Core(register + 1)),
+                    ],
+                    Location::Register(register) => vec![piece(0, size, Word::Core(register))],
+                    Location::Float(first) if pair => vec![piece(0, 8, Word::Double(first / 2))],
+                    Location::Float(first) => vec![piece(0, size, Word::Single(first))],
+                    Location::Stack(offset) => vec![piece(0, size, Word::Stack(offset))],
+                    Location::Split(register, offset) => vec![
+                        piece(0, 4, Word::Core(register)),
+                        piece(4, 4, Word::Stack(offset)),
+                    ],
+                },
+            };
+            self::value(&value.classified, Passing::Direct(pieces))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let result = match returned {
+        None => None,
+        Some((value, _)) if hidden => Some(self::value(
+            &value.classified,
+            Passing::Indirect {
+                pointer: AbiLocation::Register(0),
+                returned_pointer: None,
+            },
+        )?),
+        Some((value, Some(pieces))) => Some(self::value(
+            &value.classified,
+            Passing::Direct(
+                pieces
+                    .into_iter()
+                    .map(|word| match word.at {
+                        // A result float is read from its half of the
+                        // double register.
+                        Word::Single(number) => AbiPiece {
+                            location: AbiLocation::Register(
+                                pairs32::PARAMETER_BASE
+                                    + vlk_arch::arch::arm32::D0
+                                    + u16::from(number),
+                            ),
+                            object_offset: word.offset,
+                            bytes: word.bytes,
+                            class: Some(RegisterClass::Simd),
+                        },
+                        at => piece(word.offset, word.bytes, at),
+                    })
+                    .collect(),
+            ),
+        )?),
+        Some((value, None)) => {
+            let ty = types.ret.as_ref().ok_or(AbiIssue::UnknownLayout)?;
+            let size = value.classified.size;
+            let pieces = match pairs32::float_register(
+                vlk_base::target::Isa::Arm32,
+                &pairs32::passed_as(ty, float_abi),
+            ) {
+                Some(_) => vec![AbiPiece {
+                    location: AbiLocation::Register(vlk_arch::arch::arm32::D0),
+                    object_offset: 0,
+                    bytes: size,
+                    class: Some(RegisterClass::Simd),
+                }],
+                None => (0..size.div_ceil(4))
+                    .map(|index| {
+                        piece(
+                            index * 4,
+                            (size - index * 4).min(4),
+                            Word::Core(index as u16),
+                        )
+                    })
+                    .collect(),
+            };
+            Some(self::value(&value.classified, Passing::Direct(pieces))?)
+        }
+    };
+    Ok(SignatureAbi {
+        profile: AbiProfile::Aapcs32,
+        arguments,
+        result,
+    })
+}
+
+/// The declarations of the functions `ir` calls directly on 32-bit ARM
+/// that take or return a structure or union.
+pub(crate) fn callee_composites(
+    program: &vlk_program::program::Program,
+    ir: &vlk_ir::ir::FunctionIr,
+) -> std::collections::BTreeMap<u64, DeclaredSignature> {
+    let image = &program.image;
+    let mut found = std::collections::BTreeMap::new();
+    if image.isa != vlk_base::target::Isa::Arm32 {
+        return found;
+    }
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let vlk_ir::ir::Stmt::Call {
+            target: Some(target),
+            through: None,
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        if found.contains_key(target) {
+            continue;
+        }
+        let Some(types) = vlk_loader::loader::dwarf::function_types(image, *target) else {
+            continue;
+        };
+        if !has_aggregate(&types) {
+            continue;
+        }
+        let abi = crate::lift::soft_float::declared_float_abi(image, *target, types.variadic);
+        let signature = aapcs32_declaration(&types, abi);
+        if signature.abi.is_ok() {
+            found.insert(*target, signature);
+        }
+    }
+    found
 }
 
 pub(crate) fn callee_declaration(types: &FunctionTypes) -> DeclaredSignature {
@@ -113,6 +416,7 @@ pub(crate) fn convention(profile: AbiProfile) -> Convention {
         AbiProfile::SysV => Convention::SysV,
         AbiProfile::Aapcs64 => Convention::Aapcs64,
         AbiProfile::Win64 => Convention::Win64,
+        AbiProfile::Aapcs32 => Convention::Aapcs32,
     }
 }
 
@@ -143,12 +447,13 @@ fn result_binding(profile: AbiProfile, classified: &ClassifiedValue) -> Result<V
             let integers: &[u16] = match profile {
                 AbiProfile::SysV => &[0, 2],
                 AbiProfile::Aapcs64 => &[0, 1],
-                AbiProfile::Win64 => &[0],
+                AbiProfile::Win64 | AbiProfile::Aapcs32 => &[0],
             };
             let floats: &[u16] = match profile {
                 AbiProfile::SysV => &[18, 20],
                 AbiProfile::Aapcs64 => &[32, 34, 36, 38],
                 AbiProfile::Win64 => &[18],
+                AbiProfile::Aapcs32 => &[],
             };
             let (mut integer, mut float) = (0, 0);
             let pieces: Result<Vec<_>, _> = pieces
@@ -190,8 +495,10 @@ fn result_binding(profile: AbiProfile, classified: &ClassifiedValue) -> Result<V
                 AbiProfile::SysV => 7,
                 AbiProfile::Aapcs64 => 8,
                 AbiProfile::Win64 => 1,
+                AbiProfile::Aapcs32 => 0,
             }),
-            returned_pointer: (profile != AbiProfile::Aapcs64).then_some(0),
+            returned_pointer: (!matches!(profile, AbiProfile::Aapcs64 | AbiProfile::Aapcs32))
+                .then_some(0),
         },
     };
     value(classified, passing)
@@ -404,6 +711,10 @@ pub(crate) fn allocate(
     arguments: &[TypeLayout],
     returned: Option<&TypeLayout>,
 ) -> Result<SignatureAbi, AbiIssue> {
+    // The ARM standard's places depend on the function's float variant.
+    if profile == AbiProfile::Aapcs32 {
+        return Err(AbiIssue::UnsupportedProfile);
+    }
     let result = match returned
         .map(|layout| {
             let representative = match canonical(layout) {
@@ -454,6 +765,7 @@ pub(crate) fn allocate(
             AbiProfile::SysV => 8,
             AbiProfile::Aapcs64 => 0,
             AbiProfile::Win64 => 40,
+            AbiProfile::Aapcs32 => 0,
         },
     };
     let mut bindings = Vec::with_capacity(arguments.len());

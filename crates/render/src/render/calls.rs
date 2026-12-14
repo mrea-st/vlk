@@ -10,6 +10,7 @@ use vlk_ir::ir::{BinOp, CallOutput, Cond, Expr, FunctionIr, Stmt, VARIABLE_BASE}
 const LINE: usize = 100;
 const CONDITION_CALL: usize = 60;
 
+mod composites;
 mod expression;
 pub(super) mod formats;
 mod outputs;
@@ -340,6 +341,9 @@ fn read_after_pointer_calls(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
 }
 
 pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a CallOutput> {
+    if let Some(output) = composites::scalar_output(call, ctx) {
+        return output;
+    }
     match return_type(call, ctx) {
         Some(ty) => vlk_prototypes::prototypes::scalar_call_output(call, ty),
         None => call.primary_call_output(),
@@ -368,6 +372,9 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
             let Some(target) = target else {
                 return None;
             };
+            if let Some(signature) = ctx.ir.callee_composites.get(target) {
+                return Some(&signature.ret);
+            }
             match ctx.callee_signatures.get(target) {
                 _ if *target == ctx.ir.addr => Some(&ctx.ir.ret_type),
                 Some(signature) => Some(&signature.ret),

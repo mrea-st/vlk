@@ -12,6 +12,9 @@ pub(super) enum Source {
 
 pub struct Object {
     pub name: String,
+    /// Where in the named C object this memory starts: a value split
+    /// between registers and the stack has only its tail here.
+    pub offset: u64,
     pub size: u64,
     pub source: Source,
     pub output: bool,
@@ -22,6 +25,7 @@ pub(super) struct Binding {
     pub register: u16,
     pub name: String,
     pub object: String,
+    pub offset: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +35,63 @@ enum Origin {
     Unknown,
 }
 
-type State = BTreeMap<u16, Origin>;
+/// The origin of each register's value, and of each address the function
+/// keeps in a slot of its own frame, by the slot's offset. On a 32-bit
+/// target an address is the same with its upper bits cleared.
+#[derive(Clone, PartialEq, Eq)]
+struct State {
+    origins: BTreeMap<u16, Origin>,
+    slots: BTreeMap<i64, Origin>,
+    narrow: bool,
+}
+
+impl State {
+    fn pointer_bytes(&self) -> u8 {
+        if self.narrow { 4 } else { 8 }
+    }
+
+    /// Forgets the slots a store of `width` bytes at `offset` overlaps.
+    fn overwrite(&mut self, offset: i64, width: u8) {
+        let bytes = i64::from(self.pointer_bytes());
+        self.slots
+            .retain(|slot, _| *slot + bytes <= offset || offset + i64::from(width) <= *slot);
+    }
+
+    /// The slot a load of `width` bytes at `addr` reads whole.
+    fn slot(&self, addr: &Expr, width: u8) -> Option<Origin> {
+        match origin(addr, self) {
+            Some(Origin::Stack(offset)) if width == self.pointer_bytes() => {
+                self.slots.get(&offset).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a load of `width` bytes at `addr` reads part of a slot.
+    fn reads_part_of_slot(&self, addr: &Expr, width: u8) -> bool {
+        let Some(Origin::Stack(offset)) = origin(addr, self) else {
+            return false;
+        };
+        let bytes = i64::from(self.pointer_bytes());
+        self.slots
+            .keys()
+            .any(|slot| *slot < offset + i64::from(width) && offset < *slot + bytes)
+    }
+}
+
+impl std::ops::Deref for State {
+    type Target = BTreeMap<u16, Origin>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.origins
+    }
+}
+
+impl std::ops::DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.origins
+    }
+}
 
 pub(super) fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> {
     if objects.is_empty() {
@@ -50,7 +110,11 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
         return None;
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut entry = State::new();
+    let mut entry = State {
+        origins: BTreeMap::new(),
+        slots: BTreeMap::new(),
+        narrow: vlk_arch::arch::pointer_bytes(ir.isa) == 4,
+    };
     entry.insert(sp, Origin::Stack(0));
     for (index, object) in objects.iter().enumerate() {
         if object.size == 0 || object.size > i64::MAX as u64 {
@@ -121,6 +185,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
             register: next,
             name,
             object: object.name.clone(),
+            offset: object.offset,
         });
     }
     for (index, block) in ir.blocks.iter_mut().enumerate() {
@@ -161,11 +226,9 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
         for stmt in &ir.blocks[index].stmts {
             if matches!(
                 stmt,
-                Stmt::Call { .. }
-                    | Stmt::Unsupported { .. }
-                    | Stmt::BrIndirect { .. }
-                    | Stmt::Br { target: None, .. }
-            ) {
+                Stmt::Unsupported { .. } | Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
+            ) || (matches!(stmt, Stmt::Call { .. }) && !state.narrow)
+            {
                 return None;
             }
             transfer(stmt, &mut state);
@@ -188,6 +251,20 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
                             changed = true;
                         }
                     }
+                    let slots: BTreeSet<i64> = existing
+                        .slots
+                        .keys()
+                        .chain(state.slots.keys())
+                        .copied()
+                        .collect();
+                    for slot in slots {
+                        if existing.slots.get(&slot) != state.slots.get(&slot)
+                            && existing.slots.get(&slot) != Some(&Origin::Unknown)
+                        {
+                            existing.slots.insert(slot, Origin::Unknown);
+                            changed = true;
+                        }
+                    }
                     changed
                 }
             };
@@ -200,8 +277,37 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
 }
 
 fn transfer(stmt: &Stmt, state: &mut State) {
+    if let Stmt::Call { .. } = stmt {
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            state.remove(&register);
+        }
+        state.slots.clear();
+        return;
+    }
+    if let Stmt::Store {
+        addr, value, width, ..
+    } = stmt
+    {
+        match origin(addr, state) {
+            Some(Origin::Stack(offset)) => {
+                state.overwrite(offset, *width);
+                if let Some(address) = origin(value, state)
+                    && *width == state.pointer_bytes()
+                    && offset
+                        .checked_add(i64::from(*width))
+                        .is_some_and(|end| end <= 0)
+                {
+                    state.slots.insert(offset, address);
+                }
+            }
+            Some(Origin::Object(..)) => {}
+            // Memory elsewhere may be the frame where its address got out.
+            _ => state.slots.clear(),
+        }
+        return;
+    }
     if let Stmt::Assign { dest, value, .. } = stmt {
-        let value = if dest.width == 64 {
+        let value = if dest.width == 64 || (state.narrow && dest.width == 32) {
             origin(value, state)
         } else if contains_origin(value, state) {
             Some(Origin::Unknown)
@@ -222,6 +328,13 @@ fn transfer(stmt: &Stmt, state: &mut State) {
 fn origin(expr: &Expr, state: &State) -> Option<Origin> {
     match expr {
         Expr::Reg { index, width: 64 } => state.get(index).copied(),
+        Expr::Reg { index, width: 32 } if state.narrow => state.get(index).copied(),
+        Expr::Load { addr, width, .. } => state.slot(addr, *width),
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if state.narrow && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => origin(lhs, state),
         Expr::Bin {
             op: BinOp::Add,
             lhs,
@@ -283,7 +396,9 @@ fn rewrite_statement(
     match stmt {
         Stmt::Assign { dest, value, .. } => {
             if let Some(address) = origin(value, state) {
-                if dest.width != 64 || address == Origin::Unknown {
+                if !(dest.width == 64 || (state.narrow && dest.width == 32))
+                    || address == Origin::Unknown
+                {
                     return None;
                 }
                 if dest.index == sp {
@@ -298,6 +413,21 @@ fn rewrite_statement(
         Stmt::Store {
             addr, value, width, ..
         } => {
+            // An address kept in a slot of the frame is read back as where
+            // it points, so the slot is left out.
+            if let Some(Origin::Stack(offset)) = origin(addr, state)
+                && let Some(address) = origin(value, state)
+            {
+                if address == Origin::Unknown
+                    || *width != state.pointer_bytes()
+                    || offset
+                        .checked_add(i64::from(*width))
+                        .is_none_or(|end| end > 0)
+                {
+                    return None;
+                }
+                return Some(true);
+            }
             let Some(_) = rewrite_address(addr, *width, state, sp, objects, bindings) else {
                 return None;
             };
@@ -316,6 +446,21 @@ fn rewrite_statement(
                 };
             }
         }
+        // A call may take a frame address, never that of an object.
+        Stmt::Call {
+            args: Some(args),
+            through,
+            ..
+        } if state.narrow => {
+            for value in args.iter_mut().chain(through.as_mut()) {
+                let Some(_) = rewrite_argument(value, state, sp, objects, bindings) else {
+                    return None;
+                };
+            }
+        }
+        // One whose arguments are unknown may read any register.
+        Stmt::Call { args: None, .. }
+            if state.narrow && state.keys().all(|register| *register == sp) => {}
         Stmt::Call { .. }
         | Stmt::Unsupported { .. }
         | Stmt::BrIndirect { .. }
@@ -331,6 +476,23 @@ fn rewrite_statement(
     Some(false)
 }
 
+fn rewrite_argument(
+    expr: &mut Expr,
+    state: &State,
+    sp: u16,
+    objects: &[Object],
+    bindings: &[Binding],
+) -> Option<()> {
+    if let Some(Origin::Stack(offset)) = origin(expr, state)
+        && offset < 0
+        && let Some(Origin::Stack(frame)) = state.get(&sp)
+    {
+        *expr = address(sp, offset.checked_sub(*frame)?);
+        return Some(());
+    }
+    rewrite_value(expr, state, sp, objects, bindings)
+}
+
 fn rewrite_value(
     expr: &mut Expr,
     state: &State,
@@ -339,6 +501,9 @@ fn rewrite_value(
     bindings: &[Binding],
 ) -> Option<()> {
     if let Expr::Load { addr, width, .. } = expr {
+        if state.slot(addr, *width).is_some() || state.reads_part_of_slot(addr, *width) {
+            return None;
+        }
         return rewrite_address(addr, *width, state, sp, objects, bindings);
     }
     if let Expr::Reg { index, .. } = expr

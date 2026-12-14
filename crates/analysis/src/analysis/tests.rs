@@ -94,7 +94,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
                 result: None,
             },
         };
-        assert!(super::abi::declaration(&types).is_none());
+        assert!(super::abi::declaration(&types, vlk_base::target::FloatAbi::default()).is_none());
         let analyzed = super::optimize(
             &program,
             super::lifted::Lifted {

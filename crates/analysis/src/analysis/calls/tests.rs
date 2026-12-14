@@ -972,7 +972,13 @@ mod declarations {
     #[test]
     fn scalar_calls_reuse_allocation_without_changing_entry_admission() {
         let (id, unit) = typed_unit(0, false, "word");
-        assert!(crate::analysis::abi::declaration(unit.functions[&id].as_ref().unwrap()).is_none());
+        assert!(
+            crate::analysis::abi::declaration(
+                unit.functions[&id].as_ref().unwrap(),
+                vlk_base::target::FloatAbi::default()
+            )
+            .is_none()
+        );
         let image = seeded_image(&[(0x1000, id, unit)]);
         let first = declaration(&image, 0x1000).unwrap().unwrap();
         let second = declaration(&image, 0x1000).unwrap().unwrap();

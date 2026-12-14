@@ -551,3 +551,166 @@ fn rotated_extensions_and_shifted_operands_are_equivalent() {
     }
     proofs.check();
 }
+
+/// The instruction `word` decodes to, in the byte order of its mode.
+fn fallback(word: u32, mode: ArmMode) -> instruction_fallback::Instruction {
+    let bytes = if mode == ArmMode::Arm {
+        word.to_le_bytes()
+    } else {
+        let high = ((word >> 16) as u16).to_le_bytes();
+        let low = (word as u16).to_le_bytes();
+        [high[0], high[1], low[0], low[1]]
+    };
+    instruction_fallback::decode(&bytes, mode).unwrap_or_else(|| panic!("{word:08x}"))
+}
+
+/// The value the one assignment of `instruction` gives r0.
+fn assigned(image: &Image, instruction: instruction_fallback::Instruction, mode: ArmMode) -> Expr {
+    let mut lifter = Lifter {
+        image,
+        out: crate::lift::Emitter::pending(None),
+        float_comparison: false,
+    };
+    instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
+    let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {
+        panic!("expected one assignment");
+    };
+    assert_eq!(dest.index, 0);
+    value.clone()
+}
+
+#[test]
+fn bit_field_inserts_and_clears_replace_only_their_field() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
+    for mode in [ArmMode::Arm, ArmMode::Thumb] {
+        for (start, width) in [(0, 1), (0, 32), (8, 8), (5, 13), (31, 1), (16, 16)] {
+            for source in [Some(1u32), None] {
+                let end = start + width - 1;
+                let n = source.unwrap_or(15);
+                let word = if mode == ArmMode::Arm {
+                    0xe7c0_0010 | (end << 16) | (start << 7) | n
+                } else {
+                    0xf360_0000 | (n << 16) | ((start >> 2) << 12) | ((start & 3) << 6) | end
+                };
+                let instruction = fallback(word, mode);
+                let field = (((1u64 << width) - 1) << start) as u32;
+                let destination = "((_ extract 31 0) r0)";
+                let kept = format!("(bvand {destination} #x{:08x})", !field);
+                let expected = match source {
+                    Some(_) => format!(
+                        "(bvor {kept} (bvand (bvshl ((_ extract 31 0) r1) #x{start:08x}) #x{field:08x}))"
+                    ),
+                    None => kept,
+                };
+                proofs.predicate(
+                    format!("{mode:?}/{start}/{width}/{source:?}"),
+                    &format!("((_ zero_extend 32) {expected})"),
+                    &smt::term(&low(assigned(&image, instruction, mode))),
+                );
+            }
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn halfword_packs_keep_one_half_and_take_the_other_shifted() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
+    for mode in [ArmMode::Arm, ArmMode::Thumb] {
+        for top in [false, true] {
+            for imm in [0u32, 1, 8, 16, 31] {
+                let word = if mode == ArmMode::Arm {
+                    0xe680_0010 | (1 << 16) | (imm << 7) | (u32::from(top) << 6) | 2
+                } else {
+                    0xeac0_0000
+                        | (1 << 16)
+                        | ((imm >> 2) << 12)
+                        | ((imm & 3) << 6)
+                        | (u32::from(top) << 5)
+                        | 2
+                };
+                let instruction = fallback(word, mode);
+                let kept = "((_ extract 31 0) r1)";
+                let shifted = "((_ extract 31 0) r2)";
+                let expected = if top {
+                    let amount = if imm == 0 { 32 } else { imm };
+                    format!(
+                        "(bvor (bvand {kept} #xffff0000) (bvand (bvashr {shifted} #x{amount:08x}) #x0000ffff))"
+                    )
+                } else {
+                    format!(
+                        "(bvor (bvand {kept} #x0000ffff) (bvand (bvshl {shifted} #x{imm:08x}) #xffff0000))"
+                    )
+                };
+                proofs.predicate(
+                    format!("{mode:?}/{top}/{imm}"),
+                    &format!("((_ zero_extend 32) {expected})"),
+                    &smt::term(&low(assigned(&image, instruction, mode))),
+                );
+            }
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn byte_pair_extensions_extend_bytes_zero_and_two_into_halfwords() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
+    for mode in [ArmMode::Arm, ArmMode::Thumb] {
+        for signed in [false, true] {
+            for addend in [Some(1u32), None] {
+                for rotation in [0u32, 8, 16, 24] {
+                    let n = addend.unwrap_or(15);
+                    let word = if mode == ArmMode::Arm {
+                        0xe680_0072
+                            | (if signed { 0 } else { 1 << 22 })
+                            | (n << 16)
+                            | ((rotation / 8) << 10)
+                    } else {
+                        0xfa20_f082
+                            | (if signed { 0 } else { 1 << 20 })
+                            | (n << 16)
+                            | ((rotation / 8) << 4)
+                    };
+                    let instruction = fallback(word, mode);
+                    let rotated = format!("((_ rotate_right {rotation}) ((_ extract 31 0) r2))");
+                    let lane = |index: u32| {
+                        let byte =
+                            format!("((_ extract {} {}) {rotated})", index * 16 + 7, index * 16);
+                        let extended = if signed {
+                            format!("((_ sign_extend 8) {byte})")
+                        } else {
+                            format!("((_ zero_extend 8) {byte})")
+                        };
+                        match addend {
+                            Some(_) => format!(
+                                "(bvadd ((_ extract {} {}) r1) {extended})",
+                                index * 16 + 15,
+                                index * 16
+                            ),
+                            None => extended,
+                        }
+                    };
+                    proofs.predicate(
+                        format!("{mode:?}/{signed}/{addend:?}/{rotation}"),
+                        &format!("((_ zero_extend 32) (concat {} {}))", lane(1), lane(0)),
+                        &smt::term(&low(assigned(&image, instruction, mode))),
+                    );
+                }
+            }
+        }
+    }
+    proofs.check();
+}

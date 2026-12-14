@@ -284,6 +284,31 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     else {
         unreachable!("a call expression requires a call");
     };
+    if let Some(signature) = super::composites::signature(call, ctx) {
+        let callee = callee_expression(call, None, ctx);
+        let site = ArgumentSite {
+            callee: &callee,
+            position: 0,
+            recovered: false,
+        };
+        let scalar = |value: &Expr, ty: &vlk_types::types::CType| match precision(Some(ty)) {
+            Some(precision) => super::super::expr::float_operand(value, precision, ctx, 0, false),
+            None => declared_argument(value, ty, &site, ctx)
+                .unwrap_or_else(|| super::super::argument(value, ctx)),
+        };
+        if let Some((_, arguments)) = super::composites::arguments(call, signature, &scalar, ctx) {
+            ctx.taken.borrow_mut().insert(callee.clone());
+            let returns_used = call.call_outputs().iter().any(|output| {
+                ctx.call_outputs.used(call, output) && !identity_output(call, output, ctx)
+            });
+            ctx.call_returns_used
+                .borrow_mut()
+                .entry(callee.clone())
+                .and_modify(|seen| *seen |= returns_used)
+                .or_insert(returns_used);
+            return format!("{callee}({})", arguments.join(", "));
+        }
+    }
     let unknown_arguments = args.is_none() && ctx.isa == vlk_base::target::Isa::I386;
     let number = match args.as_ref().and_then(|values| values.first()) {
         Some(Expr::Const(number)) => {

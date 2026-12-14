@@ -590,6 +590,7 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
     let image = &program.image;
     ir.callee_signatures = crate::analysis::calls::printable_signatures(program, &*ir);
     ir.callee_float_returns = crate::analysis::results::callee_float_returns(program, &*ir);
+    ir.callee_composites = crate::analysis::abi::callee_composites(program, &*ir);
     ir.callee_named_arguments = ir
         .blocks
         .iter()
