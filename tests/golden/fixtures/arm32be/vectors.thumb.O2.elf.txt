@@ -1,4 +1,4 @@
-# arm32be/vectors.thumb.O2.elf: elf arm32 no entry, 47 functions, 0 lift failures, 2 unsupported, 0 gotos
+# arm32be/vectors.thumb.O2.elf: elf arm32 no entry, 47 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x20254 144 add_words symtab,dwarf,unwind
 0x202e4 124 scale_halves symtab,dwarf,unwind
 0x20360 132 mask_bytes symtab,dwarf,unwind
@@ -4682,7 +4682,6 @@ void reverse_words(int *out, int *a, int n) {
     uintptr_t v6;
     uintptr_t v12;
     uintptr_t v14;
-    struct vlk_vector vector;
 
     if (n >= 1) {
         if ((uint32_t)n >= 8) {
@@ -4702,15 +4701,14 @@ void reverse_words(int *out, int *a, int n) {
                 v4 = n & 0x7ffffffc;
                 uint32_t v7 = v4;
                 while (true) {
-                    vector.low.u64 = *(uint64_t *)(v5) << 32 | *(uint64_t *)(v5) >> 32;
+                    uint64_t v8 = *(uint64_t *)(v5) << 32 | *(uint64_t *)(v5) >> 32;
                     t1 = (v5 + 8) & 0xffffffff;
-                    vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int32_t v9 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                     v5 = (v5 - 16) & 0xffffffff;
                     v7 -= 4;
-                    vector.low.u64 = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                    vector.high.u64 = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                    *(uint64_t *)(v6) = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                    *(uint64_t *)((v6 + 8) & 0xffffffff) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    int32_t v16 = *(uint64_t *)(t1) >> 32 << 32;
+                    *(uint64_t *)(v6) = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    *(uint64_t *)((v6 + 8) & 0xffffffff) = v8 >> 32 << 32 | v8 & 0xffffffff;
                     v6 = (v6 + 16) & 0xffffffff;
                     if (v7 == 0) break;
                 }
@@ -4727,9 +4725,9 @@ void reverse_words(int *out, int *a, int n) {
         uint32_t v13 = n - v4;
         v14 = (uint64_t)(uint32_t)(uintptr_t)a - 4;
         while (true) {
-            int32_t v16 = *(uint32_t *)((v14 + (v13 << 2)) & 0xffffffff);
+            int32_t v17 = *(uint32_t *)((v14 + (v13 << 2)) & 0xffffffff);
             --v13;
-            *(uint32_t *)((uint32_t)v12) = v16;
+            *(uint32_t *)((uint32_t)v12) = v17;
             v12 = (uint64_t)(uint32_t)v12 + 4;
             if (v13 == 0) break;
         }
@@ -4777,10 +4775,9 @@ fn reverse_words @ 0x2102e (size 112)
     v9 = (((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20))
     v5 = ((v5 + #0xfffffff0) & #0xffffffff)
     v7 = ((v7 - #0x4) & #0xffffffff)
-    v8 = (((v8 & #0xffffffff) << #0x20) | (v8 >> #0x20))
-    v9 = (((v9 & #0xffffffff) << #0x20) | (v9 >> #0x20))
-    store64((((v9 & #0xffffffff) << #0x20) | (v9 >> #0x20)), v6)
-    store64((((v8 & #0xffffffff) << #0x20) | (v8 >> #0x20)), ((v6 + #0x8) & #0xffffffff))
+    v9 = ((load64(t1) >> #0x20) << #0x20)
+    store64((((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20)), v6)
+    store64((((v8 >> #0x20) << #0x20) | (v8 & #0xffffffff)), ((v6 + #0x8) & #0xffffffff))
     v6 = ((v6 + #0x10) & #0xffffffff)
     brif eq v7, #0x0 -> 0x21078
   blk12 @ 0x21077:
@@ -5630,9 +5627,8 @@ long long sum_longs(long long *a, int n) {
             if (v17 == 0) break;
         }
         uint64_t v18 = vector.low.u64 + vector.high.u64;
-        v18 = v18 << 32 | v18 >> 32;
-        v19 = v18 >> 32;
-        v20 = v18;
+        v19 = v18;
+        v20 = v18 >> 32;
         if (n == v1) {
             return v19 | (uint64_t)v20 << 32;
         }
@@ -5692,9 +5688,8 @@ fn sum_longs @ 0x21368 (size 110)
     br 0x2139a
   blk9 @ 0x213a6:
     v4 = add_lanes64(v4, v5)
-    v4 = (((v4 & #0xffffffff) << #0x20) | (v4 >> #0x20))
-    v3 = (v4 >> #0x20)
-    v2 = (v4 & #0xffffffff)
+    v3 = (v4 & #0xffffffff)
+    v2 = (v4 >> #0x20)
     brif ne r1, v1 -> 0x213ba
   blk10 @ 0x213b9:
     br 0x213d0
@@ -5740,11 +5735,11 @@ void to_float(float *out, int *a, int n) {
             while (true) {
                 vector.low.u64 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                int32_t v6 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
                 vector.low.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)vector.low.u64 }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(vector.low.u64 >> 32) }).bits << 32;
-                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)vector.high.u64 }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(vector.high.u64 >> 32) }).bits << 32;
+                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(*(uint64_t *)(t1) >> 32) }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)*(uint64_t *)(t1) }).bits << 32;
                 *(uint64_t *)(v3) = vector.low.u64 << 32 | vector.low.u64 >> 32;
                 *(uint64_t *)((v3 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
@@ -5797,7 +5792,7 @@ fn to_float @ 0x213d6 (size 94)
     v2 = ((v2 + #0x10) & #0xffffffff)
     v4 = ((v4 - #0x4) & #0xffffffff)
     v5 = (s32tof.s((v5 & #0xffffffff)) | (s32tof.s((v5 >> #0x20)) << #0x20))
-    v6 = (s32tof.s((v6 & #0xffffffff)) | (s32tof.s((v6 >> #0x20)) << #0x20))
+    v6 = (s32tof.s((load64(t1) >> #0x20)) | (s32tof.s((load64(t1) & #0xffffffff)) << #0x20))
     store64((((v5 & #0xffffffff) << #0x20) | (v5 >> #0x20)), v3)
     store64((((v6 & #0xffffffff) << #0x20) | (v6 >> #0x20)), ((v3 + #0x8) & #0xffffffff))
     v3 = ((v3 + #0x10) & #0xffffffff)
@@ -5836,7 +5831,6 @@ void from_float(int *out, float *a, int n) {
     uintptr_t v3;
     uintptr_t v9;
     uintptr_t v10;
-    struct vlk_vector vector;
 
     if (n >= 1) {
         if ((uint32_t)n < 4) {
@@ -5847,15 +5841,14 @@ void from_float(int *out, float *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                vector.low.u64 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                uint64_t v5 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                int32_t v6 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
-                vector.low.u64 = (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = vector.low.u64 }).value) | (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = vector.low.u64 >> 32 }).value) << 32;
-                vector.high.u64 = (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = vector.high.u64 }).value) | (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = vector.high.u64 >> 32 }).value) << 32;
-                *(uint64_t *)(v3) = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                *(uint64_t *)((v3 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
+                uint64_t v14 = (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = *(uint64_t *)(t1) >> 32 }).value) | (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = *(uint64_t *)(t1) & 0xffffffff }).value) << 32;
+                *(uint64_t *)(v3) = (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = v5 }).value) << 32 | (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = v5 >> 32 }).value);
+                *(uint64_t *)((v3 + 8) & 0xffffffff) = v14 << 32 | v14 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
                 if (v4 == 0) break;
             }
@@ -5905,9 +5898,8 @@ fn from_float @ 0x21434 (size 94)
     v6 = (((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20))
     v2 = ((v2 + #0x10) & #0xffffffff)
     v4 = ((v4 - #0x4) & #0xffffffff)
-    v5 = (f.stos32.sat((v5 & #0xffffffff)) | (f.stos32.sat((v5 >> #0x20)) << #0x20))
-    v6 = (f.stos32.sat((v6 & #0xffffffff)) | (f.stos32.sat((v6 >> #0x20)) << #0x20))
-    store64((((v5 & #0xffffffff) << #0x20) | (v5 >> #0x20)), v3)
+    v6 = (f.stos32.sat((load64(t1) >> #0x20)) | (f.stos32.sat((load64(t1) & #0xffffffff)) << #0x20))
+    store64(((f.stos32.sat((v5 & #0xffffffff)) << #0x20) | f.stos32.sat((v5 >> #0x20))), v3)
     store64((((v6 & #0xffffffff) << #0x20) | (v6 >> #0x20)), ((v3 + #0x8) & #0xffffffff))
     v3 = ((v3 + #0x10) & #0xffffffff)
     brif eq v4, #0x0 -> 0x21468
@@ -5958,11 +5950,11 @@ void fixed_point(float *out, int *a, int n) {
             while (true) {
                 vector.low.u64 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                int32_t v6 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
                 vector.low.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)vector.low.u64 / 65536.0f }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(vector.low.u64 >> 32) / 65536.0f }).bits << 32;
-                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)vector.high.u64 / 65536.0f }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(vector.high.u64 >> 32) / 65536.0f }).bits << 32;
+                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(*(uint64_t *)(t1) >> 32) / 65536.0f }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)*(uint64_t *)(t1) / 65536.0f }).bits << 32;
                 *(uint64_t *)(v3) = vector.low.u64 << 32 | vector.low.u64 >> 32;
                 *(uint64_t *)((v3 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
@@ -6015,7 +6007,7 @@ fn fixed_point @ 0x21494 (size 108)
     v2 = ((v2 + #0x10) & #0xffffffff)
     v4 = ((v4 - #0x4) & #0xffffffff)
     v5 = (fdiv.s(s32tof.s((v5 & #0xffffffff)), #0x47800000) | (fdiv.s(s32tof.s((v5 >> #0x20)), #0x47800000) << #0x20))
-    v6 = (fdiv.s(s32tof.s((v6 & #0xffffffff)), #0x47800000) | (fdiv.s(s32tof.s((v6 >> #0x20)), #0x47800000) << #0x20))
+    v6 = (fdiv.s(s32tof.s((load64(t1) >> #0x20)), #0x47800000) | (fdiv.s(s32tof.s((load64(t1) & #0xffffffff)), #0x47800000) << #0x20))
     store64((((v5 & #0xffffffff) << #0x20) | (v5 >> #0x20)), v3)
     store64((((v6 & #0xffffffff) << #0x20) | (v6 >> #0x20)), ((v3 + #0x8) & #0xffffffff))
     v3 = ((v3 + #0x10) & #0xffffffff)
@@ -6047,39 +6039,35 @@ fn fixed_point @ 0x21494 (size 108)
 == 0x21500 saxpy
 -- decompile
 /* vlk pseudo-C: saxpy @ 0x21500 */
-int32_t saxpy(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3) {
-    uint64_t v5;
-    uint64_t v8;
-    uint64_t v10;
-    uintptr_t t1;
+void saxpy(float *out, float *a, float *b, float k, int n) {
+    uint64_t v5 = ((union { float value; uint32_t bits; }){ .value = k }).bits;
     uintptr_t v13;
     uintptr_t v14;
     uintptr_t v15;
-    uintptr_t v23;
-    uintptr_t v24;
     uintptr_t v25;
+    uintptr_t v26;
+    uintptr_t v27;
 
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    if (a3 >= 1) {
+    if (n >= 1) {
         uint32_t v1 = 0;
-        if ((uint32_t)a3 >= 8) {
-            uint32_t v2 = a0 + ((uint64_t)a3 << 2);
+        if ((uint32_t)n >= 8) {
+            uint32_t v2 = (uint32_t)(uintptr_t)out + ((uint64_t)n << 2);
             int32_t v3 = 0;
-            uint32_t v4 = a2 + ((uint64_t)a3 << 2);
-            if (a2 < v2) {
+            uint32_t v4 = (uint32_t)(uintptr_t)b + ((uint64_t)n << 2);
+            if ((uint32_t)(uintptr_t)b < v2) {
                 v3 = 1;
             }
             int32_t v6 = 0;
-            uint32_t v7 = a1 + ((uint64_t)a3 << 2);
-            if (a0 < v4) {
+            uint32_t v7 = (uint32_t)(uintptr_t)a + ((uint64_t)n << 2);
+            if ((uint32_t)(uintptr_t)out < v4) {
                 v6 = 1;
             }
             int32_t v9 = 0;
-            if (a1 < v2) {
+            if ((uint32_t)(uintptr_t)a < v2) {
                 v9 = 1;
             }
             int32_t v11 = 0;
-            if (a0 < v7) {
+            if ((uint32_t)(uintptr_t)out < v7) {
                 v11 = 1;
             }
             int32_t v12 = v11 & v9;
@@ -6087,123 +6075,125 @@ int32_t saxpy(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3) {
                 v12 = v6 & v3;
             }
             if (v12 == 0) {
-                struct vlk_vector vector = { .low.u64 = (v5 & 0xffffffff) * 0x100000001, .high.u64 = (v5 & 0xffffffff) * 0x100000001 };
-                v1 = a3 & 0x7ffffffc;
-                v23 = a1;
-                v24 = a2;
-                v25 = a0;
-                uint32_t v26 = v1;
+                struct vlk_vector vector = { .low.u64 = (uint64_t)(uint32_t)v5 * 0x100000001, .high.u64 = (uint64_t)(uint32_t)v5 * 0x100000001 };
+                v25 = (uint32_t)(uintptr_t)a;
+                v26 = (uint32_t)(uintptr_t)b;
+                v27 = (uint32_t)(uintptr_t)out;
+                v1 = n & 0x7ffffffc;
+                uint32_t v43 = v1;
                 while (true) {
-                    uint64_t v27 = *(uint64_t *)(v23) << 32 | *(uint64_t *)(v23) >> 32;
-                    t1 = (v23 + 8) & 0xffffffff;
-                    uint64_t v28 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
-                    v23 = (v23 + 16) & 0xffffffff;
-                    v26 -= 4;
-                    uint32_t t2 = ((v27 & 0x7f800000) == 0 ? v27 & 0x80000000 : v27);
-                    uint32_t t3 = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64);
-                    float t4 = ((union { uint32_t bits; float value; }){ .bits = ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v27 & 0x7f800000) == 0 ? v27 & 0x80000000 : v27 & 0xffffffff) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits) }).value;
-                    float t5 = ((union { uint32_t bits; float value; }){ .bits = v27 >> 32 }).value;
-                    float t6 = ((union { uint32_t bits; float value; }){ .bits = vector.low.u64 >> 32 }).value;
-                    uint64_t t7 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits;
-                    float t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
-                    float t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
-                    float t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)t9 }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)t9) }).bits) }).value;
-                    uint64_t v29 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits)) | (isunordered(t10, t10) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = t8 * (double)t9 }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)t9 }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)t9) }).bits)) << 32;
-                    t2 = ((v28 & 0x7f800000) == 0 ? v28 & 0x80000000 : v28);
-                    t3 = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64);
-                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v28 & 0x7f800000) == 0 ? v28 & 0x80000000 : v28 & 0xffffffff) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64 & 0xffffffff) }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits) }).value;
-                    t5 = ((union { uint32_t bits; float value; }){ .bits = v28 >> 32 }).value;
-                    t6 = ((union { uint32_t bits; float value; }){ .bits = vector.high.u64 >> 32 }).value;
-                    t7 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits;
-                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
-                    t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
-                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)t9 }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)t9) }).bits) }).value;
-                    uint64_t v30 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits)) | (isunordered(t10, t10) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = t8 * (double)t9 }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)t9 }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)t9) }).bits)) << 32;
-                    uint64_t v31 = *(uint64_t *)(v24) << 32 | *(uint64_t *)(v24) >> 32;
-                    t1 = (v24 + 8) & 0xffffffff;
-                    uint64_t v32 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
-                    v24 = (v24 + 16) & 0xffffffff;
-                    t2 = ((v29 & 0x7f800000) == 0 ? v29 & 0x80000000 : v29);
-                    t3 = ((v31 & 0x7f800000) == 0 ? v31 & 0x80000000 : v31);
-                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v29 & 0x7f800000) == 0 ? v29 & 0x80000000 : v29 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((v31 & 0x7f800000) == 0 ? v31 & 0x80000000 : v31 & 0xffffffff) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
-                    t5 = ((union { uint32_t bits; float value; }){ .bits = v29 >> 32 }).value;
-                    t6 = ((union { uint32_t bits; float value; }){ .bits = v31 >> 32 }).value;
-                    t7 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value + ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits;
-                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
-                    t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
-                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits) }).value;
-                    uint64_t v33 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits)) << 32;
-                    t2 = ((v30 & 0x7f800000) == 0 ? v30 & 0x80000000 : v30);
-                    t3 = ((v32 & 0x7f800000) == 0 ? v32 & 0x80000000 : v32);
-                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v30 & 0x7f800000) == 0 ? v30 & 0x80000000 : v30 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((v32 & 0x7f800000) == 0 ? v32 & 0x80000000 : v32 & 0xffffffff) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
-                    t5 = ((union { uint32_t bits; float value; }){ .bits = v30 >> 32 }).value;
-                    t6 = ((union { uint32_t bits; float value; }){ .bits = v32 >> 32 }).value;
-                    t7 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value + ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits;
-                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
-                    t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
-                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits) }).value;
-                    uint64_t v34 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits)) << 32;
-                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v25), .high.u64 = *(uint64_t *)((v25 + 8) & 0xffffffff) };
-                    struct vlk_vector vector_3 = { .low.u64 = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32, .high.u64 = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32 };
-                    t2 = ((v33 & 0x7f800000) == 0 ? v33 & 0x80000000 : v33);
-                    t3 = ((vector_3.low.u64 & 0x7f800000) == 0 ? vector_3.low.u64 & 0x80000000 : vector_3.low.u64);
-                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v33 & 0x7f800000) == 0 ? v33 & 0x80000000 : v33 & 0xffffffff) }).value - ((union { uint32_t bits; float value; }){ .bits = ((vector_3.low.u64 & 0x7f800000) == 0 ? vector_3.low.u64 & 0x80000000 : vector_3.low.u64 & 0xffffffff) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
-                    t5 = ((union { uint32_t bits; float value; }){ .bits = v33 >> 32 }).value;
-                    t6 = ((union { uint32_t bits; float value; }){ .bits = vector_3.low.u64 >> 32 }).value;
-                    t7 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value - ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits;
-                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
-                    t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
-                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits) }).value;
-                    uint64_t v39 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits)) << 32;
-                    t2 = ((v34 & 0x7f800000) == 0 ? v34 & 0x80000000 : v34);
-                    t3 = ((vector_3.high.u64 & 0x7f800000) == 0 ? vector_3.high.u64 & 0x80000000 : vector_3.high.u64);
-                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v34 & 0x7f800000) == 0 ? v34 & 0x80000000 : v34 & 0xffffffff) }).value - ((union { uint32_t bits; float value; }){ .bits = ((vector_3.high.u64 & 0x7f800000) == 0 ? vector_3.high.u64 & 0x80000000 : vector_3.high.u64 & 0xffffffff) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
-                    t5 = ((union { uint32_t bits; float value; }){ .bits = v34 >> 32 }).value;
-                    t6 = ((union { uint32_t bits; float value; }){ .bits = vector_3.high.u64 >> 32 }).value;
-                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
-                    t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
-                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value - ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits) }).value;
-                    uint64_t v40 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - t9 }).bits)) << 32;
-                    *(uint64_t *)(v25) = v39 << 32 | v39 >> 32;
-                    *(uint64_t *)((v25 + 8) & 0xffffffff) = v40 << 32 | v40 >> 32;
+                    uint64_t v29 = *(uint64_t *)(v25) << 32 | *(uint64_t *)(v25) >> 32;
+                    uint64_t t1 = (v25 + 8) & 0xffffffff;
+                    uint64_t v30 = *(uint64_t *)((uint32_t)t1) << 32 | *(uint64_t *)((uint32_t)t1) >> 32;
                     v25 = (v25 + 16) & 0xffffffff;
-                    if (v26 == 0) break;
+                    v43 -= 4;
+                    t1 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v29 & 0x7f800000) == 0 ? v29 & 0x80000000 : v29 & 0xffffffff) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value }).bits;
+                    uint32_t t2 = ((v29 & 0x7f800000) == 0 ? v29 & 0x80000000 : v29);
+                    uint32_t t3 = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64);
+                    float t4 = ((union { uint32_t bits; float value; }){ .bits = ((t1 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits) }).value;
+                    float t5 = ((union { uint32_t bits; float value; }){ .bits = v29 >> 32 }).value;
+                    uint32_t t6 = vector.low.u64 >> 32;
+                    uint64_t t7 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits;
+                    float t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
+                    uint32_t t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
+                    float t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value) }).bits) }).value;
+                    uint64_t v44 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits)) | (isunordered(t10, t10) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value) }).bits)) << 32;
+                    t1 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v30 & 0x7f800000) == 0 ? v30 & 0x80000000 : v30 & 0xffffffff) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64 & 0xffffffff) }).value }).bits;
+                    t2 = ((v30 & 0x7f800000) == 0 ? v30 & 0x80000000 : v30);
+                    t3 = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64);
+                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((t1 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits) }).value;
+                    t5 = ((union { uint32_t bits; float value; }){ .bits = v30 >> 32 }).value;
+                    t6 = vector.high.u64 >> 32;
+                    t7 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits;
+                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
+                    t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
+                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value) }).bits) }).value;
+                    uint64_t v45 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits)) | (isunordered(t10, t10) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value) }).bits)) << 32;
+                    uint64_t v33 = *(uint64_t *)(v26) << 32 | *(uint64_t *)(v26) >> 32;
+                    t1 = (v26 + 8) & 0xffffffff;
+                    uint64_t v34 = *(uint64_t *)((uint32_t)t1) << 32 | *(uint64_t *)((uint32_t)t1) >> 32;
+                    v26 = (v26 + 16) & 0xffffffff;
+                    t1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v44 & 0x7f800000) == 0 ? v44 & 0x80000000 : v44 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((v33 & 0x7f800000) == 0 ? v33 & 0x80000000 : v33 & 0xffffffff) }).value }).bits;
+                    t2 = ((v44 & 0x7f800000) == 0 ? v44 & 0x80000000 : v44);
+                    t3 = ((v33 & 0x7f800000) == 0 ? v33 & 0x80000000 : v33);
+                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((t1 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
+                    t5 = ((union { uint32_t bits; float value; }){ .bits = v44 >> 32 }).value;
+                    t6 = v33 >> 32;
+                    t7 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value + ((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits;
+                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
+                    t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
+                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits) }).value;
+                    uint64_t v46 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits)) << 32;
+                    t1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v45 & 0x7f800000) == 0 ? v45 & 0x80000000 : v45 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((v34 & 0x7f800000) == 0 ? v34 & 0x80000000 : v34 & 0xffffffff) }).value }).bits;
+                    t2 = ((v45 & 0x7f800000) == 0 ? v45 & 0x80000000 : v45);
+                    t3 = ((v34 & 0x7f800000) == 0 ? v34 & 0x80000000 : v34);
+                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((t1 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
+                    t5 = ((union { uint32_t bits; float value; }){ .bits = v45 >> 32 }).value;
+                    t6 = v34 >> 32;
+                    t7 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value + ((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits;
+                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
+                    t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
+                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits) }).value;
+                    uint64_t v47 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits)) << 32;
+                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v27), .high.u64 = *(uint64_t *)((v27 + 8) & 0xffffffff) };
+                    struct vlk_vector vector_3 = { .low.u32 = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32, .high.u32 = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32 };
+                    t1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v46 & 0x7f800000) == 0 ? v46 & 0x80000000 : v46 & 0xffffffff) }).value - ((union { uint32_t bits; float value; }){ .bits = ((vector_3.low.u32 & 0x7f800000) == 0 ? vector_3.low.u32 & 0x80000000 : vector_2.low.u64 >> 32) }).value }).bits;
+                    t2 = ((v46 & 0x7f800000) == 0 ? v46 & 0x80000000 : v46);
+                    t3 = ((vector_3.low.u32 & 0x7f800000) == 0 ? vector_3.low.u32 & 0x80000000 : vector_2.low.u64 >> 32);
+                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((t1 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
+                    t5 = ((union { uint32_t bits; float value; }){ .bits = v46 >> 32 }).value;
+                    t6 = vector_2.low.u64;
+                    t7 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value - ((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits;
+                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
+                    t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
+                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits) }).value;
+                    uint64_t v50 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits)) << 32;
+                    t1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v47 & 0x7f800000) == 0 ? v47 & 0x80000000 : v47 & 0xffffffff) }).value - ((union { uint32_t bits; float value; }){ .bits = ((vector_3.high.u32 & 0x7f800000) == 0 ? vector_3.high.u32 & 0x80000000 : vector_2.high.u64 >> 32) }).value }).bits;
+                    t2 = ((v47 & 0x7f800000) == 0 ? v47 & 0x80000000 : v47);
+                    t3 = ((vector_3.high.u32 & 0x7f800000) == 0 ? vector_3.high.u32 & 0x80000000 : vector_2.high.u64 >> 32);
+                    t4 = ((union { uint32_t bits; float value; }){ .bits = ((t1 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits) }).value;
+                    t5 = ((union { uint32_t bits; float value; }){ .bits = v47 >> 32 }).value;
+                    t6 = vector_2.high.u64;
+                    t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
+                    t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
+                    t10 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value - ((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits) }).value;
+                    uint64_t v51 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits)) << 32;
+                    *(uint64_t *)(v27) = v50 << 32 | v50 >> 32;
+                    *(uint64_t *)((v27 + 8) & 0xffffffff) = v51 << 32 | v51 >> 32;
+                    v27 = (v27 + 16) & 0xffffffff;
+                    if (v43 == 0) break;
                 }
-                if (a3 == v1) {
-                    return 0;
+                if (n == v1) {
+                    return;
                 }
             }
         }
-        v13 = a1 + (v1 << 2);
-        v14 = a2 + (v1 << 2);
-        v15 = a0 + (v1 << 2);
-        uint32_t v16 = a3 - v1;
+        v13 = (uint32_t)(uintptr_t)a + ((uint64_t)v1 << 2);
+        v14 = (uint32_t)(uintptr_t)b + ((uint64_t)v1 << 2);
+        v15 = (uint32_t)(uintptr_t)out + ((uint64_t)v1 << 2);
+        uint32_t v16 = n - v1;
         while (true) {
-            float v17 = ((union { uint32_t bits; float value; }){ .bits = v8 & 0xffffffff00000000 | *(uint32_t *)(v13) }).value;
-            v13 = (v13 + 4) & 0xffffffff;
+            float v17 = *(float *)((uint32_t)v13);
+            v13 = (uint64_t)(uint32_t)v13 + 4;
             --v16;
-            float v18 = ((union { uint32_t bits; float value; }){ .bits = v10 & 0xffffffff00000000 | *(uint32_t *)(v14) }).value;
-            v14 = (v14 + 4) & 0xffffffff;
-            float v19 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v17 }).bits & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = v17 * ((union { uint32_t bits; float value; }){ .bits = v5 }).value }).bits }).value;
-            float v20 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v19 }).bits & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = v19 + v18 }).bits }).value;
-            v10 = ((union { float value; uint32_t bits; }){ .value = v18 }).bits & 0xffffffff00000000 | *(uint32_t *)(v15);
-            v8 = ((union { float value; uint32_t bits; }){ .value = v20 }).bits & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = v20 - ((union { uint32_t bits; float value; }){ .bits = v10 }).value }).bits;
-            *(uint32_t *)(v15) = v8;
-            v15 = (v15 + 4) & 0xffffffff;
+            float v18 = *(float *)((uint32_t)v14);
+            v14 = (uint64_t)(uint32_t)v14 + 4;
+            float v52 = v17 * k + v18;
+            float v53 = *(float *)((uint32_t)v15);
+            *(uint32_t *)((uint32_t)v15) = ((union { float value; uint32_t bits; }){ .value = v52 - v53 }).bits;
+            v15 = (uint64_t)(uint32_t)v15 + 4;
             if (v16 == 0) break;
         }
-        return 0;
+        return;
     }
-    return 0;
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3)
+void (float * out, float * a, float * b, float k, int n)
 -- references
 
 -- ir
 fn saxpy @ 0x21500 (size 200)
   blk0 @ 0x21500:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
     brif ge r3, #0x1 -> 0x21506
   blk1 @ 0x21505:
     ret #0x0
@@ -6245,112 +6235,116 @@ fn saxpy @ 0x21500 (size 200)
   blk15 @ 0x2154f:
     br 0x21586
   blk16 @ 0x21550:
-    v13 = ((r1 + (v1 << #0x2)) & #0xffffffff)
-    v14 = ((r2 + (v1 << #0x2)) & #0xffffffff)
-    v15 = ((r0 + (v1 << #0x2)) & #0xffffffff)
-    v16 = ((r3 - v1) & #0xffffffff)
+    v13 = (r1 + (v1 << #0x2))
+    v14 = (r2 + (v1 << #0x2))
+    v15 = (r0 + (v1 << #0x2))
+    v16 = (r3 - v1)
   blk17 @ 0x21560:
-    v17 = ((d1 & #0xffffffff00000000) | load32(v13))
-    v13 = ((v13 + #0x4) & #0xffffffff)
-    v16 = ((v16 - #0x1) & #0xffffffff)
-    v18 = ((d2 & #0xffffffff00000000) | load32(v14))
-    v14 = ((v14 + #0x4) & #0xffffffff)
-    v19 = ((v17 & #0xffffffff00000000) | fmul.s((v17 & #0xffffffff), (d0 & #0xffffffff)))
-    v20 = ((v19 & #0xffffffff00000000) | fadd.s((v19 & #0xffffffff), (v18 & #0xffffffff)))
-    d2 = ((v18 & #0xffffffff00000000) | load32(v15))
-    d1 = ((v20 & #0xffffffff00000000) | fsub.s((v20 & #0xffffffff), (d2 & #0xffffffff)))
-    store32(d1, v15)
-    v15 = ((v15 + #0x4) & #0xffffffff)
+    v17 = load32(v13)
+    v13 = (v13 + #0x4)
+    v16 = (v16 - #0x1)
+    v18 = load32(v14)
+    v14 = (v14 + #0x4)
+    v17 = fadd.s(fmul.s((v17 & #0xffffffff), d0), (v18 & #0xffffffff))
+    v18 = load32(v15)
+    store32(fsub.s((v17 & #0xffffffff), (v18 & #0xffffffff)), v15)
+    v15 = (v15 + #0x4)
     brif eq v16, #0x0 -> 0x21580
   blk18 @ 0x2157f:
     br 0x21560
   blk19 @ 0x21580:
     ret #0x0
   blk20 @ 0x21586:
-    v21 = ((d0 & #0xffffffff) * #0x100000001)
-    v22 = ((d0 & #0xffffffff) * #0x100000001)
+    v23 = (d0 * #0x100000001)
+    v24 = (d0 * #0x100000001)
+    v25 = r1
+    v26 = r2
+    v27 = r0
     v1 = (r3 & #0x7ffffffc)
-    v23 = r1
-    v24 = r2
-    v25 = r0
-    v26 = v1
+    v7 = v1
   blk21 @ 0x2159e:
-    v27 = (((load64(v23) & #0xffffffff) << #0x20) | (load64(v23) >> #0x20))
-    t1 = ((v23 + #0x8) & #0xffffffff)
-    v28 = (((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20))
-    v23 = ((v23 + #0x10) & #0xffffffff)
-    v26 = ((v26 - #0x4) & #0xffffffff)
-    t2 = select eq (v27 & #0x7f800000), #0x0 ? (v27 & #0x80000000), (v27 & #0xffffffff)
-    t3 = select eq (v21 & #0x7f800000), #0x0 ? (v21 & #0x80000000), (v21 & #0xffffffff)
-    t4 = select cc (fmul.d(f.stof.d(select eq (v27 & #0x7f800000), #0x0 ? (v27 & #0x80000000), (v27 & #0xffffffff)), f.stof.d(select eq (v21 & #0x7f800000), #0x0 ? (v21 & #0x80000000), (v21 & #0xffffffff))) & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t2), f.stof.d(t3)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t2), f.stof.d(t3)))
-    t5 = (v27 >> #0x20)
-    t6 = (v21 >> #0x20)
+    v29 = (((load64(v25) & #0xffffffff) << #0x20) | (load64(v25) >> #0x20))
+    t1 = ((v25 + #0x8) & #0xffffffff)
+    v30 = (((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20))
+    v25 = ((v25 + #0x10) & #0xffffffff)
+    v7 = ((v7 - #0x4) & #0xffffffff)
+    t1 = fmul.d(f.stof.d(select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff)), f.stof.d(select eq (v23 & #0x7f800000), #0x0 ? (v23 & #0x80000000), (v23 & #0xffffffff)))
+    t2 = select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff)
+    t3 = select eq (v23 & #0x7f800000), #0x0 ? (v23 & #0x80000000), (v23 & #0xffffffff)
+    t4 = select cc (t1 & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t2), f.stof.d(t3)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t2), f.stof.d(t3)))
+    t5 = (v29 >> #0x20)
+    t6 = (v23 >> #0x20)
     t7 = fmul.d(f.stof.d(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5), f.stof.d(select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6))
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select cc (t7 & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t8), f.stof.d(t9)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t8), f.stof.d(t9)))
     v29 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select cc (fmul.d(f.stof.d(t2), f.stof.d(t3)) & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t2), f.stof.d(t3)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t2), f.stof.d(t3))) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select cc (fmul.d(f.stof.d(t8), f.stof.d(t9)) & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t8), f.stof.d(t9)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t8), f.stof.d(t9))) << #0x20))
-    t2 = select eq (v28 & #0x7f800000), #0x0 ? (v28 & #0x80000000), (v28 & #0xffffffff)
-    t3 = select eq (v22 & #0x7f800000), #0x0 ? (v22 & #0x80000000), (v22 & #0xffffffff)
-    t4 = select cc (fmul.d(f.stof.d(select eq (v28 & #0x7f800000), #0x0 ? (v28 & #0x80000000), (v28 & #0xffffffff)), f.stof.d(select eq (v22 & #0x7f800000), #0x0 ? (v22 & #0x80000000), (v22 & #0xffffffff))) & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t2), f.stof.d(t3)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t2), f.stof.d(t3)))
-    t5 = (v28 >> #0x20)
-    t6 = (v22 >> #0x20)
+    t1 = fmul.d(f.stof.d(select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff)), f.stof.d(select eq (v24 & #0x7f800000), #0x0 ? (v24 & #0x80000000), (v24 & #0xffffffff)))
+    t2 = select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff)
+    t3 = select eq (v24 & #0x7f800000), #0x0 ? (v24 & #0x80000000), (v24 & #0xffffffff)
+    t4 = select cc (t1 & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t2), f.stof.d(t3)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t2), f.stof.d(t3)))
+    t5 = (v30 >> #0x20)
+    t6 = (v24 >> #0x20)
     t7 = fmul.d(f.stof.d(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5), f.stof.d(select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6))
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select cc (t7 & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t8), f.stof.d(t9)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t8), f.stof.d(t9)))
     v30 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select cc (fmul.d(f.stof.d(t2), f.stof.d(t3)) & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t2), f.stof.d(t3)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t2), f.stof.d(t3))) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select cc (fmul.d(f.stof.d(t8), f.stof.d(t9)) & #0x7fffffffffffffff), #0x3810000000000000 ? ((fmul.d(f.stof.d(t8), f.stof.d(t9)) >> #0x20) & #0x80000000), f.dtof.s(fmul.d(f.stof.d(t8), f.stof.d(t9))) << #0x20))
-    v31 = (((load64(v24) & #0xffffffff) << #0x20) | (load64(v24) >> #0x20))
-    t1 = ((v24 + #0x8) & #0xffffffff)
-    v32 = (((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20))
-    v24 = ((v24 + #0x10) & #0xffffffff)
+    v33 = (((load64(v26) & #0xffffffff) << #0x20) | (load64(v26) >> #0x20))
+    t1 = ((v26 + #0x8) & #0xffffffff)
+    v34 = (((load64(t1) & #0xffffffff) << #0x20) | (load64(t1) >> #0x20))
+    v26 = ((v26 + #0x10) & #0xffffffff)
+    t1 = fadd.s(select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff), select eq (v33 & #0x7f800000), #0x0 ? (v33 & #0x80000000), (v33 & #0xffffffff))
     t2 = select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff)
-    t3 = select eq (v31 & #0x7f800000), #0x0 ? (v31 & #0x80000000), (v31 & #0xffffffff)
-    t4 = select eq (fadd.s(select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff), select eq (v31 & #0x7f800000), #0x0 ? (v31 & #0x80000000), (v31 & #0xffffffff)) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3)
+    t3 = select eq (v33 & #0x7f800000), #0x0 ? (v33 & #0x80000000), (v33 & #0xffffffff)
+    t4 = select eq (t1 & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3)
     t5 = (v29 >> #0x20)
-    t6 = (v31 >> #0x20)
+    t6 = (v33 >> #0x20)
     t7 = fadd.s(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5, select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6)
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select eq (t7 & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9)
-    v33 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
+    v29 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
+    t1 = fadd.s(select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff), select eq (v34 & #0x7f800000), #0x0 ? (v34 & #0x80000000), (v34 & #0xffffffff))
     t2 = select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff)
-    t3 = select eq (v32 & #0x7f800000), #0x0 ? (v32 & #0x80000000), (v32 & #0xffffffff)
-    t4 = select eq (fadd.s(select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff), select eq (v32 & #0x7f800000), #0x0 ? (v32 & #0x80000000), (v32 & #0xffffffff)) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3)
+    t3 = select eq (v34 & #0x7f800000), #0x0 ? (v34 & #0x80000000), (v34 & #0xffffffff)
+    t4 = select eq (t1 & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3)
     t5 = (v30 >> #0x20)
-    t6 = (v32 >> #0x20)
+    t6 = (v34 >> #0x20)
     t7 = fadd.s(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5, select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6)
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select eq (t7 & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9)
-    v34 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
-    v35 = load64(v25)
-    v36 = load64(((v25 + #0x8) & #0xffffffff))
-    v37 = (((v35 & #0xffffffff) << #0x20) | (v35 >> #0x20))
-    v38 = (((v36 & #0xffffffff) << #0x20) | (v36 >> #0x20))
-    t2 = select eq (v33 & #0x7f800000), #0x0 ? (v33 & #0x80000000), (v33 & #0xffffffff)
-    t3 = select eq (v37 & #0x7f800000), #0x0 ? (v37 & #0x80000000), (v37 & #0xffffffff)
-    t4 = select eq (fsub.s(select eq (v33 & #0x7f800000), #0x0 ? (v33 & #0x80000000), (v33 & #0xffffffff), select eq (v37 & #0x7f800000), #0x0 ? (v37 & #0x80000000), (v37 & #0xffffffff)) & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3)
-    t5 = (v33 >> #0x20)
-    t6 = (v37 >> #0x20)
+    v30 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
+    v33 = load64(v27)
+    v34 = load64(((v27 + #0x8) & #0xffffffff))
+    v39 = (((v33 & #0xffffffff) << #0x20) | (v33 >> #0x20))
+    v40 = (((v34 & #0xffffffff) << #0x20) | (v34 >> #0x20))
+    t1 = fsub.s(select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff), select eq (v39 & #0x7f800000), #0x0 ? (v39 & #0x80000000), (v33 >> #0x20))
+    t2 = select eq (v29 & #0x7f800000), #0x0 ? (v29 & #0x80000000), (v29 & #0xffffffff)
+    t3 = select eq (v39 & #0x7f800000), #0x0 ? (v39 & #0x80000000), (v33 >> #0x20)
+    t4 = select eq (t1 & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3)
+    t5 = (v29 >> #0x20)
+    t6 = (v33 & #0xffffffff)
     t7 = fsub.s(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5, select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6)
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select eq (t7 & #0x7f800000), #0x0 ? (fsub.s(t8, t9) & #0x80000000), fsub.s(t8, t9)
-    v39 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fsub.s(t2, t3) & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fsub.s(t8, t9) & #0x7f800000), #0x0 ? (fsub.s(t8, t9) & #0x80000000), fsub.s(t8, t9) << #0x20))
-    t2 = select eq (v34 & #0x7f800000), #0x0 ? (v34 & #0x80000000), (v34 & #0xffffffff)
-    t3 = select eq (v38 & #0x7f800000), #0x0 ? (v38 & #0x80000000), (v38 & #0xffffffff)
-    t4 = select eq (fsub.s(select eq (v34 & #0x7f800000), #0x0 ? (v34 & #0x80000000), (v34 & #0xffffffff), select eq (v38 & #0x7f800000), #0x0 ? (v38 & #0x80000000), (v38 & #0xffffffff)) & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3)
-    t5 = (v34 >> #0x20)
-    t6 = (v38 >> #0x20)
+    v29 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fsub.s(t2, t3) & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fsub.s(t8, t9) & #0x7f800000), #0x0 ? (fsub.s(t8, t9) & #0x80000000), fsub.s(t8, t9) << #0x20))
+    t1 = fsub.s(select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff), select eq (v40 & #0x7f800000), #0x0 ? (v40 & #0x80000000), (v34 >> #0x20))
+    t2 = select eq (v30 & #0x7f800000), #0x0 ? (v30 & #0x80000000), (v30 & #0xffffffff)
+    t3 = select eq (v40 & #0x7f800000), #0x0 ? (v40 & #0x80000000), (v34 >> #0x20)
+    t4 = select eq (t1 & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3)
+    t5 = (v30 >> #0x20)
+    t6 = (v34 & #0xffffffff)
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select eq (fsub.s(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5, select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6) & #0x7f800000), #0x0 ? (fsub.s(t8, t9) & #0x80000000), fsub.s(t8, t9)
-    v40 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fsub.s(t2, t3) & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fsub.s(t8, t9) & #0x7f800000), #0x0 ? (fsub.s(t8, t9) & #0x80000000), fsub.s(t8, t9) << #0x20))
-    store64((((v39 & #0xffffffff) << #0x20) | (v39 >> #0x20)), v25)
-    store64((((v40 & #0xffffffff) << #0x20) | (v40 >> #0x20)), ((v25 + #0x8) & #0xffffffff))
-    v25 = ((v25 + #0x10) & #0xffffffff)
-    brif eq v26, #0x0 -> 0x215c2
+    v30 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fsub.s(t2, t3) & #0x7f800000), #0x0 ? (fsub.s(t2, t3) & #0x80000000), fsub.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fsub.s(t8, t9) & #0x7f800000), #0x0 ? (fsub.s(t8, t9) & #0x80000000), fsub.s(t8, t9) << #0x20))
+    store64((((v29 & #0xffffffff) << #0x20) | (v29 >> #0x20)), v27)
+    store64((((v30 & #0xffffffff) << #0x20) | (v30 >> #0x20)), ((v27 + #0x8) & #0xffffffff))
+    v27 = ((v27 + #0x10) & #0xffffffff)
+    brif eq v7, #0x0 -> 0x215c2
   blk22 @ 0x215c1:
     br 0x2159e
   blk23 @ 0x215c2:
@@ -6360,7 +6354,7 @@ fn saxpy @ 0x21500 (size 200)
   blk25 @ 0x215c6:
     br 0x21580
 -- card
-{"addr":"0x21500","approxTokens":240,"blocks":26,"hardReasons":[],"name":"saxpy","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":200,"unsupported":1}
+{"addr":"0x21500","approxTokens":240,"blocks":26,"hardReasons":[],"name":"saxpy","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":200,"unsupported":0}
 
 == 0x215c8 float_max
 -- decompile
@@ -6679,9 +6673,8 @@ fn float_abs @ 0x21646 (size 96)
 == 0x216a8 float_sum
 -- decompile
 /* vlk pseudo-C: float_sum @ 0x216a8 */
-float float_sum(uint32_t a0, int32_t a1) {
+float float_sum(float *a, int n) {
     uint64_t v3;
-    uint64_t v13;
     uint32_t t2;
     uint32_t t3;
     float t4;
@@ -6690,24 +6683,25 @@ float float_sum(uint32_t a0, int32_t a1) {
     float t8;
     float t9;
     float t10;
-    float v1;
+    uint64_t v1;
     uint32_t v2;
+    uintptr_t v6;
+    uintptr_t v11;
 
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    if (a1 >= 1) {
-        if ((uint32_t)a1 < 4) {
-            v1 = ((union { uint32_t bits; float value; }){ .bits = v3 & 0xffffffff00000000 }).value;
+    if (n >= 1) {
+        if ((uint32_t)n < 4) {
+            v1 = v3 & 0xffffffff00000000;
             v2 = 0;
         } else {
             struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-            v2 = a1 & 0x7ffffffc;
-            float v6 = ((union { uint32_t bits; float value; }){ .bits = a0 }).value;
+            v6 = (uint32_t)(uintptr_t)a;
+            v2 = n & 0x7ffffffc;
             uint32_t v7 = v2;
             while (true) {
-                uint64_t v8 = *(uint64_t *)(((union { float value; uint32_t bits; }){ .value = v6 }).bits) << 32 | *(uint64_t *)(((union { float value; uint32_t bits; }){ .value = v6 }).bits) >> 32;
-                float t1 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v6 }).bits + 8 }).value;
+                uint64_t v8 = *(uint64_t *)(v6) << 32 | *(uint64_t *)(v6) >> 32;
+                float t1 = ((union { uint32_t bits; float value; }){ .bits = (v6 + 8) & 0xffffffff }).value;
                 uint64_t v9 = *(uint64_t *)(((union { float value; uint32_t bits; }){ .value = t1 }).bits) << 32 | *(uint64_t *)(((union { float value; uint32_t bits; }){ .value = t1 }).bits) >> 32;
-                v6 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v6 }).bits + 16 }).value;
+                v6 = (v6 + 16) & 0xffffffff;
                 v7 -= 4;
                 t1 = ((union { uint32_t bits; float value; }){ .bits = ((v8 & 0x7f800000) == 0 ? v8 & 0x80000000 : v8 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value;
                 t2 = ((v8 & 0x7f800000) == 0 ? v8 & 0x80000000 : v8);
@@ -6740,33 +6734,32 @@ float float_sum(uint32_t a0, int32_t a1) {
             t8 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
             t9 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value;
             t10 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value + ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t6 }).bits) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits) }).value;
-            uint64_t v10 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits)) << 32;
-            v1 = ((union { uint32_t bits; float value; }){ .bits = v10 & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = v10 }).value + ((union { uint32_t bits; float value; }){ .bits = v10 >> 32 }).value }).bits }).value;
-            if (a1 == v2) {
-                return ((union { uint32_t bits; float value; }){ .bits = a0 }).value;
+            v1 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + t9 }).bits)) << 32;
+            v1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = v1 }).value + ((union { uint32_t bits; float value; }){ .bits = v1 >> 32 }).value }).bits;
+            if (n == v2) {
+                return ((union { uint32_t bits; float value; }){ .bits = (uint32_t)v1 }).value;
             }
         }
-        float v11 = ((union { uint32_t bits; float value; }){ .bits = a0 + (v2 << 2) }).value;
-        uint32_t v12 = a1 - v2;
+        v11 = (uint32_t)(uintptr_t)a + ((uint64_t)v2 << 2);
+        uint32_t v12 = n - v2;
         while (true) {
-            v13 = v13 & 0xffffffff00000000 | *(uint32_t *)(((union { float value; uint32_t bits; }){ .value = v11 }).bits);
-            v11 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v11 }).bits + 4 }).value;
+            float v13 = *(float *)((uint32_t)v11);
+            v11 = (uint64_t)(uint32_t)v11 + 4;
             --v12;
-            v1 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v1 }).bits & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = v13 }).value + v1 }).bits }).value;
+            v1 = ((union { float value; uint32_t bits; }){ .value = v13 + ((union { uint32_t bits; float value; }){ .bits = v1 }).value }).bits;
             if (v12 == 0) break;
         }
-        return v11;
+        return ((union { uint32_t bits; float value; }){ .bits = (uint32_t)v1 }).value;
     }
-    return ((union { uint32_t bits; float value; }){ .bits = a0 }).value;
+    return 0.0f;
 }
 -- signature
-float (uint32_t a0, int32_t a1)
+float (float * a, int n)
 -- references
 
 -- ir
 fn float_sum @ 0x216a8 (size 96)
   blk0 @ 0x216a8:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
     brif ge r1, #0x1 -> 0x216ac
   blk1 @ 0x216ab:
     br 0x216ba
@@ -6779,12 +6772,12 @@ fn float_sum @ 0x216a8 (size 96)
     v2 = #0x0
     br 0x216ee
   blk5 @ 0x216ba:
-    ret r0
+    ret #0x0
   blk6 @ 0x216c0:
     v4 = #0x0
     v5 = #0x0
-    v2 = (r1 & #0x7ffffffc)
     v6 = r0
+    v2 = (r1 & #0x7ffffffc)
     v7 = v2
   blk7 @ 0x216d4:
     v8 = (((load64(v6) & #0xffffffff) << #0x20) | (load64(v6) >> #0x20))
@@ -6825,26 +6818,26 @@ fn float_sum @ 0x216a8 (size 96)
     t8 = select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5
     t9 = select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6
     t10 = select eq (fadd.s(select eq (t5 & #0x7f800000), #0x0 ? (t5 & #0x80000000), t5, select eq (t6 & #0x7f800000), #0x0 ? (t6 & #0x80000000), t6) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9)
-    v10 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
-    v1 = ((v10 & #0xffffffff00000000) | fadd.s((v10 & #0xffffffff), (v10 >> #0x20)))
+    v1 = (select ne funord.s(t4, t4), #0x0 ? #0x7fc00000, select eq (fadd.s(t2, t3) & #0x7f800000), #0x0 ? (fadd.s(t2, t3) & #0x80000000), fadd.s(t2, t3) | (select ne funord.s(t10, t10), #0x0 ? #0x7fc00000, select eq (fadd.s(t8, t9) & #0x7f800000), #0x0 ? (fadd.s(t8, t9) & #0x80000000), fadd.s(t8, t9) << #0x20))
+    v1 = fadd.s((v1 & #0xffffffff), (v1 >> #0x20))
     brif ne r1, v2 -> 0x216ee
   blk10 @ 0x216ed:
-    ret r0
+    ret v1
   blk11 @ 0x216ee:
-    v11 = ((r0 + (v2 << #0x2)) & #0xffffffff)
-    v12 = ((r1 - v2) & #0xffffffff)
+    v11 = (r0 + (v2 << #0x2))
+    v12 = (r1 - v2)
   blk12 @ 0x216f6:
-    d1 = ((d1 & #0xffffffff00000000) | load32(v11))
-    v11 = ((v11 + #0x4) & #0xffffffff)
-    v12 = ((v12 - #0x1) & #0xffffffff)
-    v1 = ((v1 & #0xffffffff00000000) | fadd.s((d1 & #0xffffffff), (v1 & #0xffffffff)))
+    v13 = load32(v11)
+    v11 = (v11 + #0x4)
+    v12 = (v12 - #0x1)
+    v1 = fadd.s((v13 & #0xffffffff), (v1 & #0xffffffff))
     brif eq v12, #0x0 -> 0x21702
   blk13 @ 0x21701:
     br 0x216f6
   blk14 @ 0x21702:
-    ret v11
+    ret v1
 -- card
-{"addr":"0x216a8","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":1}
+{"addr":"0x216a8","approxTokens":240,"blocks":15,"hardReasons":[],"name":"float_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}
 
 == 0x21708 float_equal
 -- decompile
@@ -6875,11 +6868,11 @@ void float_equal(int *out, float *a, float *b, int n) {
                 v5 -= 4;
                 uint64_t v8 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                uint64_t v9 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                uint32_t v9 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 vector.low.u64 = (int64_t)((uint64_t)(((union { uint32_t bits; float value; }){ .bits = ((v8 & 0x7f800000) == 0 ? v8 & 0x80000000 : v8 & 0xffffffff) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value) * 0xffffffff) | (uint64_t)((((union { uint32_t bits; float value; }){ .bits = ((v8 >> 32 & 0x7f800000) == 0 ? v8 >> 32 & 0x80000000 : v8 >> 32) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 >> 32 & 0x7f800000) == 0 ? vector.low.u64 >> 32 & 0x80000000 : vector.low.u64 >> 32) }).value) * 0xffffffff) << 32;
                 uint32_t t2 = vector.high.u64 >> 32;
-                vector.high.u64 = (int64_t)((uint64_t)(((union { uint32_t bits; float value; }){ .bits = ((v9 & 0x7f800000) == 0 ? v9 & 0x80000000 : v9 & 0xffffffff) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64 & 0xffffffff) }).value) * 0xffffffff) | (uint64_t)((((union { uint32_t bits; float value; }){ .bits = ((v9 >> 32 & 0x7f800000) == 0 ? v9 >> 32 & 0x80000000 : v9 >> 32) }).value == ((union { uint32_t bits; float value; }){ .bits = ((t2 & 0x7f800000) == 0 ? t2 & 0x80000000 : t2) }).value) * 0xffffffff) << 32;
+                vector.high.u64 = (int64_t)((uint64_t)(((union { uint32_t bits; float value; }){ .bits = ((v9 & 0x7f800000) == 0 ? v9 & 0x80000000 : *(uint64_t *)(t1) >> 32) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64 & 0xffffffff) }).value) * 0xffffffff) | (uint64_t)((((union { uint32_t bits; float value; }){ .bits = ((*(uint64_t *)(t1) & 0x7f800000) == 0 ? *(uint64_t *)(t1) & 0x80000000 : *(uint64_t *)(t1) & 0xffffffff) }).value == ((union { uint32_t bits; float value; }){ .bits = ((t2 & 0x7f800000) == 0 ? t2 & 0x80000000 : t2) }).value) * 0xffffffff) << 32;
                 vector.low.u64 &= 0x100000001;
                 vector.high.u64 &= 0x100000001;
                 *(uint64_t *)(v4) = vector.low.u64 << 32 | vector.low.u64 >> 32;
@@ -6946,7 +6939,7 @@ fn float_equal @ 0x21708 (size 120)
     v2 = ((v2 + #0x10) & #0xffffffff)
     v6 = ((feq.s(select eq (v8 & #0x7f800000), #0x0 ? (v8 & #0x80000000), (v8 & #0xffffffff), select eq (v6 & #0x7f800000), #0x0 ? (v6 & #0x80000000), (v6 & #0xffffffff)) * #0xffffffff) | ((feq.s(select eq ((v8 >> #0x20) & #0x7f800000), #0x0 ? ((v8 >> #0x20) & #0x80000000), (v8 >> #0x20), select eq ((v6 >> #0x20) & #0x7f800000), #0x0 ? ((v6 >> #0x20) & #0x80000000), (v6 >> #0x20)) * #0xffffffff) << #0x20))
     t2 = (v7 >> #0x20)
-    v7 = ((feq.s(select eq (v9 & #0x7f800000), #0x0 ? (v9 & #0x80000000), (v9 & #0xffffffff), select eq (v7 & #0x7f800000), #0x0 ? (v7 & #0x80000000), (v7 & #0xffffffff)) * #0xffffffff) | ((feq.s(select eq ((v9 >> #0x20) & #0x7f800000), #0x0 ? ((v9 >> #0x20) & #0x80000000), (v9 >> #0x20), select eq (t2 & #0x7f800000), #0x0 ? (t2 & #0x80000000), t2) * #0xffffffff) << #0x20))
+    v7 = ((feq.s(select eq (v9 & #0x7f800000), #0x0 ? (v9 & #0x80000000), (load64(t1) >> #0x20), select eq (v7 & #0x7f800000), #0x0 ? (v7 & #0x80000000), (v7 & #0xffffffff)) * #0xffffffff) | ((feq.s(select eq (load64(t1) & #0x7f800000), #0x0 ? (load64(t1) & #0x80000000), (load64(t1) & #0xffffffff), select eq (t2 & #0x7f800000), #0x0 ? (t2 & #0x80000000), t2) * #0xffffffff) << #0x20))
     v6 = (v6 & #0x100000001)
     v7 = (v7 & #0x100000001)
     store64((((v6 & #0xffffffff) << #0x20) | (v6 >> #0x20)), v4)
@@ -6993,12 +6986,12 @@ void copy_block(struct block *out, struct block *in) {
     uintptr_t v3;
     uintptr_t v6;
 
-    uint64_t v1 = *(uint64_t *)((uint32_t)(uintptr_t)in) << 32 | *(uint64_t *)((uint32_t)(uintptr_t)in) >> 32;
+    int32_t v1 = *(uint64_t *)((uint32_t)(uintptr_t)in) << 32 | *(uint64_t *)((uint32_t)(uintptr_t)in) >> 32;
     t1 = (uint32_t)(uintptr_t)in + 8;
     uint64_t v2 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
     v3 = (uint64_t)(uint32_t)(uintptr_t)in + 16;
     struct vlk_vector vector = { .low.s64 = *(uint64_t *)((uint32_t)v3), .high.s64 = *(uint64_t *)((v3 + 8) & 0xffffffff) };
-    *(uint64_t *)((uint32_t)(uintptr_t)out) = v1 << 32 | v1 >> 32;
+    *(uint64_t *)((uint32_t)(uintptr_t)out) = *(uint64_t *)((uint32_t)(uintptr_t)in) >> 32 << 32 | *(uint64_t *)((uint32_t)(uintptr_t)in) & 0xffffffff;
     *(uint64_t *)((uint32_t)(uintptr_t)out + 8) = v2 << 32 | v2 >> 32;
     v6 = (uint64_t)(uint32_t)(uintptr_t)out + 16;
     *(uint64_t *)((uint32_t)v6) = vector.low.s64;
@@ -7017,7 +7010,7 @@ fn copy_block @ 0x21780 (size 18)
     v3 = (r1 + #0x10)
     v4 = load64(v3)
     v5 = load64(((v3 + #0x8) & #0xffffffff))
-    store64((((v1 & #0xffffffff) << #0x20) | (v1 >> #0x20)), r0)
+    store64((((load64(r1) >> #0x20) << #0x20) | (load64(r1) & #0xffffffff)), r0)
     store64((((v2 & #0xffffffff) << #0x20) | (v2 >> #0x20)), ((r0 + #0x8) & #0xffffffff))
     v6 = (r0 + #0x10)
     store64(v4, v6)

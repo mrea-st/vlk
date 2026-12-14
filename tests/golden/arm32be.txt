@@ -26,8 +26,8 @@ arm32be/divmod_x64.arm.O0.elf: functions 18, complete lifts 18, syntax 18/18, do
 arm32be/divmod_x64.arm.O2.elf: functions 18, complete lifts 18, syntax 18/18, does not lift 0
 arm32be/divmod_x64.thumb.O0.elf: functions 18, complete lifts 18, syntax 18/18, does not lift 0
 arm32be/divmod_x64.thumb.O2.elf: functions 18, complete lifts 18, syntax 18/18, does not lift 0
-arm32be/float.arm.O0.elf: functions 5, complete lifts 0, syntax 5/5, does not lift 0
-arm32be/float.arm.O2.elf: functions 5, complete lifts 0, syntax 5/5, does not lift 0
+arm32be/float.arm.O0.elf: functions 5, complete lifts 5, syntax 5/5, does not lift 0
+arm32be/float.arm.O2.elf: functions 5, complete lifts 5, syntax 5/5, does not lift 0
 arm32be/float.thumb.O0.elf: functions 5, complete lifts 5, syntax 5/5, does not lift 0
 arm32be/float.thumb.O2.elf: functions 5, complete lifts 5, syntax 5/5, does not lift 0
 arm32be/integers.arm.O0.elf: functions 9, complete lifts 9, syntax 9/9, does not lift 0
@@ -94,5 +94,5 @@ arm32be/tail_indirect.arm.O0.elf: functions 2, complete lifts 2, syntax 2/2, doe
 arm32be/tail_indirect.arm.O2.elf: functions 2, complete lifts 2, syntax 2/2, does not lift 0
 arm32be/tail_indirect.thumb.O0.elf: functions 2, complete lifts 2, syntax 2/2, does not lift 0
 arm32be/tail_indirect.thumb.O2.elf: functions 2, complete lifts 2, syntax 2/2, does not lift 0
-arm32be/vectors.arm.O2.elf: functions 47, complete lifts 45, syntax 47/47, does not lift 0
-arm32be/vectors.thumb.O2.elf: functions 47, complete lifts 45, syntax 47/47, does not lift 0
+arm32be/vectors.arm.O2.elf: functions 47, complete lifts 47, syntax 47/47, does not lift 0
+arm32be/vectors.thumb.O2.elf: functions 47, complete lifts 47, syntax 47/47, does not lift 0

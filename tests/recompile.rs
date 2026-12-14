@@ -4076,7 +4076,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         callee_float_returns: Default::default(),
         listed_callees: Default::default(),
         callee_floats: Default::default(),
-        callee_soft_floats: Default::default(),
+        callee_float_bits: Default::default(),
         value_types: Default::default(),
         variable_registers: Default::default(),
         addr: 0,

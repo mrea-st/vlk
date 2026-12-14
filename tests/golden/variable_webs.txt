@@ -1,8 +1,8 @@
 # group: variables with unrelated webs before -> after splitting; live phi joins; fixed register bindings; variables with unknown successors
-C/C++ debug: 1210 -> 0; 5221; 0; 0
-C/C++ stripped: 398 -> 0; 2087; 0; 0
+C/C++ debug: 1218 -> 0; 5209; 0; 0
+C/C++ stripped: 394 -> 0; 2087; 0; 0
 Go: 21290 -> 0; 95297; 771; 2
-Rust: 14405 -> 0; 94582; 1091; 189
+Rust: 14404 -> 0; 94582; 1091; 189
 # alt.o | C/C++ stripped: 1 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -103,8 +103,8 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # arm32/tail_indirect.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_indirect.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_indirect.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/vectors.arm.O2.elf | C/C++ debug: 48 -> 0; 497; 0; 0
-# arm32/vectors.thumb.O2.elf | C/C++ debug: 49 -> 0; 497; 0; 0
+# arm32/vectors.arm.O2.elf | C/C++ debug: 55 -> 0; 494; 0; 0
+# arm32/vectors.thumb.O2.elf | C/C++ debug: 56 -> 0; 494; 0; 0
 # arm32be/aggregate_abi.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/aggregate_abi.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/aggregate_abi.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -201,8 +201,8 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # arm32be/tail_indirect.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_indirect.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_indirect.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/vectors.arm.O2.elf | C/C++ debug: 85 -> 0; 497; 0; 0
-# arm32be/vectors.thumb.O2.elf | C/C++ debug: 86 -> 0; 497; 0; 0
+# arm32be/vectors.arm.O2.elf | C/C++ debug: 92 -> 0; 494; 0; 0
+# arm32be/vectors.thumb.O2.elf | C/C++ debug: 93 -> 0; 494; 0; 0
 # arm64.o | C/C++ stripped: 2 -> 0; 11; 0; 0
 # arm64_debug.elf | C/C++ debug: 2 -> 0; 11; 0; 0
 # arm64_debug.o | C/C++ debug: 2 -> 0; 11; 0; 0
@@ -241,14 +241,14 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # com_i686.dll | C/C++ debug: 0 -> 0; 0; 0; 0
 # com_x86_64.dll | C/C++ debug: 0 -> 0; 0; 0; 0
 # compilers/calls.clang15.elf | C/C++ debug: 19 -> 0; 38; 0; 0
-# compilers/calls.clang16.elf | C/C++ debug: 6 -> 0; 25; 0; 0
-# compilers/calls.clang17.elf | C/C++ debug: 6 -> 0; 25; 0; 0
-# compilers/calls.clang18.elf | C/C++ debug: 5 -> 0; 25; 0; 0
-# compilers/calls.clang19.elf | C/C++ debug: 5 -> 0; 25; 0; 0
-# compilers/calls.clang20.elf | C/C++ debug: 5 -> 0; 25; 0; 0
-# compilers/calls.clang21.elf | C/C++ debug: 5 -> 0; 25; 0; 0
-# compilers/calls.clang22.elf | C/C++ debug: 5 -> 0; 25; 0; 0
-# compilers/calls.clang23.elf | C/C++ debug: 8 -> 0; 25; 0; 0
+# compilers/calls.clang16.elf | C/C++ debug: 4 -> 0; 25; 0; 0
+# compilers/calls.clang17.elf | C/C++ debug: 4 -> 0; 25; 0; 0
+# compilers/calls.clang18.elf | C/C++ debug: 3 -> 0; 25; 0; 0
+# compilers/calls.clang19.elf | C/C++ debug: 3 -> 0; 25; 0; 0
+# compilers/calls.clang20.elf | C/C++ debug: 3 -> 0; 25; 0; 0
+# compilers/calls.clang21.elf | C/C++ debug: 3 -> 0; 25; 0; 0
+# compilers/calls.clang22.elf | C/C++ debug: 3 -> 0; 25; 0; 0
+# compilers/calls.clang23.elf | C/C++ debug: 6 -> 0; 25; 0; 0
 # compilers/calls.gcc12.elf | C/C++ debug: 0 -> 0; 7; 0; 0
 # compilers/calls.gcc13.elf | C/C++ debug: 0 -> 0; 7; 0; 0
 # compilers/calls.gcc14.elf | C/C++ debug: 0 -> 0; 8; 0; 0
@@ -333,8 +333,8 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # compilers/memory.gcc14.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/memory.gcc15.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/memory.gcc16.elf | C/C++ debug: 0 -> 0; 1; 0; 0
-# compilers/rust_probe.rust1.100 | Rust: 1340 -> 0; 8422; 94; 0
-# compilers/rust_probe.rust1.66 | Rust: 923 -> 0; 7500; 91; 0
+# compilers/rust_probe.rust1.100 | Rust: 1341 -> 0; 8422; 94; 0
+# compilers/rust_probe.rust1.66 | Rust: 921 -> 0; 7500; 91; 0
 # compilers/rust_probe.rust1.75 | Rust: 1097 -> 0; 8565; 102; 0
 # compilers/rust_probe.rust1.83 | Rust: 1362 -> 0; 9223; 91; 0
 # compilers/rust_probe.rust1.92 | Rust: 1415 -> 0; 9653; 100; 0
@@ -453,12 +453,12 @@ Rust: 14405 -> 0; 94582; 1091; 189
 # metrics/calls.aarch64.O2.stripped.elf | C/C++ stripped: 2 -> 0; 20; 0; 0
 # metrics/calls.win64.O0.debug.dll | C/C++ debug: 1 -> 0; 0; 0; 0
 # metrics/calls.win64.O0.stripped.dll | C/C++ stripped: 1 -> 0; 0; 0; 0
-# metrics/calls.win64.O2.debug.dll | C/C++ debug: 12 -> 0; 30; 0; 0
-# metrics/calls.win64.O2.stripped.dll | C/C++ stripped: 12 -> 0; 31; 0; 0
+# metrics/calls.win64.O2.debug.dll | C/C++ debug: 10 -> 0; 30; 0; 0
+# metrics/calls.win64.O2.stripped.dll | C/C++ stripped: 10 -> 0; 31; 0; 0
 # metrics/calls.x86_64.O0.debug.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # metrics/calls.x86_64.O0.stripped.elf | C/C++ stripped: 2 -> 0; 0; 0; 0
-# metrics/calls.x86_64.O2.debug.elf | C/C++ debug: 5 -> 0; 25; 0; 0
-# metrics/calls.x86_64.O2.stripped.elf | C/C++ stripped: 5 -> 0; 25; 0; 0
+# metrics/calls.x86_64.O2.debug.elf | C/C++ debug: 3 -> 0; 25; 0; 0
+# metrics/calls.x86_64.O2.stripped.elf | C/C++ stripped: 3 -> 0; 25; 0; 0
 # metrics/control.aarch64.O0.debug.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # metrics/control.aarch64.O0.stripped.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
 # metrics/control.aarch64.O2.debug.elf | C/C++ debug: 1 -> 0; 23; 0; 0

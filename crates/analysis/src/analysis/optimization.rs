@@ -644,7 +644,7 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             })
             .collect();
     }
-    ir.callee_soft_floats = ir
+    ir.callee_float_bits = ir
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)

@@ -102,12 +102,18 @@ fn file_attribute(data: &[u8], little: bool, vendor: &str, wanted: u64) -> Optio
 fn find(mut attributes: &[u8], arm: bool, wanted: u64) -> Option<u64> {
     while !attributes.is_empty() {
         let tag = uleb(&mut attributes)?;
-        // Odd tags hold strings and even ones integers, except where the
-        // ARM ABI names a processor and the pair of Tag_compatibility.
+        // Odd tags hold strings and even ones integers, except for the pair
+        // of Tag_compatibility and, in the ARM ABI, the tags below it, all
+        // integers but the two naming a processor.
+        let text = if arm && tag < 32 {
+            matches!(tag, 4 | 5)
+        } else {
+            tag % 2 == 1
+        };
         if tag == 32 {
             uleb(&mut attributes)?;
             string(&mut attributes)?;
-        } else if tag % 2 == 1 || (arm && matches!(tag, 4 | 5)) {
+        } else if text {
             string(&mut attributes)?;
         } else {
             let value = uleb(&mut attributes)?;
@@ -163,6 +169,12 @@ mod tests {
         data.extend_from_slice(&section("aeabi", &attributes)[1..]);
         assert_eq!(file_attribute(&data, true, "aeabi", 28), Some(1));
         assert_eq!(file_attribute(&data, true, "aeabi", 26), None);
+        // Tag_ABI_PCS_GOT_use 1 and Tag_conformance "2.09" before it.
+        let attributes = [67, b'2', b'.', b'0', b'9', 0, 17, 1, 28, 1];
+        assert_eq!(
+            file_attribute(&section("aeabi", &attributes), true, "aeabi", 28),
+            Some(1)
+        );
         // A GNU subsection reads tag 5 as a string, as every odd tag.
         let gnu = section("gnu", &[5, b'a', 0, 4, 2]);
         assert_eq!(file_attribute(&gnu, true, "gnu", 4), Some(2));

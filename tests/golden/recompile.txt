@@ -3,14 +3,13 @@
 #   calls: 22340
 #   computes on floats or vectors: 24
 #   does not lift: 9
-#   has an unsupported instruction: 12
 #   jumps indirectly: 2
 #   reads a register that is not a parameter: 152
 #   refers to data: 977
 #   requires an external machine-state source: 16
 #   returns no integer: 820
-#   returns nothing: 1772
-#   takes an argument that is no integer: 2854
+#   returns nothing: 1776
+#   takes an argument that is no integer: 2862
 #   takes arguments on the stack: 305
 # runs left out:
 #   step limit: 181

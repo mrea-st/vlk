@@ -378,7 +378,10 @@ impl Evidence {
                 narrow: false,
             });
         };
-        let Some(locations) = super::locations(image.isa, image.float_abi, &params) else {
+        let abi = target.map_or(image.float_abi, |target| {
+            crate::lift::soft_float::float_abi_at(image, target)
+        });
+        let Some(locations) = super::locations(image.isa, abi, &params) else {
             return None;
         };
         let narrow = ret
@@ -396,6 +399,7 @@ impl Evidence {
                         .copied()
                         .unwrap_or_default(),
                 ),
+                super::Location::Float(_) => continue,
                 super::Location::Split(register, offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;

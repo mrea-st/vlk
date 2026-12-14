@@ -1156,7 +1156,9 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
         .chain([&(None, types.ret.clone())])
         .any(|(_, ty)| {
             ty.as_ref().is_some_and(|ty| {
-                crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(ty, ir.float_abi))
+                let passed = crate::lift::pairs32::passed_as(ty, ir.float_abi);
+                crate::lift::pairs32::wide(&passed)
+                    || crate::lift::pairs32::float_register(ir.isa, &passed).is_some()
             })
         })
     {

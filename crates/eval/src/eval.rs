@@ -175,6 +175,12 @@ impl<'a> Machine<'a> {
                     ir.big_endian,
                 );
                 machine.registers.insert(param.index, value);
+            } else if let Some((register, shift)) =
+                crate::eval::trials::shared_float_register(ir, param)
+                && !machine.registers.contains_key(&param.index)
+            {
+                let value = machine.register(register) >> shift & 0xffff_ffff;
+                machine.registers.insert(param.index, value);
             }
         }
         machine

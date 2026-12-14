@@ -195,6 +195,22 @@ pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Para
     }
 }
 
+/// The double register an ARM32 float parameter shares with another float,
+/// and the shift of the half it takes.
+#[must_use]
+pub fn shared_float_register(
+    ir: &vlk_ir::ir::FunctionIr,
+    param: &vlk_types::types::Param,
+) -> Option<(u16, u32)> {
+    use vlk_arch::arch::arm32::D0;
+    let first = vlk_analysis::lift::pairs32::PARAMETER_BASE + D0;
+    let single = param
+        .index
+        .checked_sub(first)
+        .filter(|single| *single < 16)?;
+    (ir.isa == Isa::Arm32).then_some((D0 + single / 2, 32 * u32::from(single % 2)))
+}
+
 /// Joins the physical input words of an ARM32 logical integer parameter.
 #[must_use]
 pub fn pair_input(register: u16, registers: &[(u16, u64)], seed: u64, high_first: bool) -> u64 {

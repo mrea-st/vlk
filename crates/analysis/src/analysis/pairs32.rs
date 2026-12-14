@@ -1,4 +1,5 @@
 use crate::lift::pairs32::{self, Location};
+use vlk_arch::arch::arm32::D0;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr};
 use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_types::types::{Param, StackParam};
@@ -49,6 +50,14 @@ fn place_named_parameters(
     let mut stack = Vec::new();
     let mut reads = Vec::new();
     let mut high_words = Vec::new();
+    let mut floats = std::collections::BTreeMap::<u16, Expr>::new();
+    let singles: Vec<u8> = locations
+        .iter()
+        .filter_map(|(location, wide)| match location {
+            Location::Float(first) if !wide => Some(*first),
+            _ => None,
+        })
+        .collect();
     for (position, (((name, _), ty), (location, wide))) in
         parameters.iter().zip(params).zip(locations).enumerate()
     {
@@ -107,6 +116,40 @@ fn place_named_parameters(
                     Expr::bin(BinOp::Shr, Expr::reg(parameter, 64), Expr::constant(32)),
                 ));
             }
+            Location::Float(first) => {
+                let slot = D0 + u16::from(first / 2);
+                // A value alone in its double register is that register.
+                if wide || (first.is_multiple_of(2) && !singles.contains(&(first + 1))) {
+                    registers.push(Param {
+                        index: slot,
+                        name,
+                        ty,
+                    });
+                    continue;
+                }
+                let parameter = pairs32::PARAMETER_BASE + D0 + u16::from(first);
+                registers.push(Param {
+                    index: parameter,
+                    name,
+                    ty,
+                });
+                // Two floats share the register, the even one in its low half.
+                let single = Expr::bin(
+                    BinOp::And,
+                    Expr::reg(parameter, 64),
+                    Expr::constant(0xffff_ffff),
+                );
+                let bits = if first % 2 == 1 {
+                    Expr::bin(BinOp::Shl, single, Expr::constant(32))
+                } else {
+                    single
+                };
+                let value = match floats.remove(&slot) {
+                    Some(other) => Expr::bin(BinOp::Or, other, bits),
+                    None => bits,
+                };
+                floats.insert(slot, value);
+            }
             Location::Stack(offset) => stack.push(StackParam {
                 offset,
                 size: if wide { 8 } else { 4 },
@@ -120,6 +163,13 @@ fn place_named_parameters(
         let mut setup = Vec::new();
         for (index, value) in reads {
             ir.value_types.insert(index, vlk_types::types::CType::U32);
+            setup.push(vlk_ir::ir::Stmt::Assign {
+                dest: vlk_ir::ir::RegRef { index, width: 64 },
+                value,
+                at: None,
+            });
+        }
+        for (index, value) in floats {
             setup.push(vlk_ir::ir::Stmt::Assign {
                 dest: vlk_ir::ir::RegRef { index, width: 64 },
                 value,

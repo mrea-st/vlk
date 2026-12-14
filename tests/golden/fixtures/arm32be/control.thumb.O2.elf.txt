@@ -106,7 +106,7 @@ int matrix_trace(int *m, int n) {
                 }
             L_201c0:;
                 uint32_t v28 = v4 | 0x1;
-                uint32_t v70 = v28 * n;
+                uint32_t v70 = (v4 | 0x1) * n;
                 v30 = v3 + (v70 << 2);
                 if ((uint32_t)n < 4) {
                     v11 = 0;
@@ -355,7 +355,7 @@ fn matrix_trace @ 0x20118 (size 418)
     v5 = ((v5 + v9) & #0xffffffff)
   blk43 @ 0x201c0:
     v28 = (v4 | #0x1)
-    v9 = ((v28 * r1) & #0xffffffff)
+    v9 = (((v4 | #0x1) * r1) & #0xffffffff)
     v30 = ((v3 + (v9 << #0x2)) & #0xffffffff)
     brif cc r1, #0x4 -> 0x201d0
   blk44 @ 0x201cf:

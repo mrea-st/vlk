@@ -16,12 +16,15 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     for block in &mut ir.blocks {
         let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
         let mut words: FxHashMap<u16, (Half, Expr)> = FxHashMap::default();
+        let mut packed: FxHashMap<u16, (Expr, Expr)> = FxHashMap::default();
         for stmt in &mut block.stmts {
             for operand in stmt.operands_mut() {
+                unpack(operand, &packed);
                 rejoin(operand, &words);
             }
             simplify_stmt(stmt, &mut constants);
             record_word(stmt, &mut words);
+            record_packed(stmt, &mut packed);
             if let Stmt::BrIndirect {
                 target: Expr::Const(target),
                 at,
@@ -84,6 +87,118 @@ fn words_of(expr: &Expr) -> Option<(&Expr, &Expr)> {
         return None;
     };
     matches!(shift.as_ref(), Expr::Const(32)).then_some((lhs, high))
+}
+
+/// Reads a word of a register that holds two words joined, `low | high <<
+/// 32`, as that word.
+fn unpack(expr: &mut Expr, packed: &FxHashMap<u16, (Expr, Expr)>) {
+    let word = match expr {
+        Expr::Reg { index, width: 32 } => packed.get(index).map(|(low, _)| low),
+        Expr::Bin { op, lhs, rhs } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::And, Expr::Reg { index, width: 64 }, Expr::Const(0xffff_ffff)) => {
+                packed.get(index).map(|(low, _)| low)
+            }
+            (BinOp::Shr, Expr::Reg { index, width: 64 }, Expr::Const(32)) => {
+                packed.get(index).map(|(_, high)| high)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(word) = word {
+        *expr = word.clone();
+        return;
+    }
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        unpack(child, packed);
+    }
+}
+
+/// The low and high word of a value joined by `|` and masked by constants
+/// from parts of at most 32 bits, parts shifted up by 32 and constants.
+fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
+    let or = |left: Expr, right: Expr| Expr::bin(BinOp::Or, left, right);
+    match expr {
+        _ if crate::analysis::value_width::value_width_in(expr, &FxHashMap::default()) <= 32 => {
+            Some((expr.clone(), Expr::constant(0)))
+        }
+        Expr::Bin {
+            op: BinOp::Or,
+            lhs,
+            rhs,
+        } => {
+            let (left, right) = (joined_words(lhs)?, joined_words(rhs)?);
+            Some((or(left.0, right.0), or(left.1, right.1)))
+        }
+        Expr::Bin {
+            op: BinOp::Shl,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(32)) => {
+            Some((Expr::constant(0), lhs.as_ref().clone()))
+        }
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if let Expr::Const(mask) = rhs.as_ref() => {
+            let (low, high) = joined_words(lhs)?;
+            Some((
+                Expr::bin(BinOp::And, low, Expr::constant(mask & 0xffff_ffff)),
+                Expr::bin(BinOp::And, high, Expr::constant(mask >> 32)),
+            ))
+        }
+        Expr::Const(value) => Some((
+            Expr::constant(value & 0xffff_ffff),
+            Expr::constant(value >> 32),
+        )),
+        _ => None,
+    }
+}
+
+/// Records a register assigned two words joined, as [`joined_words`] reads
+/// them, with each word as the simplifier reads it, where both are small
+/// enough to copy, until a statement writes the register, what a word
+/// reads, or memory a word loads.
+fn record_packed(stmt: &Stmt, packed: &mut FxHashMap<u16, (Expr, Expr)>) {
+    let writes = vlk_ir::ir::visit::statement_writes(stmt);
+    // Only an assignment leaves memory as it was.
+    let assigns = matches!(stmt, Stmt::Assign { .. });
+    packed.retain(|register, (low, high)| {
+        let mut reads = rustc_hash::FxHashSet::default();
+        vlk_ir::ir::visit::expr_reads(low, &mut reads);
+        vlk_ir::ir::visit::expr_reads(high, &mut reads);
+        !writes.contains(register)
+            && writes.iter().all(|written| !reads.contains(written))
+            && (assigns
+                || !(vlk_ir::ir::visit::reads_memory(low) || vlk_ir::ir::visit::reads_memory(high)))
+    });
+    let Stmt::Assign { dest, value, .. } = stmt else {
+        return;
+    };
+    let mut reads = rustc_hash::FxHashSet::default();
+    vlk_ir::ir::visit::expr_reads(value, &mut reads);
+    if dest.width != 64
+        || !matches!(value, Expr::Bin { op: BinOp::Or, .. })
+        || reads.contains(&dest.index)
+    {
+        return;
+    }
+    let Some((low, high)) = joined_words(value) else {
+        return;
+    };
+    let constants = FxHashMap::default();
+    let word = |word: Expr| {
+        simplify_expr(
+            Expr::bin(BinOp::And, word, Expr::constant(0xffff_ffff)),
+            &constants,
+        )
+    };
+    let (low, high) = (word(low), word(high));
+    let size = crate::passes::copies::expr_size;
+    if size(&low) <= 8 && size(&high) <= 8 {
+        packed.insert(dest.index, (low, high));
+    }
 }
 
 /// Joins the two halves of one 64-bit value back into it.

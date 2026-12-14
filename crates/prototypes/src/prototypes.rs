@@ -454,6 +454,7 @@ pub fn scalar_call_output<'a>(stmt: &'a Stmt, ret: &CType) -> Option<&'a vlk_ir:
                 vlk_arch::arch::x86::XMM0
             }
             vlk_types::types::Convention::Aapcs64 => vlk_arch::arch::aarch64::V0,
+            vlk_types::types::Convention::Aapcs32 => vlk_arch::arch::arm32::D0,
             vlk_types::types::Convention::Lp64 | vlk_types::types::Convention::Ilp32 => {
                 vlk_arch::arch::riscv64::FA0
             }

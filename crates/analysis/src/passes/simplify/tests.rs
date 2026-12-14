@@ -412,3 +412,168 @@ fn adjacent_stores_of_the_words_of_one_value_become_one_store() {
         }
     }
 }
+
+#[test]
+fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
+    let word = |index| {
+        Expr::bin(
+            BinOp::And,
+            Expr::reg(index, 64),
+            Expr::constant(0xffff_ffff),
+        )
+    };
+    let joined = |low: Expr, high: Expr| {
+        Expr::bin(
+            BinOp::Or,
+            low,
+            Expr::bin(BinOp::Shl, high, Expr::constant(32)),
+        )
+    };
+    let assign = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: 64 },
+        value,
+        at: None,
+    };
+    let reads = Expr::bin(
+        BinOp::Add,
+        Expr::bin(
+            BinOp::Mul,
+            Expr::bin(BinOp::And, Expr::reg(64, 64), Expr::constant(0xffff_ffff)),
+            Expr::reg(64, 32),
+        ),
+        Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::constant(32)),
+    );
+    let ret = |value| Stmt::Ret { value, at: None };
+    let cases = [
+        // Both words read apart.
+        (
+            vec![assign(64, joined(word(1), word(2))), ret(reads.clone())],
+            Some(Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::Mul, word(1), word(1)),
+                word(2),
+            )),
+        ),
+        // A high word wider than 32 bits keeps only its low word.
+        (
+            vec![
+                assign(64, joined(word(1), Expr::reg(2, 64))),
+                ret(Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::constant(32))),
+            ],
+            Some(word(2)),
+        ),
+        // A constant gives either word, and a mask keeps what it keeps of
+        // each; a loaded word moves to its reads while memory stays.
+        (
+            vec![
+                assign(
+                    64,
+                    Expr::bin(BinOp::Or, Expr::constant(0x4000_0000_0000_0000), word(1)),
+                ),
+                ret(Expr::bin(BinOp::Shr, Expr::reg(64, 64), Expr::constant(32))),
+            ],
+            Some(Expr::constant(0x4000_0000)),
+        ),
+        (
+            vec![
+                assign(
+                    64,
+                    Expr::bin(
+                        BinOp::Or,
+                        Expr::bin(
+                            BinOp::And,
+                            Expr::bin(BinOp::Shl, word(2), Expr::constant(32)),
+                            Expr::constant(0xffff_ffff_0000_0000),
+                        ),
+                        Expr::Load {
+                            addr: Box::new(Expr::reg(13, 64)),
+                            width: 4,
+                            signed: false,
+                        },
+                    ),
+                ),
+                assign(3, Expr::constant(1)),
+                ret(reads.clone()),
+            ],
+            Some(Expr::bin(
+                BinOp::Add,
+                Expr::bin(
+                    BinOp::Mul,
+                    Expr::Load {
+                        addr: Box::new(Expr::reg(13, 64)),
+                        width: 4,
+                        signed: false,
+                    },
+                    Expr::Load {
+                        addr: Box::new(Expr::reg(13, 64)),
+                        width: 4,
+                        signed: false,
+                    },
+                ),
+                word(2),
+            )),
+        ),
+        // A store between leaves a loaded word alone.
+        (
+            vec![
+                assign(
+                    64,
+                    joined(
+                        Expr::Load {
+                            addr: Box::new(Expr::reg(13, 64)),
+                            width: 4,
+                            signed: false,
+                        },
+                        word(2),
+                    ),
+                ),
+                Stmt::Store {
+                    addr: Expr::reg(13, 64),
+                    value: Expr::constant(0),
+                    width: 4,
+                    at: None,
+                },
+                ret(reads.clone()),
+            ],
+            None,
+        ),
+        // A low word that may be wider leaves the reads alone.
+        (
+            vec![
+                assign(64, joined(Expr::reg(1, 64), word(2))),
+                ret(reads.clone()),
+            ],
+            None,
+        ),
+        // So does a write of a word's source in between.
+        (
+            vec![
+                assign(64, joined(word(1), word(2))),
+                assign(1, Expr::constant(5)),
+                ret(reads),
+            ],
+            None,
+        ),
+    ];
+    let mut proofs = vlk_smt::smt::Proofs::default();
+    for (position, (stmts, expected)) in cases.into_iter().enumerate() {
+        let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
+        let before = ir.clone();
+        simplify(&mut ir);
+        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+            panic!("{}", ir.render());
+        };
+        match expected {
+            Some(expected) => assert_eq!(*value, expected, "{}", ir.render()),
+            None => {
+                let mut read = rustc_hash::FxHashSet::default();
+                vlk_ir::ir::visit::expr_reads(value, &mut read);
+                assert!(read.contains(&64), "{}", ir.render());
+            }
+        }
+        if vlk_smt::smt::Proofs::available() {
+            proofs.function(format!("joined words/{position}"), &before, &ir);
+        }
+    }
+    proofs.check();
+}

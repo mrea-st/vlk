@@ -244,9 +244,10 @@ fn settle_register_return(
     blocks: &mut [Block],
     declared: Option<&CType>,
     stack_results: bool,
+    abi: vlk_base::target::FloatAbi,
 ) -> RegisterReturn {
     let image = &program.image;
-    let declared_bits = declared.map(|ty| lift::pairs32::passed_as(ty, image.float_abi));
+    let declared_bits = declared.map(|ty| lift::pairs32::passed_as(ty, abi));
     if vlk_arch::arch::register_pairs(image.isa)
         && declared_bits.as_ref().is_some_and(lift::pairs32::wide)
     {
@@ -298,7 +299,13 @@ fn settle_register_return(
     if declared == Some(&CType::Void) || ignored {
         set_returns(blocks, &Expr::constant(0));
     }
-    if let (Some(precision), Some(slot)) = (float, float_return_slot(image.isa)) {
+    // ARM returns a float a declaration types in s0 or d0. Without one, its
+    // code tells too little of a value's precision to find a float result.
+    let slot = match image.isa {
+        vlk_base::target::Isa::Arm32 => Some(vlk_arch::arch::arm32::D0),
+        isa => float_return_slot(isa),
+    };
+    if let (Some(precision), Some(slot)) = (float, slot) {
         set_returns(blocks, &Expr::reg(slot, precision.bits()));
     }
     if further > 0 {
@@ -506,6 +513,11 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         keep_registers_read_after_calls(&mut blocks);
     }
     let types = vlk_loader::loader::dwarf::function_types(image, function.addr);
+    let float_abi = lift::soft_float::declared_float_abi(
+        image,
+        function.addr,
+        types.as_ref().is_some_and(|types| types.variadic),
+    );
     let declared_signature = types.as_ref().and_then(abi::declaration);
     let inferred = if types.is_none() {
         lift::pairs32::definition_types(program, function.addr)
@@ -536,6 +548,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         &mut blocks,
         declared,
         !stack_results.is_empty(),
+        float_abi,
     );
     if let Some(Ok(binding)) = declared_signature.as_ref().map(|signature| &signature.abi)
         && let Some(returned) = declared_return(binding)
@@ -622,13 +635,13 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         entry_alignment: entry_alignment(image, function.addr),
         callee_signatures: Default::default(),
         big_endian: image.byte_order() == Some(object::Endianness::Big),
-        float_abi: image.float_abi,
+        float_abi,
         callee_results: Default::default(),
         callee_named_arguments: Default::default(),
         callee_float_returns: Default::default(),
         listed_callees: Default::default(),
         callee_floats: Default::default(),
-        callee_soft_floats: Default::default(),
+        callee_float_bits: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
         addr: function.addr,

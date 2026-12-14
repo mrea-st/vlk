@@ -1199,10 +1199,10 @@ pub struct FunctionIr {
     /// How many floating-point registers each Go function called directly
     /// takes arguments in: the last arguments of a call to it.
     pub callee_floats: std::collections::BTreeMap<u64, usize>,
-    /// For each function called directly that takes or returns floats in
-    /// integer registers, the precision of each such argument and of the
-    /// result: the call passes and gets their bits.
-    pub callee_soft_floats:
+    /// For each function called directly that takes or returns floats as
+    /// their bits, in integer registers or in ARM's float registers, the
+    /// precision of each such argument and of the result.
+    pub callee_float_bits:
         std::collections::BTreeMap<u64, (Vec<Option<Precision>>, Option<Precision>)>,
     /// The types the prototypes of the library functions the body calls
     /// give the variables it passes them and those holding their results.
@@ -1247,7 +1247,7 @@ impl FunctionIr {
             callee_float_returns: Default::default(),
             listed_callees: Default::default(),
             callee_floats: Default::default(),
-            callee_soft_floats: Default::default(),
+            callee_float_bits: Default::default(),
             value_types: std::collections::BTreeMap::new(),
             variable_registers: std::collections::BTreeMap::new(),
             addr: 0,

@@ -20,21 +20,34 @@ pub(crate) fn float_abi_at(image: &Image, address: u64) -> FloatAbi {
     }
 }
 
+/// The float ABI of the function at `address`, declared variadic or not:
+/// on ARM a variadic function takes and returns floats in core registers
+/// too.
+pub(crate) fn declared_float_abi(image: &Image, address: u64, variadic: bool) -> FloatAbi {
+    if image.isa == Isa::Arm32 && variadic {
+        FloatAbi::Soft
+    } else {
+        float_abi_at(image, address)
+    }
+}
+
 /// The precision of each float the function at `address` takes, and of
-/// the float it returns, where its declaration types them and its
-/// convention passes them as bits in integer registers.
+/// the float it returns, where its declaration types them and a call passes
+/// their bits: in integer registers, or for arguments in ARM's float
+/// registers. A result in a float register is the call's float result.
 pub(crate) fn bits(
     image: &Image,
     address: u64,
 ) -> Option<(Vec<Option<Precision>>, Option<Precision>)> {
     let (params, ret) = declared(image, address)?;
     let abi = float_abi_at(image, address);
-    let as_bits = |ty: &CType| {
-        ty.precision()
-            .filter(|_| super::pairs32::passed_as(ty, abi) != *ty)
-    };
-    let params: Vec<_> = params.iter().map(as_bits).collect();
-    let ret = as_bits(&ret);
+    let params: Vec<_> = params
+        .iter()
+        .map(|ty| super::pairs32::argument_bits(image.isa, abi, ty))
+        .collect();
+    let ret = ret
+        .precision()
+        .filter(|_| super::pairs32::passed_as(&ret, abi) != ret);
     (ret.is_some() || params.iter().any(Option::is_some)).then_some((params, ret))
 }
 

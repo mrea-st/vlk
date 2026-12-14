@@ -256,13 +256,13 @@ fn set_arguments(values: &[Expr]) -> usize {
 
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = typed_expression(call, ctx);
-    // A float returned in integer registers comes back as its bits.
+    // A float returned as raw bits, in an integer or a float register, comes back as them.
     match call {
         Stmt::Call {
             target: Some(target),
             through: None,
             ..
-        } => match ctx.ir.callee_soft_floats.get(target) {
+        } => match ctx.ir.callee_float_bits.get(target) {
             Some((_, Some(precision))) => super::super::expr::float_bits(text, *precision).text,
             _ => text,
         },
@@ -310,9 +310,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             }
         }
     }
-    // A float passed in integer registers goes as its bits.
+    // A float passed as raw bits, in an integer or a float register, goes as them.
     if through.is_none()
-        && let Some((floats, _)) = target.and_then(|target| ctx.ir.callee_soft_floats.get(&target))
+        && let Some((floats, _)) = target.and_then(|target| ctx.ir.callee_float_bits.get(&target))
         && let Some(values) = values
     {
         for ((text, value), precision) in args.iter_mut().zip(values).zip(floats) {

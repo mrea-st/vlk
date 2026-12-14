@@ -295,7 +295,11 @@ fn entry_state(
                 | Convention::Ilp32
                 | Convention::PowerPc
         )
-        && let Some(locations) = super::locations(image.isa, image.float_abi, &params)
+        && let Some(locations) = super::locations(
+            image.isa,
+            crate::lift::soft_float::float_abi_at(image, function.addr),
+            &params,
+        )
     {
         for (location, wide) in locations {
             if !wide {
@@ -314,7 +318,7 @@ fn entry_state(
                 super::Location::Stack(offset) => {
                     entry.objects.insert(Address::Frame(offset), 0);
                 }
-                super::Location::Split(..) => {}
+                super::Location::Split(..) | super::Location::Float(_) => {}
             }
         }
     }
@@ -479,7 +483,10 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                         let object = Object::Result(*target, state.serial);
                         state.registers.insert(0, Value::Word(object, high_first));
                         if super::declared_types(image, *target).is_none_or(|(_, ret)| {
-                            super::wide(&super::passed_as(&ret, image.float_abi))
+                            super::wide(&super::passed_as(
+                                &ret,
+                                crate::lift::soft_float::float_abi_at(image, *target),
+                            ))
                         }) {
                             state.registers.insert(
                                 if image.isa == Isa::I386 { 2 } else { 1 },
@@ -493,7 +500,12 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                         {
                             returned.entry(function.addr).or_default().insert(target);
                             if super::declared_types(image, function.addr).is_some_and(
-                                |(_, ret)| super::wide(&super::passed_as(&ret, image.float_abi)),
+                                |(_, ret)| {
+                                    super::wide(&super::passed_as(
+                                        &ret,
+                                        crate::lift::soft_float::float_abi_at(image, function.addr),
+                                    ))
+                                },
                             ) {
                                 results.insert(target);
                             }

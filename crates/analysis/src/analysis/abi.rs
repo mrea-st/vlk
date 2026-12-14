@@ -8,9 +8,13 @@ use vlk_types::types::{
 };
 
 pub(crate) fn aapcs32_words(types: &FunctionTypes, abi: vlk_base::target::FloatAbi) -> bool {
+    // A float left a float is one the VFP variant passes in a float register.
     let word = |ty: &CType| {
         let ty = crate::lift::pairs32::passed_as(ty, abi);
-        ty.integer().is_some_and(|(bits, _)| bits <= 64) || ty.is_pointer() || ty == CType::Void
+        ty.integer().is_some_and(|(bits, _)| bits <= 64)
+            || ty.is_pointer()
+            || ty == CType::Void
+            || ty.precision().is_some()
     };
     types
         .params

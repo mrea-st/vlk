@@ -23,7 +23,10 @@ pub(super) fn unsupported_declaration(image: &Image, address: u64) -> bool {
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) else {
         return false;
     };
-    !crate::analysis::abi::aapcs32_words(&types, image.float_abi)
+    !crate::analysis::abi::aapcs32_words(
+        &types,
+        crate::lift::soft_float::declared_float_abi(image, address, types.variadic),
+    )
 }
 
 pub fn disassembly(image: &Image, bytes: &[u8], addr: u64, max: usize) -> Vec<RawInstruction> {

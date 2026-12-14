@@ -1246,10 +1246,13 @@ fn compute(
             if declaration.signature.ret == vlk_types::types::CType::Void
                 && declaration.signature.params.is_empty()
                 && !declaration.signature.variadic);
+    let float_abi = crate::lift::soft_float::float_abi_at(image, addr);
     let wide_return = vlk_arch::arch::register_pairs(image.isa)
         && crate::lift::pairs32::types(program, addr).is_some_and(|(_, ret)| {
-            crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(&ret, image.float_abi))
+            crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(&ret, float_abi))
         });
+    let returned_float =
+        |ty: &vlk_types::types::CType| crate::lift::pairs32::passed_as(ty, float_abi).precision();
     let runtime = super::go_types::runtime(image, addr);
     // Go's function table gives the bytes of a function's arguments, among
     // them a spill slot of at least one byte for each argument a register
@@ -1314,9 +1317,13 @@ fn compute(
             },
             vlk_prototypes::prototypes::Prototype::narrow_return,
         ),
+        // A float the convention returns as its bits is no float result.
         float_return: match (runtime, super::calls::declaration(image, addr)) {
-            (Some(prototype), _) => prototype.ret.precision(),
-            (None, Ok(Some(declaration))) => declaration.signature.ret.precision(),
+            (Some(prototype), _) => returned_float(&prototype.ret),
+            (None, Ok(Some(declaration))) => returned_float(&declaration.signature.ret),
+            (None, _) if let Some((_, ret)) = crate::lift::pairs32::declared_types(image, addr) => {
+                returned_float(&ret)
+            }
             (None, _) if signature.stack_results.is_empty() => {
                 super::float_result::float_result_of(&blocks, program, addr, &|target| {
                     summaries(target).float_return

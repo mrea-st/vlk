@@ -1,4 +1,4 @@
-# arm32/float.arm.O0.elf: elf arm32 no entry, 5 functions, 0 lift failures, 5 unsupported, 0 gotos
+# arm32/float.arm.O0.elf: elf arm32 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x20108 168 average symtab,dwarf,unwind
 0x201b0 56 lerp symtab,dwarf,unwind
 0x201e8 36 truncate_to_int symtab,dwarf,unwind
@@ -6,8 +6,6 @@
 0x20234 104 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-
-struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_INT32_FROM_DOUBLE_SAT
 #define VLK_INT32_FROM_DOUBLE_SAT
@@ -18,273 +16,149 @@ static inline int32_t vlk_int32_from_double_sat(double x) {
     return (int32_t)x;
 }
 #endif
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 /* end vlk prelude */
 
 == 0x20108 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20108 */
-double average(int32_t a0, int32_t a1) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v1;
-    uint32_t v2;
+double average(double *values, int n) {
+    double local_0; /* [sp-18] */
+    int32_t i; /* [sp-1c] */
 
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    *(uint32_t *)(sp - 0x8) = v1;
-    *(uint32_t *)(sp - 0x4) = v2;
-    v1 = sp - 8;
-    *(uint32_t *)(sp - 0xc) = a0;
-    *(uint32_t *)(sp - 0x10) = a1;
-    *(uint64_t *)(sp - 0x18) = 0;
-    *(uint32_t *)(sp - 0x1c) = 0;
-    while (*(int32_t *)(sp - 0x1c) < *(int32_t *)(v1 - 0x8)) {
-        *(uint64_t *)(sp - 0x18) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp - 0x18) + *(double *)(*(uint32_t *)(v1 - 0x4) + (*(uint32_t *)(sp - 0x1c) << 3)) }).bits;
-        *(uint32_t *)(sp - 0x1c) = *(uint32_t *)(sp - 0x1c) + 1;
+    local_0 = 0.0;
+    for (i = 0; i < n; i++) {
+        local_0 = local_0 + *(double *)(((uint32_t)(uintptr_t)values + ((uint64_t)i << 3)) & 0xffffffff);
     }
-    double v3 = ((union { uint64_t bits; double value; }){ .bits = *(uint32_t *)(v1 - 0x8) }).value;
-    if ((int32_t)((union { double value; uint64_t bits; }){ .value = v3 }).bits > 0) {
-        double v5 = ((union { uint64_t bits; double value; }){ .bits = *(uint32_t *)(v1 - 0x8) }).value;
-        *(uint64_t *)(sp - 0x28) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp - 0x18) / (int32_t)((union { double value; uint64_t bits; }){ .value = v5 }).bits }).bits;
-        return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)((union { double value; uint64_t bits; }){ .value = v5 }).bits }).value;
+    if (n > 0) {
+        return local_0 / n;
     }
-    *(uint64_t *)(sp - 0x28) = 0;
-    return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)((union { double value; uint64_t bits; }){ .value = v3 }).bits }).value;
+    return 0.0;
 }
 -- signature
-double (int32_t a0, int32_t a1)
+double (double * values, int n)
 -- references
 
 -- ir
 fn average @ 0x20108 (size 168)
   blk0 @ 0x20108:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r11, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    r11 = (sp + #0xfffffffffffffff8)
-    store32(r0, (sp + #0xfffffffffffffff4))
-    store32(r1, (sp + #0xfffffffffffffff0))
-    v1 = #0x0
     store64(#0x0, (sp + #0xffffffffffffffe8))
-    v2 = #0x0
     store32(#0x0, (sp + #0xffffffffffffffe4))
   blk1 @ 0x2012c:
-    brif lt load32((sp + #0xffffffffffffffe4)), load32((r11 - #0x8)) -> 0x2013c
+    brif lt load32((sp + #0xffffffffffffffe4)), r1 -> 0x2013c
   blk2 @ 0x20139:
     br 0x20168
   blk3 @ 0x2013c:
-    store64(fadd.d(load64((sp + #0xffffffffffffffe8)), load64(((load32((r11 - #0x4)) + (load32((sp + #0xffffffffffffffe4)) << #0x3)) & #0xffffffff))), (sp + #0xffffffffffffffe8))
+    store64(fadd.d(load64((sp + #0xffffffffffffffe8)), load64(((r0 + (load32((sp + #0xffffffffffffffe4)) << #0x3)) & #0xffffffff))), (sp + #0xffffffffffffffe8))
     store32((load32((sp + #0xffffffffffffffe4)) + #0x1), (sp + #0xffffffffffffffe4))
     br 0x2012c
   blk4 @ 0x20168:
-    v3 = load32((r11 - #0x8))
-    brif gt v3, #0x0 -> 0x20174
+    brif gt r1, #0x0 -> 0x20174
   blk5 @ 0x20171:
     br 0x20190
   blk6 @ 0x20174:
-    v3 = load32((r11 - #0x8))
-    store64(fdiv.d(load64((sp + #0xffffffffffffffe8)), s32tof.d(v3)), (sp + #0xffffffffffffffd8))
+    store64(fdiv.d(load64((sp + #0xffffffffffffffe8)), s32tof.d(r1)), (sp + #0xffffffffffffffd8))
     br 0x2019c
   blk7 @ 0x20190:
     store64(#0x0, (sp + #0xffffffffffffffd8))
     br 0x2019c
   blk8 @ 0x2019c:
-    ret v3
+    ret load64((sp + #0xffffffffffffffd8))
 -- card
-{"addr":"0x20108","approxTokens":240,"blocks":9,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":1}
+{"addr":"0x20108","approxTokens":240,"blocks":9,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":0}
 
 == 0x201b0 lerp
 -- decompile
 /* vlk pseudo-C: lerp @ 0x201b0 */
-float lerp(int32_t a0) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v8;
-    uint64_t v9;
-    uint64_t v10;
-    uint32_t v6;
-    uint32_t v7;
-
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    *(uint32_t *)(sp - 0x8) = v6;
-    *(uint32_t *)(sp - 0x4) = v7;
-    *(uint32_t *)(sp - 0xc) = v8;
-    *(uint32_t *)(sp - 0x10) = v8 >> 32;
-    *(uint32_t *)(sp - 0x14) = v9;
-    float v1 = ((union { uint32_t bits; float value; }){ .bits = v9 & 0xffffffff00000000 | v8 >> 32 }).value;
-    float v2 = ((union { uint32_t bits; float value; }){ .bits = v10 & 0xffffffff00000000 | v8 & 0xffffffff }).value;
-    float v3 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v1 }).bits & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = v1 - v2 }).bits }).value;
-    float v4 = ((union { uint32_t bits; float value; }){ .bits = ((union { float value; uint32_t bits; }){ .value = v2 }).bits & 0xffffffff00000000 | v9 & 0xffffffff }).value;
-    int32_t v5 = v8 & 0xffffffff00000000 | ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = v8 }).value + v3 * v4 }).bits;
-    v6 = *(uint32_t *)(sp - 0x8);
-    return ((union { uint32_t bits; float value; }){ .bits = (uint32_t)a0 }).value;
+float lerp(float a, float b, float t) {
+    return a + (b - a) * t;
 }
 -- signature
-float (int32_t a0)
+float (float a, float b, float t)
 -- references
 
 -- ir
 fn lerp @ 0x201b0 (size 56)
   blk0 @ 0x201b0:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r11, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    store32(d0, (sp + #0xfffffffffffffff4))
-    store32((d0 >> #0x20), (sp + #0xfffffffffffffff0))
-    store32(d1, (sp + #0xffffffffffffffec))
-    v1 = ((d1 & #0xffffffff00000000) | (d0 >> #0x20))
-    v2 = ((d2 & #0xffffffff00000000) | (d0 & #0xffffffff))
-    v3 = ((v1 & #0xffffffff00000000) | fsub.s((v1 & #0xffffffff), (v2 & #0xffffffff)))
-    v4 = ((v2 & #0xffffffff00000000) | (d1 & #0xffffffff))
-    v5 = ((d0 & #0xffffffff00000000) | fadd.s((d0 & #0xffffffff), fmul.s((v3 & #0xffffffff), (v4 & #0xffffffff))))
-    r11 = load32((sp + #0xfffffffffffffff8))
-    ret r0
+    ret fadd.s((t161 & #0xffffffff), fmul.s((fsub.s((t162 & #0xffffffff), (t161 & #0xffffffff)) & #0xffffffff), (d1 & #0xffffffff)))
 -- card
-{"addr":"0x201b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":1}
+{"addr":"0x201b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x201e8 truncate_to_int
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201e8 */
-int32_t truncate_to_int(void) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v6;
-    uint32_t v4;
-    uint32_t v5;
-
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    *(uint32_t *)(sp - 0x8) = v4;
-    *(uint32_t *)(sp - 0x4) = v5;
-    *(uint64_t *)(sp - 0x10) = v6;
-    double v1 = ((union { uint64_t bits; double value; }){ .bits = v6 }).value;
-    int32_t v2 = v6 & 0xffffffff00000000 | vlk_int32_from_double_sat(v1);
-    int32_t v3 = v2;
-    v4 = *(uint32_t *)(sp - 0x8);
-    return v3;
+int truncate_to_int(double x) {
+    return vlk_int32_from_double_sat(x);
 }
 -- signature
-int32_t ()
+int (double x)
 -- references
 
 -- ir
 fn truncate_to_int @ 0x201e8 (size 36)
   blk0 @ 0x201e8:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r11, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    store64(d0, (sp + #0xfffffffffffffff0))
-    v1 = d0
-    v2 = ((d0 & #0xffffffff00000000) | f.dtos32.sat(v1))
-    v3 = (v2 & #0xffffffff)
-    r11 = load32((sp + #0xfffffffffffffff8))
-    ret v3
+    ret f.dtos32.sat(d0)
 -- card
-{"addr":"0x201e8","approxTokens":150,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":1}
+{"addr":"0x201e8","approxTokens":150,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x2020c widen
 -- decompile
 /* vlk pseudo-C: widen @ 0x2020c */
-double widen(int32_t a0) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v5;
-    uint32_t v2;
-    uint32_t v4;
-
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    *(uint32_t *)(sp - 0x8) = v2;
-    *(uint32_t *)(sp - 0x4) = v4;
-    *(uint32_t *)(sp - 0xc) = v5;
-    double v1 = ((union { uint32_t bits; float value; }){ .bits = v5 }).value;
-    double v3 = v1 * 2.0;
-    v2 = *(uint32_t *)(sp - 0x8);
-    return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a0 }).value;
+double widen(float x) {
+    return x * 2.0;
 }
 -- signature
-double (int32_t a0)
+double (float x)
 -- references
 
 -- ir
 fn widen @ 0x2020c (size 40)
   blk0 @ 0x2020c:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r11, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    store32(d0, (sp + #0xfffffffffffffff4))
-    v1 = f.stof.d((d0 & #0xffffffff))
-    v2 = #0x4000000000000000
-    v3 = fmul.d(v1, #0x4000000000000000)
-    r11 = load32((sp + #0xfffffffffffffff8))
-    ret r0
+    ret fmul.d(f.stof.d((d0 & #0xffffffff)), #0x4000000000000000)
 -- card
-{"addr":"0x2020c","approxTokens":156,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":1}
+{"addr":"0x2020c","approxTokens":156,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x20234 compare_doubles
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x20234 */
-int32_t compare_doubles(void) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uint64_t v5;
-    uint64_t v7;
-    uint64_t v8;
-    uint32_t v6;
-
-    /* unsupported: AAPCS32 multiword, floating-point or aggregate declaration */
-    *(uint32_t *)(sp - 0x8) = v5;
-    *(uint32_t *)(sp - 0x4) = v6;
-    v5 = sp - 8;
-    *(uint64_t *)(sp - 0x10) = v7;
-    *(uint64_t *)(sp - 0x18) = v8;
-    struct vlk_vector vector = { .low.f64 = *(double *)(sp - 0x10), .high.f64 = ((union { uint64_t bits; double value; }){ .bits = v8 }).value };
-    double t77 = vector.low.f64;
-    double t78 = vector.high.f64;
-    if (t77 < t78) {
-        *(uint32_t *)(sp - 0x1c) = 0xffffffff;
-        return *(uint32_t *)(sp - 0x1c);
+int compare_doubles(double a, double b) {
+    if (a < b) {
+        return -1;
     }
-    int32_t v3 = 0;
-    if (*(double *)(sp - 0x18) < *(double *)(v5 - 0x8)) {
-        v3 = 1;
+    int32_t v1 = 0;
+    if (b < a) {
+        v1 = 1;
     }
-    int32_t v4 = 1;
-    if (v3 == 0) {
-        v4 = 0;
+    int32_t v2 = 1;
+    if (v1 == 0) {
+        v2 = 0;
     }
-    *(uint32_t *)(sp - 0x1c) = v4;
-    return *(uint32_t *)(sp - 0x1c);
+    return v2;
 }
 -- signature
-int32_t ()
+int (double a, double b)
 -- references
 
 -- ir
 fn compare_doubles @ 0x20234 (size 104)
   blk0 @ 0x20234:
-    unsupported: AAPCS32 multiword, floating-point or aggregate declaration
-    store32(r11, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    r11 = (sp + #0xfffffffffffffff8)
-    store64(d0, (sp + #0xfffffffffffffff0))
-    store64(d1, (sp + #0xffffffffffffffe8))
-    v1 = load64((sp + #0xfffffffffffffff0))
-    v2 = d1
-    t77 = v1
-    t78 = v2
-    brif ne flt.d(t77, t78), #0x0 -> 0x2025c
+    brif ne flt.d(d0, d1), #0x0 -> 0x2025c
   blk1 @ 0x20259:
     br 0x20268
   blk2 @ 0x2025c:
-    store32(#0xffffffff, (sp + #0xffffffffffffffe4))
+    v2 = #0xffffffff
     br 0x20290
   blk3 @ 0x20268:
-    v3 = #0x0
-    brif eq flt.d(load64((sp + #0xffffffffffffffe8)), load64((r11 + #0xfffffffffffffff8))), #0x0 -> 0x20280
+    v1 = #0x0
+    brif eq flt.d(d1, d0), #0x0 -> 0x20280
   blk4 @ 0x2027d:
-    v3 = #0x1
+    v1 = #0x1
   blk5 @ 0x20280:
-    v4 = #0x1
-    brif ne v3, #0x0 -> 0x2028c
+    v2 = #0x1
+    brif ne v1, #0x0 -> 0x2028c
   blk6 @ 0x20289:
-    v4 = #0x0
+    v2 = #0x0
   blk7 @ 0x2028c:
-    store32(v4, (sp + #0xffffffffffffffe4))
   blk8 @ 0x20290:
-    ret load32((sp + #0xffffffffffffffe4))
+    ret v2
 -- card
-{"addr":"0x20234","approxTokens":240,"blocks":9,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":1}
+{"addr":"0x20234","approxTokens":240,"blocks":9,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}

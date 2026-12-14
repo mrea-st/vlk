@@ -163,10 +163,9 @@ fn <unnamed> @ 0x180001070 (size 18)
 -- decompile
 /* vlk pseudo-C: sub_180001090 @ 0x180001090 */
 int32_t sub_180001090(int32_t a0) {
-    uint32_t t1;
-    uint32_t v52;
+    uint32_t v50;
     struct vlk_vector vector_5;
-    struct vlk_vector vector_7;
+    struct vlk_vector vector_6;
 
     int32_t v1 = 1;
     if (a0 < 2) {
@@ -180,45 +179,41 @@ int32_t sub_180001090(int32_t a0) {
         struct vlk_vector vector = { .low.u64 = vlk_add_lanes32(v4 | v4 << 32, 0xffffffff00000000), .high.u64 = vlk_add_lanes32(v4 | v4 << 32, 0xfffffffdfffffffe) };
         struct vlk_vector vector_2 = { .low.u64 = 0xfffffffcfffffffc, .high.u64 = 0xfffffffcfffffffc };
         struct vlk_vector vector_3 = { .low.u64 = 0xfffffff8fffffff8, .high.u64 = 0xfffffff8fffffff8 };
-        uint32_t v53 = v3;
+        uint32_t v51 = v3;
         vector_5.low.u64 = 0x100000001;
-        vector_7.low.u64 = 0x100000001;
+        vector_6.low.u64 = 0x100000001;
         vector_5.high.u64 = 0x100000001;
-        vector_7.high.u64 = 0x100000001;
+        vector_6.high.u64 = 0x100000001;
         do {
             struct vlk_vector vector_4 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_2.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_2.high.u64) };
             uint32_t v20 = vector.low.u64 * vector_5.low.u64;
-            uint32_t v5 = vector_5.high.u64 >> 32 | vector_5.high.u64 >> 32 << 32;
-            uint64_t v24 = (vector.high.u64 >> 32) * v5;
+            uint64_t v24 = (vector.high.u64 >> 32) * (vector_5.high.u64 >> 32);
             uint64_t v25 = ((vector.low.u64 >> 32) * (vector_5.low.u64 >> 32)) & 0xffffffff | v24 << 32;
             uint64_t v26 = v20 | vector.high.u64 * vector_5.high.u64 << 32;
             vector_5 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v26, v25), .high.u64 = vlk_interleave_high32(v26, v25) };
-            uint32_t v54 = vector_4.high.u64 >> 32 | vector_4.high.u64 >> 32 << 32;
-            t1 = vector_4.low.u64 >> 32;
-            uint64_t v55 = t1 | (uint64_t)t1 << 32;
-            struct vlk_vector vector_6 = { .low.u32 = vector_4.low.u64 * vector_7.low.u64, .high.u64 = (vector_4.high.u64 & 0xffffffff) * (vector_7.high.u64 & 0xffffffff) };
-            uint32_t v33 = vector_7.high.u64 >> 32 | vector_7.high.u64 >> 32 << 32;
-            t1 = vector_7.low.u64 >> 32;
-            v55 = (t1 * v55) & 0xffffffff | (uint64_t)(v33 * v54) << 32;
-            uint64_t v36 = vector_6.low.u32 | vector_6.high.u64 << 32;
-            vector_7 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v36, v55), .high.u64 = vlk_interleave_high32(v36, v55) };
+            uint32_t t1 = vector_4.low.u64 >> 32;
+            uint64_t v52 = t1 | (uint64_t)t1 << 32;
+            uint32_t v53 = vector_4.low.u64 * vector_6.low.u64;
+            t1 = vector_6.low.u64 >> 32;
+            v52 = (t1 * v52) & 0xffffffff | (vector_6.high.u64 >> 32) * (vector_4.high.u64 >> 32) << 32;
+            uint64_t v36 = v53 | vector_4.high.u64 * vector_6.high.u64 << 32;
+            vector_6 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v36, v52), .high.u64 = vlk_interleave_high32(v36, v52) };
             vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_3.low.u64);
             vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_3.high.u64);
-            v53 -= 8;
-        } while (v53 != 0);
-        t1 = vector_7.low.u64 >> 32;
-        uint64_t v58 = (vector_5.low.u64 >> 32) * t1;
-        uint64_t v59 = (vector_5.high.u64 >> 32) * (vector_7.high.u64 >> 32);
-        v1 = v58 * v59 * (vlk_interleave_low32((vector_7.high.u64 & 0xffffffff) * (vector_5.high.u64 & 0xffffffff), v59) * vlk_interleave_low32((vector_7.low.u64 & 0xffffffff) * (vector_5.low.u64 & 0xffffffff), v58));
+            v51 -= 8;
+        } while (v51 != 0);
+        uint64_t v54 = (vector_5.low.u64 >> 32) * (vector_6.low.u64 >> 32);
+        uint64_t v55 = (vector_5.high.u64 >> 32) * (vector_6.high.u64 >> 32);
+        v1 = v54 * v55 * (vlk_interleave_low32((vector_6.high.u64 & 0xffffffff) * (vector_5.high.u64 & 0xffffffff), v55) * vlk_interleave_low32((vector_6.low.u64 & 0xffffffff) * (vector_5.low.u64 & 0xffffffff), v54));
         if (v2 == v3) {
             return v1;
         }
     }
     do {
         v1 = (uint32_t)v1 * a0;
-        v52 = a0;
+        v50 = a0;
         a0 = (uint32_t)a0 - 1;
-    } while (v52 > 2);
+    } while (v50 > 2);
     return v1;
 }
 -- signature
@@ -252,21 +247,17 @@ fn <unnamed> @ 0x180001090 (size 297)
     v18 = add_lanes32(v6, v11)
     v19 = add_lanes32(v8, v12)
     v20 = ((v6 & #0xffffffff) * (v9 & #0xffffffff))
-    v5 = (((v10 >> #0x20) & #0xffffffff) | (((v10 >> #0x20) & #0xffffffff) << #0x20))
-    v24 = (((v8 >> #0x20) & #0xffffffff) * (v5 & #0xffffffff))
+    v24 = (((v8 >> #0x20) & #0xffffffff) * ((v10 >> #0x20) & #0xffffffff))
     v25 = ((((v6 >> #0x20) * (v9 >> #0x20)) & #0xffffffff) | ((v24 & #0xffffffff) << #0x20))
     v26 = ((v20 & #0xffffffff) | ((((v8 & #0xffffffff) * (v10 & #0xffffffff)) & #0xffffffff) << #0x20))
     v9 = interleave_low32(v26, v25)
     v10 = interleave_high32(v26, v25)
-    v5 = (((v19 >> #0x20) & #0xffffffff) | (((v19 >> #0x20) & #0xffffffff) << #0x20))
     t1 = ((v18 >> #0x20) & #0xffffffff)
     v20 = (t1 | (t1 << #0x20))
     v18 = ((v18 & #0xffffffff) * (v16 & #0xffffffff))
-    v19 = ((v19 & #0xffffffff) * (v17 & #0xffffffff))
-    v33 = (((v17 >> #0x20) & #0xffffffff) | (((v17 >> #0x20) & #0xffffffff) << #0x20))
     t1 = ((v16 >> #0x20) & #0xffffffff)
-    v20 = (((t1 * (v20 & #0xffffffff)) & #0xffffffff) | ((((v33 & #0xffffffff) * (v5 & #0xffffffff)) & #0xffffffff) << #0x20))
-    v36 = ((v18 & #0xffffffff) | ((v19 & #0xffffffff) << #0x20))
+    v20 = (((t1 * (v20 & #0xffffffff)) & #0xffffffff) | ((((v17 >> #0x20) * (v19 >> #0x20)) & #0xffffffff) << #0x20))
+    v36 = ((v18 & #0xffffffff) | ((((v19 & #0xffffffff) * (v17 & #0xffffffff)) & #0xffffffff) << #0x20))
     v16 = interleave_low32(v36, v20)
     v17 = interleave_high32(v36, v20)
     v6 = add_lanes32(v6, v13)
@@ -274,16 +265,15 @@ fn <unnamed> @ 0x180001090 (size 297)
     v1 = (((v1 & #0xffffffff) + #0xfffffffffffffff8) & #0xffffffff)
     brif ne v1, #0x0 -> 0x180001100
   blk4 @ 0x18000115d:
-    t1 = ((v16 >> #0x20) & #0xffffffff)
-    v11 = (((v9 >> #0x20) & #0xffffffff) * t1)
+    v11 = (((v9 >> #0x20) & #0xffffffff) * ((v16 >> #0x20) & #0xffffffff))
     v12 = (((v10 >> #0x20) & #0xffffffff) * ((v17 >> #0x20) & #0xffffffff))
     v1 = ((((v11 & #0xffffffff) * (v12 & #0xffffffff)) * (interleave_low32(((v17 & #0xffffffff) * (v10 & #0xffffffff)), v12) * interleave_low32(((v16 & #0xffffffff) * (v9 & #0xffffffff)), v11))) & #0xffffffff)
     brif eq v2, v3 -> 0x1800011ab
   blk5 @ 0x1800011a0:
     v1 = (((v1 & #0xffffffff) * (rcx & #0xffffffff)) & #0xffffffff)
-    v52 = (rcx & #0xffffffff)
+    v50 = (rcx & #0xffffffff)
     rcx = ((rcx + #0xffffffffffffffff) & #0xffffffff)
-    brif hi v52, #0x2 -> 0x1800011a0
+    brif hi v50, #0x2 -> 0x1800011a0
   blk6 @ 0x1800011ab:
     ret v1
 -- card

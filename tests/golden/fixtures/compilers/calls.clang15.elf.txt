@@ -160,24 +160,24 @@ fn apply_pointer @ 0x201360 (size 12)
 /* vlk pseudo-C: factorial @ 0x201370 */
 int factorial(int n) {
     uint32_t t1;
-    uint32_t v125;
-    struct vlk_vector vector_21;
-    struct vlk_vector vector_22;
+    uint32_t v120;
+    struct vlk_vector vector_18;
+    struct vlk_vector vector_19;
 
     if (n < 2) {
         return 1;
     }
     uint32_t v2 = (uint32_t)n - 2;
-    uint32_t v126 = (v2 + 2 < 2 ? 0 : v2);
-    int32_t v127 = 1;
-    if (v126 >= 7) {
-        uint32_t v128 = v126 + 1;
+    uint32_t v121 = (v2 + 2 < 2 ? 0 : v2);
+    int32_t v122 = 1;
+    if (v121 >= 7) {
+        uint32_t v123 = v121 + 1;
         uint64_t v5 = n & 0xffffffff;
         struct vlk_vector vector = { .low.u64 = vlk_add_lanes32(v5 | v5 << 32, 0xffffffff00000000), .high.u64 = vlk_add_lanes32(v5 | v5 << 32, 0xfffffffdfffffffe) };
-        uint32_t v8 = v128 & 0xfffffff8;
+        uint32_t v8 = v123 & 0xfffffff8;
         uint32_t v9 = v8 - 8;
         uint32_t v10 = (v9 >> 3) + 1;
-        uint32_t v129 = v10 & 0x3;
+        uint32_t v124 = v10 & 0x3;
         if (v9 >= 24) {
             v10 &= 0xfffffffffffffffc;
             struct vlk_vector vector_2 = { .low.u64 = 0xfffffff8fffffff8, .high.u64 = 0xfffffff8fffffff8 };
@@ -187,88 +187,84 @@ int factorial(int n) {
             struct vlk_vector vector_6 = { .low.u64 = 0xffffffe8ffffffe8, .high.u64 = 0xffffffe8ffffffe8 };
             struct vlk_vector vector_7 = { .low.u64 = 0xffffffe4ffffffe4, .high.u64 = 0xffffffe4ffffffe4 };
             struct vlk_vector vector_8 = { .low.u64 = 0xffffffe0ffffffe0, .high.u64 = 0xffffffe0ffffffe0 };
-            vector_21.low.u64 = 0x100000001;
-            vector_22.low.u64 = 0x100000001;
-            vector_21.high.u64 = 0x100000001;
-            vector_22.high.u64 = 0x100000001;
+            vector_18.low.u64 = 0x100000001;
+            vector_19.low.u64 = 0x100000001;
+            vector_18.high.u64 = 0x100000001;
+            vector_19.high.u64 = 0x100000001;
             do {
                 struct vlk_vector vector_9 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffffcfffffffc), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffffcfffffffc) };
-                struct vlk_vector vector_10 = { .low.u32 = vector_21.low.u64 >> 32 | vector_21.low.u64 >> 32 << 32, .high.u32 = vector_21.high.u64 >> 32 | vector_21.high.u64 >> 32 << 32 };
-                struct vlk_vector vector_11 = { .low.u32 = (vector.low.u64 >> 32) * vector_10.low.u32, .high.u32 = (vector.high.u64 >> 32) * vector_10.high.u32 };
-                struct vlk_vector vector_12 = { .low.u32 = vector_22.low.u64 >> 32 | vector_22.low.u64 >> 32 << 32, .high.u32 = vector_22.high.u64 >> 32 | vector_22.high.u64 >> 32 << 32 };
-                struct vlk_vector vector_13 = { .low.u32 = (vector_9.low.u64 >> 32) * vector_12.low.u32, .high.u32 = (vector_9.high.u64 >> 32) * vector_12.high.u32 };
-                uint32_t v43 = vector_9.high.u64 * vector_22.high.u64;
-                uint32_t v132 = vector_9.low.u64 * vector_22.low.u64;
-                struct vlk_vector vector_14 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_2.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_2.high.u64) };
-                struct vlk_vector vector_15 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_3.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_3.high.u64) };
-                uint32_t v52 = (vector_14.high.u64 >> 32) * vector_11.high.u32;
-                uint32_t v53 = (vector_14.low.u64 >> 32) * vector_11.low.u32;
-                uint32_t v57 = (vector_15.high.u64 >> 32) * vector_13.high.u32;
-                uint32_t v58 = (vector_15.low.u64 >> 32) * vector_13.low.u32;
-                struct vlk_vector vector_16 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_4.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_4.high.u64) };
-                struct vlk_vector vector_17 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_5.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_5.high.u64) };
-                uint32_t v141 = (vector_16.high.u64 >> 32) * v52;
-                uint32_t v65 = (vector_16.low.u64 >> 32) * v53;
-                struct vlk_vector vector_18 = { .low.u32 = vector_16.low.u64 * (vector_21.low.u64 * vector.low.u64 * vector_14.low.u64), .high.u32 = vector_16.high.u64 * (vector_21.high.u64 * vector.high.u64 * vector_14.high.u64) };
-                uint32_t v69 = (vector_17.low.u64 >> 32) * v58;
-                uint32_t v144 = vector_17.high.u64 * (v43 * vector_15.high.u64);
-                uint32_t v145 = vector_17.low.u64 * (v132 * vector_15.low.u64);
-                struct vlk_vector vector_19 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_6.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_6.high.u64) };
-                struct vlk_vector vector_20 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_7.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_7.high.u64) };
-                uint64_t v80 = (vector_18.low.u32 * vector_19.low.u64) & 0xffffffff | vector_18.high.u32 * vector_19.high.u64 << 32;
-                t1 = vector_19.low.u64 >> 32;
-                uint64_t v150 = t1 * v65 | (vector_19.high.u64 >> 32) * v141 << 32;
-                vector_21 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v80, v150), .high.u64 = vlk_interleave_high32(v80, v150) };
-                uint64_t v151 = (v145 * vector_20.low.u64) & 0xffffffff | v144 * vector_20.high.u64 << 32;
-                uint64_t v152 = ((vector_20.low.u64 >> 32) * v69) & 0xffffffff | (vector_20.high.u64 >> 32) * ((vector_17.high.u64 >> 32) * v57) << 32;
-                vector_22 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v151, v152), .high.u64 = vlk_interleave_high32(v151, v152) };
+                struct vlk_vector vector_10 = { .low.u32 = (vector.low.u64 >> 32) * (vector_18.low.u64 >> 32), .high.u32 = (vector.high.u64 >> 32) * (vector_18.high.u64 >> 32) };
+                struct vlk_vector vector_11 = { .low.u32 = (vector_9.low.u64 >> 32) * (vector_19.low.u64 >> 32), .high.u32 = (vector_9.high.u64 >> 32) * (vector_19.high.u64 >> 32) };
+                uint32_t v41 = vector_9.high.u64 * vector_19.high.u64;
+                uint32_t v125 = vector_9.low.u64 * vector_19.low.u64;
+                struct vlk_vector vector_12 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_2.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_2.high.u64) };
+                struct vlk_vector vector_13 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_3.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_3.high.u64) };
+                uint32_t v50 = (vector_12.high.u64 >> 32) * vector_10.high.u32;
+                uint32_t v51 = (vector_12.low.u64 >> 32) * vector_10.low.u32;
+                uint32_t v55 = (vector_13.high.u64 >> 32) * vector_11.high.u32;
+                uint32_t v56 = (vector_13.low.u64 >> 32) * vector_11.low.u32;
+                struct vlk_vector vector_14 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_4.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_4.high.u64) };
+                struct vlk_vector vector_15 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_5.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_5.high.u64) };
+                uint32_t v132 = (vector_14.high.u64 >> 32) * v50;
+                uint32_t v63 = (vector_14.low.u64 >> 32) * v51;
+                struct vlk_vector vector_16 = { .low.u32 = vector_14.low.u64 * (vector_18.low.u64 * vector.low.u64 * vector_12.low.u64), .high.u32 = vector_14.high.u64 * (vector_18.high.u64 * vector.high.u64 * vector_12.high.u64) };
+                t1 = vector_15.low.u64 >> 32;
+                uint32_t v135 = vector_15.high.u64 * (v41 * vector_13.high.u64);
+                uint32_t v136 = vector_15.low.u64 * (v125 * vector_13.low.u64);
+                uint64_t v137 = vlk_add_lanes32(vector.low.u64, vector_6.low.u64);
+                uint64_t v138 = vlk_add_lanes32(vector.high.u64, vector_6.high.u64);
+                struct vlk_vector vector_17 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_7.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_7.high.u64) };
+                uint64_t v78 = (vector_16.low.u32 * v137) & 0xffffffff | vector_16.high.u32 * v138 << 32;
+                v137 = ((v137 >> 32) * v63) & 0xffffffff | (v138 >> 32) * v132 << 32;
+                vector_18 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v78, v137), .high.u64 = vlk_interleave_high32(v78, v137) };
+                uint64_t v141 = (v136 * vector_17.low.u64) & 0xffffffff | v135 * vector_17.high.u64 << 32;
+                uint64_t v142 = ((vector_17.low.u64 >> 32) * (t1 * v56)) & 0xffffffff | (vector_17.high.u64 >> 32) * ((vector_15.high.u64 >> 32) * v55) << 32;
+                vector_19 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v141, v142), .high.u64 = vlk_interleave_high32(v141, v142) };
                 vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_8.low.u64);
                 vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_8.high.u64);
                 v10 -= 4;
             } while (v10 != 0);
         } else {
-            vector_21.low.u64 = 0x100000001;
-            vector_22.low.u64 = 0x100000001;
-            vector_21.high.u64 = 0x100000001;
-            vector_22.high.u64 = 0x100000001;
+            vector_18.low.u64 = 0x100000001;
+            vector_19.low.u64 = 0x100000001;
+            vector_18.high.u64 = 0x100000001;
+            vector_19.high.u64 = 0x100000001;
         }
-        if (v129 != 0) {
-            struct vlk_vector vector_23 = { .low.u64 = 0xfffffffcfffffffc, .high.u64 = 0xfffffffcfffffffc };
-            struct vlk_vector vector_24 = { .low.u64 = 0xfffffff8fffffff8, .high.u64 = 0xfffffff8fffffff8 };
+        if (v124 != 0) {
+            struct vlk_vector vector_20 = { .low.u64 = 0xfffffffcfffffffc, .high.u64 = 0xfffffffcfffffffc };
+            struct vlk_vector vector_21 = { .low.u64 = 0xfffffff8fffffff8, .high.u64 = 0xfffffff8fffffff8 };
             do {
-                struct vlk_vector vector_25 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_23.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_23.high.u64) };
-                uint64_t v158 = (vector.high.u64 & 0xffffffff) * (vector_21.high.u64 & 0xffffffff);
-                uint64_t v159 = (vector.low.u64 * vector_21.low.u64) & 0xffffffff | v158 << 32;
-                struct vlk_vector vector_26 = { .low.u32 = (vector.low.u64 >> 32) * (vector_21.low.u64 >> 32), .high.u64 = (vector.high.u64 >> 32) * (vector_21.high.u64 >> 32) };
-                uint64_t v162 = vector_26.low.u32 | vector_26.high.u64 << 32;
-                uint32_t v163 = vector_25.high.u64 >> 32 | vector_25.high.u64 >> 32 << 32;
-                t1 = vector_25.low.u64 >> 32;
-                uint32_t v164 = t1 | (uint64_t)t1 << 32;
-                uint64_t v165 = (vector_25.low.u64 & 0xffffffff) * (vector_22.low.u64 & 0xffffffff);
-                uint64_t v166 = (vector_25.high.u64 & 0xffffffff) * (vector_22.high.u64 & 0xffffffff);
-                v165 = v165 & 0xffffffff | v166 << 32;
+                struct vlk_vector vector_22 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_20.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_20.high.u64) };
+                uint64_t v148 = (vector.high.u64 & 0xffffffff) * (vector_18.high.u64 & 0xffffffff);
+                uint64_t v149 = (vector.low.u64 * vector_18.low.u64) & 0xffffffff | v148 << 32;
+                struct vlk_vector vector_23 = { .low.u32 = (vector.low.u64 >> 32) * (vector_18.low.u64 >> 32), .high.u64 = (vector.high.u64 >> 32) * (vector_18.high.u64 >> 32) };
+                uint64_t v152 = vector_23.low.u32 | vector_23.high.u64 << 32;
                 t1 = vector_22.low.u64 >> 32;
-                uint64_t v167 = (vector_22.high.u64 >> 32) * v163;
-                uint64_t v116 = t1 * v164 | v167 << 32;
-                vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_24.low.u64);
-                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_24.high.u64);
-                vector_21 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v159, v162), .high.u64 = vlk_interleave_high32(v159, v162) };
-                vector_22 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v165, v116), .high.u64 = vlk_interleave_high32(v165, v116) };
-                --v129;
-            } while (v129 != 0);
+                uint32_t v153 = t1 | (uint64_t)t1 << 32;
+                uint64_t v154 = (vector_22.low.u64 & 0xffffffff) * (vector_19.low.u64 & 0xffffffff);
+                v154 = v154 & 0xffffffff | vector_22.high.u64 * vector_19.high.u64 << 32;
+                t1 = vector_19.low.u64 >> 32;
+                uint64_t v155 = (vector_19.high.u64 >> 32) * (vector_22.high.u64 >> 32);
+                uint64_t v114 = t1 * v153 | v155 << 32;
+                vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_21.low.u64);
+                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_21.high.u64);
+                vector_18 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v149, v152), .high.u64 = vlk_interleave_high32(v149, v152) };
+                vector_19 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v154, v114), .high.u64 = vlk_interleave_high32(v154, v114) };
+                --v124;
+            } while (v124 != 0);
         }
-        v127 = (vector_22.high.u64 >> 32) * (vector_21.high.u64 >> 32) * ((vector_22.low.u64 >> 32) * (vector_21.low.u64 >> 32)) * (vector_22.high.u64 * vector_21.high.u64 * (vector_22.low.u64 * vector_21.low.u64));
-        if (v128 == v8) {
-            return v127;
+        v122 = (vector_19.high.u64 >> 32) * (vector_18.high.u64 >> 32) * ((vector_19.low.u64 >> 32) * (vector_18.low.u64 >> 32)) * (vector_19.high.u64 * vector_18.high.u64 * (vector_19.low.u64 * vector_18.low.u64));
+        if (v123 == v8) {
+            return v122;
         }
         n -= v8;
     }
     do {
-        v127 = (uint32_t)v127 * n;
-        v125 = n;
+        v122 = (uint32_t)v122 * n;
+        v120 = n;
         n = (uint32_t)n - 1;
-    } while (v125 > 2);
-    return v127;
+    } while (v120 > 2);
+    return v122;
 }
 -- signature
 int (int n)
@@ -323,48 +319,43 @@ fn factorial @ 0x201370 (size 606)
   blk5 @ 0x201430:
     v31 = add_lanes32(v6, #0xfffffffcfffffffc)
     v32 = add_lanes32(v7, #0xfffffffcfffffffc)
-    v33 = (((v12 >> #0x20) & #0xffffffff) | (((v12 >> #0x20) & #0xffffffff) << #0x20))
-    v34 = (((v13 >> #0x20) & #0xffffffff) | (((v13 >> #0x20) & #0xffffffff) << #0x20))
-    v35 = (((v6 >> #0x20) & #0xffffffff) * (v33 & #0xffffffff))
-    v36 = (((v7 >> #0x20) & #0xffffffff) * (v34 & #0xffffffff))
-    v33 = (((v14 >> #0x20) & #0xffffffff) | (((v14 >> #0x20) & #0xffffffff) << #0x20))
-    v34 = (((v15 >> #0x20) & #0xffffffff) | (((v15 >> #0x20) & #0xffffffff) << #0x20))
-    v41 = (((v31 >> #0x20) & #0xffffffff) * (v33 & #0xffffffff))
-    v42 = (((v32 >> #0x20) & #0xffffffff) * (v34 & #0xffffffff))
-    v43 = ((v32 & #0xffffffff) * (v15 & #0xffffffff))
+    v34 = (((v6 >> #0x20) & #0xffffffff) * ((v12 >> #0x20) & #0xffffffff))
+    v35 = (((v7 >> #0x20) & #0xffffffff) * ((v13 >> #0x20) & #0xffffffff))
+    v39 = (((v31 >> #0x20) & #0xffffffff) * ((v14 >> #0x20) & #0xffffffff))
+    v40 = (((v32 >> #0x20) & #0xffffffff) * ((v15 >> #0x20) & #0xffffffff))
+    v41 = ((v32 & #0xffffffff) * (v15 & #0xffffffff))
     v31 = ((v31 & #0xffffffff) * (v14 & #0xffffffff))
     v14 = add_lanes32(v6, v17)
     v15 = add_lanes32(v7, v18)
-    v33 = add_lanes32(v6, v19)
-    v34 = add_lanes32(v7, v20)
-    v52 = (((v15 >> #0x20) & #0xffffffff) * (v36 & #0xffffffff))
-    v53 = (((v14 >> #0x20) & #0xffffffff) * (v35 & #0xffffffff))
-    v57 = (((v34 >> #0x20) & #0xffffffff) * (v42 & #0xffffffff))
-    v58 = (((v33 >> #0x20) & #0xffffffff) * (v41 & #0xffffffff))
-    v41 = add_lanes32(v6, v21)
-    v42 = add_lanes32(v7, v22)
-    v35 = add_lanes32(v6, v23)
-    v36 = add_lanes32(v7, v24)
-    v52 = (((v42 >> #0x20) & #0xffffffff) * (v52 & #0xffffffff))
-    v65 = (((v41 >> #0x20) & #0xffffffff) * (v53 & #0xffffffff))
-    v41 = ((v41 & #0xffffffff) * ((((v12 & #0xffffffff) * (v6 & #0xffffffff)) * (v14 & #0xffffffff)) & #0xffffffff))
-    v42 = ((v42 & #0xffffffff) * ((((v13 & #0xffffffff) * (v7 & #0xffffffff)) * (v15 & #0xffffffff)) & #0xffffffff))
-    v69 = (((v35 >> #0x20) & #0xffffffff) * (v58 & #0xffffffff))
-    v43 = ((v36 & #0xffffffff) * (((v43 & #0xffffffff) * (v34 & #0xffffffff)) & #0xffffffff))
-    v35 = ((v35 & #0xffffffff) * (((v31 & #0xffffffff) * (v33 & #0xffffffff)) & #0xffffffff))
+    v46 = add_lanes32(v6, v19)
+    v47 = add_lanes32(v7, v20)
+    v50 = (((v15 >> #0x20) & #0xffffffff) * (v35 & #0xffffffff))
+    v51 = (((v14 >> #0x20) & #0xffffffff) * (v34 & #0xffffffff))
+    v55 = (((v47 >> #0x20) & #0xffffffff) * (v40 & #0xffffffff))
+    v56 = (((v46 >> #0x20) & #0xffffffff) * (v39 & #0xffffffff))
+    v39 = add_lanes32(v6, v21)
+    v40 = add_lanes32(v7, v22)
+    v34 = add_lanes32(v6, v23)
+    v35 = add_lanes32(v7, v24)
+    v50 = (((v40 >> #0x20) & #0xffffffff) * (v50 & #0xffffffff))
+    v63 = (((v39 >> #0x20) & #0xffffffff) * (v51 & #0xffffffff))
+    v39 = ((v39 & #0xffffffff) * ((((v12 & #0xffffffff) * (v6 & #0xffffffff)) * (v14 & #0xffffffff)) & #0xffffffff))
+    v40 = ((v40 & #0xffffffff) * ((((v13 & #0xffffffff) * (v7 & #0xffffffff)) * (v15 & #0xffffffff)) & #0xffffffff))
+    t1 = ((v34 >> #0x20) & #0xffffffff)
+    v41 = ((v35 & #0xffffffff) * (((v41 & #0xffffffff) * (v47 & #0xffffffff)) & #0xffffffff))
+    v34 = ((v34 & #0xffffffff) * (((v31 & #0xffffffff) * (v46 & #0xffffffff)) & #0xffffffff))
     v31 = add_lanes32(v6, v25)
     v32 = add_lanes32(v7, v26)
-    v33 = add_lanes32(v6, v27)
-    v34 = add_lanes32(v7, v28)
-    v80 = ((((v41 & #0xffffffff) * (v31 & #0xffffffff)) & #0xffffffff) | ((((v42 & #0xffffffff) * (v32 & #0xffffffff)) & #0xffffffff) << #0x20))
-    t1 = ((v31 >> #0x20) & #0xffffffff)
-    v31 = (((t1 * (v65 & #0xffffffff)) & #0xffffffff) | ((((v32 >> #0x20) * (v52 & #0xffffffff)) & #0xffffffff) << #0x20))
-    v12 = interleave_low32(v80, v31)
-    v13 = interleave_high32(v80, v31)
-    v53 = ((((v35 & #0xffffffff) * (v33 & #0xffffffff)) & #0xffffffff) | ((((v43 & #0xffffffff) * (v34 & #0xffffffff)) & #0xffffffff) << #0x20))
-    v31 = ((((v33 >> #0x20) * (v69 & #0xffffffff)) & #0xffffffff) | ((((v34 >> #0x20) * ((v36 >> #0x20) * (v57 & #0xffffffff))) & #0xffffffff) << #0x20))
-    v14 = interleave_low32(v53, v31)
-    v15 = interleave_high32(v53, v31)
+    v46 = add_lanes32(v6, v27)
+    v47 = add_lanes32(v7, v28)
+    v78 = ((((v39 & #0xffffffff) * (v31 & #0xffffffff)) & #0xffffffff) | ((((v40 & #0xffffffff) * (v32 & #0xffffffff)) & #0xffffffff) << #0x20))
+    v31 = ((((v31 >> #0x20) * (v63 & #0xffffffff)) & #0xffffffff) | ((((v32 >> #0x20) * (v50 & #0xffffffff)) & #0xffffffff) << #0x20))
+    v12 = interleave_low32(v78, v31)
+    v13 = interleave_high32(v78, v31)
+    v51 = ((((v34 & #0xffffffff) * (v46 & #0xffffffff)) & #0xffffffff) | ((((v41 & #0xffffffff) * (v47 & #0xffffffff)) & #0xffffffff) << #0x20))
+    v31 = ((((v46 >> #0x20) * (t1 * (v56 & #0xffffffff))) & #0xffffffff) | ((((v47 >> #0x20) * ((v35 >> #0x20) * (v55 & #0xffffffff))) & #0xffffffff) << #0x20))
+    v14 = interleave_low32(v51, v31)
+    v15 = interleave_high32(v51, v31)
     v6 = add_lanes32(v6, v29)
     v7 = add_lanes32(v7, v30)
     v10 = (v10 + #0xfffffffffffffffc)
@@ -372,33 +363,31 @@ fn factorial @ 0x201370 (size 606)
   blk6 @ 0x201511:
     brif eq (v1 & #0xffffffff), #0x0 -> 0x20158c
   blk7 @ 0x20151d:
-    v41 = #0xfffffffcfffffffc
-    v42 = #0xfffffffcfffffffc
-    v65 = #0xfffffff8fffffff8
-    v96 = #0xfffffff8fffffff8
+    v39 = #0xfffffffcfffffffc
+    v40 = #0xfffffffcfffffffc
+    v63 = #0xfffffff8fffffff8
+    v94 = #0xfffffff8fffffff8
   blk8 @ 0x201530:
-    v31 = add_lanes32(v6, v41)
-    v32 = add_lanes32(v7, v42)
-    v34 = ((v7 & #0xffffffff) * (v13 & #0xffffffff))
-    v33 = ((((v6 & #0xffffffff) * (v12 & #0xffffffff)) & #0xffffffff) | ((v34 & #0xffffffff) << #0x20))
-    v35 = (((v6 >> #0x20) & #0xffffffff) * ((v12 >> #0x20) & #0xffffffff))
-    v36 = (((v7 >> #0x20) & #0xffffffff) * ((v13 >> #0x20) & #0xffffffff))
-    v80 = ((v35 & #0xffffffff) | ((v36 & #0xffffffff) << #0x20))
-    v43 = (((v32 >> #0x20) & #0xffffffff) | (((v32 >> #0x20) & #0xffffffff) << #0x20))
+    v31 = add_lanes32(v6, v39)
+    v32 = add_lanes32(v7, v40)
+    v47 = ((v7 & #0xffffffff) * (v13 & #0xffffffff))
+    v46 = ((((v6 & #0xffffffff) * (v12 & #0xffffffff)) & #0xffffffff) | ((v47 & #0xffffffff) << #0x20))
+    v34 = (((v6 >> #0x20) & #0xffffffff) * ((v12 >> #0x20) & #0xffffffff))
+    v35 = (((v7 >> #0x20) & #0xffffffff) * ((v13 >> #0x20) & #0xffffffff))
+    v78 = ((v34 & #0xffffffff) | ((v35 & #0xffffffff) << #0x20))
     t1 = ((v31 >> #0x20) & #0xffffffff)
     v12 = (t1 | (t1 << #0x20))
     v31 = ((v31 & #0xffffffff) * (v14 & #0xffffffff))
-    v32 = ((v32 & #0xffffffff) * (v15 & #0xffffffff))
-    v31 = ((v31 & #0xffffffff) | ((v32 & #0xffffffff) << #0x20))
+    v31 = ((v31 & #0xffffffff) | ((((v32 & #0xffffffff) * (v15 & #0xffffffff)) & #0xffffffff) << #0x20))
     t1 = ((v14 >> #0x20) & #0xffffffff)
-    v43 = (((v15 >> #0x20) & #0xffffffff) * (v43 & #0xffffffff))
-    v116 = (((t1 * (v12 & #0xffffffff)) & #0xffffffff) | ((v43 & #0xffffffff) << #0x20))
-    v6 = add_lanes32(v6, v65)
-    v7 = add_lanes32(v7, v96)
-    v12 = interleave_low32(v33, v80)
-    v13 = interleave_high32(v33, v80)
-    v14 = interleave_low32(v31, v116)
-    v15 = interleave_high32(v31, v116)
+    v41 = (((v15 >> #0x20) & #0xffffffff) * ((v32 >> #0x20) & #0xffffffff))
+    v114 = (((t1 * (v12 & #0xffffffff)) & #0xffffffff) | ((v41 & #0xffffffff) << #0x20))
+    v6 = add_lanes32(v6, v63)
+    v7 = add_lanes32(v7, v94)
+    v12 = interleave_low32(v46, v78)
+    v13 = interleave_high32(v46, v78)
+    v14 = interleave_low32(v31, v114)
+    v15 = interleave_high32(v31, v114)
     v1 = (((v1 & #0xffffffff) - #0x1) & #0xffffffff)
     brif ne v1, #0x0 -> 0x201530
   blk9 @ 0x20158c:
@@ -408,9 +397,9 @@ fn factorial @ 0x201370 (size 606)
     rdi = (((rdi & #0xffffffff) - (v8 & #0xffffffff)) & #0xffffffff)
   blk11 @ 0x2015c0:
     v1 = (((v1 & #0xffffffff) * (rdi & #0xffffffff)) & #0xffffffff)
-    v125 = (rdi & #0xffffffff)
+    v120 = (rdi & #0xffffffff)
     rdi = ((rdi + #0xffffffffffffffff) & #0xffffffff)
-    brif hi v125, #0x2 -> 0x2015c0
+    brif hi v120, #0x2 -> 0x2015c0
   blk12 @ 0x2015cd:
     ret v1
 -- card

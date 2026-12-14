@@ -345,7 +345,7 @@ arm32/divmod_x64.thumb.O2.elf 0x202b0:
 arm32/divmod_x64.thumb.O2.elf 0x202e0:
 arm32/divmod_x64.thumb.O2.elf 0x202ec:
 arm32/divmod_x64.thumb.O2.elf 0x20300:
-arm32/float.arm.O0.elf 0x20108: 4while ( 4if (
+arm32/float.arm.O0.elf 0x20108: 4for ( 4if (
 arm32/float.arm.O0.elf 0x201b0:
 arm32/float.arm.O0.elf 0x201e8:
 arm32/float.arm.O0.elf 0x2020c:
@@ -1083,7 +1083,7 @@ arm32be/divmod_x64.thumb.O2.elf 0x202b0:
 arm32be/divmod_x64.thumb.O2.elf 0x202e0:
 arm32be/divmod_x64.thumb.O2.elf 0x202ec:
 arm32be/divmod_x64.thumb.O2.elf 0x20300:
-arm32be/float.arm.O0.elf 0x20108: 4while ( 4if (
+arm32be/float.arm.O0.elf 0x20108: 4for ( 4if (
 arm32be/float.arm.O0.elf 0x201b0:
 arm32be/float.arm.O0.elf 0x201e8:
 arm32be/float.arm.O0.elf 0x2020c:

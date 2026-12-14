@@ -93,10 +93,11 @@ instruction set, such as where functions start in code without symbols, is in
 
 - **x86-32** handles ELF and PE, four-byte stack slots, and cdecl, stdcall, fastcall and thiscall
   integer arguments; calls with unknown argument counts are rejected.
-- **ARM32** handles A32 and T32, conditional execution, and AAPCS register and stack arguments.
-  Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code modes
-  and data. Floating-point, SIMD and system instructions, and declared 64-bit or aggregate
-  arguments and results, are unsupported.
+- **ARM32** handles A32 and T32, conditional execution, and AAPCS register and stack arguments:
+  declared 64-bit values in register pairs, and declared floats in core registers under the base
+  standard or in s0 to s15 and d0 to d7 under its VFP variant. Function address bits, `bx` /
+  `blx`, and `$a` / `$t` / `$d` mapping symbols select code modes and data. Some SIMD and system
+  instructions, and declared aggregate arguments and results, are unsupported.
 - **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions)
   in ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
   convention: integers in `a0` to `a7`, floats in `fa0` to `fa7`, further arguments on the stack.
