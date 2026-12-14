@@ -465,6 +465,37 @@ pub(super) fn lift_packed(lifter: &mut Lifter, ins: &Instruction) -> Option<()> 
                 return None;
             }
         }
+        // The low lanes come from the destination, the high ones from the
+        // source, each chosen by its field of the immediate.
+        Shufps | Shufpd => {
+            let Some(first) = halves(0) else {
+                return None;
+            };
+            let Some(second) = halves(1) else {
+                return None;
+            };
+            let order = u64::from(ins.immediate8());
+            let result = if ins.mnemonic() == Shufps {
+                let pick =
+                    |from: &(Expr, Expr), index: u64| lane_of(from, (order >> (2 * index)) & 3, 32);
+                (
+                    pack(vec![pick(&first, 0), pick(&first, 1)], 32),
+                    pack(vec![pick(&second, 2), pick(&second, 3)], 32),
+                )
+            } else {
+                let pick = |(low, high): &(Expr, Expr), bit: u64| {
+                    if order >> bit & 1 == 0 {
+                        low.clone()
+                    } else {
+                        high.clone()
+                    }
+                };
+                (pick(&first, 0), pick(&second, 1))
+            };
+            if write(lifter, result).is_none() {
+                return None;
+            }
+        }
         Pshuflw | Pshufhw => {
             let Some(source) = halves(1) else {
                 return None;

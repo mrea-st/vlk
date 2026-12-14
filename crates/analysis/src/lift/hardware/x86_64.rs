@@ -330,21 +330,23 @@ fn random_instruction(
                 0 => 0x60 + (hash(seed, 0x3b) % 0x20) as u8,
                 1 => 0xd0 + (hash(seed, 0x3b) % 0x30) as u8,
                 2 => 0x50 + (hash(seed, 0x3b) % 0x10) as u8,
-                // pinsrw and pextrw.
-                _ => 0xc4 + (hash(seed, 0x3b) % 2) as u8,
+                // pinsrw, pextrw, and shufpd or, unprefixed, shufps.
+                _ => 0xc4 + (hash(seed, 0x3b) % 3) as u8,
             };
-            let prefix = if hash(seed, 0x3c).is_multiple_of(4) {
-                0xf3
-            } else {
-                0x66
+            let prefix = match hash(seed, 0x3c) % 4 {
+                0 => vec![0xf3],
+                1 if opcode == 0xc6 => vec![],
+                _ => vec![0x66],
             };
-            let code = [
-                prefix,
-                0x0f,
-                opcode,
-                0xc0 | (hash(seed, 0x34) as u8 & 0x3f),
-                hash(seed, 0x3d) as u8,
-            ];
+            let code: Vec<u8> = prefix
+                .into_iter()
+                .chain([
+                    0x0f,
+                    opcode,
+                    0xc0 | (hash(seed, 0x34) as u8 & 0x3f),
+                    hash(seed, 0x3d) as u8,
+                ])
+                .collect();
             bytes.splice(0..code.len(), code);
         }
         // Bit scans and counts: bsf, bsr, and with F3 popcnt, tzcnt, lzcnt.
