@@ -79,7 +79,7 @@ float (float a, float b, float t)
 -- ir
 fn lerp @ 0x201b0 (size 56)
   blk0 @ 0x201b0:
-    ret fadd.s((t161 & #0xffffffff), fmul.s((fsub.s((t162 & #0xffffffff), (t161 & #0xffffffff)) & #0xffffffff), (d1 & #0xffffffff)))
+    ret fadd.s((t225 & #0xffffffff), fmul.s((fsub.s((t226 & #0xffffffff), (t225 & #0xffffffff)) & #0xffffffff), (d1 & #0xffffffff)))
 -- card
 {"addr":"0x201b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 

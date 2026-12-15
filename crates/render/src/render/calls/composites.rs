@@ -240,7 +240,7 @@ pub(super) fn returned(
 /// half of it: a single float is a half of its double register.
 fn register_half(register: u16) -> (u16, bool) {
     let d0 = vlk_arch::arch::arm32::D0;
-    match register.checked_sub(vlk_analysis::lift::pairs32::PARAMETER_BASE + d0) {
+    match register.checked_sub(vlk_analysis::lift::pairs32::SINGLE_PARAMETER_BASE) {
         Some(single) if single < 32 => (d0 + single / 2, single % 2 == 1),
         _ => (register, false),
     }

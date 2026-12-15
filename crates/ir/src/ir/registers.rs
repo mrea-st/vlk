@@ -1,3 +1,5 @@
+pub mod temporaries;
+
 use vlk_base::target::Isa;
 
 const X86_NAMES64: [&str; 82] = [
@@ -91,8 +93,9 @@ pub const TEMP_BASE: u16 = 0x1000;
 
 /// A parameter a 32-bit target passes in the register pair from `r` up is
 /// register `PARAMETER_BASE + r`; an Arm single-precision one in `s<n>` that
-/// shares its double register is `PARAMETER_BASE + D0 + n`.
-pub const PARAMETER_BASE: u16 = TEMP_BASE + 0x60;
+/// shares its double register is `SINGLE_PARAMETER_BASE + n`.
+pub const PARAMETER_BASE: u16 = temporaries::PARAMETERS;
+pub const SINGLE_PARAMETER_BASE: u16 = temporaries::SINGLE_PARAMETERS;
 
 /// The registers holding the operands the flags were set from, and those of
 /// the condition that chose a conditional compare, after the instruction that

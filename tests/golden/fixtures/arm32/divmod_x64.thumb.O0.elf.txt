@@ -45,8 +45,8 @@ long long (long long x)
 -- ir
 fn l3 @ 0x2016c (size 24)
   blk0 @ 0x2016c:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     v5:r0, v6:r1 = call 0x20180(r0, r1, #0x3, #0x0)
     ret (v5 | (v6 << #0x20))
 -- card
@@ -72,8 +72,8 @@ long long (long long x)
 -- ir
 fn l10 @ 0x20184 (size 24)
   blk0 @ 0x20184:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     v5:r0, v6:r1 = call 0x20198(r0, r1, #0xa, #0x0)
     ret (v5 | (v6 << #0x20))
 -- card
@@ -101,8 +101,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn h3 @ 0x2019c (size 68)
   blk0 @ 0x2019c:
-    r1 = (t97 >> #0x20)
-    v1 = (t97 & #0xffffffff)
+    r1 = (t193 >> #0x20)
+    v1 = (t193 & #0xffffffff)
     v2 = r1
     v3 = (((v1 + v2) & #0xffffffff) + select hi v1, (v2 ^ #0xffffffff) ? #0x1, #0x0)
     v5 = ((v3 * #0xaaaaaaab) >> #0x20)
@@ -137,9 +137,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn h10 @ 0x201e0 (size 80)
   blk0 @ 0x201e0:
-    r1 = (t97 >> #0x20)
+    r1 = (t193 >> #0x20)
     v1 = r1
-    v2 = (((t97 & #0xffffffff) >> #0x1) | (v1 << #0x1f))
+    v2 = (((t193 & #0xffffffff) >> #0x1) | (v1 << #0x1f))
     v4 = select hi v2, ((v1 >> #0x1) ^ #0xffffffff) ? #0x1, #0x0
     v5 = (((v2 + (v1 >> #0x1)) & #0xffffffff) + v4)
     v7 = ((v5 * #0xcccccccd) >> #0x20)
@@ -204,10 +204,10 @@ long long (long long x)
 -- ir
 fn ldiv16x @ 0x2025c (size 32)
   blk0 @ 0x2025c:
-    r1 = (t97 >> #0x20)
+    r1 = (t193 >> #0x20)
     v1 = r1
     v2 = (sext32(v1) >>> #0x1f)
-    v3 = (((t97 & #0xffffffff) + (v2 >> #0x1c)) & #0xffffffff)
+    v3 = (((t193 & #0xffffffff) + (v2 >> #0x1c)) & #0xffffffff)
     v4 = select hi (v3 - (v2 >> #0x1c)), ((v2 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
     v1 = ((v1 + v4) & #0xffffffff)
     ret ((((v3 >> #0x4) | (v1 << #0x1c)) & #0xffffffff) | (((sext32(v1) >>> #0x4) & #0xffffffff) << #0x20))
@@ -305,8 +305,8 @@ long long (long long x)
 -- ir
 fn pmod16l @ 0x202e4 (size 32)
   blk0 @ 0x202e4:
-    r1 = (t97 >> #0x20)
-    v1 = (t97 & #0xffffffff)
+    r1 = (t193 >> #0x20)
+    v1 = (t193 & #0xffffffff)
     v2 = r1
     v3 = (sext32(v2) >>> #0x1f)
     v4 = select hi v1, ((v3 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
@@ -335,10 +335,10 @@ long long (long long x)
 -- ir
 fn pdiv16l @ 0x20304 (size 32)
   blk0 @ 0x20304:
-    r1 = (t97 >> #0x20)
+    r1 = (t193 >> #0x20)
     v1 = r1
     v2 = (sext32(v1) >>> #0x1f)
-    v3 = (((t97 & #0xffffffff) + (v2 >> #0x1c)) & #0xffffffff)
+    v3 = (((t193 & #0xffffffff) + (v2 >> #0x1c)) & #0xffffffff)
     v4 = select hi (v3 - (v2 >> #0x1c)), ((v2 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
     v1 = ((v1 + v4) & #0xffffffff)
     ret ((((v3 >> #0x4) | (v1 << #0x1c)) & #0xffffffff) | (((sext32(v1) >>> #0x4) & #0xffffffff) << #0x20))
@@ -364,8 +364,8 @@ long long (long long x)
 -- ir
 fn lmod10x @ 0x20324 (size 28)
   blk0 @ 0x20324:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     r0, r1 = call 0x20338(r0, r1, #0xa, #0x0)
     ret undefined()
 -- card
@@ -390,8 +390,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10x @ 0x20340 (size 60)
   blk0 @ 0x20340:
-    r1 = (t97 >> #0x20)
-    v1 = (t97 & #0xffffffff)
+    r1 = (t193 >> #0x20)
+    v1 = (t193 & #0xffffffff)
     v2 = r1
     v3 = (((v1 >> #0x1) | (v2 << #0x1f)) + (v2 >> #0x1))
     v4 = select hi (v3 - (v2 >> #0x1)), ((v2 >> #0x1) ^ #0xffffffff) ? #0x1, #0x0
@@ -436,10 +436,10 @@ long long (long long x)
 -- ir
 fn qdiv64 @ 0x20390 (size 32)
   blk0 @ 0x20390:
-    r1 = (t97 >> #0x20)
+    r1 = (t193 >> #0x20)
     v1 = r1
     v2 = (sext32(v1) >>> #0x1f)
-    v3 = (((t97 & #0xffffffff) + (v2 >> #0x1a)) & #0xffffffff)
+    v3 = (((t193 & #0xffffffff) + (v2 >> #0x1a)) & #0xffffffff)
     v4 = select hi (v3 - (v2 >> #0x1a)), ((v2 >> #0x1a) ^ #0xffffffff) ? #0x1, #0x0
     v1 = ((v1 + v4) & #0xffffffff)
     ret ((((v3 >> #0x6) | (v1 << #0x1a)) & #0xffffffff) | (((sext32(v1) >>> #0x6) & #0xffffffff) << #0x20))

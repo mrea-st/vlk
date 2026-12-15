@@ -56,8 +56,8 @@ unsigned long long (unsigned long long seed)
 -- ir
 fn frame_bounds @ 0x10010108 (size 272)
   blk0 @ 0x10010108:
-    r3 = (t97 >> #0x20)
-    store32(t97, (sp + #0xfffffffffffffff4))
+    r3 = (t193 >> #0x20)
+    store32(t193, (sp + #0xfffffffffffffff4))
     store32(r3, (sp + #0xfffffffffffffff0))
     store32((sp + #0xfffffffffffffdf0), (sp + #0xfffffffffffffdec))
     br 0x10010128

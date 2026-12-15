@@ -243,8 +243,8 @@ int (double x)
 -- ir
 fn truncate_to_int @ 0x201f0 (size 8)
   blk0 @ 0x201f0:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     store32(r7, (sp + #0xfffffffffffffff8))
     store32(lr, (sp + #0xfffffffffffffffc))
     v1:r0, r1 = call 0x201f6
@@ -328,10 +328,10 @@ int (double a, double b)
 -- ir
 fn compare_doubles @ 0x20208 (size 50)
   blk0 @ 0x20208:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
-    r2 = (t99 & #0xffffffff)
-    r3 = (t99 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
+    r2 = (t195 & #0xffffffff)
+    r3 = (t195 >> #0x20)
     store32(r4, (sp + #0xffffffffffffffe8))
     store32(r5, (sp + #0xffffffffffffffec))
     store32(r6, (sp + #0xfffffffffffffff0))

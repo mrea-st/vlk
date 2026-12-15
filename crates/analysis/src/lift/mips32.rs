@@ -35,9 +35,9 @@ use vlk_types::types::{CallKind, Convention, Precision};
 const WORD: u64 = 0xffff_ffff;
 /// The registers that hold a branch's operands while its delay slot,
 /// which may write the registers they were read from, runs.
-const HELD: [u16; 2] = [vlk_ir::ir::TEMP_BASE + 0x62, vlk_ir::ir::TEMP_BASE + 0x63];
-const HALF_ADDRESS: u16 = vlk_ir::ir::TEMP_BASE + 0x64;
-const SWAPPED: u16 = vlk_ir::ir::TEMP_BASE + 0x65;
+const HELD: [u16; 2] = vlk_ir::ir::temporaries::MIPS_HELD;
+const HALF_ADDRESS: u16 = vlk_ir::ir::temporaries::MIPS_HALF_ADDRESS;
+const SWAPPED: u16 = vlk_ir::ir::temporaries::MIPS_SWAPPED;
 
 pub(super) struct Step {
     instruction: Instruction,
@@ -867,7 +867,7 @@ impl<'a> Lifter<'a> {
             }
             Op::LoadLinked { double } | Op::StoreConditional { double } => {
                 let output = RegRef {
-                    index: vlk_ir::ir::TEMP_BASE + 0x60,
+                    index: vlk_ir::ir::temporaries::MIPS_OUTPUT,
                     width: 64,
                 };
                 let load = matches!(op, Op::LoadLinked { .. });
@@ -1205,7 +1205,7 @@ impl<'a> Lifter<'a> {
             }
             Op::FloatControl { write } => {
                 let output = RegRef {
-                    index: vlk_ir::ir::TEMP_BASE + 0x60,
+                    index: vlk_ir::ir::temporaries::MIPS_OUTPUT,
                     width: 64,
                 };
                 let (inputs, outputs) = if write {

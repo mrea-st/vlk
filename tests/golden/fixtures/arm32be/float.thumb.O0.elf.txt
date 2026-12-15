@@ -161,8 +161,8 @@ int (double x)
 -- ir
 fn truncate_to_int @ 0x201a4 (size 20)
   blk0 @ 0x201a4:
-    r1 = (t97 & #0xffffffff)
-    r0 = (t97 >> #0x20)
+    r1 = (t193 & #0xffffffff)
+    r0 = (t193 >> #0x20)
     v3:r0, r1 = call 0x201b4(r0, r1)
     ret v3
 -- card
@@ -226,10 +226,10 @@ int (double a, double b)
 -- ir
 fn compare_doubles @ 0x201d4 (size 64)
   blk0 @ 0x201d4:
-    r1 = (t97 & #0xffffffff)
-    r0 = (t97 >> #0x20)
-    r3 = (t99 & #0xffffffff)
-    r2 = (t99 >> #0x20)
+    r1 = (t193 & #0xffffffff)
+    r0 = (t193 >> #0x20)
+    r3 = (t195 & #0xffffffff)
+    r2 = (t195 >> #0x20)
     store32(r1, (sp + #0xfffffffffffffff4))
     store32(r0, (sp + #0xfffffffffffffff0))
     store32(r3, (sp + #0xffffffffffffffec))

@@ -115,9 +115,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv3 @ 0x20210 (size 96)
   blk0 @ 0x20210:
-    r0 = (t97 >> #0x20)
+    r0 = (t193 >> #0x20)
     v1 = r0
-    v2 = (t97 & #0xffffffff)
+    v2 = (t193 & #0xffffffff)
     v3 = (((v2 + v1) & #0xffffffff) + select hi v2, (v1 ^ #0xffffffff) ? #0x1, #0x0)
     v5 = ((v3 * #0xaaaaaaab) >> #0x20)
     v3 = (v3 - ((v5 & #0xfffffffe) + (v5 >> #0x1)))
@@ -151,9 +151,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv10 @ 0x20270 (size 108)
   blk0 @ 0x20270:
-    r0 = (t97 >> #0x20)
+    r0 = (t193 >> #0x20)
     v1 = r0
-    v2 = (((t97 & #0xffffffff) >> #0x1) | (v1 << #0x1f))
+    v2 = (((t193 & #0xffffffff) >> #0x1) | (v1 << #0x1f))
     v3 = select hi v2, ((v1 >> #0x1) ^ #0xffffffff) ? #0x1, #0x0
     v4 = ((v2 + (v1 >> #0x1)) + v3)
     v6 = ((v4 * #0xcccccccd) >> #0x20)
@@ -238,10 +238,10 @@ long long (long long x)
 -- ir
 fn ldiv16 @ 0x20348 (size 60)
   blk0 @ 0x20348:
-    r0 = (t97 >> #0x20)
+    r0 = (t193 >> #0x20)
     v1 = r0
     v2 = (sext32(v1) >>> #0x1f)
-    v3 = (((t97 & #0xffffffff) + (v2 >> #0x1c)) & #0xffffffff)
+    v3 = (((t193 & #0xffffffff) + (v2 >> #0x1c)) & #0xffffffff)
     v4 = select hi (v3 - (v2 >> #0x1c)), ((v2 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
     v1 = ((v1 + v4) & #0xffffffff)
     ret ((((v3 >> #0x4) | (v1 << #0x1c)) & #0xffffffff) | (((sext32(v1) >>> #0x4) & #0xffffffff) << #0x20))
@@ -341,8 +341,8 @@ long long (long long x)
 -- ir
 fn lmod10 @ 0x20458 (size 56)
   blk0 @ 0x20458:
-    r1 = (t97 & #0xffffffff)
-    r0 = (t97 >> #0x20)
+    r1 = (t193 & #0xffffffff)
+    r0 = (t193 >> #0x20)
     r0, r1 = call 0x20480(r0, r1, #0x0, #0xa)
     ret undefined()
 -- card
@@ -368,9 +368,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10b @ 0x20490 (size 88)
   blk0 @ 0x20490:
-    r0 = (t97 >> #0x20)
+    r0 = (t193 >> #0x20)
     v1 = r0
-    v2 = (t97 & #0xffffffff)
+    v2 = (t193 & #0xffffffff)
     v3 = (((v2 >> #0x1) | (v1 << #0x1f)) + (v1 >> #0x1))
     v4 = select hi (v3 - (v1 >> #0x1)), ((v1 >> #0x1) ^ #0xffffffff) ? #0x1, #0x0
     v3 = (v3 + v4)
@@ -399,9 +399,9 @@ long long (long long x)
 -- ir
 fn lmod16 @ 0x204e8 (size 60)
   blk0 @ 0x204e8:
-    r0 = (t97 >> #0x20)
+    r0 = (t193 >> #0x20)
     v1 = r0
-    v2 = (t97 & #0xffffffff)
+    v2 = (t193 & #0xffffffff)
     v3 = (sext32(v1) >>> #0x1f)
     v4 = select hi v2, ((v3 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
     v5 = ((v2 + (v3 >> #0x1c)) & #0xfffffff0)
@@ -531,8 +531,8 @@ long long (long long x)
 -- ir
 fn lmod3 @ 0x2061c (size 56)
   blk0 @ 0x2061c:
-    r1 = (t97 & #0xffffffff)
-    r0 = (t97 >> #0x20)
+    r1 = (t193 & #0xffffffff)
+    r0 = (t193 >> #0x20)
     r0, r1 = call 0x20644(r0, r1, #0x0, #0x3)
     ret undefined()
 -- card
@@ -558,8 +558,8 @@ long long (long long x)
 -- ir
 fn ldiv3 @ 0x20654 (size 48)
   blk0 @ 0x20654:
-    r1 = (t97 & #0xffffffff)
-    r0 = (t97 >> #0x20)
+    r1 = (t193 & #0xffffffff)
+    r0 = (t193 >> #0x20)
     v5:r0, v6:r1 = call 0x2067c(r0, r1, #0x0, #0x3)
     ret (v6 | (v5 << #0x20))
 -- card
@@ -585,8 +585,8 @@ long long (long long x)
 -- ir
 fn ldiv10 @ 0x20684 (size 48)
   blk0 @ 0x20684:
-    r1 = (t97 & #0xffffffff)
-    r0 = (t97 >> #0x20)
+    r1 = (t193 & #0xffffffff)
+    r0 = (t193 >> #0x20)
     v5:r0, v6:r1 = call 0x206ac(r0, r1, #0x0, #0xa)
     ret (v6 | (v5 << #0x20))
 -- card

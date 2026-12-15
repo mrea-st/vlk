@@ -3,8 +3,7 @@ use super::{
     Write, load_at,
 };
 
-pub(in crate::lift) const STRING_FLAGS: u16 = vlk_ir::ir::TEMP_BASE + 0x4e;
-pub(in crate::lift) const STRING_OVERFLOW: u16 = vlk_ir::ir::TEMP_BASE + 0x4f;
+use vlk_ir::ir::temporaries::{STRING_FLAGS, STRING_OVERFLOW, STRING_UNKNOWN};
 
 pub(super) fn string_size(ins: &Instruction) -> Option<u8> {
     use Mnemonic::*;
@@ -39,7 +38,7 @@ fn stored_flags() -> Flags {
 
 fn save_flags(flags: Option<&Flags>, isa: vlk_base::target::Isa) -> Vec<Stmt> {
     let mut byte = Expr::constant(2);
-    let unknown = || Expr::reg(vlk_ir::ir::TEMP_BASE + 0x50, 64);
+    let unknown = || Expr::reg(STRING_UNKNOWN, 64);
     if let Some(flags) = flags {
         for (test, bit) in flags.byte_tests(isa) {
             let value = test.select(Expr::constant(1 << bit), Expr::constant(0));

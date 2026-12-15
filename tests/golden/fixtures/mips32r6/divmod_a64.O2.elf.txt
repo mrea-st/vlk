@@ -102,8 +102,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv3 @ 0x20180 (size 88)
   blk0 @ 0x20180:
-    a0 = (t99 & #0xffffffff)
-    a1 = (t99 >> #0x20)
+    a0 = (t195 & #0xffffffff)
+    a1 = (t195 >> #0x20)
     v1 = (a0 + a1)
     v1 = (v1 + select cc v1, a0 ? #0x1, #0x0)
     v3 = ((v1 * #0xaaaaaaab) >> #0x20)
@@ -134,8 +134,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv10 @ 0x201d8 (size 104)
   blk0 @ 0x201d8:
-    a1 = (t99 >> #0x20)
-    v1 = (((t99 & #0xffffffff) >> #0x1) | ((a1 << #0x1f) & #0xffffffff))
+    a1 = (t195 >> #0x20)
+    v1 = (((t195 & #0xffffffff) >> #0x1) | ((a1 << #0x1f) & #0xffffffff))
     v2 = (a1 >> #0x1)
     v3 = (v1 + v2)
     v3 = (v3 + select cc v3, v1 ? #0x1, #0x0)
@@ -218,8 +218,8 @@ long long (long long x)
 -- ir
 fn ldiv16 @ 0x20288 (size 40)
   blk0 @ 0x20288:
-    a0 = (t99 & #0xffffffff)
-    a1 = (t99 >> #0x20)
+    a0 = (t195 & #0xffffffff)
+    a1 = (t195 >> #0x20)
     v1 = (a0 + ((a1 >>> #0x1f) >> #0x1c))
     v4 = (a1 + select cc v1, a0 ? #0x1, #0x0)
     ret (((v1 >> #0x4) | ((v4 << #0x1c) & #0xffffffff)) | ((v4 >>> #0x4) << #0x20))
@@ -324,9 +324,9 @@ long long (long long x)
 -- ir
 fn lmod10 @ 0x20354 (size 48)
   blk0 @ 0x20354:
-    a1 = (t99 >> #0x20)
+    a1 = (t195 >> #0x20)
     v1 = load32(#0x304e8)
-    v4:v0, v5:v1, f0, f2 = call *v1((t99 & #0xffffffff), a1, #0xa, #0x0)
+    v4:v0, v5:v1, f0, f2 = call *v1((t195 & #0xffffffff), a1, #0xa, #0x0)
     ret (v4 | (v5 << #0x20))
 -- card
 {"addr":"0x20354","approxTokens":168,"blocks":1,"hardReasons":[],"name":"lmod10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
@@ -350,8 +350,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10b @ 0x20384 (size 80)
   blk0 @ 0x20384:
-    a0 = (t99 & #0xffffffff)
-    a1 = (t99 >> #0x20)
+    a0 = (t195 & #0xffffffff)
+    a1 = (t195 >> #0x20)
     v1 = ((a0 >> #0x1) | ((a1 << #0x1f) & #0xffffffff))
     v2 = ((v1 + (a1 >> #0x1)) & #0xffffffff)
     v1 = (v2 + select cc v2, v1 ? #0x1, #0x0)
@@ -377,8 +377,8 @@ long long (long long x)
 -- ir
 fn lmod16 @ 0x203d4 (size 48)
   blk0 @ 0x203d4:
-    a0 = (t99 & #0xffffffff)
-    a1 = (t99 >> #0x20)
+    a0 = (t195 & #0xffffffff)
+    a1 = (t195 >> #0x20)
     v1 = (a0 + ((a1 >>> #0x1f) >> #0x1c))
     v2 = (v1 & #0xfffffff0)
     ret (((a0 - v2) & #0xffffffff) | ((((a1 - (a1 + select cc v1, a0 ? #0x1, #0x0)) - select cc a0, v2 ? #0x1, #0x0) & #0xffffffff) << #0x20))
@@ -507,9 +507,9 @@ long long (long long x)
 -- ir
 fn lmod3 @ 0x20448 (size 48)
   blk0 @ 0x20448:
-    a1 = (t99 >> #0x20)
+    a1 = (t195 >> #0x20)
     v1 = load32(#0x304e8)
-    v4:v0, v5:v1, f0, f2 = call *v1((t99 & #0xffffffff), a1, #0x3, #0x0)
+    v4:v0, v5:v1, f0, f2 = call *v1((t195 & #0xffffffff), a1, #0x3, #0x0)
     ret (v4 | (v5 << #0x20))
 -- card
 {"addr":"0x20448","approxTokens":168,"blocks":1,"hardReasons":[],"name":"lmod3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
@@ -534,9 +534,9 @@ long long (long long x)
 -- ir
 fn ldiv3 @ 0x20478 (size 48)
   blk0 @ 0x20478:
-    a1 = (t99 >> #0x20)
+    a1 = (t195 >> #0x20)
     v1 = load32(#0x304ec)
-    v4:v0, v5:v1, f0, f2 = call *v1((t99 & #0xffffffff), a1, #0x3, #0x0)
+    v4:v0, v5:v1, f0, f2 = call *v1((t195 & #0xffffffff), a1, #0x3, #0x0)
     ret (v4 | (v5 << #0x20))
 -- card
 {"addr":"0x20478","approxTokens":168,"blocks":1,"hardReasons":[],"name":"ldiv3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
@@ -561,9 +561,9 @@ long long (long long x)
 -- ir
 fn ldiv10 @ 0x204a8 (size 48)
   blk0 @ 0x204a8:
-    a1 = (t99 >> #0x20)
+    a1 = (t195 >> #0x20)
     v1 = load32(#0x304ec)
-    v4:v0, v5:v1, f0, f2 = call *v1((t99 & #0xffffffff), a1, #0xa, #0x0)
+    v4:v0, v5:v1, f0, f2 = call *v1((t195 & #0xffffffff), a1, #0xa, #0x0)
     ret (v4 | (v5 << #0x20))
 -- card
 {"addr":"0x204a8","approxTokens":168,"blocks":1,"hardReasons":[],"name":"ldiv10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}

@@ -7,12 +7,12 @@ use super::{
     Stmt, Write, gpr, load_at, memory_address,
 };
 use vlk_arch::arch::x86::{K0, vector_slot};
-use vlk_ir::ir::{RegRef, TEMP_BASE};
+use vlk_ir::ir::RegRef;
 
 /// The registers an instruction keeps its slots in while it computes them,
 /// before writing any: up to two vector registers' worth.
-const HELD: u16 = TEMP_BASE + 0x70;
-const HELD_COUNT: u16 = 32;
+const HELD: u16 = vlk_ir::ir::temporaries::X86_HELD;
+const HELD_COUNT: u16 = vlk_ir::ir::temporaries::X86_HELD_COUNT;
 
 /// The lifted instruction, or None, with nothing lifted, when it is not one
 /// this file models.

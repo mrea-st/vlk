@@ -8,14 +8,9 @@ use vlk_loader::loader::{Image, NameSource};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Precision};
 
-pub use vlk_ir::ir::PARAMETER_BASE;
+pub use vlk_ir::ir::{PARAMETER_BASE, SINGLE_PARAMETER_BASE};
 
-pub(crate) const TEMPORARIES: [u16; 4] = [
-    vlk_ir::ir::TEMP_BASE + 0x50,
-    vlk_ir::ir::TEMP_BASE + 0x51,
-    vlk_ir::ir::TEMP_BASE + 0x52,
-    vlk_ir::ir::TEMP_BASE + 0x53,
-];
+pub(crate) const TEMPORARIES: [u16; 4] = vlk_ir::ir::temporaries::PAIR_RESULTS;
 
 pub(crate) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     let image = &program.image;
@@ -789,12 +784,12 @@ fn composite_call(
         vlk_types::types::Passing::Direct(pieces) => pieces
             .iter()
             .filter_map(|piece| match piece.location {
-                vlk_types::types::AbiLocation::Register(register) => Some(
-                    match register.checked_sub(PARAMETER_BASE + vlk_arch::arch::arm32::D0) {
+                vlk_types::types::AbiLocation::Register(register) => {
+                    Some(match register.checked_sub(SINGLE_PARAMETER_BASE) {
                         Some(single) if single < 16 => vlk_arch::arch::arm32::D0 + single / 2,
                         _ => register,
-                    },
-                ),
+                    })
+                }
                 vlk_types::types::AbiLocation::Stack(_) => None,
             })
             .collect(),
@@ -918,7 +913,7 @@ pub(crate) fn result_register(
     if profile != vlk_types::types::AbiProfile::Aapcs32 {
         return Expr::reg(register, 64);
     }
-    match register.checked_sub(PARAMETER_BASE + vlk_arch::arch::arm32::D0) {
+    match register.checked_sub(SINGLE_PARAMETER_BASE) {
         Some(single) if single < 16 => float_argument(single as u8, false),
         _ if bytes <= 4 => super::arm32::low(Expr::reg(register, 64)),
         _ => Expr::reg(register, 64),

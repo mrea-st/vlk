@@ -118,7 +118,7 @@ pub(in crate::lift) fn recover_atomic_loops(
             (true, true) => Ordering::AcqRel,
         };
         let output = RegRef {
-            index: vlk_ir::ir::TEMP_BASE + 0x60,
+            index: vlk_ir::ir::temporaries::AARCH64_ATOMIC,
             width: width * 8,
         };
         lifter.out.stmts.push(Stmt::Machine {
@@ -223,7 +223,7 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
         inputs.push(source);
     }
     let output = RegRef {
-        index: vlk_ir::ir::TEMP_BASE + 0x60,
+        index: vlk_ir::ir::temporaries::AARCH64_ATOMIC,
         width: width * 8,
     };
     lifter.out.preserve(Write::Memory);

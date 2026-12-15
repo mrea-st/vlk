@@ -1198,3 +1198,30 @@ fn tail_call_stack_arguments_are_read_past_the_return_address() {
         }
     }
 }
+
+#[test]
+fn a_string_compare_on_unknown_flags_reads_no_output_of_an_earlier_instruction() {
+    // cpuid; repe cmpsb; ret, the compare saving flags nothing set before it.
+    for isa in [Isa::X86_64, Isa::I386] {
+        let code = vec![0x0f, 0xa2, 0xf3, 0xa6, 0xc3];
+        let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
+        let blocks = lift(&program, 0, 5, &FxHashSet::default()).expect("lifts");
+        let mut outputs = FxHashSet::default();
+        let mut reads = 0;
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            if let Stmt::Machine {
+                outputs: written, ..
+            } = stmt
+            {
+                outputs.extend(written.iter().map(|output| output.index));
+                continue;
+            }
+            reads += vlk_ir::ir::visit::statement_reads(stmt)
+                .iter()
+                .filter(|register| outputs.contains(register))
+                .count();
+        }
+        // Each of the four outputs is read once, by the register it goes to.
+        assert_eq!(reads, 4, "{isa:?}");
+    }
+}

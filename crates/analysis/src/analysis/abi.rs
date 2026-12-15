@@ -214,7 +214,7 @@ fn aapcs32(
         if single.is_multiple_of(2) && !shared {
             vlk_arch::arch::arm32::D0 + u16::from(single / 2)
         } else {
-            pairs32::PARAMETER_BASE + vlk_arch::arch::arm32::D0 + u16::from(single)
+            pairs32::SINGLE_PARAMETER_BASE + u16::from(single)
         }
     };
     let piece = |offset: u64, bytes: u64, at: Word| {
@@ -287,9 +287,7 @@ fn aapcs32(
                         // double register.
                         Word::Single(number) => AbiPiece {
                             location: AbiLocation::Register(
-                                pairs32::PARAMETER_BASE
-                                    + vlk_arch::arch::arm32::D0
-                                    + u16::from(number),
+                                pairs32::SINGLE_PARAMETER_BASE + u16::from(number),
                             ),
                             object_offset: word.offset,
                             bytes: word.bytes,

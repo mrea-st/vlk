@@ -32,7 +32,7 @@ pub(super) use decode::decode;
 
 /// Where an instruction keeps the values it computes from registers it then
 /// overwrites, until it has computed them all.
-const HELD: u16 = vlk_ir::ir::TEMP_BASE + 0x70;
+const HELD: u16 = vlk_ir::ir::temporaries::ARM32_HELD;
 
 const DEFAULT_NAN: u64 = 0x7fc0_0000;
 const SIGN: u64 = 0x8000_0000;

@@ -688,7 +688,7 @@ impl<'a> Lifter<'a> {
             }
         };
         let output = RegRef {
-            index: vlk_ir::ir::TEMP_BASE + 0x60,
+            index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
             width: 64,
         };
         self.out.stmts.push(Stmt::Machine {
@@ -715,7 +715,7 @@ impl<'a> Lifter<'a> {
             ..
         } = *instruction;
         let output = RegRef {
-            index: vlk_ir::ir::TEMP_BASE + 0x60,
+            index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
             width: 64,
         };
         let address = self.read(rs1);
@@ -1007,7 +1007,7 @@ impl<'a> Lifter<'a> {
                     vec![self.operand(rs1)]
                 };
                 let output = RegRef {
-                    index: vlk_ir::ir::TEMP_BASE + 0x60,
+                    index: vlk_ir::ir::temporaries::RISCV_OUTPUT,
                     width: 64,
                 };
                 // A read with no destination still happens when nothing

@@ -104,9 +104,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv3 @ 0x1001046c (size 112)
   blk0 @ 0x1001046c:
-    r3 = (t97 >> #0x20)
+    r3 = (t193 >> #0x20)
     v1 = r3
-    v2 = (t97 & #0xffffffff)
+    v2 = (t193 & #0xffffffff)
     v3 = (((v2 + v1) & #0xffffffff) + select hi v2, (v1 ^ #0xffffffff) ? #0x1, #0x0)
     v4 = (v3 - ((((v3 * #0xaaaaaaab) >> #0x20) >> #0x1) * #0x3))
     v6 = (v2 - v4)
@@ -134,9 +134,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv10 @ 0x100104dc (size 124)
   blk0 @ 0x100104dc:
-    r3 = (t97 >> #0x20)
+    r3 = (t193 >> #0x20)
     v1 = r3
-    v3 = (((v1 << #0x1f) | ((t97 & #0xffffffff) >> #0x1)) & #0xffffffff)
+    v3 = (((v1 << #0x1f) | ((t193 & #0xffffffff) >> #0x1)) & #0xffffffff)
     v4 = (v1 >> #0x1)
     v5 = (((v3 + v4) & #0xffffffff) + select hi v3, (v4 ^ #0xffffffff) ? #0x1, #0x0)
     v6 = (v5 - ((((v5 * #0xcccccccd) >> #0x20) >> #0x2) * #0x5))
@@ -221,8 +221,8 @@ long long (long long x)
 -- ir
 fn ldiv16 @ 0x100105ec (size 68)
   blk0 @ 0x100105ec:
-    r3 = (t97 >> #0x20)
-    v1 = (t97 & #0xffffffff)
+    r3 = (t193 >> #0x20)
+    v1 = (t193 & #0xffffffff)
     v2 = r3
     v3 = (((sext32(v2) >>> #0x1f) & #0xffffffff) >> #0x1c)
     v5 = (v1 + v3)
@@ -346,9 +346,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10b @ 0x10010760 (size 92)
   blk0 @ 0x10010760:
-    r3 = (t97 >> #0x20)
+    r3 = (t193 >> #0x20)
     v1 = r3
-    v2 = (t97 & #0xffffffff)
+    v2 = (t193 & #0xffffffff)
     v3 = (((v1 << #0x1f) | (v2 >> #0x1)) & #0xffffffff)
     v1 = (v1 >> #0x1)
     v1 = (((v3 + v1) & #0xffffffff) + select hi v3, (v1 ^ #0xffffffff) ? #0x1, #0x0)
@@ -374,8 +374,8 @@ long long (long long x)
 -- ir
 fn lmod16 @ 0x100107bc (size 68)
   blk0 @ 0x100107bc:
-    r3 = (t97 >> #0x20)
-    v1 = (t97 & #0xffffffff)
+    r3 = (t193 >> #0x20)
+    v1 = (t193 & #0xffffffff)
     v2 = r3
     v3 = (((sext32(v2) >>> #0x1f) & #0xffffffff) >> #0x1c)
     v6 = ((v1 + v3) & #0xfffffff0)

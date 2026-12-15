@@ -43,8 +43,8 @@ long long (long long x)
 -- ir
 fn l3 @ 0x1126c (size 18)
   blk0 @ 0x1126c:
-    a1 = (t97 >> #0x20)
-    v3:a0, v4:a1, fa0, fa1 = call 0x11274((t97 & #0xffffffff), a1, #0x3, #0x0)
+    a1 = (t193 >> #0x20)
+    v3:a0, v4:a1, fa0, fa1 = call 0x11274((t193 & #0xffffffff), a1, #0x3, #0x0)
     ret (v3 | (v4 << #0x20))
 -- card
 {"addr":"0x1126c","approxTokens":144,"blocks":1,"hardReasons":[],"name":"l3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
@@ -67,8 +67,8 @@ long long (long long x)
 -- ir
 fn l10 @ 0x1127e (size 18)
   blk0 @ 0x1127e:
-    a1 = (t97 >> #0x20)
-    v3:a0, v4:a1, fa0, fa1 = call 0x11286((t97 & #0xffffffff), a1, #0xa, #0x0)
+    a1 = (t193 >> #0x20)
+    v3:a0, v4:a1, fa0, fa1 = call 0x11286((t193 & #0xffffffff), a1, #0xa, #0x0)
     ret (v3 | (v4 << #0x20))
 -- card
 {"addr":"0x1127e","approxTokens":144,"blocks":1,"hardReasons":[],"name":"l10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
@@ -93,8 +93,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn h3 @ 0x11290 (size 68)
   blk0 @ 0x11290:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (a0 + a1)
     v1 = (v1 + select cc v1, a0 ? #0x1, #0x0)
     v3 = ((v1 * #0xaaaaaaab) >> #0x20)
@@ -125,9 +125,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn h10 @ 0x112d4 (size 78)
   blk0 @ 0x112d4:
-    a1 = (t97 >> #0x20)
+    a1 = (t193 >> #0x20)
     v3 = (a1 >> #0x1)
-    v4 = (((t97 & #0xffffffff) >> #0x1) | ((a1 << #0x1f) & #0xffffffff))
+    v4 = (((t193 & #0xffffffff) >> #0x1) | ((a1 << #0x1f) & #0xffffffff))
     v5 = (v4 + v3)
     v5 = (v5 + select cc v5, v4 ? #0x1, #0x0)
     v7 = ((v5 * #0xcccccccd) >> #0x20)
@@ -188,8 +188,8 @@ long long (long long x)
 -- ir
 fn ldiv16x @ 0x1133e (size 26)
   blk0 @ 0x1133e:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (((a1 >>> #0x1f) >> #0x1c) + a0)
     v3 = (a1 + select cc v1, a0 ? #0x1, #0x0)
     ret ((((v3 << #0x1c) & #0xffffffff) | (v1 >> #0x4)) | ((v3 >>> #0x4) << #0x20))
@@ -287,8 +287,8 @@ long long (long long x)
 -- ir
 fn pmod16l @ 0x1139e (size 30)
   blk0 @ 0x1139e:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (((a1 >>> #0x1f) >> #0x1c) + a0)
     v2 = (v1 & #0xfffffff0)
     ret (((a0 - v2) & #0xffffffff) | ((((#0x0 - select cc v1, a0 ? #0x1, #0x0) - select cc a0, v2 ? #0x1, #0x0) & #0xffffffff) << #0x20))
@@ -312,8 +312,8 @@ long long (long long x)
 -- ir
 fn pdiv16l @ 0x113bc (size 26)
   blk0 @ 0x113bc:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (((a1 >>> #0x1f) >> #0x1c) + a0)
     v3 = (a1 + select cc v1, a0 ? #0x1, #0x0)
     ret ((((v3 << #0x1c) & #0xffffffff) | (v1 >> #0x4)) | ((v3 >>> #0x4) << #0x20))
@@ -338,8 +338,8 @@ long long (long long x)
 -- ir
 fn lmod10x @ 0x113d6 (size 18)
   blk0 @ 0x113d6:
-    a1 = (t97 >> #0x20)
-    v3:a0, v4:a1, fa0, fa1 = call 0x113de((t97 & #0xffffffff), a1, #0xa, #0x0)
+    a1 = (t193 >> #0x20)
+    v3:a0, v4:a1, fa0, fa1 = call 0x113de((t193 & #0xffffffff), a1, #0xa, #0x0)
     ret (v3 | (v4 << #0x20))
 -- card
 {"addr":"0x113d6","approxTokens":144,"blocks":1,"hardReasons":[],"name":"lmod10x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
@@ -363,8 +363,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10x @ 0x113e8 (size 52)
   blk0 @ 0x113e8:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (((a1 << #0x1f) & #0xffffffff) | (a0 >> #0x1))
     v3 = (((a1 >> #0x1) + v1) & #0xffffffff)
     v3 = ((v3 + select cc v3, v1 ? #0x1, #0x0) & #0xffffffff)
@@ -407,8 +407,8 @@ long long (long long x)
 -- ir
 fn qdiv64 @ 0x11428 (size 26)
   blk0 @ 0x11428:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (((a1 >>> #0x1f) >> #0x1a) + a0)
     v3 = (a1 + select cc v1, a0 ? #0x1, #0x0)
     ret ((((v3 << #0x1a) & #0xffffffff) | (v1 >> #0x6)) | ((v3 >>> #0x6) << #0x20))

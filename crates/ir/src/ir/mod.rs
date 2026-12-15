@@ -5,8 +5,9 @@ mod registers;
 
 pub use print::*;
 pub use registers::{
-    EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR, SWITCH_INDEX,
-    TEMP_BASE, VALUE_BASE, VARIABLE_BASE, is_temp, reg_name, temp_id,
+    EXCEPTION, EXCHANGE, FLAG_CARRIED, FLAG_OPERANDS, PARAMETER_BASE, SELECTOR,
+    SINGLE_PARAMETER_BASE, SWITCH_INDEX, TEMP_BASE, VALUE_BASE, VARIABLE_BASE, is_temp, reg_name,
+    temp_id, temporaries,
 };
 
 pub mod cfg;

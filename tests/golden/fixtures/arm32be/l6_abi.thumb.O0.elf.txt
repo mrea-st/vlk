@@ -98,10 +98,10 @@ unsigned long long (unsigned long long a, unsigned long long b)
 -- ir
 fn wide_add @ 0x2016c (size 26)
   blk0 @ 0x2016c:
-    r0 = (t97 >> #0x20)
-    r2 = (t99 >> #0x20)
-    v1 = (t99 & #0xffffffff)
-    v2 = ((t97 & #0xffffffff) + v1)
+    r0 = (t193 >> #0x20)
+    r2 = (t195 >> #0x20)
+    v1 = (t195 & #0xffffffff)
+    v2 = ((t193 & #0xffffffff) + v1)
     v3 = select hi (v2 - v1), (v1 ^ #0xffffffff) ? #0x1, #0x0
     ret (v2 | ((((r0 + r2) + v3) & #0xffffffff) << #0x20))
 -- card

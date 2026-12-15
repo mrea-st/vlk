@@ -203,7 +203,7 @@ pub fn shared_float_register(
     param: &vlk_types::types::Param,
 ) -> Option<(u16, u32)> {
     use vlk_arch::arch::arm32::D0;
-    let first = vlk_analysis::lift::pairs32::PARAMETER_BASE + D0;
+    let first = vlk_analysis::lift::pairs32::SINGLE_PARAMETER_BASE;
     let single = param
         .index
         .checked_sub(first)

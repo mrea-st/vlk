@@ -242,11 +242,11 @@ int sum_skip_odd(int n) {
         if (v1 != 1) {
             v3 += (v2 + 1);
             sink = v3;
-            uint8_t t85 = v1 == 2;
+            uint8_t t77 = v1 == 2;
             if (v1 != 2) {
-                t85 = 1;
+                t77 = 1;
             }
-            if (t85 != 0) {
+            if (t77 != 0) {
                 return v3;
             }
             v3 += (v2 + 2);
@@ -307,12 +307,12 @@ fn sum_skip_odd @ 0x201f4 (size 142)
     v3 = ((v3 + (v2 + #0x1)) & #0xffffffff)
     store32(v3, #0x302e8)
   blk16 @ 0x20264:
-    t85 = select eq v1, #0x2 ? #0x1, #0x0
+    t77 = select eq v1, #0x2 ? #0x1, #0x0
     brif eq v1, #0x2 -> 0x2026e
   blk17 @ 0x2026b:
-    t85 = #0x1
+    t77 = #0x1
   blk18 @ 0x2026e:
-    brif ne t85, #0x0 -> 0x20270
+    brif ne t77, #0x0 -> 0x20270
   blk19 @ 0x2026f:
     br 0x20272
   blk20 @ 0x20270:

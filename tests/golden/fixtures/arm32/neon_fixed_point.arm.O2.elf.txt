@@ -702,7 +702,7 @@ fn positive_gain @ 0x2027c (size 40)
 -- decompile
 /* vlk pseudo-C: narrowed @ 0x202a4 */
 int narrowed(signed char *out, short *a, int n) {
-    uint32_t t79;
+    uint32_t t95;
 
     int32_t v1 = 0;
     __asm__ volatile ("vmrs %1, fpscr\n\tlsr %1, %1, #28\n\tbfi %0, %1, #28, #4\n\tvmsr fpscr, %0" : "+r"((uint32_t){ 0x0 }), "=&r"((uint32_t){ 0 }));
@@ -721,8 +721,8 @@ int narrowed(signed char *out, short *a, int n) {
             if (v5 > n) break;
         }
     }
-    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t79));
-    return (t79 & 0x7ffffff | v2 << 27) >> 27;
+    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t95));
+    return (t95 & 0x7ffffff | v2 << 27) >> 27;
 }
 -- signature
 int (signed char * out, short * a, int n)
@@ -751,7 +751,7 @@ fn narrowed @ 0x202a4 (size 68)
   blk3 @ 0x202d9:
     br 0x202b8
   blk4 @ 0x202dc:
-    ArmFloatStatus { write: false } [RegRef { index: 4174, width: 64 }] ()
-    ret (((t79 & #0x7ffffff) | (v2 << #0x1b)) >> #0x1b)
+    ArmFloatStatus { write: false } [RegRef { index: 4190, width: 64 }] ()
+    ret (((t95 & #0x7ffffff) | (v2 << #0x1b)) >> #0x1b)
 -- card
 {"addr":"0x202a4","approxTokens":198,"blocks":5,"hardReasons":[],"name":"narrowed","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

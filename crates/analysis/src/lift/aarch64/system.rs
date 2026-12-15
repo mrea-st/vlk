@@ -72,7 +72,7 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
         _ => return false,
     };
     let output = RegRef {
-        index: vlk_ir::ir::TEMP_BASE + 0x50,
+        index: vlk_ir::ir::temporaries::AARCH64_OUTPUTS,
         width: 64,
     };
     lifter.out.preserve(Write::Memory);

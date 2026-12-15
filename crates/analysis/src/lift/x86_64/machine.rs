@@ -2,9 +2,9 @@ use super::{DIRECTION, Lifter, stack_adjust};
 use crate::lift::flags::Flags;
 use iced_x86::Mnemonic;
 use vlk_arch::arch::x86::{RAX, RDX, RSP};
-use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, Stmt, TEMP_BASE};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, Stmt};
 
-const OUTPUT: u16 = TEMP_BASE + 0x50;
+const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_OUTPUTS;
 
 pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
     let bytes = match mnemonic {

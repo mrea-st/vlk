@@ -47,7 +47,7 @@ cf35a16c1c3337cad69bf1ea36bcb1dbeb617fe5da88686b72a7b2c2a0014c01  crates/analysi
 0cd4a8f764dc058d61bb3f44a36c900e2f0b871b6ab1d115e201962028c7d39d  crates/analysis/src/lift/x86_64.rs	fn return_address_register(
 1677049bf9d1e2abd16b74d5b87cc2ef85a8c934fa82b7665246a083c0131751  crates/analysis/src/lift/x86_64.rs	if target == ins.next_ip() || return_register.is_some()
 085ecaaa9ee92ccf53b31d4b8725523b29d2cabfcb7b6a4d1b0e89d7f93da62c  crates/analysis/src/lift/x86_64/operands.rs	pub(super) fn write_operand(
-4d05a2fc2272b2c96b2af362aa3ccc02b0b85602f419347f80cd77708b84d010  crates/analysis/src/lift/x86_64/string.rs	fn save_flags(
+02c3d4236bc9af7320634d1ad179ed6bdc29d2d988f84fe8886ee89755bc2c32  crates/analysis/src/lift/x86_64/string.rs	fn save_flags(
 7d10ef2185c28116886042e5f815e039e493260d662295ae68cc710912a4e369  crates/analysis/src/passes/copies.rs	fn copy_propagate_block(
 36a51bf97269225b5c2d7476060f324932b012574d9928c623747a608b0c6937  crates/analysis/src/passes/copies.rs	fn inline_local_copies_unchecked(
 1f8292ab94c2a40d0784c1804875abfcce987a54f75e8971712f6a72831fa54b  crates/analysis/src/passes/copies.rs	pub(crate) fn comparison_preserved(

@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt};
 
-use super::{constants, flags, x86_64};
+use super::{constants, flags};
 
 /// How a block leaves the flags: as its own code set them, if it changed
 /// them, or else as they came in.
@@ -42,17 +42,7 @@ pub(super) struct Carried {
     pub(super) condition_exporters: FxHashSet<u64>,
 }
 
-const ZERO_CARRIED: u16 = vlk_ir::ir::TEMP_BASE + 0x4c;
-const CONDITION_BYTE: u16 = vlk_ir::ir::TEMP_BASE + 0x55;
-const CONDITION_OVERFLOW: u16 = vlk_ir::ir::TEMP_BASE + 0x56;
-
-fn zero_carried(isa: Isa) -> u16 {
-    if isa == Isa::Arm32 {
-        vlk_ir::ir::TEMP_BASE + 0x54
-    } else {
-        ZERO_CARRIED
-    }
-}
+use vlk_ir::ir::temporaries::{CONDITION_BYTE, CONDITION_OVERFLOW, ZERO_CARRIED};
 
 /// The flags as a byte laid out as x86's `lahf` gives them, and the
 /// overflow flag, where the value of each is known.
@@ -294,10 +284,9 @@ pub(super) fn carry_zero(
         {
             continue;
         }
-        carried.entry.insert(
-            block.start,
-            flags::Flags::zero(Expr::reg(zero_carried(isa), 64)),
-        );
+        carried
+            .entry
+            .insert(block.start, flags::Flags::zero(Expr::reg(ZERO_CARRIED, 64)));
         flag_exporters(
             blocks,
             exits,
@@ -478,7 +467,7 @@ pub(super) fn finish_block(
             at,
             Stmt::Assign {
                 dest: RegRef {
-                    index: zero_carried(isa),
+                    index: ZERO_CARRIED,
                     width: 64,
                 },
                 value,
@@ -514,8 +503,8 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
         });
     }
     let saved = [
-        x86_64::string::STRING_FLAGS,
-        x86_64::string::STRING_OVERFLOW,
+        vlk_ir::ir::temporaries::STRING_FLAGS,
+        vlk_ir::ir::temporaries::STRING_OVERFLOW,
     ];
     if !blocks
         .iter()

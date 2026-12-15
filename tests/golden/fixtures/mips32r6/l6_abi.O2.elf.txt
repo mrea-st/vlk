@@ -97,10 +97,10 @@ unsigned long long (unsigned long long a, unsigned long long b)
 -- ir
 fn wide_add @ 0x201dc (size 20)
   blk0 @ 0x201dc:
-    a1 = (t99 >> #0x20)
-    a2 = (t101 & #0xffffffff)
-    a3 = (t101 >> #0x20)
-    v1 = (a2 + (t99 & #0xffffffff))
+    a1 = (t195 >> #0x20)
+    a2 = (t197 & #0xffffffff)
+    a3 = (t197 >> #0x20)
+    v1 = (a2 + (t195 & #0xffffffff))
     ret (v1 | ((((a3 + a1) + select cc v1, a2 ? #0x1, #0x0) & #0xffffffff) << #0x20))
 -- card
 {"addr":"0x201dc","approxTokens":126,"blocks":1,"hardReasons":[],"name":"wide_add","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}

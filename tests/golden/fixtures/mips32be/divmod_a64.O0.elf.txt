@@ -105,9 +105,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv3 @ 0x201fc (size 180)
   blk0 @ 0x201fc:
-    a0 = (t99 >> #0x20)
+    a0 = (t195 >> #0x20)
     v1 = a0
-    v2 = (t99 & #0xffffffff)
+    v2 = (t195 & #0xffffffff)
     v3 = (v2 + v1)
     v3 = (v3 + select cc v3, v2 ? #0x1, #0x0)
     v7 = ((v3 * #0xaaaaaaab) >> #0x20)
@@ -143,9 +143,9 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv10 @ 0x202b0 (size 196)
   blk0 @ 0x202b0:
-    a0 = (t99 >> #0x20)
+    a0 = (t195 >> #0x20)
     v1 = a0
-    v3 = (((t99 & #0xffffffff) >> #0x1) | ((v1 << #0x1f) & #0xffffffff))
+    v3 = (((t195 & #0xffffffff) >> #0x1) | ((v1 << #0x1f) & #0xffffffff))
     v4 = (v1 >> #0x1)
     v1 = (v3 + v4)
     v1 = (v1 + select cc v1, v3 ? #0x1, #0x0)
@@ -227,8 +227,8 @@ long long (long long x)
 -- ir
 fn ldiv16 @ 0x20428 (size 92)
   blk0 @ 0x20428:
-    a0 = (t99 >> #0x20)
-    v1 = (t99 & #0xffffffff)
+    a0 = (t195 >> #0x20)
+    v1 = (t195 & #0xffffffff)
     v2 = a0
     v3 = (v1 + ((v2 >>> #0x1f) >> #0x1c))
     v2 = (v2 + select cc v3, v1 ? #0x1, #0x0)
@@ -325,8 +325,8 @@ long long (long long x)
 -- ir
 fn lmod10 @ 0x20574 (size 88)
   blk0 @ 0x20574:
-    a1 = (t99 & #0xffffffff)
-    a0 = (t99 >> #0x20)
+    a1 = (t195 & #0xffffffff)
+    a0 = (t195 >> #0x20)
     v3 = load32(#0x30928)
     v6:v0, v7:v1, f0, f2 = call *v3(a0, a1, #0x0, #0xa)
     ret (v7 | (v6 << #0x20))
@@ -353,8 +353,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10b @ 0x205cc (size 132)
   blk0 @ 0x205cc:
-    a0 = (t99 >> #0x20)
-    v1 = (t99 & #0xffffffff)
+    a0 = (t195 >> #0x20)
+    v1 = (t195 & #0xffffffff)
     v2 = a0
     v4 = (((v1 >> #0x1) | (v2 << #0x1f)) & #0xffffffff)
     v2 = (v4 + (v2 >> #0x1))
@@ -382,8 +382,8 @@ long long (long long x)
 -- ir
 fn lmod16 @ 0x20650 (size 100)
   blk0 @ 0x20650:
-    a0 = (t99 >> #0x20)
-    v1 = (t99 & #0xffffffff)
+    a0 = (t195 >> #0x20)
+    v1 = (t195 & #0xffffffff)
     v2 = a0
     v3 = (v1 + ((v2 >>> #0x1f) >> #0x1c))
     v4 = (v3 & #0xfffffff0)
@@ -514,8 +514,8 @@ long long (long long x)
 -- ir
 fn lmod3 @ 0x20818 (size 88)
   blk0 @ 0x20818:
-    a1 = (t99 & #0xffffffff)
-    a0 = (t99 >> #0x20)
+    a1 = (t195 & #0xffffffff)
+    a0 = (t195 >> #0x20)
     v3 = load32(#0x30928)
     v6:v0, v7:v1, f0, f2 = call *v3(a0, a1, #0x0, #0x3)
     ret (v7 | (v6 << #0x20))
@@ -543,8 +543,8 @@ long long (long long x)
 -- ir
 fn ldiv3 @ 0x20870 (size 88)
   blk0 @ 0x20870:
-    a1 = (t99 & #0xffffffff)
-    a0 = (t99 >> #0x20)
+    a1 = (t195 & #0xffffffff)
+    a0 = (t195 >> #0x20)
     v3 = load32(#0x3092c)
     v6:v0, v7:v1, f0, f2 = call *v3(a0, a1, #0x0, #0x3)
     ret (v7 | (v6 << #0x20))
@@ -572,8 +572,8 @@ long long (long long x)
 -- ir
 fn ldiv10 @ 0x208c8 (size 88)
   blk0 @ 0x208c8:
-    a1 = (t99 & #0xffffffff)
-    a0 = (t99 >> #0x20)
+    a1 = (t195 & #0xffffffff)
+    a0 = (t195 >> #0x20)
     v3 = load32(#0x3092c)
     v6:v0, v7:v1, f0, f2 = call *v3(a0, a1, #0x0, #0xa)
     ret (v7 | (v6 << #0x20))

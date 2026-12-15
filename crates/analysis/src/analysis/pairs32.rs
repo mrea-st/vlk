@@ -131,7 +131,7 @@ fn place(
                 });
                 return;
             }
-            let parameter = pairs32::PARAMETER_BASE + D0 + u16::from(first);
+            let parameter = pairs32::SINGLE_PARAMETER_BASE + u16::from(first);
             registers.push(Param {
                 index: parameter,
                 name,

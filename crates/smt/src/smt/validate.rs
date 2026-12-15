@@ -450,7 +450,7 @@ fn record(
                         use vlk_arch::arch::arm32::D0;
                         let single = param
                             .index
-                            .checked_sub(vlk_ir::ir::PARAMETER_BASE + D0)
+                            .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
                             .filter(|single| {
                                 *single < 16 && ir.isa == vlk_base::target::Isa::Arm32
                             })?;

@@ -18,9 +18,10 @@ use vlk_arch::arch::arm32::{D0, FPSCR_FLAGS, QC};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, Operation, RegRef, Rounding, Stmt};
 use vlk_types::types::Precision;
 
-const COMPARE_LEFT: u16 = vlk_ir::ir::TEMP_BASE + 0x4c;
-const COMPARE_RIGHT: u16 = vlk_ir::ir::TEMP_BASE + 0x4d;
-const STATUS: u16 = vlk_ir::ir::TEMP_BASE + 0x4e;
+use vlk_ir::ir::temporaries::{
+    ARM32_COMPARE_LEFT as COMPARE_LEFT, ARM32_COMPARE_RIGHT as COMPARE_RIGHT,
+    ARM32_FLOAT_STATUS as STATUS,
+};
 /// The status register's half-precision format, default NaN, flush to
 /// zero and rounding bits.
 pub(super) const MODE: u32 = 0x07c0_0000;

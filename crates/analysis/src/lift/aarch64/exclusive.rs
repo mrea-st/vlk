@@ -64,7 +64,7 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
     let count = if load && pair { 2 } else { 1 };
     let outputs: Vec<_> = (0..count)
         .map(|offset| RegRef {
-            index: vlk_ir::ir::TEMP_BASE + 0x50 + offset,
+            index: vlk_ir::ir::temporaries::AARCH64_OUTPUTS + offset,
             width: 64,
         })
         .collect();

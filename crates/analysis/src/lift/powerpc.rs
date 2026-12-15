@@ -27,13 +27,12 @@ use vlk_types::types::{CallKind, Convention, Precision};
 const WORD: u64 = 0xffff_ffff;
 const SIGN: u64 = 0x8000_0000;
 /// The temporaries whose values outlive the instruction that sets them.
-pub(crate) const TEMPORARIES: std::ops::Range<u16> =
-    vlk_ir::ir::TEMP_BASE + 0x80..vlk_ir::ir::TEMP_BASE + 0xc0;
-const RESERVED: u16 = vlk_ir::ir::TEMP_BASE + 0x80;
-const HELD: [u16; 2] = [vlk_ir::ir::TEMP_BASE + 0x81, vlk_ir::ir::TEMP_BASE + 0x82];
-const FIELD: u16 = vlk_ir::ir::TEMP_BASE + 0x84;
+pub(crate) const TEMPORARIES: std::ops::Range<u16> = vlk_ir::ir::temporaries::POWERPC;
+const RESERVED: u16 = TEMPORARIES.start;
+const HELD: [u16; 2] = [TEMPORARIES.start + 1, TEMPORARIES.start + 2];
+const FIELD: u16 = TEMPORARIES.start + 4;
 /// The single each float register holds, where the block put one there.
-const SINGLE: u16 = vlk_ir::ir::TEMP_BASE + 0xa0;
+const SINGLE: u16 = TEMPORARIES.start + 0x20;
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,

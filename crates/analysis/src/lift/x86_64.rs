@@ -42,7 +42,7 @@ const CONDITION_FLAGS: u32 = RflagsBits::CF
     | RflagsBits::SF
     | RflagsBits::OF;
 
-pub(super) const DIRECTION: u16 = vlk_ir::ir::TEMP_BASE + 0x4d;
+pub(super) const DIRECTION: u16 = vlk_ir::ir::temporaries::DIRECTION;
 
 pub(super) struct Lifter<'a> {
     out: super::Emitter,

@@ -1070,7 +1070,7 @@ fn scalar_halves @ 0x20240 (size 174)
 -- decompile
 /* vlk pseudo-C: saturated_sum @ 0x202ee */
 int saturated_sum(signed char *out, signed char *a, signed char *b, int n) {
-    uint32_t t79;
+    uint32_t t95;
     uintptr_t v3;
     uintptr_t v6;
     uintptr_t v9;
@@ -1095,8 +1095,8 @@ int saturated_sum(signed char *out, signed char *a, signed char *b, int n) {
             if (v10 > n) break;
         }
     }
-    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t79));
-    return (t79 & 0x7ffffff | v2 << 27) >> 27;
+    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t95));
+    return (t95 & 0x7ffffff | v2 << 27) >> 27;
 }
 -- signature
 int (signed char * out, signed char * a, signed char * b, int n)
@@ -1128,8 +1128,8 @@ fn saturated_sum @ 0x202ee (size 66)
   blk3 @ 0x20325:
     br 0x202fc
   blk4 @ 0x20326:
-    ArmFloatStatus { write: false } [RegRef { index: 4174, width: 64 }] ()
-    ret (((t79 & #0x7ffffff) | (v2 << #0x1b)) >> #0x1b)
+    ArmFloatStatus { write: false } [RegRef { index: 4190, width: 64 }] ()
+    ret (((t95 & #0x7ffffff) | (v2 << #0x1b)) >> #0x1b)
 -- card
 {"addr":"0x202ee","approxTokens":216,"blocks":5,"hardReasons":[],"name":"saturated_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":66,"unsupported":0}
 
@@ -1137,7 +1137,7 @@ fn saturated_sum @ 0x202ee (size 66)
 -- decompile
 /* vlk pseudo-C: narrowed @ 0x20330 */
 int narrowed(short *out, int *a, int n) {
-    uint32_t t79;
+    uint32_t t95;
 
     __asm__ volatile ("vmrs %1, fpscr\n\tlsr %1, %1, #28\n\tbfi %0, %1, #28, #4\n\tvmsr fpscr, %0" : "+r"((uint32_t){ 0x0 }), "=&r"((uint32_t){ 0 }));
     uint32_t v1 = 0;
@@ -1154,8 +1154,8 @@ int narrowed(short *out, int *a, int n) {
             if (v2 > n) break;
         }
     }
-    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t79));
-    return t79 & 0x7ffffff | v1 << 27;
+    __asm__ volatile ("vmrs %0, fpscr" : "=r"(t95));
+    return t95 & 0x7ffffff | v1 << 27;
 }
 -- signature
 int (short * out, int * a, int n)
@@ -1183,7 +1183,7 @@ fn narrowed @ 0x20330 (size 36)
   blk4 @ 0x2034d:
     br 0x2033c
   blk5 @ 0x2034e:
-    ArmFloatStatus { write: false } [RegRef { index: 4174, width: 64 }] ()
-    ret ((t79 & #0x7ffffff) | (v1 << #0x1b))
+    ArmFloatStatus { write: false } [RegRef { index: 4190, width: 64 }] ()
+    ret ((t95 & #0x7ffffff) | (v1 << #0x1b))
 -- card
 {"addr":"0x20330","approxTokens":174,"blocks":6,"hardReasons":[],"name":"narrowed","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

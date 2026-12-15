@@ -44,8 +44,8 @@ unsigned long long (unsigned long long seed)
 -- ir
 fn frame_bounds @ 0x11108 (size 84)
   blk0 @ 0x11108:
-    a0 = (t97 & #0xffffffff)
-    a1 = (t97 >> #0x20)
+    a0 = (t193 & #0xffffffff)
+    a1 = (t193 >> #0x20)
     v1 = (sp + #0xfffffffffffffe00)
     v2 = sp
   blk1 @ 0x1111e:

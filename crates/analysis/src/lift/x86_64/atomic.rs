@@ -4,7 +4,7 @@ use super::{
 };
 use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
-const OUTPUT: u16 = vlk_ir::ir::TEMP_BASE + 0x60;
+const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_ATOMIC;
 
 pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
     if !instruction.has_lock_prefix()

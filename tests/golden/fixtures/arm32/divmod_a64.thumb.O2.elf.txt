@@ -106,8 +106,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv3 @ 0x201c8 (size 56)
   blk0 @ 0x201c8:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     v1 = (((r0 + r1) + select hi r0, (r1 ^ #0xffffffff) ? #0x1, #0x0) & #0xffffffff)
     v2 = ((v1 * #0xaaaaaaab) >> #0x20)
     v2 = (((v2 & #0xfffffffe) + (v2 >> #0x1)) & #0xffffffff)
@@ -142,8 +142,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn hdiv10 @ 0x20200 (size 68)
   blk0 @ 0x20200:
-    r1 = (t97 >> #0x20)
-    v1 = ((((t97 & #0xffffffff) >> #0x1) | (r1 << #0x1f)) & #0xffffffff)
+    r1 = (t193 >> #0x20)
+    v1 = ((((t193 & #0xffffffff) >> #0x1) | (r1 << #0x1f)) & #0xffffffff)
     v2 = select hi v1, ((r1 >> #0x1) ^ #0xffffffff) ? #0x1, #0x0
     v3 = ((v1 + (r1 >> #0x1)) + v2)
     v5 = ((v3 * #0xcccccccd) >> #0x20)
@@ -229,9 +229,9 @@ long long (long long x)
 -- ir
 fn ldiv16 @ 0x20278 (size 20)
   blk0 @ 0x20278:
-    r1 = (t97 >> #0x20)
+    r1 = (t193 >> #0x20)
     v1 = (sext32(r1) >>> #0x1f)
-    v2 = (((t97 & #0xffffffff) + (v1 >> #0x1c)) & #0xffffffff)
+    v2 = (((t193 & #0xffffffff) + (v1 >> #0x1c)) & #0xffffffff)
     v3 = select hi (v2 - (v1 >> #0x1c)), ((v1 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
     v4 = (r1 + v3)
     ret ((((v2 >> #0x4) | (v4 << #0x1c)) & #0xffffffff) | (((sext32(v4) >>> #0x4) & #0xffffffff) << #0x20))
@@ -327,8 +327,8 @@ long long (long long x)
 -- ir
 fn lmod10 @ 0x202f0 (size 16)
   blk0 @ 0x202f0:
-    r1 = (t97 >> #0x20)
-    r0, r1 = call 0x202fa((t97 & #0xffffffff), r1, #0xa, #0x0)
+    r1 = (t193 >> #0x20)
+    r0, r1 = call 0x202fa((t193 & #0xffffffff), r1, #0xa, #0x0)
     ret undefined()
 -- card
 {"addr":"0x202f0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"lmod10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
@@ -350,8 +350,8 @@ unsigned long long (unsigned long long x)
 -- ir
 fn umod10b @ 0x20300 (size 48)
   blk0 @ 0x20300:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     v1 = ((r0 >> #0x1) | (r1 << #0x1f))
     v4 = (((v1 + (r1 >> #0x1)) & #0xffffffff) + select hi v1, ((r1 >> #0x1) ^ #0xffffffff) ? #0x1, #0x0)
     ret (((r0 & #0x1) | (((v4 - ((((v4 * #0xcccccccd) >> #0x20) & #0xfffffffc) + (((v4 * #0xcccccccd) >> #0x20) >> #0x2))) & #0xffffffff) << #0x1)) & #0xffffffff)
@@ -377,8 +377,8 @@ long long (long long x)
 -- ir
 fn lmod16 @ 0x20330 (size 20)
   blk0 @ 0x20330:
-    r0 = (t97 & #0xffffffff)
-    r1 = (t97 >> #0x20)
+    r0 = (t193 & #0xffffffff)
+    r1 = (t193 >> #0x20)
     v1 = ((sext32(r1) >>> #0x1f) & #0xffffffff)
     v4 = ((r0 + (v1 >> #0x1c)) & #0xfffffff0)
     v5 = select hi r0, ((v1 >> #0x1c) ^ #0xffffffff) ? #0x1, #0x0
@@ -506,8 +506,8 @@ long long (long long x)
 -- ir
 fn lmod3 @ 0x20374 (size 16)
   blk0 @ 0x20374:
-    r1 = (t97 >> #0x20)
-    r0, r1 = call 0x2037e((t97 & #0xffffffff), r1, #0x3, #0x0)
+    r1 = (t193 >> #0x20)
+    r0, r1 = call 0x2037e((t193 & #0xffffffff), r1, #0x3, #0x0)
     ret undefined()
 -- card
 {"addr":"0x20374","approxTokens":138,"blocks":1,"hardReasons":[],"name":"lmod3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
@@ -530,8 +530,8 @@ long long (long long x)
 -- ir
 fn ldiv3 @ 0x20384 (size 12)
   blk0 @ 0x20384:
-    r1 = (t97 >> #0x20)
-    v3:r0, v4:r1 = call 0x2038e((t97 & #0xffffffff), r1, #0x3, #0x0)
+    r1 = (t193 >> #0x20)
+    v3:r0, v4:r1 = call 0x2038e((t193 & #0xffffffff), r1, #0x3, #0x0)
     ret (v3 | (v4 << #0x20))
 -- card
 {"addr":"0x20384","approxTokens":126,"blocks":1,"hardReasons":[],"name":"ldiv3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
@@ -554,8 +554,8 @@ long long (long long x)
 -- ir
 fn ldiv10 @ 0x20390 (size 12)
   blk0 @ 0x20390:
-    r1 = (t97 >> #0x20)
-    v3:r0, v4:r1 = call 0x2039a((t97 & #0xffffffff), r1, #0xa, #0x0)
+    r1 = (t193 >> #0x20)
+    v3:r0, v4:r1 = call 0x2039a((t193 & #0xffffffff), r1, #0xa, #0x0)
     ret (v3 | (v4 << #0x20))
 -- card
 {"addr":"0x20390","approxTokens":126,"blocks":1,"hardReasons":[],"name":"ldiv10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}

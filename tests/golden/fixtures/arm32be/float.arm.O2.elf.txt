@@ -78,7 +78,7 @@ float (float a, float b, float t)
 -- ir
 fn lerp @ 0x2013c (size 12)
   blk0 @ 0x2013c:
-    ret fadd.s((t161 & #0xffffffff), fmul.s(fsub.s((t162 & #0xffffffff), (t161 & #0xffffffff)), d1))
+    ret fadd.s((t225 & #0xffffffff), fmul.s(fsub.s((t226 & #0xffffffff), (t225 & #0xffffffff)), d1))
 -- card
 {"addr":"0x2013c","approxTokens":114,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
@@ -120,10 +120,10 @@ fn widen @ 0x20154 (size 12)
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x20160 */
 int compare_doubles(double a, double b) {
-    double t77 = a;
-    double t78 = b;
-    int32_t v1 = t78 < t77;
-    return (t77 < t78 ? 0xffffffff : v1);
+    double t93 = a;
+    double t94 = b;
+    int32_t v1 = t94 < t93;
+    return (t93 < t94 ? 0xffffffff : v1);
 }
 -- signature
 int (double a, double b)
@@ -132,9 +132,9 @@ int (double a, double b)
 -- ir
 fn compare_doubles @ 0x20160 (size 24)
   blk0 @ 0x20160:
-    t77 = d0
-    t78 = d1
-    v1 = select ne flt.d(t78, t77), #0x0 ? #0x1, #0x0
-    ret select ne flt.d(t77, t78), #0x0 ? #0xffffffff, v1
+    t93 = d0
+    t94 = d1
+    v1 = select ne flt.d(t94, t93), #0x0 ? #0x1, #0x0
+    ret select ne flt.d(t93, t94), #0x0 ? #0xffffffff, v1
 -- card
 {"addr":"0x20160","approxTokens":132,"blocks":1,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
