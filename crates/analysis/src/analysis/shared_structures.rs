@@ -708,7 +708,7 @@ pub fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
         let (layout, size, nodes) = (class.layout, class.size, class.nodes);
         let name = if let Some((known, _, _)) = names
             .iter()
-            .find(|(_, known, known_size)| *known == layout && *known_size == size)
+            .find(|(_, known, known_size)| known.declares_as(&layout) && *known_size == size)
         {
             known.clone()
         } else {
@@ -721,7 +721,8 @@ pub fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
                     }) || ir.structures.iter().any(|known| {
                         (known.name == name
                             && (known.size != size
-                                || Layout::of(known, &ir.structures).as_ref() != Some(&layout)))
+                                || !Layout::of(known, &ir.structures)
+                                    .is_some_and(|known| known.declares_as(&layout))))
                             || layout
                                 .arrays
                                 .iter()

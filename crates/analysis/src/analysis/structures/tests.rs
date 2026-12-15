@@ -746,7 +746,7 @@ fn a_constant_inside_a_scaled_index_moves_the_array() {
 #[test]
 fn a_fixed_access_past_the_first_element_is_a_member_of_its_own() {
     // s->len; s->tree[i].freq; s->tree[0].len; s->tree[3].freq, which nothing tells
-    // from a member after the array; s->total.
+    // from a member after the array and so bounds it; s->total.
     let mut ir = pointer_function(vec![
         put(at(Expr::reg(7, 64), 0x10), 8),
         put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0x18), 2),
@@ -769,13 +769,34 @@ fn a_fixed_access_past_the_first_element_is_a_member_of_its_own() {
     );
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert!(
-        text.contains(&format!("struct {}_e18 f_18[1];", outer.name)),
+        text.contains(&format!("struct {}_e18 f_18[3];", outer.name)),
         "{text}"
     );
-    assert!(text.contains("uint8_t gap_0x1c[0x8];"), "{text}");
+    assert!(!text.contains("gap_0x1c"), "{text}");
     assert!(text.contains("uint16_t f_24;"), "{text}");
     assert!(text.contains("a0->f_18[0].f_2"), "{text}");
     assert!(text.contains("a0->f_24 = 0;"), "{text}");
+}
+
+#[test]
+fn an_access_reaching_past_the_next_member_makes_no_array() {
+    // s->len; s->tree[i] and s->tree[i + 3] with stride 4 from 0x18, but a member at
+    // 0x20 leaves room for two elements only.
+    let mut ir = pointer_function(vec![
+        put(at(Expr::reg(7, 64), 0x10), 8),
+        put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0x18), 2),
+        put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0x24), 2),
+        put(at(Expr::reg(7, 64), 0x20), 2),
+    ]);
+    recover(&mut ir);
+    assert!(
+        ir.structures.iter().all(|structure| structure
+            .fields
+            .iter()
+            .all(|(_, ty)| !matches!(ty, CType::Array(_)))),
+        "{:?}",
+        ir.structures
+    );
 }
 
 #[test]

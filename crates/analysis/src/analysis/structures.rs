@@ -7,7 +7,7 @@ use vlk_types::types::{CType, Structure};
 mod members;
 mod pointers;
 
-pub use members::{Layout, element_name};
+pub use members::{Layout, element_name, extent};
 
 pub(super) struct MemoryAccess {
     addr: Expr,
@@ -236,7 +236,7 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
         };
         let known = named
             .iter()
-            .find(|(_, known, known_size)| *known == layout && *known_size == size)
+            .find(|(_, known, known_size)| known.declares_as(&layout) && *known_size == size)
             .map(|(name, _, _)| name.clone())
             .or_else(|| {
                 // A parameter's structure of the same layout.
@@ -244,7 +244,8 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
                     .iter()
                     .find(|known| {
                         known.size == size
-                            && Layout::of(known, structures).as_ref() == Some(&layout)
+                            && Layout::of(known, structures)
+                                .is_some_and(|known| known.declares_as(&layout))
                     })
                     .map(|known| known.name.clone())
             });
@@ -311,7 +312,8 @@ fn slot_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec<Str
     };
     for (slot, layout) in found {
         let name = match structures.iter().find(|known| {
-            known.size.is_none() && Layout::of(known, structures).as_ref() == Some(&layout)
+            known.size.is_none()
+                && Layout::of(known, structures).is_some_and(|known| known.declares_as(&layout))
         }) {
             Some(known) => known.name.clone(),
             None => {

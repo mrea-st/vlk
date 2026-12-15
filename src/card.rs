@@ -48,14 +48,18 @@ pub struct StructureLayout {
 }
 
 impl StructureLayout {
-    /// The layout of `layout`, whose array members' elements may be among `known`. An
-    /// array member's size is the one element accesses show.
+    /// The layout of `layout`, whose array members' elements may be among `known`. A
+    /// flexible array member's size is one element.
     pub fn of(layout: &Structure, known: &[Structure]) -> Self {
         let mut minimum_size = 0;
         let mut fields = Vec::new();
         for (offset, ty) in &layout.fields {
             let size = match ty {
-                CType::Array(element) => crate::render::element_size(element, known).unwrap_or(0),
+                CType::Array(element) => {
+                    let stride = crate::render::element_size(element, known).unwrap_or(0);
+                    crate::analysis::extent(layout, *offset, stride)
+                        .map_or(stride, |count| count * stride)
+                }
                 ty => CType::pointer_to(ty.clone())
                     .pointee_size()
                     .map_or(0, u64::from),

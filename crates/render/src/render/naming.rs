@@ -522,7 +522,7 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         other => u64::from(other.integer()?.0 / 8),
     };
     let size = i64::try_from(stride).ok().filter(|size| *size > 0)?;
-    // An access at a fixed offset reaches only the element accesses show.
+    // An access at a fixed offset past the first element is a member of its own.
     if indexes.is_empty() && constant - start >= size {
         return None;
     }

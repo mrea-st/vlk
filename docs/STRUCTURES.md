@@ -34,11 +34,13 @@ the lowest constant offset indexed with that stride, as `s->f_18[i]`. Its elemen
 scalars, or structures such as `struct S1_e18` where accesses at several constant offsets
 within one stride show several fields. An index says nothing of how many elements there
 are, and an access at a fixed offset past the first element cannot be told from a member
-after the array, so the array holds one element and the bytes after it up to the next
-member are a gap; the last member is a flexible array member. Indexed accesses of one
-stride form one array, even where the source has two of the same element size. An access C
-could not place as a member, such as one wide access to two adjacent fields, reads through
-a cast and leaves the members it overlaps.
+after the array, so the array holds the elements that fit before the next member, any
+bytes left over are a gap, and the last member is a flexible array member. Where the
+constant part of an indexed access reaches past the next member, there is no array, and
+the accesses read through casts. Indexed accesses of one stride form one array, even where
+the source has two of the same element size. An access C could not place as a member, such
+as one wide access to two adjacent fields, reads through a cast and leaves the members it
+overlaps.
 
 Direct pointer copies, calls, returns, shared static addresses and pointers loaded from
 one field of a shared structure connect layouts across functions. The pointers form

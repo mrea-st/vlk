@@ -862,7 +862,7 @@ fn arrays_inside_a_structure_are_indexed_members() {
     assert!(text.contains("a0->f_98[i] = 3;"), "{text}");
     assert!(text.contains("a0->f_98[i + 1]"), "{text}");
     assert!(
-        text.contains("struct tree_member_a0_e18 f_18[1];"),
+        text.contains("struct tree_member_a0_e18 f_18[32];"),
         "{text}"
     );
     assert!(text.contains("uint16_t f_98[];"), "{text}");
@@ -875,11 +875,11 @@ int main(void) {
     _Static_assert(offsetof(struct tree_member_a0, f_98) == 0x98, "offset");
     _Static_assert(sizeof(struct tree_member_a0_e18) == 4, "size");
     static struct { struct tree_member_a0 s; uint16_t more[8]; } value;
-    value.s.f_18[0].f_0 = 40;
-    value.s.f_98[1] = 9;
-    if (tree_member(&value.s, 0) != 9) return 1;
-    if (value.s.f_10 != 1 || value.s.f_18[0].f_0 != 41 || value.s.f_18[0].f_2 != 7) return 2;
-    return value.s.f_98[0] != 3;
+    value.s.f_18[5].f_0 = 40;
+    value.s.f_98[6] = 9;
+    if (tree_member(&value.s, 5) != 9) return 1;
+    if (value.s.f_10 != 1 || value.s.f_18[5].f_0 != 41 || value.s.f_18[5].f_2 != 7) return 2;
+    return value.s.f_98[5] != 3;
 }
 "#,
     );

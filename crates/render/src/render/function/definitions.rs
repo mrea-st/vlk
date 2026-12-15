@@ -18,9 +18,9 @@ pub(super) fn drop_unused_structures(
 }
 
 /// A structure's definition: on one line when short, else a member a line. An array
-/// inside it holds the one element accesses show, and the bytes after it up to the next
-/// member are a gap; one last in a structure of no known size is a flexible array
-/// member. `known` holds the structures of the elements of its arrays.
+/// inside it holds the elements that fit before the next member, and the bytes left over
+/// are a gap; one last in a structure of no known size is a flexible array member.
+/// `known` holds the structures of the elements of its arrays.
 pub fn structure_definition(
     structure: &vlk_types::types::Structure,
     known: &[vlk_types::types::Structure],
@@ -28,7 +28,7 @@ pub fn structure_definition(
     let mut members = Vec::new();
     let mut end = 0;
     let cells = vlk_types::types::unions::cells(&structure.fields);
-    for (at, (offset, size, fields)) in cells.iter().enumerate() {
+    for (offset, size, fields) in &cells {
         let (offset, size) = (*offset, *size);
         if offset > end {
             members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", offset - end));
@@ -36,12 +36,19 @@ pub fn structure_definition(
         let name = format!("f_{offset:x}");
         match fields.as_slice() {
             [(_, CType::Array(element))] => {
-                if cells.get(at + 1).is_some() || structure.size.is_some() {
-                    members.push(format!("{};", declaration(element, &format!("{name}[1]"))));
-                    end = offset.saturating_add(element_size(element, known).unwrap_or(1));
-                } else {
-                    members.push(format!("{};", declaration(element, &format!("{name}[]"))));
-                    end = offset;
+                let stride = element_size(element, known).unwrap_or(1);
+                match vlk_analysis::analysis::extent(structure, offset, stride) {
+                    Some(count) => {
+                        members.push(format!(
+                            "{};",
+                            declaration(element, &format!("{name}[{count}]"))
+                        ));
+                        end = offset.saturating_add(stride * count);
+                    }
+                    None => {
+                        members.push(format!("{};", declaration(element, &format!("{name}[]"))));
+                        end = offset;
+                    }
                 }
                 continue;
             }

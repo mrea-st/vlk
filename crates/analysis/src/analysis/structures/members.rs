@@ -14,21 +14,37 @@ pub(super) struct Indexed {
     pub(super) signed: bool,
 }
 
-/// An array inside a structure: where it starts, the size of its elements and the
-/// fields read in them. Accesses show one element: an index says nothing of how many
-/// there are, and an access at a fixed offset past the first is a member of its own.
+/// An array inside a structure: where it starts, the size of its elements, the fields
+/// read in them and how many elements the constant parts of the accesses reach. An
+/// index says nothing of how many there are: the array extends to the next member.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrayMember {
     pub offset: u64,
     pub stride: u64,
     pub fields: Vec<(u64, CType)>,
+    pub reach: u64,
 }
 
 impl ArrayMember {
-    /// Where the element accesses show ends.
+    /// Where the elements the accesses reach end.
     pub(crate) fn end(&self) -> u64 {
-        self.offset.saturating_add(self.stride)
+        self.offset
+            .saturating_add(self.stride.saturating_mul(self.reach))
     }
+}
+
+/// How many elements of `stride` bytes the array at `offset` in `structure` declares:
+/// those that fit before the next member or the end of a structure of known size, or
+/// None for a flexible array member.
+pub fn extent(structure: &Structure, offset: u64, stride: u64) -> Option<u64> {
+    let bound = structure
+        .fields
+        .iter()
+        .map(|(start, _)| *start)
+        .filter(|start| *start > offset)
+        .min()
+        .or(structure.size)?;
+    Some(bound.saturating_sub(offset) / stride.max(1))
 }
 
 /// A structure's layout: its fields at fixed offsets and the arrays inside it.
@@ -109,9 +125,20 @@ impl Layout {
                 offset: *offset,
                 stride,
                 fields,
+                reach: extent(structure, *offset, stride).unwrap_or(1),
             });
         }
         Some(layout)
+    }
+
+    /// Whether both declare the same members, whatever elements their accesses reach.
+    pub(crate) fn declares_as(&self, other: &Layout) -> bool {
+        self.fields == other.fields
+            && self.arrays.len() == other.arrays.len()
+            && self.arrays.iter().zip(&other.arrays).all(|(ours, theirs)| {
+                (ours.offset, ours.stride, &ours.fields)
+                    == (theirs.offset, theirs.stride, &theirs.fields)
+            })
     }
 
     /// How many members the structure declares.
@@ -126,8 +153,9 @@ pub fn element_name(name: &str, offset: u64) -> String {
 }
 
 /// Places the indexed accesses as arrays, each starting at its lowest access. Fixed
-/// fields inside the first element of one are fields of its elements. An access that
-/// fits no array is left out.
+/// fields inside the first element of one are fields of its elements, while one in a
+/// later element the accesses reach contradicts the array. An access that fits no array
+/// is left out.
 pub(super) fn place(
     indexed: &[Indexed],
     fields: &mut BTreeMap<(u64, u8), bool>,
@@ -171,8 +199,18 @@ pub(super) fn place(
         let fits = element
             .keys()
             .all(|(phase, width)| phase + u64::from(*width) <= stride);
+        let reach = accesses
+            .iter()
+            .map(|access| (access.constant - start) / stride + 1)
+            .max()
+            .unwrap_or(1);
+        let end = start.saturating_add(stride.saturating_mul(reach));
+        let crossed = fields
+            .range((start.saturating_add(stride), 0)..(end, 0))
+            .next()
+            .is_some();
         let previous_end = arrays.last().map_or(0, ArrayMember::end);
-        let settled = super::settle(&element).filter(|_| fits && start >= previous_end);
+        let settled = super::settle(&element).filter(|_| fits && !crossed && start >= previous_end);
         let Some(settled) = settled.filter(|settled| {
             // The fields of an element sit where C would place them.
             settled.iter().all(|(offset, ty)| {
@@ -193,6 +231,7 @@ pub(super) fn place(
             offset: start,
             stride,
             fields: settled,
+            reach,
         });
     }
     arrays
@@ -245,14 +284,15 @@ impl Layout {
     /// or members past the element size of an array of them. A union one of them reads
     /// stays a union where the other reads one of its views or none.
     pub(crate) fn merged(&self, other: &Layout, size: Option<u64>) -> Option<Layout> {
-        let mut arrays: BTreeMap<u64, (u64, BTreeMap<u64, CType>)> = BTreeMap::new();
+        let mut arrays: BTreeMap<u64, (u64, BTreeMap<u64, CType>, u64)> = BTreeMap::new();
         for array in self.arrays.iter().chain(&other.arrays) {
-            let (stride, fields) = arrays
+            let (stride, fields, reach) = arrays
                 .entry(array.offset)
-                .or_insert_with(|| (array.stride, BTreeMap::new()));
+                .or_insert_with(|| (array.stride, BTreeMap::new(), 1));
             if *stride != array.stride {
                 return None;
             }
+            *reach = (*reach).max(array.reach);
             for (offset, ty) in &array.fields {
                 if !view(fields, *offset, ty) {
                     return None;
@@ -268,10 +308,10 @@ impl Layout {
             .chain(other.fields.iter().map(|field| (1, field)))
         {
             // A field inside the first element of an array is a field of its elements.
-            if let Some((start, (_, element))) = arrays
+            if let Some((start, (_, element, _))) = arrays
                 .range_mut(..=*offset)
                 .next_back()
-                .filter(|(start, (stride, _))| offset - **start < *stride)
+                .filter(|(start, (stride, _, _))| offset - **start < *stride)
             {
                 if !view(element, offset - *start, ty) {
                     return None;
@@ -308,10 +348,11 @@ impl Layout {
             fields,
             arrays: arrays
                 .into_iter()
-                .map(|(offset, (stride, fields))| ArrayMember {
+                .map(|(offset, (stride, fields, reach))| ArrayMember {
                     offset,
                     stride,
                     fields: fields.into_iter().collect(),
+                    reach,
                 })
                 .collect(),
         };
@@ -361,7 +402,7 @@ impl Layout {
             if end > array.stride {
                 return false;
             }
-            spans.push((array.offset, array.stride, alignment));
+            spans.push((array.offset, array.end() - array.offset, alignment));
         }
         spans.sort_unstable();
         let mut end = 0;
