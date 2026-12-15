@@ -67,9 +67,31 @@ pub(crate) fn call(
     }
 }
 
-/// An instruction of a listing: its address, the address after it, its
-/// text and the function it calls directly.
-pub type Line = (u64, u64, String, Option<u64>);
+/// An instruction of a listing.
+pub struct Line {
+    pub pc: u64,
+    /// The address after it.
+    pub next: u64,
+    pub text: String,
+    /// The function it calls directly.
+    pub called: Option<u64>,
+    /// Whether the code after it is not reached from it: a return, a tail
+    /// call, a trap or an unconditional branch.
+    pub exits: bool,
+}
+
+/// Whether the code after `op` is not reached from it.
+fn exits(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Unreachable
+            | Op::Br(_)
+            | Op::BrTable(..)
+            | Op::Return
+            | Op::ReturnCall(_)
+            | Op::ReturnCallIndirect(..)
+    )
+}
 
 /// The instructions of the function whose entry is at `addr`, then the
 /// reason decoding stopped early, if it did. The entry's own line lists the
@@ -80,14 +102,21 @@ pub fn listing(module: &Module, bytes: &[u8], addr: u64) -> (Vec<Line>, Option<S
     let lines = decoded
         .iter()
         .map(|d| {
-            let called = match &d.instruction.op {
+            let op = &d.instruction.op;
+            let called = match op {
                 Op::Call(function) | Op::ReturnCall(function) => module
                     .functions
                     .get(*function as usize)
                     .map(|(_, address)| *address),
                 _ => None,
             };
-            (d.pc, d.next, text::text(&d.instruction.op), called)
+            Line {
+                pc: d.pc,
+                next: d.next,
+                text: text::text(op),
+                called,
+                exits: exits(op),
+            }
         })
         .collect();
     (lines, stop)
@@ -995,5 +1024,27 @@ impl super::Machine for Lifter<'_> {
 
     fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
         std::mem::take(&mut self.extra)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vlk_loader::loader::wasm::Reader;
+
+    #[test]
+    fn a_listing_line_exits_after_a_trap_branch_return_or_tail_call() {
+        let exits = |bytes: &[u8]| {
+            let mut reader = Reader::new(bytes, 0);
+            super::exits(&super::decode::operation(&mut reader).unwrap())
+        };
+        assert!(exits(&[0x00]));
+        assert!(exits(&[0x0c, 0x00]));
+        assert!(exits(&[0x0e, 0x01, 0x00, 0x01]));
+        assert!(exits(&[0x0f]));
+        assert!(exits(&[0x12, 0x00]));
+        assert!(exits(&[0x13, 0x00, 0x00]));
+        assert!(!exits(&[0x0d, 0x00]));
+        assert!(!exits(&[0x10, 0x00]));
+        assert!(!exits(&[0x11, 0x00, 0x00]));
     }
 }

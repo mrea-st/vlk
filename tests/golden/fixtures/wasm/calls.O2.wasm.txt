@@ -115,7 +115,7 @@ fn apply_table @ 0x10000025f (size 37)
     v4:x0 = call 0x10000023d(v1)
     ret v4
 -- card
-{"addr":"0x10000025f","approxTokens":156,"blocks":3,"hardReasons":[],"name":"apply_table","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":37,"unsupported":0}
+{"addr":"0x10000025f","approxTokens":132,"blocks":3,"hardReasons":[],"name":"apply_table","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":37,"unsupported":0}
 
 == 0x100000284 apply_pointer
 -- decompile

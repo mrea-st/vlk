@@ -524,24 +524,23 @@ fn wasm(
     let (decoded, stop) = crate::lift::wasm::listing(module, bytes, *start);
     let end = addr.saturating_add(len);
     let mut lines = Vec::new();
-    for (pc, next, text, called) in decoded {
-        if pc < addr || text.is_empty() {
+    for line in decoded {
+        if line.pc < addr || line.text.is_empty() {
             continue;
         }
-        if pc >= end || lines.len() >= max_lines {
+        if line.pc >= end || lines.len() >= max_lines {
             break;
         }
-        let exits = matches!(text.as_str(), "unreachable" | "return") || text.starts_with("br ");
         lines.push(RawInstruction {
-            addr: pc,
-            end: next,
-            text,
-            reference: called.map(|address| Reference {
+            addr: line.pc,
+            end: line.next,
+            text: line.text,
+            reference: line.called.map(|address| Reference {
                 address,
                 kind: ReferenceKind::Branch,
             }),
         });
-        if extent == Extent::FirstExit && exits {
+        if extent == Extent::FirstExit && line.exits {
             return Ok(lines);
         }
     }

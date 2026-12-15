@@ -285,4 +285,4 @@ fn d7 @ 0x10000018a (size 1151)
     store32(v1, #0x10000)
     ret v1
 -- card
-{"addr":"0x10000018a","approxTokens":240,"blocks":12,"hardReasons":[],"name":"d7","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1151,"unsupported":0}
+{"addr":"0x10000018a","approxTokens":192,"blocks":12,"hardReasons":[],"name":"d7","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1151,"unsupported":0}

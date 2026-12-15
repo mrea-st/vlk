@@ -174,7 +174,7 @@ fn dense @ 0x1000001ac (size 230)
   blk18 @ 0x100000287:
     ret load32(#0x10000)
 -- card
-{"addr":"0x1000001ac","approxTokens":240,"blocks":19,"hardReasons":[],"name":"dense","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":230,"unsupported":0}
+{"addr":"0x1000001ac","approxTokens":228,"blocks":19,"hardReasons":[],"name":"dense","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":230,"unsupported":0}
 
 == 0x100000292 -
 -- decompile

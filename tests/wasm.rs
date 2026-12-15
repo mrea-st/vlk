@@ -224,6 +224,48 @@ fn wasm_listings_match_the_toolchain_disassembler() {
     assert!(compared > 5000, "{compared}");
 }
 
+/// A preview ends at the first instruction after which the code does not
+/// go on: a trap, an unconditional branch, a return or a tail call.
+#[test]
+fn wasm_previews_end_at_the_first_exit() {
+    let mut ended_by = std::collections::BTreeMap::<String, usize>::new();
+    for fixture in fixtures() {
+        let binary = Binary::open(&common::fixtures_dir().join(&fixture)).unwrap();
+        for function in defined(&binary) {
+            let size = function.size.unwrap();
+            let lines =
+                vlk::disasm::listing(binary.image(), function.addr, size, usize::MAX, &[]).unwrap();
+            let exit = lines.iter().position(|line| {
+                matches!(
+                    line.instruction.split_whitespace().next(),
+                    Some(
+                        "unreachable"
+                            | "br"
+                            | "br_table"
+                            | "return"
+                            | "return_call"
+                            | "return_call_indirect"
+                    )
+                )
+            });
+            let Some(exit) = exit else {
+                continue;
+            };
+            let preview = vlk::disasm::preview(binary.image(), function.addr, size, usize::MAX);
+            assert_eq!(
+                preview.len(),
+                exit + 1,
+                "{} at {:#x}: {preview:#?}",
+                fixture.display(),
+                function.addr
+            );
+            let word = lines[exit].instruction.split_whitespace().next().unwrap();
+            *ended_by.entry(word.to_owned()).or_default() += 1;
+        }
+    }
+    assert!(ended_by.contains_key("br_table"), "{ended_by:?}");
+}
+
 /// A function takes and returns what its type says, and a call to an
 /// import is named after it.
 #[test]
