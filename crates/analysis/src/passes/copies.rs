@@ -1,6 +1,5 @@
 use crate::passes::frame::reads_outside_frame;
 use vlk_ir::ir::cfg::{live_in, live_outs, opaque};
-use vlk_ir::ir::visit::assignment;
 use vlk_ir::ir::visit::children;
 use vlk_ir::ir::visit::count_register;
 use vlk_ir::ir::visit::expr_reads;
@@ -505,35 +504,6 @@ fn copy_propagate_block(
             continue;
         };
         if !foldable || !further_result_moves(&block.stmts, index, consumer, params) {
-            index += 1;
-            continue;
-        }
-        // Removing the copy is safe when the consumer redefines the register
-        // or nothing else reads it before its next definition.
-        let rewrites_dest = match assignment(&block.stmts[consumer]) {
-            Some((dest_ref, _)) => dest_ref.index == dest,
-            None => false,
-        };
-        let mut other_reads = block.stmts.iter().enumerate().any(|(position, stmt)| {
-            position != consumer
-                && position != index
-                && vlk_ir::ir::visit::statement_reads(stmt).contains(&dest)
-        });
-        if other_reads && !rewrites_dest {
-            let mut escapes = false;
-            for later in consumer + 1..block.stmts.len() {
-                let (writes, reads) = statement_registers(&block.stmts[later]);
-                if writes.contains(&dest) {
-                    break;
-                }
-                if reads.contains(&dest) {
-                    escapes = true;
-                    break;
-                }
-            }
-            other_reads = escapes;
-        }
-        if !rewrites_dest && other_reads {
             index += 1;
             continue;
         }

@@ -191,9 +191,9 @@ int stream_run(struct stream *strm, int flush) {
         if (*(uint32_t *)(v1) != (uint32_t)(uintptr_t)strm) {
             return -2;
         }
-        int32_t v4 = (uint32_t)(state_step(v1, (uint32_t)flush));
+        int32_t v3 = (uint32_t)(state_step(v1, (uint32_t)flush));
         *(uint32_t *)((uint32_t)(uintptr_t)strm + 12) = *(uint32_t *)((uint32_t)(uintptr_t)strm + 12) + *(uint32_t *)((v1 + 8) & 0xffffffff);
-        return v4;
+        return v3;
     }
     return -2;
 }
@@ -215,8 +215,8 @@ fn stream_run @ 0x20214 (size 68)
   blk4 @ 0x20230:
     ret #0xfffffffe
   blk5 @ 0x20238:
-    v4:r0, r1 = call 0x20198(v1, r1)
+    v3:r0, r1 = call 0x20198(v1, r1)
     store32((load32(((r0 + #0xc) & #0xffffffff)) + load32(((v1 + #0x8) & #0xffffffff))), ((r0 + #0xc) & #0xffffffff))
-    ret v4
+    ret v3
 -- card
 {"addr":"0x20214","approxTokens":198,"blocks":6,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

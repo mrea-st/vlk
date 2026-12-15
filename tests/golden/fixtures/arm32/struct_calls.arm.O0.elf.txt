@@ -107,21 +107,21 @@ fn state_fill @ 0x2014c (size 192)
 -- decompile
 /* vlk pseudo-C: state_step @ 0x2020c */
 int state_step(struct state *s, int flush) {
+    uintptr_t v3;
     uintptr_t v4;
-    uintptr_t v5;
     uint32_t local_0; /* [sp-10] */
 
     local_0 = (uintptr_t)s;
-    int32_t v2 = (uint32_t)(state_fill((uint32_t)(uintptr_t)s, (uint32_t)flush));
-    if (v2 == 0 && *(uint32_t *)(local_0 + 16) != 0) {
-        int32_t v3 = *(uint8_t *)(*(uint32_t *)(local_0 + 4) + *(uint32_t *)(local_0 + 20));
-        state_tally((void *)local_0, v3);
+    int32_t v1 = (uint32_t)(state_fill((uint32_t)(uintptr_t)s, (uint32_t)flush));
+    if (v1 == 0 && *(uint32_t *)(local_0 + 16) != 0) {
+        int32_t v2 = *(uint8_t *)(*(uint32_t *)(local_0 + 4) + *(uint32_t *)(local_0 + 20));
+        state_tally((void *)local_0, v2);
+        v3 = local_0;
+        *(uint32_t *)((v3 + 20) & 0xffffffff) = *(uint32_t *)((v3 + 20) & 0xffffffff) + 1;
         v4 = local_0;
-        *(uint32_t *)((v4 + 20) & 0xffffffff) = *(uint32_t *)((v4 + 20) & 0xffffffff) + 1;
-        v5 = local_0;
-        *(uint32_t *)((v5 + 16) & 0xffffffff) = *(uint32_t *)((v5 + 16) & 0xffffffff) - 1;
-        uint16_t v7 = *(uint16_t *)(local_0 + 88);
-        *(uint16_t *)(local_0 + 88) = v7 << 1 | *(uint32_t *)(local_0 + 12) & 0x1;
+        *(uint32_t *)((v4 + 16) & 0xffffffff) = *(uint32_t *)((v4 + 16) & 0xffffffff) - 1;
+        uint16_t v6 = *(uint16_t *)(local_0 + 88);
+        *(uint16_t *)(local_0 + 88) = v6 << 1 | *(uint32_t *)(local_0 + 12) & 0x1;
         if (*(int32_t *)(local_0 + 96) < 0) {
             *(uint32_t *)(local_0 + 96) = *(uint32_t *)(local_0 + 20);
         }
@@ -137,8 +137,8 @@ int (struct state * s, int flush)
 fn state_step @ 0x2020c (size 228)
   blk0 @ 0x2020c:
     store32(r0, (sp + #0xfffffffffffffff0))
-    v2:r0, r1 = call 0x2014c(r0, r1)
-    brif eq v2, #0x0 -> 0x20234
+    v1:r0, r1 = call 0x2014c(r0, r1)
+    brif eq v1, #0x0 -> 0x20234
   blk1 @ 0x20231:
     br 0x20244
   blk2 @ 0x20234:
@@ -149,14 +149,14 @@ fn state_step @ 0x2020c (size 228)
     store32(#0xffffffff, (sp + #0xfffffffffffffff4))
     br 0x202e4
   blk5 @ 0x20250:
-    v3 = load8(((load32(((load32((sp + #0xfffffffffffffff0)) + #0x4) & #0xffffffff)) + load32(((load32((sp + #0xfffffffffffffff0)) + #0x14) & #0xffffffff))) & #0xffffffff))
-    r0, r1 = call 0x200fc(load32((sp + #0xfffffffffffffff0)), v3)
+    v2 = load8(((load32(((load32((sp + #0xfffffffffffffff0)) + #0x4) & #0xffffffff)) + load32(((load32((sp + #0xfffffffffffffff0)) + #0x14) & #0xffffffff))) & #0xffffffff))
+    r0, r1 = call 0x200fc(load32((sp + #0xfffffffffffffff0)), v2)
+    v3 = load32((sp + #0xfffffffffffffff0))
+    store32((load32(((v3 + #0x14) & #0xffffffff)) + #0x1), ((v3 + #0x14) & #0xffffffff))
     v4 = load32((sp + #0xfffffffffffffff0))
-    store32((load32(((v4 + #0x14) & #0xffffffff)) + #0x1), ((v4 + #0x14) & #0xffffffff))
-    v5 = load32((sp + #0xfffffffffffffff0))
-    store32((load32(((v5 + #0x10) & #0xffffffff)) + #0xffffffff), ((v5 + #0x10) & #0xffffffff))
-    v2 = load16(((load32((sp + #0xfffffffffffffff0)) + #0x58) & #0xffffffff))
-    store16(((v2 << #0x1) | (load32(((load32((sp + #0xfffffffffffffff0)) + #0xc) & #0xffffffff)) & #0x1)), ((load32((sp + #0xfffffffffffffff0)) + #0x58) & #0xffffffff))
+    store32((load32(((v4 + #0x10) & #0xffffffff)) + #0xffffffff), ((v4 + #0x10) & #0xffffffff))
+    v1 = load16(((load32((sp + #0xfffffffffffffff0)) + #0x58) & #0xffffffff))
+    store16(((v1 << #0x1) | (load32(((load32((sp + #0xfffffffffffffff0)) + #0xc) & #0xffffffff)) & #0x1)), ((load32((sp + #0xfffffffffffffff0)) + #0x58) & #0xffffffff))
     brif lt load32(((load32((sp + #0xfffffffffffffff0)) + #0x60) & #0xffffffff)), #0x0 -> 0x202c8
   blk6 @ 0x202c5:
     br 0x202d8
@@ -173,7 +173,7 @@ fn state_step @ 0x2020c (size 228)
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x202f0 */
 int stream_run(struct stream *strm, int flush) {
-    uintptr_t v3;
+    uintptr_t v2;
     uint32_t local_0; /* [sp-10] */
     uint32_t local_1; /* [sp-18] */
     uint32_t local_3; /* [sp-1c] */
@@ -182,8 +182,8 @@ int stream_run(struct stream *strm, int flush) {
     local_1 = *(uint32_t *)(local_0 + 8);
     if (local_1 != 0 && *(uint32_t *)(local_1) == (uint32_t)(uintptr_t)strm) {
         local_3 = state_step(local_1, (uint32_t)flush);
-        v3 = local_0;
-        *(uint32_t *)((v3 + 12) & 0xffffffff) = *(uint32_t *)((v3 + 12) & 0xffffffff) + *(uint32_t *)(local_1 + 8);
+        v2 = local_0;
+        *(uint32_t *)((v2 + 12) & 0xffffffff) = *(uint32_t *)((v2 + 12) & 0xffffffff) + *(uint32_t *)(local_1 + 8);
         return local_3;
     }
     return -2;
@@ -208,10 +208,10 @@ fn stream_run @ 0x202f0 (size 140)
     store32(#0xfffffffe, (sp + #0xfffffffffffffff4))
     br 0x20370
   blk5 @ 0x20340:
-    v2:r0, r1 = call 0x2020c(load32((sp + #0xffffffffffffffe8)), r1)
-    store32(v2, (sp + #0xffffffffffffffe4))
-    v3 = load32((sp + #0xfffffffffffffff0))
-    store32((load32(((v3 + #0xc) & #0xffffffff)) + load32(((load32((sp + #0xffffffffffffffe8)) + #0x8) & #0xffffffff))), ((v3 + #0xc) & #0xffffffff))
+    v1:r0, r1 = call 0x2020c(load32((sp + #0xffffffffffffffe8)), r1)
+    store32(v1, (sp + #0xffffffffffffffe4))
+    v2 = load32((sp + #0xfffffffffffffff0))
+    store32((load32(((v2 + #0xc) & #0xffffffff)) + load32(((load32((sp + #0xffffffffffffffe8)) + #0x8) & #0xffffffff))), ((v2 + #0xc) & #0xffffffff))
     store32(load32((sp + #0xffffffffffffffe4)), (sp + #0xfffffffffffffff4))
   blk6 @ 0x20370:
     ret load32((sp + #0xfffffffffffffff4))

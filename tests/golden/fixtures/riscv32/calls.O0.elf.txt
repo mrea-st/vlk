@@ -179,13 +179,13 @@ fn is_odd @ 0x113d6 (size 42)
   blk1 @ 0x113e4:
     br 0x113e6
   blk2 @ 0x113e6:
-    v2 = #0x0
+    v1 = #0x0
     br 0x113f6
   blk3 @ 0x113ec:
-    v2:a0, a1 = call 0x11400((a0 - #0x1))
+    v1:a0, a1 = call 0x11400((a0 - #0x1))
     br 0x113f6
   blk4 @ 0x113f6:
-    ret v2
+    ret v1
 -- card
 {"addr":"0x113d6","approxTokens":222,"blocks":5,"hardReasons":[],"name":"is_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}
 
@@ -209,13 +209,13 @@ fn is_even @ 0x11400 (size 42)
   blk1 @ 0x1140e:
     br 0x11410
   blk2 @ 0x11410:
-    v2 = #0x1
+    v1 = #0x1
     br 0x11420
   blk3 @ 0x11416:
-    v2:a0, a1 = call 0x113d6((a0 - #0x1))
+    v1:a0, a1 = call 0x113d6((a0 - #0x1))
     br 0x11420
   blk4 @ 0x11420:
-    ret v2
+    ret v1
 -- card
 {"addr":"0x11400","approxTokens":222,"blocks":5,"hardReasons":[],"name":"is_even","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}
 

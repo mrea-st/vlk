@@ -840,3 +840,47 @@ fn declared_reads_refuse_substitution_but_unattached_calls_allow_it() {
     ));
     assert!(matches!(call, Stmt::Call { args: Some(args), .. } if args == [Expr::Const(9)]));
 }
+
+#[test]
+fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
+    // v = rdi + 1; v = f(v); return v: the return reads the call's result.
+    let v = VARIABLE_BASE;
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x1000),
+        through: None,
+        convention: Convention::SysV,
+        args: Some(vec![Expr::reg(v, 64)]),
+        floats_named: true,
+        abi: None,
+        clobbers: None,
+        outputs: vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: v,
+                width: 64,
+            },
+        }],
+        via: None,
+        at: None,
+    };
+    let mut ir = with_copy(
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
+        64,
+        call,
+    );
+    ir.blocks[0].stmts.push(Stmt::Ret {
+        value: Expr::reg(v, 64),
+        at: None,
+    });
+    copy_propagate(&mut ir);
+    assert!(
+        matches!(
+            ir.blocks[0].stmts.as_slice(),
+            [Stmt::Call { args: Some(args), .. }, Stmt::Ret { .. }]
+                if args[0] == Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1))
+        ),
+        "{}",
+        ir.render()
+    );
+}

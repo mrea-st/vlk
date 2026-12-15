@@ -37,9 +37,9 @@ fn report @ 0x10360 (size 80)
   blk0 @ 0x10360:
     v1 = r3
     r3, r4, f1, f2 = call 0x10500(r3)
-    v3:r3, r4, f1, f2 = call 0x10510(v1)
-    v5:r3 = call 0x103b4(v1, #0x3)
-    ret ((v5 + v3) & #0xffffffff)
+    v2:r3, r4, f1, f2 = call 0x10510(v1)
+    v4:r3 = call 0x103b4(v1, #0x3)
+    ret ((v4 + v2) & #0xffffffff)
 -- card
 {"addr":"0x10360","approxTokens":216,"blocks":1,"hardReasons":[],"name":"report","nameSources":["dynamic","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 

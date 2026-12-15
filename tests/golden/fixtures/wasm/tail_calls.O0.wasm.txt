@@ -55,8 +55,8 @@ int32_t (int32_t a0)
 -- ir
 fn tail_two @ 0x1000001cc (size 61)
   blk0 @ 0x1000001cc:
-    v3:x0 = call 0x10000019f(((x0 + #0x2) & #0xffffffff))
-    ret v3
+    v2:x0 = call 0x10000019f(((x0 + #0x2) & #0xffffffff))
+    ret v2
 -- card
 {"addr":"0x1000001cc","approxTokens":228,"blocks":1,"hardReasons":[],"name":"tail_two","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":61,"unsupported":0}
 

@@ -145,8 +145,8 @@ fn factorial @ 0x2028c (size 88)
     br 0x202d8
   blk3 @ 0x202b4:
     store32(r0, (sp + #0xffffffffffffffec))
-    v2:r0, r1 = call 0x2028c((r0 - #0x1))
-    store32((load32((sp + #0xffffffffffffffec)) * v2), (sp + #0xfffffffffffffff0))
+    v1:r0, r1 = call 0x2028c((r0 - #0x1))
+    store32((load32((sp + #0xffffffffffffffec)) * v1), (sp + #0xfffffffffffffff0))
   blk4 @ 0x202d8:
     ret load32((sp + #0xfffffffffffffff0))
 -- card
@@ -175,8 +175,8 @@ fn is_odd @ 0x202e4 (size 68)
     store32(#0x0, (sp + #0xfffffffffffffff0))
     br 0x2031c
   blk3 @ 0x2030c:
-    v2:r0, r1 = call 0x20328((r0 - #0x1))
-    store32(v2, (sp + #0xfffffffffffffff0))
+    v1:r0, r1 = call 0x20328((r0 - #0x1))
+    store32(v1, (sp + #0xfffffffffffffff0))
   blk4 @ 0x2031c:
     ret load32((sp + #0xfffffffffffffff0))
 -- card
@@ -205,8 +205,8 @@ fn is_even @ 0x20328 (size 68)
     store32(#0x1, (sp + #0xfffffffffffffff0))
     br 0x20360
   blk3 @ 0x20350:
-    v2:r0, r1 = call 0x202e4((r0 - #0x1))
-    store32(v2, (sp + #0xfffffffffffffff0))
+    v1:r0, r1 = call 0x202e4((r0 - #0x1))
+    store32(v1, (sp + #0xfffffffffffffff0))
   blk4 @ 0x20360:
     ret load32((sp + #0xfffffffffffffff0))
 -- card
@@ -242,8 +242,8 @@ int32_t (int32_t x)
 -- ir
 fn call_sum9 @ 0x203e8 (size 84)
   blk0 @ 0x203e8:
-    v2:r0, r1 = call 0x2036c(r0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v2
+    v1:r0, r1 = call 0x2036c(r0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
+    ret v1
 -- card
 {"addr":"0x203e8","approxTokens":222,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 

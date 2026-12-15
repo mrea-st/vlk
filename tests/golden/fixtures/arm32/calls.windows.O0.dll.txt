@@ -183,8 +183,8 @@ fn is_odd @ 0x100010d6 (size 42)
     store32(#0x0, (sp + #0xfffffffffffffff0))
     br 0x100010f8
   blk3 @ 0x100010ec:
-    v2:r0, r1 = call 0x10001100((r0 - #0x1))
-    store32(v2, (sp + #0xfffffffffffffff0))
+    v1:r0, r1 = call 0x10001100((r0 - #0x1))
+    store32(v1, (sp + #0xfffffffffffffff0))
     br 0x100010f8
   blk4 @ 0x100010f8:
     ret load32((sp + #0xfffffffffffffff0))
@@ -214,8 +214,8 @@ fn is_even @ 0x10001100 (size 42)
     store32(#0x1, (sp + #0xfffffffffffffff0))
     br 0x10001122
   blk3 @ 0x10001116:
-    v2:r0, r1 = call 0x100010d6((r0 - #0x1))
-    store32(v2, (sp + #0xfffffffffffffff0))
+    v1:r0, r1 = call 0x100010d6((r0 - #0x1))
+    store32(v1, (sp + #0xfffffffffffffff0))
     br 0x10001122
   blk4 @ 0x10001122:
     ret load32((sp + #0xfffffffffffffff0))
@@ -252,8 +252,8 @@ int32_t (int32_t a0)
 -- ir
 fn call_sum9 @ 0x10001180 (size 50)
   blk0 @ 0x10001180:
-    v2:r0, r1 = call 0x1000112a(r0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v2
+    v1:r0, r1 = call 0x1000112a(r0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
+    ret v1
 -- card
 {"addr":"0x10001180","approxTokens":228,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":0}
 

@@ -49,6 +49,8 @@ cf35a16c1c3337cad69bf1ea36bcb1dbeb617fe5da88686b72a7b2c2a0014c01  crates/analysi
 085ecaaa9ee92ccf53b31d4b8725523b29d2cabfcb7b6a4d1b0e89d7f93da62c  crates/analysis/src/lift/x86_64/operands.rs	pub(super) fn write_operand(
 02c3d4236bc9af7320634d1ad179ed6bdc29d2d988f84fe8886ee89755bc2c32  crates/analysis/src/lift/x86_64/string.rs	fn save_flags(
 7d10ef2185c28116886042e5f815e039e493260d662295ae68cc710912a4e369  crates/analysis/src/passes/copies.rs	fn copy_propagate_block(
+4d05a2fc2272b2c96b2af362aa3ccc02b0b85602f419347f80cd77708b84d010  crates/analysis/src/lift/x86_64/string.rs	fn save_flags(
+52cd80c5f69ea28b9097153c0859d7b704f702e1b408c795d3330eea90ace8fb  crates/analysis/src/passes/copies.rs	fn copy_propagate_block(
 36a51bf97269225b5c2d7476060f324932b012574d9928c623747a608b0c6937  crates/analysis/src/passes/copies.rs	fn inline_local_copies_unchecked(
 1f8292ab94c2a40d0784c1804875abfcce987a54f75e8971712f6a72831fa54b  crates/analysis/src/passes/copies.rs	pub(crate) fn comparison_preserved(
 8416b499a08b7d69e26f9dc8b0ef74b4082c03224ccb75d55b0e9a5d23c74d69  crates/analysis/src/passes/copies.rs	pub(crate) fn substitute_register_in_expression(
@@ -68,7 +70,7 @@ f2b56ce28e9f595006cef1008f92aa91afce7bb0bdb4e024fe8b3394e2ff7b26  crates/analysi
 92ffafa72de860339f270856c6dd02a5a8dcd0169d37f48beea98404a3c57da3  crates/analysis/src/passes/division/proof.rs	fn division(
 43e7cd7ed1932ab6564b50140f146529df7218b4522075f839de6f60ec89f4e1  crates/analysis/src/passes/division/proof.rs	fn remainder(
 4312dd29564dd2e869d1f5e0a32e5de941704c62600d5a3d1a883475e94cd49c  crates/analysis/src/passes/division/proof.rs	fn signed(
-e2eaa719f50795f55b05f0dc8f722afe0e91f29d5fedb402820e044a73ee9c12  crates/analysis/src/passes/division/remainder.rs	pub(crate) fn apply_remainder_follows(
+7b9035542cb1e38cffa6f9c1c34d7b581d1113d9bad0c3da8965373e6a283dc2  crates/analysis/src/passes/division/remainder.rs	pub(crate) fn apply_remainder_follows(
 5c0063dc6df4cca6f740b9bf2002b96055c9d09c2dfce4c32f229891ed961459  crates/analysis/src/passes/division/remainder.rs	pub(crate) fn remainder_scan(
 25a4768f1009cd94b0e138c9726e282b1b0b4f0a9ead11b9b45758de8b9bf119  crates/analysis/src/passes/division/select.rs	pub(crate) fn conditional_negation_chain(
 77703b9f7fd73a4e2cef8aa010a9f9a979e842eb5badc87d63e99aa9bdf2e60a  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_chain(
@@ -118,7 +120,7 @@ ac5e2dbf12c33b8b3d70642eecfbea37ba12a9d9e7e69fd82af8c9a6178e80ab  crates/analysi
 cb030b20ad9b8b19fec0984ab64b0de1fe644a2096a9c3788f9850b0665088d9  crates/analysis/src/ssa/ranges.rs	fn rewrite_value(
 a093453c920daad48cff954dbdb565f14d85820762d5b31ce9c17bbe5ea4d6a0  crates/analysis/src/ssa/ranges.rs	fn terminate(
 a27614e82b5c798e994391b47a3a2251abc590c0b5a8792f847dc61fe2d6e28c  crates/analysis/src/ssa/sccp.rs	fn substitute(
-800ac8000416ca097ba1255cc1cfd9cd68978facd02c897910b16836e73d2a1a  crates/analysis/src/ssa/sccp.rs	pub fn propagate(
+170bfdb5c3be1c2081cf6c446ccfd8340e0ce3014a0f6b9036dabf0ae660685c  crates/analysis/src/ssa/sccp.rs	pub fn propagate(
 7e6a214c97a5cda4a23524bb41e5ac94a66d0d40aee000aa3d41c931e2668b58  crates/eval/src/eval/emulation/io/formatting.rs	fn signed_magnitude(
 ae4ef04d2c3c57f12d76508725a772048baa879ba91de2bdc48189616bfa1642  crates/eval/src/eval/emulation/io/ucrt.rs	let count = (bytes.len() as u64).min(capacity - 1)
 bfaf324bc4cb783da31fbb7e9734f1d0505228fe26463bd656e8b02a8fbe8b42  crates/eval/src/eval/emulation/strings.rs	fn stored_byte(

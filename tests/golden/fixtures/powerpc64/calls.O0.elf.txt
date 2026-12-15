@@ -157,10 +157,10 @@ fn factorial @ 0x100104e0 (size 140)
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x10010570 */
 int is_odd(int n) {
-    uint32_t v4 = n;
+    uint32_t v3 = n;
     if (n != 0) {
-        uint32_t v5 = is_even((int32_t)(v4 - 1));
-        return v5;
+        uint32_t v4 = is_even((int32_t)(v3 - 1));
+        return v4;
     }
     return 0;
 }
@@ -171,16 +171,16 @@ int (int n)
 -- ir
 fn is_odd @ 0x10010570 (size 120)
   blk0 @ 0x10010570:
-    v4 = (r3 & #0xffffffff)
+    v3 = (r3 & #0xffffffff)
     brif eq select eq sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x100105a8
   blk1 @ 0x1001059c:
-    v5 = #0x0
+    v4 = #0x0
     br 0x100105c0
   blk2 @ 0x100105a8:
-    v2:r3 = call 0x100105f0(sext32((v4 + #0xffffffffffffffff)))
-    v5 = (v2 & #0xffffffff)
+    v1:r3 = call 0x100105f0(sext32((v3 + #0xffffffffffffffff)))
+    v4 = (v1 & #0xffffffff)
   blk3 @ 0x100105c0:
-    ret sext32(v5)
+    ret sext32(v4)
 -- card
 {"addr":"0x10010570","approxTokens":180,"blocks":4,"hardReasons":[],"name":"is_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 
@@ -188,10 +188,10 @@ fn is_odd @ 0x10010570 (size 120)
 -- decompile
 /* vlk pseudo-C: is_even @ 0x100105f0 */
 int is_even(int n) {
-    uint32_t v4 = n;
+    uint32_t v3 = n;
     if (n != 0) {
-        uint32_t v5 = is_odd((int32_t)(v4 - 1));
-        return v5;
+        uint32_t v4 = is_odd((int32_t)(v3 - 1));
+        return v4;
     }
     return 1;
 }
@@ -202,16 +202,16 @@ int (int n)
 -- ir
 fn is_even @ 0x100105f0 (size 120)
   blk0 @ 0x100105f0:
-    v4 = (r3 & #0xffffffff)
+    v3 = (r3 & #0xffffffff)
     brif eq select eq sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010628
   blk1 @ 0x1001061c:
-    v5 = #0x1
+    v4 = #0x1
     br 0x10010640
   blk2 @ 0x10010628:
-    v2:r3 = call 0x10010570(sext32((v4 + #0xffffffffffffffff)))
-    v5 = (v2 & #0xffffffff)
+    v1:r3 = call 0x10010570(sext32((v3 + #0xffffffffffffffff)))
+    v4 = (v1 & #0xffffffff)
   blk3 @ 0x10010640:
-    ret sext32(v5)
+    ret sext32(v4)
 -- card
 {"addr":"0x100105f0","approxTokens":180,"blocks":4,"hardReasons":[],"name":"is_even","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 

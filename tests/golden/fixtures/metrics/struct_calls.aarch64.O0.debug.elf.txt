@@ -237,9 +237,9 @@ int stream_run(struct stream *strm, int flush) {
     struct S1 *v1 = (struct S1 *)strm->state;
     local_0 = v1;
     if (v1 != 0 && local_0->f_0 == (uintptr_t)strm) {
-        int32_t v6 = state_step(local_0, (uint32_t)flush);
+        int32_t v5 = state_step(local_0, (uint32_t)flush);
         strm->total += local_0->f_10;
-        return v6;
+        return v5;
     }
     return -2;
 }
@@ -265,10 +265,10 @@ fn stream_run @ 0x2103a0 (size 148)
     store32(#0xfffffffe, (sp + #0xffffffffffffffec))
     br 0x210424
   blk5 @ 0x2103f0:
-    v6:x0, x1 = call 0x2102c0(load64((sp + #0xffffffffffffffd0)), load32((sp + #0xffffffffffffffdc)))
-    v7 = load64((sp + #0xffffffffffffffe0))
-    store64((load64((v7 + #0x18)) + load64((load64((sp + #0xffffffffffffffd0)) + #0x10))), (v7 + #0x18))
-    store32(v6, (sp + #0xffffffffffffffec))
+    v5:x0, x1 = call 0x2102c0(load64((sp + #0xffffffffffffffd0)), load32((sp + #0xffffffffffffffdc)))
+    v6 = load64((sp + #0xffffffffffffffe0))
+    store64((load64((v6 + #0x18)) + load64((load64((sp + #0xffffffffffffffd0)) + #0x10))), (v6 + #0x18))
+    store32(v5, (sp + #0xffffffffffffffec))
     br 0x210424
   blk6 @ 0x210424:
     ret load32((sp + #0xffffffffffffffec))

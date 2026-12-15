@@ -251,9 +251,9 @@ int stream_run(struct stream *strm, int flush) {
 
     struct S4 *v1 = (struct S4 *)strm->state;
     if (v1 != 0 && v1->f_0 == (uintptr_t)strm) {
-        int32_t v3 = state_step(v1, flush);
+        int32_t v2 = state_step(v1, flush);
         strm->total += v1->f_10;
-        result = v3;
+        result = v2;
         return result;
     }
     result = 0xfffffffe;
@@ -279,10 +279,10 @@ fn stream_run @ 0x1133e (size 80)
     store32(#0xfffffffe, (sp + #0xffffffffffffffec))
     br 0x11384
   blk5 @ 0x11368:
-    v3:a0, a1 = call 0x112ba(v1, a1)
-    v4 = load64((sp + #0xffffffffffffffe0))
-    store64((load64((v4 + #0x18)) + load64((v1 + #0x10))), (v4 + #0x18))
-    store32(v3, (sp + #0xffffffffffffffec))
+    v2:a0, a1 = call 0x112ba(v1, a1)
+    v3 = load64((sp + #0xffffffffffffffe0))
+    store64((load64((v3 + #0x18)) + load64((v1 + #0x10))), (v3 + #0x18))
+    store32(v2, (sp + #0xffffffffffffffec))
     br 0x11384
   blk6 @ 0x11384:
     ret sext32(load32((sp + #0xffffffffffffffec))s)

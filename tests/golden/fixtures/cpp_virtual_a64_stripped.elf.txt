@@ -253,9 +253,9 @@ int32_t sub_21044c(int32_t a0) {
     uint64_t v1 = g_2315c8;
     g_2315c8 = v1 + 16;
     sub_2103f8(0x2305c8 + v1, a0 & 0xffffffff);
-    int32_t v4 = sub_21040c(0x2305c8 + v1); /* via vtable slot 2 */
+    int32_t v3 = sub_21040c(0x2305c8 + v1); /* via vtable slot 2 */
     sub_210530(0x2305c8 + v1); /* via vtable slot 1 */
-    return v4;
+    return v3;
 }
 -- signature
 int32_t (int32_t a0)
@@ -268,9 +268,9 @@ fn <unnamed> @ 0x21044c (size 108)
     v1 = load64(#0x2315c8)
     store64((v1 + #0x10), #0x2315c8)
     call 0x2103f8((#0x2305c8 + v1), (x0 & #0xffffffff))
-    v4:x0 = call 0x21040c((#0x2305c8 + v1))
+    v3:x0 = call 0x21040c((#0x2305c8 + v1))
     call 0x210530((#0x2305c8 + v1))
-    ret (v4 & #0xffffffff)
+    ret (v3 & #0xffffffff)
 -- card
 {"addr":"0x21044c","approxTokens":240,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
 
@@ -296,8 +296,8 @@ fn <unnamed> @ 0x2104b8 (size 92)
     v1 = load64(#0x2315c8)
     store64((v1 + #0x10), #0x2315c8)
     call 0x210418((#0x2305c8 + v1), (x0 & #0xffffffff), (x1 & #0xffffffff))
-    v6:x0 = call 0x210438((#0x2305c8 + v1), (x2 & #0xffffffff))
-    ret v6
+    v5:x0 = call 0x210438((#0x2305c8 + v1), (x2 & #0xffffffff))
+    ret v5
 -- card
 {"addr":"0x2104b8","approxTokens":234,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 

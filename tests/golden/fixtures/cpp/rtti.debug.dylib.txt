@@ -880,8 +880,8 @@ int32_t multiple(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
     Multiple__Multiple_7a8(local_0, a0);
-    uint32_t v3 = dispatch(local_0);
-    return ((uint32_t)(Multiple__other(local_0))) + v3;
+    uint32_t v2 = dispatch(local_0);
+    return ((uint32_t)(Multiple__other(local_0))) + v2;
 }
 -- signature
 int32_t (int64_t a0)
@@ -891,9 +891,9 @@ int32_t (int64_t a0)
 fn _multiple @ 0x90c (size 68)
   blk0 @ 0x90c:
     call 0x7a8((sp + #0xffffffffffffffc8), x0)
-    v3:x0, x1, d0, d1 = call 0x89c((sp + #0xffffffffffffffc8))
-    v5:x0 = call 0x7b8((sp + #0xffffffffffffffc8))
-    ret (((v5 & #0xffffffff) + (v3 & #0xffffffff)) & #0xffffffff)
+    v2:x0, x1, d0, d1 = call 0x89c((sp + #0xffffffffffffffc8))
+    v4:x0 = call 0x7b8((sp + #0xffffffffffffffc8))
+    ret (((v4 & #0xffffffff) + (v2 & #0xffffffff)) & #0xffffffff)
 -- card
 {"addr":"0x90c","approxTokens":198,"blocks":1,"hardReasons":[],"name":"_multiple","nameSources":["symtab","dynamic","function-starts"],"section":"__text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
@@ -914,8 +914,8 @@ int32_t (int64_t a0)
 fn _virtual_base @ 0x950 (size 64)
   blk0 @ 0x950:
     call 0x808((sp + #0xffffffffffffffc0), x0)
-    v4:x0, x1, d0, d1 = call 0x89c(((sp + #0xffffffffffffffc0) + load64((load64((sp + #0xffffffffffffffc0)) + #0xffffffffffffffe8))))
-    ret v4
+    v3:x0, x1, d0, d1 = call 0x89c(((sp + #0xffffffffffffffc0) + load64((load64((sp + #0xffffffffffffffc0)) + #0xffffffffffffffe8))))
+    ret v3
 -- card
 {"addr":"0x950","approxTokens":192,"blocks":1,"hardReasons":[],"name":"_virtual_base","nameSources":["symtab","dynamic","function-starts"],"section":"__text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 

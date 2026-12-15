@@ -109,11 +109,11 @@ fn apply_table @ 0x10000025f (size 37)
     v1 = x1
     switch (x0 % #0x3) [0->0x10000027a, 1->0x100000270, 2->0x10000027a] default 0x10000027a
   blk1 @ 0x100000270:
-    v4:x0 = call 0x100000245(v1)
-    ret v4
+    v3:x0 = call 0x100000245(v1)
+    ret v3
   blk2 @ 0x10000027a:
-    v4:x0 = call 0x10000023d(v1)
-    ret v4
+    v3:x0 = call 0x10000023d(v1)
+    ret v3
 -- card
 {"addr":"0x10000025f","approxTokens":132,"blocks":3,"hardReasons":[],"name":"apply_table","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":37,"unsupported":0}
 
@@ -228,8 +228,8 @@ fn is_odd @ 0x100000349 (size 24)
   blk1 @ 0x100000351:
     ret #0x0
   blk2 @ 0x100000354:
-    v3:x0 = call 0x100000361(((v1 + #0xffffffff) & #0xffffffff))
-    ret v3
+    v2:x0 = call 0x100000361(((v1 + #0xffffffff) & #0xffffffff))
+    ret v2
 -- card
 {"addr":"0x100000349","approxTokens":126,"blocks":3,"hardReasons":[],"name":"is_odd","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
@@ -254,8 +254,8 @@ fn is_even @ 0x100000361 (size 24)
   blk1 @ 0x100000369:
     ret #0x1
   blk2 @ 0x10000036c:
-    v3:x0 = call 0x100000349(((v1 + #0xffffffff) & #0xffffffff))
-    ret v3
+    v2:x0 = call 0x100000349(((v1 + #0xffffffff) & #0xffffffff))
+    ret v2
 -- card
 {"addr":"0x100000361","approxTokens":126,"blocks":3,"hardReasons":[],"name":"is_even","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 

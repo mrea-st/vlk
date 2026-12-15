@@ -103,8 +103,8 @@ int32_t (int32_t a0, int32_t a1)
 fn apply_table @ 0x1000002b2 (size 99)
   blk0 @ 0x1000002b2:
     v3 = load32((#0x10000 + ((x0 % #0x3) << #0x2)))
-    v5:x0 = call *v3(x1)
-    ret v5
+    v4:x0 = call *v3(x1)
+    ret v4
 -- card
 {"addr":"0x1000002b2","approxTokens":240,"blocks":1,"hardReasons":[],"name":"apply_table","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":99,"unsupported":0}
 
@@ -122,8 +122,8 @@ int32_t (int32_t a0, int32_t a1)
 fn apply_pointer @ 0x100000315 (size 82)
   blk0 @ 0x100000315:
     v1 = x0
-    v4:x0 = call *v1(x1)
-    ret ((v4 + #0x1) & #0xffffffff)
+    v3:x0 = call *v1(x1)
+    ret ((v3 + #0x1) & #0xffffffff)
 -- card
 {"addr":"0x100000315","approxTokens":240,"blocks":1,"hardReasons":[],"name":"apply_pointer","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":82,"unsupported":0}
 
@@ -151,8 +151,8 @@ fn factorial @ 0x100000367 (size 97)
     v2 = #0x1
     br 0x1000003b4
   blk2 @ 0x10000039d:
-    v5:x0 = call 0x100000367(((x0 - #0x1) & #0xffffffff))
-    v2 = ((x0 * v5) & #0xffffffff)
+    v4:x0 = call 0x100000367(((x0 - #0x1) & #0xffffffff))
+    v2 = ((x0 * v4) & #0xffffffff)
   blk3 @ 0x1000003b4:
     ret v2
 -- card
@@ -242,8 +242,8 @@ int32_t (int32_t a0)
 -- ir
 fn call_sum9 @ 0x1000004f6 (size 74)
   blk0 @ 0x1000004f6:
-    v3:x0 = call 0x100000470(x0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v3
+    v2:x0 = call 0x100000470(x0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
+    ret v2
 -- card
 {"addr":"0x1000004f6","approxTokens":240,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":74,"unsupported":0}
 
