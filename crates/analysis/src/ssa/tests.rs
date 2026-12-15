@@ -1994,3 +1994,31 @@ fn a_partial_write_of_a_second_result_that_is_no_parameter_is_the_new_bits() {
         assert!(read.contains(&2));
     }
 }
+
+#[test]
+fn a_vfp_result_register_keeps_the_argument_it_arrives_with() {
+    use vlk_arch::arch::arm32::D0;
+    // A double in d0 and a float in s2, the low half of d1; d0 and d1 return.
+    let argument = Expr::bin(BinOp::And, Expr::reg(D0 + 1, 64), Expr::Const(0xffff_ffff));
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![
+            assign(D0, argument.clone()),
+            assign(D0 + 1, Expr::reg(D0, 64)),
+            Stmt::Ret {
+                value: Expr::apply(
+                    Operation::Results,
+                    vec![Expr::reg(D0, 64), Expr::reg(D0 + 1, 64)],
+                ),
+                at: None,
+            },
+        ],
+    );
+    ir.convention = vlk_types::types::Convention::Aapcs32;
+    super::undefine_clobbered_reads(&mut ir);
+    assert!(
+        matches!(&ir.blocks[0].stmts[0], Stmt::Assign { value, .. } if *value == argument),
+        "{:?}",
+        ir.blocks[0].stmts[0]
+    );
+}

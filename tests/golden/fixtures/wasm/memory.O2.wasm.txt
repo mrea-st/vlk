@@ -187,11 +187,11 @@ fn string_length @ 0x1000002f0 (size 11)
 == 0x1000002fb grid_get
 -- decompile
 /* vlk pseudo-C: grid_get @ 0x1000002fb */
-int32_t grid_get(uint32_t a0, uint32_t a1) {
+int32_t grid_get(int32_t a0, int32_t a1) {
     return *(uint32_t *)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000);
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir
@@ -204,11 +204,11 @@ fn grid_get @ 0x1000002fb (size 27)
 == 0x100000316 grid_set
 -- decompile
 /* vlk pseudo-C: grid_set @ 0x100000316 */
-void grid_set(uint32_t a0, uint32_t a1, int32_t a2) {
+void grid_set(int32_t a0, int32_t a1, int32_t a2) {
     *(uint32_t *)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000) = a2;
 }
 -- signature
-void (uint32_t a0, uint32_t a1, int32_t a2)
+void (int32_t a0, int32_t a1, int32_t a2)
 -- references
 
 -- ir

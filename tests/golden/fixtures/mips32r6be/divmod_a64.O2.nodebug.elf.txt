@@ -255,12 +255,12 @@ fn umod3 @ 0x202d4 (size 36)
 == 0x202f8 umod10
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x202f8 */
-uint32_t umod10(uint32_t a0) {
+int32_t umod10(uint32_t a0) {
     uint32_t v1 = (uint64_t)a0 * 0xcccccccd >> 32;
     return a0 - ((v1 & 0xfffffff8) + (v1 >> 2 & 0x3ffffffe));
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (uint32_t a0)
 -- references
 
 -- ir

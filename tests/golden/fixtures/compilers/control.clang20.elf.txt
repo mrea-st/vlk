@@ -333,7 +333,7 @@ int skip_negatives(int *p, int n) {
         return 0;
     }
     if ((uint32_t)n >= 8) {
-        v2 = (uint32_t)n & 0x7ffffff8;
+        v2 = n & 0x7ffffff8;
         int64_t v4 = (uint64_t)((n & 0xffffffff) >> 3) << 5;
         int64_t v6 = 0;
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };

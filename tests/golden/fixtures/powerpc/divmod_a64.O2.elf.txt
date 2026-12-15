@@ -207,8 +207,8 @@ long long ldiv16(long long x) {
     uint32_t v7 = x;
     int32_t v8 = (uint64_t)x >> 32;
     uint32_t v1 = ((v8 >> 31) & 0xffffffff) >> 28;
-    int32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
-    return ((uint64_t)v4 << 28 | (v7 + v1) >> 4) & 0xffffffff | (uint64_t)(v4 >> 4) << 32;
+    uint32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
+    return v4 << 28 | (v7 + v1) >> 4 | (uint64_t)((int32_t)v4 >> 4) << 32;
 }
 -- signature
 long long (long long x)
@@ -351,10 +351,10 @@ fn umod10b @ 0x10010508 (size 56)
 /* vlk pseudo-C: lmod16 @ 0x10010540 */
 long long lmod16(long long x) {
     uint32_t v6 = x;
-    int32_t v7 = (uint64_t)x >> 32;
-    uint32_t v1 = ((v7 >> 31) & 0xffffffff) >> 28;
+    uint32_t v7 = (uint64_t)x >> 32;
+    uint32_t v1 = (((int32_t)v7 >> 31) & 0xffffffff) >> 28;
     uint32_t v5 = v6 + v1 & 0xfffffff0;
-    return v6 - v5 | (uint64_t)(((uint32_t)v7 + (v6 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v7 + (v6 >= v5)) << 32;
+    return v6 - v5 | (uint64_t)((v7 + (v6 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v7 + (v6 >= v5)) << 32;
 }
 -- signature
 long long (long long x)

@@ -1010,8 +1010,9 @@ pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
     }
 }
 
-/// Patches a word holding the distance from itself to the symbol, or the
-/// 16-bit immediate of a 32-bit ARM or Thumb MOVW or MOVT with half of the
+/// Patches a word holding the distance from itself to the symbol, in all
+/// its bits or in the low 31 of an exception index entry, or the 16-bit
+/// immediate of a 32-bit ARM or Thumb MOVW or MOVT with half of the
 /// symbol's address; the field holds the addend, signed. Returns whether the
 /// relocation is of such a kind.
 fn patch_arm(
@@ -1028,6 +1029,17 @@ fn patch_arm(
             let addend = turned(addend, big);
             let value = symbol.wrapping_add_signed(i64::from(addend as i32));
             write_u32(bytes, place, turned(value.wrapping_sub(pc) as u32, big));
+        }
+        return true;
+    }
+    // The low 31 bits hold the distance, the top bit is kept.
+    if r_type == elf::R_ARM_PREL31 {
+        if let Some(word) = read_u32(bytes, place) {
+            let word = turned(word, big);
+            let addend = i64::from(((word << 1) as i32) >> 1);
+            let distance = symbol.wrapping_add_signed(addend).wrapping_sub(pc) as u32;
+            let patched = word & 0x8000_0000 | distance & 0x7fff_ffff;
+            write_u32(bytes, place, turned(patched, big));
         }
         return true;
     }

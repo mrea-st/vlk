@@ -118,9 +118,11 @@ impl SignEvidence {
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             match stmt {
                 Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => self.walk(value),
-                Stmt::Store { addr, value, .. } => {
+                Stmt::Store {
+                    addr, value, width, ..
+                } => {
                     self.walk(addr);
-                    self.walk(value);
+                    self.walk_demanded(value, low_bits(u32::from(*width) * 8));
                 }
                 Stmt::Brif { cond, lhs, rhs, .. } => {
                     self.compare(*cond, lhs, rhs);
@@ -176,7 +178,23 @@ impl SignEvidence {
     }
 
     fn walk(&mut self, expr: &vlk_ir::ir::Expr) {
+        self.walk_demanded(expr, u64::MAX);
+    }
+
+    /// Notes what `expr` tells of the signs of the registers it reads,
+    /// where only the bits of it in `demanded` are used: a shift right
+    /// whose used bits are the same whether it is arithmetic or logical,
+    /// as in a field taken from the top of a word, tells nothing.
+    fn walk_demanded(&mut self, expr: &vlk_ir::ir::Expr, demanded: u64) {
         use vlk_ir::ir::{BinOp, Expr};
+        let shifted_in = |lhs: &Expr, rhs: &Expr| match rhs {
+            Expr::Const(count @ 1..64) => {
+                let width = vlk_ir::ir::semantics::width(lhs).clamp(1, 64);
+                let count = (*count as u32).min(width);
+                Some(demanded & (low_bits(width) & !low_bits(width - count)) != 0)
+            }
+            _ => None,
+        };
         match expr {
             Expr::Bin { op, lhs, rhs } => {
                 if vlk_ir::ir::semantics::operand_width(lhs, rhs) >= 32 {
@@ -192,6 +210,7 @@ impl SignEvidence {
                 match op {
                     BinOp::DivS | BinOp::ModS | BinOp::MulHighS => self.note(true, &[lhs, rhs]),
                     BinOp::DivU | BinOp::ModU | BinOp::MulHigh => self.note(false, &[lhs, rhs]),
+                    BinOp::Sar | BinOp::Shr if shifted_in(lhs, rhs) == Some(false) => {}
                     BinOp::Sar => self.note(true, &[lhs]),
                     // Shifting the top bit down tests the sign.
                     BinOp::Shr
@@ -208,13 +227,119 @@ impl SignEvidence {
             Expr::Select { cond, lhs, rhs, .. } => self.compare(*cond, lhs, rhs),
             _ => {}
         }
-        for child in vlk_ir::ir::visit::children(expr) {
-            self.walk(child);
+        // A rotation moves bits around whatever their sign, though C
+        // writes its shift right as a logical one.
+        if let Some((rotated, left)) = rotation(expr) {
+            self.walk(rotated);
+            self.walk_demanded(left, demanded);
+            return;
+        }
+        match expr {
+            Expr::Bin { op, lhs, rhs } => {
+                let (left, right) = match (op, rhs.as_ref()) {
+                    (BinOp::And, Expr::Const(mask)) => (demanded & mask, u64::MAX),
+                    (BinOp::Or | BinOp::Xor, _) => (demanded, demanded),
+                    // Carries only move up.
+                    (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => {
+                        let below = low_bits(64 - demanded.leading_zeros());
+                        (below, below)
+                    }
+                    (BinOp::Shl, Expr::Const(count @ 0..64)) => (demanded >> count, u64::MAX),
+                    (BinOp::Shr | BinOp::Sar, Expr::Const(count @ 0..64)) => {
+                        // An arithmetic shift copies the top bit into the bits it shifts in.
+                        let width = vlk_ir::ir::semantics::width(lhs).clamp(1, 64);
+                        let top = if *op == BinOp::Sar && shifted_in(lhs, rhs) == Some(true) {
+                            1u64 << (width - 1)
+                        } else {
+                            0
+                        };
+                        ((demanded << count) | top, u64::MAX)
+                    }
+                    _ => (u64::MAX, u64::MAX),
+                };
+                self.walk_demanded(lhs, left);
+                self.walk_demanded(rhs, right);
+            }
+            Expr::SignExtend { value, width } => {
+                self.walk_demanded(value, low_bits(u32::from(*width) * 8));
+            }
+            _ => {
+                for child in vlk_ir::ir::visit::children(expr) {
+                    self.walk(child);
+                }
+            }
         }
     }
 
+    /// Notes the registers `expr`, an operand of wrapping arithmetic, reads,
+    /// past the bits a mask below bit 31 takes from one: those are the
+    /// same whatever its sign, and C computes on them without a cast.
     fn wrap(&mut self, expr: &vlk_ir::ir::Expr) {
-        vlk_ir::ir::visit::expr_reads(expr, &mut self.wrapping);
+        use vlk_ir::ir::{BinOp, Expr};
+        match expr {
+            Expr::Bin {
+                op: BinOp::And,
+                rhs,
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask < 1 << 31) => {}
+            Expr::Reg { index, .. } => {
+                self.wrapping.insert(*index);
+            }
+            _ => {
+                for child in vlk_ir::ir::visit::children(expr) {
+                    self.wrap(child);
+                }
+            }
+        }
+    }
+}
+
+/// The value a rotation `x >> k | x << (w - k)` of a `w`-bit `x` turns,
+/// and its shift left.
+fn rotation(expr: &vlk_ir::ir::Expr) -> Option<(&vlk_ir::ir::Expr, &vlk_ir::ir::Expr)> {
+    use vlk_ir::ir::{BinOp, Expr};
+    let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return None;
+    };
+    [(lhs, rhs), (rhs, lhs)]
+        .into_iter()
+        .find_map(|(right, left)| {
+            let (
+                Expr::Bin {
+                    op: BinOp::Shr,
+                    lhs: value,
+                    rhs: down,
+                },
+                Expr::Bin {
+                    op: BinOp::Shl,
+                    lhs: other,
+                    rhs: up,
+                },
+            ) = (right.as_ref(), left.as_ref())
+            else {
+                return None;
+            };
+            let (Expr::Const(down), Expr::Const(up)) = (down.as_ref(), up.as_ref()) else {
+                return None;
+            };
+            (value == other
+                && *down > 0
+                && down.checked_add(*up) == Some(u64::from(vlk_ir::ir::semantics::width(value))))
+            .then_some((value.as_ref(), left.as_ref()))
+        })
+}
+
+/// The low `bits` bits, all of them from 64 on.
+fn low_bits(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1 << bits) - 1
     }
 }
 

@@ -321,7 +321,7 @@ fn string_length @ 0x10210 (size 56)
 /* vlk pseudo-C: grid_get @ 0x10250 */
 /* ref: 0x10310 .bss */
 int32_t grid_get(uint32_t a0, uint32_t a1) {
-    return *(uint32_t *)((uintptr_t)grid + (((uint64_t)a1 << 2 & 0x1c) + ((uint64_t)a0 << 5 & 0x60)));
+    return *(uint32_t *)((uintptr_t)grid + ((a1 << 2 & 0x1c) + (a0 << 5 & 0x60)));
 }
 -- signature
 int32_t (uint32_t a0, uint32_t a1)
@@ -340,7 +340,7 @@ fn grid_get @ 0x10250 (size 48)
 /* ref: 0x10310 .bss */
 int32_t grid_set(uint32_t a0, uint32_t a1, int32_t a2) {
     uint32_t v2 = 0x10310 + (a0 << 5 & 0x60);
-    *(uint32_t *)(v2 + ((uint64_t)a1 << 2 & 0x1c)) = a2;
+    *(uint32_t *)(v2 + (a1 << 2 & 0x1c)) = a2;
     return v2;
 }
 -- signature

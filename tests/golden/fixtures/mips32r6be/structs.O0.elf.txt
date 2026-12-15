@@ -149,11 +149,11 @@ fn big_sum @ 0x202e4 (size 80)
 == 0x20334 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x20334 */
-uint32_t word_low_byte(uint32_t a0) {
-    return a0 >> 24;
+int32_t word_low_byte(int32_t a0) {
+    return a0 >> 24 & 0xff;
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

@@ -41,6 +41,121 @@ pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<C
     Some(types)
 }
 
+/// What the debug information declares of the function at `address`, or
+/// else, for an ARM function its code shows to return two to four floats
+/// or doubles in VFP registers, a declaration that returns a structure of
+/// them, as the standard returns such a homogeneous aggregate.
+pub(crate) fn function_types(
+    program: &Program,
+    address: u64,
+) -> Option<vlk_loader::loader::dwarf::FunctionTypes> {
+    let image = &program.image;
+    if let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) {
+        return Some(types);
+    }
+    if image.isa != Isa::Arm32 {
+        return None;
+    }
+    let declaration = inference::declaration(program, address, 2)?;
+    let (precision, count) = declaration.homogeneous?;
+    Some(homogeneous_types(declaration.params, precision, count))
+}
+
+/// The layout of a scalar the inference gives a parameter.
+fn scalar_layout(ty: &CType) -> vlk_types::types::abi::TypeLayout {
+    use vlk_types::types::abi::{LayoutKind, TypeLayout};
+    let (size, kind) = match ty.precision() {
+        Some(precision) => (
+            u64::from(precision.bits() / 8),
+            LayoutKind::Float(precision),
+        ),
+        None => (if wide(ty) { 8 } else { 4 }, LayoutKind::Integer),
+    };
+    TypeLayout {
+        size,
+        alignment: Some(size),
+        kind,
+        trivial: true,
+    }
+}
+
+/// A declaration with `params` that returns a structure of `count` members
+/// of `precision`, which the structure's definition declares.
+fn homogeneous_types(
+    params: Vec<CType>,
+    precision: Precision,
+    count: u8,
+) -> vlk_loader::loader::dwarf::FunctionTypes {
+    use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
+    let element = vfp::float(precision);
+    let bytes = u64::from(precision.bits() / 8);
+    let CType::Named(element_name) = &element else {
+        unreachable!("a float type is named");
+    };
+    let structure = format!("vlk_{element_name}s{count}");
+    let fields: Vec<String> = (0..count).map(|member| format!("f{member}")).collect();
+    let size = bytes * u64::from(count);
+    let count_params = params.len();
+    let member_layout = scalar_layout(&element);
+    let ret_layout = TypeLayout {
+        size,
+        alignment: Some(bytes),
+        kind: LayoutKind::Struct(
+            (0..u64::from(count))
+                .map(|member| LayoutField {
+                    bit_offset: member * bytes * 8,
+                    bit_size: None,
+                    defined: true,
+                    layout: member_layout.clone(),
+                })
+                .collect(),
+        ),
+        trivial: true,
+    };
+    vlk_loader::loader::dwarf::FunctionTypes {
+        globals: Vec::new(),
+        locals: Vec::new(),
+        registers: Vec::new(),
+        param_layouts: params.iter().map(|ty| Ok(scalar_layout(ty))).collect(),
+        param_aggregate_sizes: vec![None; params.len()],
+        params: params.into_iter().map(|ty| (None, Some(ty))).collect(),
+        ret: Some(CType::Named(format!("struct {structure}"))),
+        ret_aggregate_size: Some(size),
+        variadic: false,
+        members: fields
+            .iter()
+            .enumerate()
+            .map(|(member, name)| vlk_types::types::Member {
+                structure: structure.clone(),
+                offset: member as i64 * bytes as i64,
+                name: name.clone(),
+                ty: element.clone(),
+                width: bytes,
+            })
+            .collect(),
+        definitions: vec![vlk_types::types::Definition {
+            name: format!("struct {structure}"),
+            members: fields
+                .iter()
+                .map(|name| format!("{element_name} {name};"))
+                .collect(),
+            fields,
+            contains: Vec::new(),
+            size,
+            alignment: Some(bytes),
+            compatible_profiles: vec![vlk_types::types::AbiProfile::Aapcs32],
+        }],
+        ret_layout: Ok(Some(ret_layout)),
+        abi_profile: Ok(vlk_types::types::AbiProfile::Aapcs32),
+        // No entry of debug information stands for it.
+        source: vlk_types::types::calls::FunctionSource {
+            function: vlk_types::types::calls::TypeSource { unit: 0, die: 0 },
+            parameters: vec![None; count_params],
+            result: None,
+        },
+    }
+}
+
 /// The name of the function at `address`, or of the symbol whose import
 /// entry it is, and whether another module defines it.
 pub(crate) fn callee_name(image: &Image, address: u64) -> Option<(&str, bool)> {
@@ -535,7 +650,7 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         return false;
     }
     if image.isa == Isa::Arm32
-        && let Some(types) = vlk_loader::loader::dwarf::function_types(image, target)
+        && let Some(types) = function_types(program, target)
         && crate::analysis::abi::has_aggregate(&types)
     {
         return composite_call(image, target, &types, stmt);

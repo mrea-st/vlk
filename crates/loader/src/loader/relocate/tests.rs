@@ -279,6 +279,33 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
         true
     ));
     assert_eq!(word, 0xf08u32.to_be_bytes());
+    // An exception index entry: the low 31 bits take the distance, a
+    // negative addend included, and the top bit stays.
+    let prel31 = |word: u32, pc, big| {
+        let mut bytes = if big {
+            word.to_be_bytes()
+        } else {
+            word.to_le_bytes()
+        }
+        .to_vec();
+        assert!(super::patch_arm(
+            &mut bytes,
+            0,
+            pc,
+            0x1000,
+            elf::R_ARM_PREL31,
+            big
+        ));
+        let bytes = bytes.try_into().unwrap();
+        if big {
+            u32::from_be_bytes(bytes)
+        } else {
+            u32::from_le_bytes(bytes)
+        }
+    };
+    assert_eq!(prel31(8, 0x100, false), 0xf08);
+    assert_eq!(prel31(0x8000_0008, 0x100, true), 0x8000_0f08);
+    assert_eq!(prel31(0x7fff_fffc, 0x2000, false), 0x7fff_effc);
     let mut other = 0u32.to_le_bytes().to_vec();
     assert!(!super::patch_arm(
         &mut other,

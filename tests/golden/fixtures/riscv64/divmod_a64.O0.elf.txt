@@ -117,8 +117,8 @@ fn hdiv10 @ 0x11600 (size 40)
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x11628 */
 int sdiv3(int x) {
-    uint64_t v1 = (int64_t)x * 0x55555556;
-    return (v1 >> 32) + (v1 >> 63);
+    int64_t v1 = (int64_t)x * 0x55555556;
+    return ((uint64_t)v1 >> 32) + ((uint64_t)v1 >> 63);
 }
 -- signature
 int (int x)
@@ -190,8 +190,8 @@ fn ldiv16 @ 0x11698 (size 30)
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x116b6 */
 int smod3(int x) {
-    uint64_t v2 = (int64_t)x * 0x55555556;
-    return x - ((v2 >> 63) + (v2 >> 32)) * 3;
+    int64_t v2 = (int64_t)x * 0x55555556;
+    return x - (((uint64_t)v2 >> 63) + ((uint64_t)v2 >> 32)) * 3;
 }
 -- signature
 int (int x)

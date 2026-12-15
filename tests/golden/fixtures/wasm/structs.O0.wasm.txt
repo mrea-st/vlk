@@ -185,7 +185,7 @@ int32_t flags_level(uint8_t *a0) {
         return v13 >> 1 & 0x7;
     }
     uint16_t v14 = *(uint8_t *)(v1);
-    return v14 >> 4;
+    return v14 >> 4 & 0xff;
 }
 -- signature
 int32_t (uint8_t * a0)

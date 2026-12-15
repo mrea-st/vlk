@@ -270,12 +270,12 @@ fn lmod10x @ 0x203b0 (size 60)
 == 0x203f0 umod10x
 -- decompile
 /* vlk pseudo-C: umod10x @ 0x203f0 */
-uint64_t umod10x(uint64_t a0) {
+int64_t umod10x(uint64_t a0) {
     uint64_t v1 = ((unsigned __int128)a0 * 0xcccccccccccccccd) >> 64;
     return a0 - ((v1 & 0xfffffffffffffff8) + (v1 >> 2 & 0x3ffffffffffffffe));
 }
 -- signature
-uint64_t (uint64_t a0)
+int64_t (uint64_t a0)
 -- references
 
 -- ir

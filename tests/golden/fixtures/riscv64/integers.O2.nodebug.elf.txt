@@ -136,7 +136,7 @@ fn popcount @ 0x11272 (size 18)
 -- decompile
 /* vlk pseudo-C: byte_swap @ 0x11284 */
 uint64_t byte_swap(int64_t a0) {
-    return (int32_t)((uint64_t)a0 << 24) | (0xff00 & a0) << 8 | ((uint64_t)a0 >> 8 & 0xff00 | (int32_t)((a0 & 0xffffffff) >> 24));
+    return (int32_t)((uint64_t)a0 << 24) | (0xff00 & a0) << 8 | (a0 >> 8 & 0xff00 | (int32_t)((a0 & 0xffffffff) >> 24));
 }
 -- signature
 uint64_t (int64_t a0)

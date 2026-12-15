@@ -156,7 +156,7 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
 
     {
         result.a = value_bits;
-        result.b = ((union { uint64_t bits; double value; }){ .bits = 0 /* undefined */ }).value;
+        result.b = value_bits_2;
         result.c = value_bits_3 + bias;
         return result;
     }
@@ -168,7 +168,7 @@ int64_t (double value_bits, double value_bits_2, double value_bits_3, double bia
 -- ir
 fn abi_hfa3_adjust @ 0x2019c (size 8)
   blk0 @ 0x2019c:
-    ret results(d0, undefined(), fadd.d(d2, d3))
+    ret results(d0, d1, fadd.d(d2, d3))
 -- card
 {"addr":"0x2019c","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa3_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
@@ -185,8 +185,8 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
 
     {
         result.a = value_bits;
-        result.b = ((union { uint64_t bits; double value; }){ .bits = 0 /* undefined */ }).value;
-        result.c = ((union { uint64_t bits; double value; }){ .bits = 0 /* undefined */ }).value;
+        result.b = value_bits_2;
+        result.c = value_bits_3;
         result.d = value_bits_4 + bias;
         return result;
     }
@@ -198,7 +198,7 @@ int64_t (double value_bits, double value_bits_2, double value_bits_3, double val
 -- ir
 fn abi_hfa4_adjust @ 0x201a4 (size 8)
   blk0 @ 0x201a4:
-    ret results(d0, undefined(), undefined(), fadd.d(d3, d4))
+    ret results(d0, d1, d2, fadd.d(d3, d4))
 -- card
 {"addr":"0x201a4","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa4_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 

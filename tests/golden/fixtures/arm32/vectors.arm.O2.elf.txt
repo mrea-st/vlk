@@ -4072,7 +4072,7 @@ void count_bits(unsigned char *out, unsigned char *a, int n) {
             --v10;
             uint16_t v19 = v18 - (0x55 & v18 >> 1);
             uint8_t v20 = (v19 & 0x33) + (0x33 & v19 >> 2);
-            *(uint8_t *)((uint32_t)v9) = v20 + (v20 >> 4) & 0xf;
+            *(uint8_t *)((uint32_t)v9) = (uint32_t)v20 + (v20 >> 4) & 0xf;
             v9 = (uint64_t)(uint32_t)v9 + 1;
             if (v10 == 0) break;
         }
@@ -4441,19 +4441,19 @@ void interleave(int *out, int *a, int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v24 = v1;
                 while (true) {
-                    struct vlk_vector vector = { .low.u64 = *(uint64_t *)(v17), .high.u64 = *(uint64_t *)((v17 + 8) & 0xffffffff) };
+                    struct vlk_vector vector = { .low.s64 = *(uint64_t *)(v17), .high.s64 = *(uint64_t *)((v17 + 8) & 0xffffffff) };
                     v17 = (v17 + 16) & 0xffffffff;
                     v24 -= 4;
-                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v15), .high.u64 = *(uint64_t *)((v15 + 8) & 0xffffffff) };
+                    struct vlk_vector vector_2 = { .low.s64 = *(uint64_t *)(v15), .high.s64 = *(uint64_t *)((v15 + 8) & 0xffffffff) };
                     v15 = (v15 + 16) & 0xffffffff;
-                    *(uint32_t *)(v16) = vector_2.low.u64;
-                    *(uint32_t *)((v16 + 8) & 0xffffffff) = vector_2.low.u64 >> 32;
-                    *(uint32_t *)((v16 + 16) & 0xffffffff) = vector_2.high.u64;
-                    *(uint32_t *)((v16 + 24) & 0xffffffff) = vector_2.high.u64 >> 32;
-                    *(uint32_t *)((v16 + 4) & 0xffffffff) = vector.low.u64;
-                    *(uint32_t *)((v16 + 12) & 0xffffffff) = vector.low.u64 >> 32;
-                    *(uint32_t *)((v16 + 20) & 0xffffffff) = vector.high.u64;
-                    *(uint32_t *)((v16 + 28) & 0xffffffff) = vector.high.u64 >> 32;
+                    *(uint32_t *)(v16) = vector_2.low.s64;
+                    *(uint32_t *)((v16 + 8) & 0xffffffff) = (uint64_t)vector_2.low.s64 >> 32;
+                    *(uint32_t *)((v16 + 16) & 0xffffffff) = vector_2.high.s64;
+                    *(uint32_t *)((v16 + 24) & 0xffffffff) = (uint64_t)vector_2.high.s64 >> 32;
+                    *(uint32_t *)((v16 + 4) & 0xffffffff) = vector.low.s64;
+                    *(uint32_t *)((v16 + 12) & 0xffffffff) = (uint64_t)vector.low.s64 >> 32;
+                    *(uint32_t *)((v16 + 20) & 0xffffffff) = vector.high.s64;
+                    *(uint32_t *)((v16 + 28) & 0xffffffff) = (uint64_t)vector.high.s64 >> 32;
                     v16 = (v16 + 32) & 0xffffffff;
                     if (v24 == 0) break;
                 }

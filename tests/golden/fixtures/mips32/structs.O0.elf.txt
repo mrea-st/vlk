@@ -156,7 +156,7 @@ fn word_low_byte @ 0x20374 (size 52)
 int32_t flags_level(int32_t a0) {
     uint8_t v1 = a0;
     if ((v1 & 0x1) != 0) {
-        return (a0 & 0xff) >> 4;
+        return (a0 & 0xff) >> 4 & 0xff;
     }
     return (a0 & 0xff) >> 1 & 0x7;
 }

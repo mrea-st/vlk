@@ -306,8 +306,8 @@ fn umod10 @ 0x203ec (size 52)
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x20420 */
 int smod10(int x) {
-    int32_t v2 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
-    return x - (((v2 >> 2) + ((uint32_t)v2 >> 31)) * 5 << 1);
+    uint32_t v2 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
+    return x - ((((int32_t)v2 >> 2) + (v2 >> 31)) * 5 << 1);
 }
 -- signature
 int (int x)

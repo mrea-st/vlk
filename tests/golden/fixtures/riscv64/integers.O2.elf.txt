@@ -17,7 +17,7 @@
 -- decompile
 /* vlk pseudo-C: narrow_add @ 0x1123c */
 signed char narrow_add(signed char a, signed char b) {
-    return (int64_t)((uint64_t)(a + b) << 56) >> 56;
+    return (uint64_t)(a + b) << 56 >> 56;
 }
 -- signature
 signed char (signed char a, signed char b)

@@ -116,12 +116,12 @@ fn <unnamed> @ 0x180001050 (size 32)
 == 0x180001070 -
 -- decompile
 /* vlk pseudo-C: sub_180001070 @ 0x180001070 */
-uint32_t sub_180001070(int32_t a0) {
+int32_t sub_180001070(int32_t a0) {
     uint64_t v1 = (int64_t)a0 * 0x55555556;
     return (v1 >> 32) + (v1 >> 63);
 }
 -- signature
-uint32_t (int32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

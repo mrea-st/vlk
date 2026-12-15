@@ -208,7 +208,7 @@ int32_t big_sum(struct big value) {
     return vlk_add_lanes32(v1 >> 32 | v1 >> 32 << 32, v1);
 }
 -- signature
-uint64_t (struct S1 * a0)
+int64_t (struct S1 * a0)
 -- references
 
 -- ir
@@ -239,11 +239,11 @@ fn word_low_byte @ 0x120 (size 3)
 == 0x130 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x130 */
-uint32_t flags_level(uint32_t a0) {
+int32_t flags_level(int32_t a0) {
     return ((a0 & 0x1) == 0 ? a0 >> 1 & 0x7 : a0 >> 4 & 0xf);
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

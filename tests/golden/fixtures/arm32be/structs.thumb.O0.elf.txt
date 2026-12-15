@@ -187,7 +187,7 @@ unsigned char word_low_byte(union word w) {
     return w_bits >> 24;
 }
 -- signature
-uint32_t (unsigned int w_bits)
+int32_t (unsigned int w_bits)
 -- references
 
 -- ir

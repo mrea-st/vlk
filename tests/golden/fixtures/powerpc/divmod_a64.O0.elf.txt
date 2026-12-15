@@ -211,8 +211,8 @@ long long ldiv16(long long x) {
     uint32_t v1 = x;
     int32_t v2 = v9;
     uint32_t v3 = ((v2 >> 31) & 0xffffffff) >> 28;
-    int32_t v10 = (uint32_t)v2 + (v1 > (v3 ^ 0xffffffff));
-    return ((uint64_t)v10 << 28 | (v1 + v3) >> 4) & 0xffffffff | (uint64_t)(v10 >> 4) << 32;
+    uint32_t v10 = (uint32_t)v2 + (v1 > (v3 ^ 0xffffffff));
+    return v10 << 28 | (v1 + v3) >> 4 | (uint64_t)((int32_t)v10 >> 4) << 32;
 }
 -- signature
 long long (long long x)
@@ -362,10 +362,10 @@ fn umod10b @ 0x10010760 (size 92)
 long long lmod16(long long x) {
     int32_t v7 = (uint64_t)x >> 32;
     uint32_t v1 = x;
-    int32_t v2 = v7;
-    uint32_t v3 = ((v2 >> 31) & 0xffffffff) >> 28;
+    uint32_t v2 = v7;
+    uint32_t v3 = (((int32_t)v2 >> 31) & 0xffffffff) >> 28;
     uint32_t v6 = v1 + v3 & 0xfffffff0;
-    return v1 - v6 | (uint64_t)(((uint32_t)v2 + (v1 > (v3 ^ 0xffffffff)) ^ 0xffffffff) + v2 + (v1 >= v6)) << 32;
+    return v1 - v6 | (uint64_t)((v2 + (v1 > (v3 ^ 0xffffffff)) ^ 0xffffffff) + v2 + (v1 >= v6)) << 32;
 }
 -- signature
 long long (long long x)

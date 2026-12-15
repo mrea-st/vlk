@@ -156,12 +156,12 @@ fn word_low_byte @ 0x20200 (size 8)
 == 0x20208 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x20208 */
-uint32_t flags_level(uint32_t a0) {
+int32_t flags_level(int32_t a0) {
     int32_t v1 = a0 & 0x1;
     return (v1 == 0 ? a0 >> 1 & 0x7 : 0) | (v1 != 0 ? a0 >> 4 & 0xf : 0);
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

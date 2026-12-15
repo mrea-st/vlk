@@ -116,12 +116,12 @@ fn hdiv10 @ 0x113b8 (size 22)
 == 0x113ce sdiv3
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x113ce */
-uint32_t sdiv3(uint64_t a0) {
-    uint64_t v1 = a0 * 0x55555556;
-    return (v1 >> 32) + (v1 >> 63);
+int32_t sdiv3(uint64_t a0) {
+    int64_t v1 = a0 * 0x55555556;
+    return ((uint64_t)v1 >> 32) + ((uint64_t)v1 >> 63);
 }
 -- signature
-uint32_t (uint64_t a0)
+int32_t (uint64_t a0)
 -- references
 
 -- ir

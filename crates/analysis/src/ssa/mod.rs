@@ -354,9 +354,12 @@ pub fn undefine_clobbered_reads(ir: &mut FunctionIr) {
 
 fn undefine_clobbered_reads_unchecked(ir: &mut FunctionIr) {
     // The registers of further results that arrive holding nothing. Go
-    // returns in the registers of its arguments and is left alone.
+    // returns in the registers of its arguments and is left alone, as is
+    // the ARM standard's VFP variant, which passes floats in d0 to d7 and
+    // returns them in d0 to d3.
     let mut unset: FxHashSet<u16> = FxHashSet::default();
-    if !ir.convention.go_registers() {
+    let vfp = ir.isa == vlk_base::target::Isa::Arm32 && ir.float_abi.in_registers(8);
+    if !ir.convention.go_registers() && !vfp {
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             if let Stmt::Ret {
                 value:

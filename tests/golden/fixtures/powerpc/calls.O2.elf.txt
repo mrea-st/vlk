@@ -353,7 +353,7 @@ int sum_varargs(int count, ...) {
             local_0.f_78 = v12;
         } else {
             v12 = v4;
-            v4 = (uint32_t)v3 + ((uint64_t)v2 << 2 & 0xfc);
+            v4 = (uint64_t)(uint32_t)v3 + (v2 << 2 & 0xfc);
             ++v2;
         }
         local_0.f_74.as_u8 = v2;

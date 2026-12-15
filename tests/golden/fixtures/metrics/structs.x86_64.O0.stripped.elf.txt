@@ -170,7 +170,7 @@ int32_t sub_201380(int32_t a0) {
     if ((a0 & 0x1) == 0) {
         return (a0 & 0xff) >> 1 & 0x7;
     }
-    return (a0 & 0xff) >> 4;
+    return (a0 & 0xff) >> 4 & 0xff;
 }
 -- signature
 int32_t (int32_t a0)

@@ -115,7 +115,7 @@ fn string_length @ 0x10010370 (size 76)
 /* vlk pseudo-C: grid_get @ 0x100103c0 */
 /* ref: 0x10030538 .bss */
 int grid_get(int row, int col) {
-    return *(int32_t *)(0x10030538 + ((uint64_t)(uint32_t)row << 5 & 0x60) + ((uint64_t)(col & 0xffffffff) << 2 & 0x1c));
+    return *(int32_t *)(0x10030538 + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c));
 }
 -- signature
 int (int row, int col)
@@ -134,7 +134,7 @@ fn grid_get @ 0x100103c0 (size 84)
 /* vlk pseudo-C: grid_set @ 0x10010420 */
 /* ref: 0x10030538 .bss */
 void grid_set(int row, int col, int value) {
-    *(uint32_t *)(0x10030538 + ((uint64_t)(uint32_t)row << 5 & 0x60) + ((uint64_t)(uint32_t)col << 2 & 0x1c)) = value;
+    *(uint32_t *)(0x10030538 + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c)) = value;
 }
 -- signature
 void (int row, int col, int value)

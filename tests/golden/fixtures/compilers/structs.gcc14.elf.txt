@@ -88,7 +88,7 @@ struct point point_add(struct point a, struct point b) {
     uint64_t b_bits = (uint32_t)b.x | (uint64_t)(uint32_t)b.y << 32;
 
     {
-        uint64_t result_bits = (a_bits + b_bits) & 0xffffffff | ((uint64_t)((int64_t)a_bits >> 32) + ((int64_t)b_bits >> 32)) << 32;
+        uint64_t result_bits = (a_bits + b_bits) & 0xffffffff | ((a_bits >> 32) + (b_bits >> 32)) << 32;
         result.x = result_bits;
         result.y = result_bits >> 32;
         return result;

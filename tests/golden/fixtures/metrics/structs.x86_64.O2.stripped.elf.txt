@@ -179,11 +179,11 @@ fn <unnamed> @ 0x2012c0 (size 3)
 == 0x2012d0 -
 -- decompile
 /* vlk pseudo-C: sub_2012d0 @ 0x2012d0 */
-uint32_t sub_2012d0(uint32_t a0) {
+int32_t sub_2012d0(int32_t a0) {
     return ((a0 & 0x1) == 0 ? a0 >> 1 & 0x7 : a0 >> 4 & 0xf);
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

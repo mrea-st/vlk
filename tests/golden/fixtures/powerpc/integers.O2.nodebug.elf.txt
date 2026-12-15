@@ -98,11 +98,11 @@ fn in_range @ 0x100101c8 (size 32)
 == 0x100101e8 rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x100101e8 */
-uint32_t rotate_left(uint32_t a0, uint32_t a1) {
-    return a0 << (a1 & 0x1f) | a0 >> (32 - a1 & 0x1f);
+uint32_t rotate_left(uint32_t a0, int32_t a1) {
+    return a0 << (a1 & 0x1f) | a0 >> (32 - (uint32_t)a1 & 0x1f);
 }
 -- signature
-uint32_t (uint32_t a0, uint32_t a1)
+uint32_t (uint32_t a0, int32_t a1)
 -- references
 
 -- ir
@@ -152,11 +152,11 @@ fn popcount @ 0x100101f0 (size 44)
 == 0x1001021c byte_swap
 -- decompile
 /* vlk pseudo-C: byte_swap @ 0x1001021c */
-uint32_t byte_swap(uint32_t a0) {
+int32_t byte_swap(uint32_t a0) {
     return a0 << 24 | (a0 >> 8 & 0xff00 | (a0 << 8 | a0 >> 24) & 0xffff00ff) & 0xffffff;
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (uint32_t a0)
 -- references
 
 -- ir

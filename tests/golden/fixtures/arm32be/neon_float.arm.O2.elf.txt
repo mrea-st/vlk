@@ -333,7 +333,7 @@ void fused_multiply_subtract(float *out, float *a, float *b, int n) {
             a = (float *)((uint64_t)(uint32_t)(uintptr_t)a + 8);
             uint64_t v5 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
             v2 = (v2 + 8) & 0xffffffff;
-            float t2 = ((union { uint32_t bits; float value; }){ .bits = (((v4 ^ 0x80000000) & 0x7f800000) == 0 ? (v4 & 0xffffffff ^ 0x80000000) & 0x80000000 : v4 & 0xffffffff ^ 0x80000000) }).value;
+            float t2 = ((union { uint32_t bits; float value; }){ .bits = (((v4 ^ 0x80000000) & 0x7f800000) == 0 ? (v4 ^ 0x80000000) & 0x80000000 : v4 & 0xffffffff ^ 0x80000000) }).value;
             uint32_t t3 = ((v3 & 0x7f800000) == 0 ? v3 & 0x80000000 : v3);
             double t4 = t2 * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value;
             uint32_t t5 = ((v5 & 0x7f800000) == 0 ? v5 & 0x80000000 : v5);

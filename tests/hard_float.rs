@@ -5,7 +5,7 @@ use std::process::Command;
 
 use vlk::service::Binary;
 
-const FUNCTIONS: [&str; 11] = [
+const FUNCTIONS: [&str; 14] = [
     "fscale",
     "mixed",
     "backfill",
@@ -15,6 +15,9 @@ const FUNCTIONS: [&str; 11] = [
     "narrow",
     "widen",
     "compare",
+    "split",
+    "spread",
+    "keep",
     "call_all",
     "call_pile",
 ];
@@ -22,8 +25,19 @@ const FUNCTIONS: [&str; 11] = [
 /// Without debug information the parameters come in the order of their
 /// registers, the core ones first, and a float register the code leaves
 /// unread below the last one it reads takes a float too: these call each
-/// such function with the source's arguments in that order.
+/// such function with the source's arguments in that order. A structure of
+/// floats or doubles comes back as one vlk declares, with members in order.
 const REGISTER_ORDER: &str = "
+struct halves { float lo, hi; };
+struct triple { double a, b, c; };
+static struct halves source_split(double x) {
+    struct vlk_floats2 r = split(x);
+    return (struct halves){ r.f0, r.f1 };
+}
+static struct triple source_spread(double y, float x) {
+    struct vlk_doubles3 r = spread(y, x);
+    return (struct triple){ r.f0, r.f1, r.f2 };
+}
 static double source_mixed(float a, double b, float c, int n) { return mixed(n, a, c, b); }
 static float source_backfill(float a, double b, float c, double d, float e) {
     return backfill(a, c, b, d, e);
@@ -45,6 +59,8 @@ static double source_words(long long v, float f, int i, double d, long long w) {
 #define many source_many
 #define pile source_pile
 #define words source_words
+#define split source_split
+#define spread source_spread
 ";
 
 /// Calls every function on values that reach each kind of result,
@@ -66,7 +82,7 @@ fn driver() -> String {
     let finite = ["0.0", "1.0", "-2.5", "3.0", "100.25"];
     // The sign of a NaN is not part of a result IEEE 754 fixes.
     let mut main = String::from(
-        "static void show(double value) { if (value != value) puts(\"nan\"); else printf(\"%a\\n\", value); }\nint main(void) {\n",
+        "float kept;\nstatic void show(double value) { if (value != value) puts(\"nan\"); else printf(\"%a\\n\", value); }\nint main(void) {\n",
     );
     let mut line = |text: String| {
         main.push_str(&text);
@@ -75,6 +91,9 @@ fn driver() -> String {
     for a in doubles {
         line(format!("show(narrow({a}));"));
         line(format!("show(widen((float){a}));"));
+        line(format!(
+            "{{ struct halves h = split({a}); show(h.lo); show(h.hi); }}"
+        ));
         for b in doubles {
             line(format!("show(fscale((float){a}, (float){b}));"));
             line(format!("show(mixed((float){a}, {b}, (float){b}, 7));"));
@@ -89,6 +108,10 @@ fn driver() -> String {
                 "show(pile((float){a}, (float){b}, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, (float){b}, -3));"
             ));
             line(format!("show(words(1LL << 40, (float){a}, 3, {b}, -5));"));
+            line(format!(
+                "{{ struct triple t = spread({a}, (float){b}); show(t.a); show(t.b); show(t.c); }}"
+            ));
+            line(format!("keep((float){a}, (float){b}); show(kept);"));
         }
     }
     for a in finite {
@@ -178,6 +201,26 @@ fn hard_float_code_takes_and_returns_floats_in_float_registers() {
                 let printed = binary.decompile(address, None, None).expect("decompile");
                 assert!(!printed.contains("unsupported"), "{tag}: {printed}");
                 code.push_str(&printed);
+            }
+            // Without debug information a function returns no float where
+            // no caller reads the one its code last writes, and a structure
+            // where they read more than one.
+            if debug == "-g0" {
+                for prototype in [
+                    "struct vlk_floats2 split(double a0) {",
+                    "struct vlk_doubles3 spread(double a0, float a1) {",
+                ] {
+                    assert!(code.contains(prototype), "{tag}: {prototype}\n{code}");
+                }
+                let keep = code
+                    .lines()
+                    .find(|line| line.ends_with(" keep(float a0, float a1) {"));
+                assert!(
+                    keep.is_some_and(
+                        |line| !line.starts_with("float") && !line.starts_with("double")
+                    ),
+                    "{tag}: {keep:?}"
+                );
             }
             let printed = scratch.join(format!("{tag}.c"));
             let order = if debug == "-g" { "" } else { REGISTER_ORDER };

@@ -226,12 +226,12 @@ fn umod3 @ 0x20328 (size 36)
 == 0x20350 umod10
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x20350 */
-uint32_t umod10(int32_t a0) {
+int32_t umod10(int32_t a0) {
     int32_t v1 = (uint64_t)(a0 & 0xffffffff) * 0xcccccccd >> 32;
-    return a0 - ((v1 & 0xfffffffffffffff8) + ((v1 & 0xffffffff) >> 2 & 0x3ffffffe));
+    return a0 - ((v1 & 0xfffffffffffffff8) + (v1 >> 2 & 0x3ffffffe));
 }
 -- signature
-uint32_t (int32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir
@@ -283,12 +283,12 @@ fn lmod10 @ 0x203b0 (size 60)
 == 0x203f0 umod10b
 -- decompile
 /* vlk pseudo-C: umod10b @ 0x203f0 */
-uint64_t umod10b(uint64_t a0) {
+int64_t umod10b(uint64_t a0) {
     uint64_t v1 = ((unsigned __int128)a0 * 0xcccccccccccccccd) >> 64;
     return a0 - ((v1 & 0xfffffffffffffff8) + (v1 >> 2 & 0x3ffffffffffffffe));
 }
 -- signature
-uint64_t (uint64_t a0)
+int64_t (uint64_t a0)
 -- references
 
 -- ir

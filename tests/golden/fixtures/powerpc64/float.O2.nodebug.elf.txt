@@ -33,7 +33,7 @@ double average(double *a0, int32_t a1) {
     if ((uint32_t)a1 >= 8) {
         double *v6 = a0 - 0x8;
         v3 = 0.0;
-        uint64_t v9 = (((uint64_t)((uint32_t)a1 & 0x7ffffff8) - 0x8) >> 3) + 1;
+        uint64_t v9 = ((uint64_t)((int64_t)(a1 & 0x7ffffff8) - 0x8) >> 3) + 1;
         v4 = 0;
         do {
             double v10 = v6[8];

@@ -57,13 +57,13 @@ int64_t matrix_trace(uint32_t *a0, int32_t a1) {
     uint64_t v5 = 0;
     uint64_t v6 = -7;
     uint64_t v7 = -8;
-    uint64_t v8 = (uint32_t)a1 & 0x7ffffff8;
+    uint64_t v8 = a1 & 0x7ffffff8;
     uint64_t v9 = a1 & 0x7;
     uint64_t v11 = (uint64_t)(uint32_t)a1 + 1;
     uint8_t v12 = v9 == 0;
     uint8_t v13 = v8 == (uint32_t)a1;
     uint64_t v14 = -v9;
-    uint64_t v15 = (uint64_t)((uint32_t)a1 & 0xfffffff8) - 8;
+    uint64_t v15 = (uint64_t)(a1 & 0xfffffff8) - 8;
     uint64_t v16 = ((v8 - 0x8) >> 3) + 1;
     do {
         uint32_t *v18 = a0 + v5 * v11;

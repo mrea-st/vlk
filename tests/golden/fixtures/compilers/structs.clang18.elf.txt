@@ -212,7 +212,7 @@ unsigned int flags_level(struct flags f) {
     return ((f_bits & 0x1) == 0 ? (f_bits & 0xffffffff) >> 1 & 0x7 : (f_bits & 0xffffffff) >> 4 & 0xf);
 }
 -- signature
-uint64_t (uint32_t a0)
+int64_t (int32_t a0)
 -- references
 
 -- ir

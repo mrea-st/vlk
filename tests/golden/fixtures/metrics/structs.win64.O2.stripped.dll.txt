@@ -179,12 +179,12 @@ fn <unnamed> @ 0x1800010e0 (size 32)
 == 0x180001100 -
 -- decompile
 /* vlk pseudo-C: sub_180001100 @ 0x180001100 */
-uint32_t sub_180001100(struct S2 *a0) {
+int32_t sub_180001100(struct S2 *a0) {
     uint64_t v1 = vlk_add_lanes32(a0->f_8, a0->f_0);
     return vlk_add_lanes32(v1 >> 32 | v1 >> 32 << 32, v1);
 }
 -- signature
-uint32_t (struct S1 * a0)
+int32_t (struct S1 * a0)
 -- references
 
 -- ir
@@ -215,11 +215,11 @@ fn <unnamed> @ 0x180001120 (size 16)
 == 0x180001130 -
 -- decompile
 /* vlk pseudo-C: sub_180001130 @ 0x180001130 */
-uint32_t sub_180001130(uint32_t a0) {
+int32_t sub_180001130(int32_t a0) {
     return ((a0 & 0x1) == 0 ? a0 >> 1 & 0x7 : a0 >> 4 & 0xf);
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir
@@ -232,13 +232,13 @@ fn <unnamed> @ 0x180001130 (size 32)
 == 0x180001150 -
 -- decompile
 /* vlk pseudo-C: sub_180001150 @ 0x180001150 */
-int32_t sub_180001150(uint32_t *a0, uint32_t a1) {
+int32_t sub_180001150(uint32_t *a0, int32_t a1) {
     int32_t v1 = (*a0 & 0xfffffff1) + (a1 & 0x7) * 2;
     *a0 = v1;
     return v1;
 }
 -- signature
-int32_t (uint32_t * a0, uint32_t a1)
+int32_t (uint32_t * a0, int32_t a1)
 -- references
 
 -- ir

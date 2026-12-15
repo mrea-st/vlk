@@ -197,12 +197,12 @@ fn flags_level @ 0x180001140 (size 64)
 == 0x180001180 flags_set_mode
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x180001180 */
-uint32_t *flags_set_mode(uint32_t *a0, uint32_t a1) {
+uint32_t *flags_set_mode(uint32_t *a0, int32_t a1) {
     *a0 = *a0 & 0xfffffff1 | (a1 & 0x7) << 1;
     return a0;
 }
 -- signature
-uint32_t * (uint32_t * a0, uint32_t a1)
+uint32_t * (uint32_t * a0, int32_t a1)
 -- references
 
 -- ir

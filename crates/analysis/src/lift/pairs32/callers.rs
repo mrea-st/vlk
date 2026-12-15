@@ -14,6 +14,10 @@ use vlk_types::types::Convention;
 pub(super) struct Evidence {
     pub pairs: u64,
     pub high_result: bool,
+    /// The singles s0 to s7 that code after a call reads, alone and as
+    /// halves of a double register, one bit each.
+    pub float_singles: u8,
+    pub float_doubles: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -257,10 +261,86 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
             }
         }
     }
+    let floats = &observed.floats;
+    let (mut float_singles, mut float_doubles) = (floats.singles, floats.doubles);
+    if depth > 0 {
+        // A call that takes them, and a caller that returns them, reads
+        // those its declaration says it takes or returns.
+        for (other, left, returned) in floats
+            .passed
+            .iter()
+            .map(|(other, left)| (other, left, false))
+            .chain(
+                floats
+                    .returned
+                    .iter()
+                    .map(|(other, left)| (other, left, true)),
+            )
+        {
+            if *other == target {
+                continue;
+            }
+            let (singles, doubles) = float_registers(program, *other, returned, depth - 1);
+            float_singles |= singles & left;
+            float_doubles |= doubles & left;
+        }
+    }
     Evidence {
         pairs,
         high_result: observed.high_result,
+        float_singles,
+        float_doubles,
     }
+}
+
+/// The singles s0 to s7 that the function at `address` takes its
+/// arguments in, or with `result` returns its result in: alone, and as
+/// halves of double registers.
+fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> (u8, u8) {
+    let image = &program.image;
+    let declaration = match super::declared_types(image, address) {
+        Some((params, ret)) => Some(vlk_program::program::pairs32::Declaration {
+            params,
+            ret: Some(ret),
+            homogeneous: None,
+        }),
+        None => super::inference::declaration(program, address, depth),
+    };
+    let Some(declaration) = declaration else {
+        return (0, 0);
+    };
+    let abi = crate::lift::soft_float::float_abi_at(image, address);
+    let mut found = (0u8, 0u8);
+    let mut add = |first: u8, double: bool| {
+        if first < 8 {
+            if double {
+                found.1 |= 3 << first;
+            } else {
+                found.0 |= 1 << first;
+            }
+        }
+    };
+    if result {
+        if let Some((precision, count)) = declaration.homogeneous {
+            let double = precision == vlk_types::types::Precision::Double;
+            for member in 0..count {
+                add(if double { member * 2 } else { member }, double);
+            }
+        } else if let Some(precision) = declaration
+            .ret
+            .as_ref()
+            .and_then(|ret| super::float_register(image.isa, &super::passed_as(ret, abi)))
+        {
+            add(0, precision == vlk_types::types::Precision::Double);
+        }
+    } else if let Some(locations) = super::locations(image.isa, abi, &declaration.params) {
+        for (location, pair) in locations {
+            if let super::Location::Float(first) = location {
+                add(first, pair);
+            }
+        }
+    }
+    found
 }
 
 /// What a function begins with: the stack pointer at its frame, and the
@@ -376,6 +456,125 @@ fn argument_pairs(
     (pairs, sources)
 }
 
+/// Adds what the code from `at`, just after a call, does with the singles
+/// s0 to s7 the call leaves, before anything writes them: reads them, or
+/// passes them on to a call or to the return of `caller`.
+fn float_reads(
+    blocks: &[vlk_ir::ir::Block],
+    edges: &[vlk_ir::ir::cfg::BlockSuccessors],
+    at: (usize, usize),
+    caller: u64,
+    reads: &mut vlk_program::program::pairs32::FloatReads,
+) {
+    let mut reached = FxHashMap::<usize, u8>::default();
+    let mut pending = vec![(at.0, at.1, u8::MAX)];
+    let mut steps = 0;
+    while let Some((index, from, mut left)) = pending.pop() {
+        for stmt in &blocks[index].stmts[from..] {
+            steps += 1;
+            if steps > 512 {
+                return;
+            }
+            let (written, read) = match stmt {
+                Stmt::Assign { dest, value, .. } => super::vfp::written(dest.index, value),
+                _ => (0, &Expr::Const(0)),
+            };
+            let mut found = super::vfp::reads(read);
+            if !matches!(stmt, Stmt::Assign { .. }) {
+                for operand in stmt.operands() {
+                    let (singles, doubles) = super::vfp::reads(operand);
+                    found = (found.0 | singles, found.1 | doubles);
+                }
+            }
+            reads.singles |= found.0 as u8 & left;
+            reads.doubles |= found.1 as u8 & left;
+            left &= !(written as u8);
+            match stmt {
+                Stmt::Call { target, .. } => {
+                    if let Some(target) = target
+                        && left != 0
+                    {
+                        reads.passed.push((*target, left));
+                    }
+                    left = 0;
+                }
+                Stmt::Ret { .. } => {
+                    if left != 0 {
+                        reads.returned.push((caller, left));
+                    }
+                    left = 0;
+                }
+                Stmt::Unsupported { .. } | Stmt::Machine { .. } => left = 0,
+                _ => {}
+            }
+            if left == 0 {
+                break;
+            }
+        }
+        if left == 0 {
+            continue;
+        }
+        for &next in &edges[index].normal {
+            let seen = reached.entry(next).or_default();
+            let fresh = left & !*seen;
+            if fresh != 0 {
+                *seen |= fresh;
+                pending.push((next, 0, fresh));
+            }
+        }
+    }
+}
+
+enum Word {
+    Register(u16),
+    /// From the stack pointer at the call.
+    Stack(i64),
+}
+
+/// The words a call reads as the arguments its target's declaration takes:
+/// both words of a pair, as the declaration names no order of them.
+fn declared_argument_words(
+    image: &vlk_loader::loader::Image,
+    target: u64,
+    kind: vlk_types::types::CallKind,
+    convention: Convention,
+) -> Vec<Word> {
+    let Some((params, _)) = super::declared_types(image, target) else {
+        return Vec::new();
+    };
+    let abi = crate::lift::soft_float::float_abi_at(image, target);
+    let Some(locations) = super::locations(image.isa, abi, &params) else {
+        return Vec::new();
+    };
+    let stack = |offset: i64| {
+        kind.stack_offset(image.isa, convention, offset)
+            .map(Word::Stack)
+    };
+    let mut words = Vec::new();
+    for (location, pair) in locations {
+        match location {
+            super::Location::Register(register) => {
+                words.push(Word::Register(register));
+                if pair {
+                    words.push(Word::Register(register + 1));
+                }
+            }
+            super::Location::Split(register, offset) => {
+                words.push(Word::Register(register));
+                words.extend(stack(offset));
+            }
+            super::Location::Stack(offset) => {
+                words.extend(stack(offset));
+                if pair {
+                    words.extend(offset.checked_add(4).and_then(stack));
+                }
+            }
+            super::Location::Float(_) => {}
+        }
+    }
+    words
+}
+
 fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
     let image = &program.image;
     let mut calls = FxHashMap::<u64, CallEvidence>::default();
@@ -431,9 +630,12 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                     Stmt::Unsupported { .. } | Stmt::Machine { .. } | Stmt::BrIndirect { .. }
                 )
             });
-        for block in &blocks {
+        let vfp = image.isa == Isa::Arm32
+            && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
+        let edges = vfp.then(|| vlk_ir::ir::cfg::all_edges(&blocks, &[]));
+        for (index, block) in blocks.iter().enumerate() {
             let mut state = entry.clone();
-            for stmt in &block.stmts {
+            for (position, stmt) in block.stmts.iter().enumerate() {
                 state.serial += 1;
                 match stmt {
                     Stmt::Assign { dest, value, .. } => {
@@ -460,6 +662,21 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                             continue;
                         };
                         observed.insert((function.addr, *target));
+                        for word in declared_argument_words(image, *target, *kind, *convention) {
+                            let value = match word {
+                                Word::Register(register) => state.register(register),
+                                Word::Stack(offset) => state.load(
+                                    match state.register(vlk_arch::arch::stack_pointer(image.isa)) {
+                                        Value::Frame(stack) => stack
+                                            .checked_add(offset)
+                                            .map_or(Value::Unknown, Value::Frame),
+                                        _ => Value::Unknown,
+                                    },
+                                    4,
+                                ),
+                            };
+                            use_result(value, state.high_first, &mut results);
+                        }
                         let (pairs, sources) = if complete
                             && matches!(
                                 convention,
@@ -482,6 +699,15 @@ fn collect(program: &Program) -> FxHashMap<u64, CallEvidence> {
                             });
                         for (word, source) in sources {
                             evidence.sources[usize::from(word)].push(source);
+                        }
+                        if let Some(edges) = &edges {
+                            float_reads(
+                                &blocks,
+                                edges,
+                                (index, position + 1),
+                                function.addr,
+                                &mut evidence.floats,
+                            );
                         }
                         state.clobber(*convention);
                         let object = Object::Result(*target, state.serial);

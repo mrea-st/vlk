@@ -172,8 +172,8 @@ long long ldiv16x(long long x) {
     uint32_t v7 = x;
     int32_t v8 = (uint64_t)x >> 32;
     uint32_t v1 = ((v8 >> 31) & 0xffffffff) >> 28;
-    int32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
-    return ((uint64_t)v4 << 28 | (v7 + v1) >> 4) & 0xffffffff | (uint64_t)(v4 >> 4) << 32;
+    uint32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
+    return v4 << 28 | (v7 + v1) >> 4 | (uint64_t)((int32_t)v4 >> 4) << 32;
 }
 -- signature
 long long (long long x)
@@ -267,10 +267,10 @@ fn pmod8s @ 0x10010418 (size 20)
 /* vlk pseudo-C: pmod16l @ 0x1001042c */
 long long pmod16l(long long x) {
     uint32_t v6 = x;
-    int32_t v7 = (uint64_t)x >> 32;
-    uint32_t v1 = ((v7 >> 31) & 0xffffffff) >> 28;
+    uint32_t v7 = (uint64_t)x >> 32;
+    uint32_t v1 = (((int32_t)v7 >> 31) & 0xffffffff) >> 28;
     uint32_t v5 = v6 + v1 & 0xfffffff0;
-    return v6 - v5 | (uint64_t)(((uint32_t)v7 + (v6 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v7 + (v6 >= v5)) << 32;
+    return v6 - v5 | (uint64_t)((v7 + (v6 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v7 + (v6 >= v5)) << 32;
 }
 -- signature
 long long (long long x)
@@ -294,8 +294,8 @@ long long pdiv16l(long long x) {
     uint32_t v7 = x;
     int32_t v8 = (uint64_t)x >> 32;
     uint32_t v1 = ((v8 >> 31) & 0xffffffff) >> 28;
-    int32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
-    return ((uint64_t)v4 << 28 | (v7 + v1) >> 4) & 0xffffffff | (uint64_t)(v4 >> 4) << 32;
+    uint32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
+    return v4 << 28 | (v7 + v1) >> 4 | (uint64_t)((int32_t)v4 >> 4) << 32;
 }
 -- signature
 long long (long long x)
@@ -387,8 +387,8 @@ long long qdiv64(long long x) {
     uint32_t v7 = x;
     int32_t v8 = (uint64_t)x >> 32;
     uint32_t v1 = ((v8 >> 31) & 0xffffffff) >> 26;
-    int32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
-    return ((uint64_t)v4 << 26 | (v7 + v1) >> 6) & 0xffffffff | (uint64_t)(v4 >> 6) << 32;
+    uint32_t v4 = (uint32_t)v8 + (v7 > (v1 ^ 0xffffffff));
+    return v4 << 26 | (v7 + v1) >> 6 | (uint64_t)((int32_t)v4 >> 6) << 32;
 }
 -- signature
 long long (long long x)

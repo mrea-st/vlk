@@ -516,7 +516,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }
-    let types = vlk_loader::loader::dwarf::function_types(image, function.addr);
+    let types = lift::pairs32::function_types(program, function.addr);
     let float_abi = lift::soft_float::declared_float_abi(
         image,
         function.addr,

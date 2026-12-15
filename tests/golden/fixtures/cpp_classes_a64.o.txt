@@ -127,12 +127,12 @@ fn clamp_long(long) @ 0x70 (size 28)
 == 0x8c dot_sum(Vec2 const&, Vec2 const&)
 -- decompile
 /* vlk pseudo-C: dot_sum(Vec2 const&, Vec2 const&) @ 0x8c */
-uint32_t dot_sum(uint32_t *a0, uint32_t *a1) {
+int32_t dot_sum(uint32_t *a0, uint32_t *a1) {
     uint64_t v1 = vlk_add_lanes32(*(uint64_t *)(a1), *(uint64_t *)(a0));
     return vlk_mul_lanes32(v1, (v1 >> 32) * 0x100000001);
 }
 -- signature
-uint32_t (uint32_t * a0, uint32_t * a1)
+int32_t (uint32_t * a0, uint32_t * a1)
 -- references
 
 -- ir

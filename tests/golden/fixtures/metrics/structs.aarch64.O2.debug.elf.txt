@@ -80,7 +80,7 @@ long record_total(struct record *items, int n) {
         v3 = 0;
         uint64_t v5 = 0;
         uint8_t *v6 = (uint8_t *)&items[1].value;
-        v2 = (uint32_t)n & 0x7ffffffe;
+        v2 = n & 0x7ffffffe;
         uint64_t v7 = v2;
         do {
             uint64_t v8 = *(uint64_t *)(v6 - 0x18);
@@ -271,7 +271,7 @@ unsigned int flags_level(struct flags f) {
     return ((f_bits & 0x1) == 0 ? (f_bits & 0xffffffff) >> 1 & 0x7 : (f_bits & 0xffffffff) >> 4 & 0xf);
 }
 -- signature
-uint64_t (uint32_t a0)
+int64_t (int32_t a0)
 -- references
 
 -- ir

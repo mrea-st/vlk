@@ -8,7 +8,7 @@ use vlk_program::program::pairs32::Declaration;
 use vlk_types::types::{CType, Precision};
 
 pub(super) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
-    let Some(Declaration { params, ret }) = declaration(program, address, 2) else {
+    let Some(Declaration { params, ret, .. }) = declaration(program, address, 2) else {
         return None;
     };
     ret.map(|ret| (params, ret))
@@ -155,10 +155,68 @@ struct State {
     unknown_stack: bool,
     /// The single registers s0 to s15 written so far, one bit each.
     floats_written: u16,
-    /// The precision of the float last written to s0 or d0, and whether r0
-    /// was written after it.
-    float_result: Option<Precision>,
-    core_result: bool,
+    results: Results,
+}
+
+/// What the singles s0 to s7 hold, one bit each, where a result would be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Results {
+    /// Those the function wrote, or a call it made returned, since its
+    /// last other call.
+    written: u8,
+    /// Of those, the halves of double registers written whole.
+    whole: u8,
+    /// Of those, the ones nothing read since.
+    unread: u8,
+    /// Whether r0 was written after s0.
+    core: bool,
+}
+
+impl Results {
+    fn read(&mut self, (singles, doubles): (u16, u16)) {
+        self.unread &= !((singles | doubles) as u8);
+    }
+
+    /// After a write of the singles `written` of s0 to s15, a double
+    /// register's two at once.
+    fn write(&mut self, written: u16) {
+        let written = written as u8;
+        let pairs = written & (written >> 1) & 0x55;
+        let whole = pairs | pairs << 1;
+        self.written |= written;
+        self.unread |= written;
+        self.whole = (self.whole & !written) | whole;
+        if written & 1 != 0 {
+            self.core = false;
+        }
+    }
+
+    /// After a call that returns `count` floats or doubles in VFP
+    /// registers, or none.
+    fn returned(precision: Option<Precision>, count: u8) -> Self {
+        let Some(precision) = precision else {
+            return Self {
+                core: true,
+                ..Self::default()
+            };
+        };
+        let singles = if precision == Precision::Double {
+            count * 2
+        } else {
+            count
+        };
+        let written = ((1u16 << singles.min(8)) - 1) as u8;
+        Self {
+            written,
+            whole: if precision == Precision::Double {
+                written
+            } else {
+                0
+            },
+            unread: written,
+            core: false,
+        }
+    }
 }
 
 impl State {
@@ -202,8 +260,8 @@ struct Floats {
     doubles: u16,
     /// The arguments on the stack the code loads into float registers.
     stack: std::collections::BTreeMap<i64, Precision>,
-    /// At each return, the float result and whether r0 was written after it.
-    returns: Vec<(Option<Precision>, bool)>,
+    /// What s0 to s7 hold at each return.
+    returns: Vec<Results>,
 }
 
 impl Floats {
@@ -391,6 +449,7 @@ impl Evidence {
             .map(|(params, ret)| Declaration {
                 params,
                 ret: Some(ret),
+                homogeneous: None,
             })
             .or_else(|| {
                 if depth == 0 {
@@ -399,11 +458,15 @@ impl Evidence {
                     target.and_then(|target| declaration(program, target, depth - 1))
                 }
             });
-        let Some(Declaration { params, ret }) = declared else {
+        let Some(Declaration {
+            params,
+            ret,
+            homogeneous,
+        }) = declared
+        else {
             state.invalidate_call_registers(*convention);
             state.floats_written = u16::MAX;
-            state.float_result = None;
-            state.core_result = true;
+            state.results = Results::returned(None, 0);
             return Some(CallEffects {
                 partial: true,
                 narrow: false,
@@ -479,10 +542,14 @@ impl Evidence {
         self.used |= inputs;
         state.invalidate_call_registers(*convention);
         state.floats_written = u16::MAX;
-        state.float_result = ret
-            .as_ref()
-            .and_then(|ret| super::float_register(image.isa, &super::passed_as(ret, abi)));
-        state.core_result = state.float_result.is_none();
+        state.results = match homogeneous {
+            Some((precision, count)) => Results::returned(Some(precision), count),
+            None => Results::returned(
+                ret.as_ref()
+                    .and_then(|ret| super::float_register(image.isa, &super::passed_as(ret, abi))),
+                1,
+            ),
+        };
         let (low_result, high_result) = super::result_registers(image);
         let wide_result = ret.as_ref().is_some_and(super::wide);
         state.registers.insert(
@@ -562,7 +629,9 @@ impl Evidence {
         match stmt {
             Stmt::Assign { dest, value, .. } => {
                 let (written, read) = super::vfp::written(dest.index, value);
-                floats.read(super::vfp::reads(read), state);
+                let reads = super::vfp::reads(read);
+                floats.read(reads, state);
+                state.results.read(reads);
                 if dest
                     .index
                     .checked_sub(vlk_arch::arch::arm32::D0)
@@ -580,29 +649,26 @@ impl Evidence {
                     }
                 }
                 state.floats_written |= written;
-                if written & 1 != 0 {
-                    state.float_result = Some(if written & 2 != 0 {
-                        Precision::Double
-                    } else {
-                        Precision::Single
-                    });
-                    state.core_result = false;
-                } else if written & 2 != 0 {
-                    state.float_result = None;
-                }
+                state.results.write(written);
                 if dest.index == 0 {
-                    state.core_result = true;
+                    state.results.core = true;
                 }
             }
             Stmt::Store { addr, value, .. } => {
-                floats.read(super::vfp::reads(addr), state);
-                floats.read(super::vfp::reads(value), state);
+                for operand in [addr, value] {
+                    let reads = super::vfp::reads(operand);
+                    floats.read(reads, state);
+                    state.results.read(reads);
+                }
             }
             Stmt::Brif { lhs, rhs, .. } => {
-                floats.read(super::vfp::reads(lhs), state);
-                floats.read(super::vfp::reads(rhs), state);
+                for operand in [lhs, rhs] {
+                    let reads = super::vfp::reads(operand);
+                    floats.read(reads, state);
+                    state.results.read(reads);
+                }
             }
-            Stmt::Ret { .. } => floats.returns.push((state.float_result, state.core_result)),
+            Stmt::Ret { .. } => floats.returns.push(state.results),
             _ => {}
         }
     }
@@ -1010,7 +1076,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                 }
                 Stmt::Ret { .. } => {
                     // r0 is no result where a float is.
-                    if state.float_result.is_none() || state.core_result {
+                    if state.results.written & 1 == 0 || state.results.core {
                         evidence.used |=
                             state.registers.get(&0).copied().unwrap_or_default().inputs;
                     }
@@ -1105,8 +1171,15 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         None
     };
     if let Some(floats) = evidence.floats.take()
-        && let Some(declaration) =
-            float_declaration(program, address, &blocks, &evidence, &floats, ret.clone())
+        && let Some(declaration) = float_declaration(
+            program,
+            address,
+            &blocks,
+            &evidence,
+            &floats,
+            caller_evidence,
+            ret.clone(),
+        )
     {
         return Some(declaration);
     }
@@ -1143,6 +1216,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     Some(Declaration {
         params: word_params(&evidence, words),
         ret,
+        homogeneous: None,
     })
 }
 
@@ -1166,36 +1240,81 @@ fn word_params(evidence: &Evidence, words: u32) -> Vec<CType> {
     params
 }
 
+/// The float result the returns and the callers show: the floats or
+/// doubles in s0 to s3 or d0 to d3 that every return leaves, written by
+/// the function or returned by its last call and not r0 after them, as far
+/// as some of them are results: a return leaves one with nothing reading
+/// it after it was written, or a caller reads one after the call. One is a
+/// float or double, two to four a homogeneous aggregate of them.
+fn float_result(returns: &[Results], callers: (u8, u8)) -> Option<(Precision, u8)> {
+    if returns.is_empty() || returns.iter().any(|results| results.core) {
+        return None;
+    }
+    let written = returns
+        .iter()
+        .fold(u8::MAX, |all, results| all & results.written);
+    let whole = returns
+        .iter()
+        .fold(u8::MAX, |all, results| all & results.whole);
+    let unread = returns
+        .iter()
+        .fold(0, |any, results| any | (results.written & results.unread));
+    let read = unread | callers.0 | callers.1;
+    // Doubles where every return writes d0 whole and no caller reads a
+    // half of it alone.
+    let precision = if written & whole & 3 == 3 && callers.0 & 3 == 0 {
+        Precision::Double
+    } else {
+        Precision::Single
+    };
+    let (members, taken): (Vec<u8>, Vec<u8>) = (0..4u8)
+        .map(|member| match precision {
+            Precision::Single => (1 << member, 1 << member),
+            Precision::Double => (3 << (member * 2), 3 << (member * 2)),
+        })
+        .unzip();
+    let evident = members
+        .iter()
+        .rposition(|bits| read & bits != 0)
+        .map_or(0, |last| last + 1);
+    let left = taken
+        .iter()
+        .position(|bits| {
+            written & bits != *bits || (precision == Precision::Double && whole & bits != *bits)
+        })
+        .unwrap_or(4);
+    let count = evident.min(left);
+    (count > 0).then_some((precision, count as u8))
+}
+
 /// The declaration of a function that takes or returns floats in VFP
 /// registers or loads arguments on the stack into them: the words the code
-/// reads in core registers and on the stack stay words. It returns a float
-/// where every return leaves one in s0 or d0 that r0 was not written after.
+/// reads in core registers and on the stack stay words, and the result is
+/// the one [`float_result`] finds.
 fn float_declaration(
     program: &Program,
     address: u64,
     blocks: &[vlk_ir::ir::Block],
     evidence: &Evidence,
     floats: &Floats,
+    callers: super::callers::Evidence,
     ret: Option<CType>,
 ) -> Option<Declaration> {
     let image = &program.image;
-    let result = floats.returns.first().and_then(|(precision, _)| *precision);
-    let result = result.filter(|precision| {
-        floats
-            .returns
-            .iter()
-            .all(|(other, core)| *other == Some(*precision) && !core)
-    });
+    let result = float_result(
+        &floats.returns,
+        (callers.float_singles, callers.float_doubles),
+    );
     if floats.singles | floats.doubles == 0 && floats.stack.is_empty() && result.is_none() {
         return None;
     }
     // A float result is no read of r0.
     let mut returning = Vec::new();
-    if let Some(precision) = result {
+    if result.is_some() {
         returning = blocks.to_vec();
         for stmt in returning.iter_mut().flat_map(|block| &mut block.stmts) {
             if let Stmt::Ret { value, .. } = stmt {
-                *value = Expr::reg(vlk_arch::arch::arm32::D0, precision.bits());
+                *value = Expr::reg(vlk_arch::arch::arm32::D0, 64);
             }
         }
     }
@@ -1266,9 +1385,15 @@ fn float_declaration(
         floats.doubles,
         &stack,
     )?;
+    let (ret, homogeneous) = match result {
+        Some((precision, 1)) => (Some(super::vfp::float(precision)), None),
+        Some(homogeneous) => (None, Some(homogeneous)),
+        None => (ret, None),
+    };
     Some(Declaration {
         params,
-        ret: result.map(super::vfp::float).or(ret),
+        ret,
+        homogeneous,
     })
 }
 
@@ -1286,5 +1411,98 @@ fn runtime_result(image: &Image, target: Option<u64>) -> Option<RuntimeResult> {
         Some("__aeabi_idivmod" | "__aeabi_uidivmod") => Some(RuntimeResult::WordRemainder),
         Some("__aeabi_ldivmod" | "__aeabi_uldivmod") => Some(RuntimeResult::WideRemainder),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What s0 to s7 hold after writes of the singles in `writes`, one
+    /// write each, and reads of those in `reads`.
+    fn after(writes: &[u16], reads: u16) -> Results {
+        let mut results = Results::returned(None, 0);
+        for written in writes {
+            results.write(*written);
+        }
+        results.read((reads, 0));
+        results
+    }
+
+    #[test]
+    fn writing_s0_alone_or_d0_whole_leaves_a_single_or_a_double() {
+        let single = after(&[1], 0);
+        assert_eq!(
+            float_result(&[single], (0, 0)),
+            Some((Precision::Single, 1))
+        );
+        let double = after(&[3], 0);
+        assert_eq!(
+            float_result(&[double], (0, 0)),
+            Some((Precision::Double, 1))
+        );
+        // s1 written alone after d0 leaves no double there.
+        assert_eq!(
+            float_result(&[after(&[3, 2], 0)], (0, 0)),
+            Some((Precision::Single, 2))
+        );
+        // r0 written after s0 is the result.
+        let mut core = single;
+        core.core = true;
+        assert_eq!(float_result(&[core], (0, 0)), None);
+    }
+
+    #[test]
+    fn a_float_read_after_it_was_written_needs_a_caller_reading_it() {
+        // A float the function stores is no result of it.
+        let stored = after(&[1], 1);
+        assert_eq!(float_result(&[stored], (0, 0)), None);
+        assert_eq!(
+            float_result(&[stored], (1, 0)),
+            Some((Precision::Single, 1))
+        );
+        // One return that leaves it unread is enough.
+        assert_eq!(
+            float_result(&[stored, after(&[1], 0)], (0, 0)),
+            Some((Precision::Single, 1))
+        );
+        // Every return has to leave one.
+        assert_eq!(
+            float_result(&[after(&[1], 0), Results::returned(None, 0)], (1, 0)),
+            None
+        );
+        // A caller reading a half of d0 alone reads a float.
+        assert_eq!(
+            float_result(&[after(&[3], 3)], (1, 0)),
+            Some((Precision::Single, 1))
+        );
+        assert_eq!(float_result(&[], (1, 0)), None);
+    }
+
+    #[test]
+    fn floats_or_doubles_in_a_row_come_back_as_a_homogeneous_aggregate() {
+        // s0 and s1 written apart and left unread: two floats.
+        assert_eq!(
+            float_result(&[after(&[1, 2], 0)], (0, 0)),
+            Some((Precision::Single, 2))
+        );
+        // d0 to d2 written whole: three doubles.
+        assert_eq!(
+            float_result(&[after(&[3, 0xc, 0x30], 0)], (0, 0)),
+            Some((Precision::Double, 3))
+        );
+        // s0 to s3, of which callers read s3 though the function reads them all.
+        let read = after(&[1, 2, 4, 8], 0xf);
+        assert_eq!(float_result(&[read], (8, 0)), Some((Precision::Single, 4)));
+        // No more than every return writes in a row from s0.
+        assert_eq!(
+            float_result(&[after(&[1, 4], 0)], (0, 0)),
+            Some((Precision::Single, 1))
+        );
+        // A call's homogeneous result passed on.
+        assert_eq!(
+            float_result(&[Results::returned(Some(Precision::Double), 4)], (0, 0)),
+            Some((Precision::Double, 4))
+        );
     }
 }

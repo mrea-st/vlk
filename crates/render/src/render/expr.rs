@@ -227,9 +227,33 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     if op != BinOp::Sar && maximum == 0 {
         return integral(lhs, ctx, bits);
     }
+    // Where the bits read stay below those a shift right by a constant
+    // brings in, C's shift of either sign gives them.
+    let either_sign = |value: &Printed| match rhs {
+        Expr::Const(amount) => {
+            let width = value.ty.bits;
+            *amount < u64::from(width)
+                && value.exact >= width
+                && vlk_ir::ir::semantics::width(lhs) <= width
+                && u64::from(bits) <= u64::from(width) - amount
+        }
+        _ => false,
+    };
     if op == BinOp::Sar {
         let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
         let mut value = integral(lhs, ctx, width);
+        if !value.ty.signed && value.ty.bits == width && either_sign(&value) {
+            return Printed::new(
+                format!(
+                    "{} >> {}",
+                    value.within(9, false).text,
+                    count.within(9, true).text
+                ),
+                value.ty,
+                bits,
+                9,
+            );
+        }
         if !value.ty.signed || value.ty.bits > width || value.exact < width {
             value = value.cast(width, true, width);
         }
@@ -262,6 +286,29 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
     } else {
         64
     };
+    // A signed value shifted right where only bits below those it brings
+    // in are read is that value: the shift may stay arithmetic.
+    if op == BinOp::Shr
+        && let Expr::Const(amount) = rhs
+        && let Some(read) = u32::try_from(*amount)
+            .ok()
+            .and_then(|amount| bits.checked_add(amount))
+            .filter(|read| *read < 64)
+    {
+        let value = print_in(lhs, ctx, read, ConstantUse::Hex).address_integer();
+        if value.ty.signed && either_sign(&value) {
+            return Printed::new(
+                format!(
+                    "{} >> {}",
+                    value.within(9, false).text,
+                    count.within(9, true).text
+                ),
+                value.ty,
+                bits,
+                9,
+            );
+        }
+    }
     let mut value = print_in(lhs, ctx, read, ConstantUse::Hex).address_integer();
     let value_bits = value.unsigned_bits().min(if value.exact == ALL {
         value_width(lhs, ctx)
@@ -630,12 +677,19 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
             rhs,
         } => shift(*op, lhs, rhs, ctx, bits),
         Expr::Bin { op, lhs, rhs } => {
+            // A mask reads no bits of the other side above its own.
+            let read = match (op, lhs.as_ref(), rhs.as_ref()) {
+                (BinOp::And, Expr::Const(mask), _) | (BinOp::And, _, Expr::Const(mask)) => {
+                    bits.min(64 - mask.leading_zeros())
+                }
+                _ => bits,
+            };
             let side = |side: &Expr| match side {
                 // A bitwise operation reads a constant as its bits.
                 Expr::Const(value) if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
                     constant(*value, ConstantUse::Bits)
                 }
-                _ => print_in(side, ctx, bits, usage).address_integer(),
+                _ => print_in(side, ctx, read, usage).address_integer(),
             };
             binary(*op, (side(lhs), lhs), (side(rhs), rhs), bits, ctx)
         }

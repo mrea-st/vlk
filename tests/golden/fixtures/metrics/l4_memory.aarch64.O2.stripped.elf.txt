@@ -54,12 +54,12 @@ static inline uint64_t vlk_sum_lanes32(uint64_t a, uint64_t b) {
 == 0x2101d4 -
 -- decompile
 /* vlk pseudo-C: sub_2101d4 @ 0x2101d4 */
-uint32_t sub_2101d4(uint32_t *a0, uint32_t *a1) {
+int32_t sub_2101d4(uint32_t *a0, uint32_t *a1) {
     uint64_t v1 = vlk_mul_lanes32(*(uint64_t *)(a1), *(uint64_t *)(a0));
     return vlk_add_lanes32((v1 >> 32) * 0x100000001, v1);
 }
 -- signature
-uint32_t (uint32_t * a0, uint32_t * a1)
+int32_t (uint32_t * a0, uint32_t * a1)
 -- references
 
 -- ir
@@ -86,7 +86,7 @@ int32_t sub_2101f0(uint32_t *a0, int32_t a1) {
         uint64_t v6 = 0;
         uint64_t v7 = 0;
         uint64_t *v8 = (uint64_t *)(a0 + 0x4);
-        v2 = (uint32_t)a1 & 0x7ffffff8;
+        v2 = a1 & 0x7ffffff8;
         uint64_t v9 = v2;
         do {
             struct vlk_vector vector = { .low.u64 = v8[-2], .high.u64 = v8[-1] };

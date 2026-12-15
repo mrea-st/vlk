@@ -310,14 +310,16 @@ fn combine_from(code: impl AsRef<str>) -> String {
     let resolved = super::globals::resolve(&named);
     drop(named);
     let mut prelude = Prelude::default();
-    let body = repeated_definitions_removed(&prelude.extract_from(resolved));
+    let body = prelude.extract_from(resolved);
+    let body = repeated_definitions_removed(&body, &prelude.definitions);
     prelude.bind_definitions(&body);
     calls::conform_after(&prelude.render(), &body)
 }
 
 /// The code without the second and later copies of a structure or union
-/// that several functions define alike before themselves.
-fn repeated_definitions_removed(body: &str) -> String {
+/// that several functions define alike before themselves, or that a
+/// caller's prelude already defines.
+fn repeated_definitions_removed(body: &str, prelude: &BTreeSet<String>) -> String {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut kept = String::with_capacity(body.len());
     let mut lines = body.split_inclusive('\n');
@@ -340,7 +342,7 @@ fn repeated_definitions_removed(body: &str) -> String {
             let Some(next) = lines.next() else { break };
             definition.push_str(next);
         }
-        if seen.insert(definition.clone()) {
+        if !prelude.contains(definition.trim_end()) && seen.insert(definition.clone()) {
             kept.push_str(&definition);
         }
     }
@@ -358,6 +360,14 @@ mod tests {
         assert_eq!(combined.matches("struct v2 {").count(), 1, "{combined}");
         assert_eq!(combined.matches("struct w {").count(), 1, "{combined}");
         assert!(combined.contains("float g(struct v2 p)"), "{combined}");
+        // A caller's prelude defines the structure its callee returns.
+        let code = format!(
+            "{}float g(void) {{\n    return f().x;\n}}\nstruct v2 {{ float x; float y; }};\nstruct v2 f(void) {{\n    struct v2 result = {{0}};\n    return result;\n}}\n",
+            section("struct v2 { float x; float y; };\n\nstruct v2 f(void);\n")
+        );
+        let combined = combine(&code);
+        assert_eq!(combined.matches("struct v2 {").count(), 1, "{combined}");
+        assert!(combined.contains("struct v2 f(void) {"), "{combined}");
     }
 
     #[test]

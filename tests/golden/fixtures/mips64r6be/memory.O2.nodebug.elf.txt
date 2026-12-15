@@ -102,11 +102,11 @@ fn string_length @ 0x20268 (size 48)
 -- decompile
 /* vlk pseudo-C: grid_get @ 0x20298 */
 /* ref: 0x30360 .bss */
-int32_t grid_get(uint32_t a0, uint32_t a1) {
+int32_t grid_get(int32_t a0, int32_t a1) {
     return grid[(a0 & 0x3) * 8 + (a1 & 0x7)];
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 0x30360 .bss
 -- ir
@@ -120,13 +120,13 @@ fn grid_get @ 0x20298 (size 48)
 -- decompile
 /* vlk pseudo-C: grid_set @ 0x202c8 */
 /* ref: 0x30360 .bss */
-int32_t grid_set(uint32_t a0, uint32_t a1, int32_t a2) {
+int32_t grid_set(int32_t a0, int32_t a1, int32_t a2) {
     uint32_t *v1 = (uint32_t *)((a1 & 0x7) << 2);
     *(uint32_t *)((uintptr_t)grid + ((uintptr_t)v1 + ((a0 & 0x3) << 5))) = a2;
     return (uintptr_t)v1;
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1, int32_t a2)
+int32_t (int32_t a0, int32_t a1, int32_t a2)
 -- references
 0x30360 .bss
 -- ir

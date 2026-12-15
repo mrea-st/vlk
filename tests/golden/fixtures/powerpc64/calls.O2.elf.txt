@@ -505,7 +505,7 @@ int sum_varargs(int count, ...) {
         v145 = v3;
     } else {
         uint64_t v5 = (uintptr_t)(local_1);
-        uint8_t v6 = (uintptr_t)&local_0 < v3 + ((uint64_t)((int64_t)count - 0x1) << 3 & 0x7fffffff8) + 4;
+        uint8_t v6 = (uintptr_t)&local_0 < v3 + ((uint64_t)((uint32_t)count - 0x1) << 3 & 0x7fffffff8) + 4;
         if (v6 != 0 && v3 < v5) {
             v8 = 0;
             v145 = v3;

@@ -161,7 +161,7 @@ fn word_low_byte @ 0x202d8 (size 12)
 /* vlk pseudo-C: flags_level @ 0x202e8 */
 uint64_t flags_level(int64_t a0) {
     int32_t v1 = (int32_t)((uint64_t)a0 >> 32) < 0;
-    int32_t v3 = (v1 != 0 ? (uint64_t)a0 >> 56 & 0xf : 0);
+    int32_t v3 = (v1 != 0 ? a0 >> 56 & 0xf : 0);
     return v3 | (v1 == 0 ? (uint64_t)a0 >> 60 : 0);
 }
 -- signature

@@ -4253,7 +4253,7 @@ void count_bits(unsigned char *out, unsigned char *a, int n) {
             --v11;
             uint16_t v21 = v20 - (0x55 & v20 >> 1);
             uint8_t v22 = (v21 & 0x33) + (0x33 & v21 >> 2);
-            *(uint8_t *)((uint32_t)v10) = v22 + (v22 >> 4) & 0xf;
+            *(uint8_t *)((uint32_t)v10) = (uint32_t)v22 + (v22 >> 4) & 0xf;
             v10 = (uint64_t)(uint32_t)v10 + 1;
             if (v11 == 0) break;
         }
@@ -4632,23 +4632,23 @@ void interleave(int *out, int *a, int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v24 = v1;
                 while (true) {
-                    uint64_t v19 = *(uint64_t *)(v17) << 32 | *(uint64_t *)(v17) >> 32;
+                    int64_t v19 = *(uint64_t *)(v17) << 32 | *(uint64_t *)(v17) >> 32;
                     t1 = (v17 + 8) & 0xffffffff;
-                    uint64_t v20 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int64_t v20 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                     v17 = (v17 + 16) & 0xffffffff;
                     v24 -= 4;
-                    uint64_t v21 = *(uint64_t *)(v15) << 32 | *(uint64_t *)(v15) >> 32;
+                    int64_t v21 = *(uint64_t *)(v15) << 32 | *(uint64_t *)(v15) >> 32;
                     t1 = (v15 + 8) & 0xffffffff;
-                    uint64_t v22 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int64_t v22 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                     v15 = (v15 + 16) & 0xffffffff;
                     *(uint32_t *)(v16) = v21;
-                    *(uint32_t *)((v16 + 8) & 0xffffffff) = v21 >> 32;
+                    *(uint32_t *)((v16 + 8) & 0xffffffff) = (uint64_t)v21 >> 32;
                     *(uint32_t *)((v16 + 16) & 0xffffffff) = v22;
-                    *(uint32_t *)((v16 + 24) & 0xffffffff) = v22 >> 32;
+                    *(uint32_t *)((v16 + 24) & 0xffffffff) = (uint64_t)v22 >> 32;
                     *(uint32_t *)((v16 + 4) & 0xffffffff) = v19;
-                    *(uint32_t *)((v16 + 12) & 0xffffffff) = v19 >> 32;
+                    *(uint32_t *)((v16 + 12) & 0xffffffff) = (uint64_t)v19 >> 32;
                     *(uint32_t *)((v16 + 20) & 0xffffffff) = v20;
-                    *(uint32_t *)((v16 + 28) & 0xffffffff) = v20 >> 32;
+                    *(uint32_t *)((v16 + 28) & 0xffffffff) = (uint64_t)v20 >> 32;
                     v16 = (v16 + 32) & 0xffffffff;
                     if (v24 == 0) break;
                 }

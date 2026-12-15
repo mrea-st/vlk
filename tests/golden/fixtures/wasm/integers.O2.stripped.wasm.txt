@@ -105,11 +105,11 @@ fn in_range @ 0x100000246 (size 14)
 == 0x100000254 rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x100000254 */
-int32_t rotate_left(uint32_t a0, uint32_t a1) {
-    return a0 << (a1 & 0x1f) | a0 >> (32 - a1 & 0x1f);
+int32_t rotate_left(uint32_t a0, int32_t a1) {
+    return a0 << (a1 & 0x1f) | a0 >> (32 - (uint32_t)a1 & 0x1f);
 }
 -- signature
-int32_t (uint32_t a0, uint32_t a1)
+int32_t (uint32_t a0, int32_t a1)
 -- references
 
 -- ir

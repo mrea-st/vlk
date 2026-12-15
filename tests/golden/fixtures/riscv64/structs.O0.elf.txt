@@ -79,11 +79,11 @@ fn record_total @ 0x112d8 (size 80)
 == 0x11328 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x11328 */
-uint32_t point_add(int32_t a0, int32_t a1) {
+int32_t point_add(int32_t a0, int32_t a1) {
     return (uint64_t)(int32_t)(((uint64_t)a0 >> 32) + ((uint64_t)a1 >> 32)) << 32 | (int32_t)((uint32_t)a0 + a1);
 }
 -- signature
-uint32_t (int32_t a0, int32_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir

@@ -1703,3 +1703,123 @@ fn a_32_bit_function_returns_a_pointer_of_its_own_width() {
     super::apply_pointer_return(&mut long);
     assert_eq!(long.ret_type, CType::I64);
 }
+
+/// What the statements say of the sign of register 7: whether something
+/// reads it as unsigned, and whether wrapping arithmetic carries it.
+fn sign_of_seven(stmts: Vec<Stmt>) -> (bool, bool) {
+    let ir = FunctionIr::single_block(Isa::Arm32, stmts);
+    let evidence = super::SignEvidence::of(&ir);
+    (
+        evidence.unsigned.contains(&7),
+        evidence.wrapping.contains(&7),
+    )
+}
+
+fn returned(value: Expr) -> Vec<Stmt> {
+    vec![Stmt::Ret { value, at: None }]
+}
+
+fn stored(value: Expr, width: u8) -> Vec<Stmt> {
+    vec![Stmt::Store {
+        addr: Expr::reg(1, 32),
+        value,
+        width,
+        at: None,
+    }]
+}
+
+#[test]
+fn a_field_shifted_down_from_the_top_of_a_word_says_nothing_of_its_sign() {
+    let word = || Expr::reg(7, 32);
+    let shifted = |count| Expr::bin(BinOp::Shr, word(), Expr::Const(count));
+    // The top byte or halfword, as a big-endian word holds a structure's
+    // first member, is the same whether the shift is arithmetic or not.
+    assert_eq!(
+        sign_of_seven(stored(
+            Expr::bin(BinOp::And, shifted(24), Expr::Const(0xff)),
+            1
+        )),
+        (false, false)
+    );
+    assert_eq!(sign_of_seven(stored(shifted(24), 1)), (false, false));
+    assert_eq!(
+        sign_of_seven(returned(Expr::SignExtend {
+            value: Box::new(shifted(16)),
+            width: 2,
+        })),
+        (false, false)
+    );
+    // Moved up again past the top of the word, where C shifts it unsigned.
+    assert_eq!(
+        sign_of_seven(returned(Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Shl, shifted(24), Expr::Const(24)),
+            Expr::Const(0xffff_ffff),
+        ))),
+        (false, true)
+    );
+    // Where the bits shifted in are used, the shift is a logical one.
+    assert_eq!(sign_of_seven(returned(shifted(24))), (true, false));
+    assert_eq!(
+        sign_of_seven(stored(
+            Expr::bin(BinOp::And, shifted(4), Expr::Const(0xffff_ffff)),
+            4
+        )),
+        (true, false)
+    );
+}
+
+#[test]
+fn a_rotation_says_nothing_of_the_sign_of_what_it_turns() {
+    let word = || Expr::reg(7, 32);
+    let rotated = Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::Shr, word(), Expr::Const(16)),
+        Expr::bin(BinOp::Shl, word(), Expr::Const(16)),
+    );
+    assert_eq!(
+        sign_of_seven(returned(Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, Expr::Const(0x10000), rotated),
+            Expr::Const(0xffff_ffff),
+        ))),
+        (false, true)
+    );
+    // Shifts by counts that do not make a whole turn are no rotation.
+    let partial = Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::Shr, word(), Expr::Const(16)),
+        Expr::bin(BinOp::Shl, word(), Expr::Const(8)),
+    );
+    assert_eq!(sign_of_seven(returned(partial)), (true, true));
+}
+
+#[test]
+fn arithmetic_wraps_a_register_unless_a_narrow_mask_takes_its_bits() {
+    let sum = || Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(8, 32));
+    // C computes the sum unsigned however few of its bits are used.
+    for value in [
+        Expr::bin(BinOp::And, sum(), Expr::Const(0xffff_ffff)),
+        Expr::bin(BinOp::And, sum(), Expr::Const(0xff)),
+        Expr::bin(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
+    ] {
+        assert_eq!(sign_of_seven(returned(value)), (false, true));
+    }
+    assert_eq!(sign_of_seven(stored(sum(), 2)), (false, true));
+    // A byte taken from the register is the same whatever its sign.
+    let byte = Expr::bin(BinOp::And, Expr::reg(7, 32), Expr::Const(0xff));
+    assert_eq!(
+        sign_of_seven(returned(Expr::bin(BinOp::Add, byte, Expr::reg(8, 32)))),
+        (false, false)
+    );
+    // A shift right takes bits C shifts in unsigned.
+    let high = Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::Const(24));
+    assert_eq!(
+        sign_of_seven(returned(Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, high, Expr::reg(8, 32)),
+            Expr::Const(0xff),
+        ))),
+        (false, true)
+    );
+}

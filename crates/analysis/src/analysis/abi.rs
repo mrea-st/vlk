@@ -350,7 +350,7 @@ pub(crate) fn callee_composites(
         if found.contains_key(target) {
             continue;
         }
-        let Some(types) = vlk_loader::loader::dwarf::function_types(image, *target) else {
+        let Some(types) = crate::lift::pairs32::function_types(program, *target) else {
             continue;
         };
         if !has_aggregate(&types) {

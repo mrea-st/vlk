@@ -139,11 +139,11 @@ fn <unnamed> @ 0x201260 (size 28)
 == 0x201280 -
 -- decompile
 /* vlk pseudo-C: sub_201280 @ 0x201280 */
-uint32_t sub_201280(uint32_t a0) {
-    return a0 << 24 | (a0 >> 8 & 0xff) << 16 | (a0 >> 16 & 0xff) << 8 | a0 >> 24;
+int32_t sub_201280(int32_t a0) {
+    return (uint64_t)a0 << 24 | (a0 >> 8 & 0xff) << 16 | (a0 >> 16 & 0xff) << 8 | a0 >> 24 & 0xff;
 }
 -- signature
-uint32_t (uint32_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

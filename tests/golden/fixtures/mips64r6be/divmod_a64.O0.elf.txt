@@ -231,7 +231,7 @@ fn umod3 @ 0x204f0 (size 84)
 /* vlk pseudo-C: umod10 @ 0x20548 */
 unsigned int umod10(unsigned int x) {
     int32_t v2 = (uint64_t)((int32_t)x & 0xffffffff) * 0xcccccccd >> 32;
-    return x - ((v2 & 0xfffffffffffffff8) + ((v2 & 0xffffffff) >> 2 & 0x3ffffffe));
+    return x - ((v2 & 0xfffffffffffffff8) + (v2 >> 2 & 0x3ffffffe));
 }
 -- signature
 unsigned int (unsigned int x)

@@ -349,7 +349,7 @@ unsigned long long umod10b(unsigned long long x) {
     uint32_t v2 = v1 + (v9 >> 1);
     uint32_t v10 = v2 + (v2 < v1);
     uint32_t v11 = (uint64_t)v10 * 0xcccccccd >> 32;
-    return v8 & 0x1 | (uint64_t)(v10 - ((v11 & 0x7ffffffc) + (v11 >> 2))) << 1 & 0xfffffffe;
+    return v8 & 0x1 | (v10 - ((v11 & 0x7ffffffc) + (v11 >> 2))) << 1 & 0xfffffffe;
 }
 -- signature
 unsigned long long (unsigned long long x)

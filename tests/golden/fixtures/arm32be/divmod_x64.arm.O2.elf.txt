@@ -189,8 +189,8 @@ long long ldiv16x(long long x) {
     uint32_t v1 = v6 >> 31;
     uint32_t v2 = (int64_t)((uint64_t)x + (v1 >> 28));
     uint32_t v3 = v2 - (v1 >> 28) > (v1 >> 28 ^ 0xffffffff);
-    int32_t v4 = v6 + v3;
-    return (v2 >> 4 | (uint64_t)v4 << 28) & 0xffffffff | (uint64_t)(v4 >> 4) << 32;
+    uint32_t v4 = v6 + v3;
+    return v2 >> 4 | v4 << 28 | (uint64_t)((int32_t)v4 >> 4) << 32;
 }
 -- signature
 long long (long long x)
@@ -315,8 +315,8 @@ long long pdiv16l(long long x) {
     uint32_t v1 = v6 >> 31;
     uint32_t v2 = (int64_t)((uint64_t)x + (v1 >> 28));
     uint32_t v3 = v2 - (v1 >> 28) > (v1 >> 28 ^ 0xffffffff);
-    int32_t v4 = v6 + v3;
-    return (v2 >> 4 | (uint64_t)v4 << 28) & 0xffffffff | (uint64_t)(v4 >> 4) << 32;
+    uint32_t v4 = v6 + v3;
+    return v2 >> 4 | v4 << 28 | (uint64_t)((int32_t)v4 >> 4) << 32;
 }
 -- signature
 long long (long long x)
@@ -407,8 +407,8 @@ long long qdiv64(long long x) {
     uint32_t v1 = v6 >> 31;
     uint32_t v2 = (int64_t)((uint64_t)x + (v1 >> 26));
     uint32_t v3 = v2 - (v1 >> 26) > (v1 >> 26 ^ 0xffffffff);
-    int32_t v4 = v6 + v3;
-    return (v2 >> 6 | (uint64_t)v4 << 26) & 0xffffffff | (uint64_t)(v4 >> 6) << 32;
+    uint32_t v4 = v6 + v3;
+    return v2 >> 6 | v4 << 26 | (uint64_t)((int32_t)v4 >> 6) << 32;
 }
 -- signature
 long long (long long x)

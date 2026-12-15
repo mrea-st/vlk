@@ -861,3 +861,54 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
     let difference = text(&[bytes.clone(), CType::pointer_to(CType::Void)]);
     assert!(!difference.contains("return a0 - a1;"), "{difference}");
 }
+
+#[test]
+fn a_shift_right_keeps_its_operand_where_only_bits_below_those_it_brings_in_are_read() {
+    let field = |op, ty: CType| {
+        returned(
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(op, Expr::reg(7, 32), Expr::Const(4)),
+                Expr::Const(0xff),
+            ),
+            &[ty],
+        )
+    };
+    let logical = field(BinOp::Shr, CType::I32);
+    assert!(logical.contains("return a0 >> 4 & 0xff;"), "{logical}");
+    let arithmetic = field(BinOp::Sar, CType::U32);
+    assert!(
+        arithmetic.contains("return a0 >> 4 & 0xff;"),
+        "{arithmetic}"
+    );
+    // Bits the shift brings in are read: its kind matters.
+    let whole = returned(
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::Const(4)),
+            Expr::Const(0x1fff_ffff),
+        ),
+        &[CType::I32],
+    );
+    assert!(whole.contains("(uint32_t)a0 >> 4"), "{whole}");
+}
+
+#[test]
+fn smt_shifts_right_of_either_sign_agree_below_the_bits_they_bring_in() {
+    use vlk_smt::smt::{Proofs, raw_bin};
+
+    assert!(Proofs::available(), "shift proofs require z3");
+    let mut proofs = Proofs::default();
+    for width in [8u8, 16, 32, 64] {
+        for amount in [1, 2, u64::from(width) / 2, u64::from(width) - 1] {
+            let shifted = |op| raw_bin(op, Expr::reg(7, width), Expr::Const(amount));
+            proofs.expression(
+                format!("either sign/{width}/{amount}"),
+                &shifted(BinOp::Shr),
+                &shifted(BinOp::Sar),
+                u32::from(width) - amount as u32,
+            );
+        }
+    }
+    proofs.check();
+}

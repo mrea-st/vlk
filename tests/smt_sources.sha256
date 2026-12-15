@@ -38,7 +38,7 @@ a0242bf5503efec30bf53133c773222a839bc32a3c1bbad1d42f5fd5a13c4f6c  crates/analysi
 308b27d99773012374e9db665cf03558b90681e4b6586fc062145d010eb7c586  crates/analysis/src/lift/mod.rs	fn reverse_bytes(
 4541f3cb0a43a9e9e6c89047f59a6a476de54e9cd57ddb112c44fcb25c46567c  crates/analysis/src/lift/mod.rs	fn rotate(
 39c0a8e9071239caa09a265b169244f04f93c5222aa0a0113cbea16d2738223d  crates/analysis/src/lift/pairs32.rs	pub fn join(
-2cfc3f126831a699d08ddc325a68795cf27dd1afb1889b332393c6b4eb6850b1  crates/analysis/src/lift/pairs32.rs	pub(super) fn call(
+b3470b1b574148ceba04ef6936dd873d5352b119a2ca44f198a7e81a877530b8  crates/analysis/src/lift/pairs32.rs	pub(super) fn call(
 9a1982393476b6fbbe72a09a6b1a87569dc2adc3ca38f36d64f36ec2b7e1fe74  crates/analysis/src/lift/pairs32.rs	pub(super) fn remainder_value(
 6b18f84c2b4f009abcdf594ef6c0acf86a1576e2461d8fb7612236743f8a31ea  crates/analysis/src/lift/pairs32.rs	pub(super) fn split_result(
 cf35a16c1c3337cad69bf1ea36bcb1dbeb617fe5da88686b72a7b2c2a0014c01  crates/analysis/src/lift/soft_float.rs	fn value(
@@ -144,9 +144,9 @@ ab4223de532aa7f24401c0cb4f5470efbad133857cf9d2ecfc9c094f2e9dfb63  crates/render/
 65f15b5638f42d69f8abddb6549a223c6103db45a16c991624f4898cd5b14bf3  crates/render/src/render/expr.rs	fn masked(
 316e8acfa8fcd3c2dc93a18741cbae4c788bc7fb672126c6d70808bedfa7c2b1  crates/render/src/render/expr.rs	fn named_register(index:
 f006069b236f8305266edce75bb9289c5bc4c6ac814c452042d2fe243fe21ced  crates/render/src/render/expr.rs	fn selected(
-20e54af87c0346d7f8a606a61f07dd6373cddd39a7066adaec6c19d6ff50309a  crates/render/src/render/expr.rs	fn shift(
+abb9f9bcac02bbcefc3d0ddc3b5503917f2260e253bbc563a17483d3b68440f8  crates/render/src/render/expr.rs	fn shift(
 b00ae40caccfac18642500d008cbf19aafb732f15dcbc9c72d41ee9af1fb935b  crates/render/src/render/expr.rs	fn shift_count(
-e4419b68f8731a68165b776939511641ef12eaa0ef3d5b5ad67faee5d039b1c7  crates/render/src/render/expr.rs	fn unfitted(
+5a8726f455648e8f3c33e478bee1b29be9b805addfcc51ba59912fa627321d7b  crates/render/src/render/expr.rs	fn unfitted(
 9d4bf16ce3350597a2d5eaa5dd7ff5d64f2a845f1f22b989f1fb1ea3e6d5bc04  crates/render/src/render/expr.rs	pub(super) fn print_declared_value(
 91df8632bd092625f2b32265a7527db977a5aae17b26484ef9b25fc622cf8a09  crates/render/src/render/expr/condition.rs	fn compared(
 77a4e374d09a6d6d770f221e001a4de6ebc5d1c5210ee975bcff8ba434df8690  crates/render/src/render/expr/condition.rs	pub(crate) fn condition(

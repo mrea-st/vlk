@@ -100,7 +100,12 @@ instruction set, such as where functions start in code without symbols, is in
   the VFP variant as homogeneous float aggregates in consecutive VFP registers. Results of up to
   four bytes return in r0, homogeneous ones in VFP registers, and others in memory at an address
   passed in r0. Calls to functions whose declarations the file holds pass and receive such values
-  whole. Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code
+  whole. Without a declaration, a function returns floats or doubles in VFP registers where
+  every return leaves values there, and either it does not read them again or its callers
+  read them after the call, under a structure
+  `vlk_floatsN` or `vlk_doublesN` when there are more than one; how callers read the words of a
+  register pair follows the byte order, which places the high word first on big-endian
+  targets. Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code
   modes and data. A conditional instruction that only computes registers keeps its block, and
   each register it writes receives a choice between the new value and its own, so that
   compares into a value and conditional moves read as expressions. Where one of them accesses
