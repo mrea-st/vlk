@@ -112,7 +112,7 @@ pub(super) struct Cli {
     /// Raw entry point (repeatable); defaults to the load address.
     #[arg(long, requires = "raw_arch", value_parser = crate::parse_address)]
     pub(super) entry: Vec<u64>,
-    /// Raw byte order (default: little); big-endian code is read for mips32, mips64 and powerpc64 only, and powerpc code is always big-endian.
+    /// Raw byte order (default: little); big is accepted for mips32, mips64, powerpc and powerpc64, and powerpc code is always big-endian.
     #[arg(long, requires = "raw_arch", value_enum, default_value = "little")]
     pub(super) raw_byte_order: vlk::loader::ByteOrder,
     /// Save a successfully unpacked executable to a new file before analysis.

@@ -356,6 +356,52 @@ b.getFunction('answer').decompile()
 }
 
 #[test]
+fn the_documented_big_endian_architectures_are_the_accepted_ones() {
+    use clap::ValueEnum as _;
+
+    let path = scratch("byte-order").join("empty.bin");
+    fs::write(&path, []).unwrap();
+    let accepted: Vec<String> = RawArchitecture::value_variants()
+        .iter()
+        .filter(|arch| {
+            let error = Binary::open_input(
+                &path,
+                None,
+                &OpenOptions {
+                    cache: None,
+                    arch: None,
+                    member: None,
+                    unpack: None,
+                    raw: Some(RawOptions {
+                        arch: **arch,
+                        base: 0,
+                        entries: Vec::new(),
+                        byte_order: ByteOrder::Big,
+                    }),
+                },
+            )
+            .err()
+            .unwrap();
+            !error.to_string().contains("big-endian code is supported")
+        })
+        .map(|arch| format!("`{}`", arch.to_possible_value().unwrap().get_name()))
+        .collect();
+    let (last, rest) = accepted.split_last().unwrap();
+    let sentence = format!(
+        "`--raw-byte-order big` is accepted for {} and {last}.",
+        rest.join(", ")
+    );
+    let docs = fs::read_to_string(common::root().join("docs/INPUT.md")).unwrap();
+    assert!(
+        docs.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(&sentence),
+        "{sentence}"
+    );
+}
+
+#[test]
 fn malformed_mappings_fail_without_guessing_an_architecture() {
     let directory = scratch("invalid");
     let path = directory.join("code.bin");

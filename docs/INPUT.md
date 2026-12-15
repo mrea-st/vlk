@@ -20,8 +20,8 @@ Prologue discovery also runs. ARM entries with bit zero set select Thumb. ARM, A
 MIPS and PowerPC load addresses must be instruction-aligned, and a 32-bit mapping must fit the 32-bit
 address space.
 
-The default byte order is little endian; `--raw-byte-order big` is accepted only for `mips32`,
-`mips64` and `powerpc64`. 32-bit PowerPC code is always read big-endian.
+The default byte order is little endian; `--raw-byte-order big` is accepted for `mips32`,
+`mips64`, `powerpc` and `powerpc64`. 32-bit PowerPC code is always read big-endian.
 Calling conventions are System V on x86-64, cdecl on i386, AAPCS64 on AArch64, AAPCS32 on
 ARM32 and Thumb, ILP32D on RV32, LP64D on RV64, o32 on MIPS32, n64 on MIPS64, the System V ABI on 32-bit PowerPC and the ELF v2 ABI on 64-bit PowerPC. No operating system or import table is
 inferred, so relocations and external code and data must already be resolved in the image.
