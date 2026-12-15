@@ -82,6 +82,8 @@ jobs:
         with:
           publish: ${{ github.event_name == 'push' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The validator's own unit tests build only with the validate feature,
+      # which the archive leaves out, so they run here.
       - run: >
           docker run --rm
           -v "$PWD:/work"
@@ -89,7 +91,8 @@ jobs:
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL
           -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG vlk-reference
           sh -c 'cargo nextest archive --workspace --profile ci --archive-file target/tests.tar.zst
-          && cargo test --workspace --doc'
+          && cargo test --workspace --doc
+          && VLK_REQUIRE_TOOLS=1 cargo nextest run -p vlk-smt --lib --features validate --profile ci'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests
