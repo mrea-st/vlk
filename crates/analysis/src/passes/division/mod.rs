@@ -6,6 +6,8 @@ mod select;
 mod widened;
 
 #[cfg(test)]
+mod remainder_tests;
+#[cfg(test)]
 mod smt_tests;
 
 use crate::passes::division::chains::signed_chain;

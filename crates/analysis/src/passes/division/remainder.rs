@@ -413,11 +413,11 @@ pub(crate) fn apply_remainder_follows(
         };
         consumed.insert(mult_position);
         // Retype the signature as for the chains `remainder_scan` matches.
-        if let (Expr::Reg { width, .. }, Some((sub_dest, _))) =
+        if let (Expr::Reg { index, width }, Some((sub_dest, _))) =
             (&leaf, assignment_at(statements, sub_position))
         {
             if *width == 32 {
-                let root = dividend_parameter(statements, div_position, 0);
+                let root = dividend_parameter(statements, div_position, *index);
                 domains.insert((root, !unsigned));
                 narrowed.push((sub_dest.index, !unsigned));
             } else if !unsigned {
