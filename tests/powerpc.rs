@@ -463,7 +463,7 @@ fn powerpc_imports_are_named_and_unnamed_code_is_found() {
 /// An object file's code is laid out and relocated before it is read.
 #[test]
 fn powerpc_object_files_are_relocated() {
-    let mut binary = Binary::open(&common::fixtures_dir().join("powerpc/memory.O2.o")).unwrap();
+    let mut binary = Binary::open(&common::fixtures_dir().join("powerpc/calls.O2.o")).unwrap();
     for (caller, callee) in [
         ("is_odd", "is_even("),
         ("is_even", "is_odd("),
