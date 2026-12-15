@@ -192,7 +192,7 @@ On Linux, [verify.sh](../tests/scripts/verify.sh) waits while the one-minute loa
 the number of processors. It uses five build jobs and five test threads; set
 `CARGO_BUILD_JOBS=2` on smaller machines. Up to `CARGO_BUILD_JOBS` harnesses run at once, each
 with a 300-second solver timeout, and a timeout is a failure, not a proof. Select one harness with
-`cargo kani --lib --harness instruction_word`. Results are saved to `target/verification/kani.json`.
+`cargo kani -p vlk-loader --lib --harness instruction_word`. Results are saved to `target/verification/kani.json`.
 
 ### Kani harnesses
 

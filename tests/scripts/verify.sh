@@ -21,7 +21,7 @@ wait_for_load() {
 
 kani_checks() {
     wait_for_load
-    cargo kani --lib -Z unstable-options \
+    cargo kani --workspace --lib -Z unstable-options \
         --harness-timeout 300s --jobs "$CARGO_BUILD_JOBS" \
         --output-format terse --export-json target/verification/kani.json
 }
@@ -32,11 +32,24 @@ fuzz_checks() {
     uv run --no-project tests/scripts/fuzz.py "$@"
 }
 
+# Runs the loader's unit tests matching $1 under Miri; a filter matching none
+# is a failure, not a pass.
+miri_loader_tests() {
+    cargo +nightly miri test -p vlk-loader --lib "$1" -- --test-threads 5 > target/verification/miri-loader.log 2>&1
+    result=$?
+    cat target/verification/miri-loader.log
+    [ "$result" -eq 0 ] || return "$result"
+    if grep -q '^test result: ok\. 0 passed' target/verification/miri-loader.log; then
+        echo "No loader unit test matches $1." >&2
+        return 1
+    fi
+}
+
 miri_checks() {
     wait_for_load
-    cargo +nightly miri test --lib instruction_words -- --test-threads 5 || return 1
-    cargo +nightly miri test --lib leb_overflow -- --test-threads 5 || return 1
-    cargo +nightly miri test --lib record_readers_bound -- --test-threads 5 || return 1
+    miri_loader_tests instruction_words || return 1
+    miri_loader_tests leb_overflow || return 1
+    miri_loader_tests record_readers_bound || return 1
     cargo +nightly miri test --bin vlk closed_pipe_signal -- --test-threads 5 > target/verification/miri-signal.log 2>&1
     result=$?
     cat target/verification/miri-signal.log
