@@ -261,32 +261,49 @@ pub(super) fn case_falls_through(nodes: &[Node]) -> bool {
 
 fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
     let mut graph = dominance::Graph::new(ir);
-    let Some(mut nodes) = graph.structure(
+    let first = graph.setting(
         dominance::Absorb::Nothing,
         /* switch_cases */ false,
         dominance::RootOrder::Address,
-    ) else {
-        return None;
-    };
+    );
+    let mut nodes = graph.structure_with(&first)?;
     // Code the entry does not reach keeps its label, which names where it starts.
     let entries: rustc_hash::FxHashSet<u64> = graph.entries().into_iter().collect();
     // Two settings often structure the function the same way, and the
-    // second of them can never win. A hash stands for each structuring, so
-    // that a large function is not kept once per setting.
-    let hash = |candidate: &Vec<Node>| {
+    // second of them can never win. A setting seen before gives the same
+    // nodes; otherwise a hash of the nodes finds an earlier structuring to
+    // build again and compare, so that a large function is not kept once
+    // per setting. The first is hashed only once another one is built.
+    let hash = |candidate: &[Node]| {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = rustc_hash::FxHasher::default();
         candidate.hash(&mut hasher);
         hasher.finish()
     };
-    let mut tried = vec![hash(&nodes)];
-    let mut untried = |candidate: &Vec<Node>| {
-        let candidate = hash(candidate);
-        let new = !tried.contains(&candidate);
-        if new {
-            tried.push(candidate);
+    let mut seen = vec![first.clone()];
+    let mut tried: Vec<(Option<u64>, dominance::Setting)> = vec![(None, first)];
+    let mut untried = |graph: &mut dominance::Graph<'_>,
+                       absorb: dominance::Absorb,
+                       switch_cases: bool,
+                       order: dominance::RootOrder| {
+        let setting = graph.setting(absorb, switch_cases, order);
+        if seen.contains(&setting) {
+            return None;
         }
-        new
+        seen.push(setting.clone());
+        let candidate = graph.structure_with(&setting)?;
+        let candidate_hash = hash(&candidate);
+        for (earlier_hash, earlier) in &mut tried {
+            let earlier_hash = *earlier_hash
+                .get_or_insert_with(|| hash(&graph.structure_with(earlier).expect("built before")));
+            if earlier_hash == candidate_hash
+                && graph.structure_with(earlier).as_ref() == Some(&candidate)
+            {
+                return None;
+            }
+        }
+        tried.push((Some(candidate_hash), setting));
+        Some(candidate)
     };
     cleanup_structure(&mut nodes, entries.clone(), ir);
     if label_count(&nodes) == 0 {
@@ -310,8 +327,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
         ] {
             if (order != dominance::RootOrder::Address || absorb != dominance::Absorb::Nothing)
                 && let Some(mut absorbing) =
-                    graph.structure(absorb, /* switch_cases */ false, order)
-                && untried(&absorbing)
+                    untried(&mut graph, absorb, /* switch_cases */ false, order)
             {
                 cleanup_structure(&mut absorbing, entries.clone(), ir);
                 if fewer_jumps(&absorbing, &best) && labels_resolve(ir, &absorbing) {
@@ -321,8 +337,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
             if switches
                 && label_count(&best) != 0
                 && let Some(mut candidate) =
-                    graph.structure(absorb, /* switch_cases */ true, order)
-                && untried(&candidate)
+                    untried(&mut graph, absorb, /* switch_cases */ true, order)
             {
                 cleanup_structure(&mut candidate, entries.clone(), ir);
                 if fewer_jumps(&candidate, &best) && labels_resolve(ir, &candidate) {

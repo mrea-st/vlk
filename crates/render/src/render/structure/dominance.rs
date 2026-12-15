@@ -34,7 +34,8 @@ pub(super) struct Graph<'a> {
     /// Loop exits whose code sits where the loop leaves to them, ahead of a
     /// `break`, rather than after the loop.
     absorbed: rustc_hash::FxHashSet<usize>,
-    absorb: Absorb,
+    /// Shared returns read in place also where a loop's tests leave it.
+    every: bool,
     switch_cases: bool,
 }
 
@@ -205,7 +206,7 @@ impl<'a> Graph<'a> {
             index,
             leaving: FxHashMap::default(),
             absorbed: rustc_hash::FxHashSet::default(),
-            absorb: Absorb::Nothing,
+            every: false,
             switch_cases: false,
         };
         let mut leaving: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
@@ -604,7 +605,7 @@ impl<'a> Graph<'a> {
         } else if let Some(end) = self.through_jumps(target)
             && self.returns_only(end)
             && self.order[target] > self.order[from]
-            && (self.absorb == Absorb::Every || self.leaves_aside(from, target))
+            && (self.every || self.leaves_aside(from, target))
         {
             // A shared return, as compilers merge them, reads in place.
             self.code(end, depth + 1)
@@ -1199,26 +1200,29 @@ pub(super) fn structure(ir: &FunctionIr) -> Option<Vec<Node>> {
     )
 }
 
+/// Everything a structuring of one graph depends on: two settings that
+/// agree here give the same nodes.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Setting {
+    every: bool,
+    absorbed: Vec<usize>,
+    switch_cases: bool,
+    roots: Vec<usize>,
+}
+
 impl Graph<'_> {
-    pub(super) fn structure(
-        &mut self,
+    pub(super) fn setting(
+        &self,
         absorb: Absorb,
         switch_cases: bool,
         root_order: RootOrder,
-    ) -> Option<Vec<Node>> {
-        if self.blocks.is_empty() {
-            return Some(Vec::new());
-        }
-        self.absorb = absorb;
-        self.absorbed = if absorb == Absorb::Nothing {
-            rustc_hash::FxHashSet::default()
+    ) -> Setting {
+        let mut absorbed: Vec<usize> = if absorb == Absorb::Nothing {
+            Vec::new()
         } else {
-            self.absorbed_exits(absorb)
+            self.absorbed_exits(absorb).into_iter().collect()
         };
-        self.switch_cases = switch_cases;
-        let Some(mut nodes) = self.tree(0, 0) else {
-            return None;
-        };
+        absorbed.sort_unstable();
         // Normal joins precede handlers so the normal path can fall through
         // to its cleanup. Use reverse postorder within each group.
         let mut roots: Vec<usize> = (1..self.blocks.len())
@@ -1227,8 +1231,46 @@ impl Graph<'_> {
         if root_order == RootOrder::Flow {
             roots.sort_by_key(|block| (!self.entry_reached[*block], self.order[*block]));
         }
-        for block in roots {
-            let Some(body) = self.tree(block, 0) else {
+        // Sharing case bodies matters only where a switch dominates a case
+        // other edges enter too.
+        let switch_cases = switch_cases
+            && (0..self.blocks.len()).any(|block| {
+                matches!(self.blocks[block].stmts.last(), Some(Stmt::Switch { .. }))
+                    && self.successors[block].iter().any(|target| {
+                        self.merge[*target] && self.immediate_dominators[*target] == Some(block)
+                    })
+            });
+        Setting {
+            every: absorb == Absorb::Every,
+            absorbed,
+            switch_cases,
+            roots,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn structure(
+        &mut self,
+        absorb: Absorb,
+        switch_cases: bool,
+        root_order: RootOrder,
+    ) -> Option<Vec<Node>> {
+        let setting = self.setting(absorb, switch_cases, root_order);
+        self.structure_with(&setting)
+    }
+
+    pub(super) fn structure_with(&mut self, setting: &Setting) -> Option<Vec<Node>> {
+        if self.blocks.is_empty() {
+            return Some(Vec::new());
+        }
+        self.every = setting.every;
+        self.absorbed = setting.absorbed.iter().copied().collect();
+        self.switch_cases = setting.switch_cases;
+        let Some(mut nodes) = self.tree(0, 0) else {
+            return None;
+        };
+        for block in &setting.roots {
+            let Some(body) = self.tree(*block, 0) else {
                 return None;
             };
             nodes.extend(body);

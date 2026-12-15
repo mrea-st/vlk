@@ -150,6 +150,40 @@ fn structure_variants_reset_options_when_reusing_the_graph() {
 }
 
 #[test]
+fn equal_settings_structure_alike_and_merge_options_without_effect() {
+    let ir = cleanup_joins();
+    let mut graph = super::Graph::new(&ir);
+    let mut settings = Vec::new();
+    for absorb in [
+        super::Absorb::Nothing,
+        super::Absorb::Private,
+        super::Absorb::Every,
+    ] {
+        for switch_cases in [false, true] {
+            for order in [super::RootOrder::Address, super::RootOrder::Flow] {
+                settings.push(graph.setting(absorb, switch_cases, order));
+            }
+        }
+    }
+    // Without loops or switches only absorbing every exit changes anything.
+    let distinct = settings
+        .iter()
+        .enumerate()
+        .filter(|(position, setting)| !settings[..*position].contains(setting))
+        .count();
+    assert!(distinct < settings.len(), "{distinct}");
+    assert!(settings[0] == settings[4]);
+    assert!(settings[0] == settings[2]);
+    for first in &settings {
+        for second in &settings {
+            if first == second {
+                assert_eq!(graph.structure_with(first), graph.structure_with(second));
+            }
+        }
+    }
+}
+
+#[test]
 fn enclosing_headers_keep_loop_size_and_iteration_order() {
     for targets in [[0, 0, 8, 8], [24, 0, 8, 0], [8, 16, 0, 8], [0, 8, 16, 24]] {
         let ir = function(vec![
