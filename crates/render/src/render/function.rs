@@ -1027,7 +1027,7 @@ fn render_body(
 }
 
 pub fn code_mentions(text: &str, name: &str) -> bool {
-    code_names(text).any(|identifier| identifier == name)
+    text.contains(name) && code_names(text).any(|identifier| identifier == name)
 }
 
 pub(super) fn code_names(text: &str) -> impl Iterator<Item = &str> {
