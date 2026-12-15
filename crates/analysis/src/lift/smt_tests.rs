@@ -150,6 +150,28 @@ fn word_result_splitting_and_joining_preserve_all_bits() {
         });
         proofs.program(format!("word result/{isa:?}/{high_first}"), &before, &after);
     }
+    // The remainder of `__aeabi_ldivmod` takes r2 and r3 as the quotient
+    // takes r0 and r1: the high word first on a big-endian target.
+    for (high_first, (low, high)) in [(false, (2, 3)), (true, (3, 2))] {
+        let before = [Stmt::Ret {
+            value: Expr::reg(0, 64),
+            at: None,
+        }];
+        let mut after = vec![Stmt::Assign {
+            dest: vlk_ir::ir::RegRef {
+                index: pairs32::TEMPORARIES[2],
+                width: 64,
+            },
+            value: Expr::reg(0, 64),
+            at: None,
+        }];
+        after.extend(pairs32::split_remainder(high_first));
+        after.push(Stmt::Ret {
+            value: pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)),
+            at: None,
+        });
+        proofs.program(format!("remainder pair/{high_first}"), &before, &after);
+    }
     proofs.check();
 }
 

@@ -215,7 +215,7 @@ pub fn lift_with(
                     if word_remainder {
                         statements.extend(pairs32::split_word_result());
                     } else if has_remainder {
-                        statements.extend(pairs32::split_remainder());
+                        statements.extend(pairs32::split_remainder(pairs32::high_first(image)));
                     }
                 }
                 block.stmts = statements;

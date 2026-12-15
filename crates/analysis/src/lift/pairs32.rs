@@ -1049,28 +1049,20 @@ pub(super) fn split_word_result() -> [Stmt; 2] {
 }
 
 pub(super) fn split_result(isa: Isa, high_first: bool) -> [Stmt; 2] {
-    let (low, high) = result_pair(isa, high_first);
+    split_pair(TEMPORARIES[3], result_pair(isa, high_first))
+}
+
+/// The doubleword in `value` written to the `(low, high)` register pair.
+fn split_pair(value: u16, (low, high): (u16, u16)) -> [Stmt; 2] {
+    let value = || Expr::reg(value, 64);
+    let assign = |index, value| Stmt::Assign {
+        dest: vlk_ir::ir::RegRef { index, width: 64 },
+        value,
+        at: None,
+    };
     [
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: high,
-                width: 64,
-            },
-            value: Expr::bin(
-                BinOp::Shr,
-                Expr::reg(TEMPORARIES[3], 64),
-                Expr::constant(32),
-            ),
-            at: None,
-        },
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: low,
-                width: 64,
-            },
-            value: super::arm32::low(Expr::reg(TEMPORARIES[3], 64)),
-            at: None,
-        },
+        assign(high, Expr::bin(BinOp::Shr, value(), Expr::constant(32))),
+        assign(low, super::arm32::low(value())),
     ]
 }
 
@@ -1138,29 +1130,11 @@ pub(super) fn remainder_value() -> Stmt {
     }
 }
 
-pub(super) fn split_remainder() -> [Stmt; 2] {
-    [
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 2,
-                width: 64,
-            },
-            value: super::arm32::low(Expr::reg(TEMPORARIES[2], 64)),
-            at: None,
-        },
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 3,
-                width: 64,
-            },
-            value: Expr::bin(
-                BinOp::Shr,
-                Expr::reg(TEMPORARIES[2], 64),
-                Expr::constant(32),
-            ),
-            at: None,
-        },
-    ]
+/// The remainder `__aeabi_ldivmod` returns in r2 and r3, the pair after
+/// the quotient's, ordered as the quotient's words are.
+pub(super) fn split_remainder(high_first: bool) -> [Stmt; 2] {
+    let (low, high) = result_pair(Isa::Arm32, high_first);
+    split_pair(TEMPORARIES[2], (low + 2, high + 2))
 }
 
 #[cfg(test)]
