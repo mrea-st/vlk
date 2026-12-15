@@ -872,8 +872,35 @@ fn integer_and_lane_constant_folding_matches_the_solver() {
         return;
     }
     let mut proofs = Proofs::default();
+    let lanes = [
+        LaneOp::Add,
+        LaneOp::Sub,
+        LaneOp::Mul,
+        LaneOp::Equal,
+        LaneOp::GreaterSigned,
+        LaneOp::GreaterUnsigned,
+        LaneOp::GreaterEqualSigned,
+        LaneOp::GreaterEqualUnsigned,
+        LaneOp::MinSigned,
+        LaneOp::MinUnsigned,
+        LaneOp::MaxSigned,
+        LaneOp::MaxUnsigned,
+        LaneOp::ShiftLeft,
+        LaneOp::ShiftRight,
+        LaneOp::ShiftRightSigned,
+        LaneOp::ShiftVariableUnsigned,
+        LaneOp::CountLeadingZeros,
+        LaneOp::AddSaturatingSigned,
+        LaneOp::AddSaturatingUnsigned,
+        LaneOp::SubSaturatingSigned,
+        LaneOp::SubSaturatingUnsigned,
+        LaneOp::Average,
+        LaneOp::MulHighSigned,
+        LaneOp::MulHighUnsigned,
+    ];
+    let mut operations = Vec::new();
     for bits in [8, 16, 32] {
-        let mut operations = vec![
+        operations.extend([
             Operation::CountLeadingZeros(bits),
             Operation::CountTrailingZeros(bits),
             Operation::ReverseBits(bits),
@@ -890,64 +917,94 @@ fn integer_and_lane_constant_folding_matches_the_solver() {
                 from: bits * 2,
                 unsigned: true,
             },
-        ];
+        ]);
         for signed in [false, true] {
             for high in [false, true] {
                 operations.push(Operation::Widen { bits, signed, high });
             }
         }
-        for lane in [
-            LaneOp::Add,
-            LaneOp::Sub,
-            LaneOp::Mul,
-            LaneOp::Equal,
-            LaneOp::GreaterSigned,
-            LaneOp::GreaterUnsigned,
-            LaneOp::GreaterEqualSigned,
-            LaneOp::GreaterEqualUnsigned,
-            LaneOp::MinSigned,
-            LaneOp::MinUnsigned,
-            LaneOp::MaxSigned,
-            LaneOp::MaxUnsigned,
-            LaneOp::ShiftLeft,
-            LaneOp::ShiftRight,
-            LaneOp::ShiftRightSigned,
-            LaneOp::ShiftVariableUnsigned,
-            LaneOp::CountLeadingZeros,
-            LaneOp::AddSaturatingSigned,
-            LaneOp::AddSaturatingUnsigned,
-            LaneOp::SubSaturatingSigned,
-            LaneOp::SubSaturatingUnsigned,
-            LaneOp::Average,
-            LaneOp::MulHighSigned,
-            LaneOp::MulHighUnsigned,
-        ] {
+        for lane in lanes {
             operations.push(Operation::Lanes(lane, bits));
         }
-        for op in operations {
-            for a in [0, 1, u64::MAX, 0x8080_7fff_00ff_0180, 0x1234_5678_9abc_def0] {
-                for b in [0, 1, 8, 31, 64, u64::MAX, 0x7fff_8000_ffff_0001] {
-                    let mut args = vec![Expr::Const(a), Expr::Const(b)];
-                    args.truncate(op.arity());
-                    let values: Vec<u64> = args
-                        .iter()
-                        .map(|value| match value {
-                            Expr::Const(value) => *value,
-                            _ => unreachable!(),
-                        })
-                        .collect();
-                    proofs.expression(
-                        format!("integer fold/{op:?}/{a}/{b}"),
-                        &Expr::Apply { op, args },
-                        &Expr::Const(
-                            vlk_ir::ir::semantics::fold(op, &values)
-                                .expect("integer operation folds"),
-                        ),
-                        64,
-                    );
-                }
+    }
+    operations.extend(
+        lanes
+            .into_iter()
+            .filter(|lane| super::lane_modeled(*lane, 64))
+            .map(|lane| Operation::Lanes(lane, 64)),
+    );
+    for op in operations {
+        for a in [0, 1, u64::MAX, 0x8080_7fff_00ff_0180, 0x1234_5678_9abc_def0] {
+            for b in [0, 1, 8, 31, 64, u64::MAX, 0x7fff_8000_ffff_0001] {
+                let mut args = vec![Expr::Const(a), Expr::Const(b)];
+                args.truncate(op.arity());
+                let values: Vec<u64> = args
+                    .iter()
+                    .map(|value| match value {
+                        Expr::Const(value) => *value,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                proofs.expression(
+                    format!("integer fold/{op:?}/{a}/{b}"),
+                    &Expr::Apply { op, args },
+                    &Expr::Const(
+                        vlk_ir::ir::semantics::fold(op, &values).expect("integer operation folds"),
+                    ),
+                    64,
+                );
             }
         }
+    }
+    proofs.check();
+}
+
+#[test]
+fn lane_averages_and_high_products_match_the_printed_formulas() {
+    if !Proofs::available() {
+        return;
+    }
+    let (x, y) = (Expr::reg(0, 64), Expr::reg(1, 64));
+    let lanes = |op, bits, a, b| Expr::apply(Operation::Lanes(op, bits), vec![a, b]);
+    let mut proofs = Proofs::default();
+    for bits in [8u8, 16, 32, 64] {
+        let ones =
+            (0..64 / u32::from(bits)).fold(0, |out, lane| out | 1 << (lane * u32::from(bits)));
+        let average = lanes(LaneOp::Average, bits, x.clone(), y.clone());
+        let half = |value: &Expr| lanes(LaneOp::ShiftRight, bits, value.clone(), Expr::Const(1));
+        let formula = lanes(
+            LaneOp::Add,
+            bits,
+            lanes(LaneOp::Add, bits, half(&x), half(&y)),
+            raw_bin(
+                BinOp::And,
+                raw_bin(BinOp::Or, x.clone(), y.clone()),
+                Expr::Const(ones),
+            ),
+        );
+        proofs.expression(format!("lane average/{bits}"), &average, &formula, 64);
+        let wrapped = half(&lanes(
+            LaneOp::Add,
+            bits,
+            lanes(LaneOp::Add, bits, x.clone(), y.clone()),
+            Expr::Const(ones),
+        ));
+        proofs.counterexample(
+            format!("lane average without the carry/{bits}"),
+            &super::term(&average),
+            &super::term(&wrapped),
+        );
+    }
+    for (lane, scalar) in [
+        (LaneOp::MulHighUnsigned, BinOp::MulHigh),
+        (LaneOp::MulHighSigned, BinOp::MulHighS),
+    ] {
+        proofs.expression(
+            format!("64-bit lane {lane:?}"),
+            &lanes(lane, 64, x.clone(), y.clone()),
+            &raw_bin(scalar, x.clone(), y.clone()),
+            64,
+        );
     }
     proofs.check();
 }

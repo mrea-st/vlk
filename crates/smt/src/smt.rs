@@ -58,6 +58,17 @@ fn binary(op: &str, a: &str, b: &str) -> String {
     format!("({op} {a} {b})")
 }
 
+/// Saturating lanes wider than 32 bits are refused rather than approximated.
+pub(crate) fn lane_modeled(lane: LaneOp, bits: u8) -> bool {
+    bits <= 32
+        || !matches!(
+            lane,
+            LaneOp::AddSaturatingUnsigned
+                | LaneOp::AddSaturatingSigned
+                | LaneOp::SubSaturatingSigned
+        )
+}
+
 fn field(value: &str, offset: u32, bits: u32) -> String {
     format!(
         "((_ zero_extend {}) ((_ extract {} {offset}) {value}))",
@@ -184,6 +195,10 @@ fn operation(op: Operation, args: &[Value]) -> String {
             total
         }
         Operation::Lanes(lane, bits) => {
+            assert!(
+                lane_modeled(lane, bits),
+                "wide saturating lanes are not modeled"
+            );
             let bits = u32::from(bits);
             let mut result = constant(0);
             for offset in (0u32..64).step_by(bits as usize) {
@@ -254,7 +269,6 @@ fn operation(op: Operation, args: &[Value]) -> String {
                         format!("(ite {negative} (bvlshr {a} (bvneg {count})) (bvshl {a} {count}))")
                     }
                     LaneOp::AddSaturatingUnsigned => {
-                        assert!(bits <= 32, "wide saturating lanes are not modeled");
                         let sum = binary("bvadd", &a, &b);
                         let maximum = constant(vlk_ir::ir::semantics::mask(bits));
                         format!("(ite (bvugt {sum} {maximum}) {maximum} {sum})")
@@ -263,7 +277,6 @@ fn operation(op: Operation, args: &[Value]) -> String {
                         format!("(ite (bvult {a} {b}) {} (bvsub {a} {b}))", constant(0))
                     }
                     LaneOp::AddSaturatingSigned | LaneOp::SubSaturatingSigned => {
-                        assert!(bits <= 32, "wide saturating lanes are not modeled");
                         let operator = if lane == LaneOp::AddSaturatingSigned {
                             "bvadd"
                         } else {
@@ -277,18 +290,18 @@ fn operation(op: Operation, args: &[Value]) -> String {
                         )
                     }
                     LaneOp::Average => format!(
-                        "(bvlshr (bvadd (bvadd {a} {b}) {}) {})",
-                        constant(1),
-                        constant(1)
+                        "((_ extract 64 1) (bvadd ((_ zero_extend 1) {a}) ((_ zero_extend 1) {b}) (_ bv1 65)))"
                     ),
                     LaneOp::MulHighSigned | LaneOp::MulHighUnsigned => {
-                        assert!(bits <= 32, "wide high-product lanes are not modeled");
-                        let product = if lane == LaneOp::MulHighSigned {
-                            binary("bvmul", &signed(&a, bits), &signed(&b, bits))
+                        let (x, y, extension) = if lane == LaneOp::MulHighSigned {
+                            (signed(&a, bits), signed(&b, bits), "sign_extend")
                         } else {
-                            binary("bvmul", &a, &b)
+                            (a, b, "zero_extend")
                         };
-                        binary("bvlshr", &product, &constant(u64::from(bits)))
+                        format!(
+                            "((_ extract {} {bits}) (bvmul ((_ {extension} 64) {x}) ((_ {extension} 64) {y})))",
+                            bits + 63
+                        )
                     }
                     LaneOp::CountLeadingZeros => integer::zero_count(&a, bits, true),
                     LaneOp::PopCount if bits == 8 => {

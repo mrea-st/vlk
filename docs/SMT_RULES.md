@@ -471,8 +471,10 @@ covers every 64-bit count.
 
 Integer and vector constant folding covers lane arithmetic, comparisons, shifts, saturation,
 counts, interleaving, widening, narrowing and saturating packs; cryptographic operations and wide
-division remain open. Saturating and high-product lane models refuse widths above 32 bits rather
-than approximate them.
+division remain open. Saturating lane models refuse widths above 32 bits rather than approximate
+them. Lane averages and high products are modeled at every width, and are proved equal, for all
+inputs, to the formulas the printed helpers compute: halves plus their carry for the average, and
+the scalar high product for 64-bit lanes.
 
 Division by a constant is recognized in several steps, each checked against the real code:
 

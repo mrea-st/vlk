@@ -12,7 +12,7 @@ mod integer;
 pub mod product;
 
 use super::{Value, condition, constant, low};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, LaneOp, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State {
@@ -663,14 +663,7 @@ fn unmodeled(expr: &Expr) -> Option<Operation> {
 
 pub(super) fn modeled(op: Operation) -> bool {
     match op {
-        Operation::Lanes(
-            LaneOp::AddSaturatingUnsigned
-            | LaneOp::AddSaturatingSigned
-            | LaneOp::SubSaturatingSigned
-            | LaneOp::MulHighSigned
-            | LaneOp::MulHighUnsigned,
-            bits,
-        ) => bits <= 32,
+        Operation::Lanes(lane, bits) => super::lane_modeled(lane, bits),
         Operation::FloatAdd(_)
         | Operation::FloatSub(_)
         | Operation::FloatMul(_)
@@ -687,7 +680,6 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::FloatToInt { .. }
         | Operation::FloatRound(..)
         | Operation::FloatConvert { .. }
-        | Operation::Lanes(..)
         | Operation::InterleaveLow(_)
         | Operation::InterleaveHigh(_)
         | Operation::Widen { .. }

@@ -288,9 +288,9 @@ fn lanes(op: LaneOp, bits: u32, a: u64, b: u64) -> u64 {
             LaneOp::SubSaturatingSigned => clamp_signed(sx.saturating_sub(sy), bits),
             LaneOp::AddSaturatingUnsigned => x.saturating_add(y).min(ones),
             LaneOp::SubSaturatingUnsigned => x.saturating_sub(y),
-            LaneOp::Average => (x + y + 1) >> 1,
-            LaneOp::MulHighSigned => ((sx * sy) >> bits) as u64,
-            LaneOp::MulHighUnsigned => (x * y) >> bits,
+            LaneOp::Average => ((u128::from(x) + u128::from(y) + 1) >> 1) as u64,
+            LaneOp::MulHighSigned => ((i128::from(sx) * i128::from(sy)) >> bits) as u64,
+            LaneOp::MulHighUnsigned => ((u128::from(x) * u128::from(y)) >> bits) as u64,
             LaneOp::PopCount => u64::from(x.count_ones()),
             LaneOp::CountLeadingZeros => u64::from(x.leading_zeros() - (64 - bits)),
         };
@@ -952,6 +952,27 @@ mod tests {
             assert_eq!(fold(Operation::Results, &[7, last]), None);
             assert_eq!(apply(Operation::Results, &[7, last]), 7);
         }
+    }
+
+    #[test]
+    fn wide_lanes_keep_the_carry_of_an_average_and_the_high_product() {
+        use crate::ir::LaneOp::{Average, MulHighSigned, MulHighUnsigned};
+        let lanes = |op, a, b| apply(Operation::Lanes(op, 64), &[a, b]);
+        assert_eq!(lanes(Average, u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(lanes(Average, u64::MAX, 0), 1 << 63);
+        assert_eq!(lanes(Average, u64::MAX - 1, 0), (1 << 63) - 1);
+        assert_eq!(lanes(MulHighUnsigned, u64::MAX, u64::MAX), u64::MAX - 1);
+        assert_eq!(lanes(MulHighUnsigned, 1 << 32, 1 << 32), 1);
+        assert_eq!(lanes(MulHighSigned, u64::MAX, u64::MAX), 0);
+        assert_eq!(lanes(MulHighSigned, u64::MAX, 1), u64::MAX);
+        assert_eq!(lanes(MulHighSigned, 1 << 63, 1 << 63), 1 << 62);
+        let pair = |op, bits, a, b| apply(Operation::Lanes(op, bits), &[a, b]);
+        assert_eq!(pair(Average, 32, u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(pair(MulHighSigned, 32, u64::MAX, u64::MAX), 0);
+        assert_eq!(
+            pair(MulHighUnsigned, 32, u64::MAX, u64::MAX),
+            0xffff_fffe_ffff_fffe
+        );
     }
 
     #[test]

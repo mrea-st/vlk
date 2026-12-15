@@ -156,6 +156,15 @@ pub(super) fn lift_vector(lifter: &mut Lifter, instruction: &Instruction) -> Opt
                 return None;
             };
             let bits = dest.2;
+            // These have no 64-bit element size; the encoding is reserved.
+            if bits == 64
+                && matches!(
+                    instruction.opcode,
+                    O::MUL | O::SMIN | O::SMAX | O::UMIN | O::UMAX | O::URHADD
+                )
+            {
+                return None;
+            }
             let Some(first_source) = vector(operands[1]) else {
                 return None;
             };
@@ -492,6 +501,9 @@ pub(super) fn lift_vector(lifter: &mut Lifter, instruction: &Instruction) -> Opt
                 return None;
             };
             let bits = dest.2;
+            if bits == 64 {
+                return None;
+            }
             let signed = matches!(instruction.opcode, O::SHADD | O::SRHADD | O::SHSUB);
             let half = |value: Expr| {
                 let op = if signed {

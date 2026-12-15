@@ -115,7 +115,7 @@ fn operation(random: &mut Random) -> Operation {
     ]);
     let lane = random.pick(&[8, 16, 32]);
     let bits = random.pick(&[8, 16, 32, 64]);
-    match random.below(26) {
+    match random.below(27) {
         0 => Operation::Lanes(random.pick(&LANES), lane),
         1 => Operation::Lanes(LaneOp::PopCount, 8),
         2 => Operation::InterleaveLow(random.pick(&[8, 16])),
@@ -194,6 +194,13 @@ fn operation(random: &mut Random) -> Operation {
             }
         }
         24 => Operation::LaneMask(random.pick(&[8, 16, 32, 64])),
+        25 => {
+            let wide: Vec<_> = LANES
+                .into_iter()
+                .filter(|lane| super::lane_modeled(*lane, 64))
+                .collect();
+            Operation::Lanes(random.pick(&wide), 64)
+        }
         _ => Operation::Lanes(random.pick(&LANES), lane),
     }
 }

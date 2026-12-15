@@ -30,37 +30,39 @@ fn printed_vector_operations_define_their_helpers() {
         LaneOp::PopCount,
         LaneOp::CountLeadingZeros,
     ];
-    for bits in [8, 16, 32] {
+    for bits in [8, 16, 32, 64] {
         let mut ops: Vec<_> = lanes
             .iter()
             .map(|lane| Operation::Lanes(*lane, bits))
             .collect();
-        ops.extend([
-            Operation::Narrow(bits * 2),
-            Operation::SumLanes(bits),
-            Operation::InterleaveLow(bits),
-            Operation::InterleaveHigh(bits),
-            Operation::SignBits(bits),
-            Operation::Pack {
-                from: bits * 2,
-                unsigned: false,
-            },
-            Operation::Pack {
-                from: bits * 2,
-                unsigned: true,
-            },
-        ]);
+        if bits < 64 {
+            ops.extend([
+                Operation::Narrow(bits * 2),
+                Operation::SumLanes(bits),
+                Operation::InterleaveLow(bits),
+                Operation::InterleaveHigh(bits),
+                Operation::SignBits(bits),
+                Operation::Pack {
+                    from: bits * 2,
+                    unsigned: false,
+                },
+                Operation::Pack {
+                    from: bits * 2,
+                    unsigned: true,
+                },
+            ]);
+            for signed in [false, true] {
+                ops.push(Operation::SumLanesLong { bits, signed });
+                for high in [false, true] {
+                    ops.push(Operation::Widen { bits, signed, high });
+                }
+            }
+        }
         if bits == 8 {
             ops.extend([
                 Operation::MultiplyAddPairs,
                 Operation::SumAbsoluteDifferences,
             ]);
-        }
-        for signed in [false, true] {
-            ops.push(Operation::SumLanesLong { bits, signed });
-            for high in [false, true] {
-                ops.push(Operation::Widen { bits, signed, high });
-            }
         }
         for (i, op) in ops.into_iter().enumerate() {
             let params = [7, 6][..op.arity()]

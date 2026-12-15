@@ -381,6 +381,40 @@ fn sqdmulh_scalar_and_indexed_forms_stay_unsupported() {
 }
 
 #[test]
+fn reserved_64_bit_element_sizes_stay_unsupported() {
+    // urhadd, uhadd, mul and smax on .2d lanes, which have no 64-bit form.
+    for (word, name) in [
+        (0x6ee2_1420, "URHADD"),
+        (0x6ee2_0420, "UHADD"),
+        (0x4ee2_9c20, "MUL"),
+        (0x4ee2_6420, "SMAX"),
+    ] {
+        let ir = lifted(&[word, RET]);
+        assert!(
+            ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| matches!(stmt,
+            Stmt::Unsupported { text, .. } if text.starts_with(name))),
+            "{}",
+            ir.render()
+        );
+    }
+    // The same instructions on .4s lanes.
+    for word in [0x6ea2_1420, 0x6ea2_0420, 0x4ea2_9c20, 0x4ea2_6420] {
+        let ir = lifted(&[word, RET]);
+        assert!(
+            !ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+            "{}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
 fn sqdmulh_preserves_a_retained_integer_comparison() {
     for value in [0, 1, u64::MAX] {
         // cmp x0, #0; sqdmulh v0.4s, v1.4s, v2.4s; b.eq true; return 0/1.
