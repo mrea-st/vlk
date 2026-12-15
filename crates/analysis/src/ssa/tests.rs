@@ -2022,3 +2022,19 @@ fn a_vfp_result_register_keeps_the_argument_it_arrives_with() {
         ir.blocks[0].stmts[0]
     );
 }
+
+#[test]
+fn a_function_with_more_definitions_than_values_is_left_out() {
+    let limit = usize::from(u16::MAX - vlk_ir::ir::VALUE_BASE);
+    for count in [limit - 16, limit + 2] {
+        let mut stmts: Vec<Stmt> = (0..count)
+            .map(|step| assign(1, Expr::Const(step as u64)))
+            .collect();
+        stmts.push(Stmt::Ret {
+            value: Expr::reg(1, 64),
+            at: None,
+        });
+        let ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        assert_eq!(build(&ir).is_some(), count < limit, "{count}");
+    }
+}

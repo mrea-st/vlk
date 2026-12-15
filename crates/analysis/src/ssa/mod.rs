@@ -98,10 +98,15 @@ struct Builder {
 }
 
 impl Builder {
+    /// A new value; past the last index it wraps, and `full` tells.
     fn fresh(&mut self, register: u16) -> u16 {
-        let value = VALUE_BASE + self.origin.len() as u16;
+        let value = VALUE_BASE.wrapping_add(self.origin.len() as u16);
         self.origin.push(register);
         value
+    }
+
+    fn full(&self) -> bool {
+        self.origin.len() > usize::from(u16::MAX - VALUE_BASE)
     }
 
     fn current(&mut self, register: u16) -> u16 {
@@ -209,6 +214,9 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 .collect()
         })
         .collect();
+    if builder.full() {
+        return None;
+    }
 
     let mut renamed = ir.clone();
     let mut implicit_reads = FxHashMap::default();
@@ -318,6 +326,9 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 if !defined.is_empty() {
                     implicit_writes.insert((block, position), defined);
                 }
+                if builder.full() {
+                    return None;
+                }
             }
             for successor in &successors[block] {
                 for (slot, from) in predecessors[*successor].iter().enumerate() {
@@ -337,7 +348,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
             }
         }
     }
-    if builder.origin.len() > usize::from(u16::MAX - VALUE_BASE) {
+    if builder.full() {
         return None;
     }
     // φ arguments from unreachable predecessors read the entry values.
