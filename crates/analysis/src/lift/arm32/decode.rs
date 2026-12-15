@@ -336,7 +336,7 @@ fn decode_conditional(
         let destination = image
             .relocations
             .get(&pc)
-            .map(|value| value & !1)
+            .copied()
             .or_else(|| target(&instruction, &bytes[offset..], pc));
         decoded.push(Decoded {
             pc,

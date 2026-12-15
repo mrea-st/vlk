@@ -532,7 +532,7 @@ fn branch_relocations(
                     }
                 }
             } else {
-                relocate::symbol_address(&symbol, bases)
+                physical(relocate::symbol_address(&symbol, bases), isa == Isa::Arm32)
             };
             relocations.insert(address, target);
         }

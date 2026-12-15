@@ -99,3 +99,60 @@ fn byte_order_debug_information_is_read_in_the_images_order() {
         gimli::RunTimeEndian::Little
     );
 }
+
+#[test]
+fn a_branch_relocation_to_a_thumb_function_targets_its_first_instruction() {
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    let mut object = Object::new(
+        object::BinaryFormat::Elf,
+        object::Architecture::Arm,
+        Endianness::Little,
+    );
+    // callee: bx lr; caller: bl callee, pop {pc}.
+    let text = object.section_id(StandardSection::Text);
+    let code = [0x70, 0x47, 0x00, 0xbf, 0xff, 0xf7, 0xfe, 0xff, 0x00, 0xbd];
+    object.append_section_data(text, &code, 4);
+    // The value of a Thumb function's symbol has its low bit set.
+    for (name, value, size) in [("callee", 1, 4), ("caller", 5, 6)] {
+        object.add_symbol(Symbol {
+            name: name.as_bytes().to_vec(),
+            value,
+            size,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: object::SymbolFlags::None,
+        });
+    }
+    let callee = object.symbol_id(b"callee").expect("callee");
+    object
+        .add_relocation(
+            text,
+            Relocation {
+                offset: 4,
+                symbol: callee,
+                addend: 0,
+                flags: object::RelocationFlags::Elf {
+                    r_type: object::elf::R_ARM_THM_PC22,
+                },
+            },
+        )
+        .expect("call relocation");
+    let path = std::env::temp_dir().join(format!("vlk-thumb-call-{}.o", std::process::id()));
+    std::fs::write(&path, object.write().expect("ELF object")).expect("scratch object");
+    let image = crate::loader::load_file(&path);
+    std::fs::remove_file(&path).expect("remove scratch object");
+    let image = image.expect("parsed ELF object");
+    let start = |name: &str| {
+        image
+            .functions
+            .values()
+            .find(|function| function.name.as_deref() == Some(name))
+            .map(|function| function.addr)
+            .expect(name)
+    };
+    let (callee, caller) = (start("callee"), start("caller"));
+    assert_eq!(callee % 2, 0);
+    assert_eq!(image.relocations.get(&caller), Some(&callee));
+}
