@@ -639,6 +639,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         signed_params: signature.signed.into_iter().collect(),
         landing_pads,
         pointer_values: Vec::new(),
+        addresses: Default::default(),
         saved_slots: Vec::new(),
         frame_bottom: 0,
         entry_alignment: entry_alignment(image, function.addr),

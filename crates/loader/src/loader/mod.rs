@@ -10,6 +10,7 @@ pub mod go;
 mod image;
 pub mod image_reads;
 mod input;
+pub mod language;
 pub mod library;
 mod load;
 mod macho;

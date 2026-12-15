@@ -2,7 +2,11 @@ use rustc_hash::FxHashMap;
 
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
 
+/// How many low bits can be set in what each variable holds. An address
+/// takes a whole pointer however small its value: in a position-independent
+/// image the value is only an offset from where the image is loaded.
 pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
+    let pointer = u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8;
     let variable = |index: u16| (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index);
     let mut known: FxHashMap<u16, u32> = FxHashMap::default();
     let mut assigned = Vec::new();
@@ -28,7 +32,11 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     for _ in 0..=64 {
         let mut changed = false;
         for (index, value) in &assigned {
-            let mut bits = value_width_in(value, &known).min(range_bits(value, &known));
+            let mut bits = if address(value, &ir.addresses) {
+                pointer
+            } else {
+                value_width_in(value, &known).min(range_bits(value, &known))
+            };
             let entry = known.entry(*index).or_insert(0);
             if bits > *entry {
                 let times = grown.entry(*index).or_insert(0);
@@ -51,6 +59,21 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
         *bits = 64;
     }
     known
+}
+
+/// Whether `expr` is one of the `addresses`, one chosen among them, or one
+/// moved by an offset.
+fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
+    match expr {
+        Expr::Const(value) => addresses.contains(value),
+        Expr::Select { then, els, .. } => address(then, addresses) || address(els, addresses),
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+        } => address(lhs, addresses) || address(rhs, addresses),
+        _ => false,
+    }
 }
 
 fn range_bits(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {

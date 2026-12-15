@@ -177,6 +177,18 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     // A pointer and a length, as Go and Rust pass a string, name that many characters
     // with no terminating zero. A small constant passed as a pointer or format points
     // into read-only data too, as in a PIE whose data starts low.
+    // The literals of code in C and the languages built on it end at their
+    // zero byte, so a length passed with one counts only where that byte
+    // follows; those of Go and Rust code have exactly the length passed.
+    let literals = image.language_of(ir.addr).and_then(|language| {
+        if language.terminated_strings() {
+            Some(true)
+        } else if language.sized_strings() {
+            Some(false)
+        } else {
+            None
+        }
+    });
     let predecessors = predecessors(ir);
     let calls = ir
         .blocks
@@ -274,21 +286,23 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
                 });
             }
         }
-        // A library function no prototype describes takes text as C does,
-        // up to its zero byte, so a number passed after the text is its
-        // length only where that zero byte follows. Any other callee given a
-        // pointer and a length reads that many bytes, whatever follows them.
-        let library = !image.go
-            && prototype.is_none()
-            && (through.as_ref().is_some_and(|through| {
-                vlk_prototypes::prototypes::import_name(image, through).is_some()
-            }) || target
-                .and_then(|target| image.functions.get(&target))
-                .is_some_and(|function| {
-                    function
-                        .sources
-                        .contains(&vlk_loader::loader::NameSource::Plt)
-                }));
+        // Without the language of the code, the callee decides: a library
+        // function no prototype describes takes text as C does, up to its
+        // zero byte, so a number passed after the text is its length only
+        // where that zero byte follows. Any other callee given a pointer and
+        // a length reads that many bytes, whatever follows them.
+        let terminated = literals.unwrap_or_else(|| {
+            prototype.is_none()
+                && (through.as_ref().is_some_and(|through| {
+                    vlk_prototypes::prototypes::import_name(image, through).is_some()
+                }) || target
+                    .and_then(|target| image.functions.get(&target))
+                    .is_some_and(|function| {
+                        function
+                            .sources
+                            .contains(&vlk_loader::loader::NameSource::Plt)
+                    }))
+        });
         for (position, pair) in args.windows(2).enumerate() {
             if c_string(position) {
                 continue;
@@ -296,12 +310,19 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             for (addr, length) in
                 constant_pairs(ir, &predecessors, block, index, &pair[0], &pair[1])
             {
-                note_sized_string(&mut references, &mut settled, image, addr, length, library);
+                note_sized_string(
+                    &mut references,
+                    &mut settled,
+                    image,
+                    addr,
+                    length,
+                    terminated,
+                );
             }
         }
     }
-    // A string among the values a Go function returns is a pointer and a
-    // length too.
+    // A string among the values a function returns is a pointer and a
+    // length too, as Go returns one.
     let returns = ir
         .blocks
         .iter()
@@ -329,12 +350,30 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             for (addr, length) in
                 constant_pairs(ir, &predecessors, block, index, &pair[0], &pair[1])
             {
-                note_sized_string(&mut references, &mut settled, image, addr, length, false);
+                note_sized_string(
+                    &mut references,
+                    &mut settled,
+                    image,
+                    addr,
+                    length,
+                    literals == Some(true),
+                );
             }
         }
     }
     references.sort_by_key(|reference| reference.addr);
     references
+}
+
+/// The constants the references name as the addresses of objects the
+/// output shows: strings, pointers to them, and library identifiers.
+#[must_use]
+pub fn addresses(references: &[Reference]) -> std::collections::BTreeSet<u64> {
+    references
+        .iter()
+        .filter(|reference| reference.text.is_some() || reference.guid.is_some())
+        .map(|reference| reference.addr)
+        .collect()
 }
 
 /// Names the `length` bytes at `addr` as a string passed with its length.
@@ -810,6 +849,107 @@ mod tests {
             )],
         );
         assert_eq!(found, expected);
+    }
+
+    fn in_language(data: u64, language: vlk_loader::loader::language::Language) -> Program {
+        let program = program(data);
+        program
+            .image
+            .languages
+            .set(vlk_loader::loader::language::Languages::uniform(language))
+            .unwrap();
+        program
+    }
+
+    #[test]
+    fn c_reads_a_literal_to_its_zero_byte_whatever_length_follows() {
+        use vlk_loader::loader::language::Language;
+        for language in [Language::C, Language::Cpp] {
+            // A length short of the zero byte is no length of the literal,
+            // whether a function of the program or an import takes it.
+            for target in [INTERNAL, UNKNOWN_IMPORT] {
+                let data = 0x20000;
+                let found = texts(
+                    &in_language(data, language),
+                    vec![call(target, vec![Expr::Const(data), Expr::Const(5)])],
+                );
+                assert_eq!(
+                    found,
+                    [(data, Some("%s: failed to unlock %s\n".to_owned()))],
+                    "{language:?}"
+                );
+                // Low data is named only where the zero byte follows.
+                let data = 0x2000;
+                let found = texts(
+                    &in_language(data, language),
+                    vec![
+                        call(target, vec![Expr::Const(data), Expr::Const(5)]),
+                        call(target, vec![Expr::Const(data + TAIL), Expr::Const(10)]),
+                    ],
+                );
+                assert_eq!(
+                    found,
+                    [(data + TAIL, Some("unlock %s\n".to_owned()))],
+                    "{language:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rust_and_go_read_a_literal_to_its_length_whatever_the_callee() {
+        use vlk_loader::loader::language::Language;
+        for language in [Language::Rust, Language::Go] {
+            for target in [INTERNAL, UNKNOWN_IMPORT] {
+                for data in [0x2000, 0x20000] {
+                    let found = texts(
+                        &in_language(data, language),
+                        vec![call(target, vec![Expr::Const(data), Expr::Const(5)])],
+                    );
+                    assert_eq!(
+                        found,
+                        [(data, Some("%s: f".to_owned()))],
+                        "{language:?} {target:#x} {data:#x}"
+                    );
+                }
+            }
+        }
+        // A language whose strings vlk does not know keeps the rule that
+        // follows the callee.
+        let data = 0x2000;
+        let found = texts(
+            &in_language(data, Language::Other),
+            vec![
+                call(UNKNOWN_IMPORT, vec![Expr::Const(data), Expr::Const(5)]),
+                call(INTERNAL, vec![Expr::Const(data + TAIL), Expr::Const(3)]),
+            ],
+        );
+        assert_eq!(found, [(data + TAIL, Some("unl".to_owned()))]);
+    }
+
+    #[test]
+    fn strings_returned_with_their_length_follow_the_language() {
+        use vlk_loader::loader::language::Language;
+        let data = 0x20000;
+        let returned = || {
+            vec![Stmt::Ret {
+                at: None,
+                value: Expr::Apply {
+                    op: vlk_ir::ir::Operation::Results,
+                    args: vec![Expr::Const(data), Expr::Const(5)],
+                },
+            }]
+        };
+        for (language, text) in [
+            (Language::Go, "%s: f"),
+            (Language::C, "%s: failed to unlock %s\n"),
+        ] {
+            assert_eq!(
+                texts(&in_language(data, language), returned()),
+                [(data, Some(text.to_owned()))],
+                "{language:?}"
+            );
+        }
     }
 
     #[test]

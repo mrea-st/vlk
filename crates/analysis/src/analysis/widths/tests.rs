@@ -239,3 +239,50 @@ fn a_shift_of_a_value_read_at_32_bits_costs_nothing_more() {
         })
     );
 }
+
+#[test]
+fn an_address_takes_a_whole_pointer_however_small() {
+    // In a position-independent image a string at 0x8764 is only an offset
+    // from where the image is loaded: no narrower type holds its address.
+    let ir = |addresses: &[u64]| {
+        let mut ir = function(vec![
+            assign(V1, Expr::Const(0x8764)),
+            assign(
+                V2,
+                Expr::Select {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Box::new(Expr::reg(2, 64)),
+                    rhs: Box::new(Expr::Const(0)),
+                    then: Box::new(Expr::Const(0x879e)),
+                    els: Box::new(Expr::Const(0x8764)),
+                },
+            ),
+            Stmt::Store {
+                addr: Expr::reg(0, 64),
+                value: Expr::reg(V1, 64),
+                width: 8,
+                at: None,
+            },
+            Stmt::Store {
+                addr: Expr::reg(1, 64),
+                value: Expr::reg(V2, 64),
+                width: 8,
+                at: None,
+            },
+        ]);
+        ir.addresses = addresses.iter().copied().collect();
+        ir
+    };
+    assert_eq!(
+        narrow(&ir(&[])),
+        [
+            (V1, Narrow::Held { bits: 16 }),
+            (V2, Narrow::Held { bits: 16 })
+        ]
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(narrow(&ir(&[0x8764, 0x879e])), FxHashMap::default());
+    let bits = crate::analysis::value_width::value_bits(&ir(&[0x8764, 0x879e]));
+    assert_eq!((bits[&V1], bits[&V2]), (64, 64));
+}

@@ -284,6 +284,7 @@ pub fn load(
         exception_regions: Vec::new(),
         exception_handlers: Vec::new(),
         go: false,
+        languages: Default::default(),
         vtables: Default::default(),
         classes: Default::default(),
         wasm: None,

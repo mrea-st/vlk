@@ -1192,6 +1192,9 @@ pub struct FunctionIr {
     pub landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     /// The variables the function passes where a callee takes a pointer.
     pub pointer_values: Vec<u16>,
+    /// The constants the function uses as addresses of data the image
+    /// holds, such as its string literals, whatever their magnitude.
+    pub addresses: std::collections::BTreeSet<u64>,
     /// The frame slots, by offset from the stack pointer on entry, where the
     /// prologue saves registers that each return restores: no local of the
     /// function reaches into them.
@@ -1261,6 +1264,7 @@ impl FunctionIr {
             signed_params: rustc_hash::FxHashSet::default(),
             landing_pads: Vec::new(),
             pointer_values: Vec::new(),
+            addresses: Default::default(),
             saved_slots: Vec::new(),
             frame_bottom: 0,
             entry_alignment: None,

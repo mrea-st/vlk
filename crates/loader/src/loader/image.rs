@@ -274,6 +274,9 @@ pub struct Image {
     /// The image carries a Go pclntab, so its functions follow the Go ABI.
     pub go: bool,
     pub go_types: std::sync::OnceLock<go::types::Types>,
+    /// The evidence of the source languages of the image's code. Built on
+    /// first use.
+    pub languages: std::sync::OnceLock<super::language::Languages>,
     pub(crate) go_stack_spills: std::sync::OnceLock<FxHashMap<u64, (i64, i64)>>,
     pub(crate) go_argument_registers: std::sync::OnceLock<FxHashMap<u64, usize>>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
@@ -434,6 +437,7 @@ impl Image {
             relocation_symbols: BTreeMap::new(),
             relocatable: false,
             go: false,
+            languages: Default::default(),
             vtables: Default::default(),
             classes: Default::default(),
             wasm: None,

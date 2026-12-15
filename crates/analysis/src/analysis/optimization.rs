@@ -59,6 +59,7 @@ pub(super) fn optimize(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
+    ir.addresses = refs::addresses(&references);
     ir.pointer_values = pointer_arguments(&ir, program);
     if let Err(error) = apply_prototype_types(&mut ir, image, deadline) {
         return Err(error);
@@ -66,6 +67,7 @@ pub(super) fn optimize(
     let changes = passes::deobfuscation::simplify(&mut ir);
     if changes.simplified {
         references = refs::collect(&ir, program);
+        ir.addresses = refs::addresses(&references);
     }
     simplification.add(changes);
     record_callees(&mut ir, program);

@@ -337,7 +337,7 @@ compilers/memory.gcc13.elf: 47 lines, 7 prelude lines, 2 variables, 6 casts, 0 r
 compilers/memory.gcc14.elf: 47 lines, 7 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/memory.gcc15.elf: 47 lines, 7 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/memory.gcc16.elf: 47 lines, 7 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
-compilers/rust_probe.rust1.100: 50801 lines, 2727 prelude lines, 9921 variables, 9910 casts, 4 registers, 0 unsigned, 20 traps, 1228 gotos, 126 indirect calls, 55 unknowns, 1437 nesting
+compilers/rust_probe.rust1.100: 50801 lines, 2727 prelude lines, 9921 variables, 9911 casts, 4 registers, 0 unsigned, 20 traps, 1228 gotos, 126 indirect calls, 55 unknowns, 1437 nesting
 compilers/rust_probe.rust1.66: 45081 lines, 2332 prelude lines, 8012 variables, 7666 casts, 24 registers, 0 unsigned, 14 traps, 980 gotos, 140 indirect calls, 54 unknowns, 1173 nesting
 compilers/rust_probe.rust1.75: 52190 lines, 2711 prelude lines, 8826 variables, 8634 casts, 14 registers, 0 unsigned, 15 traps, 1232 gotos, 108 indirect calls, 68 unknowns, 1351 nesting
 compilers/rust_probe.rust1.83: 53114 lines, 2812 prelude lines, 10093 variables, 10835 casts, 5 registers, 0 unsigned, 35 traps, 1293 gotos, 130 indirect calls, 68 unknowns, 1432 nesting
@@ -1719,12 +1719,12 @@ riscv64/tail_calls.O2.nodebug.elf: 12 lines, 5 prelude lines, 0 variables, 2 cas
 riscv64/tail_indirect.O0.elf: 8 lines, 3 prelude lines, 0 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.elf: 8 lines, 3 prelude lines, 0 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
-rust_demo: 52846 lines, 2837 prelude lines, 10557 variables, 10892 casts, 11 registers, 0 unsigned, 30 traps, 1248 gotos, 124 indirect calls, 47 unknowns, 1506 nesting
+rust_demo: 52846 lines, 2837 prelude lines, 10557 variables, 10893 casts, 11 registers, 0 unsigned, 30 traps, 1248 gotos, 124 indirect calls, 47 unknowns, 1506 nesting
 rust_demo_arm64: 49421 lines, 3101 prelude lines, 9853 variables, 9494 casts, 24 registers, 0 unsigned, 31 traps, 1211 gotos, 154 indirect calls, 57 unknowns, 1480 nesting
-rust_probe: 52846 lines, 2837 prelude lines, 10557 variables, 10892 casts, 11 registers, 0 unsigned, 30 traps, 1248 gotos, 124 indirect calls, 47 unknowns, 1506 nesting
+rust_probe: 52846 lines, 2837 prelude lines, 10557 variables, 10893 casts, 11 registers, 0 unsigned, 30 traps, 1248 gotos, 124 indirect calls, 47 unknowns, 1506 nesting
 rust_probe_arm64: 49421 lines, 3101 prelude lines, 9853 variables, 9494 casts, 24 registers, 0 unsigned, 31 traps, 1211 gotos, 154 indirect calls, 57 unknowns, 1480 nesting
 rust_probe_arm64_stripped: 49968 lines, 3108 prelude lines, 10176 variables, 9469 casts, 24 registers, 0 unsigned, 31 traps, 1252 gotos, 154 indirect calls, 107 unknowns, 1483 nesting
-rust_probe_stripped: 52804 lines, 2761 prelude lines, 10541 variables, 10754 casts, 11 registers, 0 unsigned, 30 traps, 1248 gotos, 124 indirect calls, 14 unknowns, 1506 nesting
+rust_probe_stripped: 52804 lines, 2761 prelude lines, 10541 variables, 10755 casts, 11 registers, 0 unsigned, 30 traps, 1248 gotos, 124 indirect calls, 14 unknowns, 1506 nesting
 seh.O0.dll: 95 lines, 8 prelude lines, 14 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 0 nesting
 seh.O2.dll: 70 lines, 8 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh_cpp.O0.dll: 27 lines, 5 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
