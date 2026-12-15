@@ -1290,9 +1290,10 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
         super::pairs32::place_parameters(types, ir);
         return;
     }
-    let Some((mut params, stack_params)) = placed_parameters(types, ir) else {
+    let Some((params, stack_params)) = placed_parameters(types, ir) else {
         return;
     };
+    let mut params: Vec<Param> = params.into_iter().map(|(_, param)| param).collect();
     let integers = convention.arguments();
     let floats = convention.float_arguments();
     let recovered: rustc_hash::FxHashMap<u16, Param> = ir
@@ -1317,14 +1318,19 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
     ir.stack_params = stack_params;
 }
 
+/// The register parameters, each by its place in the declaration, and the
+/// stack ones.
+type Placed = (Vec<(usize, Param)>, Vec<vlk_types::types::StackParam>);
+
 /// Where the function's convention places the parameters of `types`: those
-/// in registers, then those on the stack. None where it is not placed
+/// in registers, each by its place in the declaration, then those on the
+/// stack. None where it is not placed
 /// parameter by parameter, as for Go's register ABI, the x86-32
 /// conventions, or a 64-bit value in two o32 registers.
 fn placed_parameters(
     types: &vlk_loader::loader::dwarf::FunctionTypes,
     ir: &FunctionIr,
-) -> Option<(Vec<Param>, Vec<vlk_types::types::StackParam>)> {
+) -> Option<Placed> {
     use vlk_types::types::{Convention, StackParam};
     let convention = ir.convention;
     if convention.go_registers() {
@@ -1437,11 +1443,14 @@ fn placed_parameters(
             }),
         };
         match register {
-            Some(register) => params.push(Param {
-                index: register,
-                name,
-                ty,
-            }),
+            Some(register) => params.push((
+                index,
+                Param {
+                    index: register,
+                    name,
+                    ty,
+                },
+            )),
             None => {
                 stack_params.push(StackParam {
                     offset: stack,
@@ -1458,12 +1467,12 @@ fn placed_parameters(
 }
 
 /// The register parameters a declaration whose every parameter has a
-/// scalar type the debug information reads places, with those types; none
-/// for any other declaration.
+/// scalar type the debug information reads places, each by its place in the
+/// declaration, with those types; none for any other declaration.
 pub(crate) fn declared_parameters(
     types: &vlk_loader::loader::dwarf::FunctionTypes,
     ir: &FunctionIr,
-) -> Vec<Param> {
+) -> Vec<(usize, Param)> {
     if super::abi::has_aggregate(types) || types.params.iter().any(|(_, ty)| ty.is_none()) {
         return Vec::new();
     }

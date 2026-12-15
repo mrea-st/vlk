@@ -368,7 +368,7 @@ fn run(
     block: &Block,
     index: &BTreeMap<u64, usize>,
     key: [u64; 3],
-    extended: &BTreeMap<u64, vlk_types::types::Extension>,
+    extended: &vlk_ir::ir::ResultExtensions,
     mut calls: Calls,
 ) -> Option<Option<usize>> {
     let mut made = 0;
@@ -408,12 +408,7 @@ fn run(
                         (register, chosen(&parts) & 0xffff_ffff)
                     })
                     .collect();
-                if let Stmt::Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                } = stmt
-                    && let Some(extension) = extended.get(target)
+                if let Some(extension) = extended.of(stmt)
                     && let Some(primary) = stmt.primary_call_output()
                     && let Some(value) = fresh.get_mut(&primary.register)
                 {

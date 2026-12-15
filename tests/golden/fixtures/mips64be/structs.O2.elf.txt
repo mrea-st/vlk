@@ -65,7 +65,7 @@ fn record_total @ 0x20230 (size 80)
     v9 = load64(((a0 + (v10 * #0x18)) + #0x8))
     v10 = (v10 + #0x1)
     v7 = ((v9 * sext32(v8)) + v7)
-    brif ne v10, sext32(a1) -> 0x20254
+    brif ne v10, a1 -> 0x20254
   blk3 @ 0x20270:
     ret v7
   blk4 @ 0x20278:

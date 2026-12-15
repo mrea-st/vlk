@@ -89,23 +89,22 @@ int64_t state_fill(struct S2 *a0, int64_t a1) {
         int64_t v3 = a1;
         struct state_fill_s1 *v4 = a0->f_0;
         uint32_t v5 = v4->f_8;
-        uint32_t v6 = 4;
         do {
             if (v5 == 0) {
                 return v3;
             }
-            uint8_t *v7 = (uint8_t *)v4->f_0;
-            int32_t v8 = a0->f_20;
-            int64_t v10 = a0->f_8;
-            v4->f_0 = (uintptr_t)(v7 + 0x1);
-            uint64_t v12 = (int64_t)(int32_t)v1 + v8;
-            *(uint8_t *)((v12 << 32 >> 32) + v10) = *v7;
+            uint8_t *v6 = (uint8_t *)v4->f_0;
+            int32_t v7 = a0->f_20;
+            int64_t v9 = a0->f_8;
+            v4->f_0 = (uintptr_t)(v6 + 0x1);
+            uint64_t v11 = (int64_t)(int32_t)v1 + v7;
+            *(uint8_t *)((v11 << 32 >> 32) + v9) = *v6;
             v4 = a0->f_0;
             v5 = (uint32_t)v4->f_8 - 1;
             v1 = (uint32_t)a0->f_1c + 1;
             v4->f_8 = v5;
             a0->f_1c = v1;
-        } while (v1 < v6);
+        } while (v1 < 4);
     }
     return 0;
 }
@@ -123,22 +122,21 @@ fn state_fill @ 0x111f4 (size 76)
     v3 = a1
     v4 = load64(v2)
     v5 = load32((v4 + #0x8))s
-    v6 = #0x4
   blk2 @ 0x11206:
     brif eq v5, #0x0 -> 0x1123e
   blk3 @ 0x11208:
-    v7 = load64(v4)
-    v8 = load32((v2 + #0x20))s
-    v10 = load64((v2 + #0x8))
-    store64((v7 + #0x1), v4)
-    v12 = (sext32(v1) + sext32(v8))
-    store8((load8(v7) & #0xffffffff), (((v12 << #0x20) >> #0x20) + v10))
+    v6 = load64(v4)
+    v7 = load32((v2 + #0x20))s
+    v9 = load64((v2 + #0x8))
+    store64((v6 + #0x1), v4)
+    v11 = (sext32(v1) + sext32(v7))
+    store8((load8(v6) & #0xffffffff), (((v11 << #0x20) >> #0x20) + v9))
     v4 = load64(v2)
     v5 = (load32((v4 + #0x8))s + #0xffffffffffffffff)
     v1 = (load32((v2 + #0x1c))s + #0x1)
     store32(v5, (v4 + #0x8))
     store32(v1, (v2 + #0x1c))
-    brif cc v1, v6 -> 0x11206
+    brif cc v1, #0x4 -> 0x11206
   blk4 @ 0x1123c:
     v3 = #0x0
   blk5 @ 0x1123e:

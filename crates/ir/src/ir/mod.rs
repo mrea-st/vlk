@@ -19,6 +19,53 @@ use vlk_types::types::{
     EntryAlignment, Extension, Member, Param, Precision, Registers, StackParam, Structure,
 };
 
+/// How calls leave the narrow integers their callees are declared to
+/// return, as the convention has the callee extend them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ResultExtensions {
+    /// By the function a call reaches directly.
+    pub callees: std::collections::BTreeMap<u64, Extension>,
+    /// By the instruction of a call through a pointer whose callee the
+    /// declaration of the pointer, or of the library function it reads,
+    /// tells.
+    pub sites: std::collections::BTreeMap<u64, Extension>,
+}
+
+impl ResultExtensions {
+    /// How `stmt`, a call, leaves its primary result.
+    #[must_use]
+    pub fn of(&self, stmt: &Stmt) -> Option<Extension> {
+        match stmt {
+            Stmt::Call {
+                target: Some(target),
+                through: None,
+                ..
+            } => self.callees.get(target).copied(),
+            Stmt::Call {
+                target: None,
+                through: Some(_),
+                at: Some(at),
+                ..
+            } => self.sites.get(at).copied(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.callees.is_empty() && self.sites.is_empty()
+    }
+
+    /// Whether any call leaves a result sign-extended.
+    #[must_use]
+    pub fn any_signed(&self) -> bool {
+        self.callees
+            .values()
+            .chain(self.sites.values())
+            .any(|extension| extension.signed)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,
@@ -1209,10 +1256,10 @@ pub struct FunctionIr {
     /// The argument registers the function's declaration gives integers
     /// narrower than them, and how the convention has the caller extend each.
     pub entry_extensions: std::collections::BTreeMap<u16, Extension>,
-    /// The functions called directly whose declarations return integers
-    /// narrower than the result register, and how the convention has them
-    /// extend the result.
-    pub result_extensions: std::collections::BTreeMap<u64, Extension>,
+    /// The calls whose callees are declared to return integers narrower
+    /// than the result register, and how the convention has them extend
+    /// the result.
+    pub result_extensions: ResultExtensions,
     /// The declarations of functions called directly or addressed, from
     /// their debug information, where every parameter and the result is an
     /// integer or a pointer passed whole as the convention orders.

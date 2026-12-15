@@ -510,3 +510,164 @@ fn a_bound_on_the_low_half_of_a_register_bounds_that_half_only() {
     let fact = ranges.eval(lhs, 0, 2).expect("a value");
     assert_eq!((fact.lo, fact.hi), (0, 0xffff_ffff));
 }
+
+const WORD: vlk_types::types::Extension = vlk_types::types::Extension {
+    bits: 32,
+    width: 64,
+    signed: true,
+};
+
+/// Every value a fact holds that an extension leaves as it is, the fact
+/// narrowed by the extension holds too.
+#[test]
+fn an_extension_keeps_the_values_it_leaves_alone() {
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..20_000 {
+        let (values, fact) = random.sample();
+        let bits = [8u8, 16, 32][(random.next() % 3) as usize];
+        let width = if bits < 32 && random.next().is_multiple_of(2) {
+            32
+        } else {
+            64
+        };
+        let extension = vlk_types::types::Extension {
+            bits,
+            width,
+            signed: random.next().is_multiple_of(2),
+        };
+        let narrowed = fact.extended(extension);
+        for value in values.iter().map(|value| extension.apply(*value)) {
+            if fact.contains(value) {
+                assert!(
+                    narrowed.contains(value),
+                    "{value:#x} {fact:?} {extension:?}"
+                );
+            }
+        }
+    }
+    // A sign-extended word known not negative is below 2^31.
+    let positive = Fact::range(1, i64::MAX as u64).unwrap();
+    assert_eq!(
+        positive.extended(WORD),
+        Fact::range(1, 0x7fff_ffff).unwrap()
+    );
+    // A zero-extended byte is a byte.
+    let byte = vlk_types::types::Extension {
+        bits: 8,
+        width: 64,
+        signed: false,
+    };
+    assert_eq!(Fact::TOP.extended(byte), Fact::range(0, 0xff).unwrap());
+    // Nothing is known of a sign-extended word that may have either sign.
+    assert_eq!(Fact::TOP.extended(WORD), Fact::TOP);
+}
+
+/// `n - 1` for an `int` argument `n` tested positive is below 2^31, so the
+/// mask that took its low word goes from a comparison with a 64-bit
+/// counter; without the fact the argument's upper bits may be anything.
+#[test]
+fn a_guarded_extended_argument_needs_no_mask() {
+    const N: u16 = 6;
+    let bound = || {
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Sub, Expr::reg(N, 64), Expr::Const(1)),
+                Expr::Const(0xffff_ffff),
+            ),
+            Expr::Const(1),
+        )
+    };
+    let make = || {
+        function(vec![
+            vec![brif(
+                Cond::Le,
+                Expr::SignExtend {
+                    value: Box::new(Expr::reg(N, 32)),
+                    width: 4,
+                },
+                Expr::Const(0),
+                0x30,
+            )],
+            vec![brif(Cond::Ne, Expr::reg(RDI, 64), bound(), 0x30)],
+            vec![ret(Expr::Const(1))],
+            vec![ret(Expr::Const(0))],
+        ])
+    };
+    let mut ir = make();
+    ir.entry_extensions = [(N, WORD)].into();
+    let changes = simplify(&mut ir);
+    assert_eq!(changes.masks, 1, "{}", ir.render());
+    let Stmt::Brif { rhs, .. } = &ir.blocks[1].stmts[0] else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(
+        *rhs,
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(BinOp::Sub, Expr::reg(N, 64), Expr::Const(1)),
+            Expr::Const(1),
+        ),
+        "{}",
+        ir.render()
+    );
+    let mut ir = make();
+    assert_eq!(simplify(&mut ir).masks, 0, "{}", ir.render());
+}
+
+/// A mask compared with a value narrower than 64 bits sets the width of
+/// the comparison, and stays.
+#[test]
+fn a_mask_that_sets_the_width_of_a_comparison_stays() {
+    // if (rdi < 8) { if (edi == (rdi & 0xffffffff) + 1) return 1; } return 0;
+    let mut ir = function(vec![
+        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
+        vec![ret(Expr::Const(0))],
+        vec![brif(
+            Cond::Eq,
+            Expr::reg(RDI, 32),
+            Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xffff_ffff)),
+                Expr::Const(1),
+            ),
+            0x40,
+        )],
+        vec![ret(Expr::Const(0))],
+        vec![ret(Expr::Const(1))],
+    ]);
+    assert_eq!(simplify(&mut ir).masks, 0, "{}", ir.render());
+    // Compared with a 64-bit value, the comparison is as wide whatever the
+    // mask's width.
+    let Stmt::Brif { lhs, .. } = &mut ir.blocks[2].stmts[0] else {
+        unreachable!()
+    };
+    *lhs = Expr::reg(RDI, 64);
+    assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
+}
+
+/// A signed test of a word's sign extension bounds the word: past
+/// `(int64_t)(int32_t)edi > 0`, `edi` is below 2^31.
+#[test]
+fn a_test_of_a_sign_extension_bounds_its_low_bits() {
+    let mut ir = function(vec![
+        vec![brif(
+            Cond::Le,
+            Expr::SignExtend {
+                value: Box::new(Expr::reg(RDI, 32)),
+                width: 4,
+            },
+            Expr::Const(0),
+            0x20,
+        )],
+        vec![ret(Expr::bin(
+            BinOp::And,
+            Expr::reg(RDI, 32),
+            Expr::Const(0x7fff_ffff),
+        ))],
+        vec![ret(Expr::Const(0))],
+    ]);
+    assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
+    assert_eq!(ir.blocks[1].stmts[0], ret(Expr::reg(RDI, 32)));
+}

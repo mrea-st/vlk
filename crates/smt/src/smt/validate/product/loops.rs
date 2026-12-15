@@ -4,7 +4,8 @@
 //! another stepped value, on either side; a definition the loop leaves
 //! alone still holds in it; and a counter that a test leaves the loop at
 //! stays below what it is tested against, and so does its start where the
-//! loop is entered.
+//! loop is entered. What a stepped value enters the loop with is what the
+//! last assignment on the one path into the loop gives it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,9 +26,10 @@ struct Side {
     defined: BTreeMap<u16, (Expr, u8)>,
     /// The two operands of each equality test in the loop.
     tests: Vec<(Expr, Expr)>,
-    /// Each register the loop steps that is assigned a constant once outside
-    /// it, by that constant.
-    starts: BTreeMap<u16, u64>,
+    /// Each register the loop steps, by what it holds as the loop is
+    /// entered, in terms of registers the loop leaves alone, and the width
+    /// assigned.
+    starts: BTreeMap<u16, (Expr, u8)>,
 }
 
 impl Side {
@@ -51,9 +53,8 @@ fn reads(expr: &Expr, found: &mut BTreeSet<u16>) {
     }
 }
 
-/// The blocks of each loop, by the start of its header: those the header
-/// reaches that reach it.
-fn loops(blocks: &[Block]) -> BTreeMap<u64, BTreeSet<usize>> {
+/// The blocks each block branches to, and those that branch to it.
+fn predecessors(blocks: &[Block]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let successors: Vec<Vec<usize>> = vlk_ir::ir::cfg::all_edges(blocks, &[])
         .into_iter()
         .map(|edges| edges.normal)
@@ -61,9 +62,18 @@ fn loops(blocks: &[Block]) -> BTreeMap<u64, BTreeSet<usize>> {
     let mut predecessors = vec![Vec::new(); successors.len()];
     for (block, next) in successors.iter().enumerate() {
         for &successor in next {
-            predecessors[successor].push(block);
+            if !predecessors[successor].contains(&block) {
+                predecessors[successor].push(block);
+            }
         }
     }
+    (successors, predecessors)
+}
+
+/// The blocks of each loop, by its header: those the header reaches that
+/// reach it.
+fn loops(blocks: &[Block]) -> BTreeMap<u64, (usize, BTreeSet<usize>)> {
+    let (successors, predecessors) = predecessors(blocks);
     let reach = |edges: &[Vec<usize>], from: usize| {
         let mut seen = BTreeSet::new();
         let mut pending = edges[from].clone();
@@ -81,7 +91,10 @@ fn loops(blocks: &[Block]) -> BTreeMap<u64, BTreeSet<usize>> {
             continue;
         }
         let behind = reach(&predecessors, header);
-        found.insert(block.start, ahead.intersection(&behind).copied().collect());
+        found.insert(
+            block.start,
+            (header, ahead.intersection(&behind).copied().collect()),
+        );
     }
     found
 }
@@ -117,7 +130,66 @@ fn step(value: &Expr, register: u16, width: u8) -> Option<u64> {
     }
 }
 
-fn side(blocks: &[Block], body: &BTreeSet<usize>) -> Side {
+/// What each of `registers` holds as the loop headed by `header` is
+/// entered, where the blocks before it form one path: the value of the last
+/// assignment to it on that path, when nothing after it changes a register
+/// the value reads, and the width assigned.
+fn entry_values(
+    blocks: &[Block],
+    header: usize,
+    body: &BTreeSet<usize>,
+    registers: &BTreeSet<u16>,
+) -> BTreeMap<u16, (Expr, u8)> {
+    let (_, predecessors) = predecessors(blocks);
+    let mut found = BTreeMap::new();
+    let mut settled = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+    let entering: Vec<usize> = predecessors[header]
+        .iter()
+        .copied()
+        .filter(|block| !body.contains(block))
+        .collect();
+    let one = |blocks: &[usize]| match blocks {
+        [block] => Some(*block),
+        _ => None,
+    };
+    // The call enters the function's first block besides its predecessors.
+    let mut next = if header == 0 { None } else { one(&entering) };
+    let mut visited = BTreeSet::new();
+    while let Some(block) = next.filter(|block| visited.insert(*block)) {
+        for stmt in blocks[block].stmts.iter().rev() {
+            let mut writes = Vec::new();
+            vlk_ir::ir::visit::for_each_write(stmt, |register| writes.push(register));
+            for &register in &writes {
+                if !registers.contains(&register) || !settled.insert(register) {
+                    continue;
+                }
+                if let Stmt::Assign { dest, value, .. } = stmt {
+                    let mut read = BTreeSet::new();
+                    reads(value, &mut read);
+                    if !vlk_ir::ir::visit::reads_memory(value)
+                        && read.is_disjoint(&changed)
+                        && !read.contains(&register)
+                    {
+                        found.insert(register, (value.clone(), dest.width));
+                    }
+                }
+            }
+            changed.extend(writes);
+        }
+        if settled.len() == registers.len() {
+            break;
+        }
+        next = if block == 0 {
+            None
+        } else {
+            one(&predecessors[block])
+        };
+    }
+    found
+}
+
+fn side(blocks: &[Block], header: usize, body: &BTreeSet<usize>) -> Side {
     let mut side = Side::default();
     let mut inside: BTreeMap<u16, Vec<&Stmt>> = BTreeMap::new();
     let mut outside: BTreeMap<u16, Vec<&Stmt>> = BTreeMap::new();
@@ -153,16 +225,17 @@ fn side(blocks: &[Block], body: &BTreeSet<usize>) -> Side {
         }
     }
     for (register, stmts) in &outside {
-        if let [Stmt::Assign { dest, value, .. }] = stmts.as_slice() {
-            if !side.written.contains(register) {
-                side.defined.insert(*register, (value.clone(), dest.width));
-            } else if let Expr::Const(start) = value
-                && side.steps.contains_key(register)
-            {
-                side.starts.insert(*register, *start);
-            }
+        if let [Stmt::Assign { dest, value, .. }] = stmts.as_slice()
+            && !side.written.contains(register)
+        {
+            side.defined.insert(*register, (value.clone(), dest.width));
         }
     }
+    let stepped = side.steps.keys().copied().collect();
+    side.starts = entry_values(blocks, header, body, &stepped)
+        .into_iter()
+        .filter(|(_, (value, _))| side.kept(value))
+        .collect();
     side
 }
 
@@ -232,11 +305,14 @@ fn below(counter: &Expr, limit: &Expr, cond: Cond) -> Expr {
 pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
     let mut found = Vec::new();
     let (old_loops, new_loops) = (loops(before), loops(after));
-    for (start, old_body) in &old_loops {
-        let Some(new_body) = new_loops.get(start) else {
+    for (start, (old_header, old_body)) in &old_loops {
+        let Some((new_header, new_body)) = new_loops.get(start) else {
             continue;
         };
-        let sides = [side(before, old_body), side(after, new_body)];
+        let sides = [
+            side(before, *old_header, old_body),
+            side(after, *new_header, new_body),
+        ];
         // Each side's expression on its own side of the pair.
         let pair = |on: usize, expr: Expr| -> Candidate {
             if on == 0 {
@@ -274,9 +350,8 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                         .collect();
                     // Where it starts, as the branches into the loop leave
                     // the limit, signed or not.
-                    if let Some(&start) = here.starts.get(index) {
-                        let start = Expr::Const(start);
-                        bounds.extend([Cond::Cc, Cond::Lt].map(|cond| below(&start, limit, cond)));
+                    if let Some((start, _)) = here.starts.get(index) {
+                        bounds.extend([Cond::Cc, Cond::Lt].map(|cond| below(start, limit, cond)));
                     }
                     for holds in bounds {
                         found.push(if on == 0 {
@@ -301,21 +376,25 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                         let Some(factor) = quotient(a_step, c_step, bits) else {
                             continue;
                         };
-                        // Where `c` starts, when it starts at a constant.
-                        let initial = match c_side.defined.get(&c) {
-                            Some((Expr::Const(initial), _)) => *initial,
-                            _ => continue,
+                        // Where `c` starts.
+                        let Some(initial) = c_side
+                            .starts
+                            .get(&c)
+                            .filter(|(_, width)| *width >= bits)
+                            .map(|(initial, _)| initial)
+                        else {
+                            continue;
                         };
                         // Where `a` starts: the same register on the other
-                        // side when that loop leaves it alone, or what it is
-                        // assigned when the loop keeps all that reads.
+                        // side when that loop leaves it alone, or what it
+                        // enters its own loop with.
                         let other = &sides[1 - a_on];
                         let mut starts: Vec<(usize, Expr)> = Vec::new();
                         if !other.written.contains(&a) {
                             starts.push((1 - a_on, Expr::reg(a, 64)));
                         }
-                        if let Some((value, _)) = a_side.defined.get(&a)
-                            && a_side.kept(value)
+                        if let Some((value, width)) = a_side.starts.get(&a)
+                            && *width >= bits
                         {
                             starts.push((a_on, value.clone()));
                         }
@@ -324,7 +403,14 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                             terms[a_on].push(Expr::reg(a, 64));
                             let negated = factor.wrapping_neg();
                             terms[c_on].push(scaled(c, negated));
-                            terms[c_on].push(Expr::Const(factor.wrapping_mul(initial)));
+                            terms[c_on].push(match initial {
+                                Expr::Const(initial) => Expr::Const(factor.wrapping_mul(*initial)),
+                                initial => Expr::Bin {
+                                    op: BinOp::Mul,
+                                    lhs: Box::new(initial.clone()),
+                                    rhs: Box::new(Expr::Const(factor)),
+                                },
+                            });
                             // `a - k*(c - initial) - b = 0`, the terms of each
                             // side summed apart: the old sum is the negated
                             // new one.
@@ -379,5 +465,121 @@ mod tests {
         assert_eq!(step(&add(Expr::reg(8, 64), 16), 7, 64), None);
         // A narrow read of a wider assignment is not a step of the whole.
         assert_eq!(step(&add(Expr::reg(7, 32), 16), 7, 64), None);
+    }
+
+    fn assign(index: u16, value: Expr) -> Stmt {
+        Stmt::Assign {
+            dest: vlk_ir::ir::RegRef { index, width: 64 },
+            value,
+            at: None,
+        }
+    }
+
+    fn plus(index: u16, constant: u64) -> Expr {
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs: Box::new(Expr::reg(index, 64)),
+            rhs: Box::new(Expr::Const(constant)),
+        }
+    }
+
+    /// `r1` counts from 0 and `r2` steps by 4 from `r5 + 8` in a loop at
+    /// 0x10 that `entry` enters; past the loop `r1` is assigned again.
+    fn counted(entry: Vec<Stmt>) -> Vec<Block> {
+        vec![
+            Block {
+                start: 0,
+                stmts: entry,
+            },
+            Block {
+                start: 0x10,
+                stmts: vec![
+                    assign(1, plus(1, 1)),
+                    assign(2, plus(2, 4)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: Expr::reg(1, 64),
+                        rhs: Expr::reg(6, 64),
+                        target: 0x10,
+                    },
+                ],
+            },
+            Block {
+                start: 0x20,
+                stmts: vec![
+                    assign(1, Expr::Const(7)),
+                    Stmt::Ret {
+                        at: None,
+                        value: Expr::reg(1, 64),
+                    },
+                ],
+            },
+        ]
+    }
+
+    #[test]
+    fn a_stepped_value_starts_with_what_the_path_into_the_loop_assigns() {
+        let blocks = counted(vec![assign(1, Expr::Const(0)), assign(2, plus(5, 8))]);
+        let body = BTreeSet::from([1]);
+        let stepped = BTreeSet::from([1, 2]);
+        assert_eq!(
+            entry_values(&blocks, 1, &body, &stepped),
+            BTreeMap::from([(1, (Expr::Const(0), 64)), (2, (plus(5, 8), 64))])
+        );
+        // A value whose reads change before the loop is not what it starts
+        // with, and nor is one the register itself feeds.
+        let blocks = counted(vec![
+            assign(1, Expr::Const(0)),
+            assign(1, plus(1, 3)),
+            assign(2, plus(5, 8)),
+            assign(5, Expr::Const(3)),
+        ]);
+        assert_eq!(entry_values(&blocks, 1, &body, &stepped), BTreeMap::new());
+    }
+
+    #[test]
+    fn a_loop_entered_from_two_places_has_no_one_start() {
+        let mut blocks = counted(vec![assign(1, Expr::Const(0))]);
+        blocks[0].stmts.push(Stmt::Brif {
+            at: None,
+            cond: Cond::Eq,
+            lhs: Expr::reg(5, 64),
+            rhs: Expr::Const(0),
+            target: 0x30,
+        });
+        blocks.insert(
+            1,
+            Block {
+                start: 0x8,
+                stmts: vec![assign(1, Expr::Const(1))],
+            },
+        );
+        blocks.push(Block {
+            start: 0x30,
+            stmts: vec![Stmt::Br {
+                at: None,
+                target: Some(0x10),
+            }],
+        });
+        let body = BTreeSet::from([2]);
+        assert_eq!(
+            entry_values(&blocks, 2, &body, &BTreeSet::from([1])),
+            BTreeMap::new()
+        );
+    }
+
+    /// The relation of two stepped values counts from where each starts,
+    /// though the counter is assigned again past the loop.
+    #[test]
+    fn stepped_values_are_related_from_their_starts() {
+        let blocks = counted(vec![assign(1, Expr::Const(0)), assign(2, plus(5, 8))]);
+        let found = candidates(&blocks, &blocks);
+        assert!(
+            found
+                .iter()
+                .any(|pair| format!("{pair:?}").contains("index: 5")),
+            "{found:#?}"
+        );
     }
 }

@@ -118,6 +118,7 @@ fn homogeneous_types(
         registers: Vec::new(),
         param_layouts: params.iter().map(|ty| Ok(scalar_layout(ty))).collect(),
         param_aggregate_sizes: vec![None; params.len()],
+        param_function_results: Vec::new(),
         params: params.into_iter().map(|ty| (None, Some(ty))).collect(),
         ret: Some(CType::Named(format!("struct {structure}"))),
         ret_aggregate_size: Some(size),

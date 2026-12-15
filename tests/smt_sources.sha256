@@ -1,6 +1,6 @@
 9fbf6437c042beacdb6262c3f77ddb8e33e170946da283858c1f354b53f68d17  crates/analysis/src/analysis/constant_data.rs	pub(super) fn fold_constant_data(
-1d93c640516a5e4b6d306628f0ca46612153cab6976beea462f8a9feb743da38  crates/analysis/src/analysis/extensions.rs	pub(crate) fn assume(
-6a91e414705e3de2e1432198ee528843d861bf8a853a47a783f04bd6eecc8936  crates/analysis/src/analysis/extensions.rs	pub(crate) fn forget(
+182e9d7010d88ec5aec605d77552087ae807e8d829252aa9e515482701511314  crates/analysis/src/analysis/extensions.rs	pub(crate) fn assume(
+1bbcae1a89645861442dc70a26be42a3800812a811e0ee49f439d471fd04e890  crates/analysis/src/analysis/extensions.rs	pub(crate) fn forget(
 ad405ad4a46cb3d3a4c9e7f771b4c4ff0ceb780d945482c6d1e6117d05fb7d18  crates/analysis/src/analysis/indirect.rs	(BinOp::And, value, Value::Const(0xffff_ffff, _))
 9acca9ccd48fe06170efc02902a71f46afb04fd56d8839adbdd12fc8f758fbe3  crates/analysis/src/analysis/indirect.rs	fn pointer_value(
 ca899db7cbd97d936fbee3391014036fdfc2f4ed7fec45a2225211030e60eb42  crates/analysis/src/analysis/pairs32.rs	fn narrow_parameter_loads(
@@ -114,8 +114,8 @@ eb836b6a1b96d38f49b393cbcedf7853f3db19311b8d21383910f116e93f9f4e  crates/analysi
 8c210c4079b0e111fda0b23a4d078f234e1b6ab0c424fef6c7f90b975b912dc9  crates/analysis/src/passes/widths.rs	pub fn narrow_extended_words(
 955b21e02db510d370206cb4160e2a30a123f15f7fa73781d4a7a8cf32e76267  crates/analysis/src/passes/widths.rs	pub fn specialize_widths(
 ac5e2dbf12c33b8b3d70642eecfbea37ba12a9d9e7e69fd82af8c9a6178e80ab  crates/analysis/src/ssa/demand.rs	fn narrow_partial_writes_unchecked(
-660ab5f731daa77dc807f12fa657262a41236d9a58114e4020331c8fd47acceb  crates/analysis/src/ssa/ranges.rs	fn rewrite(
-843da05dd590cce5d7c4a1103accff0e01313d107fdba5c69f4e70f29e992e64  crates/analysis/src/ssa/ranges.rs	fn rewrite_value(
+5a1c32c404b325b5053e61c349d45ea3a8a7aa6e37546318d0e98fb9ccc784d7  crates/analysis/src/ssa/ranges.rs	fn rewrite(
+cb030b20ad9b8b19fec0984ab64b0de1fe644a2096a9c3788f9850b0665088d9  crates/analysis/src/ssa/ranges.rs	fn rewrite_value(
 a093453c920daad48cff954dbdb565f14d85820762d5b31ce9c17bbe5ea4d6a0  crates/analysis/src/ssa/ranges.rs	fn terminate(
 a27614e82b5c798e994391b47a3a2251abc590c0b5a8792f847dc61fe2d6e28c  crates/analysis/src/ssa/sccp.rs	fn substitute(
 800ac8000416ca097ba1255cc1cfd9cd68978facd02c897910b16836e73d2a1a  crates/analysis/src/ssa/sccp.rs	pub fn propagate(

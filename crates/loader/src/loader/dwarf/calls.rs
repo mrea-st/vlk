@@ -314,6 +314,7 @@ fn call_function_types(
     };
     Ok(FunctionTypes {
         globals: Vec::new(),
+        param_function_results: Vec::new(),
         params,
         ret,
         ret_aggregate_size,

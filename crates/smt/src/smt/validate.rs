@@ -1529,7 +1529,7 @@ mod tests {
                 entry_pairs: BTreeMap::new(),
                 entry_halves: BTreeMap::new(),
                 entry_extensions: BTreeMap::new(),
-                result_extensions: BTreeMap::new(),
+                result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,

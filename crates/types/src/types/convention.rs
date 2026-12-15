@@ -96,65 +96,84 @@ pub struct EntryAlignment {
 }
 
 /// How a register holds an integer narrower than itself: its low `bits`,
-/// and above them copies of the top one of those when `signed`, else zeros.
+/// and up to bit `width` copies of the top one of those when `signed`, else
+/// zeros. The bits above `width`, if any, are not known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Extension {
     pub bits: u8,
+    pub width: u8,
     pub signed: bool,
 }
 
 impl Extension {
-    /// `value` with the bits above the low `bits` set as the extension sets them.
+    /// `value` with the bits from `bits` up to `width` set as the extension
+    /// sets them, and those above left as they are.
     #[must_use]
     pub fn apply(self, value: u64) -> u64 {
         let unused = 64 - u32::from(self.bits);
-        if self.signed {
+        let extended = if self.signed {
             (((value << unused) as i64) >> unused) as u64
         } else {
             (value << unused) >> unused
-        }
+        };
+        let field = u64::MAX >> (64 - u32::from(self.width));
+        (value & !field) | (extended & field)
     }
 }
 
 impl Convention {
-    /// How a register that passes an argument or returns a result of type
-    /// `ty` holds it, where the processor-specific ABI fixes the bits above
-    /// the type's: the caller extends each argument and the callee its
-    /// result.
+    /// How a register that passes an argument of type `ty` holds it, where
+    /// the processor-specific ABI has the caller fix the bits above the
+    /// type's. `format` tells Apple's `AArch64` ABI, which Mach-O files
+    /// follow, from the standard one.
     ///
-    /// - RISC-V LP64 widens a type narrower than 32 bits by its own
-    ///   signedness to 32 bits, then sign-extends every 32-bit value to 64,
-    ///   `unsigned int` too.
+    /// - RISC-V widens a type narrower than 32 bits by its own signedness to
+    ///   32 bits, then sign-extends every 32-bit value to the register's
+    ///   width, `unsigned int` too (LP64 and ILP32).
     /// - MIPS n64 keeps every 32-bit value sign-extended, `unsigned int` too,
-    ///   and extends narrower types by their own signedness.
-    /// - PowerPC ELF v2 extends every integer narrower than 64 bits by its
-    ///   own signedness.
+    ///   and extends narrower types by their own signedness; o32 promotes
+    ///   bytes and halfwords to words.
+    /// - PowerPC extends every integer narrower than its register by its
+    ///   own signedness (ELF v2 and the 32-bit System V supplement).
+    /// - The 32-bit Arm ABI extends an integer narrower than a word to a word.
+    /// - Apple's `AArch64` ABI has the caller extend an argument narrower
+    ///   than 32 bits to 32 bits, and leaves the bits above undefined.
     ///
     /// None where the ABI leaves those bits undefined: x86-64, under System V
-    /// and Win64, and `AArch64`; and for Go's conventions and system calls.
-    /// The 32-bit conventions widen types narrower than 32 bits to their
-    /// 32-bit registers, which vlk does not take from them.
+    /// and Win64, the standard `AArch64` ABI, and the i386 System V ABI; and
+    /// for Go's conventions and system calls.
     #[must_use]
-    pub fn extension(self, ty: &super::CType) -> Option<Extension> {
-        let (bits, signed) = ty.integer()?;
-        // A plain `char` is as signed as the ABI makes it, which its name
-        // does not tell.
-        let plain_char = matches!(
-            ty,
-            super::CType::Named(name)
-                if name.split_whitespace().filter(|word| !matches!(*word, "const" | "volatile")).eq(["char"])
-        );
-        let signed = match self {
-            Self::N64 if plain_char => true,
-            Self::Lp64 | Self::Elfv2 if plain_char => false,
-            Self::Lp64 | Self::N64 if bits == 32 => true,
-            Self::Lp64 | Self::N64 | Self::Elfv2 => signed,
-            _ => return None,
+    pub fn argument_extension(
+        self,
+        ty: &super::CType,
+        format: vlk_base::target::Format,
+    ) -> Option<Extension> {
+        match self {
+            Self::Aapcs64 if format == vlk_base::target::Format::MachO => extended(ty, 32, true),
+            Self::O32 => extended(ty, 32, true),
+            _ => self.result_extension(ty),
+        }
+    }
+
+    /// How a register that returns a result of type `ty` holds it, where the
+    /// processor-specific ABI has the callee fix the bits above the type's:
+    /// as the first argument of that type for RISC-V, MIPS n64, the 32-bit
+    /// Arm ABI and PowerPC. MIPS o32 and Apple's `AArch64` ABI say nothing of
+    /// the bits a narrow result leaves.
+    #[must_use]
+    pub fn result_extension(self, ty: &super::CType) -> Option<Extension> {
+        // RISC-V and MIPS n64 sign-extend a 32-bit value whatever its type.
+        let word_signed = |extension: Extension| Extension {
+            signed: extension.signed || extension.bits == 32,
+            ..extension
         };
-        (bits < 64).then_some(Extension {
-            bits: u8::try_from(bits).ok()?,
-            signed,
-        })
+        match self {
+            Self::Lp64 => extended(ty, 64, false).map(word_signed),
+            Self::N64 => extended(ty, 64, true).map(word_signed),
+            Self::Elfv2 => extended(ty, 64, false),
+            Self::Ilp32 | Self::PowerPc | Self::Aapcs32 => extended(ty, 32, false),
+            _ => None,
+        }
     }
 
     /// The processor-specific ABIs align the stack before the call, so on x86-64 the return
@@ -740,18 +759,51 @@ impl CallKind {
     }
 }
 
+/// How a register `width` bits wide holds an integer of type `ty` narrower
+/// than itself, extended by the type's own signedness; a plain `char` is
+/// signed where `signed_char` says.
+fn extended(ty: &super::CType, width: u8, signed_char: bool) -> Option<Extension> {
+    let (bits, signed) = ty.integer()?;
+    // A plain `char` is as signed as the ABI makes it, which its name does
+    // not tell.
+    let plain_char = matches!(
+        ty,
+        super::CType::Named(name)
+            if name.split_whitespace().filter(|word| !matches!(*word, "const" | "volatile")).eq(["char"])
+    );
+    let bits = u8::try_from(bits).ok().filter(|bits| *bits < width)?;
+    Some(Extension {
+        bits,
+        width,
+        signed: if plain_char { signed_char } else { signed },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CallKind, Convention, Extension};
     use crate::types::CType;
-    use vlk_base::target::Isa;
+    use vlk_base::target::{Format, Isa};
 
     fn named(name: &str) -> CType {
         CType::Named(name.to_owned())
     }
 
-    fn extended(bits: u8, signed: bool) -> Option<Extension> {
-        Some(Extension { bits, signed })
+    fn extended(bits: u8, width: u8, signed: bool) -> Option<Extension> {
+        Some(Extension {
+            bits,
+            width,
+            signed,
+        })
+    }
+
+    /// The extension of an argument of type `ty` and of a result of it.
+    fn both(convention: Convention, ty: &str) -> (Option<Extension>, Option<Extension>) {
+        let ty = named(ty);
+        (
+            convention.argument_extension(&ty, Format::Elf),
+            convention.result_extension(&ty),
+        )
     }
 
     #[test]
@@ -764,44 +816,119 @@ mod tests {
                 CType::int(4, false),
                 CType::I32,
             ] {
-                assert_eq!(convention.extension(&ty), extended(32, true), "{ty:?}");
+                assert_eq!(
+                    convention.argument_extension(&ty, Format::Elf),
+                    extended(32, 64, true),
+                    "{ty:?}"
+                );
+                assert_eq!(
+                    convention.result_extension(&ty),
+                    extended(32, 64, true),
+                    "{ty:?}"
+                );
             }
-            assert_eq!(
-                convention.extension(&named("unsigned short")),
-                extended(16, false)
-            );
-            assert_eq!(convention.extension(&named("short")), extended(16, true));
-            assert_eq!(
-                convention.extension(&named("unsigned char")),
-                extended(8, false)
-            );
-            assert_eq!(
-                convention.extension(&named("signed char")),
-                extended(8, true)
-            );
-            assert_eq!(convention.extension(&named("_Bool")), extended(8, false));
+            for (ty, bits, signed) in [
+                ("unsigned short", 16, false),
+                ("short", 16, true),
+                ("unsigned char", 8, false),
+                ("signed char", 8, true),
+                ("_Bool", 8, false),
+            ] {
+                let expected = extended(bits, 64, signed);
+                assert_eq!(both(convention, ty), (expected, expected), "{ty}");
+            }
         }
     }
 
     #[test]
     fn power_elf_v2_extends_by_the_type_s_own_signedness() {
-        let elfv2 = Convention::Elfv2;
-        assert_eq!(elfv2.extension(&named("int")), extended(32, true));
-        assert_eq!(elfv2.extension(&named("unsigned int")), extended(32, false));
-        assert_eq!(elfv2.extension(&named("const short")), extended(16, true));
-        assert_eq!(elfv2.extension(&named("uint8_t")), extended(8, false));
+        for (ty, bits, signed) in [
+            ("int", 32, true),
+            ("unsigned int", 32, false),
+            ("const short", 16, true),
+            ("uint8_t", 8, false),
+        ] {
+            let expected = extended(bits, 64, signed);
+            assert_eq!(both(Convention::Elfv2, ty), (expected, expected), "{ty}");
+        }
+    }
+
+    /// The 32-bit Arm, RISC-V and PowerPC ABIs extend a narrow argument and
+    /// result to the word by the type's signedness; a word is the register.
+    #[test]
+    fn the_32_bit_abis_extend_bytes_and_halfwords_both_ways() {
+        for convention in [Convention::Aapcs32, Convention::Ilp32, Convention::PowerPc] {
+            for (ty, bits, signed) in [
+                ("short", 16, true),
+                ("unsigned short", 16, false),
+                ("signed char", 8, true),
+                ("uint8_t", 8, false),
+                ("_Bool", 8, false),
+            ] {
+                let expected = extended(bits, 32, signed);
+                assert_eq!(both(convention, ty), (expected, expected), "{ty}");
+            }
+            for ty in ["int", "unsigned int", "long", "long long"] {
+                assert_eq!(both(convention, ty), (None, None), "{convention:?} {ty}");
+            }
+        }
+    }
+
+    /// The o32 supplement has the caller promote bytes and halfwords, and
+    /// says nothing of the bits above a narrow result.
+    #[test]
+    fn mips_o32_extends_narrow_arguments_alone() {
+        assert_eq!(
+            both(Convention::O32, "short"),
+            (extended(16, 32, true), None)
+        );
+        assert_eq!(
+            both(Convention::O32, "unsigned char"),
+            (extended(8, 32, false), None)
+        );
+        assert_eq!(both(Convention::O32, "int"), (None, None));
+    }
+
+    /// Apple's `AArch64` ABI has the caller extend an argument narrower than
+    /// 32 bits to 32 bits; the bits above, and a result's, stay undefined,
+    /// as everything does under the standard ABI.
+    #[test]
+    fn apple_aarch64_extends_narrow_arguments_to_32_bits() {
+        let apple = |ty: &str| Convention::Aapcs64.argument_extension(&named(ty), Format::MachO);
+        assert_eq!(apple("short"), extended(16, 32, true));
+        assert_eq!(apple("unsigned short"), extended(16, 32, false));
+        assert_eq!(apple("bool"), extended(8, 32, false));
+        assert_eq!(apple("int"), None);
+        assert_eq!(apple("unsigned int"), None);
+        assert_eq!(Convention::Aapcs64.result_extension(&named("short")), None);
+        assert_eq!(both(Convention::Aapcs64, "short"), (None, None));
     }
 
     #[test]
     fn a_plain_char_is_as_signed_as_the_abi_makes_it() {
-        assert_eq!(Convention::N64.extension(&named("char")), extended(8, true));
+        for (convention, signed) in [
+            (Convention::N64, true),
+            (Convention::O32, true),
+            (Convention::Lp64, false),
+            (Convention::Ilp32, false),
+            (Convention::Elfv2, false),
+            (Convention::PowerPc, false),
+            (Convention::Aapcs32, false),
+        ] {
+            let width = if convention.splits_wide_arguments() {
+                32
+            } else {
+                64
+            };
+            assert_eq!(
+                convention.argument_extension(&named("const char"), Format::Elf),
+                extended(8, width, signed),
+                "{convention:?}"
+            );
+        }
         assert_eq!(
-            Convention::Lp64.extension(&named("const char")),
-            extended(8, false)
-        );
-        assert_eq!(
-            Convention::Elfv2.extension(&named("char")),
-            extended(8, false)
+            Convention::Aapcs64.argument_extension(&named("char"), Format::MachO),
+            extended(8, 32, true)
         );
     }
 
@@ -820,7 +947,12 @@ mod tests {
                 named("struct pair"),
                 CType::Void,
             ] {
-                assert_eq!(convention.extension(&ty), None, "{convention:?} {ty:?}");
+                assert_eq!(
+                    convention.argument_extension(&ty, Format::Elf),
+                    None,
+                    "{convention:?} {ty:?}"
+                );
+                assert_eq!(convention.result_extension(&ty), None, "{ty:?}");
             }
         }
         for convention in [
@@ -832,15 +964,16 @@ mod tests {
             Convention::SyscallRiscv,
             Convention::SyscallMips64,
             Convention::SyscallPowerPc64,
+            Convention::SyscallArm,
+            Convention::SyscallMips,
+            Convention::SyscallPowerPc,
             Convention::Wasm,
-            Convention::Aapcs32,
-            Convention::Ilp32,
-            Convention::O32,
-            Convention::PowerPc,
             Convention::Cdecl,
+            Convention::Stdcall,
+            Convention::Fastcall,
         ] {
-            for ty in [named("int"), named("unsigned char"), named("short")] {
-                assert_eq!(convention.extension(&ty), None, "{convention:?} {ty:?}");
+            for ty in ["int", "unsigned char", "short"] {
+                assert_eq!(both(convention, ty), (None, None), "{convention:?} {ty}");
             }
         }
     }
@@ -849,20 +982,41 @@ mod tests {
     fn an_extension_repeats_the_top_bit_or_clears_the_bits_above() {
         let word = Extension {
             bits: 32,
+            width: 64,
             signed: true,
         };
         assert_eq!(word.apply(0x1234_5678_8000_0000), 0xffff_ffff_8000_0000);
         assert_eq!(word.apply(0xffff_ffff_7fff_ffff), 0x7fff_ffff);
         let byte = Extension {
             bits: 8,
+            width: 64,
             signed: false,
         };
         assert_eq!(byte.apply(0xffff_ffff_ffff_ff80), 0x80);
         let half = Extension {
             bits: 16,
+            width: 64,
             signed: true,
         };
         assert_eq!(half.apply(0x8000), 0xffff_ffff_ffff_8000);
+    }
+
+    /// An extension to 32 bits leaves the bits above as they were.
+    #[test]
+    fn an_extension_to_a_word_keeps_the_bits_above_it() {
+        let half = Extension {
+            bits: 16,
+            width: 32,
+            signed: true,
+        };
+        assert_eq!(half.apply(0x1234_5678_0000_8000), 0x1234_5678_ffff_8000);
+        assert_eq!(half.apply(0x0000_0000_ffff_7fff), 0x7fff);
+        let byte = Extension {
+            bits: 8,
+            width: 32,
+            signed: false,
+        };
+        assert_eq!(byte.apply(0xffff_ffff_ffff_ff80), 0xffff_ffff_0000_0080);
     }
 
     #[test]

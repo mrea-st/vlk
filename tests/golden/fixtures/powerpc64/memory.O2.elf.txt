@@ -38,9 +38,8 @@ uint64_t sub_100104b4();
 void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
     if (n != 0) {
         uint64_t v3 = (uintptr_t)src - (uintptr_t)dst;
-        uint64_t v4 = -128;
         uint64_t v5 = 0;
-        if (n >= 8 && v3 <= v4) {
+        if (n >= 8 && v3 <= -128) {
             if (n >= 128) {
                 v5 = n & 0xffffffffffffff80;
                 uint64_t v11 = ((v5 - 0x80) >> 7) + 1;
@@ -155,11 +154,10 @@ fn copy_bytes @ 0x10010290 (size 460)
     ret #0x0
   blk2 @ 0x10010298:
     v3 = (r4 - r3)
-    v4 = #0xffffffffffffff80
     v5 = #0x0
     brif ne select cc r5, #0x8 ? #0x1, #0x0, #0x0 -> 0x10010398
   blk3 @ 0x100102b4:
-    brif ne select hi v3, v4 ? #0x1, #0x0, #0x0 -> 0x10010398
+    brif ne select hi v3, #0xffffffffffffff80 ? #0x1, #0x0, #0x0 -> 0x10010398
   blk4 @ 0x100102bc:
     brif ne select cc r5, #0x80 ? #0x1, #0x0, #0x0 -> 0x10010360
   blk5 @ 0x100102c4:

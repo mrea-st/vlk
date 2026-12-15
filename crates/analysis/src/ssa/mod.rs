@@ -117,6 +117,29 @@ impl Builder {
     }
 }
 
+/// The values of `ssa` the ABI extends from their low bits: each argument
+/// the declaration makes a narrow integer as the function enters, and the
+/// result of each call whose callee is declared to return one.
+#[must_use]
+pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension> {
+    let ir = &ssa.ir;
+    let mut extended: FxHashMap<u16, vlk_types::types::Extension> = ir
+        .entry_extensions
+        .iter()
+        .filter_map(|(register, extension)| Some((*ssa.entry.get(register)?, *extension)))
+        .collect();
+    if !ir.result_extensions.is_empty() {
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            if let Some(extension) = ir.result_extensions.of(stmt)
+                && let Some(output) = stmt.primary_call_output()
+            {
+                extended.insert(output.dest.index, extension);
+            }
+        }
+    }
+    extended
+}
+
 /// Puts the function into SSA form, or None when it has more definitions
 /// than value indices.
 ///

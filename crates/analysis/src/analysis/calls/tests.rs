@@ -716,6 +716,7 @@ mod declarations {
             globals: Vec::new(),
             locals: Vec::new(),
             registers: Vec::new(),
+            param_function_results: Vec::new(),
             params: vec![(Some("value".to_owned()), Some(ty.clone()))],
             ret: Some(ty.clone()),
             ret_aggregate_size: aggregate.then_some(8),

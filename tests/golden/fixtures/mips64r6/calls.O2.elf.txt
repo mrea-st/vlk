@@ -279,7 +279,7 @@ int sum_varargs(int count, ...) {
         uint32_t v6 = va_arg(varargs, int);
         ++v8;
         v5 += v6;
-    } while (v8 != (uint64_t)((int32_t)((uint32_t)count - 1) & 0xffffffff) + 1);
+    } while (v8 != count);
     { uint64_t variadic_result = v5; va_end(varargs); return variadic_result; }
 }
 -- signature
@@ -307,7 +307,7 @@ fn sum_varargs @ 0x20448 (size 116)
     v6 = load32((v1 + (v8 << #0x3)))s
     v8 = (v8 + #0x1)
     v5 = (v5 + v6)
-    brif ne v8, ((sext32((a0 - #0x1)) & #0xffffffff) + #0x1) -> 0x20494
+    brif ne v8, a0 -> 0x20494
   blk3 @ 0x204a8:
     br 0x204b0
   blk4 @ 0x204ac:

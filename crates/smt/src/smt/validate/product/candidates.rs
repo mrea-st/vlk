@@ -105,17 +105,28 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
     // function leaves it alone.
     for (&index, extension) in &application.entry_extensions {
         let low = Expr::reg(index, extension.bits);
-        let extended = if extension.signed {
+        let extended = if !extension.signed {
+            low
+        } else if extension.width == 64 {
             Expr::SignExtend {
                 value: Box::new(low),
                 width: extension.bits / 8,
             }
         } else {
-            low
+            Expr::Bin {
+                op: vlk_ir::ir::BinOp::And,
+                lhs: Box::new(Expr::SignExtend {
+                    value: Box::new(low),
+                    width: extension.bits / 8,
+                }),
+                rhs: Box::new(Expr::Const(vlk_ir::ir::semantics::mask(u32::from(
+                    extension.width,
+                )))),
+            }
         };
         let difference = Expr::Bin {
             op: vlk_ir::ir::BinOp::Sub,
-            lhs: Box::new(Expr::reg(index, 64)),
+            lhs: Box::new(Expr::reg(index, extension.width)),
             rhs: Box::new(extended),
         };
         found.push((difference.clone(), Expr::Const(0)));

@@ -666,7 +666,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         blocks,
     };
     ir.entry_extensions = super::extensions::entry(image, &ir);
-    ir.result_extensions = super::extensions::results(image, &ir.blocks);
+    ir.result_extensions = super::extensions::results(image, &ir);
     add_indirect_result_parameter(&mut ir);
     go_types::apply_runtime_signature(&mut ir, image);
     // Its callers take what a runtime function returns from its known

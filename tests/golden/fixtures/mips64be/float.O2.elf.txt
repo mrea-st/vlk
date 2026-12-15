@@ -44,7 +44,7 @@ fn average @ 0x20210 (size 64)
   blk0 @ 0x20210:
     brif le a1, #0x0 -> 0x20248
   blk1 @ 0x20218:
-    v1 = (a0 + (sext32(a1) << #0x3))
+    v1 = (a0 + (a1 << #0x3))
     v2 = #0x0
   blk2 @ 0x20228:
     v3 = load64(a0)

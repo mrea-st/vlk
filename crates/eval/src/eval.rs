@@ -70,8 +70,10 @@ enum Flow {
 }
 
 /// No call's result is known to be extended.
-static NO_EXTENSIONS: std::collections::BTreeMap<u64, vlk_types::types::Extension> =
-    std::collections::BTreeMap::new();
+static NO_EXTENSIONS: vlk_ir::ir::ResultExtensions = vlk_ir::ir::ResultExtensions {
+    callees: std::collections::BTreeMap::new(),
+    sites: std::collections::BTreeMap::new(),
+};
 
 struct Machine<'a> {
     strict_memory: Option<crate::emulation::Memory<'a>>,
@@ -85,7 +87,7 @@ struct Machine<'a> {
     calls: Vec<Call>,
     blocks: &'a [Block],
     block_indices_by_address: FxHashMap<u64, usize>,
-    result_extensions: &'a std::collections::BTreeMap<u64, vlk_types::types::Extension>,
+    result_extensions: &'a vlk_ir::ir::ResultExtensions,
 }
 
 /// Supplies raw instruction outputs in their declared order. For `WriteFlags`,
@@ -665,18 +667,11 @@ impl Machine<'_> {
                             .collect();
                         // A callee declared to return a narrow integer
                         // extends it.
-                        let extension = match stmt {
-                            Stmt::Call {
-                                target: Some(callee),
-                                through: None,
-                                ..
-                            } => self
-                                .result_extensions
-                                .get(callee)
-                                .zip(stmt.primary_call_output())
-                                .map(|(extension, primary)| (primary.register, *extension)),
-                            _ => None,
-                        };
+                        let extension = self
+                            .result_extensions
+                            .of(stmt)
+                            .zip(stmt.primary_call_output())
+                            .map(|(extension, primary)| (primary.register, extension));
                         let values: Vec<_> = outputs
                             .iter()
                             .map(|output| {
@@ -834,6 +829,7 @@ mod tests {
 
     const WORD: Extension = Extension {
         bits: 32,
+        width: 64,
         signed: true,
     };
 
@@ -903,7 +899,7 @@ mod tests {
             vlk_base::target::Isa::RiscV64,
             vec![call(0x2000), ret.clone()],
         );
-        ir.result_extensions = [(0x2000, WORD)].into();
+        ir.result_extensions.callees = [(0x2000, WORD)].into();
         assert!(extended(returned(&ir, &[])));
         ir.blocks[0].stmts = vec![call(0x3000), ret];
         assert!(!extended(returned(&ir, &[])));

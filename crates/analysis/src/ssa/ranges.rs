@@ -146,6 +146,34 @@ impl Fact {
         })
     }
 
+    /// The values of `self` that hold their low bits as `extension` says.
+    /// The signed ones lie in two runs of unsigned values, at either end of
+    /// the extension's width; the known bits or bounds of `self` that pick
+    /// one run bound the value to it.
+    #[must_use]
+    pub fn extended(self, extension: vlk_types::types::Extension) -> Fact {
+        let (bits, width) = (u32::from(extension.bits), u32::from(extension.width));
+        let field = mask(width);
+        let above = mask(width) & !mask(bits);
+        let within = if self.hi <= field {
+            let half = mask(bits - 1);
+            if !extension.signed {
+                Fact::range(0, mask(bits))
+            } else if self.hi <= field >> 1 {
+                Fact::range(0, half)
+            } else if self.lo > field >> 1 {
+                Fact::range(field - half, field)
+            } else {
+                None
+            }
+        } else if !extension.signed {
+            Fact::bits(above, 0)
+        } else {
+            None
+        };
+        within.and_then(|known| self.meet(known)).unwrap_or(self)
+    }
+
     #[must_use]
     pub fn sign_extend(self, bits: u32) -> Fact {
         let low = self.truncate(bits);
@@ -658,6 +686,8 @@ pub struct Ranges<'a> {
     definitions: FxHashMap<u16, (&'a Expr, u32)>,
     /// The blocks entered by one edge only whose branch narrows each value.
     guards: FxHashMap<u16, Vec<usize>>,
+    /// The values the ABI extends from their low bits.
+    extensions: FxHashMap<u16, vlk_types::types::Extension>,
     /// Entry and exit times of each block in a walk of the dominator tree.
     order: Vec<Option<(usize, usize)>>,
     changes: FxHashMap<u16, u8>,
@@ -697,6 +727,8 @@ impl<'a> Ranges<'a> {
         let Some(fact) = self.fact(value) else {
             return None;
         };
+        let extension = self.extensions.get(&value).copied();
+        let fact = extension.map_or(fact, |extension| fact.extended(extension));
         let mut fact = fact.truncate(bits);
         if depth == 0 {
             return Some(fact);
@@ -710,11 +742,31 @@ impl<'a> Ranges<'a> {
                 return None;
             };
             for (low, constraint) in constraints {
+                // A value the ABI extends is the extension of any of its
+                // low bits that cover the extended ones.
+                let (low, constraint) = match extension {
+                    Some(extension)
+                        if (u32::from(extension.bits)..=u32::from(extension.width))
+                            .contains(&low) =>
+                    {
+                        let wide = if extension.signed {
+                            constraint.sign_extend(low)
+                        } else {
+                            constraint.truncate(low)
+                        };
+                        let width = u32::from(extension.width);
+                        (width, wide.truncate(width))
+                    }
+                    _ => (low, constraint),
+                };
                 let Some(narrowed) = constrained(fact, bits, low, constraint) else {
                     return None;
                 };
                 fact = narrowed;
             }
+        }
+        if let Some(extension) = extension.filter(|_| bits >= 64) {
+            fact = fact.extended(extension);
         }
         Some(fact)
     }
@@ -891,6 +943,36 @@ impl<'a> Ranges<'a> {
                     };
                 }
             }
+            Expr::SignExtend {
+                value: inner,
+                width,
+            } => {
+                let low = u32::from(*width) * 8;
+                let constraint = if bits <= low {
+                    constraint.truncate(bits)
+                } else if bits < 64 {
+                    constraint.truncate(low)
+                } else {
+                    // The extensions of values at most `half - 1` are those
+                    // values; of the others, the values with the bits above
+                    // set.
+                    let half = 1u64 << (low - 1);
+                    let positive = constraint.meet(Fact::range(0, half - 1)?);
+                    let negative = constraint
+                        .meet(Fact::range(half.wrapping_neg(), u64::MAX)?)
+                        .map(|fact| fact.truncate(low));
+                    match (positive, negative) {
+                        (Some(a), Some(b)) => a.join(b),
+                        (Some(one), None) | (None, Some(one)) => one,
+                        (None, None) => return None,
+                    }
+                };
+                let Some(()) =
+                    self.constrain(inner, bits.min(low), constraint, value, definitions, out)
+                else {
+                    return None;
+                };
+            }
             _ => {}
         }
         Some(())
@@ -912,6 +994,9 @@ impl<'a> Ranges<'a> {
                 rhs,
             } if matches!(rhs.as_ref(), Expr::Const(_)) => {
                 self.collect_constraint_values(lhs, definitions, out);
+            }
+            Expr::SignExtend { value, .. } => {
+                self.collect_constraint_values(value, definitions, out);
             }
             _ => {}
         }
@@ -1153,6 +1238,7 @@ impl<'a> Ranges<'a> {
             pads,
             definitions,
             guards: FxHashMap::default(),
+            extensions: super::extended_values(ssa),
             order,
             changes: FxHashMap::default(),
             told: std::cell::RefCell::new(FxHashMap::default()),
@@ -1307,8 +1393,7 @@ fn drop_unreachable(ir: &mut FunctionIr) {
 fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Changes) {
     match stmt {
         Stmt::Brif { cond, lhs, rhs, .. } => {
-            rewrite(lhs, ranges, block, true, changes);
-            rewrite(rhs, ranges, block, true, changes);
+            rewrite_compared(lhs, rhs, ranges, block, changes);
             // A value that is one or zero is above zero when it is not
             // zero: the outcome of a comparison, tested as a signed number.
             let truth = || {
@@ -1330,10 +1415,46 @@ fn rewrite_stmt(stmt: &mut Stmt, ranges: &Ranges, block: usize, changes: &mut Ch
         }
         other => {
             for expr in other.operands_mut() {
-                rewrite(expr, ranges, block, false, changes);
+                rewrite(expr, ranges, block, Width::Typed, changes);
             }
         }
     }
+}
+
+/// How much the width of an expression being rewritten matters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Width {
+    /// An enclosing operation takes its width from it.
+    Kept,
+    /// The value's type is read from it, though no operation takes it.
+    Typed,
+    /// Nothing reads it: it is compared with, or a part of what is
+    /// compared with, a 64-bit operand, so the comparison is 64 bits wide
+    /// whatever its width.
+    Free,
+}
+
+/// Rewrites the two operands of a comparison, which is as wide as the
+/// wider of them: each one compared with a 64-bit operand may change its
+/// width, the second only if the first kept 64 bits.
+fn rewrite_compared(
+    lhs: &mut Expr,
+    rhs: &mut Expr,
+    ranges: &Ranges,
+    block: usize,
+    changes: &mut Changes,
+) {
+    let against = |other: &Expr| {
+        if width(other) >= 64 {
+            Width::Free
+        } else {
+            Width::Kept
+        }
+    };
+    let first = against(rhs);
+    rewrite(lhs, ranges, block, first, changes);
+    let second = against(lhs);
+    rewrite(rhs, ranges, block, second, changes);
 }
 
 /// Rewrites what a variable is assigned or the function returns, keeping
@@ -1351,7 +1472,7 @@ fn rewrite_value(value: &mut Expr, ranges: &Ranges, block: usize, changes: &mut 
             lhs,
             rhs,
         } if matches!(rhs.as_ref(), Expr::Const(0xff | 0xffff | 0xffff_ffff)) => {
-            rewrite(lhs, ranges, block, false, changes);
+            rewrite(lhs, ranges, block, Width::Typed, changes);
         }
         Expr::Bin {
             op: BinOp::Or,
@@ -1363,7 +1484,7 @@ fn rewrite_value(value: &mut Expr, ranges: &Ranges, block: usize, changes: &mut 
             lhs,
             rhs,
         } if kept(rhs) => rewrite_value(lhs, ranges, block, changes),
-        other => rewrite(other, ranges, block, false, changes),
+        other => rewrite(other, ranges, block, Width::Typed, changes),
     }
 }
 
@@ -1459,10 +1580,13 @@ fn terminate(
     }
 }
 
-/// Rewrites one expression; `sensitive` where an enclosing operation takes
-/// its width from this one.
-fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, sensitive: bool, changes: &mut Changes) {
+/// Rewrites one expression, keeping its width as `context` asks.
+fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, changes: &mut Changes) {
     let outer = width(expr);
+    let sensitive = context == Width::Kept;
+    // What a part of the expression keeps: its width where `kept`, else
+    // what the expression keeps.
+    let part = |kept: bool| if kept { Width::Kept } else { context };
     match expr {
         Expr::Reg { index, width } => {
             if !sensitive
@@ -1476,9 +1600,9 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, sensitive: bool, chan
             }
         }
         Expr::Const(_) => {}
-        Expr::Load { addr, .. } => rewrite(addr, ranges, block, false, changes),
+        Expr::Load { addr, .. } => rewrite(addr, ranges, block, Width::Typed, changes),
         Expr::SignExtend { value, width } => {
-            rewrite(value, ranges, block, false, changes);
+            rewrite(value, ranges, block, Width::Typed, changes);
             let bits = u32::from(*width) * 8;
             if bits < 64
                 && vlk_ir::ir::semantics::width(value) == 64
@@ -1498,15 +1622,15 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, sensitive: bool, chan
                 lhs,
                 ranges,
                 block,
-                signed || (sensitive && !low_mask),
+                part(signed || (sensitive && !low_mask)),
                 changes,
             );
-            rewrite(rhs, ranges, block, signed || sensitive, changes);
+            rewrite(rhs, ranges, block, part(signed || sensitive), changes);
             if *op == BinOp::And
                 && let Expr::Const(kept) = rhs.as_ref()
                 && let Some(fact) = ranges.eval(lhs, block, MAX_GUARD_DEPTH)
             {
-                if fact.possible() & !kept == 0 && width(lhs) == outer {
+                if fact.possible() & !kept == 0 && (width(lhs) == outer || context == Width::Free) {
                     *expr = (**lhs).clone();
                     changes.masks += 1;
                     return;
@@ -1528,10 +1652,9 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, sensitive: bool, chan
             then,
             els,
         } => {
-            rewrite(lhs, ranges, block, true, changes);
-            rewrite(rhs, ranges, block, true, changes);
-            rewrite(then, ranges, block, sensitive, changes);
-            rewrite(els, ranges, block, sensitive, changes);
+            rewrite_compared(lhs, rhs, ranges, block, changes);
+            rewrite(then, ranges, block, context, changes);
+            rewrite(els, ranges, block, context, changes);
             // A choice the facts decide is the value chosen, as a branch
             // they decide is a jump.
             if let (Some(a), Some(b)) = (
@@ -1546,7 +1669,7 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, sensitive: bool, chan
         }
         Expr::Apply { args, .. } => {
             for arg in args {
-                rewrite(arg, ranges, block, false, changes);
+                rewrite(arg, ranges, block, Width::Typed, changes);
             }
         }
     }

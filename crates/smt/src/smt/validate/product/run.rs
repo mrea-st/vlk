@@ -619,17 +619,11 @@ pub(super) fn run(
                     let low = script.havoc("(_ BitVec 32)");
                     *value = script.define(BITS, format!("((_ zero_extend 32) {low})"));
                 }
-                if let Stmt::Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                } = old_stmt
-                    && let Some(extension) = application.result_extensions.get(target)
+                if let Some(extension) = application.result_extensions.of(old_stmt)
                     && let Some(primary) = old_stmt.primary_call_output()
                     && let Some(value) = fresh.get_mut(&primary.register)
                 {
-                    let any = script.havoc(BITS);
-                    *value = script.define(BITS, super::extended(&any, *extension));
+                    *value = script.define(BITS, super::extended(value, extension));
                 }
                 // A changed register an output takes leaves its value in the
                 // output's destination alone, as the passes read a call: the

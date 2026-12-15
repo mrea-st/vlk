@@ -58,13 +58,11 @@ long item_last_key(struct item *items, int n) {
         return 0;
     }
     int64_t v3 = 0;
-    uint64_t i = 0;
-    do {
-        if (*(int32_t *)((uint8_t *)items + (i << 4) + 0x8) > 0) {
-            v3 = *(uint64_t *)((uint8_t *)items + (i << 4));
+    for (int64_t i = 0; i < n; i = (uint64_t)i + 1) {
+        if (*(int32_t *)((uint8_t *)items + ((uint64_t)i << 4) + 0x8) > 0) {
+            v3 = *(uint64_t *)((uint8_t *)items + ((uint64_t)i << 4));
         }
-        ++i;
-    } while (i != n);
+    }
     return v3;
 }
 -- signature
@@ -81,7 +79,7 @@ fn item_last_key @ 0x20248 (size 60)
     br 0x2026c
   blk2 @ 0x20264:
     v4 = (v4 + #0x1)
-    brif eq v4, sext32(a1) -> 0x20280
+    brif eq v4, a1 -> 0x20280
   blk3 @ 0x2026c:
     brif le load32(((a0 + (v4 << #0x4)) + #0x8))s, #0x0 -> 0x20264
   blk4 @ 0x20274:

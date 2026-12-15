@@ -76,6 +76,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
         ];
         let types = vlk_loader::loader::dwarf::FunctionTypes {
             globals: Vec::new(),
+            param_function_results: Vec::new(),
             params: Vec::new(),
             ret: ret.clone(),
             ret_aggregate_size: None,

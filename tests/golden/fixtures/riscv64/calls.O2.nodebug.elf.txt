@@ -137,17 +137,17 @@ fn apply_pointer @ 0x112b2 (size 18)
 -- decompile
 /* vlk pseudo-C: factorial @ 0x112c4 */
 int32_t factorial(int64_t a0) {
-    uint64_t v4;
+    uint64_t v3;
 
     if (a0 >= 2) {
-        int64_t v2 = a0;
-        int32_t v3 = 1;
+        int64_t v1 = a0;
+        int32_t v2 = 1;
         do {
-            v4 = v2;
-            v3 = (uint64_t)v2 * v3;
-            v2 = (int32_t)(int64_t)((uint64_t)v2 - 1);
-        } while (2 < v4);
-        return v3;
+            v3 = v1;
+            v2 = (uint64_t)v1 * v2;
+            v1 = (int32_t)(int64_t)((uint64_t)v1 - 1);
+        } while (2 < v3);
+        return v2;
     }
     return 1;
 }
@@ -162,15 +162,15 @@ fn factorial @ 0x112c4 (size 28)
   blk1 @ 0x112ca:
     ret #0x1
   blk2 @ 0x112ce:
-    v2 = a0
-    v3 = #0x1
+    v1 = a0
+    v2 = #0x1
   blk3 @ 0x112d2:
-    v4 = v2
-    v3 = (v2 * v3)
-    v2 = sext32((v2 + #0xffffffffffffffff))
-    brif cc sext32(#0x2), v4 -> 0x112d2
+    v3 = v1
+    v2 = (v1 * v2)
+    v1 = sext32((v1 + #0xffffffffffffffff))
+    brif cc #0x2, v3 -> 0x112d2
   blk4 @ 0x112de:
-    ret sext32(v3)
+    ret sext32(v2)
 -- card
 {"addr":"0x112c4","approxTokens":120,"blocks":5,"hardReasons":[],"name":"factorial","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 

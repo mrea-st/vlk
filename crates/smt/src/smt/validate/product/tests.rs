@@ -92,7 +92,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         entry_pairs: BTreeMap::new(),
         entry_halves: BTreeMap::new(),
         entry_extensions: BTreeMap::new(),
-        result_extensions: BTreeMap::new(),
+        result_extensions: Default::default(),
         constant_reads: BTreeMap::new(),
     }
 }
@@ -135,7 +135,7 @@ fn assuming(
             entry_pairs: BTreeMap::new(),
             entry_halves: BTreeMap::new(),
             entry_extensions: BTreeMap::new(),
-            result_extensions: BTreeMap::new(),
+            result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
         },
         50_000_000,
@@ -172,7 +172,7 @@ fn aligned(
             entry_pairs: BTreeMap::new(),
             entry_halves: BTreeMap::new(),
             entry_extensions: BTreeMap::new(),
-            result_extensions: BTreeMap::new(),
+            result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
         },
         50_000_000,
@@ -955,7 +955,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 entry_pairs: [(5000, (0, 1))].into(),
                 entry_halves: BTreeMap::new(),
                 entry_extensions: BTreeMap::new(),
-                result_extensions: BTreeMap::new(),
+                result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,
@@ -1002,7 +1002,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 entry_pairs: BTreeMap::new(),
                 entry_halves: BTreeMap::new(),
                 entry_extensions: BTreeMap::new(),
-                result_extensions: BTreeMap::new(),
+                result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,
@@ -1722,7 +1722,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             entry_pairs: BTreeMap::new(),
             entry_halves: BTreeMap::new(),
             entry_extensions: BTreeMap::new(),
-            result_extensions: BTreeMap::new(),
+            result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
         };
         application.without_result_address = without;
@@ -5260,6 +5260,7 @@ fn extended_entry(
 
 const WORD: vlk_types::types::Extension = vlk_types::types::Extension {
     bits: 32,
+    width: 64,
     signed: true,
 };
 
@@ -5292,6 +5293,7 @@ fn an_argument_the_abi_extends_enters_extended() {
     // An unsigned byte is zero-extended: its low byte alone is no sign.
     let byte = vlk_types::types::Extension {
         bits: 8,
+        width: 64,
         signed: false,
     };
     let zero = vec![block(0, vec![assign(1, Expr::reg(1, 8)), ret(r(1))])];
@@ -5325,6 +5327,43 @@ fn an_argument_the_abi_extends_enters_extended() {
     )));
 }
 
+/// An extension to 32 bits fixes the low word alone: the word of a
+/// halfword argument reads as its sign extension, the whole register does
+/// not.
+#[test]
+fn an_extension_to_a_word_leaves_the_bits_above_it_open() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let half = vlk_types::types::Extension {
+        bits: 16,
+        width: 32,
+        signed: true,
+    };
+    let extended = || {
+        Expr::bin(
+            vlk_ir::ir::BinOp::And,
+            Expr::SignExtend {
+                value: Box::new(Expr::reg(1, 16)),
+                width: 2,
+            },
+            Expr::Const(0xffff_ffff),
+        )
+    };
+    let word = vec![block(0, vec![ret(Expr::reg(1, 32))])];
+    let read = vec![block(0, vec![ret(extended())])];
+    assert_eq!(
+        extended_entry(&word, &read, [(1, half)].into()),
+        Verdict::Proved
+    );
+    let whole = vec![block(0, vec![ret(r(1))])];
+    assert!(not_proved(&extended_entry(
+        &whole,
+        &read,
+        [(1, half)].into()
+    )));
+}
+
 /// A callee declared to return a narrow integer extends it, so the result
 /// a call leaves equals its extended low bits, for that callee alone.
 #[test]
@@ -5353,11 +5392,14 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
     let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
-    let checked = |result_extensions: BTreeMap<u64, vlk_types::types::Extension>| {
+    let checked = |callees: BTreeMap<u64, vlk_types::types::Extension>| {
         check(
             &Application {
                 convention: Convention::Lp64,
-                result_extensions,
+                result_extensions: vlk_ir::ir::ResultExtensions {
+                    callees,
+                    sites: BTreeMap::new(),
+                },
                 ..application(before.clone(), after.clone())
             },
             50_000_000,
@@ -5367,6 +5409,52 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
     assert_eq!(checked([(0x2000, WORD)].into()), Verdict::Proved);
     assert!(not_proved(&checked(BTreeMap::new())));
     assert!(not_proved(&checked([(0x3000, WORD)].into())));
+}
+
+/// A call through a pointer declared to return a narrow integer leaves its
+/// result extended, known by the call's address.
+#[test]
+fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: None,
+        through: Some(r(5)),
+        convention: Convention::Lp64,
+        args: Some(Vec::new()),
+        floats_named: false,
+        abi: None,
+        outputs: vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: 0,
+                width: 64,
+            },
+        }],
+        clobbers: None,
+        via: None,
+        at: Some(0x40),
+    };
+    let before = vec![block(0, vec![call.clone(), ret(r(0))])];
+    let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
+    let checked = |sites: BTreeMap<u64, vlk_types::types::Extension>| {
+        check(
+            &Application {
+                convention: Convention::Lp64,
+                result_extensions: vlk_ir::ir::ResultExtensions {
+                    callees: BTreeMap::new(),
+                    sites,
+                },
+                ..application(before.clone(), after.clone())
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked([(0x40, WORD)].into()), Verdict::Proved);
+    assert!(not_proved(&checked([(0x44, WORD)].into())));
 }
 
 /// The bound a loop of 16-byte steps counted up to an `int` argument has:

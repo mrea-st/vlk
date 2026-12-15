@@ -5,6 +5,7 @@ use vlk_types::types::{CallKind, Convention};
 
 const WORD: Extension = Extension {
     bits: 32,
+    width: 64,
     signed: true,
 };
 
@@ -200,6 +201,7 @@ fn only_the_value_the_function_enters_with_is_extended() {
 fn a_narrow_read_keeps_its_width() {
     let byte = Extension {
         bits: 8,
+        width: 64,
         signed: true,
     };
     let mut ir = mips64(vec![Stmt::Brif {
@@ -239,6 +241,7 @@ fn a_zero_extension_is_not_written_into_reads() {
         A1,
         Extension {
             bits: 16,
+            width: 64,
             signed: false,
         },
     )]
@@ -258,7 +261,7 @@ fn a_call_to_a_function_declared_to_return_a_narrow_integer_leaves_it_extended()
         kept(17),
         ret(r(0)),
     ]);
-    ir.result_extensions = [(0x2000, WORD)].into();
+    ir.result_extensions.callees = [(0x2000, WORD)].into();
     // Only the result of the direct call to the declared callee: another
     // callee, or a call through a pointer, may return anything.
     assert_eq!(
@@ -362,4 +365,119 @@ fn forgetting_reads_each_extension_of_an_extended_value_as_the_value() {
         )
     );
     assert_eq!(stmts[3], assign(18, word(A1 + 1)));
+}
+
+/// A call through a pointer whose declaration says what it returns leaves
+/// the result extended as a direct call does; it is known by its address.
+#[test]
+fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
+    let through = |at: u64| Stmt::Call {
+        kind: CallKind::Invoke,
+        target: None,
+        through: Some(r(25)),
+        convention: Convention::N64,
+        args: Some(Vec::new()),
+        floats_named: false,
+        abi: None,
+        outputs: vec![CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: 0,
+                width: 64,
+            },
+        }],
+        clobbers: None,
+        via: None,
+        at: Some(at),
+    };
+    let mut ir = mips64(vec![
+        through(0x40),
+        assign(16, r(0)),
+        through(0x50),
+        assign(17, r(0)),
+        kept(16),
+        kept(17),
+        ret(Expr::Const(0)),
+    ]);
+    ir.result_extensions.sites = [(0x40, WORD)].into();
+    let stmts = assumed(&mut ir);
+    assert_eq!(stmts[1], assign(16, word(0)));
+    assert_eq!(stmts[3], assign(17, r(0)));
+}
+
+/// A 32-bit ABI extends a halfword to the word its register holds: a read
+/// of the word reads the extension, under the word's mask, and forgetting
+/// reads it back as the register.
+#[test]
+fn a_word_register_reads_its_extended_halfword() {
+    let half = Extension {
+        bits: 16,
+        width: 32,
+        signed: true,
+    };
+    let compared = |lhs: Expr| Stmt::Brif {
+        at: None,
+        cond: Cond::Lt,
+        lhs,
+        rhs: Expr::Const(0),
+        target: 0,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![compared(Expr::reg(1, 32)), ret(Expr::Const(0))],
+    );
+    ir.convention = Convention::Aapcs32;
+    ir.entry_extensions = [(1, half)].into();
+    let extended = bin(
+        BinOp::And,
+        Expr::SignExtend {
+            value: Box::new(Expr::reg(1, 16)),
+            width: 2,
+        },
+        Expr::Const(0xffff_ffff),
+    );
+    assert_eq!(assumed(&mut ir)[0], compared(extended));
+    forget(&mut ir);
+    assert_eq!(ir.blocks[0].stmts[0], compared(Expr::reg(1, 32)));
+}
+
+/// Apple's `AArch64` ABI extends a halfword argument to 32 bits alone: a
+/// read of its word reads the extension, one of the whole register does
+/// not, and forgetting leaves an extension read as 64 bits alone.
+#[test]
+fn an_extension_to_a_word_says_nothing_of_the_bits_above() {
+    let half = Extension {
+        bits: 16,
+        width: 32,
+        signed: true,
+    };
+    let compared = |lhs: Expr| Stmt::Brif {
+        at: None,
+        cond: Cond::Lt,
+        lhs,
+        rhs: Expr::Const(0),
+        target: 0,
+    };
+    let sixteen = || Expr::SignExtend {
+        value: Box::new(Expr::reg(1, 16)),
+        width: 2,
+    };
+    let stmts = vec![
+        compared(Expr::reg(1, 32)),
+        compared(Expr::reg(1, 64)),
+        compared(sixteen()),
+        ret(Expr::Const(0)),
+    ];
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    ir.convention = Convention::Aapcs64;
+    ir.entry_extensions = [(1, half)].into();
+    let stmts = assumed(&mut ir);
+    assert_eq!(
+        stmts[0],
+        compared(bin(BinOp::And, sixteen(), Expr::Const(0xffff_ffff)))
+    );
+    assert_eq!(stmts[1], compared(Expr::reg(1, 64)));
+    forget(&mut ir);
+    assert_eq!(ir.blocks[0].stmts[0], compared(Expr::reg(1, 32)));
+    assert_eq!(ir.blocks[0].stmts[2], compared(sixteen()));
 }

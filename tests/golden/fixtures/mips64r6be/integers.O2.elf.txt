@@ -43,7 +43,7 @@ unsigned short (unsigned char a, unsigned char b)
 -- ir
 fn widen_mul @ 0x20220 (size 8)
   blk0 @ 0x20220:
-    ret sext32((a1 * a0))
+    ret (a1 * a0)
 -- card
 {"addr":"0x20220","approxTokens":108,"blocks":1,"hardReasons":[],"name":"widen_mul","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 

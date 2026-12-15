@@ -40,25 +40,39 @@ system headers. Other functions take types from debug information, or else from 
 code. Variadic declarations come from debug information or recognized register saves; they do
 not determine the arguments of every call to an arbitrary variadic function.
 
-## Narrow integers in 64-bit registers
+## Narrow integers in registers
 
-The 64-bit ABIs of RISC-V (LP64), MIPS (n64) and PowerPC (ELF v2) have the caller extend an
-integer argument narrower than its register to the whole register, and the callee its result.
-RISC-V and MIPS sign-extend every 32-bit value, `unsigned int` too, and extend narrower types by
-their own signedness; PowerPC extends every type by its own signedness. Where the debug
-information declares a function's parameters, the function enters with those registers
-extended; where it, or else a library prototype, declares what a callee returns, a direct call
-to it leaves the result extended. A type vlk infers from the code gives neither: it describes
-the value, and no caller extended a register because of it. x86-64 and AArch64 leave the bits
-above a narrow value undefined, and vlk assumes nothing of them there. The 32-bit ABIs that
-widen 8- and 16-bit values to their 32-bit registers are not used this way.
+Most ABIs have the caller extend an integer argument narrower than its register, and many have
+the callee extend such a result:
+
+| ABI | Arguments | Results |
+| --- | --- | --- |
+| RISC-V LP64 and ILP32 | types narrower than 32 bits by their signedness to 32 bits, then every 32-bit value sign-extended to the register | as an argument |
+| MIPS n64 | every 32-bit value sign-extended, `unsigned int` too; narrower types by their signedness | as an argument |
+| MIPS o32 | bytes and halfwords to 32 bits by their signedness | not stated |
+| PowerPC ELF v2 and 32-bit System V | every type narrower than the register by its signedness | as an argument |
+| 32-bit Arm (AAPCS) | types narrower than 32 bits by their signedness | as an argument |
+| Apple AArch64 | types narrower than 32 bits by their signedness to 32 bits; the bits above are undefined | not stated |
+
+A plain `char` is signed under MIPS and Apple's AArch64 ABI and unsigned under the others.
+x86-64, the standard AArch64 ABI and i386 System V leave the bits above a narrow value
+undefined: compilers for i386 extend them, but the ABI does not say so, and vlk assumes nothing
+there. Where an ABI does not state what a callee leaves, vlk assumes nothing of the result.
+
+Where the debug information declares a function's parameters, the function enters with those
+registers extended. Where it, or else a library prototype, declares what a callee returns, a
+direct call to it leaves the result extended; so does a call through the slot of an imported
+function the prototype describes, and a call through a parameter the debug information declares
+a pointer to a function, by the type that function returns. A type vlk infers from the code
+gives nothing: it describes the value, and no caller extended a register because of it.
 
 Once the stack and the copies are folded, each read of such a signed value whose upper bits
 matter, in a comparison, an address or a 64-bit result, becomes the sign extension of its low bits, so the passes that
 follow see the value's range: a loop counted up to an `int` bound compares with that bound,
 not with a masked copy of it. Reads that depend on the low bits alone stay as they are. Once
 the loops are counted and the ranges simplified, each such extension is read back as the value,
-so the code shows the parameter or the result as declared.
+so the code shows the parameter or the result as declared. The range analysis also reads a
+test of an extended value's low bits, or of their sign extension, as a test of the whole value.
 
 ## Parameter recovery
 

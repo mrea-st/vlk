@@ -369,6 +369,7 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                     .filter(|var| valid_identifier(&var.name))
                     .filter_map(|var| var.register.map(|reg| (reg, var.name.clone())))
                     .collect(),
+                param_function_results: Vec::new(),
                 params: args
                     .iter()
                     .enumerate()

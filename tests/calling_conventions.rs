@@ -262,6 +262,7 @@ fn declared_narrow_integers_are_extended_where_the_abi_says() {
     use vlk::types::{Convention, Extension};
     let word = Extension {
         bits: 32,
+        width: 64,
         signed: true,
     };
     for (directory, extended) in [
@@ -298,6 +299,65 @@ fn declared_narrow_integers_are_extended_where_the_abi_says() {
         } else {
             std::collections::BTreeMap::new()
         };
-        assert_eq!(ir.result_extensions, expected, "{directory}");
+        assert_eq!(ir.result_extensions.callees, expected, "{directory}");
+    }
+}
+
+/// The 32-bit ABIs of Arm, RISC-V, PowerPC and MIPS (o32) have the caller
+/// widen a narrow argument to its word: `narrow_add(signed char a, signed
+/// char b)` enters with both sign-extended from their low byte.
+#[test]
+fn declared_bytes_are_extended_to_the_word_on_32_bit_abis() {
+    use vlk::types::{Convention, Extension};
+    let byte = Extension {
+        bits: 8,
+        width: 32,
+        signed: true,
+    };
+    for path in [
+        "arm32/integers.arm.O2.elf",
+        "arm32/integers.thumb.O2.elf",
+        "riscv32/integers.O2.elf",
+        "powerpc/integers.O2.elf",
+        "mips32/integers.O2.elf",
+    ] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(path)).unwrap();
+        let convention = Convention::of(binary.image().isa, binary.image().format, false);
+        let function = binary.find("narrow_add").unwrap().addr;
+        let ir = &binary.analysis(function, None).unwrap().ir;
+        let arguments = convention.arguments();
+        assert_eq!(
+            ir.entry_extensions,
+            [(arguments[0], byte), (arguments[1], byte)].into(),
+            "{path}"
+        );
+    }
+}
+
+/// `apply_pointer(unary f, int x)` calls `f`, declared to return an `int`:
+/// where the ABI has the callee extend it, the call through `f` leaves the
+/// result extended as a direct call does; a 32-bit `int` fills its register.
+#[test]
+fn a_call_through_a_declared_function_pointer_leaves_its_result_extended() {
+    use vlk::types::Extension;
+    let word = Extension {
+        bits: 32,
+        width: 64,
+        signed: true,
+    };
+    for (directory, extended) in [
+        ("riscv64", true),
+        ("mips64", true),
+        ("powerpc64", true),
+        ("riscv32", false),
+        ("mips32", false),
+    ] {
+        let path = common::fixtures_dir().join(format!("{directory}/calls.O2.elf"));
+        let mut binary = Binary::open(&path).unwrap();
+        let function = binary.find("apply_pointer").unwrap().addr;
+        let ir = &binary.analysis(function, None).unwrap().ir;
+        let sites: Vec<_> = ir.result_extensions.sites.values().copied().collect();
+        let expected = if extended { vec![word] } else { Vec::new() };
+        assert_eq!(sites, expected, "{directory}");
     }
 }

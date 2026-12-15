@@ -29,6 +29,9 @@ pub struct FunctionTypes {
     pub registers: Vec<(u16, String)>,
     /// Parameter names and types; either may be absent from the debug info.
     pub params: Vec<(Option<String>, Option<CType>)>,
+    /// For each parameter declared a pointer to a function, the type that
+    /// function returns; empty where the source does not tell.
+    pub param_function_results: Vec<Option<CType>>,
     pub ret: Option<CType>,
     /// The size of a returned structure or union, which decides whether it
     /// comes back in registers or through memory the caller provides.
@@ -161,6 +164,47 @@ fn type_name(
             Some(ty)
         }
         _ => name.map(CType::Named),
+    }
+}
+
+/// The type the function returns that the type at `offset` points to, where
+/// it is a pointer to a function: void where it returns nothing.
+fn pointed_function_result(
+    dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    offset: gimli::UnitOffset<usize>,
+    depth: usize,
+) -> Option<CType> {
+    // The type `offset` names, past its qualifiers and typedefs, and the
+    // type that one refers to.
+    let unqualified = |mut offset, mut depth: usize| loop {
+        let entry = unit.entry(offset).ok()?;
+        let outer = attribute(&entry, gimli::DW_AT_type).and_then(|value| match value {
+            AttributeValue::UnitRef(offset) => Some(offset),
+            _ => None,
+        });
+        match entry.tag() {
+            gimli::DW_TAG_const_type
+            | gimli::DW_TAG_volatile_type
+            | gimli::DW_TAG_restrict_type
+            | gimli::DW_TAG_typedef
+                if depth > 0 =>
+            {
+                offset = outer?;
+                depth -= 1;
+            }
+            tag => return Some((tag, outer)),
+        }
+    };
+    let (gimli::DW_TAG_pointer_type, Some(target)) = unqualified(offset, depth)? else {
+        return None;
+    };
+    let (gimli::DW_TAG_subroutine_type, result) = unqualified(target, depth)? else {
+        return None;
+    };
+    match result {
+        Some(result) => type_name(dwarf, unit, result, depth).filter(plausible_type),
+        None => Some(CType::Void),
     }
 }
 
@@ -387,6 +431,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             (own.0, own.1 || declared.1)
         };
         let mut params = Vec::new();
+        let mut param_function_results = Vec::new();
         let mut param_aggregate_sizes = Vec::new();
         let mut param_layouts = Vec::new();
         let mut parameters = Vec::new();
@@ -419,11 +464,14 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             });
             let name = inherited(gimli::DW_AT_name)
                 .and_then(|value| attribute_string(&dwarf, &unit, value));
-            let ty = ty
-                .and_then(|value| match value {
-                    AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
-                    _ => None,
-                })
+            let offset = ty.and_then(|value| match value {
+                AttributeValue::UnitRef(offset) => Some(offset),
+                _ => None,
+            });
+            param_function_results
+                .push(offset.and_then(|offset| pointed_function_result(&dwarf, &unit, offset, 8)));
+            let ty = offset
+                .and_then(|offset| type_name(&dwarf, &unit, offset, 8))
                 .filter(plausible_type);
             params.push((name, ty));
         }
@@ -444,6 +492,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             locals,
             registers,
             params,
+            param_function_results,
             ret,
             ret_aggregate_size,
             param_aggregate_sizes,

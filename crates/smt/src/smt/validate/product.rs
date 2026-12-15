@@ -104,9 +104,9 @@ pub struct Application {
     /// as the ABI has callers extend the narrow integers its declaration
     /// takes.
     pub entry_extensions: BTreeMap<u16, vlk_types::types::Extension>,
-    /// Callees whose declared narrow integer results the ABI has them
-    /// extend.
-    pub result_extensions: BTreeMap<u64, vlk_types::types::Extension>,
+    /// The calls whose callees are declared to return narrow integers the
+    /// ABI has them extend.
+    pub result_extensions: vlk_ir::ir::ResultExtensions,
     /// Bytes of the binary's constant data that loads of constant addresses read.
     pub constant_reads: BTreeMap<u64, u8>,
 }
@@ -208,19 +208,25 @@ impl Application {
     }
 }
 
-/// The 64-bit term of `value`'s low bits extended as `extension` says.
+/// The 64-bit term of `value` with its low bits extended as `extension`
+/// says, and the bits above the extension's width kept.
 fn extended(value: &str, extension: vlk_types::types::Extension) -> String {
-    let bits = u32::from(extension.bits);
-    format!(
+    let (bits, width) = (u32::from(extension.bits), u32::from(extension.width));
+    let low = format!(
         "((_ {} {}) ((_ extract {} 0) {value}))",
         if extension.signed {
             "sign_extend"
         } else {
             "zero_extend"
         },
-        64 - bits,
+        width - bits,
         bits - 1
-    )
+    );
+    if width == 64 {
+        low
+    } else {
+        format!("(concat ((_ extract 63 {width}) {value}) {low})")
+    }
 }
 
 /// The 32-bit half of `register` at `shift`.

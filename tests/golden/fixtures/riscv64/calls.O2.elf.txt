@@ -138,17 +138,17 @@ fn apply_pointer @ 0x112b2 (size 18)
 -- decompile
 /* vlk pseudo-C: factorial @ 0x112c4 */
 int factorial(int n) {
-    uint64_t v4;
+    uint64_t v3;
 
     if (n >= 2) {
-        int64_t v2 = n;
-        int32_t v3 = 1;
+        int64_t v1 = n;
+        int32_t v2 = 1;
         do {
-            v4 = v2;
-            v3 = (uint64_t)v2 * v3;
-            v2 = (int32_t)(int64_t)((uint64_t)v2 - 1);
-        } while (2 < v4);
-        return v3;
+            v3 = v1;
+            v2 = (uint64_t)v1 * v2;
+            v1 = (int32_t)(int64_t)((uint64_t)v1 - 1);
+        } while (2 < v3);
+        return v2;
     }
     return 1;
 }
@@ -163,15 +163,15 @@ fn factorial @ 0x112c4 (size 28)
   blk1 @ 0x112ca:
     ret #0x1
   blk2 @ 0x112ce:
-    v2 = a0
-    v3 = #0x1
+    v1 = a0
+    v2 = #0x1
   blk3 @ 0x112d2:
-    v4 = v2
-    v3 = (v2 * v3)
-    v2 = sext32((v2 + #0xffffffffffffffff))
-    brif cc sext32(#0x2), v4 -> 0x112d2
+    v3 = v1
+    v2 = (v1 * v2)
+    v1 = sext32((v1 + #0xffffffffffffffff))
+    brif cc #0x2, v3 -> 0x112d2
   blk4 @ 0x112de:
-    ret sext32(v3)
+    ret sext32(v2)
 -- card
 {"addr":"0x112c4","approxTokens":120,"blocks":5,"hardReasons":[],"name":"factorial","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
@@ -276,7 +276,7 @@ int sum_varargs(int count, ...) {
         uint32_t v8 = va_arg(varargs, int);
         ++v9;
         result += v8;
-    } while (v9 != (uint64_t)((uint32_t)count - 1) + 1);
+    } while (v9 != count);
     { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
 -- signature
@@ -304,7 +304,7 @@ fn sum_varargs @ 0x11326 (size 62)
     v8 = load32((v3 + (v9 << #0x3)))s
     v9 = (v9 + #0x1)
     v2 = (v2 + v8)
-    brif ne v9, (((a0 + #0xffffffffffffffff) & #0xffffffff) + #0x1) -> 0x11352
+    brif ne v9, a0 -> 0x11352
   blk3 @ 0x11360:
     ret sext32(v2)
 -- card

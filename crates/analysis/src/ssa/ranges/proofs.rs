@@ -132,6 +132,41 @@ fn truncations_and_sign_extensions_are_sound() {
     );
 }
 
+/// A value the ABI extends from its low bits stays among the values
+/// `extended` keeps, and so does a constraint on those low bits once it is
+/// read through the extension.
+#[kani::proof]
+#[kani::unwind(3)]
+fn an_extended_value_keeps_every_member() {
+    let fact = any_fact();
+    let value = member(fact);
+    let bits: u8 = kani::any();
+    let width: u8 = kani::any();
+    kani::assume(matches!(bits, 8 | 16 | 32) && matches!(width, 32 | 64) && bits < width);
+    let extension = vlk_types::types::Extension {
+        bits,
+        width,
+        signed: kani::any(),
+    };
+    kani::assume(extension.apply(value) == value);
+    assert!(fact.extended(extension).contains(value));
+    let low: u32 = kani::any();
+    kani::assume((u32::from(bits)..=u32::from(width)).contains(&low));
+    let wide = if extension.signed {
+        fact.truncate(low).sign_extend(low)
+    } else {
+        fact.truncate(low)
+    };
+    assert!(
+        wide.truncate(u32::from(width))
+            .contains(value & mask(u32::from(width)))
+    );
+    kani::cover!(
+        fact.extended(extension) != fact,
+        "the extension narrows the fact"
+    );
+}
+
 #[kani::proof]
 #[kani::unwind(3)]
 fn decided_comparisons_hold_for_every_member() {

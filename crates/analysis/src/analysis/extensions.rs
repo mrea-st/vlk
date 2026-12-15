@@ -1,6 +1,8 @@
-//! The 64-bit ABIs of MIPS, RISC-V and PowerPC have the caller extend an
-//! integer argument narrower than its register, and the callee its result,
-//! as the declared type says ([`vlk_types::types::Convention::extension`]).
+//! Most ABIs other than x86's and the standard `AArch64` one have the caller
+//! extend an integer argument narrower than its register, and many the
+//! callee its result, as the declared type says
+//! ([`vlk_types::types::Convention::argument_extension`] and
+//! [`vlk_types::types::Convention::result_extension`]).
 //! Where the debug information or a library prototype declares such a type,
 //! the function enters with the register extended, and a call to a function
 //! declared to return one leaves its result extended: the interpreter and
@@ -14,14 +16,18 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, ResultExtensions, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::Extension;
 
 /// The argument registers the debug information's declaration of the
 /// function in `ir` gives integer types its convention extends.
 pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> {
-    if !extends(ir.convention) {
+    if ir
+        .convention
+        .argument_extension(&SHORT, image.format)
+        .is_none()
+    {
         return BTreeMap::new();
     }
     let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
@@ -29,40 +35,142 @@ pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> 
     };
     super::typing::declared_parameters(&types, ir)
         .into_iter()
-        .filter(|param| ir.convention.arguments().contains(&param.index))
-        .filter_map(|param| Some((param.index, ir.convention.extension(&param.ty)?)))
+        .filter(|(_, param)| ir.convention.arguments().contains(&param.index))
+        .filter_map(|(_, param)| {
+            let extension = ir.convention.argument_extension(&param.ty, image.format)?;
+            Some((param.index, extension))
+        })
         .collect()
 }
 
-/// The functions `blocks` call directly whose declarations, in the debug
-/// information or else a library prototype, return integers the call's
-/// convention extends.
-pub(super) fn results(image: &Image, blocks: &[vlk_ir::ir::Block]) -> BTreeMap<u64, Extension> {
-    let mut found = BTreeMap::new();
+/// The calls in `ir` whose callees are declared to return integers the
+/// call's convention extends: a function called directly, by its debug
+/// information or else a library prototype; a library function called
+/// through the slot that holds its address, by its prototype; and a
+/// function called through a parameter the debug information declares a
+/// pointer to a function, by that declaration.
+pub(super) fn results(image: &Image, ir: &FunctionIr) -> ResultExtensions {
+    let mut found = ResultExtensions::default();
     let mut seen = rustc_hash::FxHashSet::default();
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+    let mut through_registers = Vec::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt::Call {
-            target: Some(target),
-            through: None,
+            target,
+            through,
             convention,
+            at,
             ..
         } = stmt
         else {
             continue;
         };
-        if !extends(*convention) || !seen.insert(*target) {
+        if convention.result_extension(&SHORT).is_none() {
             continue;
         }
-        let declared = match vlk_loader::loader::dwarf::function_types(image, *target) {
-            Some(types) => types.ret,
-            None => vlk_prototypes::prototypes::called(image, stmt)
-                .map(|prototype| prototype.ret.clone()),
+        match (target, through, at) {
+            (Some(target), None, _) if seen.insert(*target) => {
+                let declared = match vlk_loader::loader::dwarf::function_types(image, *target) {
+                    Some(types) => types.ret,
+                    None => vlk_prototypes::prototypes::called(image, stmt)
+                        .map(|prototype| prototype.ret.clone()),
+                };
+                if let Some(extension) = declared.and_then(|ret| convention.result_extension(&ret))
+                {
+                    found.callees.insert(*target, extension);
+                }
+            }
+            (None, Some(through), Some(at)) => {
+                if let Some(prototype) = vlk_prototypes::prototypes::called(image, stmt) {
+                    if let Some(extension) = convention.result_extension(&prototype.ret) {
+                        found.sites.insert(*at, extension);
+                    }
+                } else if matches!(through, Expr::Reg { .. }) {
+                    through_registers.push(*at);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !through_registers.is_empty() {
+        found
+            .sites
+            .extend(through_parameters(image, ir, &through_registers));
+    }
+    found
+}
+
+/// The calls of `ir` at `sites` made through a parameter, unchanged since
+/// the function was entered, that the debug information declares a pointer
+/// to a function returning an integer the call's convention extends.
+fn through_parameters(image: &Image, ir: &FunctionIr, sites: &[u64]) -> BTreeMap<u64, Extension> {
+    let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
+        return BTreeMap::new();
+    };
+    let pointers: FxHashMap<u16, vlk_types::types::CType> =
+        super::typing::declared_parameters(&types, ir)
+            .into_iter()
+            .filter_map(|(position, param)| {
+                let result = types.param_function_results.get(position)?.clone()?;
+                Some((param.index, result))
+            })
+            .collect();
+    if pointers.is_empty() {
+        return BTreeMap::new();
+    }
+    let Some(ssa) = crate::ssa::build(ir) else {
+        return BTreeMap::new();
+    };
+    let entered: FxHashMap<u16, &vlk_types::types::CType> = pointers
+        .iter()
+        .filter_map(|(register, result)| Some((*ssa.entry.get(register)?, result)))
+        .collect();
+    let copies: FxHashMap<u16, u16> = ssa
+        .ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            Stmt::Assign {
+                dest,
+                value: Expr::Reg { index, width },
+                ..
+            } if dest.width >= *width && *width >= pointer_bits(ir) => Some((dest.index, *index)),
+            _ => None,
+        })
+        .collect();
+    let mut found = BTreeMap::new();
+    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let Stmt::Call {
+            through: Some(Expr::Reg { index, width }),
+            convention,
+            at: Some(at),
+            ..
+        } = stmt
+        else {
+            continue;
         };
-        if let Some(extension) = declared.and_then(|ret| convention.extension(&ret)) {
-            found.insert(*target, extension);
+        if !sites.contains(at) || *width < pointer_bits(ir) {
+            continue;
+        }
+        let mut value = *index;
+        for _ in 0..copies.len() {
+            match copies.get(&value) {
+                Some(copied) => value = *copied,
+                None => break,
+            }
+        }
+        if let Some(extension) = entered
+            .get(&value)
+            .and_then(|result| convention.result_extension(result))
+        {
+            found.insert(*at, extension);
         }
     }
     found
+}
+
+fn pointer_bits(ir: &FunctionIr) -> u8 {
+    vlk_arch::arch::pointer_bytes(ir.isa) * 8
 }
 
 /// Reads what the ABI promises of a declared narrow signed integer where its
@@ -75,15 +183,19 @@ pub(super) fn results(image: &Image, blocks: &[vlk_ir::ir::Block]) -> BTreeMap<u
 /// alone is as narrow as they are, and would change the width of what it is
 /// compared or combined with.
 pub(crate) fn assume(ir: &mut FunctionIr) {
-    let signed = |extension: &Extension| extension.signed;
-    if !ir.entry_extensions.values().any(signed) && !ir.result_extensions.values().any(signed) {
+    if !ir
+        .entry_extensions
+        .values()
+        .any(|extension| extension.signed)
+        && !ir.result_extensions.any_signed()
+    {
         return;
     }
     crate::passes::checked("analysis::extensions::assume", ir, |ir| {
         let Some(mut ssa) = crate::ssa::build(ir) else {
             return;
         };
-        let extended = extended_values(ir, &ssa);
+        let extended = extended_values(&ssa);
         if extended.is_empty() {
             return;
         }
@@ -114,15 +226,19 @@ pub(crate) fn assume(ir: &mut FunctionIr) {
 /// its range are done: the same fact read back, so that the code shows the
 /// parameter or the result as it is declared.
 pub(crate) fn forget(ir: &mut FunctionIr) {
-    let signed = |extension: &Extension| extension.signed;
-    if !ir.entry_extensions.values().any(signed) && !ir.result_extensions.values().any(signed) {
+    if !ir
+        .entry_extensions
+        .values()
+        .any(|extension| extension.signed)
+        && !ir.result_extensions.any_signed()
+    {
         return;
     }
     crate::passes::checked("analysis::extensions::forget", ir, |ir| {
         let Some(mut ssa) = crate::ssa::build(ir) else {
             return;
         };
-        let extended = extended_values(ir, &ssa);
+        let extended = extended_values(&ssa);
         if extended.is_empty() {
             return;
         }
@@ -138,27 +254,10 @@ pub(crate) fn forget(ir: &mut FunctionIr) {
     });
 }
 
-/// The values of `ssa` the ABI extends: each signed argument as the function
-/// enters, and each signed result of a direct call.
-fn extended_values(ir: &FunctionIr, ssa: &crate::ssa::Ssa) -> FxHashMap<u16, Extension> {
-    let mut extended: FxHashMap<u16, Extension> = ir
-        .entry_extensions
-        .iter()
-        .filter(|(_, extension)| extension.signed)
-        .filter_map(|(register, extension)| Some((*ssa.entry.get(register)?, *extension)))
-        .collect();
-    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call {
-            target: Some(target),
-            through: None,
-            ..
-        } = stmt
-            && let Some(extension) = ir.result_extensions.get(target).filter(|e| e.signed)
-            && let Some(output) = stmt.primary_call_output()
-        {
-            extended.insert(output.dest.index, *extension);
-        }
-    }
+/// The values of `ssa` the ABI sign-extends.
+fn extended_values(ssa: &crate::ssa::Ssa) -> FxHashMap<u16, Extension> {
+    let mut extended = crate::ssa::extended_values(ssa);
+    extended.retain(|_, extension| extension.signed);
     extended
 }
 
@@ -179,7 +278,7 @@ fn plain_reads(expr: &mut Expr, extended: &FxHashMap<u16, Extension>) -> bool {
         },
         _ => None,
     };
-    if let Some(index) = extension_of(expr) {
+    if let Some(index) = extension_of(expr).filter(|index| extended[index].width == 64) {
         *expr = Expr::reg(index, 64);
         return true;
     }
@@ -193,7 +292,7 @@ fn plain_reads(expr: &mut Expr, extended: &FxHashMap<u16, Extension>) -> bool {
         && let Some(width) = [8u8, 16, 32]
             .into_iter()
             .find(|width| *low == vlk_ir::ir::semantics::mask(u32::from(*width)))
-        && extended[&index].bits <= width
+        && (extended[&index].bits..=extended[&index].width).contains(&width)
     {
         *expr = Expr::reg(index, width);
         return true;
@@ -214,7 +313,8 @@ fn extend_reads(expr: &mut Expr, demanded: u32, extended: &FxHashMap<u16, Extens
                 return false;
             };
             let (bits, width) = (u32::from(extension.bits), u32::from(*width));
-            if demanded.min(width) <= bits {
+            // Past its width, the extension leaves the bits unknown.
+            if !(bits + 1..=u32::from(extension.width)).contains(&demanded.min(width)) {
                 return false;
             }
             let wide = Expr::SignExtend {
@@ -288,13 +388,11 @@ fn extend_reads(expr: &mut Expr, demanded: u32, extended: &FxHashMap<u16, Extens
     }
 }
 
-/// Whether `convention` extends any narrow integer: each that does extends
-/// an `int`.
-fn extends(convention: vlk_types::types::Convention) -> bool {
-    convention
-        .extension(&vlk_types::types::CType::I32)
-        .is_some()
-}
+/// A type each convention that extends any narrow integer extends.
+const SHORT: vlk_types::types::CType = vlk_types::types::CType::Int {
+    bytes: 2,
+    signed: true,
+};
 
 #[cfg(test)]
 mod tests;
