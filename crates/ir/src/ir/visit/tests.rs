@@ -100,6 +100,40 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
 }
 
 #[test]
+fn registers_of_statements_join_each_statement_writes_and_reads() {
+    let statements = [
+        Stmt::Assign {
+            at: None,
+            dest: crate::ir::RegRef {
+                index: crate::ir::VARIABLE_BASE,
+                width: 64,
+            },
+            value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::reg(2, 32)),
+        },
+        Stmt::Store {
+            at: None,
+            addr: Expr::reg(1, 64),
+            value: Expr::reg(3, 64),
+            width: 8,
+        },
+        Stmt::Unsupported {
+            at: None,
+            text: String::new(),
+            writes: Some(vec![5, 200]),
+        },
+        Stmt::Trap { at: None },
+    ];
+    let mut expected = FxHashSet::default();
+    for stmt in &statements {
+        let (writes, reads) = statement_registers(stmt);
+        expected.extend(writes);
+        expected.extend(reads);
+    }
+    assert_eq!(statements_registers(&statements), expected);
+    assert!(statements_registers(&[]).is_empty());
+}
+
+#[test]
 fn statement_sets_preserve_temporary_and_ssa_indices() {
     for index in [
         0,

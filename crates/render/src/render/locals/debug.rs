@@ -105,6 +105,10 @@ pub(super) fn apply(
     accesses: &[(Option<i64>, Expr, u8, Option<bool>)],
 ) -> FxHashSet<i64> {
     let mut applied = FxHashSet::default();
+    let candidates = candidates(ir);
+    if candidates.is_empty() {
+        return applied;
+    }
     let mut reserved = crate::render::names::Names::over(
         [
             &symbols.written().functions,
@@ -118,18 +122,17 @@ pub(super) fn apply(
             .chain(ir.params.iter().map(|param| param.name.clone()))
             .chain(ir.stack_params.iter().map(|param| param.name.clone())),
     );
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        for reg in writes.into_iter().chain(reads) {
-            for width in [8, 16, 32, 64] {
-                reserved.insert(vlk_ir::ir::reg_name(ir.isa, reg, width));
-            }
+    let registers =
+        vlk_ir::ir::visit::statements_registers(ir.blocks.iter().flat_map(|block| &block.stmts));
+    for reg in registers {
+        for width in [8, 16, 32, 64] {
+            reserved.insert(vlk_ir::ir::reg_name(ir.isa, reg, width));
         }
     }
     if let Some(name) = &ir.name {
         reserved.insert(vlk_types::types::sanitize(name));
     }
-    for var in candidates(ir) {
+    for var in candidates {
         let Some(local) = slots.get_mut(&var.slot) else {
             continue;
         };

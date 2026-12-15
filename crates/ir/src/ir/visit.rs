@@ -325,6 +325,18 @@ pub fn statement_writes_register(stmt: &Stmt, register: u16) -> bool {
     }
 }
 
+/// The registers some statement of `stmts` writes or reads.
+pub fn statements_registers<'a>(stmts: impl IntoIterator<Item = &'a Stmt>) -> FxHashSet<u16> {
+    let mut registers = FxHashSet::default();
+    for stmt in stmts {
+        for_each_write(stmt, |register| {
+            registers.insert(register);
+        });
+        collect_statement_reads(stmt, &mut registers);
+    }
+    registers
+}
+
 pub fn statement_registers(stmt: &Stmt) -> (Vec<u16>, FxHashSet<u16>) {
     let writes = statement_writes(stmt);
     let mut reads = FxHashSet::default();

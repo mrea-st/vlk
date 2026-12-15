@@ -436,15 +436,11 @@ pub(in crate::render) fn reserved<'symbols>(
     if let Some(name) = &ir.name {
         names.insert(vlk_types::types::sanitize(name));
     }
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        names.extend(
-            writes
-                .into_iter()
-                .chain(reads)
-                .map(|index| vlk_ir::ir::reg_name(ir.isa, index, 64)),
-        );
-    }
+    names.extend(
+        vlk_ir::ir::visit::statements_registers(ir.blocks.iter().flat_map(|block| &block.stmts))
+            .into_iter()
+            .map(|index| vlk_ir::ir::reg_name(ir.isa, index, 64)),
+    );
     for ty in ir
         .value_types
         .values()
