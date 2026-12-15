@@ -63,7 +63,15 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
             }
         }
     }
-    fn bounded(nodes: &[Node], remaining: &mut usize, known: &FxHashMap<u64, Vec<Node>>) -> bool {
+    /// Whether `nodes` fit in `remaining` statements, jumping only to
+    /// `known` tails; the first label looked up and not known goes to
+    /// `missing`.
+    fn bounded(
+        nodes: &[Node],
+        remaining: &mut usize,
+        known: &FxHashMap<u64, Vec<Node>>,
+        missing: &mut Vec<u64>,
+    ) -> bool {
         fn cleanup(nodes: &[Node]) -> bool {
             nodes.iter().any(|node| match node {
                 Node::Stmt(Stmt::Store { .. } | Stmt::Call { .. }) => true,
@@ -78,9 +86,10 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
             }) = node
             {
                 let Some(tail) = known.get(target) else {
+                    missing.push(*target);
                     return false;
                 };
-                if !cleanup(tail) || !bounded(tail, remaining, known) {
+                if !cleanup(tail) || !bounded(tail, remaining, known, missing) {
                     return false;
                 }
                 continue;
@@ -100,14 +109,17 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 ) => {}
                 Node::Stmt(Stmt::Brif { target, .. }) => {
                     let Some(tail) = known.get(target) else {
+                        missing.push(*target);
                         return false;
                     };
-                    if !cleanup(tail) || !bounded(tail, remaining, known) {
+                    if !cleanup(tail) || !bounded(tail, remaining, known, missing) {
                         return false;
                     }
                 }
                 Node::If { then, els, .. } => {
-                    if !bounded(then, remaining, known) || !bounded(els, remaining, known) {
+                    if !bounded(then, remaining, known, missing)
+                        || !bounded(els, remaining, known, missing)
+                    {
                         return false;
                     }
                 }
@@ -116,34 +128,27 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
         }
         true
     }
-    fn collect(
-        nodes: &[Node],
-        following: &[&Node],
-        known: &FxHashMap<u64, Vec<Node>>,
-        tails: &mut FxHashMap<u64, Vec<Node>>,
+    /// Each label in order, with where in `reach` the statements that run
+    /// after it are, as far as a tail can reach.
+    fn collect<'a>(
+        nodes: &'a [Node],
+        following: &[&'a Node],
+        candidates: &mut Vec<(u64, std::ops::Range<usize>)>,
+        reach: &mut Vec<&'a Node>,
     ) {
         for index in 0..nodes.len() {
-            if let Node::Label(label) = nodes[index]
-                && !known.contains_key(&label)
-            {
-                let mut tail = Vec::new();
-                let mut remaining = TAIL_STATEMENTS + 1;
-                let following_nodes = nodes[index + 1..].iter().chain(following.iter().copied());
-                for next in following_nodes {
-                    if matches!(next, Node::Label(_)) {
-                        continue;
-                    }
-                    if !bounded(std::slice::from_ref(next), &mut remaining, known) {
-                        break;
-                    }
-                    let mut expanded = vec![next.clone()];
-                    replace(&mut expanded, known);
-                    tail.extend(expanded);
-                    if super::ends(&tail, false) {
-                        tails.insert(label, tail);
-                        break;
-                    }
-                }
+            if let Node::Label(label) = nodes[index] {
+                // Each statement but a jump to a tail takes one of the
+                // bounded statements, and the jump ends the tail.
+                let start = reach.len();
+                reach.extend(
+                    nodes[index + 1..]
+                        .iter()
+                        .chain(following.iter().copied())
+                        .filter(|node| !matches!(node, Node::Label(_)))
+                        .take(TAIL_STATEMENTS + 2),
+                );
+                candidates.push((label, start..reach.len()));
             }
             if let Node::If { then, els, .. } = &nodes[index] {
                 // Either arm falls through to the enclosing sequence. Keep
@@ -154,18 +159,39 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                     .filter(|node| !matches!(node, Node::Label(_)))
                     .take(TAIL_STATEMENTS + 1)
                     .collect();
-                collect(then, &continuation, known, tails);
-                collect(els, &continuation, known, tails);
+                collect(then, &continuation, candidates, reach);
+                collect(els, &continuation, candidates, reach);
             } else {
                 // Loop bodies repeat and switch cases may fall into another
                 // case, so neither inherits the enclosing continuation.
                 for child in children(&nodes[index]) {
-                    collect(child, &[], known, tails);
+                    collect(child, &[], candidates, reach);
                 }
             }
         }
     }
-    fn replace(nodes: &mut Vec<Node>, tails: &FxHashMap<u64, Vec<Node>>) {
+    /// The tail that starts with `reach`, when it ends within the bound.
+    fn tail(
+        reach: &[&Node],
+        known: &FxHashMap<u64, Vec<Node>>,
+        missing: &mut Vec<u64>,
+    ) -> Option<Vec<Node>> {
+        let mut tail = Vec::new();
+        let mut remaining = TAIL_STATEMENTS + 1;
+        for next in reach {
+            if !bounded(std::slice::from_ref(*next), &mut remaining, known, missing) {
+                return None;
+            }
+            let mut expanded = vec![(*next).clone()];
+            replace(&mut expanded, known, missing);
+            tail.extend(expanded);
+            if super::ends(&tail, false) {
+                return Some(tail);
+            }
+        }
+        None
+    }
+    fn replace(nodes: &mut Vec<Node>, tails: &FxHashMap<u64, Vec<Node>>, missing: &mut Vec<u64>) {
         let mut index = 0;
         while index < nodes.len() {
             if let Node::Stmt(Stmt::Brif {
@@ -175,8 +201,12 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 target,
                 at,
             }) = &nodes[index]
-                && let Some(tail) = tails.get(target)
             {
+                let Some(tail) = tails.get(target) else {
+                    missing.push(*target);
+                    index += 1;
+                    continue;
+                };
                 nodes[index] = Node::If {
                     cond: *cond,
                     lhs: lhs.clone(),
@@ -192,8 +222,12 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 target: Some(target),
                 ..
             }) = &nodes[index]
-                && let Some(tail) = tails.get(target)
             {
+                let Some(tail) = tails.get(target) else {
+                    missing.push(*target);
+                    index += 1;
+                    continue;
+                };
                 let tail = tail.clone();
                 let length = tail.len();
                 nodes.splice(index..=index, tail);
@@ -201,18 +235,37 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                 continue;
             }
             for child in children_mut(&mut nodes[index]) {
-                replace(child, tails);
+                replace(child, tails, missing);
             }
             index += 1;
         }
     }
+    let mut candidates = Vec::new();
+    let mut reach = Vec::new();
+    collect(nodes, &[], &mut candidates, &mut reach);
     let mut tails = FxHashMap::default();
     // A cleanup may jump to another short cleanup before returning or
     // resuming unwinding. Only expand tails already known to terminate;
     // cycles stay as branches, and the expanded body keeps the same bound.
+    // A label tried before is tried again only once a label it missed is
+    // known: nothing else it looked at changes.
+    let mut missed: Vec<Option<Vec<u64>>> = vec![None; candidates.len()];
     for _ in 0..=TAIL_STATEMENTS {
         let mut found = FxHashMap::default();
-        collect(nodes, &[], &tails, &mut found);
+        for ((label, range), missed) in candidates.iter().zip(&mut missed) {
+            if tails.contains_key(label)
+                || missed
+                    .as_ref()
+                    .is_some_and(|missed| !missed.iter().any(|target| tails.contains_key(target)))
+            {
+                continue;
+            }
+            let mut missing = Vec::new();
+            if let Some(tail) = tail(&reach[range.clone()], &tails, &mut missing) {
+                found.insert(*label, tail);
+            }
+            *missed = Some(missing);
+        }
         if found.is_empty() {
             break;
         }
@@ -225,7 +278,7 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
         added.saturating_mul(counts.get(label).copied().unwrap_or(0)) <= TAIL_LINES
     });
     if !tails.is_empty() {
-        replace(nodes, &tails);
+        replace(nodes, &tails, &mut Vec::new());
     }
 }
 

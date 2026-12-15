@@ -194,7 +194,7 @@ ab8b1e138b056bf4cfdd2960342015ced772750e01c0342576432723a8cdb451  crates/render/
 a58e17fe151c2c24805ff39201100f72575cb73b566c1631a46ae812f2dd078c  crates/render/src/render/string_functions/loops.rs	fn induction(
 add4d6a4fa3528d2f5db4b56c666f840daed6f3ddf406cd75d7584acf90deb6c  crates/render/src/render/string_functions/loops.rs	pub(super) fn render(
 bed064e23cee3b8ee051c7eada532ea36be618fff82889225a2c1f9a941c9452  crates/render/src/render/structure/cleanup.rs	fn fold_forward_exits_to(
-dc1d91d8111ca10fd37ea137c58f473e3608c29b287074af35de3b8b4d2bfa02  crates/render/src/render/structure/cleanup/returns.rs	pub(crate) fn inline_return_tails(
+4ba42e085cd8cdb72d081bb78e93edfd7d95016415464005ea3aa48bfe15b29d  crates/render/src/render/structure/cleanup/returns.rs	pub(crate) fn inline_return_tails(
 421b623b795c6af6e4b6a5a332553a48551e76e9b8eff5634699aca07cc80390  crates/render/src/render/structure/dominance.rs	roots.sort_by_key(|block| (!self.entry_reached[*block], self.order[*block]));
 4bac2bfe2867398d7ab7a8105d49f44e8415617fa102e2857a715410c3db8fdb  crates/render/src/render/transfers.rs	fn fill(nodes:
 d6ed2930da3050a1e796935096262bd31b5c04a40d9547f751d04af0fe1c2c7f  crates/render/src/render/transfers.rs	fn filled_range<'a>(
