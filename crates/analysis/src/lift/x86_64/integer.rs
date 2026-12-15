@@ -96,19 +96,17 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) {
             write_destination(lifter, instruction, select(source, old.clone()));
             // The flags compare the accumulator with the old value.
             lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
-            let mismatch = if width >= 32 {
-                old.clone()
-            } else {
-                let mask = (1u64 << width) - 1;
-                Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(RAX, 64), Expr::constant(!mask)),
-                    old.clone(),
-                )
-            };
-            lifter.assign(RAX, 64, select(Expr::reg(RAX, 64), mismatch));
+            write_accumulator(lifter, old, width);
         }
     }
+}
+
+/// The accumulator after `cmpxchg` compared it with the destination's
+/// `old` value of `width` bits. The processor writes it either way, with
+/// `old`, which it equals when the compare succeeds, so a 32-bit compare
+/// clears the upper half even then.
+pub(super) fn write_accumulator(lifter: &mut Lifter, old: Expr, width: u8) {
+    lifter.assign(RAX, width, old);
 }
 
 pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {

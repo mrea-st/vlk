@@ -130,8 +130,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
         )));
     } else if op == AtomicOp::CompareExchange {
         lifter.set_flags(Flags::difference(expected, old.clone()));
-        // EAX is zero-extended even when a 32-bit comparison succeeds.
-        lifter.assign(RAX, bits, old);
+        super::integer::write_accumulator(lifter, old, bits);
     } else if op == AtomicOp::Exchange {
         write_operand(lifter, instruction, source_index, old);
     } else {

@@ -970,6 +970,38 @@ fn fixture_simd_flags_and_reverse_strings_match_the_processor() {
             }
         }
     }
+    agree_on_cases(runner, &codes);
+}
+
+#[test]
+fn compare_exchange_writes_the_accumulator_as_the_processor_does() {
+    let runner = runner().expect("an x86-64 compiler is required");
+    let mut codes = Vec::new();
+    // mov [rbx], al/ax/eax/rax, so that the compare succeeds, or not; then
+    // cmpxchg [rbx], cl/cx/ecx/rcx, with and without lock.
+    for (store, exchange) in [
+        (vec![0x88, 0x03], vec![0x0f, 0xb0, 0x0b]),
+        (vec![0x66, 0x89, 0x03], vec![0x66, 0x0f, 0xb1, 0x0b]),
+        (vec![0x89, 0x03], vec![0x0f, 0xb1, 0x0b]),
+        (vec![0x48, 0x89, 0x03], vec![0x48, 0x0f, 0xb1, 0x0b]),
+    ] {
+        for succeeds in [false, true] {
+            for lock in [false, true] {
+                let mut code = if succeeds { store.clone() } else { Vec::new() };
+                if lock {
+                    code.push(0xf0);
+                }
+                code.extend(&exchange);
+                codes.push(code);
+            }
+        }
+    }
+    agree_on_cases(runner, &codes);
+}
+
+/// Runs each code on many register and memory values, and checks that the
+/// lifted code leaves the registers and memory the processor does.
+fn agree_on_cases(runner: Command, codes: &[Vec<u8>]) {
     let mut cases = Vec::new();
     let mut kinds = Vec::new();
     for (kind, code) in codes.iter().enumerate() {
