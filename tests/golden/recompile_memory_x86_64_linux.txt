@@ -1,7 +1,7 @@
 # functions left out:
-#   calls: 22796
+#   calls: 22860
 #   computes on floats or vectors: 337
-#   computes on registers alone: 4340
+#   computes on registers alone: 4346
 #   does not lift: 9
 #   jumps indirectly: 4
 #   keeps the address of a local in memory: 13
