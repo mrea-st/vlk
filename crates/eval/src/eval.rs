@@ -762,7 +762,6 @@ impl Machine<'_> {
             return Ok(());
         }
         if let vlk_ir::ir::MachineInstruction::Atomic { op, width, .. } = instruction {
-            use vlk_ir::ir::AtomicOp;
             let mut args = Vec::new();
             for input in inputs {
                 match self.eval(input) {
@@ -786,9 +785,10 @@ impl Machine<'_> {
             }
             let old = self.load(args[0], *width);
             let operand = args.get(1).copied().unwrap_or(0);
-            let value = op.stored(old, operand, args.get(2).copied(), u32::from(*width) * 8);
-            if *op != AtomicOp::Load {
-                self.store(args[0], value, *width);
+            let expected = args.get(2).copied();
+            let bits = u32::from(*width) * 8;
+            if op.writes(old, expected, bits) {
+                self.store(args[0], op.stored(old, operand, expected, bits), *width);
             }
             if let Some(dest) = outputs.first() {
                 self.assign(*dest, old);
@@ -848,6 +848,60 @@ mod tests {
             Outcome::Return { value, .. } => value,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A compare and exchange writes memory only where it finds what it
+    /// expects there.
+    #[test]
+    fn a_failed_compare_exchange_writes_nothing() {
+        use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
+        let exchange = |expected: u64| {
+            FunctionIr::single_block(
+                vlk_base::target::Isa::X86_64,
+                vec![
+                    Stmt::Machine {
+                        at: None,
+                        instruction: MachineInstruction::Atomic {
+                            op: AtomicOp::CompareExchange,
+                            width: 4,
+                            ordering: Ordering::SeqCst,
+                        },
+                        inputs: vec![Expr::Const(0x5000), Expr::Const(9), Expr::Const(expected)],
+                        outputs: vec![RegRef {
+                            index: 0,
+                            width: 64,
+                        }],
+                    },
+                    Stmt::Ret {
+                        at: None,
+                        value: Expr::reg(0, 64),
+                    },
+                ],
+            )
+        };
+        let setup = Setup {
+            seed: 3,
+            convention: Convention {
+                arguments: &[],
+                clobbered: &[],
+            },
+            registers: &[],
+            memory: &[],
+            step_limit: 100,
+        };
+        let run = |expected| match run(&exchange(expected), &setup) {
+            Outcome::Return { value, memory, .. } => (value, memory),
+            other => panic!("{other:?}"),
+        };
+        let (old, _) = run(0);
+        let (value, memory) = run(old ^ 1);
+        assert_eq!(value, old);
+        assert!(memory.is_empty(), "{memory:?}");
+        let (_, memory) = run(old);
+        assert_eq!(
+            memory,
+            [(0x5000, 9), (0x5001, 0), (0x5002, 0), (0x5003, 0)].into()
+        );
     }
 
     /// The caller extends an argument the declaration makes a narrow

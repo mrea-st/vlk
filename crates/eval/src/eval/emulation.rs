@@ -1337,8 +1337,6 @@ impl Runner<'_> {
         inputs: &[Expr],
         outputs: &[RegRef],
     ) -> std::result::Result<(), Stop> {
-        use vlk_ir::ir::AtomicOp;
-
         let mut args = Vec::with_capacity(inputs.len());
         for input in inputs {
             let evaluated = match self.eval(input) {
@@ -1374,8 +1372,10 @@ impl Runner<'_> {
                 return Err(error);
             }
             let operand = args.get(1).copied().unwrap_or(0);
-            let value = op.stored(old, operand, args.get(2).copied(), u32::from(width) * 8);
-            if op != AtomicOp::Load && (op != AtomicOp::CompareExchange || value != old) {
+            let expected = args.get(2).copied();
+            let bits = u32::from(width) * 8;
+            if op.writes(old, expected, bits) {
+                let value = op.stored(old, operand, expected, bits);
                 self.machine.store(address, value, width);
                 if let Err(error) = self.memory_error() {
                     return Err(error);

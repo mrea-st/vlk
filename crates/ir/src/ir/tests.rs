@@ -19,6 +19,13 @@ fn an_atomic_operation_leaves_its_result_in_memory() {
     );
     assert_eq!(AtomicOp::CompareExchange.stored(5, 9, Some(6), 32), 5);
     assert_eq!(AtomicOp::CompareExchange.stored(5, 9, None, 32), 5);
+    // Only an exchange that happens writes, even one storing the value
+    // memory held.
+    assert!(AtomicOp::CompareExchange.writes(5, Some(0x1_0000_0005), 32));
+    assert!(!AtomicOp::CompareExchange.writes(5, Some(6), 32));
+    assert!(!AtomicOp::CompareExchange.writes(5, None, 32));
+    assert!(!AtomicOp::Load.writes(5, None, 32));
+    assert!(AtomicOp::Add.writes(5, None, 32));
 }
 
 #[test]

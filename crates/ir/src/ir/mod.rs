@@ -833,6 +833,20 @@ impl AtomicOp {
         Some(if first { old } else { operand })
     }
 
+    /// Whether the operation writes memory holding `old`, of `bits`: a load
+    /// never does, and a compare and exchange only where `old` is `expected`.
+    #[must_use]
+    pub fn writes(self, old: u64, expected: Option<u64>, bits: u32) -> bool {
+        let mask = semantics::mask(bits);
+        match self {
+            AtomicOp::Load => false,
+            AtomicOp::CompareExchange => {
+                expected.is_some_and(|expected| old & mask == expected & mask)
+            }
+            _ => true,
+        }
+    }
+
     /// What memory holds after the operation, given the value in it and
     /// the operand, both of `bits`; a compare and exchange stores the
     /// operand where the value in memory is `expected`.
@@ -846,11 +860,7 @@ impl AtomicOp {
             AtomicOp::Or => old | operand,
             AtomicOp::Xor => old ^ operand,
             AtomicOp::Exchange | AtomicOp::Store => operand,
-            AtomicOp::CompareExchange
-                if expected.is_some_and(|expected| old & mask == expected & mask) =>
-            {
-                operand
-            }
+            AtomicOp::CompareExchange if self.writes(old, expected, bits) => operand,
             AtomicOp::CompareExchange | AtomicOp::Load => old,
             AtomicOp::Min | AtomicOp::Max | AtomicOp::MinUnsigned | AtomicOp::MaxUnsigned => {
                 self.extreme(old, operand, bits).unwrap_or(old)

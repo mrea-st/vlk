@@ -1837,6 +1837,14 @@ impl State {
             };
             self.registers.insert(output.index, result);
         }
+        // Where the comparison is not known, the value stored is the one
+        // memory held when it fails.
+        let writes = match (op, old.concrete, expected.concrete) {
+            (AtomicOp::CompareExchange, Some(old), Some(expected)) => {
+                op.writes(old, Some(expected), bits)
+            }
+            _ => op != AtomicOp::Load,
+        };
         let value = match (op, old.concrete, operand.concrete) {
             (AtomicOp::Add, Some(old), Some(operand)) => Some(old.wrapping_add(operand)),
             (AtomicOp::Sub, Some(old), Some(operand)) => Some(old.wrapping_sub(operand)),
@@ -1912,9 +1920,7 @@ impl State {
                 Err(error) => return Err(error.into()),
             }
         };
-        if op != AtomicOp::Load
-            && let Err(error) = self.store(binary.image(), address, &value, width)
-        {
+        if writes && let Err(error) = self.store(binary.image(), address, &value, width) {
             return Err(error.into());
         }
         Ok(())
