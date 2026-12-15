@@ -212,13 +212,25 @@ fn declaration<'code>(tokens: &[Token<'code>]) -> Option<(&'code str, Type, Type
     let Some((last, declared)) = tokens.split_last() else {
         return None;
     };
-    let Some(ty) = type_name(declared) else {
+    // An alignment specifier places the object without changing its type.
+    let mut target = Vec::with_capacity(declared.len() + 1);
+    let mut at = 0;
+    while at < declared.len() {
+        if declared[at].text == "_Alignas"
+            && declared.get(at + 1).is_some_and(|token| token.text == "(")
+            && let Some(end) = closing(declared, at + 1)
+        {
+            at = end + 1;
+            continue;
+        }
+        target.push(Token {
+            text: declared[at].text,
+        });
+        at += 1;
+    }
+    let Some(ty) = type_name(&target) else {
         return None;
     };
-    let mut target: Vec<_> = declared
-        .iter()
-        .map(|token| Token { text: token.text })
-        .collect();
     target.push(Token { text: "*" });
     Some((last.text, ty, Type::Pointer(pointer_type(&target))))
 }
@@ -717,6 +729,17 @@ mod tests {
         );
         assert!(
             output.contains(" uint32_t x = 1;\n write((void *)(&x));\n }\n write(&x);"),
+            "{output}"
+        );
+        assert_eq!(conform(&output), output);
+    }
+
+    #[test]
+    fn aligned_locals_are_converted_by_their_types() {
+        let code = "struct S1 { uint64_t f_0; };\nuint64_t elapsed(struct S1 *p) { return p->f_0; }\nuint64_t bits(uint64_t x) { return x; }\nvoid memory(void *p) {}\nvoid caller(void) {\n _Alignas(16) uint8_t local_0[0x20];\n _Alignas(16) struct S1 local_1;\n _Alignas(16) uint64_t local_2;\n elapsed(local_0); elapsed(&local_1); bits(local_0); memory(local_0); bits(local_2); elapsed(&local_2);\n}\n";
+        let output = conform(code);
+        assert!(
+            output.contains("elapsed((void *)(local_0)); elapsed(&local_1); bits((uintptr_t)(local_0)); memory(local_0); bits(local_2); elapsed((void *)(&local_2));"),
             "{output}"
         );
         assert_eq!(conform(&output), output);
