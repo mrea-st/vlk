@@ -378,7 +378,14 @@ fn sink_copied_definitions(
             let (writes, read) = statement_registers(stmt);
             !read.contains(&source)
                 && writes.iter().all(|register| !reads.contains(register))
-                && !(loads && matches!(stmt, Stmt::Store { .. } | Stmt::Call { .. }))
+                && !(loads
+                    && matches!(
+                        stmt,
+                        Stmt::Store { .. }
+                            | Stmt::Call { .. }
+                            | Stmt::Machine { .. }
+                            | Stmt::Unsupported { .. }
+                    ))
         });
         if movable && definition + 1 < copy {
             let moved = stmts.remove(definition);

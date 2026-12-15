@@ -426,3 +426,51 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
         assert_eq!(vlk_eval::eval::run(&ir, &setup), expected);
     }
 }
+
+#[test]
+fn a_loaded_definition_stays_before_what_may_write_memory() {
+    let (v1, v4) = (VARIABLE_BASE, VARIABLE_BASE + 3);
+    let load = Expr::Load {
+        addr: Box::new(Expr::reg(7, 64)),
+        width: 8,
+        signed: false,
+    };
+    let same_value = |stmt: &Stmt| match stmt {
+        Stmt::Assign {
+            dest,
+            value: Expr::Reg { index, .. },
+            ..
+        } => Some((dest.index, *index)),
+        _ => None,
+    };
+    let writers = [
+        Stmt::Machine {
+            at: None,
+            instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero,
+            inputs: vec![Expr::reg(7, 64)],
+            outputs: vec![],
+        },
+        Stmt::Unsupported {
+            at: None,
+            text: "unknown".into(),
+            writes: Some(Vec::new()),
+        },
+    ];
+    for writer in writers.clone() {
+        let mut stmts = vec![
+            assign(v4, load.clone()),
+            writer.clone(),
+            assign(v1, Expr::reg(v4, 64)),
+        ];
+        let before = stmts.clone();
+        super::sink_copied_definitions(&mut stmts, &same_value);
+        assert_eq!(stmts, before, "{writer:?}");
+    }
+    let mut stmts = vec![
+        assign(v4, Expr::reg(7, 64)),
+        writers[0].clone(),
+        assign(v1, Expr::reg(v4, 64)),
+    ];
+    super::sink_copied_definitions(&mut stmts, &same_value);
+    assert_eq!(stmts[0], writers[0]);
+}
