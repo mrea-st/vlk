@@ -26,18 +26,13 @@ fn alt_sum3 @ 0x200ec (size 6)
 -- decompile
 /* vlk pseudo-C: alt_helper @ 0x200f4 */
 int alt_helper(int x) {
-    int32_t v1 = x;
-    int32_t v2 = 1;
-    if (x < 1) {
-        x = 0;
+    if (x >= 1) {
+        uint64_t v1 = ((uint64_t)(uint32_t)x - 1) * ((uint32_t)x - 2);
+        uint32_t v2 = v1;
+        uint8_t v3 = v1 >> 32;
+        return x + (v2 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v2 >> 1 | (uint64_t)((v3 & 0x1 ^ 0x1) == 0) << 31) * 3 - 1;
     }
-    if (v1 >= v2) {
-        uint64_t v3 = (uint64_t)((uint32_t)x - 1) * ((uint32_t)x - 2);
-        uint32_t v4 = v3;
-        uint8_t v5 = v3 >> 32;
-        return x + (v4 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v4 >> 1 | (uint64_t)((v5 & 0x1 ^ 0x1) == 0) << 31) * 3 - 1;
-    }
-    return x;
+    return 0;
 }
 -- signature
 int (int x)
@@ -46,19 +41,13 @@ int (int x)
 -- ir
 fn alt_helper @ 0x200f4 (size 56)
   blk0 @ 0x200f4:
-    v1 = r0
-    v2 = #0x1
-    brif ge r0, #0x1 -> 0x200fa
+    brif ge r0, #0x1 -> 0x200fc
   blk1 @ 0x200f9:
-    r0 = #0x0
-  blk2 @ 0x200fa:
-    brif ge v1, v2 -> 0x200fc
-  blk3 @ 0x200fb:
-    ret r0
-  blk4 @ 0x200fc:
-    v3 = (((r0 - #0x1) & #0xffffffff) * ((r0 - #0x2) & #0xffffffff))
-    v4 = (v3 & #0xffffffff)
-    v5 = (v3 >> #0x20)
-    ret (((((r0 + ((((v4 * (r0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + (((v4 >> #0x1) | (select eq ((v5 & #0x1) ^ #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) * #0x3)) - #0x1) & #0xffffffff)
+    ret #0x0
+  blk2 @ 0x200fc:
+    v1 = ((r0 - #0x1) * ((r0 - #0x2) & #0xffffffff))
+    v2 = (v1 & #0xffffffff)
+    v3 = (v1 >> #0x20)
+    ret (((((r0 + ((((v2 * (r0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + (((v2 >> #0x1) | (select eq ((v3 & #0x1) ^ #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) * #0x3)) - #0x1) & #0xffffffff)
 -- card
-{"addr":"0x200f4","approxTokens":216,"blocks":5,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
+{"addr":"0x200f4","approxTokens":216,"blocks":3,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}

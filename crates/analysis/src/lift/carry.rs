@@ -13,6 +13,23 @@ pub(super) struct Exit {
     pub(super) touched: bool,
 }
 
+impl Exit {
+    pub(super) fn untouched() -> Self {
+        Self {
+            flags: None,
+            touched: false,
+        }
+    }
+
+    /// Flags the block sets when they are known, else as they came in.
+    pub(super) fn setting(flags: Option<flags::Flags>) -> Self {
+        Self {
+            touched: flags.is_some(),
+            flags,
+        }
+    }
+}
+
 /// What blocks begin with, found by lifting once: the flags each block
 /// that reads them unknown should start from, with the blocks before them
 /// that pass their flags on, and the constants the registers hold.

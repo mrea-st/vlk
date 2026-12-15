@@ -195,12 +195,7 @@ unsigned int flags_level(struct flags f) {
     uint32_t f_bits = 0;
     __builtin_memcpy(&f_bits, &f, 4);
 
-    int32_t v1 = f_bits >> 28;
-    if ((int32_t)f_bits >= 0) {
-        return v1;
-    }
-    int32_t v2 = f_bits >> 24 & 0xf;
-    return v2;
+    return ((int32_t)f_bits < 0 ? f_bits >> 24 & 0xf : f_bits >> 28);
 }
 -- signature
 int32_t (uint32_t f_bits)
@@ -209,14 +204,9 @@ int32_t (uint32_t f_bits)
 -- ir
 fn flags_level @ 0x201b0 (size 20)
   blk0 @ 0x201b0:
-    v1 = (r0 >> #0x1c)
-    brif ge r0, #0x0 -> 0x201bc
-  blk1 @ 0x201b9:
-    v1 = ((r0 >> #0x18) & #0xf)
-  blk2 @ 0x201bc:
-    ret v1
+    ret select lt r0, #0x0 ? ((r0 >> #0x18) & #0xf), (r0 >> #0x1c)
 -- card
-{"addr":"0x201b0","approxTokens":126,"blocks":3,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+{"addr":"0x201b0","approxTokens":126,"blocks":1,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x201c4 flags_set_mode
 -- decompile

@@ -322,11 +322,10 @@ fn build<M: Machine>(
                 carried,
                 &mut exits,
             ));
-            for (extra, flags) in machine.take_extra_blocks() {
-                let touched = flags.is_some();
+            for (extra, exit) in machine.take_extra_blocks() {
                 blocks.push(finish_block(
-                    flags,
-                    touched,
+                    exit.flags,
+                    exit.touched,
                     image.isa,
                     extra.start,
                     extra.stmts,

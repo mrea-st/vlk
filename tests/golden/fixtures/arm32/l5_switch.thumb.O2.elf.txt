@@ -478,32 +478,14 @@ fn c15 @ 0x20344 (size 18)
 -- decompile
 /* vlk pseudo-C: sparse @ 0x20358 */
 int sparse(int x) {
-    int32_t v1 = x;
-    int32_t v2 = 1;
-    if (x == 1) {
-        x = 100;
+    switch (x) {
+    case 1:
+        return 100;
+    case 300:
+        return 300;
+    default:
+        return (x == 50 ? 7 : 0xffffffff);
     }
-    if (v1 != v2) {
-        int32_t v7 = x;
-        int32_t v8 = 300;
-        if (x == 300) {
-            x = 300;
-        }
-        if (v7 != v8) {
-            int32_t v9 = x;
-            int32_t v10 = 50;
-            if (x != 50) {
-                x = -1;
-            }
-            if (v9 != v10) {
-                return x;
-            }
-            int32_t v11 = 7;
-            return v11;
-        }
-        return x;
-    }
-    return x;
 }
 -- signature
 int (int x)
@@ -512,36 +494,14 @@ int (int x)
 -- ir
 fn sparse @ 0x20358 (size 32)
   blk0 @ 0x20358:
-    v1 = r0
-    v2 = #0x1
-    brif ne r0, #0x1 -> 0x2035e
+    brif ne r0, #0x1 -> 0x20360
   blk1 @ 0x2035d:
-    r0 = #0x64
-  blk2 @ 0x2035e:
-    brif ne v1, v2 -> 0x20360
-  blk3 @ 0x2035f:
-    ret r0
-  blk4 @ 0x20360:
-    v1 = r0
-    v2 = #0x12c
-    brif ne r0, #0x12c -> 0x2036a
-  blk5 @ 0x20367:
-    r0 = #0x12c
-  blk6 @ 0x2036a:
-    brif ne v1, v2 -> 0x2036c
-  blk7 @ 0x2036b:
-    ret r0
-  blk8 @ 0x2036c:
-    v1 = r0
-    v2 = #0x32
-    brif eq r0, #0x32 -> 0x20374
-  blk9 @ 0x20371:
-    r0 = #0xffffffff
-  blk10 @ 0x20374:
-    brif ne v1, v2 -> 0x20376
-  blk11 @ 0x20375:
-    r0 = #0x7
-  blk12 @ 0x20376:
-    ret r0
+    ret #0x64
+  blk2 @ 0x20360:
+    brif ne r0, #0x12c -> 0x2036c
+  blk3 @ 0x20367:
+    ret #0x12c
+  blk4 @ 0x2036c:
+    ret select eq r0, #0x32 ? #0x7, #0xffffffff
 -- card
-{"addr":"0x20358","approxTokens":174,"blocks":13,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
+{"addr":"0x20358","approxTokens":174,"blocks":5,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

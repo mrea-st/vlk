@@ -16,6 +16,7 @@ a1c5b3116f4ba458882c29aea4a6c6f3469b0b2117a78c102c4ddc4a342db89d  crates/analysi
 c7b336fb8859845df9247f7db7b79cefac9f22ff0adda9bf02ad18a9152c1133  crates/analysis/src/lift/arm32.rs	Opcode::UMULL | Opcode::SMULL | Opcode::UMLAL | Opcode::SMLAL =>
 94ae098fb3b79b11bf03370559ab33a40f48038fed3a3a5826eb123a3826b5c4  crates/analysis/src/lift/arm32.rs	fn carry_arithmetic(
 69d7ab725abfe3cdba0ce51c147446aa756839b30054a233bd27fd2772b98633  crates/analysis/src/lift/arm32.rs	fn extend(
+abe43e2100f005686a874bf3e079f1ffb514354e163c6f544e4e361c4c93eef1  crates/analysis/src/lift/arm32.rs	fn select_writes(
 2d26764cb80f62f02a0ca003c41e67ea191a2baf640db13b5ae47156ac4d3761  crates/analysis/src/lift/arm32.rs	fn shift_value(
 1484aa121fca2a4f6514f303b1265240c1d45427f0f1695b88e8bdf805415cc7  crates/analysis/src/lift/arm32.rs	fn shifted_carry(
 83ce027dd0b696cadca1e8e82dd516a712cabd1a161ab688500f7cfd27244281  crates/analysis/src/lift/arm32/instruction_fallback.rs	super::extend(Expr::reg(u16::from(source), 32), width, signed, rotation);
@@ -88,6 +89,7 @@ f44c56e849f58fabd1ca2428cc826eda08ce4e18371382d815883daa6944c426  crates/analysi
 3f279a9a2274609303e60cadc47ec3cca3af9cd8424926734e8014bf200c823d  crates/analysis/src/passes/simplify.rs	fn algebraic(
 48dde1ed3e23e9cfddc5aa100db8a2602bb0c674c04123588deea39cef32e1fb  crates/analysis/src/passes/simplify.rs	fn cancel_round_trip(
 58cbb122b62881ae7f95d812278b43c394915d1a5181f59728e8d42aa3e29ac3  crates/analysis/src/passes/simplify.rs	fn counted_bits(
+de561b6b30eb88ea7b1c0b11de1131031febe6d0506d5604857d0928d7bb0285  crates/analysis/src/passes/simplify.rs	fn decided_alternative(
 b9320c1e509ddbf86f93329b2c5fb4662a990ccfee5b9145ff6631a99436f589  crates/analysis/src/passes/simplify.rs	fn fold_offsets(
 ff9cfacbd7d97d23a5acb00e869dacf8fb3d40eddc4d276a7d0e68673f2b2508  crates/analysis/src/passes/simplify.rs	fn join_loads(
 37c416d56a8d62be6e78d35210a0ff1bb68eb485a8eaea61f6614f532c53a06c  crates/analysis/src/passes/simplify.rs	fn join_stores(
@@ -99,7 +101,7 @@ f1061889d5af6c10e3d11b0d268cfd3084d6e26c94a9798710b8c8d57ac332c2  crates/analysi
 2c6473a87826b4a3031ed8e4b3bf8b0dfa8d9eb27d7b7fe965a82dcba3da4201  crates/analysis/src/passes/simplify.rs	fn record_packed(
 6e105007ed677dd9ffa007bec3256b9eac24396d214ab0c61fc29ed2a2a5fce1  crates/analysis/src/passes/simplify.rs	fn rejoin(
 fa42ab7a72b796809389efb5368cc58dad8ffedf02a1df2c4d6596e81f81c60a  crates/analysis/src/passes/simplify.rs	fn scaled_register(
-9a6b58a7384f61cebf098894ac7e05721fd86b4ca98611c8af23ac70fa5ee0b1  crates/analysis/src/passes/simplify.rs	fn simplify_expr(
+cd659b3c03d6ad83c7b6bdc3f40e0339fa787550dfa8b5dbc31709d8171ee85a  crates/analysis/src/passes/simplify.rs	fn simplify_expr(
 01ac61eff6898bd4a60520610c9b638b5ad740ec88ee99dc66277f1c173c171f  crates/analysis/src/passes/simplify.rs	fn simplify_stmt(
 2a9d86ddf70c46497e4ea1ab7d790bfeda55e8db2b83a6aee4f335892e4d3961  crates/analysis/src/passes/simplify.rs	fn unpack(
 6093b5711bab29e21901891458a5d00f7257e454d87695593002ca5966b69571  crates/analysis/src/passes/simplify.rs	fn widen_compared_constant(

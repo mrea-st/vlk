@@ -18,23 +18,18 @@ struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x20118 */
 int matrix_trace(int *m, int n) {
-    uint32_t v1;
-    uint32_t v11;
     uint32_t v4;
     int32_t v5;
-    uintptr_t v10;
-    uint32_t v13;
-    uintptr_t v30;
-    uintptr_t v40;
-    int32_t v44;
-    uint32_t v65;
-    uint32_t v80;
+    uintptr_t v9;
+    uint32_t v10;
+    uintptr_t v16;
+    uintptr_t v20;
+    uint32_t v24;
+    uint32_t v29;
+    uint32_t v32;
 
     int32_t v2 = 1;
-    if (n < 1) {
-        m = 0x0;
-    }
-    if (n >= v2) {
+    if (n >= 1) {
         int32_t v3 = (uint32_t)(uintptr_t)m;
         if (n == v2) {
             v4 = 0;
@@ -46,115 +41,72 @@ int matrix_trace(int *m, int n) {
             v4 = 0;
             v5 = 0;
             do {
-                uint32_t v9 = v4 * n;
-                v10 = v3 + (v9 << 2);
+                v9 = v3 + (v4 * n << 2);
                 if ((uint32_t)n < 4) {
-                    v65 = 0;
+                    v10 = 0;
                 } else {
-                    uint32_t v64 = 0;
+                    uint32_t v11 = 0;
                     for (;;) {
-                        v13 = v64;
-                        uint32_t v15 = v13 + 2;
-                        if (v4 == v64) {
-                            v9 = *(uint32_t *)((v10 + (v4 << 2)) & 0xffffffff);
+                        v10 = v11;
+                        uint32_t v14 = v10 + 2;
+                        if (v4 == v11) {
+                            v5 += *(uint32_t *)((v9 + (v4 << 2)) & 0xffffffff);
                         }
-                        if (v4 == v64) {
-                            v5 += v9;
+                        v11 = v14 + 2;
+                        if (v4 == v11 - 2) {
+                            v5 += *(uint32_t *)((v9 + (v4 << 2)) & 0xffffffff);
                         }
-                        v64 = v15 + 2;
-                        uint32_t v19 = v64 - 2;
-                        if (v4 == v64 - 2) {
-                            v9 = *(uint32_t *)((v10 + (v4 << 2)) & 0xffffffff);
-                        }
-                        if (v4 == v19) {
-                            v5 += v9;
-                        }
-                        if (v64 == v8) {
+                        if (v11 == v8) {
                             break;
                         }
                     }
                     if (v7 == 0) {
                         goto L_201c0;
                     }
-                    v65 = v13 + 4;
+                    v10 += 4;
                 }
-                if (v4 == v65) {
-                    v9 = *(uint32_t *)((v10 + (v4 << 2)) & 0xffffffff);
-                }
-                if (v4 == v65) {
-                    v5 += v9;
+                if (v4 == v10) {
+                    v5 += *(uint32_t *)((v9 + (v4 << 2)) & 0xffffffff);
                 }
                 if (v7 != 1) {
-                    uint32_t v66 = v65 + 1;
-                    int32_t v67 = v66;
-                    if (v4 == v66) {
-                        v66 = *(uint32_t *)((v10 + (v4 << 2)) & 0xffffffff);
+                    if (v4 == v10 + 1) {
+                        v5 += *(uint32_t *)((v9 + (v4 << 2)) & 0xffffffff);
                     }
-                    if (v4 == v67) {
-                        v5 += v66;
-                    }
-                    if (v7 != 2) {
-                        uint32_t v68 = v65 + 2;
-                        int32_t v69 = v68;
-                        if (v4 == v68) {
-                            v68 = *(uint32_t *)((v10 + (v4 << 2)) & 0xffffffff);
-                        }
-                        if (v4 == v69) {
-                            v5 += v68;
-                        }
+                    if (v7 != 2 && v4 == v10 + 2) {
+                        v5 += *(uint32_t *)((v9 + (v4 << 2)) & 0xffffffff);
                     }
                 }
             L_201c0:;
-                uint32_t v28 = v4 | 0x1;
-                uint32_t v70 = (v4 | 0x1) * n;
-                v30 = v3 + (v70 << 2);
+                uint32_t v15 = v4 | 0x1;
+                v16 = v3 + ((v4 | 0x1) * n << 2);
                 if ((uint32_t)n < 4) {
-                    v11 = 0;
+                    v29 = 0;
                 } else {
-                    v70 = 0;
+                    uint32_t v18 = 0;
                     for (;;) {
-                        v11 = v70;
-                        int32_t v71 = v70;
-                        if (v4 == v70) {
-                            v70 = *(uint32_t *)((v30 + (v28 << 2)) & 0xffffffff);
+                        v29 = v18;
+                        if (v4 == v18) {
+                            v5 += *(uint32_t *)((v16 + (v15 << 2)) & 0xffffffff);
                         }
-                        if (v4 == v71) {
-                            v5 += v70;
+                        v18 = v29 + 4;
+                        if (v4 == v18 - 2) {
+                            v5 += *(uint32_t *)((v16 + (v15 << 2)) & 0xffffffff);
                         }
-                        v70 = v11 + 4;
-                        uint32_t v72 = v70 - 2;
-                        if (v4 == v70 - 2) {
-                            v1 = *(uint32_t *)((v30 + (v28 << 2)) & 0xffffffff);
-                        }
-                        if (v4 == v72) {
-                            v5 += v1;
-                        }
-                        if (v70 == v8) {
+                        if (v18 == v8) {
                             break;
                         }
                     }
                     if (v7 == 0) {
                         goto L_2014c;
                     }
-                    v11 += 4;
+                    v29 += 4;
                 }
                 if (v7 != 1) {
-                    int32_t v73 = v11;
-                    if (v4 == v11) {
-                        v70 = *(uint32_t *)((v30 + (v28 << 2)) & 0xffffffff);
+                    if (v4 == v29) {
+                        v5 += *(uint32_t *)((v16 + (v15 << 2)) & 0xffffffff);
                     }
-                    if (v4 == v73) {
-                        v5 += v70;
-                    }
-                    if (v7 != 2) {
-                        uint32_t v74 = v11 + 1;
-                        int32_t v75 = v74;
-                        if (v4 == v74) {
-                            v74 = *(uint32_t *)((v30 + (v28 << 2)) & 0xffffffff);
-                        }
-                        if (v4 == v75) {
-                            v5 += v74;
-                        }
+                    if (v7 != 2 && v4 == v29 + 1) {
+                        v5 += *(uint32_t *)((v16 + (v15 << 2)) & 0xffffffff);
                     }
                 }
             L_2014c:
@@ -164,80 +116,53 @@ int matrix_trace(int *m, int n) {
                 return v5;
             }
         }
-        v40 = v3 + (v4 * n << 2);
+        v20 = v3 + (v4 * n << 2);
         if ((uint32_t)n < 4) {
-            v80 = 0;
+            v32 = 0;
         } else {
-            v11 = 0x7ffffffc;
-            int32_t v76 = n & 0x7ffffffc;
-            int32_t v77 = 0;
+            int32_t v30 = n & 0x7ffffffc;
+            int32_t v23 = 0;
             for (;;) {
-                v44 = v77;
-                if (v4 == v77) {
-                    v11 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
+                v24 = v23;
+                if (v4 == v23) {
+                    v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
                 }
-                if (v4 == v77) {
-                    v5 += v11;
+                uint32_t v31 = v24 + 1;
+                if (v4 == v31) {
+                    v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
                 }
-                int32_t v78 = (uint32_t)v44 + 1;
-                if (v4 == v78) {
-                    v77 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
+                ++v31;
+                if (v4 == v31) {
+                    v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
                 }
-                if (v4 == v78) {
-                    v5 = (uint32_t)v5 + v77;
+                ++v31;
+                if (v4 == v31) {
+                    v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
                 }
-                v78 = (uint32_t)v78 + 1;
-                if (v4 == v78) {
-                    v77 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
-                }
-                if (v4 == v78) {
-                    v5 = (uint32_t)v5 + v77;
-                }
-                v11 = (uint32_t)v78 + 1;
-                int32_t v79 = v11;
-                if (v4 == v11) {
-                    v77 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
-                }
-                if (v4 == v79) {
-                    v5 = (uint32_t)v5 + v77;
-                }
-                v77 = v11 + 1;
-                if (v77 == v76) {
+                v23 = v31 + 1;
+                if (v23 == v30) {
                     break;
                 }
             }
-            v80 = (uint32_t)v44 + 4;
+            v32 = v24 + 4;
         }
-        int32_t v55 = n & 0x3;
-        if (v4 == v80) {
-            v11 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
+        int32_t v28 = n & 0x3;
+        if (v4 == v32) {
+            v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
         }
-        if (v4 == v80) {
-            v5 += v11;
-        }
-        if (v55 != 1) {
-            uint32_t v81 = v80 + 1;
-            int32_t v82 = v81;
-            if (v4 == v81) {
-                v81 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
+        if (v28 != 1) {
+            if (v4 == v32 + 1) {
+                v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
             }
-            if (v4 == v82) {
-                v5 += v81;
-            }
-            uint32_t v83 = v80 + 2;
-            int32_t v84 = v83;
-            if (v4 == v83) {
-                v83 = *(uint32_t *)((v40 + (v4 << 2)) & 0xffffffff);
-            }
-            if (v4 != v84) {
+            if (v4 != v32 + 2) {
                 return v5;
             }
-            v5 += v83;
+            v5 += *(uint32_t *)((v20 + (v4 << 2)) & 0xffffffff);
             return v5;
         }
         return v5;
     }
-    return (uint32_t)(uintptr_t)m;
+    return 0;
 }
 -- signature
 int (int * m, int n)
@@ -248,282 +173,196 @@ fn matrix_trace @ 0x20118 (size 418)
   blk0 @ 0x20118:
     v1 = r1
     v2 = #0x1
-    brif ge r1, #0x1 -> 0x2011e
+    brif ge r1, #0x1 -> 0x20120
   blk1 @ 0x2011d:
-    r0 = #0x0
-  blk2 @ 0x2011e:
-    brif ge v1, v2 -> 0x20120
-  blk3 @ 0x2011f:
-    ret r0
-  blk4 @ 0x20120:
+    ret #0x0
+  blk2 @ 0x20120:
     v3 = r0
     brif eq v1, v2 -> 0x20128
-  blk5 @ 0x20127:
+  blk3 @ 0x20127:
     br 0x2012e
-  blk6 @ 0x20128:
+  blk4 @ 0x20128:
     v4 = #0x0
     v5 = #0x0
     br 0x20230
-  blk7 @ 0x2012e:
+  blk5 @ 0x2012e:
     v6 = (r1 & #0x7ffffffe)
     v7 = (r1 & #0x3)
     v8 = (r1 & #0x7ffffffc)
     v4 = #0x0
     v5 = #0x0
     br 0x20152
-  blk8 @ 0x2014c:
+  blk6 @ 0x2014c:
     v4 = ((v4 + #0x2) & #0xffffffff)
     brif ne v4, v6 -> 0x20152
-  blk9 @ 0x20151:
+  blk7 @ 0x20151:
     br 0x2022c
-  blk10 @ 0x20152:
-    v9 = ((v4 * r1) & #0xffffffff)
-    v10 = ((v3 + (v9 << #0x2)) & #0xffffffff)
+  blk8 @ 0x20152:
+    v9 = ((v3 + (((v4 * r1) & #0xffffffff) << #0x2)) & #0xffffffff)
     brif cc r1, #0x4 -> 0x2015e
-  blk11 @ 0x2015d:
+  blk9 @ 0x2015d:
     br 0x20164
-  blk12 @ 0x2015e:
-    v2 = #0x0
+  blk10 @ 0x2015e:
+    v10 = #0x0
     br 0x20192
-  blk13 @ 0x20164:
-    v2 = #0x0
-  blk14 @ 0x20168:
-    v13 = v2
-    v15 = ((v13 + #0x2) & #0xffffffff)
-    brif ne v4, v2 -> 0x20176
-  blk15 @ 0x20173:
-    v9 = load32(((v10 + (v4 << #0x2)) & #0xffffffff))
-  blk16 @ 0x20176:
-    brif ne v4, v2 -> 0x20178
-  blk17 @ 0x20177:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk18 @ 0x20178:
-    v2 = ((v15 + #0x2) & #0xffffffff)
-    v19 = (v2 - #0x2)
-    brif ne v4, (v2 - #0x2) -> 0x20184
-  blk19 @ 0x20181:
-    v9 = load32(((v10 + (v4 << #0x2)) & #0xffffffff))
-  blk20 @ 0x20184:
-    brif ne v4, v19 -> 0x20186
-  blk21 @ 0x20185:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk22 @ 0x20186:
-    brif eq v2, v8 -> 0x2018a
-  blk23 @ 0x20189:
+  blk11 @ 0x20164:
+    v11 = #0x0
+  blk12 @ 0x20168:
+    v10 = v11
+    v14 = ((v10 + #0x2) & #0xffffffff)
+    brif ne v4, v11 -> 0x20178
+  blk13 @ 0x20173:
+    v5 = ((v5 + load32(((v9 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk14 @ 0x20178:
+    v11 = ((v14 + #0x2) & #0xffffffff)
+    brif ne v4, (v11 - #0x2) -> 0x20186
+  blk15 @ 0x20181:
+    v5 = ((v5 + load32(((v9 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk16 @ 0x20186:
+    brif eq v11, v8 -> 0x2018a
+  blk17 @ 0x20189:
     br 0x20168
-  blk24 @ 0x2018a:
+  blk18 @ 0x2018a:
     brif ne v7, #0x0 -> 0x20190
-  blk25 @ 0x2018f:
+  blk19 @ 0x2018f:
     br 0x201c0
-  blk26 @ 0x20190:
-    v2 = ((v13 + #0x4) & #0xffffffff)
-  blk27 @ 0x20192:
-    brif ne v4, v2 -> 0x2019a
-  blk28 @ 0x20197:
-    v9 = load32(((v10 + (v4 << #0x2)) & #0xffffffff))
-  blk29 @ 0x2019a:
-    brif ne v4, v2 -> 0x2019c
-  blk30 @ 0x2019b:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk31 @ 0x2019c:
+  blk20 @ 0x20190:
+    v10 = ((v10 + #0x4) & #0xffffffff)
+  blk21 @ 0x20192:
+    brif ne v4, v10 -> 0x2019c
+  blk22 @ 0x20197:
+    v5 = ((v5 + load32(((v9 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk23 @ 0x2019c:
     brif ne v7, #0x1 -> 0x201a2
-  blk32 @ 0x201a1:
+  blk24 @ 0x201a1:
     br 0x201c0
-  blk33 @ 0x201a2:
-    v9 = ((v2 + #0x1) & #0xffffffff)
-    v15 = v9
-    brif ne v4, v9 -> 0x201ac
-  blk34 @ 0x201a9:
-    v9 = load32(((v10 + (v4 << #0x2)) & #0xffffffff))
-  blk35 @ 0x201ac:
-    brif ne v4, v15 -> 0x201ae
-  blk36 @ 0x201ad:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk37 @ 0x201ae:
+  blk25 @ 0x201a2:
+    brif ne v4, ((v10 + #0x1) & #0xffffffff) -> 0x201ae
+  blk26 @ 0x201a9:
+    v5 = ((v5 + load32(((v9 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk27 @ 0x201ae:
     brif ne v7, #0x2 -> 0x201b4
-  blk38 @ 0x201b3:
+  blk28 @ 0x201b3:
     br 0x201c0
-  blk39 @ 0x201b4:
-    v9 = ((v2 + #0x2) & #0xffffffff)
-    v2 = v9
-    brif ne v4, v9 -> 0x201be
-  blk40 @ 0x201bb:
-    v9 = load32(((v10 + (v4 << #0x2)) & #0xffffffff))
-  blk41 @ 0x201be:
-    brif ne v4, v2 -> 0x201c0
-  blk42 @ 0x201bf:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk43 @ 0x201c0:
-    v28 = (v4 | #0x1)
-    v9 = (((v4 | #0x1) * r1) & #0xffffffff)
-    v30 = ((v3 + (v9 << #0x2)) & #0xffffffff)
+  blk29 @ 0x201b4:
+    brif ne v4, ((v10 + #0x2) & #0xffffffff) -> 0x201c0
+  blk30 @ 0x201bb:
+    v5 = ((v5 + load32(((v9 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk31 @ 0x201c0:
+    v15 = (v4 | #0x1)
+    v16 = ((v3 + ((((v4 | #0x1) * r1) & #0xffffffff) << #0x2)) & #0xffffffff)
     brif cc r1, #0x4 -> 0x201d0
-  blk44 @ 0x201cf:
+  blk32 @ 0x201cf:
     br 0x201dc
-  blk45 @ 0x201d0:
-    r7 = #0x0
+  blk33 @ 0x201d0:
+    v11 = #0x0
     brif ne v7, #0x1 -> 0x201d8
-  blk46 @ 0x201d7:
+  blk34 @ 0x201d7:
     br 0x2014c
-  blk47 @ 0x201d8:
+  blk35 @ 0x201d8:
     br 0x2020e
-  blk48 @ 0x201dc:
-    v9 = #0x0
-  blk49 @ 0x201e0:
-    r7 = v9
-    v2 = v9
-    brif ne v4, v9 -> 0x201ea
-  blk50 @ 0x201e7:
-    v9 = load32(((v30 + (v28 << #0x2)) & #0xffffffff))
-  blk51 @ 0x201ea:
-    brif ne v4, v2 -> 0x201ec
-  blk52 @ 0x201eb:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk53 @ 0x201ec:
-    v9 = ((r7 + #0x4) & #0xffffffff)
-    v19 = (v9 - #0x2)
-    brif ne v4, (v9 - #0x2) -> 0x201fa
-  blk54 @ 0x201f7:
-    r4 = load32(((v30 + (v28 << #0x2)) & #0xffffffff))
-  blk55 @ 0x201fa:
-    brif ne v4, v19 -> 0x201fc
-  blk56 @ 0x201fb:
-    v5 = ((v5 + r4) & #0xffffffff)
-  blk57 @ 0x201fc:
-    brif eq v9, v8 -> 0x20200
-  blk58 @ 0x201ff:
+  blk36 @ 0x201dc:
+    v18 = #0x0
+  blk37 @ 0x201e0:
+    v11 = v18
+    brif ne v4, v18 -> 0x201ec
+  blk38 @ 0x201e7:
+    v5 = ((v5 + load32(((v16 + (v15 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk39 @ 0x201ec:
+    v18 = ((v11 + #0x4) & #0xffffffff)
+    brif ne v4, (v18 - #0x2) -> 0x201fc
+  blk40 @ 0x201f7:
+    v5 = ((v5 + load32(((v16 + (v15 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk41 @ 0x201fc:
+    brif eq v18, v8 -> 0x20200
+  blk42 @ 0x201ff:
     br 0x201e0
-  blk59 @ 0x20200:
+  blk43 @ 0x20200:
     brif ne v7, #0x0 -> 0x20206
-  blk60 @ 0x20205:
+  blk44 @ 0x20205:
     br 0x2014c
-  blk61 @ 0x20206:
-    r7 = ((r7 + #0x4) & #0xffffffff)
+  blk45 @ 0x20206:
+    v11 = ((v11 + #0x4) & #0xffffffff)
     brif ne v7, #0x1 -> 0x2020e
-  blk62 @ 0x2020d:
+  blk46 @ 0x2020d:
     br 0x2014c
-  blk63 @ 0x2020e:
-    v2 = r7
-    brif ne v4, r7 -> 0x20216
-  blk64 @ 0x20213:
-    v9 = load32(((v30 + (v28 << #0x2)) & #0xffffffff))
-  blk65 @ 0x20216:
-    brif ne v4, v2 -> 0x20218
-  blk66 @ 0x20217:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk67 @ 0x20218:
+  blk47 @ 0x2020e:
+    brif ne v4, v11 -> 0x20218
+  blk48 @ 0x20213:
+    v5 = ((v5 + load32(((v16 + (v15 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk49 @ 0x20218:
     brif ne v7, #0x2 -> 0x2021e
-  blk68 @ 0x2021d:
+  blk50 @ 0x2021d:
     br 0x2014c
-  blk69 @ 0x2021e:
-    v9 = ((r7 + #0x1) & #0xffffffff)
-    v2 = v9
-    brif ne v4, v9 -> 0x20228
-  blk70 @ 0x20225:
-    v9 = load32(((v30 + (v28 << #0x2)) & #0xffffffff))
-  blk71 @ 0x20228:
-    brif ne v4, v2 -> 0x2022a
-  blk72 @ 0x20229:
-    v5 = ((v5 + v9) & #0xffffffff)
-  blk73 @ 0x2022a:
+  blk51 @ 0x2021e:
+    brif ne v4, ((v11 + #0x1) & #0xffffffff) -> 0x2022a
+  blk52 @ 0x20225:
+    v5 = ((v5 + load32(((v16 + (v15 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk53 @ 0x2022a:
     br 0x2014c
-  blk74 @ 0x2022c:
+  blk54 @ 0x2022c:
     brif eq (((((((r1 << #0x1f) & #0xffffffff) >> #0x18) | select eq ((r1 << #0x1f) & #0xffffffff), #0x0 ? #0x40, #0x0) | (((r1 >> #0x1) & #0x1) ^ #0x1)) >> #0x6) & #0x1), #0x0 -> 0x20230
-  blk75 @ 0x2022f:
+  blk55 @ 0x2022f:
     br 0x202b6
-  blk76 @ 0x20230:
-    v40 = ((v3 + (((v4 * r1) & #0xffffffff) << #0x2)) & #0xffffffff)
+  blk56 @ 0x20230:
+    v20 = ((v3 + (((v4 * r1) & #0xffffffff) << #0x2)) & #0xffffffff)
     brif cc r1, #0x4 -> 0x2023c
-  blk77 @ 0x2023b:
+  blk57 @ 0x2023b:
     br 0x20240
-  blk78 @ 0x2023c:
-    v2 = #0x0
+  blk58 @ 0x2023c:
+    v10 = #0x0
     br 0x20288
-  blk79 @ 0x20240:
-    r7 = #0x7ffffffc
-    v13 = (r1 & #0x7ffffffc)
-    v2 = #0x0
-  blk80 @ 0x20250:
-    v44 = v2
-    brif ne v4, v2 -> 0x2025a
-  blk81 @ 0x20257:
-    r7 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk82 @ 0x2025a:
-    brif ne v4, v2 -> 0x2025c
-  blk83 @ 0x2025b:
-    v5 = ((v5 + r7) & #0xffffffff)
-  blk84 @ 0x2025c:
-    v15 = ((v44 + #0x1) & #0xffffffff)
-    brif ne v4, v15 -> 0x20266
-  blk85 @ 0x20263:
-    v2 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk86 @ 0x20266:
-    brif ne v4, v15 -> 0x20268
-  blk87 @ 0x20267:
-    v5 = ((v5 + v2) & #0xffffffff)
-  blk88 @ 0x20268:
-    v15 = ((v15 + #0x1) & #0xffffffff)
-    brif ne v4, v15 -> 0x20272
-  blk89 @ 0x2026f:
-    v2 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk90 @ 0x20272:
-    brif ne v4, v15 -> 0x20274
-  blk91 @ 0x20273:
-    v5 = ((v5 + v2) & #0xffffffff)
-  blk92 @ 0x20274:
-    r7 = ((v15 + #0x1) & #0xffffffff)
-    v15 = r7
-    brif ne v4, r7 -> 0x2027e
-  blk93 @ 0x2027b:
-    v2 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk94 @ 0x2027e:
-    brif ne v4, v15 -> 0x20280
-  blk95 @ 0x2027f:
-    v5 = ((v5 + v2) & #0xffffffff)
-  blk96 @ 0x20280:
-    v2 = ((r7 + #0x1) & #0xffffffff)
-    brif eq v2, v13 -> 0x20286
-  blk97 @ 0x20285:
+  blk59 @ 0x20240:
+    v10 = (r1 & #0x7ffffffc)
+    v23 = #0x0
+  blk60 @ 0x20250:
+    v24 = v23
+    brif ne v4, v23 -> 0x2025c
+  blk61 @ 0x20257:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk62 @ 0x2025c:
+    v11 = ((v24 + #0x1) & #0xffffffff)
+    brif ne v4, v11 -> 0x20268
+  blk63 @ 0x20263:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk64 @ 0x20268:
+    v11 = ((v11 + #0x1) & #0xffffffff)
+    brif ne v4, v11 -> 0x20274
+  blk65 @ 0x2026f:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk66 @ 0x20274:
+    v11 = ((v11 + #0x1) & #0xffffffff)
+    brif ne v4, v11 -> 0x20280
+  blk67 @ 0x2027b:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk68 @ 0x20280:
+    v23 = ((v11 + #0x1) & #0xffffffff)
+    brif eq v23, v10 -> 0x20286
+  blk69 @ 0x20285:
     br 0x20250
-  blk98 @ 0x20286:
-    v2 = ((v44 + #0x4) & #0xffffffff)
-  blk99 @ 0x20288:
-    v55 = (r1 & #0x3)
-    brif ne v4, v2 -> 0x20294
-  blk100 @ 0x20291:
-    r7 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk101 @ 0x20294:
-    brif ne v4, v2 -> 0x20296
-  blk102 @ 0x20295:
-    v5 = ((v5 + r7) & #0xffffffff)
-  blk103 @ 0x20296:
-    brif ne v55, #0x1 -> 0x2029e
-  blk104 @ 0x2029b:
+  blk70 @ 0x20286:
+    v10 = ((v24 + #0x4) & #0xffffffff)
+  blk71 @ 0x20288:
+    v28 = (r1 & #0x3)
+    brif ne v4, v10 -> 0x20296
+  blk72 @ 0x20291:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk73 @ 0x20296:
+    brif ne v28, #0x1 -> 0x2029e
+  blk74 @ 0x2029b:
     ret v5
-  blk105 @ 0x2029e:
-    v55 = ((v2 + #0x1) & #0xffffffff)
-    v15 = v55
-    brif ne v4, v55 -> 0x202a8
-  blk106 @ 0x202a5:
-    v55 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk107 @ 0x202a8:
-    brif ne v4, v15 -> 0x202aa
-  blk108 @ 0x202a9:
-    v5 = ((v5 + v55) & #0xffffffff)
-  blk109 @ 0x202aa:
-    v55 = ((v2 + #0x2) & #0xffffffff)
-    v2 = v55
-    brif ne v4, v55 -> 0x202b4
-  blk110 @ 0x202b1:
-    v55 = load32(((v40 + (v4 << #0x2)) & #0xffffffff))
-  blk111 @ 0x202b4:
-    brif ne v4, v2 -> 0x202b6
-  blk112 @ 0x202b5:
-    v5 = ((v5 + v55) & #0xffffffff)
-  blk113 @ 0x202b6:
+  blk75 @ 0x2029e:
+    brif ne v4, ((v10 + #0x1) & #0xffffffff) -> 0x202aa
+  blk76 @ 0x202a5:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk77 @ 0x202aa:
+    brif ne v4, ((v10 + #0x2) & #0xffffffff) -> 0x202b6
+  blk78 @ 0x202b1:
+    v5 = ((v5 + load32(((v20 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
+  blk79 @ 0x202b6:
     ret v5
 -- card
-{"addr":"0x20118","approxTokens":240,"blocks":114,"hardReasons":[],"name":"matrix_trace","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":418,"unsupported":0}
+{"addr":"0x20118","approxTokens":240,"blocks":80,"hardReasons":[],"name":"matrix_trace","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":418,"unsupported":0}
 
 == 0x202bc cleanup_on_error
 -- decompile
@@ -566,95 +405,54 @@ fn cleanup_on_error @ 0x202bc (size 26)
 == 0x202d8 fallthrough
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x202d8 */
+/* ref: 0x10114 .rodata */
 int fallthrough(int x) {
-    uintptr_t v4;
-
-    uint32_t v1 = x;
-    uint32_t v2 = 3;
+    int32_t v2 = ((uint32_t)x > 3 ? 0xffffffff : x);
     if ((uint32_t)x > 3) {
-        x = -1;
+        return v2;
     }
-    if (v1 <= v2) {
-        v4 = 0x114;
-    }
-    if (v1 <= v2) {
-        v4 = v4 & 0xffff | 0x10000;
-    }
-    if (v1 > v2) {
-        return x;
-    }
-    int32_t v3 = *(uint8_t *)((v4 + x) & 0xffffffff);
+    int32_t v3 = *(uint8_t *)(0x10114 + (uint32_t)v2);
     return v3;
 }
 -- signature
 int (int x)
 -- references
-
+0x10114 .rodata
 -- ir
 fn fallthrough @ 0x202d8 (size 20)
   blk0 @ 0x202d8:
     v1 = r0
-    v2 = #0x3
-    brif ls r0, #0x3 -> 0x202e0
-  blk1 @ 0x202dd:
-    r0 = #0xffffffff
-  blk2 @ 0x202e0:
-    brif hi v1, v2 -> 0x202e4
-  blk3 @ 0x202e1:
-    r1 = #0x114
-  blk4 @ 0x202e4:
-    brif hi v1, v2 -> 0x202e8
-  blk5 @ 0x202e5:
-    r1 = ((r1 & #0xffff) | #0x10000)
-  blk6 @ 0x202e8:
-    brif hi v1, v2 -> 0x202ea
-  blk7 @ 0x202e9:
-    r0 = load8(((r1 + r0) & #0xffffffff))
-  blk8 @ 0x202ea:
-    ret r0
+    v2 = select hi v1, #0x3 ? #0xffffffff, r0
+    brif hi v1, #0x3 -> 0x202ea
+  blk1 @ 0x202e1:
+    v2 = load8(((#0x10114 + v2) & #0xffffffff))
+  blk2 @ 0x202ea:
+    ret v2
 -- card
-{"addr":"0x202d8","approxTokens":138,"blocks":9,"hardReasons":[],"name":"fallthrough","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+{"addr":"0x202d8","approxTokens":138,"blocks":3,"hardReasons":[],"name":"fallthrough","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x202ec sparse
 -- decompile
 /* vlk pseudo-C: sparse @ 0x202ec */
 int sparse(int x) {
-    int32_t v1 = x;
     int32_t v2 = 1000;
-    if (x < 1000) {
-        int32_t v9 = x;
-        int32_t v10 = 1;
-        if (x == 1) {
-            x = 10;
-        }
-        if (v9 != v10) {
-            int32_t v11 = x;
-            int32_t v12 = 100;
-            if (x == 100) {
-                x = 20;
-            }
-            if (v11 != v12) {
+    if (x >= 1000) {
+        if (x != v2) {
+            if (x != 10000) {
                 return 0;
             }
-            return x;
+            return 40;
         }
-        return x;
+        return 30;
     }
-    if (v1 == v2) {
-        x = 30;
+    switch (x) {
+    case 1:
+        return 10;
+    case 100:
+        return 20;
+    default:
+        return 0;
     }
-    if (v1 != v2) {
-        int32_t v13 = x;
-        int32_t v14 = 10000;
-        if (x == 10000) {
-            x = 40;
-        }
-        if (v13 != v14) {
-            return 0;
-        }
-        return x;
-    }
-    return x;
 }
 -- signature
 int (int x)
@@ -669,49 +467,27 @@ fn sparse @ 0x202ec (size 46)
   blk1 @ 0x202f1:
     br 0x20306
   blk2 @ 0x202f2:
-    v1 = r0
-    v2 = #0x1
-    brif ne r0, #0x1 -> 0x202f8
+    brif ne r0, #0x1 -> 0x202fa
   blk3 @ 0x202f7:
-    r0 = #0xa
-  blk4 @ 0x202f8:
-    brif ne v1, v2 -> 0x202fa
-  blk5 @ 0x202f9:
-    ret r0
-  blk6 @ 0x202fa:
-    v1 = r0
-    v2 = #0x64
-    brif ne r0, #0x64 -> 0x20300
-  blk7 @ 0x202ff:
-    r0 = #0x14
-  blk8 @ 0x20300:
-    brif ne v1, v2 -> 0x20302
-  blk9 @ 0x20301:
-    ret r0
-  blk10 @ 0x20302:
+    ret #0xa
+  blk4 @ 0x202fa:
+    brif ne r0, #0x64 -> 0x20302
+  blk5 @ 0x202ff:
+    ret #0x14
+  blk6 @ 0x20302:
     ret #0x0
-  blk11 @ 0x20306:
-    brif ne v1, v2 -> 0x2030a
-  blk12 @ 0x20309:
-    r0 = #0x1e
-  blk13 @ 0x2030a:
+  blk7 @ 0x20306:
     brif ne v1, v2 -> 0x2030c
-  blk14 @ 0x2030b:
-    ret r0
-  blk15 @ 0x2030c:
-    v1 = r0
-    v2 = #0x2710
-    brif ne r0, #0x2710 -> 0x20316
-  blk16 @ 0x20315:
-    r0 = #0x28
-  blk17 @ 0x20316:
-    brif ne v1, v2 -> 0x20318
-  blk18 @ 0x20317:
-    ret r0
-  blk19 @ 0x20318:
+  blk8 @ 0x20309:
+    ret #0x1e
+  blk9 @ 0x2030c:
+    brif ne r0, #0x2710 -> 0x20318
+  blk10 @ 0x20315:
+    ret #0x28
+  blk11 @ 0x20318:
     br 0x20302
 -- card
-{"addr":"0x202ec","approxTokens":222,"blocks":20,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"unsupported":0}
+{"addr":"0x202ec","approxTokens":222,"blocks":12,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"unsupported":0}
 
 == 0x2031c short_circuit
 -- decompile
@@ -723,19 +499,13 @@ int short_circuit(int *p, int n) {
     int32_t v3 = 0;
     if ((uint32_t)(uintptr_t)p != 0) {
         if (n >= 1) {
-            int32_t v9 = *(uint32_t *)(v1);
-            int32_t v5 = v9;
-            int32_t v6 = 1;
-            if (v9 == 1) {
-                v9 = 1;
+            if (*(uint32_t *)(v1) != 1) {
+                uint32_t v6 = *(uint32_t *)((v1 + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
+                uint32_t v7 = (v6 == 0 ? 32 : __builtin_clzg(v6, 32));
+                int32_t v8 = v7 >> 5;
+                return v8;
             }
-            if (v5 != v6) {
-                uint32_t v10 = *(uint32_t *)((v1 + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
-                uint32_t v11 = (v10 == 0 ? 32 : __builtin_clzg(v10, 32));
-                int32_t v12 = v11 >> 5;
-                return v12;
-            }
-            return v9;
+            return 1;
         }
         return v3;
     }
@@ -758,82 +528,71 @@ fn short_circuit @ 0x2031c (size 44)
   blk3 @ 0x2032b:
     br 0x20346
   blk4 @ 0x2032c:
-    v3 = load32(v1)
-    v5 = v3
-    v6 = #0x1
-    brif ne v3, #0x1 -> 0x20334
+    brif ne load32(v1), #0x1 -> 0x20336
   blk5 @ 0x20333:
-    v3 = #0x1
-  blk6 @ 0x20334:
-    brif ne v5, v6 -> 0x20336
-  blk7 @ 0x20335:
-    ret v3
-  blk8 @ 0x20336:
+    ret #0x1
+  blk6 @ 0x20336:
     v3 = ((load32((((v1 + (r1 << #0x2)) - #0x4) & #0xffffffff)) - #0x1) & #0xffffffff)
     v3 = select eq v3, #0x0 ? #0x20, clz32(v3)
     v3 = (v3 >> #0x5)
-  blk9 @ 0x20346:
+  blk7 @ 0x20346:
     ret v3
 -- card
-{"addr":"0x2031c","approxTokens":204,"blocks":10,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+{"addr":"0x2031c","approxTokens":204,"blocks":8,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x20348 skip_negatives
 -- decompile
 /* vlk pseudo-C: skip_negatives @ 0x20348 */
 int skip_negatives(int *p, int n) {
-    uintptr_t v7;
-    uintptr_t v19;
-    int32_t v22;
+    uintptr_t v5;
+    uintptr_t v17;
+    int32_t v20;
 
-    int32_t v2 = 1;
-    if (n < 1) {
-        p = 0x0;
-    }
-    if (n >= v2) {
-        int32_t v3 = n & 0x3;
-        uint32_t v5 = (uint32_t)n >> 2;
-        uint32_t v6 = 0;
+    if (n >= 1) {
+        int32_t v1 = n & 0x3;
+        uint32_t v3 = (uint32_t)n >> 2;
+        uint32_t v4 = 0;
         if ((((uint32_t)n >> 2 == 0 ? 0x40 : 0x0) | (uint32_t)n >> 1 & 0x1 ^ 0x1) >> 6 == 0) {
-            v7 = (uint32_t)(uintptr_t)p - 16;
-            int32_t v8 = -(v5 << 2);
-            v22 = 0;
+            v5 = (uint32_t)(uintptr_t)p - 16;
+            int32_t v6 = -(v3 << 2);
+            v20 = 0;
             while (true) {
-                int32_t v10 = *(uint32_t *)((v7 + 16) & 0xffffffff);
-                v7 = (v7 + 16) & 0xffffffff;
-                v6 -= 4;
-                v22 += (v10 & (v10 >> 31 ^ 0xffffffff));
-                struct S1 *v12 = (struct S1 *)((v7 + 4) & 0xffffffff);
-                int32_t v23 = v12->f_0;
-                int32_t v14 = v12->f_4;
-                int32_t v15 = v12->f_8;
-                v22 += (v23 & (v23 >> 31 ^ 0xffffffff));
-                v22 += (v14 & (v14 >> 31 ^ 0xffffffff));
-                v22 += (v15 & (v15 >> 31 ^ 0xffffffff));
-                if (v8 == v6) break;
+                int32_t v8 = *(uint32_t *)((v5 + 16) & 0xffffffff);
+                v5 = (v5 + 16) & 0xffffffff;
+                v4 -= 4;
+                v20 += (v8 & (v8 >> 31 ^ 0xffffffff));
+                struct S1 *v10 = (struct S1 *)((v5 + 4) & 0xffffffff);
+                int32_t v21 = v10->f_0;
+                int32_t v12 = v10->f_4;
+                int32_t v13 = v10->f_8;
+                v20 += (v21 & (v21 >> 31 ^ 0xffffffff));
+                v20 += (v12 & (v12 >> 31 ^ 0xffffffff));
+                v20 += (v13 & (v13 >> 31 ^ 0xffffffff));
+                if (v6 == v4) break;
             }
-            if (v3 == 0) {
-                return v22;
+            if (v1 == 0) {
+                return v20;
             }
-            v6 = -v6;
+            v4 = -v4;
         } else {
-            v22 = 0;
+            v20 = 0;
         }
-        int32_t v18 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v6 << 2));
-        v22 += (v18 & (v18 >> 31 ^ 0xffffffff));
-        if (v3 != 1) {
-            v19 = (uint32_t)(uintptr_t)p + (v6 << 2);
-            int32_t v24 = *(uint32_t *)((v19 + 4) & 0xffffffff);
-            v22 += (v24 & (v24 >> 31 ^ 0xffffffff));
-            if (v3 != 2) {
-                int32_t v21 = *(uint32_t *)((v19 + 8) & 0xffffffff);
-                v22 += (v21 & (v21 >> 31 ^ 0xffffffff));
-                return v22;
+        int32_t v16 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v4 << 2));
+        v20 += (v16 & (v16 >> 31 ^ 0xffffffff));
+        if (v1 != 1) {
+            v17 = (uint32_t)(uintptr_t)p + (v4 << 2);
+            int32_t v22 = *(uint32_t *)((v17 + 4) & 0xffffffff);
+            v20 += (v22 & (v22 >> 31 ^ 0xffffffff));
+            if (v1 != 2) {
+                int32_t v19 = *(uint32_t *)((v17 + 8) & 0xffffffff);
+                v20 += (v19 & (v19 >> 31 ^ 0xffffffff));
+                return v20;
             }
-            return v22;
+            return v20;
         }
-        return v22;
+        return v20;
     }
-    return (uint32_t)(uintptr_t)p;
+    return 0;
 }
 -- signature
 int (int * p, int n)
@@ -842,108 +601,98 @@ int (int * p, int n)
 -- ir
 fn skip_negatives @ 0x20348 (size 136)
   blk0 @ 0x20348:
-    v1 = r1
-    v2 = #0x1
-    brif ge r1, #0x1 -> 0x2034e
+    brif ge r1, #0x1 -> 0x20350
   blk1 @ 0x2034d:
-    r0 = #0x0
-  blk2 @ 0x2034e:
-    brif ge v1, v2 -> 0x20350
-  blk3 @ 0x2034f:
-    ret r0
-  blk4 @ 0x20350:
-    v3 = (r1 & #0x3)
-    v5 = (r1 >> #0x2)
-    v6 = #0x0
+    ret #0x0
+  blk2 @ 0x20350:
+    v1 = (r1 & #0x3)
+    v3 = (r1 >> #0x2)
+    v4 = #0x0
     brif eq ((select eq (r1 >> #0x2), #0x0 ? #0x40, #0x0 | (((r1 >> #0x1) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x2035c
-  blk5 @ 0x2035b:
+  blk3 @ 0x2035b:
     br 0x203a0
-  blk6 @ 0x2035c:
-    v7 = ((r0 - #0x10) & #0xffffffff)
-    v8 = ((#0x0 - (v5 << #0x2)) & #0xffffffff)
-    v5 = #0x0
-  blk7 @ 0x2036c:
-    v10 = load32(((v7 + #0x10) & #0xffffffff))
-    v7 = ((v7 + #0x10) & #0xffffffff)
-    v6 = ((v6 - #0x4) & #0xffffffff)
-    v5 = ((v5 + (v10 & (((sext32(v10) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    v12 = ((v7 + #0x4) & #0xffffffff)
-    v10 = load32(v12)
-    v14 = load32((v12 + #0x4))
-    v15 = load32((v12 + #0x8))
-    v5 = ((v5 + (v10 & (((sext32(v10) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    v5 = ((v5 + (v14 & (((sext32(v14) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    v5 = ((v5 + (v15 & (((sext32(v15) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    brif eq v8, v6 -> 0x20392
-  blk8 @ 0x20391:
+  blk4 @ 0x2035c:
+    v5 = ((r0 - #0x10) & #0xffffffff)
+    v6 = ((#0x0 - (v3 << #0x2)) & #0xffffffff)
+    v3 = #0x0
+  blk5 @ 0x2036c:
+    v8 = load32(((v5 + #0x10) & #0xffffffff))
+    v5 = ((v5 + #0x10) & #0xffffffff)
+    v4 = ((v4 - #0x4) & #0xffffffff)
+    v3 = ((v3 + (v8 & (((sext32(v8) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    v10 = ((v5 + #0x4) & #0xffffffff)
+    v8 = load32(v10)
+    v12 = load32((v10 + #0x4))
+    v13 = load32((v10 + #0x8))
+    v3 = ((v3 + (v8 & (((sext32(v8) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    v3 = ((v3 + (v12 & (((sext32(v12) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    v3 = ((v3 + (v13 & (((sext32(v13) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    brif eq v6, v4 -> 0x20392
+  blk6 @ 0x20391:
     br 0x2036c
-  blk9 @ 0x20392:
-    brif ne v3, #0x0 -> 0x2039c
-  blk10 @ 0x2039b:
+  blk7 @ 0x20392:
+    brif ne v1, #0x0 -> 0x2039c
+  blk8 @ 0x2039b:
     br 0x203cc
-  blk11 @ 0x2039c:
-    v6 = ((#0x0 - v6) & #0xffffffff)
+  blk9 @ 0x2039c:
+    v4 = ((#0x0 - v4) & #0xffffffff)
     br 0x203a2
-  blk12 @ 0x203a0:
-    v5 = #0x0
-  blk13 @ 0x203a2:
-    v18 = load32(((r0 + (v6 << #0x2)) & #0xffffffff))
-    v5 = ((v5 + (v18 & (((sext32(v18) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    brif ne v3, #0x1 -> 0x203b2
-  blk14 @ 0x203b1:
+  blk10 @ 0x203a0:
+    v3 = #0x0
+  blk11 @ 0x203a2:
+    v16 = load32(((r0 + (v4 << #0x2)) & #0xffffffff))
+    v3 = ((v3 + (v16 & (((sext32(v16) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    brif ne v1, #0x1 -> 0x203b2
+  blk12 @ 0x203b1:
     br 0x203cc
-  blk15 @ 0x203b2:
-    v19 = ((r0 + (v6 << #0x2)) & #0xffffffff)
-    v18 = load32(((v19 + #0x4) & #0xffffffff))
-    v5 = ((v5 + (v18 & (((sext32(v18) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    brif ne v3, #0x2 -> 0x203c4
-  blk16 @ 0x203c3:
+  blk13 @ 0x203b2:
+    v17 = ((r0 + (v4 << #0x2)) & #0xffffffff)
+    v16 = load32(((v17 + #0x4) & #0xffffffff))
+    v3 = ((v3 + (v16 & (((sext32(v16) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    brif ne v1, #0x2 -> 0x203c4
+  blk14 @ 0x203c3:
     br 0x203cc
-  blk17 @ 0x203c4:
-    v21 = load32(((v19 + #0x8) & #0xffffffff))
-    v5 = ((v5 + (v21 & (((sext32(v21) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-  blk18 @ 0x203cc:
-    ret v5
+  blk15 @ 0x203c4:
+    v19 = load32(((v17 + #0x8) & #0xffffffff))
+    v3 = ((v3 + (v19 & (((sext32(v19) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+  blk16 @ 0x203cc:
+    ret v3
 -- card
-{"addr":"0x20348","approxTokens":240,"blocks":19,"hardReasons":[],"name":"skip_negatives","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };"],"unsupported":0}
+{"addr":"0x20348","approxTokens":240,"blocks":17,"hardReasons":[],"name":"skip_negatives","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };"],"unsupported":0}
 
 == 0x203d0 find_pair
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x203d0 */
 int find_pair(int *p, int n, int target) {
-    int32_t v6;
+    int32_t v4;
 
-    int32_t v2 = 1;
-    if (n < 1) {
-        p = (int *)0xffffffff;
-    }
-    if (n >= v2) {
-        uint32_t v3 = (uint32_t)n - 1;
-        uint32_t v4 = -(uint32_t)n;
-        uint32_t v5 = 0;
+    if (n >= 1) {
+        uint32_t v1 = (uint32_t)n - 1;
+        uint32_t v2 = -(uint32_t)n;
+        uint32_t v3 = 0;
         do {
-            v6 = v5 + 1;
-            if (v6 < n) {
-                uint32_t v7 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v5 << 2));
-                uint32_t v8 = v5;
+            v4 = v3 + 1;
+            if (v4 < n) {
+                uint32_t v5 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v3 << 2));
+                uint32_t v6 = v3;
                 for (;;) {
-                    struct S2 *v9 = (struct S2 *)((uint32_t)(uintptr_t)p + (v8 << 2));
-                    if (v9->f_4 + v7 != target) {
-                        uint32_t v10 = v4 + v8;
-                        if (v10 != 0xfffffffe) {
-                            if (v9->f_8 + v7 == target) {
-                                return v8 + 2 + v5 * n;
+                    struct S2 *v7 = (struct S2 *)((uint32_t)(uintptr_t)p + (v6 << 2));
+                    if (v7->f_4 + v5 != target) {
+                        uint32_t v8 = v2 + v6;
+                        if (v8 != 0xfffffffe) {
+                            if (v7->f_8 + v5 == target) {
+                                return v6 + 2 + v3 * n;
                             }
-                            if (v10 != 0xfffffffd) {
-                                if (v9->f_c + v7 == target) {
-                                    return v8 + 3 + v5 * n;
+                            if (v8 != 0xfffffffd) {
+                                if (v7->f_c + v5 == target) {
+                                    return v6 + 3 + v3 * n;
                                 }
-                                if (v10 + 4 != 0) {
-                                    v8 += 4;
-                                    if (v9->f_10 + v7 == target) {
-                                        return v8 + v5 * n;
+                                if (v8 + 4 != 0) {
+                                    v6 += 4;
+                                    if (v7->f_10 + v5 == target) {
+                                        return v6 + v3 * n;
                                     }
-                                    if (v3 == v8) {
+                                    if (v1 == v6) {
                                         break;
                                     }
                                     continue;
@@ -954,15 +703,15 @@ int find_pair(int *p, int n, int target) {
                         }
                         break;
                     }
-                    ++v8;
-                    return v8 + v5 * n;
+                    ++v6;
+                    return v6 + v3 * n;
                 }
             }
-            v5 = v6;
-        } while (v6 != n);
+            v3 = v4;
+        } while (v4 != n);
         return -1;
     }
-    return (uint32_t)(uintptr_t)p;
+    return -1;
 }
 -- signature
 int (int * p, int n, int target)
@@ -971,79 +720,73 @@ int (int * p, int n, int target)
 -- ir
 fn find_pair @ 0x203d0 (size 146)
   blk0 @ 0x203d0:
-    v1 = r1
-    v2 = #0x1
-    brif ge r1, #0x1 -> 0x203d8
+    brif ge r1, #0x1 -> 0x203da
   blk1 @ 0x203d5:
-    r0 = #0xffffffff
-  blk2 @ 0x203d8:
-    brif ge v1, v2 -> 0x203da
-  blk3 @ 0x203d9:
-    ret r0
-  blk4 @ 0x203da:
-    v3 = (r1 - #0x1)
-    v4 = ((#0x0 - r1) & #0xffffffff)
-    v5 = #0x0
+    ret #0xffffffff
+  blk2 @ 0x203da:
+    v1 = (r1 - #0x1)
+    v2 = ((#0x0 - r1) & #0xffffffff)
+    v3 = #0x0
     br 0x203f2
-  blk5 @ 0x203ec:
-    v5 = v6
-    brif ne v6, r1 -> 0x203f2
-  blk6 @ 0x203f1:
+  blk3 @ 0x203ec:
+    v3 = v4
+    brif ne v4, r1 -> 0x203f2
+  blk4 @ 0x203f1:
     br 0x2045a
-  blk7 @ 0x203f2:
-    v6 = ((v5 + #0x1) & #0xffffffff)
-    brif lt v6, r1 -> 0x203fa
-  blk8 @ 0x203f9:
+  blk5 @ 0x203f2:
+    v4 = ((v3 + #0x1) & #0xffffffff)
+    brif lt v4, r1 -> 0x203fa
+  blk6 @ 0x203f9:
     br 0x203ec
-  blk9 @ 0x203fa:
-    v7 = load32(((r0 + (v5 << #0x2)) & #0xffffffff))
-    v8 = v5
-  blk10 @ 0x20400:
-    v9 = ((r0 + (v8 << #0x2)) & #0xffffffff)
-    brif ne ((load32((v9 + #0x4)) + v7) & #0xffffffff), r2 -> 0x2040c
-  blk11 @ 0x2040b:
+  blk7 @ 0x203fa:
+    v5 = load32(((r0 + (v3 << #0x2)) & #0xffffffff))
+    v6 = v3
+  blk8 @ 0x20400:
+    v7 = ((r0 + (v6 << #0x2)) & #0xffffffff)
+    brif ne ((load32((v7 + #0x4)) + v5) & #0xffffffff), r2 -> 0x2040c
+  blk9 @ 0x2040b:
     br 0x2043c
-  blk12 @ 0x2040c:
-    v10 = ((v4 + v8) & #0xffffffff)
-    brif ne v10, #0xfffffffe -> 0x20414
-  blk13 @ 0x20413:
+  blk10 @ 0x2040c:
+    v8 = ((v2 + v6) & #0xffffffff)
+    brif ne v8, #0xfffffffe -> 0x20414
+  blk11 @ 0x20413:
     br 0x203ec
-  blk14 @ 0x20414:
-    brif ne ((load32((v9 + #0x8)) + v7) & #0xffffffff), r2 -> 0x2041c
-  blk15 @ 0x2041b:
+  blk12 @ 0x20414:
+    brif ne ((load32((v7 + #0x8)) + v5) & #0xffffffff), r2 -> 0x2041c
+  blk13 @ 0x2041b:
     br 0x20446
-  blk16 @ 0x2041c:
-    brif ne v10, #0xfffffffd -> 0x20420
-  blk17 @ 0x2041f:
+  blk14 @ 0x2041c:
+    brif ne v8, #0xfffffffd -> 0x20420
+  blk15 @ 0x2041f:
     br 0x203ec
-  blk18 @ 0x20420:
-    brif ne ((load32((v9 + #0xc)) + v7) & #0xffffffff), r2 -> 0x20428
-  blk19 @ 0x20427:
+  blk16 @ 0x20420:
+    brif ne ((load32((v7 + #0xc)) + v5) & #0xffffffff), r2 -> 0x20428
+  blk17 @ 0x20427:
     br 0x20450
-  blk20 @ 0x20428:
-    brif ne ((v10 + #0x4) & #0xffffffff), #0x0 -> 0x2042c
-  blk21 @ 0x2042b:
+  blk18 @ 0x20428:
+    brif ne ((v8 + #0x4) & #0xffffffff), #0x0 -> 0x2042c
+  blk19 @ 0x2042b:
     br 0x203ec
-  blk22 @ 0x2042c:
-    v8 = ((v8 + #0x4) & #0xffffffff)
-    brif ne ((load32((v9 + #0x10)) + v7) & #0xffffffff), r2 -> 0x20436
-  blk23 @ 0x20435:
+  blk20 @ 0x2042c:
+    v6 = ((v6 + #0x4) & #0xffffffff)
+    brif ne ((load32((v7 + #0x10)) + v5) & #0xffffffff), r2 -> 0x20436
+  blk21 @ 0x20435:
     br 0x2043e
-  blk24 @ 0x20436:
-    brif eq v3, v8 -> 0x2043a
-  blk25 @ 0x20439:
+  blk22 @ 0x20436:
+    brif eq v1, v6 -> 0x2043a
+  blk23 @ 0x20439:
     br 0x20400
-  blk26 @ 0x2043a:
+  blk24 @ 0x2043a:
     br 0x203ec
-  blk27 @ 0x2043c:
-    v8 = ((v8 + #0x1) & #0xffffffff)
-  blk28 @ 0x2043e:
-    ret ((v8 + (v5 * r1)) & #0xffffffff)
-  blk29 @ 0x20446:
-    ret (((v8 + #0x2) + (v5 * r1)) & #0xffffffff)
-  blk30 @ 0x20450:
-    ret (((v8 + #0x3) + (v5 * r1)) & #0xffffffff)
-  blk31 @ 0x2045a:
+  blk25 @ 0x2043c:
+    v6 = ((v6 + #0x1) & #0xffffffff)
+  blk26 @ 0x2043e:
+    ret ((v6 + (v3 * r1)) & #0xffffffff)
+  blk27 @ 0x20446:
+    ret (((v6 + #0x2) + (v3 * r1)) & #0xffffffff)
+  blk28 @ 0x20450:
+    ret (((v6 + #0x3) + (v3 * r1)) & #0xffffffff)
+  blk29 @ 0x2045a:
     ret #0xffffffff
 -- card
-{"addr":"0x203d0","approxTokens":240,"blocks":32,"hardReasons":[],"name":"find_pair","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":146,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"},{"offset":"0x10","size":4,"type":"uint32_t"}],"minimumSize":20,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; };"],"unsupported":0}
+{"addr":"0x203d0","approxTokens":240,"blocks":30,"hardReasons":[],"name":"find_pair","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":146,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"},{"offset":"0x10","size":4,"type":"uint32_t"}],"minimumSize":20,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; };"],"unsupported":0}

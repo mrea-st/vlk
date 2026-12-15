@@ -48,7 +48,7 @@ pub(super) struct Lifter<'a> {
     out: super::Emitter,
     info: iced_x86::InstructionInfoFactory,
     /// The body of a `rep` string instruction's loop, after its test.
-    extra: Vec<(Block, Option<Flags>)>,
+    extra: Vec<(Block, super::carry::Exit)>,
     extended_dividend: Option<u8>,
     /// The width of the high half of an unsigned dividend the previous
     /// instruction cleared (`xor edx, edx`).
@@ -952,7 +952,7 @@ impl Machine for Lifter<'_> {
         instruction.rflags_modified() & CONDITION_FLAGS != 0
     }
 
-    fn take_extra_blocks(&mut self) -> Vec<(Block, Option<Flags>)> {
+    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
         std::mem::take(&mut self.extra)
     }
 }

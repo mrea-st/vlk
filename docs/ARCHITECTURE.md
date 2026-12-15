@@ -101,8 +101,13 @@ instruction set, such as where functions start in code without symbols, is in
   four bytes return in r0, homogeneous ones in VFP registers, and others in memory at an address
   passed in r0. Calls to functions whose declarations the file holds pass and receive such values
   whole. Function address bits, `bx` / `blx`, and `$a` / `$t` / `$d` mapping symbols select code
-  modes and data. The floating-point status register's condition and saturation flags are
-  register variables: a function that reads them starts from the register's value, read with
+  modes and data. A conditional instruction that only computes registers keeps its block, and
+  each register it writes receives a choice between the new value and its own, so that
+  compares into a value and conditional moves read as expressions. Where one of them accesses
+  memory, sets the flags or branches, a branch skips the instructions under that condition
+  instead: one branch for such a run within an IT block, and one for each instruction in A32.
+  The floating-point status register's condition and saturation flags are register
+  variables: a function that reads them starts from the register's value, read with
   inline assembly as other reads and writes of the register are. VFP arithmetic is taken to
   run with the register's defaults; after a write in the same block, VCVTR rounds as the
   written value says, and other arithmetic that the written rounding, flushing or NaN handling

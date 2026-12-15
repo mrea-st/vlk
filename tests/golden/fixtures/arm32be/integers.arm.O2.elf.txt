@@ -68,16 +68,7 @@ fn mixed_sign @ 0x20138 (size 16)
 -- decompile
 /* vlk pseudo-C: in_range @ 0x20148 */
 _Bool in_range(int x, int lo, int hi) {
-    uint8_t v2 = 0;
-    if (x <= hi) {
-        v2 = 1;
-    }
-    uint8_t v3 = 0;
-    if (x < lo) {
-        return v3 & v2;
-    }
-    uint8_t v4 = 1;
-    return v4 & v2;
+    return (x >= lo) & (x <= hi);
 }
 -- signature
 _Bool (int x, int lo, int hi)
@@ -86,19 +77,9 @@ _Bool (int x, int lo, int hi)
 -- ir
 fn in_range @ 0x20148 (size 32)
   blk0 @ 0x20148:
-    v2 = #0x0
-    brif gt r0, r2 -> 0x20154
-  blk1 @ 0x20151:
-    v2 = #0x1
-  blk2 @ 0x20154:
-    v3 = #0x0
-    brif lt r0, r1 -> 0x20160
-  blk3 @ 0x2015d:
-    v3 = #0x1
-  blk4 @ 0x20160:
-    ret (v3 & v2)
+    ret ((select ge r0, r1 ? #0x1, #0x0 & #0xffffffff) & (select le r0, r2 ? #0x1, #0x0 & #0xffffffff))
 -- card
-{"addr":"0x20148","approxTokens":144,"blocks":5,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
+{"addr":"0x20148","approxTokens":144,"blocks":1,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x20168 rotate_left
 -- decompile
@@ -195,14 +176,8 @@ fn byte_swap @ 0x2019c (size 8)
 -- decompile
 /* vlk pseudo-C: min3 @ 0x201a4 */
 int min3(int a, int b, int c) {
-    if (a >= b) {
-        a = b;
-    }
-    if (a < c) {
-        return a;
-    }
-    int32_t v1 = c;
-    return v1;
+    int32_t v1 = (a >= b ? b : a);
+    return (v1 >= c ? c : v1);
 }
 -- signature
 int (int a, int b, int c)
@@ -211,27 +186,16 @@ int (int a, int b, int c)
 -- ir
 fn min3 @ 0x201a4 (size 20)
   blk0 @ 0x201a4:
-    brif lt r0, r1 -> 0x201ac
-  blk1 @ 0x201a9:
-    r0 = r1
-  blk2 @ 0x201ac:
-    brif lt r0, r2 -> 0x201b4
-  blk3 @ 0x201b1:
-    r0 = r2
-  blk4 @ 0x201b4:
-    ret r0
+    v1 = select ge r0, r1 ? r1, r0
+    ret select ge v1, r2 ? r2, v1
 -- card
-{"addr":"0x201a4","approxTokens":126,"blocks":5,"hardReasons":[],"name":"min3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+{"addr":"0x201a4","approxTokens":126,"blocks":1,"hardReasons":[],"name":"min3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x201b8 labs_value
 -- decompile
 /* vlk pseudo-C: labs_value @ 0x201b8 */
 int32_t labs_value(int32_t x) {
-    if (x >= 0) {
-        return x;
-    }
-    x = -(uint32_t)x;
-    return x;
+    return (x < 0 ? -(uint32_t)x : x);
 }
 -- signature
 int32_t (int32_t x)
@@ -240,10 +204,6 @@ int32_t (int32_t x)
 -- ir
 fn labs_value @ 0x201b8 (size 12)
   blk0 @ 0x201b8:
-    brif ge r0, #0x0 -> 0x201c0
-  blk1 @ 0x201bd:
-    r0 = (#0x0 - r0)
-  blk2 @ 0x201c0:
-    ret r0
+    ret select lt r0, #0x0 ? ((#0x0 - r0) & #0xffffffff), r0
 -- card
-{"addr":"0x201b8","approxTokens":114,"blocks":3,"hardReasons":[],"name":"labs_value","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
+{"addr":"0x201b8","approxTokens":114,"blocks":1,"hardReasons":[],"name":"labs_value","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}

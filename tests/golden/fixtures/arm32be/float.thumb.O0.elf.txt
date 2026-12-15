@@ -215,10 +215,7 @@ int compare_doubles(double a, double b) {
     int32_t v5 = (uint32_t)(sub_201ec((uint32_t)v1, v2, (uint32_t)v12, (uint32_t)v11));
     if (v5 == 0) {
         int32_t v13 = (uint32_t)(sub_20204(local_1, local_0, local_3, local_2));
-        if (v13 != 0) {
-            v13 = 1;
-        }
-        return v13;
+        return (v13 != 0 ? 1 : v13);
     }
     return -1;
 }
@@ -246,13 +243,9 @@ fn compare_doubles @ 0x201d4 (size 64)
     br 0x2020e
   blk3 @ 0x201f8:
     v5:r0, r1 = call 0x20204(load32((sp + #0xfffffffffffffff0)), load32((sp + #0xfffffffffffffff4)), load32((sp + #0xffffffffffffffe8)), load32((sp + #0xffffffffffffffec)))
-    brif eq v5, #0x0 -> 0x2020a
-  blk4 @ 0x20209:
-    v5 = #0x1
-  blk5 @ 0x2020a:
-    store32(v5, (sp + #0xffffffffffffffe4))
+    store32(select ne v5, #0x0 ? #0x1, v5, (sp + #0xffffffffffffffe4))
     br 0x2020e
-  blk6 @ 0x2020e:
+  blk4 @ 0x2020e:
     ret load32((sp + #0xffffffffffffffe4))
 -- card
-{"addr":"0x201d4","approxTokens":240,"blocks":7,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
+{"addr":"0x201d4","approxTokens":240,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}

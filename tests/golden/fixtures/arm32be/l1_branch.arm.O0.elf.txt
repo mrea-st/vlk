@@ -91,14 +91,7 @@ int sign_of(int x) {
     if (x > 0) {
         return 1;
     }
-    int32_t v1 = 0;
-    if (x < 0) {
-        v1 = 1;
-    }
-    int32_t v2 = -1;
-    if (v1 == 0) {
-        v2 = 0;
-    }
+    int32_t v2 = ((x < 0) == 0 ? 0 : 0xffffffff);
     return v2;
 }
 -- signature
@@ -115,17 +108,8 @@ fn sign_of @ 0x201ac (size 84)
     v2 = #0x1
     br 0x201f4
   blk3 @ 0x201d4:
-    v1 = #0x0
-    brif ge r0, #0x0 -> 0x201e4
-  blk4 @ 0x201e1:
-    v1 = #0x1
-  blk5 @ 0x201e4:
-    v2 = #0xffffffff
-    brif ne v1, #0x0 -> 0x201f0
-  blk6 @ 0x201ed:
-    v2 = #0x0
-  blk7 @ 0x201f0:
-  blk8 @ 0x201f4:
+    v2 = select eq (select lt r0, #0x0 ? #0x1, #0x0 & #0xffffffff), #0x0 ? #0x0, #0xffffffff
+  blk4 @ 0x201f4:
     ret v2
 -- card
-{"addr":"0x201ac","approxTokens":222,"blocks":9,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
+{"addr":"0x201ac","approxTokens":222,"blocks":5,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

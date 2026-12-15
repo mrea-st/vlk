@@ -1,7 +1,7 @@
 # group: variables with unrelated webs before -> after splitting; live phi joins; fixed register bindings; variables with unknown successors
-C/C++ debug: 1755 -> 0; 5767; 0; 0
-C/C++ stripped: 488 -> 0; 2355; 0; 0
-Go: 21291 -> 0; 95295; 771; 2
+C/C++ debug: 1727 -> 0; 5435; 0; 0
+C/C++ stripped: 488 -> 0; 2349; 0; 0
+Go: 21316 -> 0; 95191; 771; 2
 Rust: 14408 -> 0; 94545; 1091; 189
 # alt.o | C/C++ stripped: 1 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O0.elf | C/C++ debug: 16 -> 0; 0; 0; 0
@@ -11,22 +11,22 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/alt_names.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32/alt_names.arm.O2.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # arm32/alt_names.thumb.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32/alt_names.thumb.O2.elf | C/C++ debug: 0 -> 0; 1; 0; 0
+# arm32/alt_names.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/arith_mixed.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32/arith_mixed.arm.O2.elf | C/C++ debug: 2 -> 0; 10; 0; 0
 # arm32/arith_mixed.thumb.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32/arith_mixed.thumb.O2.elf | C/C++ debug: 3 -> 0; 8; 0; 0
-# arm32/calls.arm.O0.elf | C/C++ debug: 2 -> 0; 1; 0; 0
+# arm32/arith_mixed.thumb.O2.elf | C/C++ debug: 1 -> 0; 5; 0; 0
+# arm32/calls.arm.O0.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32/calls.arm.O2.elf | C/C++ debug: 6 -> 0; 27; 0; 0
-# arm32/calls.ios.O2.macho | C/C++ stripped: 8 -> 0; 29; 0; 0
+# arm32/calls.ios.O2.macho | C/C++ stripped: 8 -> 0; 24; 0; 0
 # arm32/calls.thumb.O0.elf | C/C++ debug: 3 -> 0; 0; 0; 0
-# arm32/calls.thumb.O2.elf | C/C++ debug: 4 -> 0; 14; 0; 0
+# arm32/calls.thumb.O2.elf | C/C++ debug: 2 -> 0; 10; 0; 0
 # arm32/calls.windows.O0.dll | C/C++ stripped: 3 -> 0; 0; 0; 0
-# arm32/calls.windows.O2.dll | C/C++ stripped: 7 -> 0; 25; 0; 0
-# arm32/control.arm.O0.elf | C/C++ debug: 0 -> 0; 1; 0; 0
+# arm32/calls.windows.O2.dll | C/C++ stripped: 7 -> 0; 24; 0; 0
+# arm32/control.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/control.arm.O2.elf | C/C++ debug: 3 -> 0; 31; 0; 0
 # arm32/control.thumb.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# arm32/control.thumb.O2.elf | C/C++ debug: 11 -> 0; 82; 0; 0
+# arm32/control.thumb.O2.elf | C/C++ debug: 5 -> 0; 42; 0; 0
 # arm32/divmod_a64.arm.O0.elf | C/C++ debug: 5 -> 0; 0; 0; 0
 # arm32/divmod_a64.arm.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32/divmod_a64.thumb.O0.elf | C/C++ debug: 5 -> 0; 0; 0; 0
@@ -35,34 +35,34 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/divmod_x64.arm.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32/divmod_x64.thumb.O0.elf | C/C++ debug: 5 -> 0; 0; 0; 0
 # arm32/divmod_x64.thumb.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
-# arm32/float.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32/float.arm.O2.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32/float.thumb.O0.elf | C/C++ debug: 6 -> 0; 1; 0; 0
-# arm32/float.thumb.O2.elf | C/C++ debug: 6 -> 0; 18; 0; 0
-# arm32/integers.arm.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32/integers.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
+# arm32/float.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# arm32/float.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32/float.thumb.O0.elf | C/C++ debug: 6 -> 0; 0; 0; 0
+# arm32/float.thumb.O2.elf | C/C++ debug: 5 -> 0; 14; 0; 0
+# arm32/integers.arm.O0.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32/integers.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # arm32/integers.thumb.O0.elf | C/C++ debug: 0 -> 0; 3; 0; 0
-# arm32/integers.thumb.O2.elf | C/C++ debug: 4 -> 0; 7; 0; 0
+# arm32/integers.thumb.O2.elf | C/C++ debug: 3 -> 0; 2; 0; 0
 # arm32/l0_arith.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l0_arith.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l0_arith.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l0_arith.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l1_branch.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32/l1_branch.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32/l1_branch.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# arm32/l1_branch.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l1_branch.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l1_branch.thumb.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32/l1_branch.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l2_loop.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l2_loop.arm.O2.elf | C/C++ debug: 0 -> 0; 8; 0; 0
+# arm32/l2_loop.arm.O2.elf | C/C++ debug: 0 -> 0; 6; 0; 0
 # arm32/l2_loop.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l2_loop.thumb.O2.elf | C/C++ debug: 4 -> 0; 20; 0; 0
+# arm32/l2_loop.thumb.O2.elf | C/C++ debug: 1 -> 0; 13; 0; 0
 # arm32/l4_memory.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l4_memory.arm.O2.elf | C/C++ debug: 2 -> 0; 9; 0; 0
 # arm32/l4_memory.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l4_memory.thumb.O2.elf | C/C++ debug: 3 -> 0; 7; 0; 0
+# arm32/l4_memory.thumb.O2.elf | C/C++ debug: 1 -> 0; 5; 0; 0
 # arm32/l5_switch.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l5_switch.arm.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# arm32/l5_switch.arm.O2.elf | C/C++ debug: 1 -> 0; 2; 0; 0
 # arm32/l5_switch.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/l5_switch.thumb.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# arm32/l5_switch.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l6_abi.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l6_abi.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/l6_abi.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -70,7 +70,7 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/loops.arm.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # arm32/loops.arm.O2.elf | C/C++ debug: 0 -> 0; 10; 0; 0
 # arm32/loops.thumb.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32/loops.thumb.O2.elf | C/C++ debug: 4 -> 0; 13; 0; 0
+# arm32/loops.thumb.O2.elf | C/C++ debug: 4 -> 0; 9; 0; 0
 # arm32/memory.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/memory.arm.O2.elf | C/C++ debug: 1 -> 0; 8; 0; 0
 # arm32/memory.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -86,11 +86,11 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/struct_arrays.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/struct_arrays.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # arm32/struct_arrays.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/struct_arrays.thumb.O2.elf | C/C++ debug: 0 -> 0; 12; 0; 0
+# arm32/struct_arrays.thumb.O2.elf | C/C++ debug: 0 -> 0; 11; 0; 0
 # arm32/structs.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/structs.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # arm32/structs.thumb.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# arm32/structs.thumb.O2.elf | C/C++ debug: 1 -> 0; 6; 0; 0
+# arm32/structs.thumb.O2.elf | C/C++ debug: 1 -> 0; 5; 0; 0
 # arm32/switch_jumptable.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/switch_jumptable.arm.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32/switch_jumptable.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -98,7 +98,7 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/switch_value_table.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/switch_value_table.arm.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32/switch_value_table.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/switch_value_table.thumb.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32/switch_value_table.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_calls.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_calls.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_calls.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -107,8 +107,8 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32/tail_indirect.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_indirect.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/tail_indirect.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32/vectors.arm.O2.elf | C/C++ debug: 55 -> 0; 494; 0; 0
-# arm32/vectors.thumb.O2.elf | C/C++ debug: 56 -> 0; 494; 0; 0
+# arm32/vectors.arm.O2.elf | C/C++ debug: 57 -> 0; 471; 0; 0
+# arm32/vectors.thumb.O2.elf | C/C++ debug: 58 -> 0; 449; 0; 0
 # arm32be/aggregate_abi.arm.O0.elf | C/C++ debug: 16 -> 0; 0; 0; 0
 # arm32be/aggregate_abi.arm.O2.elf | C/C++ debug: 28 -> 0; 0; 0; 0
 # arm32be/aggregate_abi.thumb.O0.elf | C/C++ debug: 18 -> 0; 0; 0; 0
@@ -116,19 +116,19 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/alt_names.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32be/alt_names.arm.O2.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # arm32be/alt_names.thumb.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32be/alt_names.thumb.O2.elf | C/C++ debug: 0 -> 0; 1; 0; 0
+# arm32be/alt_names.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/arith_mixed.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32be/arith_mixed.arm.O2.elf | C/C++ debug: 2 -> 0; 10; 0; 0
 # arm32be/arith_mixed.thumb.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32be/arith_mixed.thumb.O2.elf | C/C++ debug: 3 -> 0; 8; 0; 0
-# arm32be/calls.arm.O0.elf | C/C++ debug: 2 -> 0; 1; 0; 0
+# arm32be/arith_mixed.thumb.O2.elf | C/C++ debug: 1 -> 0; 5; 0; 0
+# arm32be/calls.arm.O0.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32be/calls.arm.O2.elf | C/C++ debug: 8 -> 0; 27; 0; 0
 # arm32be/calls.thumb.O0.elf | C/C++ debug: 3 -> 0; 0; 0; 0
-# arm32be/calls.thumb.O2.elf | C/C++ debug: 4 -> 0; 14; 0; 0
-# arm32be/control.arm.O0.elf | C/C++ debug: 0 -> 0; 1; 0; 0
+# arm32be/calls.thumb.O2.elf | C/C++ debug: 2 -> 0; 10; 0; 0
+# arm32be/control.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/control.arm.O2.elf | C/C++ debug: 3 -> 0; 31; 0; 0
 # arm32be/control.thumb.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# arm32be/control.thumb.O2.elf | C/C++ debug: 11 -> 0; 82; 0; 0
+# arm32be/control.thumb.O2.elf | C/C++ debug: 5 -> 0; 42; 0; 0
 # arm32be/divmod_a64.arm.O0.elf | C/C++ debug: 6 -> 0; 0; 0; 0
 # arm32be/divmod_a64.arm.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32be/divmod_a64.thumb.O0.elf | C/C++ debug: 5 -> 0; 0; 0; 0
@@ -137,34 +137,34 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/divmod_x64.arm.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # arm32be/divmod_x64.thumb.O0.elf | C/C++ debug: 5 -> 0; 0; 0; 0
 # arm32be/divmod_x64.thumb.O2.elf | C/C++ debug: 2 -> 0; 0; 0; 0
-# arm32be/float.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32be/float.arm.O2.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32be/float.thumb.O0.elf | C/C++ debug: 6 -> 0; 1; 0; 0
-# arm32be/float.thumb.O2.elf | C/C++ debug: 6 -> 0; 18; 0; 0
-# arm32be/integers.arm.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32be/integers.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
+# arm32be/float.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# arm32be/float.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32be/float.thumb.O0.elf | C/C++ debug: 6 -> 0; 0; 0; 0
+# arm32be/float.thumb.O2.elf | C/C++ debug: 5 -> 0; 14; 0; 0
+# arm32be/integers.arm.O0.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32be/integers.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # arm32be/integers.thumb.O0.elf | C/C++ debug: 0 -> 0; 3; 0; 0
-# arm32be/integers.thumb.O2.elf | C/C++ debug: 4 -> 0; 7; 0; 0
+# arm32be/integers.thumb.O2.elf | C/C++ debug: 3 -> 0; 2; 0; 0
 # arm32be/l0_arith.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l0_arith.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l0_arith.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l0_arith.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l1_branch.arm.O0.elf | C/C++ debug: 0 -> 0; 2; 0; 0
-# arm32be/l1_branch.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32be/l1_branch.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# arm32be/l1_branch.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l1_branch.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l1_branch.thumb.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32be/l1_branch.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l2_loop.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l2_loop.arm.O2.elf | C/C++ debug: 0 -> 0; 8; 0; 0
+# arm32be/l2_loop.arm.O2.elf | C/C++ debug: 0 -> 0; 6; 0; 0
 # arm32be/l2_loop.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l2_loop.thumb.O2.elf | C/C++ debug: 4 -> 0; 20; 0; 0
+# arm32be/l2_loop.thumb.O2.elf | C/C++ debug: 1 -> 0; 13; 0; 0
 # arm32be/l4_memory.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l4_memory.arm.O2.elf | C/C++ debug: 2 -> 0; 9; 0; 0
 # arm32be/l4_memory.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l4_memory.thumb.O2.elf | C/C++ debug: 3 -> 0; 7; 0; 0
+# arm32be/l4_memory.thumb.O2.elf | C/C++ debug: 1 -> 0; 5; 0; 0
 # arm32be/l5_switch.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l5_switch.arm.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# arm32be/l5_switch.arm.O2.elf | C/C++ debug: 1 -> 0; 2; 0; 0
 # arm32be/l5_switch.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/l5_switch.thumb.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# arm32be/l5_switch.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l6_abi.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l6_abi.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/l6_abi.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -172,7 +172,7 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/loops.arm.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # arm32be/loops.arm.O2.elf | C/C++ debug: 0 -> 0; 10; 0; 0
 # arm32be/loops.thumb.O0.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# arm32be/loops.thumb.O2.elf | C/C++ debug: 4 -> 0; 13; 0; 0
+# arm32be/loops.thumb.O2.elf | C/C++ debug: 4 -> 0; 9; 0; 0
 # arm32be/memory.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/memory.arm.O2.elf | C/C++ debug: 1 -> 0; 8; 0; 0
 # arm32be/memory.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -188,11 +188,11 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/struct_arrays.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/struct_arrays.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # arm32be/struct_arrays.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/struct_arrays.thumb.O2.elf | C/C++ debug: 0 -> 0; 12; 0; 0
+# arm32be/struct_arrays.thumb.O2.elf | C/C++ debug: 0 -> 0; 11; 0; 0
 # arm32be/structs.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/structs.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # arm32be/structs.thumb.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# arm32be/structs.thumb.O2.elf | C/C++ debug: 1 -> 0; 6; 0; 0
+# arm32be/structs.thumb.O2.elf | C/C++ debug: 1 -> 0; 5; 0; 0
 # arm32be/switch_jumptable.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/switch_jumptable.arm.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32be/switch_jumptable.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -200,7 +200,7 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/switch_value_table.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/switch_value_table.arm.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # arm32be/switch_value_table.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/switch_value_table.thumb.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# arm32be/switch_value_table.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_calls.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_calls.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_calls.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
@@ -209,8 +209,8 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # arm32be/tail_indirect.arm.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_indirect.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/tail_indirect.thumb.O2.elf | C/C++ debug: 0 -> 0; 0; 0; 0
-# arm32be/vectors.arm.O2.elf | C/C++ debug: 92 -> 0; 494; 0; 0
-# arm32be/vectors.thumb.O2.elf | C/C++ debug: 93 -> 0; 494; 0; 0
+# arm32be/vectors.arm.O2.elf | C/C++ debug: 94 -> 0; 471; 0; 0
+# arm32be/vectors.thumb.O2.elf | C/C++ debug: 95 -> 0; 449; 0; 0
 # arm64.o | C/C++ stripped: 2 -> 0; 11; 0; 0
 # arm64_debug.elf | C/C++ debug: 2 -> 0; 11; 0; 0
 # arm64_debug.o | C/C++ debug: 2 -> 0; 11; 0; 0
@@ -290,15 +290,15 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # compilers/float.gcc14.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # compilers/float.gcc15.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # compilers/float.gcc16.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# compilers/go_probe.go1.19 | Go: 1204 -> 0; 6091; 37; 0
-# compilers/go_probe.go1.20 | Go: 1182 -> 0; 5715; 35; 0
-# compilers/go_probe.go1.21 | Go: 1200 -> 0; 5557; 50; 0
-# compilers/go_probe.go1.22 | Go: 1302 -> 0; 5837; 49; 0
-# compilers/go_probe.go1.23 | Go: 1431 -> 0; 6421; 52; 0
-# compilers/go_probe.go1.24 | Go: 1471 -> 0; 6530; 52; 0
-# compilers/go_probe.go1.25 | Go: 1666 -> 0; 7010; 53; 0
-# compilers/go_probe.go1.26 | Go: 1849 -> 0; 7968; 59; 0
-# compilers/go_probe.go1.27 | Go: 1872 -> 0; 8470; 56; 0
+# compilers/go_probe.go1.19 | Go: 1206 -> 0; 6084; 37; 0
+# compilers/go_probe.go1.20 | Go: 1184 -> 0; 5709; 35; 0
+# compilers/go_probe.go1.21 | Go: 1201 -> 0; 5546; 50; 0
+# compilers/go_probe.go1.22 | Go: 1303 -> 0; 5826; 49; 0
+# compilers/go_probe.go1.23 | Go: 1433 -> 0; 6410; 52; 0
+# compilers/go_probe.go1.24 | Go: 1475 -> 0; 6520; 52; 0
+# compilers/go_probe.go1.25 | Go: 1670 -> 0; 7000; 53; 0
+# compilers/go_probe.go1.26 | Go: 1852 -> 0; 7958; 59; 0
+# compilers/go_probe.go1.27 | Go: 1874 -> 0; 8464; 56; 0
 # compilers/integers.clang15.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # compilers/integers.clang16.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # compilers/integers.clang17.elf | C/C++ debug: 0 -> 0; 2; 0; 0
@@ -399,10 +399,10 @@ Rust: 14408 -> 0; 94545; 1091; 189
 # flattened_x86_64_O2.o | C/C++ stripped: 0 -> 0; 6; 0; 0
 # frame_bounds_a64.o | C/C++ stripped: 1 -> 0; 4; 0; 0
 # frame_bounds_x64.o | C/C++ stripped: 0 -> 0; 4; 0; 0
-# go_probe | Go: 1435 -> 0; 6399; 52; 0
+# go_probe | Go: 1437 -> 0; 6388; 52; 0
 # go_probe_arm64 | Go: 1536 -> 0; 7068; 83; 1
 # go_probe_arm64_1_27 | Go: 2174 -> 0; 8766; 58; 0
-# go_stripped | Go: 1434 -> 0; 6397; 52; 0
+# go_stripped | Go: 1436 -> 0; 6386; 52; 0
 # go_stripped_arm64 | Go: 1535 -> 0; 7066; 83; 1
 # i386_switch.elf | C/C++ stripped: 0 -> 0; 0; 0; 0
 # l0_arith_a64.o | C/C++ stripped: 0 -> 0; 0; 0; 0

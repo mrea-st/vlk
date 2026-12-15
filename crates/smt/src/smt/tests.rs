@@ -417,6 +417,13 @@ fn constructors_and_simplification_are_equivalent() {
                 select(cond, x.clone(), x.clone(), y.clone(), c(11)),
                 select(cond, c(mask), c(0), x.clone(), y.clone()),
             ]);
+            for inner in [cond, cond.invert()] {
+                let nested = select(inner, x.clone(), y.clone(), c(1), c(2));
+                cases.extend([
+                    select(cond, x.clone(), y.clone(), c(0), nested.clone()),
+                    select(cond, x.clone(), y.clone(), nested, x.clone()),
+                ]);
+            }
         }
         for (index, before) in cases.into_iter().enumerate() {
             let mut ir = FunctionIr::single_block(

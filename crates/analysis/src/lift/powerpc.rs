@@ -44,7 +44,7 @@ pub(super) struct Lifter<'a> {
     start: u64,
     /// Blocks a conditional return or trap branches to, past its
     /// instruction's address.
-    extra: Vec<(Block, Option<super::flags::Flags>)>,
+    extra: Vec<(Block, super::carry::Exit)>,
     /// The address of the `mfcr` just lifted, the register it wrote and
     /// the fields it copied.
     copied: Option<(u64, u8, u8)>,
@@ -503,7 +503,7 @@ impl<'a> Lifter<'a> {
                 start: pc + 1,
                 stmts: vec![stmt],
             },
-            None,
+            super::carry::Exit::untouched(),
         ));
     }
 
@@ -2294,7 +2294,7 @@ impl Machine for Lifter<'_> {
         self.singles = 0;
     }
 
-    fn take_extra_blocks(&mut self) -> Vec<(Block, Option<super::flags::Flags>)> {
+    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
         std::mem::take(&mut self.extra)
     }
 

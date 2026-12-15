@@ -1,11 +1,11 @@
 # functions left out:
-#   accesses memory: 752
+#   accesses memory: 748
 #   calls: 22578
 #   computes on floats or vectors: 24
 #   does not lift: 9
 #   jumps indirectly: 2
 #   reads a register that is not a parameter: 152
-#   refers to data: 1187
+#   refers to data: 1191
 #   requires an external machine-state source: 16
 #   returns no integer: 900
 #   returns nothing: 2072

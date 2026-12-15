@@ -38,6 +38,7 @@ fn decoded_extend_add_matches_symbolic_rotation_and_addition() {
                         out: crate::lift::Emitter::pending(None),
                         float_flags: super::FloatFlags::Slot,
                         float_control: super::FloatControl::Unwritten,
+                        extra: Vec::new(),
                     };
                     instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
                     let rotated = format!(
@@ -84,6 +85,7 @@ fn carry_arithmetic_is_symbolic() {
             ))),
             float_flags: super::FloatFlags::Slot,
             float_control: super::FloatControl::Unwritten,
+            extra: Vec::new(),
         };
         lifter.out.flags.pending.as_mut().unwrap().width = Some(32);
         let instruction = Instruction {
@@ -257,6 +259,7 @@ fn rotate_through_carry_preserves_value_and_flags() {
             out: crate::lift::Emitter::pending(Some(flags.clone())),
             float_flags: super::FloatFlags::Slot,
             float_control: super::FloatControl::Unwritten,
+            extra: Vec::new(),
         };
         let instruction = Instruction {
             opcode: Opcode::RRX,
@@ -405,6 +408,7 @@ fn high_multiply_is_the_top_word_of_the_signed_product() {
             out: crate::lift::Emitter::pending(None),
             float_flags: super::FloatFlags::Slot,
             float_control: super::FloatControl::Unwritten,
+            extra: Vec::new(),
         };
         instruction.execute(&mut lifter, 0, false);
         let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {
@@ -441,6 +445,7 @@ fn long_multiply_matches_a_wide_product() {
             out: crate::lift::Emitter::pending(None),
             float_flags: super::FloatFlags::Slot,
             float_control: super::FloatControl::Unwritten,
+            extra: Vec::new(),
         };
         let instruction = Instruction {
             opcode,
@@ -576,6 +581,7 @@ fn assigned(image: &Image, instruction: instruction_fallback::Instruction, mode:
         out: crate::lift::Emitter::pending(None),
         float_flags: super::FloatFlags::Slot,
         float_control: super::FloatControl::Unwritten,
+        extra: Vec::new(),
     };
     instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
     let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {
@@ -715,6 +721,141 @@ fn byte_pair_extensions_extend_bytes_zero_and_two_into_halfwords() {
                         &smt::term(&low(assigned(&image, instruction, mode))),
                     );
                 }
+            }
+        }
+    }
+    proofs.check();
+}
+
+/// The statements of straight-line code at address 0 in `mode`, lifted as
+/// one block.
+fn lifted_line(code: Vec<u8>, mode: ArmMode) -> Vec<Stmt> {
+    let mut image = Image::from_code(Isa::Arm32, 0, code.clone());
+    image.arm_modes.insert(0, mode);
+    let (decoded, stop) = decode(&image, &code, 0);
+    assert!(stop.is_none(), "{stop:?}");
+    let mut lifter = Lifter {
+        image: &image,
+        out: crate::lift::Emitter::pending(None),
+        float_flags: super::FloatFlags::Slot,
+        float_control: super::FloatControl::Unwritten,
+        extra: Vec::new(),
+    };
+    for step in &decoded {
+        lifter.out.flags.written = false;
+        assert!(
+            !lifter.step_instruction(&step.instruction),
+            "the code at 0x{:x} ends the block",
+            step.pc
+        );
+    }
+    assert!(lifter.extra.is_empty());
+    lifter.out.stmts
+}
+
+#[test]
+fn conditional_writes_select_between_the_written_and_kept_values() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let thumb =
+        |halves: &[u16]| -> Vec<u8> { halves.iter().flat_map(|h| h.to_le_bytes()).collect() };
+    let arm = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let word = |value: &str| format!("((_ extract 31 0) {value})");
+    for code in 0..14u16 {
+        let cond = Cond::from_code(code as u8).expect("condition");
+        let other = code ^ 1;
+        let first = code & 1;
+        let (k, n) = (u32::from(code) << 28, u32::from(other) << 28);
+        let holds = smt::condition(cond, "r0", "r1", 32);
+        let chosen =
+            |then: &str, els: &str| format!("((_ zero_extend 32) (ite {holds} {then} {els}))");
+        let truth = chosen("#x00000001", "#x00000000");
+        let sum = format!("(bvadd {} {})", word("r0"), word("r1"));
+        let difference = format!("(bvxor {} {})", word("r0"), word("r1"));
+        // cmp r0, r1; ite c; movc r2, #1; mov!c r2, #0
+        let selected = [
+            (
+                ArmMode::Thumb,
+                thumb(&[
+                    0x4288,
+                    0xbf04 | code << 4 | (1 - first) << 3,
+                    0x2201,
+                    0x2200,
+                ]),
+            ),
+            (
+                ArmMode::Arm,
+                arm(&[0xe150_0001, k | 0x03a0_2001, n | 0x03a0_2000]),
+            ),
+        ];
+        // mov r2, #1; cmp r0, r1; it !c; mov!c r2, #0
+        let cleared = [
+            (
+                ArmMode::Thumb,
+                thumb(&[0x2201, 0x4288, 0xbf08 | other << 4, 0x2200]),
+            ),
+            (
+                ArmMode::Arm,
+                arm(&[0xe3a0_2001, 0xe150_0001, n | 0x03a0_2000]),
+            ),
+        ];
+        for (mode, bytes) in selected.into_iter().chain(cleared) {
+            let mut stmts = lifted_line(bytes, mode);
+            stmts.push(Stmt::Ret {
+                value: Expr::reg(2, 32),
+                at: None,
+            });
+            let result = smt::returned(&stmts);
+            proofs.predicate(format!("{mode:?}/{cond:?}/truth"), &truth, &result.term);
+        }
+        // cmp r0, r1; itte c; addc r0, r0, r1; subc r1, r0, r1; eor!c r0, r0, r1;
+        // ite c; movc r2, #1; mov!c r2, #0
+        let overwritten = [
+            (
+                ArmMode::Thumb,
+                thumb(&[
+                    0x4288,
+                    0xbf02 | code << 4 | first << 3 | (1 - first) << 2,
+                    0x1840,
+                    0x1a41,
+                    0x4048,
+                    0xbf04 | code << 4 | (1 - first) << 3,
+                    0x2201,
+                    0x2200,
+                ]),
+            ),
+            (
+                ArmMode::Arm,
+                arm(&[
+                    0xe150_0001,
+                    k | 0x0080_0001,
+                    k | 0x0040_1001,
+                    n | 0x0020_0001,
+                    k | 0x03a0_2001,
+                    n | 0x03a0_2000,
+                ]),
+            ),
+        ];
+        for (mode, bytes) in overwritten {
+            let stmts = lifted_line(bytes, mode);
+            for (register, expected) in [
+                (0, chosen(&sum, &difference)),
+                (1, chosen(&word("r0"), &word("r1"))),
+                (2, truth.clone()),
+            ] {
+                let mut stmts = stmts.clone();
+                stmts.push(Stmt::Ret {
+                    value: Expr::reg(register, 32),
+                    at: None,
+                });
+                let result = smt::returned(&stmts);
+                proofs.predicate(
+                    format!("{mode:?}/{cond:?}/overwritten r{register}"),
+                    &expected,
+                    &result.term,
+                );
             }
         }
     }

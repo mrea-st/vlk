@@ -12,39 +12,34 @@
 -- decompile
 /* vlk pseudo-C: count_bits @ 0x200fc */
 int count_bits(unsigned int x) {
-    int32_t v1 = x;
-    int32_t v2 = 0;
-    if (x == 0) {
-        x = 0;
-    }
-    if (v1 != v2) {
-        uint32_t v3 = x;
-        int32_t v4 = 0;
+    if (x != 0) {
+        uint32_t v1 = x;
+        int32_t v2 = 0;
         while (true) {
-            uint8_t v6 = v3 >> 1;
-            v4 += (v3 & 0x1);
-            if (((v3 >> 1 == 0 ? 0x40 : 0x0) | v3 & 0x1 ^ 0x1) >> 6 != 0) break;
-            uint8_t v11 = v3 >> 2;
-            v4 = (uint32_t)v4 + (v6 & 0x1);
-            if (((v3 >> 2 == 0 ? 0x40 : 0x0) | v3 >> 1 & 0x1 ^ 0x1) >> 6 != 0) {
-                return v4;
+            uint8_t v4 = v1 >> 1;
+            v2 += (v1 & 0x1);
+            if (((v1 >> 1 == 0 ? 0x40 : 0x0) | v1 & 0x1 ^ 0x1) >> 6 != 0) break;
+            uint8_t v9 = v1 >> 2;
+            v2 = (uint32_t)v2 + (v4 & 0x1);
+            if (((v1 >> 2 == 0 ? 0x40 : 0x0) | v1 >> 1 & 0x1 ^ 0x1) >> 6 != 0) {
+                return v2;
             }
-            uint8_t v12 = v3 >> 3;
-            v4 = (uint32_t)v4 + (v11 & 0x1);
-            if (((v3 >> 3 == 0 ? 0x40 : 0x0) | v3 >> 2 & 0x1 ^ 0x1) >> 6 != 0) {
-                return v4;
+            uint8_t v10 = v1 >> 3;
+            v2 = (uint32_t)v2 + (v9 & 0x1);
+            if (((v1 >> 3 == 0 ? 0x40 : 0x0) | v1 >> 2 & 0x1 ^ 0x1) >> 6 != 0) {
+                return v2;
             }
-            int32_t t1 = v3 >> 4;
-            uint32_t v8 = (t1 == 0 ? 64 : 0) | v3 >> 3 & 0x1 ^ 0x1;
-            v3 >>= 4;
-            v4 = (uint32_t)v4 + (v12 & 0x1);
-            if (v8 >> 6 != 0) {
-                return v4;
+            int32_t t1 = v1 >> 4;
+            uint32_t v6 = (t1 == 0 ? 64 : 0) | v1 >> 3 & 0x1 ^ 0x1;
+            v1 >>= 4;
+            v2 = (uint32_t)v2 + (v10 & 0x1);
+            if (v6 >> 6 != 0) {
+                return v2;
             }
         }
-        return v4;
+        return v2;
     }
-    return x;
+    return 0;
 }
 -- signature
 int (unsigned int x)
@@ -53,65 +48,54 @@ int (unsigned int x)
 -- ir
 fn count_bits @ 0x200fc (size 60)
   blk0 @ 0x200fc:
+    brif ne r0, #0x0 -> 0x20104
+  blk1 @ 0x20101:
+    ret #0x0
+  blk2 @ 0x20104:
     v1 = r0
     v2 = #0x0
-    brif ne r0, #0x0 -> 0x20102
-  blk1 @ 0x20101:
-    r0 = #0x0
-  blk2 @ 0x20102:
-    brif ne v1, v2 -> 0x20104
-  blk3 @ 0x20103:
-    ret r0
-  blk4 @ 0x20104:
-    v3 = r0
-    v4 = #0x0
     br 0x20122
-  blk5 @ 0x2010c:
-    v6 = (v3 >> #0x3)
-    v4 = ((v4 + (v11 & #0x1)) & #0xffffffff)
-    brif eq ((select eq (v3 >> #0x3), #0x0 ? #0x40, #0x0 | (((v3 >> #0x2) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x20118
-  blk6 @ 0x20117:
-    ret v4
-  blk7 @ 0x20118:
-    t1 = (v3 >> #0x4)
-    v8 = (select eq t1, #0x0 ? #0x40, #0x0 | (((v3 >> #0x3) & #0x1) ^ #0x1))
-    v3 = (v3 >> #0x4)
-    v4 = ((v4 + (v6 & #0x1)) & #0xffffffff)
-    brif eq (v8 >> #0x6), #0x0 -> 0x20122
-  blk8 @ 0x20121:
+  blk3 @ 0x2010c:
+    v4 = (v1 >> #0x3)
+    v2 = ((v2 + (v9 & #0x1)) & #0xffffffff)
+    brif eq ((select eq (v1 >> #0x3), #0x0 ? #0x40, #0x0 | (((v1 >> #0x2) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x20118
+  blk4 @ 0x20117:
+    ret v2
+  blk5 @ 0x20118:
+    t1 = (v1 >> #0x4)
+    v6 = (select eq t1, #0x0 ? #0x40, #0x0 | (((v1 >> #0x3) & #0x1) ^ #0x1))
+    v1 = (v1 >> #0x4)
+    v2 = ((v2 + (v4 & #0x1)) & #0xffffffff)
+    brif eq (v6 >> #0x6), #0x0 -> 0x20122
+  blk6 @ 0x20121:
     br 0x20136
-  blk9 @ 0x20122:
-    v6 = (v3 >> #0x1)
-    v4 = ((v4 + (v3 & #0x1)) & #0xffffffff)
-    brif eq ((select eq (v3 >> #0x1), #0x0 ? #0x40, #0x0 | ((v3 & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x2012c
-  blk10 @ 0x2012b:
+  blk7 @ 0x20122:
+    v4 = (v1 >> #0x1)
+    v2 = ((v2 + (v1 & #0x1)) & #0xffffffff)
+    brif eq ((select eq (v1 >> #0x1), #0x0 ? #0x40, #0x0 | ((v1 & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x2012c
+  blk8 @ 0x2012b:
     br 0x20136
-  blk11 @ 0x2012c:
-    v11 = (v3 >> #0x2)
-    v4 = ((v4 + (v6 & #0x1)) & #0xffffffff)
-    brif ne ((select eq (v3 >> #0x2), #0x0 ? #0x40, #0x0 | (((v3 >> #0x1) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x20136
-  blk12 @ 0x20135:
+  blk9 @ 0x2012c:
+    v9 = (v1 >> #0x2)
+    v2 = ((v2 + (v4 & #0x1)) & #0xffffffff)
+    brif ne ((select eq (v1 >> #0x2), #0x0 ? #0x40, #0x0 | (((v1 >> #0x1) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x20136
+  blk10 @ 0x20135:
     br 0x2010c
-  blk13 @ 0x20136:
-    ret v4
+  blk11 @ 0x20136:
+    ret v2
 -- card
-{"addr":"0x200fc","approxTokens":240,"blocks":14,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
+{"addr":"0x200fc","approxTokens":240,"blocks":12,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x20138 sum_until
 -- decompile
 /* vlk pseudo-C: sum_until @ 0x20138 */
 int sum_until(int limit) {
-    int32_t v1 = limit;
-    int32_t v2 = 1;
-    if (limit < 1) {
-        limit = 0;
+    if (limit >= 1) {
+        uint64_t v1 = ((uint64_t)(uint32_t)limit - 1) * ((uint32_t)limit - 2);
+        uint8_t v2 = v1 >> 32;
+        return ((v1 & 0xffffffff) >> 1 | (uint64_t)((v2 & 0x1 ^ 0x1) == 0) << 31) + ((uint64_t)limit << 1) - 1;
     }
-    if (v1 >= v2) {
-        uint64_t v3 = (uint64_t)((uint32_t)limit - 1) * ((uint32_t)limit - 2);
-        uint8_t v4 = v3 >> 32;
-        return ((v3 & 0xffffffff) >> 1 | (uint64_t)((v4 & 0x1 ^ 0x1) == 0) << 31) + ((uint64_t)limit << 1) - 1;
-    }
-    return limit;
+    return 0;
 }
 -- signature
 int (int limit)
@@ -120,79 +104,69 @@ int (int limit)
 -- ir
 fn sum_until @ 0x20138 (size 36)
   blk0 @ 0x20138:
-    v1 = r0
-    v2 = #0x1
-    brif ge r0, #0x1 -> 0x2013e
+    brif ge r0, #0x1 -> 0x20140
   blk1 @ 0x2013d:
-    r0 = #0x0
-  blk2 @ 0x2013e:
-    brif ge v1, v2 -> 0x20140
-  blk3 @ 0x2013f:
-    ret r0
-  blk4 @ 0x20140:
-    v3 = (((r0 - #0x1) & #0xffffffff) * ((r0 - #0x2) & #0xffffffff))
-    v4 = (v3 >> #0x20)
-    ret ((((((v3 & #0xffffffff) >> #0x1) | (select eq ((v4 & #0x1) ^ #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) + (r0 << #0x1)) - #0x1) & #0xffffffff)
+    ret #0x0
+  blk2 @ 0x20140:
+    v1 = ((r0 - #0x1) * ((r0 - #0x2) & #0xffffffff))
+    v2 = (v1 >> #0x20)
+    ret ((((((v1 & #0xffffffff) >> #0x1) | (select eq ((v2 & #0x1) ^ #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) + (r0 << #0x1)) - #0x1) & #0xffffffff)
 -- card
-{"addr":"0x20138","approxTokens":174,"blocks":5,"hardReasons":[],"name":"sum_until","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
+{"addr":"0x20138","approxTokens":174,"blocks":3,"hardReasons":[],"name":"sum_until","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x2015c sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x2015c */
 int sum_till_neg(int *p, int n) {
-    uintptr_t v6;
-    uintptr_t v10;
+    uintptr_t v4;
+    uintptr_t v8;
 
-    int32_t v2 = 1;
-    if (n < 1) {
-        p = 0x0;
-    }
-    if (n >= v2) {
-        int32_t v4 = (uint32_t)(uintptr_t)p;
-        uint32_t v5 = -(uint32_t)n;
-        v6 = (uint64_t)(uint32_t)(uintptr_t)p + 12;
-        uint32_t v7 = (uint32_t)n - 1;
-        int32_t v8 = 0;
-        uint32_t v9 = 0;
+    if (n >= 1) {
+        int32_t v2 = (uint32_t)(uintptr_t)p;
+        uint32_t v3 = -(uint32_t)n;
+        v4 = (uint64_t)(uint32_t)(uintptr_t)p + 12;
+        uint32_t v5 = (uint32_t)n - 1;
+        int32_t v6 = 0;
+        uint32_t v7 = 0;
         while (true) {
-            int32_t v13 = *(uint32_t *)((v6 - 12) & 0xffffffff);
-            if (v13 <= -1) break;
-            v8 = (uint32_t)v8 + v13;
-            if (v7 == v9) {
-                return v8;
+            int32_t v11 = *(uint32_t *)((v4 - 12) & 0xffffffff);
+            if (v11 <= -1) break;
+            v6 = (uint32_t)v6 + v11;
+            if (v5 == v7) {
+                return v6;
             }
-            v10 = v4 + (v9 << 2);
-            int32_t v11 = *(uint32_t *)((v10 + 4) & 0xffffffff);
-            if (v11 < 0) {
-                return v8;
+            v8 = v2 + (v7 << 2);
+            int32_t v9 = *(uint32_t *)((v8 + 4) & 0xffffffff);
+            if (v9 < 0) {
+                return v6;
             }
-            int32_t v12 = v5 + v9;
-            v8 = (uint32_t)v8 + v11;
-            if (v12 == 0xfffffffe) {
-                return v8;
+            int32_t v10 = v3 + v7;
+            v6 = (uint32_t)v6 + v9;
+            if (v10 == 0xfffffffe) {
+                return v6;
             }
-            int32_t v16 = *(uint32_t *)((v10 + 8) & 0xffffffff);
-            if (v16 < 0) {
-                return v8;
+            int32_t v14 = *(uint32_t *)((v8 + 8) & 0xffffffff);
+            if (v14 < 0) {
+                return v6;
             }
-            v8 = (uint32_t)v8 + v16;
-            if (v12 == 0xfffffffd) {
-                return v8;
+            v6 = (uint32_t)v6 + v14;
+            if (v10 == 0xfffffffd) {
+                return v6;
             }
-            int32_t v17 = *(uint32_t *)((uint32_t)v6);
-            v6 = (uint64_t)(uint32_t)v6 + 16;
-            if (v17 < 0) {
-                return v8;
+            int32_t v15 = *(uint32_t *)((uint32_t)v4);
+            v4 = (uint64_t)(uint32_t)v4 + 16;
+            if (v15 < 0) {
+                return v6;
             }
-            v9 += 4;
-            v8 = (uint32_t)v8 + v17;
-            if (n == v9) {
-                return v8;
+            v7 += 4;
+            v6 = (uint32_t)v6 + v15;
+            if (n == v7) {
+                return v6;
             }
         }
-        return v8;
+        return v6;
     }
-    return (uint32_t)(uintptr_t)p;
+    return 0;
 }
 -- signature
 int (int * p, int n)
@@ -201,131 +175,121 @@ int (int * p, int n)
 -- ir
 fn sum_till_neg @ 0x2015c (size 108)
   blk0 @ 0x2015c:
-    v1 = r1
-    v2 = #0x1
-    brif ge r1, #0x1 -> 0x20162
+    brif ge r1, #0x1 -> 0x20164
   blk1 @ 0x20161:
-    r0 = #0x0
-  blk2 @ 0x20162:
-    brif ge v1, v2 -> 0x20164
-  blk3 @ 0x20163:
-    ret r0
-  blk4 @ 0x20164:
-    v3 = r1
-    v4 = r0
-    v5 = (#0x0 - v3)
-    v6 = (r0 + #0xc)
-    v7 = (v3 - #0x1)
-    v8 = #0x0
-    v9 = #0x0
+    ret #0x0
+  blk2 @ 0x20164:
+    v1 = r1
+    v2 = r0
+    v3 = (#0x0 - v1)
+    v4 = (r0 + #0xc)
+    v5 = (v1 - #0x1)
+    v6 = #0x0
+    v7 = #0x0
     br 0x201ba
-  blk5 @ 0x20180:
-    v8 = ((v8 + v13) & #0xffffffff)
-    brif ne v7, v9 -> 0x20186
-  blk6 @ 0x20185:
+  blk3 @ 0x20180:
+    v6 = ((v6 + v11) & #0xffffffff)
+    brif ne v5, v7 -> 0x20186
+  blk4 @ 0x20185:
     br 0x201c4
-  blk7 @ 0x20186:
-    v10 = ((v4 + (v9 << #0x2)) & #0xffffffff)
-    v11 = load32(((v10 + #0x4) & #0xffffffff))
-    brif ge v11, #0x0 -> 0x20190
-  blk8 @ 0x2018f:
+  blk5 @ 0x20186:
+    v8 = ((v2 + (v7 << #0x2)) & #0xffffffff)
+    v9 = load32(((v8 + #0x4) & #0xffffffff))
+    brif ge v9, #0x0 -> 0x20190
+  blk6 @ 0x2018f:
     br 0x201c4
-  blk9 @ 0x20190:
-    v12 = ((v5 + v9) & #0xffffffff)
-    v8 = ((v8 + v11) & #0xffffffff)
-    brif ne v12, #0xfffffffe -> 0x2019a
-  blk10 @ 0x20199:
+  blk7 @ 0x20190:
+    v10 = ((v3 + v7) & #0xffffffff)
+    v6 = ((v6 + v9) & #0xffffffff)
+    brif ne v10, #0xfffffffe -> 0x2019a
+  blk8 @ 0x20199:
     br 0x201c4
-  blk11 @ 0x2019a:
-    v13 = load32(((v10 + #0x8) & #0xffffffff))
-    brif ge v13, #0x0 -> 0x201a0
-  blk12 @ 0x2019f:
+  blk9 @ 0x2019a:
+    v11 = load32(((v8 + #0x8) & #0xffffffff))
+    brif ge v11, #0x0 -> 0x201a0
+  blk10 @ 0x2019f:
     br 0x201c4
-  blk13 @ 0x201a0:
-    v8 = ((v8 + v13) & #0xffffffff)
-    brif ne v12, #0xfffffffd -> 0x201a6
-  blk14 @ 0x201a5:
+  blk11 @ 0x201a0:
+    v6 = ((v6 + v11) & #0xffffffff)
+    brif ne v10, #0xfffffffd -> 0x201a6
+  blk12 @ 0x201a5:
     br 0x201c4
-  blk15 @ 0x201a6:
-    v13 = load32(v6)
-    v6 = (v6 + #0x10)
-    brif ge v13, #0x0 -> 0x201ae
-  blk16 @ 0x201ad:
+  blk13 @ 0x201a6:
+    v11 = load32(v4)
+    v4 = (v4 + #0x10)
+    brif ge v11, #0x0 -> 0x201ae
+  blk14 @ 0x201ad:
     br 0x201c4
-  blk17 @ 0x201ae:
-    v9 = ((v9 + #0x4) & #0xffffffff)
-    v8 = ((v8 + v13) & #0xffffffff)
-    brif ne v3, v9 -> 0x201ba
-  blk18 @ 0x201b7:
-    ret v8
-  blk19 @ 0x201ba:
-    v13 = load32(((v6 - #0xc) & #0xffffffff))
-    brif le v13, #0xffffffff -> 0x201c4
-  blk20 @ 0x201c3:
+  blk15 @ 0x201ae:
+    v7 = ((v7 + #0x4) & #0xffffffff)
+    v6 = ((v6 + v11) & #0xffffffff)
+    brif ne v1, v7 -> 0x201ba
+  blk16 @ 0x201b7:
+    ret v6
+  blk17 @ 0x201ba:
+    v11 = load32(((v4 - #0xc) & #0xffffffff))
+    brif le v11, #0xffffffff -> 0x201c4
+  blk18 @ 0x201c3:
     br 0x20180
-  blk21 @ 0x201c4:
-    ret v8
+  blk19 @ 0x201c4:
+    ret v6
 -- card
-{"addr":"0x2015c","approxTokens":240,"blocks":22,"hardReasons":[],"name":"sum_till_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
+{"addr":"0x2015c","approxTokens":240,"blocks":20,"hardReasons":[],"name":"sum_till_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
 
 == 0x201c8 sum_until_zero
 -- decompile
 /* vlk pseudo-C: sum_until_zero @ 0x201c8 */
 int sum_until_zero(int *p, int n) {
-    uintptr_t v5;
-    uintptr_t v11;
+    uintptr_t v3;
+    uintptr_t v9;
 
-    int32_t v2 = 1;
-    if (n < 1) {
-        p = 0x0;
-    }
-    if (n >= v2) {
-        int32_t v3 = (uint32_t)(uintptr_t)p;
-        uint32_t v4 = -(uint32_t)n;
-        v5 = (uint64_t)(uint32_t)(uintptr_t)p + 12;
-        uint32_t v6 = (uint32_t)n - 1;
-        int32_t v7 = 0;
-        uint32_t v8 = 0;
+    if (n >= 1) {
+        int32_t v1 = (uint32_t)(uintptr_t)p;
+        uint32_t v2 = -(uint32_t)n;
+        v3 = (uint64_t)(uint32_t)(uintptr_t)p + 12;
+        uint32_t v4 = (uint32_t)n - 1;
+        int32_t v5 = 0;
+        uint32_t v6 = 0;
         while (true) {
-            int32_t v9 = *(uint32_t *)((v5 - 12) & 0xffffffff);
-            if (v9 == 0) break;
-            v7 += (v9 & (v9 >> 31 ^ 0xffffffff));
-            if (v6 == v8) {
-                return v7;
+            int32_t v7 = *(uint32_t *)((v3 - 12) & 0xffffffff);
+            if (v7 == 0) break;
+            v5 += (v7 & (v7 >> 31 ^ 0xffffffff));
+            if (v4 == v6) {
+                return v5;
             }
-            v11 = v3 + (v8 << 2);
-            int32_t v12 = *(uint32_t *)((v11 + 4) & 0xffffffff);
-            if (v12 == 0) {
+            v9 = v1 + (v6 << 2);
+            int32_t v10 = *(uint32_t *)((v9 + 4) & 0xffffffff);
+            if (v10 == 0) {
                 break;
             }
-            uint32_t v13 = v12 & (v12 >> 31 ^ 0xffffffff);
-            int32_t v16 = v4 + v8;
-            v7 += v13;
-            if (v16 == 0xfffffffe) {
-                return v7;
+            uint32_t v11 = v10 & (v10 >> 31 ^ 0xffffffff);
+            int32_t v14 = v2 + v6;
+            v5 += v11;
+            if (v14 == 0xfffffffe) {
+                return v5;
             }
-            int32_t v17 = *(uint32_t *)((v11 + 8) & 0xffffffff);
-            if (v17 == 0) {
+            int32_t v15 = *(uint32_t *)((v9 + 8) & 0xffffffff);
+            if (v15 == 0) {
                 break;
             }
-            v7 += (v17 & (v17 >> 31 ^ 0xffffffff));
-            if (v16 == 0xfffffffd) {
+            v5 += (v15 & (v15 >> 31 ^ 0xffffffff));
+            if (v14 == 0xfffffffd) {
                 break;
             }
-            int32_t v18 = *(uint32_t *)((uint32_t)v5);
-            v5 = (uint64_t)(uint32_t)v5 + 16;
-            if (v18 == 0) {
-                return v7;
+            int32_t v16 = *(uint32_t *)((uint32_t)v3);
+            v3 = (uint64_t)(uint32_t)v3 + 16;
+            if (v16 == 0) {
+                return v5;
             }
-            v8 += 4;
-            v7 += (v18 & (v18 >> 31 ^ 0xffffffff));
-            if (n == v8) {
-                return v7;
+            v6 += 4;
+            v5 += (v16 & (v16 >> 31 ^ 0xffffffff));
+            if (n == v6) {
+                return v5;
             }
         }
-        return v7;
+        return v5;
     }
-    return (uint32_t)(uintptr_t)p;
+    return 0;
 }
 -- signature
 int (int * p, int n)
@@ -334,63 +298,57 @@ int (int * p, int n)
 -- ir
 fn sum_until_zero @ 0x201c8 (size 112)
   blk0 @ 0x201c8:
-    v1 = r1
-    v2 = #0x1
-    brif ge r1, #0x1 -> 0x201ce
+    brif ge r1, #0x1 -> 0x201d0
   blk1 @ 0x201cd:
-    r0 = #0x0
-  blk2 @ 0x201ce:
-    brif ge v1, v2 -> 0x201d0
-  blk3 @ 0x201cf:
-    ret r0
-  blk4 @ 0x201d0:
-    v3 = r0
-    v4 = (#0x0 - r1)
-    v5 = (r0 + #0xc)
-    v6 = (r1 - #0x1)
-    v7 = #0x0
-    v8 = #0x0
+    ret #0x0
+  blk2 @ 0x201d0:
+    v1 = r0
+    v2 = (#0x0 - r1)
+    v3 = (r0 + #0xc)
+    v4 = (r1 - #0x1)
+    v5 = #0x0
+    v6 = #0x0
     br 0x20200
-  blk5 @ 0x201e8:
-    v9 = load32(v5)
-    v5 = (v5 + #0x10)
-    brif ne v9, #0x0 -> 0x201f4
-  blk6 @ 0x201f1:
-    ret v7
-  blk7 @ 0x201f4:
-    v8 = ((v8 + #0x4) & #0xffffffff)
-    v7 = ((v7 + (v9 & (((sext32(v9) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    brif ne r1, v8 -> 0x20200
-  blk8 @ 0x201ff:
+  blk3 @ 0x201e8:
+    v7 = load32(v3)
+    v3 = (v3 + #0x10)
+    brif ne v7, #0x0 -> 0x201f4
+  blk4 @ 0x201f1:
+    ret v5
+  blk5 @ 0x201f4:
+    v6 = ((v6 + #0x4) & #0xffffffff)
+    v5 = ((v5 + (v7 & (((sext32(v7) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    brif ne r1, v6 -> 0x20200
+  blk6 @ 0x201ff:
     br 0x20234
-  blk9 @ 0x20200:
-    v9 = load32(((v5 - #0xc) & #0xffffffff))
-    brif eq v9, #0x0 -> 0x20234
-  blk10 @ 0x20206:
-    v7 = ((v7 + (v9 & (((sext32(v9) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    brif ne v6, v8 -> 0x20210
-  blk11 @ 0x2020f:
+  blk7 @ 0x20200:
+    v7 = load32(((v3 - #0xc) & #0xffffffff))
+    brif eq v7, #0x0 -> 0x20234
+  blk8 @ 0x20206:
+    v5 = ((v5 + (v7 & (((sext32(v7) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    brif ne v4, v6 -> 0x20210
+  blk9 @ 0x2020f:
     br 0x20234
-  blk12 @ 0x20210:
-    v11 = ((v3 + (v8 << #0x2)) & #0xffffffff)
-    v12 = load32(((v11 + #0x4) & #0xffffffff))
-    brif eq v12, #0x0 -> 0x20234
-  blk13 @ 0x20218:
-    v13 = (v12 & (((sext32(v12) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))
-    v12 = ((v4 + v8) & #0xffffffff)
-    v7 = ((v7 + v13) & #0xffffffff)
-    brif ne v12, #0xfffffffe -> 0x20226
-  blk14 @ 0x20225:
+  blk10 @ 0x20210:
+    v9 = ((v1 + (v6 << #0x2)) & #0xffffffff)
+    v10 = load32(((v9 + #0x4) & #0xffffffff))
+    brif eq v10, #0x0 -> 0x20234
+  blk11 @ 0x20218:
+    v11 = (v10 & (((sext32(v10) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))
+    v10 = ((v2 + v6) & #0xffffffff)
+    v5 = ((v5 + v11) & #0xffffffff)
+    brif ne v10, #0xfffffffe -> 0x20226
+  blk12 @ 0x20225:
     br 0x20234
-  blk15 @ 0x20226:
-    v9 = load32(((v11 + #0x8) & #0xffffffff))
-    brif eq v9, #0x0 -> 0x20234
-  blk16 @ 0x2022a:
-    v7 = ((v7 + (v9 & (((sext32(v9) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
-    brif eq v12, #0xfffffffd -> 0x20234
-  blk17 @ 0x20233:
+  blk13 @ 0x20226:
+    v7 = load32(((v9 + #0x8) & #0xffffffff))
+    brif eq v7, #0x0 -> 0x20234
+  blk14 @ 0x2022a:
+    v5 = ((v5 + (v7 & (((sext32(v7) >>> #0x1f) & #0xffffffff) ^ #0xffffffff))) & #0xffffffff)
+    brif eq v10, #0xfffffffd -> 0x20234
+  blk15 @ 0x20233:
     br 0x201e8
-  blk18 @ 0x20234:
-    ret v7
+  blk16 @ 0x20234:
+    ret v5
 -- card
-{"addr":"0x201c8","approxTokens":240,"blocks":19,"hardReasons":[],"name":"sum_until_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
+{"addr":"0x201c8","approxTokens":240,"blocks":17,"hardReasons":[],"name":"sum_until_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}

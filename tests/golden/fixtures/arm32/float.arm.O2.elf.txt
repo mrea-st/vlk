@@ -122,16 +122,8 @@ fn widen @ 0x20154 (size 12)
 int compare_doubles(double a, double b) {
     double t77 = a;
     double t78 = b;
-    int32_t v1 = 0;
-    double v2 = t77;
-    double v3 = t78;
-    if (t78 < t77) {
-        v1 = 1;
-    }
-    if (!(v2 < v3)) {
-        return v1;
-    }
-    return -1;
+    int32_t v1 = t78 < t77;
+    return (t77 < t78 ? 0xffffffff : v1);
 }
 -- signature
 int (double a, double b)
@@ -142,17 +134,7 @@ fn compare_doubles @ 0x20160 (size 24)
   blk0 @ 0x20160:
     t77 = d0
     t78 = d1
-    v1 = #0x0
-    v2 = t77
-    v3 = t78
-    brif eq flt.d(t78, t77), #0x0 -> 0x20170
-  blk1 @ 0x2016d:
-    v1 = #0x1
-  blk2 @ 0x20170:
-    brif eq flt.d(v2, v3), #0x0 -> 0x20174
-  blk3 @ 0x20171:
-    v1 = #0xffffffff
-  blk4 @ 0x20174:
-    ret v1
+    v1 = select ne flt.d(t78, t77), #0x0 ? #0x1, #0x0
+    ret select ne flt.d(t77, t78), #0x0 ? #0xffffffff, v1
 -- card
-{"addr":"0x20160","approxTokens":132,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
+{"addr":"0x20160","approxTokens":132,"blocks":1,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}

@@ -78,6 +78,7 @@ pub(super) fn lift_in_mode(
                         out: super::Emitter::default(),
                         float_flags: FloatFlags::Slot,
                         float_control: FloatControl::Unwritten,
+                        extra: Vec::new(),
                     },
                     mode,
                 )
@@ -137,6 +138,7 @@ struct Lifter<'a> {
     out: super::Emitter,
     float_flags: FloatFlags,
     float_control: FloatControl,
+    extra: Vec<(Block, super::carry::Exit)>,
 }
 
 /// Where `vmrs APSR_nzcv, fpscr` finds the floating-point condition flags.
@@ -1429,6 +1431,10 @@ impl Machine for Lifter<'_> {
         self.float_flags = FloatFlags::Slot;
         self.float_control = FloatControl::Unwritten;
     }
+
+    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
+        std::mem::take(&mut self.extra)
+    }
 }
 
 impl Lifter<'_> {
@@ -1448,32 +1454,32 @@ impl Lifter<'_> {
                 false
             }
             Step::Execute {
+                condition: None,
                 instruction,
                 additional,
                 pc,
                 next,
                 target,
-            } => {
-                if let Some(extra) = additional {
-                    extra.execute(self, *pc, instruction.thumb);
-                    return false;
-                }
-                let first = self.out.stmts.len();
-                // Operand failures discard every partial effect of this instruction.
-                match self.execute(instruction, *pc, *next, *target) {
-                    Some(ended) => ended,
-                    None => {
-                        self.out.stmts.truncate(first);
-                        self.out
-                            .stmts
-                            .push(Stmt::unsupported(format!("ARM {instruction} at 0x{pc:x}")));
-                        self.out.flags.pending = None;
-                        self.float_flags = FloatFlags::Unknown;
-                        self.out.flags.touched = true;
-                        false
-                    }
-                }
-            }
+            } => self.run(instruction, additional.as_ref(), *pc, *next, *target),
+            Step::Execute {
+                condition: Some(condition),
+                instruction,
+                additional,
+                pc,
+                next,
+                target,
+            } => match self.out.test(*condition, Isa::Arm32) {
+                Test::Never => false,
+                Test::Always => self.run(instruction, additional.as_ref(), *pc, *next, *target),
+                _ => self.conditional(
+                    *condition,
+                    instruction,
+                    additional.as_ref(),
+                    *pc,
+                    *next,
+                    *target,
+                ),
+            },
             Step::Undecodable { text } => {
                 self.out.stmts.push(Stmt::unsupported(text.clone()));
                 self.out.stmts.push(Stmt::Trap { at: None });
@@ -1481,6 +1487,155 @@ impl Lifter<'_> {
             }
         }
     }
+}
+
+impl Lifter<'_> {
+    fn run(
+        &mut self,
+        instruction: &Instruction,
+        additional: Option<&instruction_fallback::Instruction>,
+        pc: u64,
+        next: u64,
+        target: Option<u64>,
+    ) -> bool {
+        if let Some(extra) = additional {
+            extra.execute(self, pc, instruction.thumb);
+            return false;
+        }
+        let first = self.out.stmts.len();
+        // Operand failures discard every partial effect of this instruction.
+        match self.execute(instruction, pc, next, target) {
+            Some(ended) => ended,
+            None => {
+                self.out.stmts.truncate(first);
+                self.out
+                    .stmts
+                    .push(Stmt::unsupported(format!("ARM {instruction} at 0x{pc:x}")));
+                self.out.flags.pending = None;
+                self.float_flags = FloatFlags::Unknown;
+                self.out.flags.touched = true;
+                false
+            }
+        }
+    }
+
+    /// An instruction that runs only when `condition` holds under flags the
+    /// block may not decide. When it only writes registers and the flags
+    /// decide the condition, each write keeps the register's value unless the
+    /// condition holds. Otherwise the block ends in a branch past the
+    /// instruction, which runs in a block of its own.
+    fn conditional(
+        &mut self,
+        condition: Cond,
+        instruction: &Instruction,
+        additional: Option<&instruction_fallback::Instruction>,
+        pc: u64,
+        next: u64,
+        target: Option<u64>,
+    ) -> bool {
+        let before = self.out.flags.pending.clone();
+        let float = (self.float_flags, self.float_control);
+        let touched = std::mem::take(&mut self.out.flags.touched);
+        let first = self.out.stmts.len();
+        self.out.conditional = true;
+        let ended = self.run(instruction, additional, pc, next, target);
+        self.out.conditional = false;
+        let changed = self.out.flags.touched || self.out.flags.written;
+        self.out.flags.touched = touched;
+        if !ended
+            && !changed
+            && float == (self.float_flags, self.float_control)
+            && let Test::Compare(cond, lhs, rhs) = self.out.test(condition, Isa::Arm32)
+            && select_writes(&mut self.out.stmts[first..], cond, &lhs, &rhs)
+        {
+            return false;
+        }
+        let mut body = self.out.stmts.split_off(first);
+        for stmt in &mut body {
+            if !matches!(stmt, Stmt::Assign { dest, .. }
+                if vlk_ir::ir::is_temp(dest.index) || dest.index == super::execution::ADDRESS)
+            {
+                stmt.set_origin(Some(pc));
+            }
+        }
+        if !ended {
+            body.push(Stmt::Br {
+                target: Some(next),
+                at: None,
+            });
+        }
+        let after = std::mem::replace(&mut self.out.flags.pending, before);
+        self.out.flags.written = false;
+        self.extra.push((
+            Block {
+                start: pc + 1,
+                stmts: body,
+            },
+            super::carry::Exit {
+                flags: after.filter(|_| changed),
+                touched: changed,
+            },
+        ));
+        let test = self.out.test(condition, Isa::Arm32).invert();
+        if let Some(branch) = test.branch(condition.invert(), next) {
+            self.out.stmts.push(branch);
+        }
+        true
+    }
+}
+
+/// Rewrites the statements of an instruction that runs only when `cond`
+/// holds between `lhs` and `rhs` so that it writes each register's own value
+/// when it does not; false, leaving them, unless they only write registers
+/// without reading memory and the condition reads none of those registers.
+/// The pending flags' copies of operands the instruction overwrites move
+/// first, since the flags read them whether or not it runs.
+fn select_writes(stmts: &mut [Stmt], cond: Cond, lhs: &Expr, rhs: &Expr) -> bool {
+    let scratch = |index: u16| {
+        index == vlk_ir::ir::EXCHANGE
+            || index == super::execution::ADDRESS
+            || vlk_ir::ir::FLAG_OPERANDS.contains(&index)
+    };
+    let mut read = FxHashSet::default();
+    vlk_ir::ir::visit::expr_reads(lhs, &mut read);
+    vlk_ir::ir::visit::expr_reads(rhs, &mut read);
+    for stmt in stmts.iter() {
+        let Stmt::Assign { dest, value, .. } = stmt else {
+            return false;
+        };
+        let copy = vlk_ir::ir::FLAG_OPERANDS.contains(&dest.index);
+        if (read.contains(&dest.index) && !copy)
+            || vlk_ir::ir::visit::reads_memory(value)
+            || vlk_ir::ir::visit::faults(value)
+            || !(scratch(dest.index) || (!vlk_ir::ir::is_temp(dest.index) && dest.index != 13))
+        {
+            return false;
+        }
+    }
+    let copies = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if vlk_ir::ir::FLAG_OPERANDS.contains(&dest.index));
+    // A stable sort by key keeps the order within copies and within the rest.
+    stmts.sort_by_key(|stmt| !copies(stmt));
+    for stmt in stmts.iter_mut() {
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && !scratch(dest.index)
+        {
+            let written = std::mem::replace(value, Expr::constant(0));
+            // Core registers hold 32-bit values, except frame addresses.
+            let kept = if dest.index < 16 && !matches!(dest.index, 7 | 11) {
+                32
+            } else {
+                dest.width
+            };
+            *value = Expr::Select {
+                cond,
+                lhs: Box::new(lhs.clone()),
+                rhs: Box::new(rhs.clone()),
+                then: Box::new(written),
+                els: Box::new(Expr::reg(dest.index, kept)),
+            };
+        }
+    }
+    true
 }
 
 /// The text of the Advanced SIMD instruction an A32 word encodes.

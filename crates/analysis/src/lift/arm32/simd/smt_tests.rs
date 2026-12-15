@@ -33,6 +33,7 @@ fn lifted_registers(word: u32) -> BTreeMap<u16, String> {
         out: crate::lift::Emitter::pending(None),
         float_flags: super::super::FloatFlags::Slot,
         float_control: super::super::FloatControl::Unwritten,
+        extra: Vec::new(),
     };
     decode(word, false)
         .unwrap_or_else(|| panic!("{word:#010x} decodes"))

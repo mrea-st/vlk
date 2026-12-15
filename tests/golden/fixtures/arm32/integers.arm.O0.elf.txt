@@ -69,10 +69,7 @@ fn mixed_sign @ 0x2017c (size 48)
 _Bool in_range(int x, int lo, int hi) {
     uint8_t v1 = 0;
     if (x >= lo) {
-        uint8_t v3 = 0;
-        if (x <= hi) {
-            v3 = 1;
-        }
+        uint8_t v3 = x <= hi;
         return v3;
     }
     return v1;
@@ -89,15 +86,11 @@ fn in_range @ 0x201ac (size 88)
   blk1 @ 0x201d9:
     br 0x201f4
   blk2 @ 0x201dc:
-    v1 = #0x0
-    brif gt r0, r2 -> 0x201f0
-  blk3 @ 0x201ed:
-    v1 = #0x1
-  blk4 @ 0x201f0:
-  blk5 @ 0x201f4:
+    v1 = select le r0, r2 ? #0x1, #0x0
+  blk3 @ 0x201f4:
     ret v1
 -- card
-{"addr":"0x201ac","approxTokens":228,"blocks":6,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
+{"addr":"0x201ac","approxTokens":228,"blocks":4,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x20204 rotate_left
 -- decompile

@@ -472,10 +472,7 @@ fn is_zero @ 0x2040c (size 16)
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x2041c */
 int is_pos(int x) {
-    if (x <= 0) {
-        return 0;
-    }
-    return 1;
+    return x > 0;
 }
 -- signature
 int (int x)
@@ -484,14 +481,9 @@ int (int x)
 -- ir
 fn is_pos @ 0x2041c (size 20)
   blk0 @ 0x2041c:
-    v1 = #0x0
-    brif le r0, #0x0 -> 0x2042c
-  blk1 @ 0x2042b:
-    v1 = #0x1
-  blk2 @ 0x2042c:
-    ret v1
+    ret (select gt r0, #0x0 ? #0x1, #0x0 & #0xffffffff)
 -- card
-{"addr":"0x2041c","approxTokens":150,"blocks":3,"hardReasons":[],"name":"is_pos","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
+{"addr":"0x2041c","approxTokens":150,"blocks":1,"hardReasons":[],"name":"is_pos","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x20430 lnegate
 -- decompile

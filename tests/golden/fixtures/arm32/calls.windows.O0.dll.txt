@@ -58,10 +58,8 @@ fn square @ 0x10001014 (size 20)
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x10001028 */
 int32_t pick_op(int32_t a0) {
-    if (a0 == 0) {
-        return (uintptr_t)twice;
-    }
-    return (uintptr_t)square;
+    int32_t v1 = (a0 != 0 ? (uintptr_t)square : (uintptr_t)twice);
+    return v1;
 }
 -- signature
 int32_t (int32_t a0)
@@ -70,14 +68,10 @@ int32_t (int32_t a0)
 -- ir
 fn pick_op @ 0x10001028 (size 40)
   blk0 @ 0x10001028:
-    v1 = #0x10001001
-    brif eq r0, #0x0 -> 0x1000104a
-  blk1 @ 0x10001049:
-    v1 = #0x10001015
-  blk2 @ 0x1000104a:
+    v1 = select ne r0, #0x0 ? #0x10001015, #0x10001001
     ret v1
 -- card
-{"addr":"0x10001028","approxTokens":180,"blocks":3,"hardReasons":[],"name":"pick_op","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
+{"addr":"0x10001028","approxTokens":180,"blocks":1,"hardReasons":[],"name":"pick_op","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x10001050 apply_table
 -- decompile

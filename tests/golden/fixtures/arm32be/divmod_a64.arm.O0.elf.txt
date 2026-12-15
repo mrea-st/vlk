@@ -448,10 +448,7 @@ fn negate @ 0x20550 (size 36)
 -- decompile
 /* vlk pseudo-C: is_neg @ 0x20574 */
 int is_neg(int x) {
-    if (x >= 0) {
-        return 0;
-    }
-    return 1;
+    return x < 0;
 }
 -- signature
 int (int x)
@@ -460,23 +457,15 @@ int (int x)
 -- ir
 fn is_neg @ 0x20574 (size 44)
   blk0 @ 0x20574:
-    v1 = #0x0
-    brif ge r0, #0x0 -> 0x20594
-  blk1 @ 0x20591:
-    v1 = #0x1
-  blk2 @ 0x20594:
-    ret v1
+    ret (select lt r0, #0x0 ? #0x1, #0x0 & #0xffffffff)
 -- card
-{"addr":"0x20574","approxTokens":162,"blocks":3,"hardReasons":[],"name":"is_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+{"addr":"0x20574","approxTokens":162,"blocks":1,"hardReasons":[],"name":"is_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x205a0 is_zero
 -- decompile
 /* vlk pseudo-C: is_zero @ 0x205a0 */
 int is_zero(int x) {
-    if (x != 0) {
-        return 0;
-    }
-    return 1;
+    return x == 0;
 }
 -- signature
 int (int x)
@@ -485,23 +474,15 @@ int (int x)
 -- ir
 fn is_zero @ 0x205a0 (size 44)
   blk0 @ 0x205a0:
-    v1 = #0x0
-    brif ne r0, #0x0 -> 0x205c0
-  blk1 @ 0x205bd:
-    v1 = #0x1
-  blk2 @ 0x205c0:
-    ret v1
+    ret (select eq r0, #0x0 ? #0x1, #0x0 & #0xffffffff)
 -- card
-{"addr":"0x205a0","approxTokens":162,"blocks":3,"hardReasons":[],"name":"is_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+{"addr":"0x205a0","approxTokens":162,"blocks":1,"hardReasons":[],"name":"is_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x205cc is_pos
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x205cc */
 int is_pos(int x) {
-    if (x <= 0) {
-        return 0;
-    }
-    return 1;
+    return x > 0;
 }
 -- signature
 int (int x)
@@ -510,14 +491,9 @@ int (int x)
 -- ir
 fn is_pos @ 0x205cc (size 44)
   blk0 @ 0x205cc:
-    v1 = #0x0
-    brif le r0, #0x0 -> 0x205ec
-  blk1 @ 0x205e9:
-    v1 = #0x1
-  blk2 @ 0x205ec:
-    ret v1
+    ret (select gt r0, #0x0 ? #0x1, #0x0 & #0xffffffff)
 -- card
-{"addr":"0x205cc","approxTokens":162,"blocks":3,"hardReasons":[],"name":"is_pos","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+{"addr":"0x205cc","approxTokens":162,"blocks":1,"hardReasons":[],"name":"is_pos","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x205f8 lnegate
 -- decompile

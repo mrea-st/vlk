@@ -1,4 +1,4 @@
-use super::{Block, Expr, Machine, RegRef, Stmt, flags};
+use super::{Block, Expr, Machine, RegRef, Stmt};
 
 pub const DIRECTION: u16 = super::x86_64::DIRECTION;
 
@@ -84,7 +84,7 @@ impl<M: Machine> Machine for Located<M> {
         self.inner.rules()
     }
 
-    fn take_extra_blocks(&mut self) -> Vec<(Block, Option<flags::Flags>)> {
+    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
         let mut blocks = self.inner.take_extra_blocks();
         if self.mode == Mode::Execution {
             for (block, _) in &mut blocks {

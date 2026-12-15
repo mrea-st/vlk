@@ -262,11 +262,7 @@ int short_circuit(int *p, int n) {
             int32_t v2 = *(uint32_t *)((uint32_t)(uintptr_t)p);
             local_1 = 1;
             if (v2 != 1) {
-                int32_t v3 = 0;
-                if (*(uint32_t *)((uint32_t)(uintptr_t)p + (((uint32_t)n - 0x1) << 2)) == 1) {
-                    v3 = 1;
-                }
-                local_1 = v3;
+                local_1 = *(uint32_t *)((uint32_t)(uintptr_t)p + (((uint32_t)n - 0x1) << 2)) == 1;
             }
             result = local_1;
             return result & 0x1;
@@ -298,18 +294,14 @@ fn short_circuit @ 0x20360 (size 148)
   blk5 @ 0x203b5:
     br 0x203dc
   blk6 @ 0x203b8:
-    v3 = #0x0
-    brif ne load32(((r0 + ((r1 - #0x1) << #0x2)) & #0xffffffff)), #0x1 -> 0x203d8
-  blk7 @ 0x203d5:
-    v3 = #0x1
-  blk8 @ 0x203d8:
+    v3 = select eq load32(((r0 + ((r1 - #0x1) << #0x2)) & #0xffffffff)), #0x1 ? #0x1, #0x0
     store32(v3, (sp + #0xffffffffffffffe8))
-  blk9 @ 0x203dc:
+  blk7 @ 0x203dc:
     store32(load32((sp + #0xffffffffffffffe8)), (sp + #0xffffffffffffffec))
-  blk10 @ 0x203e4:
+  blk8 @ 0x203e4:
     ret (load32((sp + #0xffffffffffffffec)) & #0x1)
 -- card
-{"addr":"0x20360","approxTokens":240,"blocks":11,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
+{"addr":"0x20360","approxTokens":240,"blocks":9,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x203f4 skip_negatives
 -- decompile

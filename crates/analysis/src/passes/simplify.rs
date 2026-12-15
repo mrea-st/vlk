@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::memory::split_offset;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
 
 pub fn simplify(ir: &mut FunctionIr) {
     crate::passes::checked("passes::simplify::simplify", ir, simplify_unchecked)
@@ -787,11 +787,11 @@ fn simplify_expr(expr: Expr, constants: &FxHashMap<u16, u64>) -> Expr {
                 Some(true) => then,
                 Some(false) => els,
                 None => Expr::Select {
+                    then: Box::new(decided_alternative(cond, &lhs, &rhs, then, true)),
+                    els: Box::new(decided_alternative(cond, &lhs, &rhs, els, false)),
                     cond,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
-                    then: Box::new(then),
-                    els: Box::new(els),
                 },
             }
         }
@@ -1373,6 +1373,28 @@ fn fold_offsets(expr: Expr) -> Expr {
     )
 }
 
+/// The alternative of a select comparing `lhs` with `rhs` by `cond` that it
+/// takes when the comparison is `holds`, with any select there making the
+/// same comparison, or its inverse, replaced by the alternative it then takes.
+fn decided_alternative(cond: Cond, lhs: &Expr, rhs: &Expr, alternative: Expr, holds: bool) -> Expr {
+    match alternative {
+        Expr::Select {
+            cond: inner,
+            lhs: inner_lhs,
+            rhs: inner_rhs,
+            then,
+            els,
+        } if *inner_lhs == *lhs
+            && *inner_rhs == *rhs
+            && (inner == cond || inner == cond.invert()) =>
+        {
+            let taken = if holds == (inner == cond) { then } else { els };
+            decided_alternative(cond, lhs, rhs, *taken, holds)
+        }
+        other => other,
+    }
+}
+
 /// Sign-extends the constant `constant` compares `value` with from `bits`
 /// to 64 bits, when `value` is a value of fewer bits read with its sign
 /// extended, which compares the same at either width; false otherwise.
@@ -1525,6 +1547,32 @@ mod select_tests {
                     22
                 };
                 assert_eq!(simplify_expr(value, &constants), Expr::Const(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn a_select_decides_selects_on_the_same_comparison_in_its_alternatives() {
+        let select = |cond, then, els| Expr::Select {
+            cond,
+            lhs: Box::new(Expr::reg(0, 32)),
+            rhs: Box::new(Expr::reg(1, 32)),
+            then: Box::new(then),
+            els: Box::new(els),
+        };
+        let constants = FxHashMap::default();
+        for cond in [Cond::Eq, Cond::Lt, Cond::Hi] {
+            for inner in [cond, cond.invert()] {
+                let taken = |holds: bool| Expr::Const(if holds == (inner == cond) { 1 } else { 2 });
+                let nested = || select(inner, Expr::Const(1), Expr::Const(2));
+                assert_eq!(
+                    simplify_expr(select(cond, Expr::Const(0), nested()), &constants),
+                    select(cond, Expr::Const(0), taken(false))
+                );
+                assert_eq!(
+                    simplify_expr(select(cond, nested(), Expr::Const(0)), &constants),
+                    select(cond, taken(true), Expr::Const(0))
+                );
             }
         }
     }

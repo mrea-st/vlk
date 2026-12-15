@@ -61,16 +61,14 @@ fn sum_while @ 0x2011c (size 64)
 /* vlk pseudo-C: count_down @ 0x2015c */
 /* ref: 0x30210 .bss */
 int count_down(int n) {
-    if (n <= 1) {
-        n = 1;
-    }
-    uint32_t v1 = 0;
+    int32_t v1 = (n <= 1 ? 1 : n);
+    uint32_t v2 = 0;
     while (true) {
-        ++v1;
-        sink = v1;
-        if (n == v1) break;
+        ++v2;
+        sink = v2;
+        if (v1 == v2) break;
     }
-    return n;
+    return v1;
 }
 -- signature
 int (int n)
@@ -79,21 +77,18 @@ int (int n)
 -- ir
 fn count_down @ 0x2015c (size 44)
   blk0 @ 0x2015c:
-    brif gt r0, #0x1 -> 0x20168
-  blk1 @ 0x20165:
-    r0 = #0x1
-  blk2 @ 0x20168:
-    v1 = #0x0
-  blk3 @ 0x20170:
-    v1 = ((v1 + #0x1) & #0xffffffff)
-    store32(v1, #0x30210)
-    brif eq r0, v1 -> 0x20180
-  blk4 @ 0x2017d:
+    v1 = select le r0, #0x1 ? #0x1, r0
+    v2 = #0x0
+  blk1 @ 0x20170:
+    v2 = ((v2 + #0x1) & #0xffffffff)
+    store32(v2, #0x30210)
+    brif eq v1, v2 -> 0x20180
+  blk2 @ 0x2017d:
     br 0x20170
-  blk5 @ 0x20180:
-    ret r0
+  blk3 @ 0x20180:
+    ret v1
 -- card
-{"addr":"0x2015c","approxTokens":156,"blocks":6,"hardReasons":[],"name":"count_down","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
+{"addr":"0x2015c","approxTokens":156,"blocks":4,"hardReasons":[],"name":"count_down","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x20188 sum_skip_odd
 -- decompile
@@ -104,10 +99,8 @@ int sum_skip_odd(int n) {
         int32_t v2 = 0;
         uint32_t v3 = 0;
         for (;;) {
+            v2 = ((v3 & 0x1) != 0 ? v2 + v3 : v2);
             int32_t v4 = v3 & 0x1;
-            if ((v3 & 0x1) != 0) {
-                v2 += v3;
-            }
             ++v3;
             if (v4 != 0) {
                 sink = v2;
@@ -134,25 +127,22 @@ fn sum_skip_odd @ 0x20188 (size 68)
     v2 = #0x0
     v3 = #0x0
   blk3 @ 0x201a4:
+    v2 = select ne (v3 & #0x1), #0x0 ? ((v2 + v3) & #0xffffffff), v2
     v4 = (v3 & #0x1)
-    brif eq (v3 & #0x1), #0x0 -> 0x201ac
-  blk4 @ 0x201a9:
-    v2 = ((v2 + v3) & #0xffffffff)
-  blk5 @ 0x201ac:
     v3 = ((v3 + #0x1) & #0xffffffff)
     brif eq v4, #0x0 -> 0x201b4
-  blk6 @ 0x201b1:
+  blk4 @ 0x201b1:
     store32(v2, #0x30210)
-  blk7 @ 0x201b4:
+  blk5 @ 0x201b4:
     brif ne v1, v3 -> 0x201bc
-  blk8 @ 0x201b9:
+  blk6 @ 0x201b9:
     ret v2
-  blk9 @ 0x201bc:
+  blk7 @ 0x201bc:
     br 0x201a4
-  blk10 @ 0x201c0:
+  blk8 @ 0x201c0:
     ret #0x0
 -- card
-{"addr":"0x20188","approxTokens":192,"blocks":11,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
+{"addr":"0x20188","approxTokens":192,"blocks":9,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x201cc find_first
 -- decompile

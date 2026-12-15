@@ -21,7 +21,7 @@ pub(super) struct Lifter<'a> {
     module: &'a Module,
     results: Vec<ValType>,
     locals: u16,
-    extra: Vec<(Block, Option<super::flags::Flags>)>,
+    extra: Vec<(Block, super::carry::Exit)>,
 }
 
 /// A call made as `ty` says: its arguments in the transfer registers, its
@@ -274,7 +274,8 @@ impl<'a> Lifter<'a> {
 
     /// A block of its own at `start`, an address inside the instruction.
     fn extra_block(&mut self, start: u64, stmts: Vec<Stmt>) {
-        self.extra.push((Block { start, stmts }, None));
+        self.extra
+            .push((Block { start, stmts }, super::carry::Exit::untouched()));
     }
 
     /// Moves the arguments of a call from the top `count` slots below
@@ -992,7 +993,7 @@ impl super::Machine for Lifter<'_> {
         text::text(&instruction.op)
     }
 
-    fn take_extra_blocks(&mut self) -> Vec<(Block, Option<super::flags::Flags>)> {
+    fn take_extra_blocks(&mut self) -> Vec<(Block, super::carry::Exit)> {
         std::mem::take(&mut self.extra)
     }
 }

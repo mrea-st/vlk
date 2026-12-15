@@ -124,14 +124,8 @@ int compare_doubles(double a, double b) {
     if (a < b) {
         return -1;
     }
-    int32_t v1 = 0;
-    if (b < a) {
-        v1 = 1;
-    }
-    int32_t v2 = 1;
-    if (v1 == 0) {
-        v2 = 0;
-    }
+    int32_t v1 = b < a;
+    int32_t v2 = v1 != 0;
     return v2;
 }
 -- signature
@@ -148,17 +142,9 @@ fn compare_doubles @ 0x20234 (size 104)
     v2 = #0xffffffff
     br 0x20290
   blk3 @ 0x20268:
-    v1 = #0x0
-    brif eq flt.d(d1, d0), #0x0 -> 0x20280
-  blk4 @ 0x2027d:
-    v1 = #0x1
-  blk5 @ 0x20280:
-    v2 = #0x1
-    brif ne v1, #0x0 -> 0x2028c
-  blk6 @ 0x20289:
-    v2 = #0x0
-  blk7 @ 0x2028c:
-  blk8 @ 0x20290:
+    v1 = select ne flt.d(d1, d0), #0x0 ? #0x1, #0x0
+    v2 = select eq v1, #0x0 ? #0x0, #0x1
+  blk4 @ 0x20290:
     ret v2
 -- card
-{"addr":"0x20234","approxTokens":240,"blocks":9,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
+{"addr":"0x20234","approxTokens":240,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}

@@ -7,11 +7,16 @@ use vlk_ir::ir::Cond;
 use vlk_loader::loader::{ArmMode, Image};
 
 pub(in crate::lift) enum Step {
+    /// A branch past conditional instructions that need one, taken when
+    /// `condition`, the inverse of theirs, holds.
     Guard {
         condition: Cond,
         target: u64,
     },
     Execute {
+        /// The condition the instruction runs under, unless a guard before
+        /// it decides or it runs always.
+        condition: Option<Cond>,
         instruction: Instruction,
         additional: Option<instruction_fallback::Instruction>,
         pc: u64,
@@ -25,6 +30,34 @@ pub(in crate::lift) enum Step {
 
 pub(super) fn signed(value: u32, bits: u32) -> i64 {
     i64::from((value << (32 - bits)) as i32 >> (32 - bits))
+}
+
+/// Whether the instruction may branch, call, raise an exception or write
+/// the pc, so that the code after it need not run next.
+fn leaves_line(instruction: &Instruction) -> bool {
+    matches!(
+        instruction.opcode,
+        Opcode::B
+            | Opcode::BL
+            | Opcode::BLX
+            | Opcode::BX
+            | Opcode::BXJ
+            | Opcode::CBZ
+            | Opcode::CBNZ
+            | Opcode::TBB
+            | Opcode::TBH
+            | Opcode::UDF
+            | Opcode::BKPT
+            | Opcode::SVC
+            | Opcode::HVC
+            | Opcode::SMC
+            | Opcode::ERET
+            | Opcode::RFE(..)
+    ) || instruction.operands.iter().any(|operand| match operand {
+        Operand::Reg(reg) | Operand::RegWBack(reg, _) => reg.number() == 15,
+        Operand::RegList(list) => list & (1 << 15) != 0,
+        _ => false,
+    })
 }
 
 pub(super) fn target(instruction: &Instruction, bytes: &[u8], pc: u64) -> Option<u64> {
@@ -100,11 +133,118 @@ pub(super) fn decode(
     bytes: &[u8],
     addr: u64,
 ) -> (Vec<Decoded<Step>>, Option<String>) {
+    let mut blocks = Vec::new();
+    let (decoded, stop) = decode_conditional(image, bytes, addr, &mut blocks);
+    (guard(decoded, &blocks), stop)
+}
+
+/// Whether the instruction may need a branch past it to run under a
+/// condition: it leaves the straight line of code, accesses memory or sets
+/// the flags.
+fn needs_branch(instruction: &Instruction) -> bool {
+    leaves_line(instruction)
+        || instruction.s
+        || matches!(
+            instruction.opcode,
+            Opcode::CMP | Opcode::CMN | Opcode::TST | Opcode::TEQ | Opcode::MSR
+        )
+        || instruction.operands.iter().any(|operand| {
+            matches!(
+                operand,
+                Operand::RegList(_)
+                    | Operand::RegDeref(_)
+                    | Operand::RegDerefPreindexOffset(..)
+                    | Operand::RegDerefPostindexOffset(..)
+                    | Operand::RegDerefPreindexReg(..)
+                    | Operand::RegDerefPostindexReg(..)
+                    | Operand::RegDerefPreindexRegShift(..)
+                    | Operand::RegDerefPostindexRegShift(..)
+            )
+        })
+}
+
+/// The steps with a branch past each run of instructions under one condition
+/// that needs one: past the whole run within an IT block, which code cannot
+/// enter in the middle, and past each instruction of the run elsewhere.
+/// Other conditional instructions keep their condition, and run when it holds.
+/// `blocks` numbers the IT block of each step, if any.
+fn guard(decoded: Vec<Decoded<Step>>, blocks: &[Option<usize>]) -> Vec<Decoded<Step>> {
+    let condition = |step: &Decoded<Step>| match &step.instruction {
+        Step::Execute { condition, .. } => *condition,
+        _ => None,
+    };
+    // Where the branch before each step goes: None for no branch, and
+    // Some(None) inside a run one branch skips.
+    let mut ends: Vec<Option<Option<u64>>> = vec![None; decoded.len()];
+    let mut start = 0;
+    while start < decoded.len() {
+        let Some(cond) = condition(&decoded[start]) else {
+            start += 1;
+            continue;
+        };
+        let mut end = start + 1;
+        while end < decoded.len()
+            && condition(&decoded[end]) == Some(cond)
+            && decoded[end].pc == decoded[end - 1].next
+            && blocks[end] == blocks[start]
+        {
+            end += 1;
+        }
+        let branch = decoded[start..end].iter().any(|step| {
+            matches!(&step.instruction, Step::Execute { instruction, .. } if needs_branch(instruction))
+        });
+        if branch {
+            for index in start..end {
+                ends[index] = Some(if blocks[start].is_none() {
+                    Some(decoded[index].next)
+                } else if index == start {
+                    Some(decoded[end - 1].next)
+                } else {
+                    None
+                });
+            }
+        }
+        start = end;
+    }
+    let mut guarded = Vec::with_capacity(decoded.len());
+    for (mut step, end) in decoded.into_iter().zip(ends) {
+        let Step::Execute { condition, .. } = &mut step.instruction else {
+            guarded.push(step);
+            continue;
+        };
+        let (Some(cond), Some(end)) = (*condition, end) else {
+            guarded.push(step);
+            continue;
+        };
+        *condition = None;
+        if let Some(end) = end {
+            guarded.push(Decoded {
+                pc: step.pc,
+                next: step.pc + 1,
+                instruction: Step::Guard {
+                    condition: cond.invert(),
+                    target: end,
+                },
+            });
+            step.pc += 1;
+        }
+        guarded.push(step);
+    }
+    guarded
+}
+
+fn decode_conditional(
+    image: &Image,
+    bytes: &[u8],
+    addr: u64,
+    blocks: &mut Vec<Option<usize>>,
+) -> (Vec<Decoded<Step>>, Option<String>) {
     use yaxpeax_arch::{Decoder, ReaderBuilder};
 
     let mut decoded = Vec::new();
     let mut offset = 0;
     let mut it = 0u8;
+    let mut it_blocks = 0;
     while offset < bytes.len() {
         let Some(pc) = addr.checked_add(offset as u64) else {
             return (decoded, Some("ARM instruction address overflow".into()));
@@ -151,6 +291,7 @@ pub(super) fn decode(
                     next: pc + len as u64,
                     instruction: Step::Undecodable { text },
                 });
+                blocks.push(None);
                 offset += len;
                 continue;
             }
@@ -175,7 +316,10 @@ pub(super) fn decode(
                 return (decoded, Some(format!("invalid IT at 0x{pc:x}")));
             };
             it = ((cond << 4) | mask) as u8;
-        } else if it != 0 {
+            it_blocks += 1;
+        }
+        let block = (it != 0 && instruction.opcode != Opcode::IT).then_some(it_blocks);
+        if block.is_some() {
             condition = Cond::from_code(it >> 4);
             // Narrow Thumb arithmetic implicitly sets flags only outside IT.
             if !instruction.wide
@@ -194,23 +338,11 @@ pub(super) fn decode(
             .get(&pc)
             .map(|value| value & !1)
             .or_else(|| target(&instruction, &bytes[offset..], pc));
-        let body = if let Some(cond) = condition {
-            decoded.push(Decoded {
-                pc,
-                next: pc + 1,
-                instruction: Step::Guard {
-                    condition: cond.invert(),
-                    target: next,
-                },
-            });
-            pc + 1
-        } else {
-            pc
-        };
         decoded.push(Decoded {
-            pc: body,
+            pc,
             next,
             instruction: Step::Execute {
+                condition,
                 instruction,
                 additional: fallback_instruction,
                 pc,
@@ -218,6 +350,7 @@ pub(super) fn decode(
                 target: destination,
             },
         });
+        blocks.push(block);
         offset += len;
     }
     let stop = (it != 0).then(|| "truncated ARM IT block".into());

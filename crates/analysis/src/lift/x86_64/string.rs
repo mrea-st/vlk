@@ -254,7 +254,7 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
             start: ins.ip() + 1,
             stmts: step,
         },
-        lifter.out.flags.pending.clone(),
+        crate::lift::carry::Exit::setting(lifter.out.flags.pending.clone()),
     ));
     true
 }

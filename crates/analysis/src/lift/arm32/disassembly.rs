@@ -41,6 +41,7 @@ pub fn disassembly(image: &Image, bytes: &[u8], addr: u64, max: usize) -> Vec<Ra
                 pc,
                 next,
                 target,
+                ..
             } => {
                 let text = match additional {
                     Some(extra) => {

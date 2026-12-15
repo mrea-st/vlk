@@ -661,3 +661,117 @@ fn vector_and_fixed_point_encodings_print_as_the_assembler() {
         );
     }
 }
+
+#[test]
+fn conditional_writes_stay_in_one_block() {
+    // cmp r0, r1; ite eq; moveq r0, #1; movne r0, #0; bx lr
+    let thumb = halves(&[0x4288, 0xbf0c, 0x2001, 0x2000, 0x4770]);
+    // cmp r0, r1; movlt r0, #1; movge r0, #0; bx lr
+    let arm = words(&[0xe150_0001, 0xb3a0_0001, 0xa3a0_0000, 0xe12f_ff1e]);
+    for (code, thumb, expected) in [
+        (
+            thumb,
+            true,
+            &(|a: u32, b: u32| a == b) as &dyn Fn(u32, u32) -> bool,
+        ),
+        (arm, false, &|a: u32, b: u32| (a as i32) < (b as i32)),
+    ] {
+        let mut program =
+            vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code.clone()));
+        program
+            .image
+            .arm_modes
+            .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
+        let blocks = super::lift(&program, 0, &code, &FxHashSet::default(), &|_| {
+            Default::default()
+        })
+        .unwrap();
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        for (a, b) in [(1, 3), (3, 1), (2, 2), (0x8000_0000, 1)] {
+            assert_eq!(
+                run(code.clone(), thumb, &[(0, a), (1, b)], &[]),
+                u64::from(expected(a as u32, b as u32))
+            );
+        }
+    }
+}
+
+#[test]
+fn conditional_compares_and_unknown_conditions_branch_past_the_instruction() {
+    // cmp r0, r1; cmpeq r2, r3; moveq r0, #1; movne r0, #0; bx lr
+    let code = words(&[
+        0xe150_0001,
+        0x0152_0003,
+        0x03a0_0001,
+        0x13a0_0000,
+        0xe12f_ff1e,
+    ]);
+    for (a, b, c, d) in [(1, 1, 2, 2), (1, 1, 2, 3), (1, 2, 2, 2), (1, 2, 3, 4)] {
+        assert_eq!(
+            run(code.clone(), false, &[(0, a), (1, b), (2, c), (3, d)], &[]),
+            u64::from(a == b && c == d)
+        );
+    }
+    let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
+    let mut lifter = Lifter {
+        image: &image,
+        out: crate::lift::Emitter::pending(None),
+        float_flags: FloatFlags::Slot,
+        float_control: FloatControl::Unwritten,
+        extra: Vec::new(),
+    };
+    // moveq r0, #1 under flags the block does not know
+    let (decoded, _) = decode::decode(&image, &words(&[0x03a0_0001]), 0);
+    let [step] = decoded.as_slice() else {
+        panic!("one instruction");
+    };
+    assert!(lifter.step_instruction(&step.instruction));
+    assert!(matches!(
+        lifter.out.stmts.as_slice(),
+        [Stmt::BrifFlags {
+            cond: Cond::Ne,
+            target: 4,
+            ..
+        }]
+    ));
+    let [(body, exit)] = lifter.extra.as_slice() else {
+        panic!("one block runs the instruction");
+    };
+    assert_eq!(body.start, 1);
+    assert!(!exit.touched);
+    assert!(matches!(
+        body.stmts.as_slice(),
+        [
+            Stmt::Assign { dest, .. },
+            Stmt::Br {
+                target: Some(4),
+                ..
+            }
+        ] if dest.index == 0
+    ));
+}
+
+#[test]
+fn one_branch_skips_a_run_of_an_it_block_that_reads_memory() {
+    // cmp r0, #3; itee hi; movhi r0, #0; addls r1, r1, r0; ldrbls r0, [r1]; bx lr
+    let code = halves(&[0x2803, 0xbf8e, 0x2000, 0x1809, 0x7808, 0x4770]);
+    let mut image = Image::from_code(Isa::Arm32, 0, code.clone());
+    image.arm_modes.insert(0, ArmMode::Thumb);
+    let (decoded, _) = decode::decode(&image, &code, 0);
+    let guards = decoded
+        .iter()
+        .filter(|step| matches!(step.instruction, decode::Step::Guard { .. }))
+        .count();
+    assert_eq!(guards, 1);
+    for a in [0, 2, 3, 4, 0xffff_ffff] {
+        assert_eq!(
+            run(
+                code.clone(),
+                /* thumb */ true,
+                &[(0, a), (1, 0x1000)],
+                &[(0x1000, 0x0807_0605_0403_0201)]
+            ),
+            if a > 3 { 0 } else { a + 1 }
+        );
+    }
+}

@@ -4,7 +4,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::visit::{expr_reads, reads_memory};
 use vlk_ir::ir::{Block, Expr, FLAG_OPERANDS, RegRef, Stmt};
 
-use super::{constants, flags};
+use super::{carry, constants, flags};
 
 pub(super) struct Decoded<I> {
     pub(super) pc: u64,
@@ -44,9 +44,10 @@ pub(super) trait Machine {
     fn rules(&self) -> constants::Rules {
         constants::Rules::default()
     }
-    /// Blocks an instruction that loops by itself adds after the one it ends
-    /// (an x86 `rep` string instruction's body).
-    fn take_extra_blocks(&mut self) -> Vec<(Block, Option<flags::Flags>)> {
+    /// Blocks an instruction adds after the one it ends, with how each leaves
+    /// the flags: an x86 `rep` string instruction's body, or the body of an
+    /// instruction run only under a condition.
+    fn take_extra_blocks(&mut self) -> Vec<(Block, carry::Exit)> {
         Vec::new()
     }
 }
@@ -64,6 +65,9 @@ pub(super) struct Emitter {
     /// Whether an operand of the instruction being lifted was one the
     /// lifter cannot express, so that its effect would be lost.
     pub(super) incomplete: std::cell::Cell<bool>,
+    /// Whether the instruction being lifted runs only under a condition, so
+    /// that a register it writes need not hold the value it computes.
+    pub(super) conditional: bool,
 }
 
 impl Emitter {
@@ -77,6 +81,7 @@ impl Emitter {
                 written: false,
             },
             incomplete: std::cell::Cell::new(false),
+            conditional: false,
         }
     }
 
@@ -129,7 +134,9 @@ impl Emitter {
                 0 => 64,
                 bits => bits as u8,
             };
-            if let Write::Register(index, Some(value)) = write {
+            if let Write::Register(index, Some(value)) = write
+                && !self.conditional
+            {
                 if operand == value {
                     *operand = Expr::reg(index, width);
                     continue;
