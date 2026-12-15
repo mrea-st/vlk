@@ -111,10 +111,9 @@ impl Scan for Mips32 {
         )
     }
 
+    // The padding between functions is the zero word, `nop`.
     fn opens(&self, bytes: &[u8]) -> bool {
-        bytes
-            .first()
-            .is_some_and(|byte| !matches!(byte, 0x90 | 0xcc | 0x00))
+        read_word(bytes, 0).is_some_and(|word| word != 0)
     }
 }
 

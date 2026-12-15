@@ -267,3 +267,17 @@ fn terminators_keep_adjacent_call_entries_separate() {
         assert_eq!(image.functions[&6].size, Some(6));
     }
 }
+
+#[test]
+fn mips_code_opens_with_any_word_but_the_zero_padding() {
+    let mips = scan(Isa::Mips32).expect("scan");
+    // nop, the padding between functions.
+    assert!(!mips.opens(&[0; 4]));
+    // addiu $sp, $sp, -112 in little-endian order, which begins with 0x90.
+    assert!(mips.opens(&0x27bd_ff90u32.to_le_bytes()));
+    // move $v0, $a0 in big-endian order, which begins with 0x00.
+    assert!(mips.opens(&0x0080_1025u32.to_be_bytes()));
+    // A word whose first byte is that of x86 padding.
+    assert!(mips.opens(&0x2402_00ccu32.to_le_bytes()));
+    assert!(!mips.opens(&[0x27, 0xbd]));
+}
