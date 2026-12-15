@@ -2109,3 +2109,83 @@ fn a_variadic_call_without_a_format_reads_its_fixed_arguments() {
     assert_eq!(params("open"), [0, 1]);
     assert_eq!(params("printf"), Vec::<u16>::new());
 }
+
+#[test]
+fn a_spill_slot_holds_no_argument_past_an_instruction_that_writes_memory_unseen() {
+    // [sp - 8] = x1; then dc zva or stxr through x2, either of which may
+    // write the slot; then a call that takes a pointer from the slot.
+    let isa = Isa::AArch64;
+    let convention = Convention::Aapcs64;
+    let slot = stack_address(vlk_arch::arch::stack_pointer(isa), -8);
+    let unseen = [
+        None,
+        Some((vlk_ir::ir::MachineInstruction::ArmCacheZero, vec![])),
+        Some((
+            vlk_ir::ir::MachineInstruction::ArmExclusive {
+                load: false,
+                width: 8,
+                pair: false,
+                ordered: false,
+            },
+            vec![RegRef {
+                index: 3,
+                width: 32,
+            }],
+        )),
+    ];
+    for writer in unseen {
+        let mut stmts = vec![Stmt::Store {
+            addr: slot.clone(),
+            value: Expr::reg(1, 64),
+            width: 8,
+            at: None,
+        }];
+        let written = writer.is_some();
+        if let Some((instruction, outputs)) = writer {
+            let mut inputs = vec![Expr::reg(2, 64)];
+            if !outputs.is_empty() {
+                inputs.push(Expr::reg(4, 64));
+            }
+            stmts.push(Stmt::Machine {
+                at: None,
+                instruction,
+                inputs,
+                outputs,
+            });
+        }
+        stmts.extend([
+            Stmt::Call {
+                kind: vlk_types::types::CallKind::Invoke,
+                target: Some(0x1000),
+                through: None,
+                convention,
+                args: Some(vec![Expr::Load {
+                    addr: Box::new(slot.clone()),
+                    width: 8,
+                    signed: false,
+                }]),
+                floats_named: false,
+                abi: None,
+                outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
+                clobbers: None,
+                via: None,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ]);
+        let blocks = vec![Block { start: 0, stmts }];
+        let mut signature = recover(&blocks, isa, convention, false);
+        super::hand_on_pointers(&blocks, isa, &mut signature.params, &|target| {
+            u32::from(target == 0x1000)
+        });
+        let handed = signature
+            .params
+            .iter()
+            .find(|param| param.index == 1)
+            .is_some_and(|param| param.ty.is_pointer());
+        assert_eq!(handed, !written, "{:?}", signature.params);
+    }
+}

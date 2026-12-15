@@ -1948,21 +1948,20 @@ impl Origins {
                 self.step(stmt, &mut origin, Some(&mut found));
             }
         }
+        // An instruction that writes memory where no store shows it leaves
+        // only the private slots of a fixed frame as they were stored.
         if blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             matches!(
                 stmt,
                 Stmt::Machine {
-                    instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
+                    instruction: vlk_ir::ir::MachineInstruction::Atomic { .. }
+                        | vlk_ir::ir::MachineInstruction::ArmExclusive { .. }
+                        | vlk_ir::ir::MachineInstruction::ArmCacheZero,
                     ..
                 }
             )
         }) {
-            if crate::passes::memory::frame_addresses_escape(blocks, self.sp)
-                || blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, self.sp))
-            {
+            if !crate::passes::memory::fixed_private_frame_blocks(blocks, self.sp) {
                 found.1.clear();
             } else {
                 let private: FxHashSet<_> = blocks
