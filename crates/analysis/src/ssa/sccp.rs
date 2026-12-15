@@ -5,6 +5,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Ssa;
+use vlk_ir::ir::cfg::{BlockSuccessors, all_edges};
 use vlk_ir::ir::semantics::{evaluate, holds, mask, operand_width};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
 
@@ -32,6 +33,8 @@ struct Solver<'a> {
     executable: Vec<bool>,
     edges: FxHashSet<(usize, usize)>,
     starts: FxHashMap<u64, usize>,
+    /// Each block's normal and landing-pad successors.
+    successors: Vec<BlockSuccessors>,
 }
 
 impl Solver<'_> {
@@ -138,6 +141,11 @@ impl Solver<'_> {
                 {
                     changed |= self.set(*value, Lattice::Varying);
                 }
+            }
+            // A call in the block can unwind whichever way its branch goes.
+            for index in 0..self.successors[block].exceptional.len() {
+                let pad = self.successors[block].exceptional[index];
+                changed |= self.mark(block, Some(pad));
             }
             let fallthrough = (block + 1 < ssa.ir.blocks.len()).then_some(block + 1);
             match stmts.last() {
@@ -274,6 +282,7 @@ fn solve(ssa: &Ssa) -> Solver<'_> {
             .enumerate()
             .map(|(index, block)| (block.start, index))
             .collect(),
+        successors: all_edges(&ssa.ir.blocks, &ssa.ir.landing_pads),
     };
     solver.executable[0] = true;
     solver.edges.insert((super::ENTRY, 0));
@@ -315,7 +324,7 @@ pub fn propagate(ssa: &mut Ssa) -> bool {
     let decided: FxHashMap<usize, Option<u64>> = (0..count)
         .filter(|block| executable[*block])
         .filter_map(|block| {
-            let edges = &ssa.successors[block];
+            let edges = &solver.successors[block].normal;
             let live: Vec<usize> = edges
                 .iter()
                 .copied()

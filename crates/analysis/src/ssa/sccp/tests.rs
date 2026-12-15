@@ -311,3 +311,77 @@ fn assignment_width_is_kept_by_wide_consumers_and_constant_branches() {
         }
     }
 }
+
+fn protected_call() -> Stmt {
+    Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x1000),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs64,
+        args: Some(Vec::new()),
+        floats_named: true,
+        abi: None,
+        outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None),
+        clobbers: None,
+        via: None,
+        at: None,
+    }
+}
+
+#[test]
+fn a_landing_pad_joins_the_value_its_protected_call_leaves_behind_a_decided_branch() {
+    // The call in the first block can unwind to the pad at 0x30 with x19 = 7, while the
+    // only normal path into the pad sets 3; the decided branch does not decide the pad edge.
+    let mut ir = function(vec![
+        vec![
+            assign(19, Expr::Const(7)),
+            protected_call(),
+            Stmt::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::reg(19, 64),
+                rhs: Expr::Const(7),
+                target: 0x20,
+                at: None,
+            },
+        ],
+        vec![Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        }],
+        vec![
+            assign(19, Expr::Const(3)),
+            Stmt::Br {
+                target: Some(0x30),
+                at: None,
+            },
+        ],
+        vec![Stmt::Ret {
+            value: Expr::reg(19, 64),
+            at: None,
+        }],
+    ]);
+    ir.landing_pads = vec![(0x30, vec![(0x0, 0x10)])];
+    propagate_constants(&mut ir);
+    assert!(
+        matches!(
+            ir.blocks[3].stmts.last(),
+            Some(Stmt::Ret {
+                value: Expr::Reg { index: 19, .. },
+                ..
+            })
+        ),
+        "{}",
+        ir.render()
+    );
+    assert!(
+        matches!(
+            ir.blocks[0].stmts.last(),
+            Some(Stmt::Br {
+                target: Some(0x20),
+                ..
+            })
+        ),
+        "{}",
+        ir.render()
+    );
+}
