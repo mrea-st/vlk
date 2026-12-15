@@ -861,7 +861,11 @@ fn a_stripped_m_profile_image_finds_its_handlers_and_tail_called_functions() {
     let stripped = vlk::lift::load(&raw.join("firmware.cortex-m.O2.stripped.elf")).unwrap();
     let original = vlk::lift::load(&raw.join("firmware.cortex-m.O2.elf")).unwrap();
     let starts: Vec<u64> = original.functions.keys().copied().collect();
-    assert_eq!(starts.len(), 14);
+    // Among them a function only the tail call just before it reaches, one
+    // only a call to the next instruction reaches, and one only a table of
+    // pointers names, after a call that does not return; the constant
+    // tables among the code start none.
+    assert_eq!(starts.len(), 22);
     assert_eq!(
         stripped.functions.keys().copied().collect::<Vec<_>>(),
         starts
@@ -869,4 +873,23 @@ fn a_stripped_m_profile_image_finds_its_handlers_and_tail_called_functions() {
     for start in starts {
         assert_eq!(stripped.arm_mode(start), ArmMode::Thumb, "{start:#x}");
     }
+}
+
+#[test]
+fn a_halfword_table_branch_prints_as_a_switch() {
+    let path = common::root().join("tests/raw_fixtures/firmware.cortex-m.O2.elf");
+    let mut binary = Binary::open(&path).unwrap();
+    let report = binary.find_address("report").unwrap();
+    let size = binary.image().functions[&report].size.unwrap();
+    let blocks = vlk::lift::lift(binary.program(), report, size, &FxHashSet::default()).unwrap();
+    assert!(
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .all(|stmt| !matches!(stmt, Stmt::Unsupported { .. })),
+    );
+    let rendered = binary.decompile(report, None, None).unwrap();
+    assert!(rendered.contains("switch ("), "{rendered}");
+    assert_eq!(rendered.matches("case ").count(), 16, "{rendered}");
+    assert!(!rendered.contains("sub_"), "{rendered}");
 }

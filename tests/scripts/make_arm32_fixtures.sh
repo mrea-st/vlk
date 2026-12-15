@@ -51,7 +51,7 @@ for mode in arm thumb; do
 done
 # An M-profile image whose vector table opens its code, with and without its symbols.
 firmware="$ROOT/tests/raw_fixtures/firmware.cortex-m.O2"
-clang --target=thumbv7m-none-eabi -O2 -fno-inline -ffreestanding -c "$ROOT/tests/cases/cortex_m/firmware.c" -o "$firmware.o"
+clang --target=thumbv7m-none-eabi -O2 -mno-movt -fno-inline -ffreestanding -c "$ROOT/tests/cases/cortex_m/firmware.c" -o "$firmware.o"
 ld.lld -n -T "$ROOT/tests/cases/cortex_m/firmware.ld" --entry=reset_handler -o "$firmware.elf" "$firmware.o"
 rm "$firmware.o"
 llvm-objcopy --remove-section .comment "$firmware.elf"

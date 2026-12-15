@@ -362,9 +362,10 @@ fn bounds_checks_with_extreme_constants_do_not_overflow() {
         .0,
         4
     );
-    assert_eq!(byte_offset(1, 64), None);
-    assert_eq!(byte_offset(1, -1), None);
-    assert_eq!(byte_offset(3, 2), Some(12));
+    assert_eq!(unsigned_offset(1, 64), None);
+    assert_eq!(unsigned_offset(1, -1), None);
+    assert_eq!(unsigned_offset(3, 2), Some(12));
+    assert_eq!(unsigned_offset(0x759, 1), Some(0xeb2));
     assert_eq!(entry_address(u64::MAX - 7, 1, 8), None);
 }
 

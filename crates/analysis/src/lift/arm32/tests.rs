@@ -799,3 +799,41 @@ fn one_branch_skips_a_run_of_an_it_block_that_reads_memory() {
         );
     }
 }
+
+#[test]
+fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
+    // tbh [pc, r0, lsl #1]; the entries 4 and 6; two nops; movs r0, #7; bx lr;
+    // movs r0, #9; bx lr
+    let code = halves(&[
+        0xe8df, 0xf010, 0x0004, 0x0006, 0xbf00, 0xbf00, 0x2007, 0x4770, 0x2009, 0x4770,
+    ]);
+    let size = code.len() as u64;
+    let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
+    program.image.arm_modes.insert(0, ArmMode::Thumb);
+    let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
+    ir.blocks = super::lift(
+        &program,
+        0,
+        program.image.read_vaddr(0, size).unwrap(),
+        &[0xc, 0x10].into_iter().collect(),
+        &|_| Default::default(),
+    )
+    .unwrap();
+    for (index, expected) in [(0, 7), (1, 9)] {
+        let setup = eval::Setup {
+            seed: 0,
+            convention: eval::Convention {
+                arguments: &[0],
+                clobbered: &[0],
+            },
+            registers: &[(0, index)],
+            memory: &[(4, 0xbf00_bf00_0006_0004)],
+            step_limit: 20,
+        };
+        assert!(
+            matches!(eval::run(&ir, &setup), eval::Outcome::Return { value, .. } if value == expected),
+            "{}",
+            ir.render()
+        );
+    }
+}

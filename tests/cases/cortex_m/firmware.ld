@@ -6,8 +6,7 @@ MEMORY
 
 SECTIONS
 {
-    .text : { KEEP(*(.vectors)) *(.text*) } > flash
-    .rodata : { *(.rodata*) } > flash
+    .text : { KEEP(*(.vectors)) *(.rodata*) *(.text*) } > flash
     .data : { *(.data*) } > ram AT > flash
     .bss : { *(.bss*) *(COMMON) } > ram
     stack_top = ORIGIN(ram) + LENGTH(ram);

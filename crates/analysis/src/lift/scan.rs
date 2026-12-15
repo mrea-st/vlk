@@ -4,6 +4,7 @@ use vlk_loader::loader::discover::{Decode, Scan, Step, read_word};
 
 mod aarch64;
 mod arm32;
+pub(crate) use arm32::direct_transfers as arm32_direct_transfers;
 #[cfg(test)]
 mod tests;
 mod x86;

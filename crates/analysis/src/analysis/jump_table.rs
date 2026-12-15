@@ -240,11 +240,11 @@ fn entry_address32(table: u64, position: u64) -> Option<u64> {
     (at <= u64::from(u32::MAX) - 3).then_some(at)
 }
 
-fn byte_offset(byte: u8, scale: i64) -> Option<i64> {
+fn unsigned_offset(entry: u16, scale: i64) -> Option<i64> {
     let Ok(scale) = u32::try_from(scale) else {
         return None;
     };
-    i64::from(byte).checked_shl(scale)
+    i64::from(entry).checked_shl(scale)
 }
 
 pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
@@ -688,6 +688,7 @@ impl Table {
             Entry::Absolute32 => 4,
             Entry::Offset32 | Entry::Wrapped32 => 4,
             Entry::Byte => 1,
+            Entry::Half => 2,
         }
     }
 
@@ -720,14 +721,15 @@ impl Table {
                 };
                 i64::from(image.value(bytes) as u32 as i32)
             }
-            Entry::Byte => {
-                let Some(at) = entry_address(self.start, position, 1) else {
+            Entry::Byte | Entry::Half => {
+                let size = self.entry_bytes();
+                let Some(at) = entry_address(self.start, position, size) else {
                     return None;
                 };
-                let Some(entry_bytes) = image.read_vaddr(at, 1) else {
+                let Some(bytes) = image.read_vaddr(at, size) else {
                     return None;
                 };
-                let Some(offset) = byte_offset(entry_bytes[0], self.scale) else {
+                let Some(offset) = unsigned_offset(image.value(bytes) as u16, self.scale) else {
                     return None;
                 };
                 offset
@@ -895,6 +897,8 @@ fn recognize(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Byte,
+    /// An unsigned halfword, as `tbh` reads.
+    Half,
     Offset32,
     Wrapped32,
     Absolute,
@@ -1338,12 +1342,17 @@ fn table_pattern(expr: &Expr) -> Option<(u64, u64, Expr, i64, Entry)> {
             },
             Some(scale),
         ) = (peeled, constant(rhs))
-            && *width == 1
+            && matches!(width, 1 | 2)
             && !*signed
             && let addr = unwrap_mask(addr)
             && let (Some(table), Some(index)) = (table_address(addr), index_expression(addr))
         {
-            return Some((base, table, index, scale as i64, Entry::Byte));
+            let entry = if *width == 1 {
+                Entry::Byte
+            } else {
+                Entry::Half
+            };
+            return Some((base, table, index, scale as i64, entry));
         }
     }
 
@@ -1587,13 +1596,13 @@ mod proofs {
                 assert!(exact > u128::from(u64::MAX));
             }
         }
-        let byte: u8 = kani::any();
+        let entry: u16 = kani::any();
         let scale: i64 = kani::any();
-        match byte_offset(byte, scale) {
+        match unsigned_offset(entry, scale) {
             Some(offset) => {
                 assert!((0..64).contains(&scale));
-                assert_eq!(offset as u64, (u64::from(byte)).wrapping_shl(scale as u32));
-                kani::cover!(scale > 56 && byte > 1, "high bits leave the value");
+                assert_eq!(offset as u64, (u64::from(entry)).wrapping_shl(scale as u32));
+                kani::cover!(scale > 48 && entry > 1, "high bits leave the value");
             }
             None => {
                 assert!(!(0..64).contains(&scale));

@@ -415,23 +415,32 @@ impl Lifter<'_> {
                 });
                 return Some(true);
             }
-            // A jump through the table of byte offsets after the instruction,
-            // each counting half the distance from the table.
-            Opcode::TBB => {
-                let Operand::RegDerefPreindexReg(base, index, true, false) = a else {
-                    return None;
+            // A jump through the table of byte or halfword offsets after the
+            // instruction, each counting half the distance from the table.
+            Opcode::TBB | Opcode::TBH => {
+                let (base, index, width) = match a {
+                    Operand::RegDerefPreindexReg(base, index, true, false)
+                        if index.number() != 15 =>
+                    {
+                        (base, Self::read(index.number(), pc, instruction.thumb), 1)
+                    }
+                    Operand::RegDerefPreindexRegShift(base, index, true, false)
+                        if matches!(index.into_shift(), RegShiftStyle::RegImm(shift)
+                            if shift.stype() == ShiftStyle::LSL
+                                && shift.imm() == 1
+                                && shift.shiftee().number() != 15) =>
+                    {
+                        (base, operand(Operand::RegShift(index))?, 2)
+                    }
+                    _ => return None,
                 };
-                if base.number() != 15 || index.number() == 15 {
+                if base.number() != 15 {
                     return None;
                 }
                 let table = Expr::constant(u64::from((pc as u32).wrapping_add(4)));
                 let entry = Expr::Load {
-                    addr: Box::new(low(Expr::bin(
-                        BinOp::Add,
-                        table.clone(),
-                        low(Self::read(index.number(), pc, instruction.thumb)),
-                    ))),
-                    width: 1,
+                    addr: Box::new(low(Expr::bin(BinOp::Add, table.clone(), low(index)))),
+                    width,
                     signed: false,
                 };
                 self.out.stmts.push(Stmt::BrIndirect {

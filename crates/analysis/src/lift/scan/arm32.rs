@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -11,6 +12,46 @@ use vlk_loader::loader::Image;
 /// condition gives. A Thumb start has its lowest bit set, as an interworking
 /// address does.
 pub(super) fn function_starts(image: &Image, bytes: &[u8], base: u64) -> Vec<u64> {
+    let (mut sweep, thumb) = sweep(image, bytes, base);
+    let end = base + bytes.len() as u64;
+    let mut starts: Vec<u64> = sweep
+        .starts(base, end, if thumb { 2 } else { 4 }, thumb)
+        .into_iter()
+        .filter(|start| executable(image, *start))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup_by_key(|start| *start & !1);
+    starts
+}
+
+/// The sites and targets of the direct calls and unconditional branches in
+/// 32-bit ARM code, without the data among it.
+pub(crate) fn direct_transfers(image: &Image, bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
+    let (sweep, thumb) = sweep(image, bytes, base);
+    let literal = |site: u64| sweep.literals.contains(&(site & !3));
+    let regions = if thumb {
+        sweep.data_regions(base, base + bytes.len() as u64, &|site| !literal(site))
+    } else {
+        Vec::new()
+    };
+    sweep
+        .calls
+        .iter()
+        .chain(&sweep.jumps)
+        .filter(|(site, _)| !literal(*site) && !within(&regions, *site))
+        .map(|(site, target)| (*site, target & !1))
+        .collect()
+}
+
+fn executable(image: &Image, target: u64) -> bool {
+    image
+        .section_at(target & !1)
+        .is_some_and(|section| section.executable)
+}
+
+/// Sweeps a section in the mode its words suggest, and says whether it read
+/// Thumb code.
+fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
     let words = bytes.as_chunks::<4>().0;
     let always = |big: bool| {
         words
@@ -20,43 +61,27 @@ pub(super) fn function_starts(image: &Image, bytes: &[u8], base: u64) -> Vec<u64
     };
     // A big-endian image may store its instructions in either byte order.
     let big = image.byte_order() == Some(object::Endianness::Big) && always(true) > always(false);
-    let arm = always(big) * 8 >= words.len() * 3;
-    let code = |target: u64| {
-        image
-            .section_at(target & !1)
-            .is_some_and(|section| section.executable)
-    };
     let mut sweep = Sweep {
         relocated: image.relocated_branches(),
         ..Sweep::default()
     };
-    let mut starts: Vec<u64> = if arm {
+    if always(big) * 8 >= words.len() * 3 {
         arm_starts(&mut sweep, words, base, big);
-        sweep.starts(base, base + bytes.len() as u64, 4, false)
-    } else {
-        let data = image.byte_order().unwrap_or(object::Endianness::Little);
-        thumb_starts(&mut sweep, bytes, base, big, data);
-        let end = base + bytes.len() as u64;
-        let mut starts = Vec::new();
-        if let Some((table, size, handlers)) = vector_table(image, &code) {
-            if (base..end).contains(&table) {
-                sweep.literal(table, size);
-            }
-            starts.extend(
-                handlers
-                    .into_iter()
-                    .filter(|handler| (base..end).contains(handler)),
-            );
-        }
-        starts.extend(sweep.starts(base, end, 2, true));
-        starts
+        return (sweep, false);
     }
-    .into_iter()
-    .filter(|start| code(*start))
-    .collect();
-    starts.sort_unstable();
-    starts.dedup_by_key(|start| *start & !1);
-    starts
+    let data = image.byte_order().unwrap_or(object::Endianness::Little);
+    thumb_starts(&mut sweep, bytes, base, big, data);
+    let end = base + bytes.len() as u64;
+    if let Some((table, size, handlers)) = vector_table(image, &|at| executable(image, at)) {
+        if (base..end).contains(&table) {
+            sweep.literal(table, size);
+        }
+        sweep.handlers = handlers
+            .into_iter()
+            .filter(|handler| (base..end).contains(handler))
+            .collect();
+    }
+    (sweep, true)
 }
 
 /// The vector table of an M-profile image, which opens its lowest section:
@@ -114,6 +139,8 @@ fn word(bytes: [u8; 4], big: bool) -> u32 {
 struct Sweep {
     /// Each call's site and target.
     calls: Vec<(u64, u64)>,
+    /// Where the code after each call goes on if the call returns.
+    returns: Vec<u64>,
     /// The sites and targets of conditional and of unconditional branches.
     branches: Vec<(u64, u64)>,
     jumps: Vec<(u64, u64)>,
@@ -128,13 +155,32 @@ struct Sweep {
     ends: Vec<(u64, bool)>,
     padding: FxHashSet<u64>,
     relocated: FxHashSet<u64>,
+    /// Each instruction that moves the stack pointer, and how.
+    stack: Vec<(u64, Stack)>,
+    /// The words that single loads relative to the pc read.
+    constants: Vec<u64>,
+    /// The handlers a vector table names, each with its Thumb bit.
+    handlers: Vec<u64>,
+    /// Where the code after each table branch would resume.
+    tables: Vec<u64>,
+}
+
+/// How an instruction moves the stack pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stack {
+    /// Reserves this many bytes, or releases them when negative.
+    By(i64),
+    /// Releases an amount not known, as a copy of the frame pointer does.
+    Restores,
+    /// Moves it by an amount not known.
+    Unknown,
 }
 
 impl Sweep {
-    /// A call to the next instruction, or one a relocation will fix, has no
-    /// target yet.
+    /// A call that a relocation will fix has no target yet.
     fn call(&mut self, pc: u64, size: u64, target: u64) {
-        if target & !1 != pc + size && !self.relocated.contains(&pc) {
+        self.returns.push(pc + size);
+        if !self.relocated.contains(&pc) {
             self.calls.push((pc, target));
         }
     }
@@ -190,24 +236,137 @@ impl Sweep {
         self.ends.push((pc + size, false));
     }
 
-    /// The targets of calls from code, and the first instruction of the section and after
-    /// each end that is neither padding nor data. A conditional branch to it
-    /// keeps it in the function before. So does an unconditional one from
-    /// that function when a branch ended its code, as when a loop's test
-    /// follows its body; one from another function is a tail call. An
-    /// unconditional branch to code after a return is a tail call, and
-    /// padding that a branch reaches is code.
+    /// The parts of Thumb code that hold data: from each address of it that
+    /// a literal loads, without the Thumb bit a code address has, up to the
+    /// next function that a vector table or a call from outside such data
+    /// names. An address that a jump from outside reaches, or that a call
+    /// from outside returns to, is code; a conditional branch tells less, as
+    /// data often reads as one. Linkers place read-only data in the section
+    /// of the code.
+    fn data_regions(&self, base: u64, end: u64, code: &dyn Fn(u64) -> bool) -> Vec<(u64, u64)> {
+        let mut labels: Vec<u64> = self
+            .constants
+            .iter()
+            .copied()
+            .filter(|value| value & 1 == 0 && (base..end).contains(value))
+            .collect();
+        labels.sort_unstable();
+        labels.dedup();
+        if labels.is_empty() {
+            return Vec::new();
+        }
+        let mut regions: Vec<(u64, u64)> = Vec::new();
+        loop {
+            let inside = |at: u64| within(&regions, at);
+            let named: BTreeSet<u64> = self
+                .handlers
+                .iter()
+                .copied()
+                .chain(
+                    self.calls
+                        .iter()
+                        .filter(|(site, _)| code(*site) && !inside(*site))
+                        .map(|(_, target)| *target),
+                )
+                .map(|start| start & !1)
+                .collect();
+            let reached: FxHashSet<u64> = self
+                .jumps
+                .iter()
+                .filter(|(site, _)| code(*site) && !inside(*site))
+                .map(|(_, target)| *target)
+                .chain(
+                    self.calls
+                        .iter()
+                        .filter(|(site, _)| code(*site) && !inside(*site))
+                        .map(|(site, _)| site + 4),
+                )
+                .collect();
+            let mut found: Vec<(u64, u64)> = Vec::new();
+            for &label in &labels {
+                if named.contains(&label) || reached.contains(&label) {
+                    continue;
+                }
+                let until = named.range(label + 1..).next().copied().unwrap_or(end);
+                match found.last_mut() {
+                    Some(last) if last.1 >= label => last.1 = last.1.max(until),
+                    _ => found.push((label, until)),
+                }
+            }
+            if found == regions {
+                return regions;
+            }
+            regions = found;
+        }
+    }
+
+    /// The depth of the stack at `site` from the start of the function at
+    /// `start`, as the instructions between move it. Code after a return or
+    /// jump goes on at the depth before the stack released for it.
+    fn depth(&self, start: u64, site: u64, resumes: &[u64]) -> Option<i64> {
+        let moves = &self.stack[self.stack.partition_point(|(pc, _)| *pc < start)..];
+        let moves = &moves[..moves.partition_point(|(pc, _)| *pc < site)];
+        let resumes = &resumes[resumes.partition_point(|at| *at <= start)..];
+        let resumes = &resumes[..resumes.partition_point(|at| *at <= site)];
+        let (mut depth, mut framed) = (Some(0), Some(0));
+        let mut resumes = resumes.iter().peekable();
+        for &(pc, stack) in moves {
+            while resumes.next_if(|at| **at <= pc).is_some() {
+                depth = framed;
+            }
+            match stack {
+                Stack::By(amount) => {
+                    depth = depth.map(|depth| depth + amount);
+                    if amount > 0 {
+                        framed = depth;
+                    }
+                }
+                Stack::Restores => depth = None,
+                Stack::Unknown => (depth, framed) = (None, None),
+            }
+        }
+        if resumes.next().is_some() {
+            depth = framed;
+        }
+        depth
+    }
+
+    /// The targets of calls from code, the handlers of a vector table, and
+    /// the first instruction of the section and after each end that is
+    /// neither padding nor data. A call ends code that data follows. A
+    /// conditional branch to such an instruction keeps it in the function
+    /// before, and padding that a branch reaches is code. An unconditional
+    /// branch to code after a return is a tail call.
+    ///
+    /// When a branch ended the code before, an instruction that unconditional
+    /// branches reach starts a function only when no other branch crosses
+    /// it, as the branches of a loop whose test follows its body do, and each
+    /// of those branches either comes from another function or leaves the
+    /// stack as its function found it, as a tail call does.
     fn starts(&mut self, base: u64, end: u64, unit: u64, thumb: bool) -> Vec<u64> {
+        let bit = u64::from(thumb);
+        self.stack.sort_unstable_by_key(|(pc, _)| *pc);
+        let regions = if thumb {
+            self.data_regions(base, end, &|site| !self.literals.contains(&(site & !3)))
+        } else {
+            Vec::new()
+        };
         // A word a pc-relative load reads is data, whatever it decodes as.
         let data = &self.data;
-        let mut found: BTreeSet<u64> = std::mem::take(&mut self.calls)
-            .into_iter()
-            .filter(|(site, _)| !data.contains(&(site & !3)) && !data.contains(&((site + 2) & !3)))
-            .map(|(_, target)| target)
+        let mut found: BTreeSet<u64> = self
+            .calls
+            .iter()
+            .filter(|(site, _)| {
+                !data.contains(&(site & !3))
+                    && !data.contains(&((site + 2) & !3))
+                    && !within(&regions, *site)
+            })
+            .map(|(_, target)| *target)
+            .chain(self.handlers.iter().copied())
             .collect();
         // A branch read from data is none. Its first halfword tells, as no
         // instruction runs from code into data.
-        let code = |site: u64| !self.literals.contains(&(site & !3));
+        let code = |site: u64| !self.literals.contains(&(site & !3)) && !within(&regions, site);
         let branches: FxHashSet<u64> = self
             .branches
             .iter()
@@ -220,9 +379,7 @@ impl Sweep {
                 jumps.entry(target).or_default().push(site);
             }
         }
-        let mut held = Vec::new();
-        for &(next, jumped) in std::iter::once(&(base, false)).chain(&self.ends) {
-            let mut next = next;
+        let skip = |mut next: u64| {
             while next < end
                 && !branches.contains(&next)
                 && !jumps.contains_key(&next)
@@ -230,42 +387,117 @@ impl Sweep {
             {
                 next += unit;
             }
-            if next >= end || branches.contains(&next) {
+            next
+        };
+        // No instruction runs into data, so a call that data follows does not return.
+        let ends: Vec<(u64, bool)> = self
+            .returns
+            .iter()
+            .filter(|next| {
+                let mut next = **next;
+                while next < end && self.padding.contains(&next) {
+                    next += unit;
+                }
+                self.literals.contains(&(next & !3))
+            })
+            .map(|next| (*next, false))
+            .chain(self.ends.iter().copied())
+            .filter(|(next, _)| code(next - unit))
+            .collect();
+        let mut resumes: Vec<u64> = ends.iter().map(|(next, _)| *next).collect();
+        resumes.sort_unstable();
+        // Code runs to an end, a table branch or a call that does not return,
+        // and never into data.
+        let mut stops: Vec<u64> = resumes.iter().chain(&self.tables).copied().collect();
+        stops.sort_unstable();
+        let runs_into_data = |start: u64| {
+            let stop = stops
+                .get(stops.partition_point(|at| *at <= start))
+                .copied()
+                .unwrap_or(end);
+            ((start + 3) & !3..stop.saturating_sub(3))
+                .step_by(4)
+                .any(|at| self.literals.contains(&at))
+                || regions
+                    .get(regions.partition_point(|(from, _)| *from < start))
+                    .is_some_and(|(from, _)| *from < stop)
+        };
+        let mut held = BTreeSet::new();
+        for &(next, jumped) in std::iter::once(&(base, false)).chain(&ends) {
+            let next = skip(next);
+            if next >= end
+                || branches.contains(&next)
+                || within(&regions, next)
+                || runs_into_data(next)
+            {
                 continue;
             }
-            match jumps.get(&next) {
-                Some(sites) if jumped => held.push((next, sites)),
-                _ => {
-                    found.insert(next | u64::from(thumb));
-                }
+            if jumped && jumps.contains_key(&next) {
+                held.insert(next);
+            } else {
+                found.insert(next | bit);
             }
         }
-        // A jump comes from another function when a start lies between it and
-        // its target. Each start found that way can settle others.
-        let mut settled: BTreeSet<u64> = found.iter().map(|start| start & !1).collect();
+        let mut edges: Vec<(u64, u64)> = self
+            .branches
+            .iter()
+            .chain(&self.jumps)
+            .copied()
+            .filter(|(site, _)| code(*site))
+            .collect();
+        edges.sort_unstable();
+        // Assume each held instruction starts a function, and drop those
+        // the others contradict until none does.
         loop {
-            let before = held.len();
-            held.retain(|(target, sites)| {
-                let outside = sites.iter().all(|&site| {
-                    site == *target
-                        || if site < *target {
-                            settled.range(site + 1..*target).next().is_some()
-                        } else {
-                            settled.range(*target + 1..=site).next().is_some()
-                        }
-                });
-                if outside {
-                    settled.insert(*target);
-                    found.insert(target | u64::from(thumb));
-                }
-                !outside
-            });
-            if held.len() == before {
+            let settled: BTreeSet<u64> = found
+                .iter()
+                .map(|start| start & !1)
+                .chain(held.iter().copied())
+                .collect();
+            let starts_function = |target: u64| {
+                let before = settled.range(..target).next_back().copied().unwrap_or(base);
+                let after = settled.range(target + 1..).next().copied().unwrap_or(end);
+                let from = edges.partition_point(|(site, _)| *site < before);
+                let crossed = edges[from..]
+                    .iter()
+                    .take_while(|(site, _)| *site < after)
+                    .any(|&(site, to)| {
+                        to != target && !settled.contains(&to) && (site < target) != (to < target)
+                    });
+                !crossed
+                    && jumps[&target].iter().all(|&site| {
+                        let outside = match site.cmp(&target) {
+                            Ordering::Less => settled.range(site + 1..target).next().is_some(),
+                            Ordering::Equal => true,
+                            Ordering::Greater => settled.range(target + 1..=site).next().is_some(),
+                        };
+                        outside
+                            || settled
+                                .range(..=site)
+                                .next_back()
+                                .is_some_and(|start| self.depth(*start, site, &resumes) == Some(0))
+                    })
+            };
+            let dropped: Vec<u64> = held
+                .iter()
+                .copied()
+                .filter(|target| !starts_function(*target))
+                .collect();
+            if dropped.is_empty() {
                 break;
             }
+            for target in dropped {
+                held.remove(&target);
+            }
         }
+        found.extend(held.into_iter().map(|start| start | bit));
         found.into_iter().collect()
     }
+}
+
+fn within(regions: &[(u64, u64)], at: u64) -> bool {
+    let index = regions.partition_point(|(start, _)| *start <= at);
+    index > 0 && at < regions[index - 1].1
 }
 
 /// How many entries a table branch indexed by `register` has, when a `cmp`
@@ -292,6 +524,9 @@ fn arm_starts(sweep: &mut Sweep, words: &[[u8; 4]], base: u64, big: bool) {
             }
         };
         let unconditional = word >> 28 == 0xe;
+        if unconditional && let Some(stack) = arm_stack(word) {
+            sweep.stack.push((pc, stack));
+        }
         if word >> 25 == 0x7d {
             // `blx imm` switches to Thumb.
             sweep.call(pc, 4, target | u64::from(word >> 23 & 2) | 1);
@@ -324,6 +559,130 @@ fn arm_starts(sweep: &mut Sweep, words: &[[u8; 4]], base: u64, big: bool) {
             sweep.data.insert(pc);
         }
     }
+}
+
+/// The address that a load from `register` plus `offset` at `pc` reads, when
+/// an `adr` just before put the address of data in that register.
+fn through(address: Option<(u64, u16, u64)>, pc: u64, register: u16, offset: u64) -> Option<u64> {
+    address
+        .filter(|(at, written, _)| pc - at <= 8 && *written == register)
+        .map(|(_, _, data)| data + offset)
+}
+
+/// The base register, offset and size of a Thumb `ldr.w`, `ldrd` or `vldr`
+/// that adds an immediate to its base.
+fn load(first: u16, second: u16) -> Option<(u16, u64, u64)> {
+    let base = first & 0xf;
+    if first & 0xfff0 == 0xf8d0 {
+        Some((base, u64::from(second & 0xfff), 4))
+    } else if first & 0xffd0 == 0xe9d0 {
+        Some((base, u64::from(second & 0xff) * 4, 8))
+    } else if first & 0xffb0 == 0xed90 && second & 0x0e00 == 0x0a00 {
+        Some((base, u64::from(second & 0xff) * 4, 4 << (second >> 8 & 1)))
+    } else {
+        None
+    }
+}
+
+/// How a 16-bit Thumb instruction moves the stack pointer.
+fn thumb16_stack(first: u16) -> Option<Stack> {
+    let registers = i64::from((first & 0x1ff).count_ones()) * 4;
+    Some(match first {
+        // `push` and `pop`
+        _ if first & 0xfe00 == 0xb400 => Stack::By(registers),
+        _ if first & 0xfe00 == 0xbc00 => Stack::By(-registers),
+        // `sub sp, #imm` and `add sp, #imm`
+        _ if first & 0xff80 == 0xb080 => Stack::By(i64::from(first & 0x7f) * 4),
+        _ if first & 0xff80 == 0xb000 => Stack::By(-i64::from(first & 0x7f) * 4),
+        // `mov sp, rM` and `add sp, rM`
+        _ if first & 0xff87 == 0x4685 || first & 0xff87 == 0x4485 => Stack::Restores,
+        _ => return None,
+    })
+}
+
+/// How a 32-bit Thumb instruction moves the stack pointer.
+fn thumb32_stack(first: u16, second: u16) -> Option<Stack> {
+    let destination = second >> 8 & 0xf;
+    let immediate = u32::from(first >> 10 & 1) << 11
+        | u32::from(second >> 12 & 7) << 8
+        | u32::from(second & 0xff);
+    Some(match first {
+        // `push.w` and `pop.w`
+        0xe92d => Stack::By(i64::from((second & 0x5fff).count_ones()) * 4),
+        0xe8bd => Stack::By(-i64::from((second & 0xdfff).count_ones()) * 4),
+        // `str rT, [sp, #-imm]!` and `ldr rT, [sp], #imm`
+        0xf84d if second & 0x0f00 == 0x0d00 => Stack::By(i64::from(second & 0xff)),
+        0xf85d if second & 0x0f00 == 0x0b00 => Stack::By(-i64::from(second & 0xff)),
+        // `vpush` and `vpop`
+        _ if first & 0xffbf == 0xed2d && second & 0x0e00 == 0x0a00 => {
+            Stack::By(i64::from(second & 0xff) * 4)
+        }
+        _ if first & 0xffbf == 0xecbd && second & 0x0e00 == 0x0a00 => {
+            Stack::By(-i64::from(second & 0xff) * 4)
+        }
+        // `sub.w`, `add.w`, `subw` and `addw` of an immediate to sp
+        _ if first & 0xfbef == 0xf1ad && destination == 13 && second & 0x8000 == 0 => {
+            Stack::By(i64::from(thumb_expand(immediate)))
+        }
+        _ if first & 0xfbef == 0xf10d && destination == 13 && second & 0x8000 == 0 => {
+            Stack::By(-i64::from(thumb_expand(immediate)))
+        }
+        _ if first & 0xfbff == 0xf2ad && destination == 13 && second & 0x8000 == 0 => {
+            Stack::By(i64::from(immediate))
+        }
+        _ if first & 0xfbff == 0xf20d && destination == 13 && second & 0x8000 == 0 => {
+            Stack::By(-i64::from(immediate))
+        }
+        // Any other data processing that writes sp
+        _ if (first & 0xf800 == 0xf000 && second & 0x8000 == 0 || first & 0xfe00 == 0xea00)
+            && destination == 13 =>
+        {
+            Stack::Unknown
+        }
+        _ => return None,
+    })
+}
+
+/// The constant a Thumb modified immediate `i:imm3:imm8` encodes.
+fn thumb_expand(immediate: u32) -> u32 {
+    let byte = immediate & 0xff;
+    if immediate >> 10 == 0 {
+        match immediate >> 8 & 3 {
+            0 => byte,
+            1 => byte << 16 | byte,
+            2 => byte << 24 | byte << 8,
+            _ => byte * 0x0101_0101,
+        }
+    } else {
+        (0x80 | byte & 0x7f).rotate_right(immediate >> 7)
+    }
+}
+
+/// How an ARM instruction that always runs moves the stack pointer.
+fn arm_stack(word: u32) -> Option<Stack> {
+    let registers = i64::from((word & 0xffff).count_ones()) * 4;
+    let immediate = i64::from((word & 0xff).rotate_right((word >> 8 & 0xf) * 2));
+    Some(match word & 0x0fff_f000 {
+        // `push` and `pop` of several registers or of one
+        _ if word & 0x0fff_0000 == 0x092d_0000 => Stack::By(registers),
+        _ if word & 0x0fff_0000 == 0x08bd_0000 => Stack::By(-registers),
+        _ if word & 0x0fff_0000 == 0x052d_0000 => Stack::By(i64::from(word & 0xfff)),
+        _ if word & 0x0fff_0000 == 0x049d_0000 => Stack::By(-i64::from(word & 0xfff)),
+        // `vpush` and `vpop`
+        _ if word & 0x0fbf_0e00 == 0x0d2d_0a00 => Stack::By(i64::from(word & 0xff) * 4),
+        _ if word & 0x0fbf_0e00 == 0x0cbd_0a00 => Stack::By(-i64::from(word & 0xff) * 4),
+        0x024d_d000 => Stack::By(immediate),
+        0x028d_d000 => Stack::By(-immediate),
+        // `mov sp, rM` and any other data processing that writes sp
+        0x01a0_d000 if word & 0xff0 == 0 => Stack::Restores,
+        _ if word & 0x0c00_0000 == 0
+            && word >> 12 & 0xf == 13
+            && word & 0x0190_0000 != 0x0110_0000 =>
+        {
+            Stack::Unknown
+        }
+        _ => return None,
+    })
 }
 
 /// Sweeps Thumb code whose instructions are big-endian as `big` says, and
@@ -373,8 +732,11 @@ fn thumb_starts(
     let mut resume = u64::MAX;
     while index < halfwords.len() {
         let pc = base + index as u64 * 2;
-        // Data that a load before it read, where code ends, is no code.
-        if sweep.ends.last().is_some_and(|(next, _)| *next == pc) {
+        // Data that a load before it read, where code ends, is no code. A
+        // call that it follows does not return.
+        if sweep.ends.last().is_some_and(|(next, _)| *next == pc)
+            || sweep.returns.last() == Some(&pc)
+        {
             resume = pc;
         }
         if resume == pc && sweep.literals.contains(&(pc & !3)) {
@@ -387,6 +749,9 @@ fn thumb_starts(
         let inside = conditional > 0;
         conditional = conditional.saturating_sub(1);
         if first >> 11 < 0b11101 {
+            if !inside && let Some(stack) = thumb16_stack(first) {
+                sweep.stack.push((pc, stack));
+            }
             if first & 0xff00 == 0xbf00 && first & 0xf != 0 {
                 conditional = 4 - (first & 0xf).trailing_zeros();
             } else if first >> 11 == 0b00101 {
@@ -402,7 +767,18 @@ fn thumb_starts(
                     sweep.end(pc, 2);
                 }
             } else if first >> 11 == 0b01001 {
-                sweep.literal(aligned + u64::from(first & 0xff) * 4, 4);
+                let at = aligned + u64::from(first & 0xff) * 4;
+                sweep.literal(at, 4);
+                sweep.constants.extend(data(at, 4));
+            } else if first >> 11 == 0b01101
+                && let Some(at) = through(
+                    address,
+                    pc,
+                    first >> 3 & 7,
+                    u64::from(first >> 6 & 0x1f) * 4,
+                )
+            {
+                sweep.literal(at, 4);
             } else if first >> 12 == 0xd && first >> 8 & 0xf < 0xe {
                 let offset = i64::from(((u32::from(first) << 24) as i32) >> 23);
                 sweep.branch(pc, 2, pc.wrapping_add_signed(4 + offset), true);
@@ -433,6 +809,9 @@ fn thumb_starts(
                 aligned.wrapping_sub(u64::from(immediate))
             }
         };
+        if !inside && let Some(stack) = thumb32_stack(first, second) {
+            sweep.stack.push((pc, stack));
+        }
         if first >> 11 == 0b11110 && second & 0x8000 != 0 {
             let sign = u32::from(first >> 10 & 1);
             let j1 = u32::from(second >> 13 & 1);
@@ -484,6 +863,7 @@ fn thumb_starts(
             let end = sweep.table(pc, table, size, entries, |at| {
                 data(at, size as usize).map(|entry| table + entry * 2)
             });
+            sweep.tables.push(pc + 4);
             index = (end - base).div_ceil(2) as usize;
             continue;
         } else if first & 0xfff8 == 0xf850 && second & 0xfff0 == 0xf020 {
@@ -498,9 +878,14 @@ fn thumb_starts(
                         .filter(|target| target & 1 != 0)
                         .map(|target| target & !1)
                 });
+                sweep.tables.push(pc + 4);
             }
         } else if first & 0xfe1f == 0xf81f {
-            sweep.literal(literal(u32::from(second & 0xfff)), 4);
+            let at = literal(u32::from(second & 0xfff));
+            sweep.literal(at, 4);
+            if first & 0xff7f == 0xf85f {
+                sweep.constants.extend(data(at, 4));
+            }
         } else if first & 0xff7f == 0xe95f {
             sweep.literal(literal(u32::from(second & 0xff) * 4), 8);
         } else if first & 0xff3f == 0xed1f && second & 0x0e00 == 0x0a00 {
@@ -508,6 +893,10 @@ fn thumb_starts(
                 literal(u32::from(second & 0xff) * 4),
                 4 << (second >> 8 & 1),
             );
+        } else if let Some((at, size)) = load(first, second)
+            .and_then(|(base, offset, size)| Some((through(address, pc, base, offset)?, size)))
+        {
+            sweep.literal(at, size);
         } else if !inside
             && (first == 0xe8bd && second & 0x8000 != 0
                 || first == 0xf85d && second & 0xff00 == 0xfb00)
@@ -665,5 +1054,114 @@ mod tests {
         code[..4].copy_from_slice(&0x0800_0041u32.to_le_bytes());
         let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x0800_0000, code.clone());
         assert!(function_starts(&image, &code, 0x0800_0000).contains(&0x0800_0001));
+    }
+
+    #[test]
+    fn a_tail_call_that_leaves_the_stack_balanced_starts_the_next_function() {
+        // push {r4, lr}; movs; pop.w {r4, lr}; b.w 0x100e; nop | movs; bx lr
+        let code = [
+            0xb510, 0x2001, 0xe8bd, 0x4010, 0xf000, 0xb801, 0xbf00, 0x2002, 0x4770,
+        ];
+        assert_eq!(thumb_starts_of(&code), [0x1001, 0x100f]);
+    }
+
+    #[test]
+    fn a_tail_call_after_an_early_return_leaves_the_stack_balanced() {
+        // push {r4, lr}; cbz r0, 0x1008; movs; pop {r4, pc}; pop.w {r4, lr};
+        // b.w 0x1012; nop | movs; bx lr
+        let code = [
+            0xb510, 0xb108, 0x2001, 0xbd10, 0xe8bd, 0x4010, 0xf000, 0xb801, 0xbf00, 0x2002, 0x4770,
+        ];
+        assert_eq!(thumb_starts_of(&code), [0x1001, 0x1013]);
+    }
+
+    #[test]
+    fn a_jump_over_a_literal_pool_inside_a_frame_stays_in_its_function() {
+        // push {r4, lr}; ldr r0, [pc, #4]; b.n 0x100c; nop; the loaded word;
+        // movs; pop {r4, pc}
+        let code = [
+            0xb510, 0x4801, 0xe002, 0xbf00, 0x5678, 0x1234, 0x2001, 0xbd10,
+        ];
+        assert_eq!(thumb_starts_of(&code), [0x1001]);
+    }
+
+    #[test]
+    fn a_call_that_data_follows_does_not_return() {
+        // ldr r0, [pc, #4]; bl 0x1000; nop; the loaded word | movs; bx lr
+        let code = [
+            0x4801, 0xf7ff, 0xfffd, 0xbf00, 0x5678, 0x1234, 0x2002, 0x4770,
+        ];
+        assert_eq!(thumb_starts_of(&code), [0x1001, 0x100d]);
+    }
+
+    #[test]
+    fn a_call_to_the_next_instruction_calls_it() {
+        // bl 0x1004 | b .
+        assert_eq!(thumb(&[0xf000, 0xf800, 0xe7fe]).calls, [(0x1000, 0x1005)]);
+        assert_eq!(thumb_starts_of(&[0xf000, 0xf800, 0xe7fe]), [0x1001, 0x1005]);
+    }
+
+    #[test]
+    fn the_words_an_adr_and_a_load_through_it_read_are_data() {
+        // adr r1, 0x1008; ldrd r0, r1, [r1]; bx lr; a double whose words read
+        // as bx lr, and movs; bx lr | movs; bx lr
+        let code = [
+            0xa101, 0xe9d1, 0x0100, 0x4770, 0x4770, 0x4770, 0x2001, 0x4770, 0x2002, 0x4770,
+        ];
+        assert_eq!(thumb_starts_of(&code), [0x1001, 0x1011]);
+    }
+
+    #[test]
+    fn data_that_a_literal_points_to_starts_no_function() {
+        // ldr r0, [pc, #0]; bx lr; the address 0x1008; a table that reads as
+        // bx lr, bx lr, pop {r4, pc}, movs | movs; bx lr | bl 0x1010; bx lr
+        let code = [
+            0x4800, 0x4770, 0x1008, 0x0000, 0x4770, 0x4770, 0xbd10, 0x2001, 0x2001, 0x4770, 0xf7ff,
+            0xfffc, 0x4770,
+        ];
+        assert_eq!(thumb_starts_of(&code), [0x1001, 0x1011, 0x1015]);
+    }
+
+    #[test]
+    fn code_runs_into_no_data() {
+        // ldr r0, [pc, #4]; bx lr; movs; adds; the loaded word
+        let code = [0x4801, 0x4770, 0x2101, 0x3101, 0x5678, 0x1234];
+        assert_eq!(thumb_starts_of(&code), [0x1001]);
+    }
+
+    #[test]
+    fn instructions_move_the_stack_by_their_encoded_amounts() {
+        assert_eq!(thumb16_stack(0xb510), Some(Stack::By(8)));
+        assert_eq!(thumb16_stack(0xbd10), Some(Stack::By(-8)));
+        assert_eq!(thumb16_stack(0xb083), Some(Stack::By(12)));
+        assert_eq!(thumb16_stack(0x46bd), Some(Stack::Restores));
+        assert_eq!(thumb32_stack(0xe92d, 0x4ff0), Some(Stack::By(36)));
+        assert_eq!(thumb32_stack(0xe8bd, 0x8ff0), Some(Stack::By(-36)));
+        assert_eq!(thumb32_stack(0xf84d, 0xed08), Some(Stack::By(8)));
+        assert_eq!(thumb32_stack(0xf85d, 0x4b04), Some(Stack::By(-4)));
+        assert_eq!(thumb32_stack(0xed2d, 0x8b04), Some(Stack::By(16)));
+        // sub.w sp, sp, #512 and subw sp, sp, #0x404
+        assert_eq!(thumb32_stack(0xf5ad, 0x7d00), Some(Stack::By(512)));
+        assert_eq!(thumb32_stack(0xf2ad, 0x4d04), Some(Stack::By(0x404)));
+        assert_eq!(thumb32_stack(0xebad, 0x0d03), Some(Stack::Unknown));
+        assert_eq!(thumb_expand(0x1ff), 0x00ff_00ff);
+        assert_eq!(thumb_expand(0x2ff), 0xff00_ff00);
+        assert_eq!(arm_stack(0xe92d_4010), Some(Stack::By(8)));
+        assert_eq!(arm_stack(0xe8bd_8010), Some(Stack::By(-8)));
+        assert_eq!(arm_stack(0xe24d_d008), Some(Stack::By(8)));
+        assert_eq!(arm_stack(0xe28d_dc01), Some(Stack::By(-256)));
+        assert_eq!(arm_stack(0xe1a0_d00b), Some(Stack::Restores));
+        assert_eq!(arm_stack(0xe35d_0000), None);
+    }
+
+    #[test]
+    fn direct_transfers_leave_out_data() {
+        // ldr r0, [pc, #4]; bl 0x1000; bx lr; the loaded word, which reads as bl.
+        let code: Vec<u8> = [0x4801u16, 0xf7ff, 0xfffd, 0x4770, 0xf000, 0xf800]
+            .iter()
+            .flat_map(|half| half.to_le_bytes())
+            .collect();
+        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+        assert_eq!(direct_transfers(&image, &code, 0x1000), [(0x1002, 0x1000)]);
     }
 }

@@ -25,6 +25,7 @@ pub mod riscv64;
 mod scan;
 pub(crate) mod soft_float;
 pub mod wasm;
+pub(crate) use scan::arm32_direct_transfers;
 pub use scan::scan;
 mod stack_results;
 mod windows;

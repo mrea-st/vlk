@@ -1,6 +1,6 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fmt;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use vlk_types::types::{CType, Precision};
 
@@ -45,9 +45,26 @@ pub struct CallEvidence {
     pub floats: FloatReads,
 }
 
+/// What the calls in one function show of the functions they call.
+#[derive(Debug, Default)]
+pub struct Calls {
+    /// By the function called.
+    pub calls: FxHashMap<u64, CallEvidence>,
+    /// The functions whose second result word the code after a call reads.
+    pub high_results: FxHashSet<u64>,
+    /// The functions whose result this function returns unchanged.
+    pub returned: FxHashSet<u64>,
+    /// Whether the body was lifted whole, with no jump to an unknown place.
+    pub complete: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Cache {
     /// By function start, size and depth of inference.
     pub types: Mutex<FxHashMap<(u64, u64, u8), Option<Declaration>>>,
-    pub callers: OnceLock<FxHashMap<u64, CallEvidence>>,
+    /// What all calls of a function show, by the function called, or None
+    /// where no call of it was read.
+    pub callers: Mutex<FxHashMap<u64, Option<Arc<CallEvidence>>>>,
+    /// By the function that makes the calls.
+    pub calls: Mutex<FxHashMap<u64, Arc<Calls>>>,
 }

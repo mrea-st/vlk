@@ -760,7 +760,14 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
                     out.entry(target).or_default().push(site);
                 }
             }
-            Isa::Arm32 | Isa::Wasm32 | Isa::Unsupported => {}
+            Isa::Arm32 => {
+                for (site, target) in
+                    crate::lift::arm32_direct_transfers(image, bytes, section.vaddr)
+                {
+                    out.entry(target).or_default().push(site);
+                }
+            }
+            Isa::Wasm32 | Isa::Unsupported => {}
         }
     }
     for (site, target) in &image.relocations {

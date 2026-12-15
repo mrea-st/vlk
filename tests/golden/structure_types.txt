@@ -1763,10 +1763,10 @@ riscv64/tail_indirect.O0.elf: 0
 riscv64/tail_indirect.O2.elf: 0
 riscv64/tail_indirect.O2.nodebug.elf: 0
 rust_demo: 422
-rust_demo_arm64: 422
+rust_demo_arm64: 448
 rust_probe: 422
-rust_probe_arm64: 422
-rust_probe_arm64_stripped: 435
+rust_probe_arm64: 448
+rust_probe_arm64_stripped: 461
 rust_probe_stripped: 429
 seh.O0.dll: 0
 seh.O2.dll: 0
