@@ -504,7 +504,6 @@ fn original(
 impl Binary {
     /// Renders functions concurrently, returning one result per requested address in order.
     /// `deadline` limits the entire batch.
-    /// Signature identification with annotations retains sequential inference.
     ///
     /// # Panics
     ///
@@ -551,18 +550,9 @@ impl Binary {
         if addresses.is_empty() {
             return Ok(Vec::new());
         }
-        // Identification can change types used by the next request's annotations.
-        if (addresses.len() == 1 && !program) || (signatures.is_some() && self.project.is_some()) {
-            let mut output = Vec::with_capacity(addresses.len());
-            for &addr in addresses {
-                output.push(self.decompile(addr, signatures, deadline));
-            }
-            return Ok(output);
+        if addresses.len() == 1 && !program {
+            return Ok(vec![self.decompile(addresses[0], signatures, deadline)]);
         }
-        let overrides = match self.project_signatures(deadline) {
-            Ok(overrides) => overrides,
-            Err(error) => return Err(error),
-        };
         let identified: FxHashMap<_, _> = match signatures {
             Some(database) => match self.identify(database, deadline) {
                 Ok(result) => result
@@ -573,6 +563,10 @@ impl Binary {
                 Err(error) => return Err(error),
             },
             None => FxHashMap::default(),
+        };
+        let overrides = match self.project_signatures(deadline) {
+            Ok(overrides) => overrides,
+            Err(error) => return Err(error),
         };
         if crate::parallel::threads() > 1
             && let Err(error) = analysis::summary::prepare(

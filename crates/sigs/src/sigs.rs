@@ -16,7 +16,7 @@ pub use bytes::{MatchScope, discover_arm32, has_unnamed_candidates, identify, im
 const TOKEN_LIMIT: usize = 128;
 const VERSION: u32 = 3;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub isa: Isa,

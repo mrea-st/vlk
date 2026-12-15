@@ -162,7 +162,7 @@ fn timed_out_batch_can_be_retried_and_signatures_match_single_requests() {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn signatures_and_annotations_preserve_request_order() {
+fn repeated_requests_with_signatures_and_annotations_render_the_same() {
     let directory = common::root()
         .join("target")
         .join(format!("batch-annotations-{}", std::process::id()));
@@ -224,6 +224,10 @@ void *top(unsigned long n) { return invoke(n); }
         Ok(())
     })
     .unwrap();
+    let unrecognized = Binary::open(&stripped)
+        .unwrap()
+        .decompile(top, None, None)
+        .map_err(|error| error.to_string());
     let mut sequential = Binary::open(&stripped).unwrap();
     let first = sequential
         .decompile(top, Some(&database), None)
@@ -231,7 +235,8 @@ void *top(unsigned long n) { return invoke(n); }
     let second = sequential
         .decompile(top, Some(&database), None)
         .map_err(|error| error.to_string());
-    assert_ne!(first, second);
+    assert_ne!(first, unrecognized);
+    assert_eq!(first, second);
     let mut batch = Binary::open(&stripped).unwrap();
     let results = batch
         .decompile_many(&[top, top], Some(&database), None)
@@ -240,6 +245,6 @@ void *top(unsigned long n) { return invoke(n); }
         .into_iter()
         .map(|result| result.map_err(|error| error.to_string()))
         .collect();
-    assert_eq!(actual, [first, second]);
+    assert_eq!(actual, [first.clone(), first]);
     std::fs::remove_dir_all(directory).unwrap();
 }

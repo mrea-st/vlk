@@ -115,14 +115,26 @@ impl Binary {
         } else {
             database.sources.join(", ")
         };
-        for entry in &database.entries {
-            let mut entry = entry.clone();
-            if entry.set.is_none() {
-                entry.set = Some(source.clone());
+        // A database given again adds nothing.
+        let known: rustc_hash::FxHashSet<&sigs::Entry> = combined.entries.iter().collect();
+        let added: Vec<sigs::Entry> = database
+            .entries
+            .iter()
+            .map(|entry| {
+                let mut entry = entry.clone();
+                if entry.set.is_none() {
+                    entry.set = Some(source.clone());
+                }
+                entry
+            })
+            .filter(|entry| !known.contains(entry))
+            .collect();
+        combined.entries.extend(added);
+        for name in &database.sources {
+            if !combined.sources.contains(name) {
+                combined.sources.push(name.clone());
             }
-            combined.entries.push(entry);
         }
-        combined.sources.extend(database.sources.clone());
         let result = match self.apply_signatures(&combined, deadline, MatchScope::All) {
             Ok(result) => result,
             Err(error) => return Err(error),

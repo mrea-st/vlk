@@ -49,7 +49,7 @@ impl FloatAbi {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Isa {
     #[serde(rename = "x86_64")]
     X86_64,

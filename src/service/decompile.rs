@@ -30,6 +30,16 @@ impl Binary {
         if let Err(error) = self.refresh_project() {
             return Err(error);
         }
+        let addr = self.program.image.code_address(addr);
+        if !self.program.image.functions.contains_key(&addr) {
+            return Err(Error::NoFunctionAt(addr));
+        }
+        // Names the signatures give change what the rest is inferred from, so
+        // they come first and a repeated request renders the same.
+        let identified = match self.identify_selected(addr, signatures, deadline) {
+            Ok(identified) => identified,
+            Err(error) => return Err(error),
+        };
         let decoded_strings = if self.string_decoding {
             match self.decoded_strings_at(addr, deadline) {
                 Ok(strings) => strings.to_vec(),
@@ -40,14 +50,6 @@ impl Binary {
         };
         let overrides = match self.project_signatures(deadline) {
             Ok(overrides) => overrides,
-            Err(error) => return Err(error),
-        };
-        let addr = self.program.image.code_address(addr);
-        if !self.program.image.functions.contains_key(&addr) {
-            return Err(Error::NoFunctionAt(addr));
-        }
-        let identified = match self.identify_selected(addr, signatures, deadline) {
-            Ok(identified) => identified,
             Err(error) => return Err(error),
         };
         if let Err(error) = self.prepare_structures(addr, deadline) {
