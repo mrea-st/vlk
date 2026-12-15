@@ -2245,30 +2245,11 @@ fn memory_failure(memory: &Memory<'_>) -> Error {
 }
 
 fn lift(program: &Program, address: u64) -> Result<Vec<Block>> {
-    let image = &program.image;
-    let Some(section) = image
-        .section_at(address)
-        .filter(|section| section.executable)
-    else {
-        return Err(invalid(format!(
-            "unmapped executable address 0x{address:x}"
-        )));
-    };
-    let available = section.size.saturating_sub(address - section.vaddr);
-    let size = image
-        .functions
-        .range(..=address)
-        .next_back()
-        .and_then(|(_, function)| {
-            function
-                .size
-                .and_then(|size| function.addr.checked_add(size))
-        })
-        .filter(|end| *end > address)
-        .map_or(available, |end| available.min(end - address));
-    if size > 65536 {
-        return Err(invalid("function code range exceeds 64 KiB"));
-    }
+    let size =
+        match crate::eval::emulation::code_range(&program.image, address, &FxHashSet::default()) {
+            Ok(size) => size,
+            Err(message) => return Err(invalid(message)),
+        };
     match vlk_analysis::lift::lift_for_execution(program, address, size, &FxHashSet::default()) {
         Ok(blocks) => Ok(blocks),
         Err(error) => Err(invalid(format!("cannot lift 0x{address:x}: {error}"))),

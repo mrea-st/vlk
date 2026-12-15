@@ -825,45 +825,10 @@ impl Runner<'_> {
         if self.written(address) && self.passing_code(address) {
             return self.lift_written(address);
         }
-        let Some(section) = self.program.image.section_at(address) else {
-            return Err(Stop::Error(format!("unmapped code at 0x{address:x}")));
+        let size = match code_range(&self.program.image, address, &self.ends) {
+            Ok(size) => size,
+            Err(message) => return Err(Stop::Error(message)),
         };
-        if !section.executable {
-            return Err(Stop::Error(format!("non-executable code at 0x{address:x}")));
-        }
-        let displacement = address - section.vaddr;
-        let mut available = section.size.saturating_sub(displacement);
-        if section.name == "PT_LOAD" {
-            available = available.min(
-                self.program
-                    .image
-                    .section_file_size(section)
-                    .saturating_sub(displacement),
-            );
-        }
-        let function = self
-            .program
-            .image
-            .functions
-            .range(..=address)
-            .next_back()
-            .map(|(_, function)| function);
-        let mut size = function
-            .and_then(|function| {
-                function
-                    .size
-                    .and_then(|size| function.addr.checked_add(size))
-            })
-            .filter(|end| *end > address)
-            .map_or(available, |end| available.min(end - address));
-        if let Some(end) = self.ends.iter().filter(|end| **end > address).max() {
-            size = size.min(*end - address);
-        }
-        if size > MAX_CODE_SIZE {
-            return Err(Stop::Error(
-                "code range exceeds 64 KiB; choose a smaller function".to_owned(),
-            ));
-        }
         let mut targets = self.ends.clone();
         targets.retain(|target| *target >= address && *target < address.saturating_add(size));
         let mut blocks =
@@ -2094,11 +2059,76 @@ pub(crate) fn x86_instruction_at(
     Ok(instruction)
 }
 
+/// How many bytes from `address` are lifted as one piece of code: up to the
+/// end of the bytes of its executable section the file holds, of the function
+/// around it, and of the farthest of `ends` past it.
+pub(crate) fn code_range(
+    image: &Image,
+    address: u64,
+    ends: &FxHashSet<u64>,
+) -> std::result::Result<u64, String> {
+    let Some(section) = image.section_at(address) else {
+        return Err(format!("unmapped code at 0x{address:x}"));
+    };
+    if !section.executable {
+        return Err(format!("non-executable code at 0x{address:x}"));
+    }
+    let displacement = address - section.vaddr;
+    let mut available = section.size.saturating_sub(displacement);
+    if section.name == "PT_LOAD" {
+        available = available.min(
+            image
+                .section_file_size(section)
+                .saturating_sub(displacement),
+        );
+    }
+    let mut size = image
+        .functions
+        .range(..=address)
+        .next_back()
+        .and_then(|(_, function)| {
+            function
+                .size
+                .and_then(|size| function.addr.checked_add(size))
+        })
+        .filter(|end| *end > address)
+        .map_or(available, |end| available.min(end - address));
+    if let Some(end) = ends.iter().filter(|end| **end > address).max() {
+        size = size.min(*end - address);
+    }
+    if size > MAX_CODE_SIZE {
+        return Err("code range exceeds 64 KiB; choose a smaller function".to_owned());
+    }
+    Ok(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::time_limit;
     use crate::emulation::Options;
     use std::time::{Duration, Instant};
+
+    /// Code is lifted no further than the bytes a segment has in the file:
+    /// the rest of it is zeros the loader adds.
+    #[test]
+    fn a_code_range_ends_with_the_bytes_of_its_segment_in_the_file() {
+        let mut image = vlk_loader::loader::Image::from_code(
+            vlk_base::target::Isa::X86_64,
+            0x1000,
+            vec![0; 16],
+        );
+        image.sections[0].name = "PT_LOAD".to_owned();
+        image.sections[0].size = 0x100;
+        image.sections[0].file_size = 16;
+        let none = rustc_hash::FxHashSet::default();
+        assert_eq!(super::code_range(&image, 0x1000, &none), Ok(16));
+        assert_eq!(super::code_range(&image, 0x1004, &none), Ok(12));
+        assert_eq!(
+            super::code_range(&image, 0x1004, &[0x1008].into_iter().collect()),
+            Ok(4)
+        );
+        assert!(super::code_range(&image, 0x2000, &none).is_err());
+    }
 
     #[test]
     fn only_the_step_budget_bounds_a_run_by_default() {

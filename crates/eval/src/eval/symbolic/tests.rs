@@ -137,7 +137,7 @@ fn an_invalid_switch_target_does_not_discard_other_cases() {
                     .expect("case return");
                 returned.extend(state.evaluate(&term, 1).expect("case value"));
             }
-            Step::Stopped(reason) if reason.contains("unmapped executable address") => invalid += 1,
+            Step::Stopped(reason) if reason.contains("unmapped code at") => invalid += 1,
             _ => panic!("unexpected switch case outcome"),
         }
     }
