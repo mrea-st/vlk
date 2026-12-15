@@ -459,11 +459,17 @@ fn read_api(arguments: &Value) -> (String, bool) {
         None => (include_str!("script/api/index.md").to_owned(), false),
         Some(topic) => match TOPICS.iter().find(|(name, _)| *name == topic) {
             Some((_, text)) => ((*text).to_owned(), false),
-            None => (
-                "unknown topic; use binary, func, types, emulation or overview, or omit topic for the overview"
-                    .to_owned(),
-                true,
-            ),
+            None => {
+                let names = TOPICS.map(|(name, _)| name);
+                let (last, rest) = names.split_last().expect("topics");
+                (
+                    format!(
+                        "unknown topic; use {} or {last}, or omit topic for the overview",
+                        rest.join(", ")
+                    ),
+                    true,
+                )
+            }
         },
     }
 }
@@ -607,6 +613,16 @@ mod tests {
         assert_eq!(
             result["content"],
             json!([{ "type": "text", "text": "progress\n{\"answer\":42}" }])
+        );
+    }
+
+    #[test]
+    fn an_unknown_topic_names_every_topic() {
+        let (text, is_error) = read_api(&json!({ "topic": "unknown" }));
+        assert!(is_error);
+        assert_eq!(
+            text,
+            "unknown topic; use binary, func, types, symbolic, emulation or overview, or omit topic for the overview"
         );
     }
 
