@@ -816,6 +816,7 @@ fn libc_return_solutions_replay() {
                 ("integer_hex", 2),
                 ("copy_check", 3),
                 ("output_check", 1),
+                ("wide_output_check", 1),
                 ("bound_descriptor", 1),
             ] {
                 let options: Options = serde_json::from_value(json!({"stdin": length, "returns": {"eq": 1}, "pathLimit": 4096, "stdinDescriptors": [7]})).expect("return options");

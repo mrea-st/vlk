@@ -240,29 +240,48 @@ impl State {
                 self.stdout.push(Term::constant(u64::from(byte)));
                 continue;
             }
-            let Some(&conversion) = format.get(position) else {
-                return Err(invalid("unsupported printf trailing %").into());
-            };
-            position += 1;
-            if conversion == b'%' {
+            if format.get(position) == Some(&b'%') {
+                position += 1;
                 self.stdout.push(Term::constant(37));
                 continue;
             }
+            let spec = match io::formatting::spec(&format, &mut position) {
+                Ok(value) => value,
+                Err(message) => return Err(invalid(message).into()),
+            };
+            if !spec.plain() {
+                return Err(
+                    invalid("unsupported symbolic printf flags, width or precision").into(),
+                );
+            }
+            let conversion = spec.conversion;
+            let pointer = vlk_arch::arch::pointer_bytes(self.isa);
+            // A value wider than a register takes two argument places.
+            let bits = match conversion {
+                b'c' | b's' if !spec.length.is_empty() => {
+                    return Err(invalid("unsupported symbolic printf length").into());
+                }
+                b'c' => 8,
+                b's' => 64,
+                b'd' | b'i' | b'u' | b'x' | b'X' | b'o' => match io::formatting::integer_width(
+                    &spec.length,
+                    pointer,
+                    matches!(
+                        binary.image().format,
+                        vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
+                    ),
+                ) {
+                    Ok(bytes) if bytes <= pointer => u32::from(bytes) * 8,
+                    _ => return Err(invalid("unsupported symbolic printf length").into()),
+                },
+                _ => return Err(invalid("unsupported symbolic printf conversion").into()),
+            };
             let term = match self.argument(binary, convention, argument) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
             argument += 1;
-            if let Err(error) = self.require_defined(
-                &term,
-                if conversion == b'c' {
-                    8
-                } else if conversion == b's' {
-                    64
-                } else {
-                    32
-                },
-            ) {
+            if let Err(error) = self.require_defined(&term, bits) {
                 return Err(error.into());
             }
             match conversion {
@@ -284,16 +303,16 @@ impl State {
                     };
                     self.stdout.extend(bytes);
                 }
-                b'd' | b'u' | b'x' => {
-                    let mut value = match self.low(&term, 32) {
+                _ => {
+                    let mut value = match self.low(&term, bits) {
                         Ok(value) => value,
                         Err(error) => return Err(error.into()),
                     };
-                    let negative = if conversion == b'd' {
+                    let negative = if matches!(conversion, b'd' | b'i') {
                         match self.test(format!(
                             "(bvuge {} {})",
                             value.text,
-                            smt::constant(1 << 31)
+                            smt::constant(1 << (bits - 1))
                         )) {
                             Ok(value) => value,
                             Err(error) => return Err(error),
@@ -303,12 +322,19 @@ impl State {
                     };
                     if negative {
                         self.stdout.push(Term::constant(45));
-                        value = match self.bind(smt::low(&format!("(bvneg {})", value.text), 32)) {
+                        value = match self.bind(smt::low(&format!("(bvneg {})", value.text), bits))
+                        {
                             Ok(value) => value,
                             Err(error) => return Err(error.into()),
                         };
                     }
-                    let base = if conversion == b'x' { 16 } else { 10 };
+                    let base = match conversion {
+                        b'x' | b'X' => 16,
+                        b'o' => 8,
+                        _ => 10,
+                    };
+                    // The digits past nine are letters of the conversion's case.
+                    let letters = if conversion == b'X' { 55 } else { 87 };
                     let mut digits = Vec::new();
                     loop {
                         let remainder = format!("(bvurem {} {})", value.text, smt::constant(base));
@@ -316,7 +342,7 @@ impl State {
                             "(ite (bvult {remainder} {}) (bvadd {remainder} {}) (bvadd {remainder} {}))",
                             smt::constant(10),
                             smt::constant(48),
-                            smt::constant(87)
+                            smt::constant(letters)
                         );
                         let digit = match self.bind(digit_expression) {
                             Ok(value) => value,
@@ -344,7 +370,6 @@ impl State {
                     }
                     self.stdout.extend(digits.into_iter().rev());
                 }
-                _ => return Err(invalid("unsupported symbolic printf conversion").into()),
             }
         }
         Ok(Term::constant((self.stdout.len() - start) as u64))

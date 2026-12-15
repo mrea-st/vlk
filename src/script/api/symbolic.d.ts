@@ -100,7 +100,8 @@ interface Binary {
 // Bounded libc models: scanf/fscanf/sscanf (%d/%u/%x/%s/%c, widths and suppression),
 // fgets/gets/getline, getchar/read, strlen/strnlen, strcmp/strncmp/memcmp,
 // memcpy/memmove/memset, strcpy/strncpy/strchr, atoi, strtol/strtoul/strtoll/strtoull
-// (bases 0 and 2 to 36), ASCII toupper/tolower, puts/printf (%d/%u/%x/%s/%c/%%).
+// (bases 0 and 2 to 36), ASCII toupper/tolower, puts/printf (%d/%i/%u/%x/%X/%o/%s/%c/%%,
+// with length modifiers for an integer that fits a register; no flags, widths or precisions).
 // Variadic AArch64 I/O requires ELF; on PE and COFF, long is 32 bits.
 // read uses descriptor zero or stdinDescriptors. File streams require an explicit files entry.
 // fopen/fclose/fread/fwrite/fgets/fputs/fflush/setvbuf/fileno/feof/ferror model virtual files.

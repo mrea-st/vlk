@@ -1,6 +1,6 @@
 mod arguments;
 mod files;
-mod formatting;
+pub(crate) mod formatting;
 mod scanning;
 mod ucrt;
 

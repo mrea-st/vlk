@@ -105,6 +105,7 @@ int copy_check(void) {
     return strchr(b, 'e') == b + 1 && strcspn(b, "ex") == 1 && strcmp(a, "yes") == 0;
 }
 int output_check(void) { int c = getchar(); puts("ok"); printf("%s %%", "ok"); printf("%c %u %x %d", c, (unsigned)c, (unsigned)c, -c); printf(" %u %u %u %u %u %u %u %u %u", (unsigned)c, (unsigned)c, (unsigned)c, (unsigned)c, (unsigned)c, (unsigned)c, (unsigned)c, (unsigned)c, (unsigned)c); return toupper(c) == 'Y' && tolower(c) == 'y'; }
+int wide_output_check(void) { int c = getchar(); printf("%ld %lu %lx %lX %o %i %hhd %zu", -(long)c, (unsigned long)c << 20, (unsigned long)c << 16 | 0xf, (unsigned long)c * 3, (unsigned)c, -c, (signed char)(c + 100), (size_t)c); return c == 'w'; }
 int bound_descriptor(void) { char c; return read(7, &c, 1) == 1 && c == 'y'; }
 __attribute__((noinline)) int stack_check(unsigned long a, unsigned long b, unsigned long c, unsigned long d, unsigned long e, unsigned long f, unsigned long g, unsigned long h, unsigned long i, unsigned long j) {
     return a == 1 && f == 6 && g == 7 && i == 9 && j == 42 && b+c+d+e+h == 22;

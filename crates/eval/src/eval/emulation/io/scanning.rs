@@ -170,7 +170,7 @@ impl Runner<'_> {
                     ),
                 ) {
                     Ok(value) => value,
-                    Err(error) => return Err(error),
+                    Err(message) => return Err(error(message)),
                 };
                 bytes.extend_from_slice(&value.to_le_bytes()[..width as usize]);
             }

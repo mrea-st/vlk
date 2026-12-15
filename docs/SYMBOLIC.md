@@ -116,8 +116,10 @@ name the import symbol, or the address, name and signature set behind each stati
 - `malloc`, `calloc`, `realloc` and `free` with concrete sizes.
 - `atoi`, `atol`, `strtol`, `strtoll`, `strtoul` and `strtoull` on bounded strings; `strto*`
   supports bases 0 to 36, end pointers and symbolic `ERANGE`.
-- `puts` and `printf` with concrete or symbolic `%d`, `%u`, `%x`, `%s`, `%c` and `%%`; the
-  output is in `inputs.stdout`.
+- `puts` and `printf` with concrete or symbolic `%d`, `%i`, `%u`, `%x`, `%X`, `%o`, `%s`, `%c`
+  and `%%`, and the length modifiers `hh`, `h`, `l`, `ll`, `j`, `z` and `t` for an integer
+  that fits a register, without flags, field widths or precisions; the output is in
+  `inputs.stdout`.
 - C++ streams, as in [emulation](EMULATION.md#input-and-output): word and line input keep
   symbolic bytes, decimal input uses bounded accumulation, and output goes to `inputs.stdout`.
 - `rand`, `srand`, `time`, `signal` and `alarm` behave as in

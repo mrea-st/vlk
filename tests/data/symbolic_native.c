@@ -14,7 +14,7 @@ extern int scan_signed(void), scan_signed_min(void), scan_invalid(void), scan_eo
 extern int scan_many(void);
 extern int scan_relations(const char *);
 extern int scan_characters(void), scan_string(void), line_compare(void), allocated_line(void);
-extern int integer_check(void), integer_hex(void), copy_check(void), output_check(void);
+extern int integer_check(void), integer_hex(void), copy_check(void), output_check(void), wide_output_check(void);
 extern int bound_descriptor(void);
 extern int argv_one(int, char **), argv_two(int, char **), argv_three(int, char **);
 int main(int argc, char **argv) {
@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
         {"line_compare", line_compare}, {"allocated_line", allocated_line},
         {"integer_check", integer_check}, {"integer_hex", integer_hex},
         {"copy_check", copy_check}, {"output_check", output_check},
+        {"wide_output_check", wide_output_check},
         {"bound_descriptor", bound_descriptor}
     };
     if (dup2(0, 7) < 0) return 2;

@@ -1,5 +1,41 @@
 use super::{Arguments, HEAP_SIZE, Runner, Stop, error};
 
+/// A field width or precision a conversion specification gives, or takes
+/// from the next argument (`*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Count {
+    Given(usize),
+    Argument,
+}
+
+/// A `printf` conversion specification: flags, field width, precision,
+/// length modifier and conversion character.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Spec {
+    pub(crate) left: bool,
+    pub(crate) plus: bool,
+    pub(crate) space: bool,
+    pub(crate) alternate: bool,
+    pub(crate) zero: bool,
+    pub(crate) width: Option<Count>,
+    pub(crate) precision: Option<Count>,
+    pub(crate) length: Vec<u8>,
+    pub(crate) conversion: u8,
+}
+
+impl Spec {
+    /// Whether the specification has only a length modifier and a conversion.
+    pub(crate) fn plain(&self) -> bool {
+        *self
+            == Self {
+                length: self.length.clone(),
+                conversion: self.conversion,
+                ..Self::default()
+            }
+    }
+}
+
+/// A specification with its counts taken.
 #[derive(Default)]
 struct Format {
     left: bool,
@@ -12,7 +48,7 @@ struct Format {
     length: Vec<u8>,
 }
 
-fn number(format: &[u8], position: &mut usize) -> Result<usize, Stop> {
+fn number(format: &[u8], position: &mut usize) -> Result<usize, &'static str> {
     let mut value = 0usize;
     while let Some(byte @ b'0'..=b'9') = format.get(*position) {
         let Some(next) = value
@@ -20,7 +56,7 @@ fn number(format: &[u8], position: &mut usize) -> Result<usize, Stop> {
             .and_then(|value| value.checked_add((byte - b'0') as usize))
             .filter(|value| *value <= HEAP_SIZE as usize)
         else {
-            return Err(error("format width or precision exceeds 16 MiB"));
+            return Err("format width or precision exceeds 16 MiB");
         };
         value = next;
         *position += 1;
@@ -28,7 +64,51 @@ fn number(format: &[u8], position: &mut usize) -> Result<usize, Stop> {
     Ok(value)
 }
 
-pub(super) fn integer_width(length: &[u8], pointer: u8, windows: bool) -> Result<u8, Stop> {
+fn count(format: &[u8], position: &mut usize) -> Result<Count, &'static str> {
+    if format.get(*position) == Some(&b'*') {
+        *position += 1;
+        return Ok(Count::Argument);
+    }
+    number(format, position).map(Count::Given)
+}
+
+/// Reads the conversion specification that starts after a `%` at
+/// `position`, up to and including its conversion character.
+pub(crate) fn spec(format: &[u8], position: &mut usize) -> Result<Spec, &'static str> {
+    let mut spec = Spec::default();
+    loop {
+        match format.get(*position) {
+            Some(b'-') => spec.left = true,
+            Some(b'+') => spec.plus = true,
+            Some(b' ') => spec.space = true,
+            Some(b'#') => spec.alternate = true,
+            Some(b'0') => spec.zero = true,
+            _ => break,
+        }
+        *position += 1;
+    }
+    if matches!(format.get(*position), Some(b'1'..=b'9' | b'*')) {
+        spec.width = Some(count(format, position)?);
+    }
+    if format.get(*position) == Some(&b'.') {
+        *position += 1;
+        spec.precision = Some(count(format, position)?);
+    }
+    while let Some(byte @ (b'h' | b'l' | b'z' | b't' | b'j' | b'L')) = format.get(*position) {
+        spec.length.push(*byte);
+        *position += 1;
+    }
+    let Some(&conversion) = format.get(*position) else {
+        return Err("unsupported format specifier: trailing %");
+    };
+    *position += 1;
+    spec.conversion = conversion;
+    Ok(spec)
+}
+
+/// The bytes of the integer a length modifier names, on a target with
+/// pointers of `pointer` bytes; `long` is 32 bits on Windows.
+pub(crate) fn integer_width(length: &[u8], pointer: u8, windows: bool) -> Result<u8, String> {
     match length {
         b"hh" => Ok(1),
         b"h" => Ok(2),
@@ -36,10 +116,10 @@ pub(super) fn integer_width(length: &[u8], pointer: u8, windows: bool) -> Result
         b"l" => Ok(if windows { 4 } else { pointer }),
         b"ll" | b"j" => Ok(8),
         b"z" | b"t" => Ok(pointer),
-        _ => Err(error(format!(
+        _ => Err(format!(
             "unsupported format length {}",
             String::from_utf8_lossy(length)
-        ))),
+        )),
     }
 }
 
@@ -77,36 +157,33 @@ impl Runner<'_> {
                 position += 1;
                 continue;
             }
-            let mut spec = Format::default();
-            loop {
-                match format.get(position) {
-                    Some(b'-') => spec.left = true,
-                    Some(b'+') => spec.plus = true,
-                    Some(b' ') => spec.space = true,
-                    Some(b'#') => spec.alternate = true,
-                    Some(b'0') => spec.zero = true,
-                    _ => break,
+            let parsed = match spec(format, &mut position) {
+                Ok(value) => value,
+                Err(message) => return Err(error(message)),
+            };
+            let mut spec = Format {
+                left: parsed.left,
+                plus: parsed.plus,
+                space: parsed.space,
+                alternate: parsed.alternate,
+                zero: parsed.zero,
+                ..Format::default()
+            };
+            match parsed.width {
+                Some(Count::Argument) => {
+                    let argument = match args.next(self, 4) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
+                    let width = argument as u32 as i32;
+                    spec.left |= width < 0;
+                    spec.width = width.unsigned_abs() as usize;
                 }
-                position += 1;
+                Some(Count::Given(width)) => spec.width = width,
+                None => {}
             }
-            if format.get(position) == Some(&b'*') {
-                let argument = match args.next(self, 4) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let width = argument as u32 as i32;
-                spec.left |= width < 0;
-                spec.width = width.unsigned_abs() as usize;
-                position += 1;
-            } else {
-                spec.width = match number(format, &mut position) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-            }
-            if format.get(position) == Some(&b'.') {
-                position += 1;
-                if format.get(position) == Some(&b'*') {
+            match parsed.precision {
+                Some(Count::Argument) => {
                     let argument = match args.next(self, 4) {
                         Ok(value) => value,
                         Err(error) => return Err(error),
@@ -115,24 +192,12 @@ impl Runner<'_> {
                     if precision >= 0 {
                         spec.precision = Some(precision as usize);
                     }
-                    position += 1;
-                } else {
-                    let precision = match number(format, &mut position) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
-                    spec.precision = Some(precision);
                 }
+                Some(Count::Given(precision)) => spec.precision = Some(precision),
+                None => {}
             }
-            while let Some(byte @ (b'h' | b'l' | b'z' | b't' | b'j' | b'L')) = format.get(position)
-            {
-                spec.length.push(*byte);
-                position += 1;
-            }
-            let Some(&conversion) = format.get(position) else {
-                return Err(error("unsupported format specifier: trailing %"));
-            };
-            position += 1;
+            spec.length = parsed.length;
+            let conversion = parsed.conversion;
             if !matches!(
                 conversion,
                 b'd' | b'i' | b'u' | b'x' | b'X' | b'o' | b'c' | b's' | b'p'
@@ -191,7 +256,7 @@ impl Runner<'_> {
                 } else {
                     match integer_width(&spec.length, pointer_bytes, windows) {
                         Ok(value) => value,
-                        Err(error) => return Err(error),
+                        Err(message) => return Err(error(message)),
                     }
                 };
                 let raw = match args.next(self, width.max(4)) {
@@ -288,6 +353,48 @@ impl Runner<'_> {
 mod tests {
     use super::*;
     use vlk_smt::smt::{self, Proofs};
+
+    #[test]
+    fn a_specification_reads_flags_counts_length_and_conversion() {
+        let read = |format: &str| {
+            let mut position = 1;
+            let parsed = spec(format.as_bytes(), &mut position);
+            (parsed, position)
+        };
+        assert_eq!(
+            read("%-08.3lld!"),
+            (
+                Ok(Spec {
+                    left: true,
+                    zero: true,
+                    width: Some(Count::Given(8)),
+                    precision: Some(Count::Given(3)),
+                    length: b"ll".to_vec(),
+                    conversion: b'd',
+                    ..Spec::default()
+                }),
+                9
+            )
+        );
+        let (Ok(star), _) = read("%*.*x") else {
+            panic!("a specification");
+        };
+        assert_eq!(
+            (star.width, star.precision, star.plain()),
+            (Some(Count::Argument), Some(Count::Argument), false)
+        );
+        let (Ok(plain), _) = read("%hhu") else {
+            panic!("a specification");
+        };
+        assert!(plain.plain());
+        assert_eq!(
+            read("%.").0,
+            Err("unsupported format specifier: trailing %")
+        );
+        assert_eq!(integer_width(b"l", 8, true), Ok(4));
+        assert_eq!(integer_width(b"l", 8, false), Ok(8));
+        assert!(integer_width(b"L", 8, false).is_err());
+    }
 
     #[test]
     fn smt_signed_magnitude_matches_target_integer_width() {
