@@ -774,3 +774,54 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
         }
     );
 }
+
+/// `first` with its returning last block dropped, so that it goes on into `second`, whose
+/// blocks follow and whose variables are renamed apart.
+fn chained(mut first: FunctionIr, second: FunctionIr) -> FunctionIr {
+    first.blocks.pop();
+    let offset = first.blocks.len() as u64;
+    let renamed: FxHashMap<u16, u16> = [POINTER, END, SUM, VALUE]
+        .into_iter()
+        .map(|variable| (variable, variable + 0x10))
+        .collect();
+    for mut block in second.blocks {
+        block.start += offset;
+        for stmt in &mut block.stmts {
+            crate::passes::coalesce::rename(stmt, &renamed);
+            if let Stmt::Brif { target, .. } = stmt {
+                *target += offset;
+            }
+        }
+        first.blocks.push(block);
+    }
+    first
+}
+
+#[test]
+fn a_loop_whose_rewrite_fails_leaves_the_next_one_counted() {
+    // The first walk reads its pointer whole while it steps it at 64 bits from a 32-bit
+    // start, which no count rewrites.
+    let mut failing = words32();
+    failing.blocks[2].stmts[0] = Stmt::Store {
+        at: None,
+        addr: reg(LIST, 64),
+        value: reg(POINTER, 64),
+        width: 8,
+    };
+    failing.blocks[2].stmts[2] = assign(POINTER, 64, add(reg(POINTER, 64), constant(4)));
+    let ir = chained(failing, doubles64());
+    let first = find(&ir, &FxHashSet::default()).expect("the first walk is a candidate");
+    assert_eq!(first.exit.0, 2);
+    let mut unchanged = ir.clone();
+    assert!(!first.apply(&mut unchanged));
+    let after = rewritten(&ir);
+    assert_eq!(stmts(&after)[..3], stmts(&ir)[..3]);
+    let Some(Stmt::Brif { lhs, .. }) = after.blocks[5].stmts.last() else {
+        panic!("{}", after.render());
+    };
+    assert!(
+        !matches!(lhs, Expr::Reg { index, .. } if *index == POINTER + 0x10),
+        "{}",
+        after.render()
+    );
+}

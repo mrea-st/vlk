@@ -18,11 +18,16 @@ use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, VALUE_BASE, VARIAB
 
 pub fn count_stepped_loops(ir: &mut FunctionIr) {
     crate::passes::checked("passes::induction::count_stepped_loops", ir, |ir| {
+        // The tests whose rewrite failed, by their place and stepped value.
+        let mut failed = FxHashSet::default();
         for _ in 0..ir.blocks.len() {
-            let Some(rewrite) = find(ir) else {
+            let Some(rewrite) = find(ir, &failed) else {
                 break;
             };
-            rewrite.apply(ir);
+            let key = (rewrite.exit, rewrite.stepped);
+            if !rewrite.apply(ir) {
+                failed.insert(key);
+            }
         }
     });
 }
@@ -302,7 +307,7 @@ struct Rewrite {
     entries: Vec<usize>,
 }
 
-fn find(ir: &FunctionIr) -> Option<Rewrite> {
+fn find(ir: &FunctionIr, failed: &FxHashSet<(Point, u16)>) -> Option<Rewrite> {
     let graph = Graph::new(ir);
     let mut writes: FxHashMap<u16, Vec<Point>> = Default::default();
     for (block, contents) in ir.blocks.iter().enumerate() {
@@ -351,6 +356,7 @@ fn find(ir: &FunctionIr) -> Option<Rewrite> {
                 let live = live.get_or_insert_with(|| live_in(ir));
                 if let Some(rewrite) =
                     candidate(ir, &graph, &found, &writes, live, exit, stepped, end)
+                    && !failed.contains(&(rewrite.exit, rewrite.stepped))
                 {
                     return Some(rewrite);
                 }
@@ -915,7 +921,8 @@ impl Context<'_> {
 }
 
 impl Rewrite {
-    fn apply(self, ir: &mut FunctionIr) {
+    /// Whether every read of the stepped value could be rewritten; else `ir` stays.
+    fn apply(self, ir: &mut FunctionIr) -> bool {
         let counted = Expr::reg(self.counter.index, self.counter.width);
         let mut candidate = ir.clone();
         for (block, contents) in candidate.blocks.iter_mut().enumerate() {
@@ -935,7 +942,7 @@ impl Rewrite {
                         *rhs = self.bound.clone();
                     }
                 } else if !self.replace_statement(stmt) {
-                    return;
+                    return false;
                 }
             }
         }
@@ -960,6 +967,7 @@ impl Rewrite {
             );
         }
         *ir = candidate;
+        true
     }
 
     /// The stepped value after `counter` steps, read `width` bits wide:
