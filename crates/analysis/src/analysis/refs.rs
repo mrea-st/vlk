@@ -4,6 +4,10 @@ use vlk_program::program::Program;
 
 const MAX_STRING: u64 = 96;
 
+/// The fewest characters a constant needs to read as a string when nothing
+/// says it points at one: shorter text is as likely any other data.
+const SHORTEST_GUESSED: usize = 3;
+
 const SMALL_CONSTANT: u64 = 0x10000;
 
 #[derive(Debug, Clone)]
@@ -40,26 +44,26 @@ fn escape(text: &str) -> String {
     text.chars().flat_map(|c| c.escape_default()).collect()
 }
 
-fn string_at(image: &Image, addr: u64, line_endings: bool) -> Option<String> {
-    let Some(section) = image.section_at(addr) else {
-        return None;
-    };
+/// The text from `addr` to its terminating zero byte, when every byte before
+/// that zero is printable and there are at least `shortest` of them.
+fn string_at(image: &Image, addr: u64, shortest: usize) -> Option<String> {
+    let section = image.section_at(addr)?;
     if section.executable || !section.read_only {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(addr, MAX_STRING) else {
-        return None;
-    };
-    let Some(end) = bytes.iter().position(|b| *b == 0) else {
-        return None;
-    };
-    if end < 3 {
+    let available = (section.vaddr + section.size)
+        .saturating_sub(addr)
+        .min(MAX_STRING);
+    let bytes = image.read_vaddr(addr, available)?;
+    let end = bytes.iter().position(|b| *b == 0)?;
+    if end < shortest {
         return None;
     }
     let text = &bytes[..end];
-    if !text.iter().all(|b| {
-        (0x20..0x7f).contains(b) || *b == b'\t' || (line_endings && matches!(*b, b'\n' | b'\r'))
-    }) {
+    if !text
+        .iter()
+        .all(|b| (0x20..0x7f).contains(b) || matches!(b, b'\t' | b'\n' | b'\r'))
+    {
         return None;
     }
     Some(String::from_utf8_lossy(text).into_owned())
@@ -122,13 +126,16 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     candidates.dedup();
 
     let mut references = Vec::new();
+    // Strings not guessed: a prototype declares them C strings, or a call
+    // passes them with their length.
+    let mut settled = Vec::new();
     for addr in candidates {
         let Some(section) = image.section_at(addr) else {
             continue;
         };
         let guid = vlk_prototypes::prototypes::guid_at(image, addr);
         let mut text = if guid.is_none() {
-            string_at(image, addr, /* line_endings */ false)
+            string_at(image, addr, SHORTEST_GUESSED)
         } else {
             None
         };
@@ -150,7 +157,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             let target = image.value(bytes);
             if target != 0
                 && image.section_at(target).is_some()
-                && let Some(resolved) = string_at(image, target, /* line_endings */ false)
+                && let Some(resolved) = string_at(image, target, SHORTEST_GUESSED)
             {
                 text = Some(resolved);
                 pointer = Some(target);
@@ -170,7 +177,19 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     // A pointer and a length, as Go and Rust pass a string, name that many characters
     // with no terminating zero. A small constant passed as a pointer or format points
     // into read-only data too, as in a PIE whose data starts low.
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    let predecessors = predecessors(ir);
+    let calls = ir
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(block, statements)| {
+            statements
+                .stmts
+                .iter()
+                .enumerate()
+                .map(move |(index, stmt)| (block, index, stmt))
+        });
+    for (block, index, stmt) in calls {
         let Stmt::Call {
             args: Some(args),
             target,
@@ -213,11 +232,16 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             let Expr::Const(addr) = arg else {
                 continue;
             };
-            if pointers & 1 << position == 0
-                || references
-                    .iter()
-                    .any(|known| known.addr == *addr && known.text.is_some())
+            if pointers & 1 << position == 0 {
+                continue;
+            }
+            if references
+                .iter()
+                .any(|known| known.addr == *addr && known.text.is_some())
             {
+                if c_string(position) {
+                    settled.push(*addr);
+                }
                 continue;
             }
             let Some(section) = image.section_at(*addr) else {
@@ -230,7 +254,16 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             if vlk_prototypes::prototypes::guid_at(image, *addr).is_some() {
                 continue;
             }
-            if let Some(text) = string_at(image, *addr, /* line_endings */ c_string(position)) {
+            // A parameter declared a C string holds one whatever its length.
+            let shortest = if c_string(position) {
+                0
+            } else {
+                SHORTEST_GUESSED
+            };
+            if let Some(text) = string_at(image, *addr, shortest) {
+                if c_string(position) {
+                    settled.push(*addr);
+                }
                 references.retain(|known| known.addr != *addr);
                 references.push(Reference {
                     addr: *addr,
@@ -241,19 +274,46 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
                 });
             }
         }
+        // A library function no prototype describes takes text as C does,
+        // up to its zero byte, so a number passed after the text is its
+        // length only where that zero byte follows. Any other callee given a
+        // pointer and a length reads that many bytes, whatever follows them.
+        let library = !image.go
+            && prototype.is_none()
+            && (through.as_ref().is_some_and(|through| {
+                vlk_prototypes::prototypes::import_name(image, through).is_some()
+            }) || target
+                .and_then(|target| image.functions.get(&target))
+                .is_some_and(|function| {
+                    function
+                        .sources
+                        .contains(&vlk_loader::loader::NameSource::Plt)
+                }));
         for (position, pair) in args.windows(2).enumerate() {
-            let (Expr::Const(addr), Expr::Const(length)) = (&pair[0], &pair[1]) else {
-                continue;
-            };
             if c_string(position) {
                 continue;
             }
-            note_sized_string(&mut references, image, *addr, *length);
+            for (addr, length) in
+                constant_pairs(ir, &predecessors, block, index, &pair[0], &pair[1])
+            {
+                note_sized_string(&mut references, &mut settled, image, addr, length, library);
+            }
         }
     }
     // A string among the values a Go function returns is a pointer and a
     // length too.
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+    let returns = ir
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(block, statements)| {
+            statements
+                .stmts
+                .iter()
+                .enumerate()
+                .map(move |(index, stmt)| (block, index, stmt))
+        });
+    for (block, index, stmt) in returns {
         let Stmt::Ret {
             value:
                 Expr::Apply {
@@ -266,8 +326,10 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             continue;
         };
         for pair in args.windows(2) {
-            if let (Expr::Const(addr), Expr::Const(length)) = (&pair[0], &pair[1]) {
-                note_sized_string(&mut references, image, *addr, *length);
+            for (addr, length) in
+                constant_pairs(ir, &predecessors, block, index, &pair[0], &pair[1])
+            {
+                note_sized_string(&mut references, &mut settled, image, addr, length, false);
             }
         }
     }
@@ -275,16 +337,33 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     references
 }
 
-fn note_sized_string(references: &mut Vec<Reference>, image: &Image, addr: u64, length: u64) {
+/// Names the `length` bytes at `addr` as a string passed with its length.
+/// The length decides the text over one only guessed up to a zero byte;
+/// with `terminated`, the length counts only where a zero byte follows, and
+/// then names the same text that byte ends.
+fn note_sized_string(
+    references: &mut Vec<Reference>,
+    settled: &mut Vec<u64>,
+    image: &Image,
+    addr: u64,
+    length: u64,
+    terminated: bool,
+) {
     let known = references.iter().position(|known| known.addr == addr);
-    if known
-        .is_some_and(|known| references[known].text.is_some() || references[known].guid.is_some())
-    {
+    if known.is_some_and(|known| {
+        let known = &references[known];
+        known.guid.is_some()
+            || known.pointer.is_some()
+            || (known.text.is_some() && (terminated || settled.contains(&addr)))
+    }) {
         return;
     }
-    let Some((section, text)) = sized_string(image, addr, length) else {
+    let Some((section, text)) = sized_string(image, addr, length, terminated) else {
         return;
     };
+    if !terminated {
+        settled.push(addr);
+    }
     match known {
         Some(known) => references[known].text = Some(text),
         None => references.push(Reference {
@@ -297,14 +376,149 @@ fn note_sized_string(references: &mut Vec<Reference>, image: &Image, addr: u64, 
     }
 }
 
+fn predecessors(ir: &FunctionIr) -> Vec<Vec<usize>> {
+    let mut predecessors = vec![Vec::new(); ir.blocks.len()];
+    for (block, successors) in vlk_ir::ir::cfg::all_successors(ir).into_iter().enumerate() {
+        for successor in successors {
+            predecessors[successor].push(block);
+        }
+    }
+    predecessors
+}
+
+/// The constant pointers and lengths two adjacent arguments of the call at
+/// `index` in `block` take together: the constants themselves, the two arms
+/// of selections on one condition, or the constants both registers last
+/// receive on one path to the call.
+fn constant_pairs(
+    ir: &FunctionIr,
+    predecessors: &[Vec<usize>],
+    block: usize,
+    index: usize,
+    pointer: &Expr,
+    length: &Expr,
+) -> Vec<(u64, u64)> {
+    match (pointer, length) {
+        (Expr::Const(pointer), Expr::Const(length)) => vec![(*pointer, *length)],
+        (
+            Expr::Select {
+                cond,
+                lhs,
+                rhs,
+                then,
+                els,
+            },
+            Expr::Select {
+                cond: length_cond,
+                lhs: length_lhs,
+                rhs: length_rhs,
+                then: length_then,
+                els: length_els,
+            },
+        ) if (cond, lhs, rhs) == (length_cond, length_lhs, length_rhs) => [
+            (then.as_ref(), length_then.as_ref()),
+            (els.as_ref(), length_els.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|pair| match pair {
+            (Expr::Const(pointer), Expr::Const(length)) => Some((*pointer, *length)),
+            _ => None,
+        })
+        .collect(),
+        (Expr::Reg { index: pointer, .. }, Expr::Reg { index: length, .. }) => {
+            let mut pairs = Vec::new();
+            let mut visited = rustc_hash::FxHashSet::default();
+            reaching_pairs(
+                ir,
+                predecessors,
+                (block, index),
+                [*pointer, *length],
+                [None, None],
+                &mut visited,
+                &mut pairs,
+            );
+            pairs.sort_unstable();
+            pairs.dedup();
+            pairs
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Follows each path back from the statement at `end` until both
+/// `registers` have been written, and collects the constants a path writes
+/// to both. `found` holds what the path has seen so far.
+fn reaching_pairs(
+    ir: &FunctionIr,
+    predecessors: &[Vec<usize>],
+    (block, end): (usize, usize),
+    registers: [u16; 2],
+    found: [Option<Option<u64>>; 2],
+    visited: &mut rustc_hash::FxHashSet<(usize, [Option<Option<u64>>; 2])>,
+    pairs: &mut Vec<(u64, u64)>,
+) {
+    let before = &ir.blocks[block].stmts[..end];
+    let found = [0, 1].map(|slot| found[slot].or_else(|| last_constant(before, registers[slot])));
+    match found {
+        [Some(Some(pointer)), Some(Some(length))] => pairs.push((pointer, length)),
+        [Some(None), _] | [_, Some(None)] => {}
+        _ => {
+            for &predecessor in &predecessors[block] {
+                if !visited.insert((predecessor, found)) {
+                    continue;
+                }
+                let end = ir.blocks[predecessor].stmts.len();
+                reaching_pairs(
+                    ir,
+                    predecessors,
+                    (predecessor, end),
+                    registers,
+                    found,
+                    visited,
+                    pairs,
+                );
+            }
+        }
+    }
+}
+
+/// What the last write to `register` among `stmts` leaves in it: `None`
+/// without a write, `Some(None)` when that write is not a constant.
+fn last_constant(stmts: &[Stmt], register: u16) -> Option<Option<u64>> {
+    stmts.iter().rev().find_map(|stmt| match stmt {
+        Stmt::Assign { dest, value, .. } if dest.index == register => Some(match value {
+            Expr::Const(value) => Some(*value),
+            _ => None,
+        }),
+        Stmt::Call { .. }
+            if stmt.call_clobbers().contains(&register)
+                || stmt
+                    .call_outputs()
+                    .iter()
+                    .any(|output| output.register == register || output.dest.index == register) =>
+        {
+            Some(None)
+        }
+        Stmt::Machine { .. } | Stmt::Unsupported { .. } => Some(None),
+        _ => None,
+    })
+}
+
 fn string_section(name: &str) -> bool {
     ["rodata", "rdata", "cstring", "__const"]
         .iter()
         .any(|kind| name.contains(kind))
 }
 
-fn sized_string(image: &Image, addr: u64, length: u64) -> Option<(String, String)> {
-    if !(2..=256).contains(&length) {
+/// The `length` characters at `addr`, followed by a zero byte when
+/// `terminated` asks for one.
+fn sized_string(
+    image: &Image,
+    addr: u64,
+    length: u64,
+    terminated: bool,
+) -> Option<(String, String)> {
+    if !(1..=256).contains(&length) {
         return None;
     }
     // Only read-only data holds string literals; a size passed with a count
@@ -316,10 +530,13 @@ fn sized_string(image: &Image, addr: u64, length: u64) -> Option<(String, String
     if section.executable || !read_only {
         return None;
     }
-    let Some(bytes) = image.read_vaddr(addr, length) else {
+    let Some(bytes) = image.read_vaddr(addr, length + u64::from(terminated)) else {
         return None;
     };
-    if !bytes
+    if terminated && bytes.last() != Some(&0) {
+        return None;
+    }
+    if !bytes[..length as usize]
         .iter()
         .all(|b| (0x20..0x7f).contains(b) || matches!(b, b'\t' | b'\n'))
     {
@@ -359,5 +576,273 @@ fn expr_constants(expr: &Expr, out: &mut Vec<u64>) {
                 expr_constants(arg, out);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vlk_base::target::{Format, Isa};
+    use vlk_loader::loader::{Function, NameSource, Section};
+    use vlk_types::types::{CallKind, Convention};
+
+    const UNKNOWN_IMPORT: u64 = 0x1000;
+    const SETLOCALE: u64 = 0x1010;
+    const INTERNAL: u64 = 0x1020;
+    const RODATA: &[u8] = b"%s: failed to unlock %s\n\0C\0\0";
+    /// Where "unlock %s\n" starts inside the first string.
+    const TAIL: u64 = 14;
+    const ONE_CHARACTER: u64 = 25;
+    const EMPTY: u64 = 27;
+
+    fn program(data: u64) -> Program {
+        let mut bytes = vec![0xc3; 0x30];
+        bytes.extend_from_slice(RODATA);
+        let mut image = Image::from_code(Isa::X86_64, 0x1000, bytes);
+        image.format = Format::Elf;
+        image.sections[0].size = 0x30;
+        image.sections[0].file_size = 0x30;
+        image.sections.push(Section {
+            name: ".rodata".to_owned(),
+            vaddr: data,
+            size: RODATA.len() as u64,
+            file_offset: Some(0x30),
+            file_size: RODATA.len() as u64,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        for (addr, name, sources) in [
+            (
+                UNKNOWN_IMPORT,
+                "unknown_text_function",
+                vec![NameSource::Plt],
+            ),
+            (SETLOCALE, "setlocale", vec![NameSource::Plt]),
+            (INTERNAL, "internal", vec![NameSource::Symtab]),
+        ] {
+            image.functions.insert(
+                addr,
+                Function {
+                    addr,
+                    size: Some(16),
+                    size_estimated: false,
+                    name: Some(name.to_owned()),
+                    aliases: Vec::new(),
+                    sources,
+                    library: None,
+                },
+            );
+        }
+        Program::new(image)
+    }
+
+    fn call(target: u64, args: Vec<Expr>) -> Stmt {
+        Stmt::Call {
+            kind: CallKind::Invoke,
+            target: Some(target),
+            through: None,
+            convention: Convention::SysV,
+            args: Some(args),
+            floats_named: false,
+            abi: None,
+            outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+            clobbers: None,
+            via: None,
+            at: None,
+        }
+    }
+
+    fn texts(program: &Program, stmts: Vec<Stmt>) -> Vec<(u64, Option<String>)> {
+        let ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        collect(&ir, program)
+            .into_iter()
+            .map(|reference| (reference.addr, reference.text))
+            .collect()
+    }
+
+    #[test]
+    fn a_string_and_its_tail_end_at_their_shared_zero_byte() {
+        let data = 0x20000;
+        let program = program(data);
+        let found = texts(
+            &program,
+            vec![
+                call(
+                    UNKNOWN_IMPORT,
+                    vec![Expr::Const(0), Expr::Const(data), Expr::Const(5)],
+                ),
+                call(
+                    UNKNOWN_IMPORT,
+                    vec![Expr::Const(data + TAIL), Expr::Const(6)],
+                ),
+            ],
+        );
+        assert_eq!(
+            found,
+            [
+                (data, Some("%s: failed to unlock %s\n".to_owned())),
+                (data + TAIL, Some("unlock %s\n".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_after_text_passed_to_an_unknown_import_is_no_length() {
+        // Read-only data low enough that its addresses are not guessed at.
+        let data = 0x2000;
+        let program = program(data);
+        let found = texts(
+            &program,
+            vec![
+                call(
+                    UNKNOWN_IMPORT,
+                    vec![Expr::Const(0), Expr::Const(data), Expr::Const(5)],
+                ),
+                call(
+                    UNKNOWN_IMPORT,
+                    vec![Expr::Const(data + TAIL), Expr::Const(10)],
+                ),
+            ],
+        );
+        assert_eq!(
+            found,
+            [(data + TAIL, Some("unlock %s\n".to_owned()))],
+            "only a length the zero byte follows names the string"
+        );
+    }
+
+    #[test]
+    fn a_pointer_passed_with_its_length_names_that_many_bytes() {
+        // Go and Rust pass a string as a pointer and a length, and the bytes
+        // after it are often the next string rather than a zero byte.
+        for data in [0x2000, 0x20000] {
+            let found = texts(
+                &program(data),
+                vec![call(INTERNAL, vec![Expr::Const(data), Expr::Const(5)])],
+            );
+            assert_eq!(found, [(data, Some("%s: f".to_owned()))]);
+        }
+        // A prototype's C string keeps its zero byte whatever a later call
+        // passes beside it.
+        let data = 0x20000;
+        let found = texts(
+            &program(data),
+            vec![
+                call(SETLOCALE, vec![Expr::Const(6), Expr::Const(data + TAIL)]),
+                call(INTERNAL, vec![Expr::Const(data + TAIL), Expr::Const(6)]),
+            ],
+        );
+        assert_eq!(found, [(data + TAIL, Some("unlock %s\n".to_owned()))]);
+    }
+
+    #[test]
+    fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
+        let data = 0x20000;
+        let program = program(data);
+        let assign = |register: u16, value: u64| Stmt::Assign {
+            at: None,
+            dest: vlk_ir::ir::RegRef {
+                index: register,
+                width: 8,
+            },
+            value: Expr::Const(value),
+        };
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = vec![
+            vlk_ir::ir::Block {
+                start: 0,
+                stmts: vec![Stmt::Brif {
+                    at: None,
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::reg(0, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                }],
+            },
+            vlk_ir::ir::Block {
+                start: 0x10,
+                stmts: vec![
+                    assign(17, data),
+                    assign(18, 5),
+                    Stmt::Br {
+                        at: None,
+                        target: Some(0x30),
+                    },
+                ],
+            },
+            vlk_ir::ir::Block {
+                start: 0x20,
+                stmts: vec![assign(17, data + TAIL), assign(18, 3)],
+            },
+            vlk_ir::ir::Block {
+                start: 0x30,
+                stmts: vec![
+                    call(INTERNAL, vec![Expr::reg(17, 64), Expr::reg(18, 64)]),
+                    Stmt::Ret {
+                        at: None,
+                        value: Expr::Const(0),
+                    },
+                ],
+            },
+        ];
+        let expected = [
+            (data, Some("%s: f".to_owned())),
+            (data + TAIL, Some("unl".to_owned())),
+        ];
+        let found: Vec<_> = collect(&ir, &program)
+            .into_iter()
+            .map(|reference| (reference.addr, reference.text))
+            .collect();
+        assert_eq!(found, expected);
+        let select = |then: u64, els: u64| Expr::Select {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: Box::new(Expr::reg(0, 64)),
+            rhs: Box::new(Expr::Const(0)),
+            then: Box::new(Expr::Const(then)),
+            els: Box::new(Expr::Const(els)),
+        };
+        let found = texts(
+            &program,
+            vec![call(
+                INTERNAL,
+                vec![select(data, data + TAIL), select(5, 3)],
+            )],
+        );
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_declared_c_string_may_be_short_or_empty() {
+        for data in [0x2000, 0x20000] {
+            let program = program(data);
+            let found = texts(
+                &program,
+                vec![
+                    call(
+                        SETLOCALE,
+                        vec![Expr::Const(6), Expr::Const(data + ONE_CHARACTER)],
+                    ),
+                    call(SETLOCALE, vec![Expr::Const(6), Expr::Const(data + EMPTY)]),
+                ],
+            );
+            assert_eq!(
+                found,
+                [
+                    (data + ONE_CHARACTER, Some("C".to_owned())),
+                    (data + EMPTY, Some(String::new())),
+                ]
+            );
+        }
+        // Without a declaration, a short run of text is as likely other data.
+        let data = 0x20000;
+        let found = texts(
+            &program(data),
+            vec![call(
+                UNKNOWN_IMPORT,
+                vec![Expr::Const(data + ONE_CHARACTER)],
+            )],
+        );
+        assert_eq!(found, [(data + ONE_CHARACTER, None)]);
     }
 }
