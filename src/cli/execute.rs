@@ -572,18 +572,12 @@ fn decompile_addresses(
     json: bool,
 ) -> Result<Vec<u64>> {
     if functions.is_empty() || functions.iter().any(|function| function == "*") {
-        // An imported function, such as a WebAssembly import or the call
-        // stub an object file's relocation stands for, has no code here.
         let image = binary.image();
         return Ok(image
             .functions
             .keys()
             .copied()
-            .filter(|addr| {
-                image
-                    .section_at(*addr)
-                    .is_some_and(|section| section.file_offset.is_some())
-            })
+            .filter(|addr| image.has_code(*addr))
             .collect());
     }
     let mut addresses = Vec::new();

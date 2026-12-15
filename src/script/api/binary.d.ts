@@ -29,7 +29,8 @@ interface Binary {
   /** Save the complete recovered executable; destination must not already exist. */
   saveUnpacked(path: string): { saved: string };
 
-  /** Renders functions concurrently in the supplied order, or every function in address order.
+  /** Renders functions concurrently in the supplied order, or in address order every function
+   * the file holds code for.
    * addresses adds known instruction origins as comments and defaults to false.
    * Each result has either C or an error; one failure does not discard other results. */
   decompile(functions?: Func[], opts?: { addresses?: boolean }): { addr: Addr; code: string | null; error: string | null }[];

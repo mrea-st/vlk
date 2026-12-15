@@ -463,7 +463,7 @@ fn powerpc_imports_are_named_and_unnamed_code_is_found() {
 /// An object file's code is laid out and relocated before it is read.
 #[test]
 fn powerpc_object_files_are_relocated() {
-    let mut binary = Binary::open(&common::fixtures_dir().join("powerpc/calls.O2.o")).unwrap();
+    let mut binary = Binary::open(&common::fixtures_dir().join("powerpc/memory.O2.o")).unwrap();
     for (caller, callee) in [
         ("is_odd", "is_even("),
         ("is_even", "is_odd("),
@@ -707,4 +707,38 @@ fn powerpc_object_calls_to_outside_functions_are_named() {
         assert!(code.contains("other("), "{flags:?}: {code}");
         assert!(!code.contains("sub_"), "{flags:?}: {code}");
     }
+}
+
+/// Every whole decompile leaves out the functions an object stands for
+/// by a call stub with no code: the script's and the comparison's too.
+#[test]
+fn whole_decompiles_leave_out_call_stubs_without_code() {
+    let path = common::fixtures_dir().join("powerpc/memory.O2.o");
+    let binary = Binary::open(&path).unwrap();
+    let image = binary.image();
+    let stubs: Vec<u64> = image
+        .functions
+        .keys()
+        .copied()
+        .filter(|address| !image.has_code(*address))
+        .collect();
+    let defined = image.functions.len() - stubs.len();
+    assert!(!stubs.is_empty() && defined > 0);
+    let script = format!(
+        "const b = vlk.open({:?}); console.log(JSON.stringify(b.decompile().map(r => r.error)));",
+        path.display().to_string()
+    );
+    let outcome = vlk::script::Engine::new().unwrap().run(&script, None);
+    assert_eq!(outcome.error, None);
+    let errors: Vec<Option<String>> = serde_json::from_str(outcome.output.trim()).unwrap();
+    assert_eq!(errors, vec![None; defined]);
+    let copy = common::root()
+        .join("target")
+        .join(format!("powerpc-stubs-{}.o", std::process::id()));
+    std::fs::copy(&path, &copy).unwrap();
+    let mut first = Binary::open(&path).unwrap();
+    let mut second = Binary::open(&copy).unwrap();
+    let report = vlk::compare::compare(&mut first, &mut second, false, None).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
 }

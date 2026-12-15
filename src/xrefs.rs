@@ -197,7 +197,11 @@ impl Index {
             return Err(error);
         }
         let mut index = Self::default();
-        let functions: Vec<_> = image.functions.values().collect();
+        let functions: Vec<_> = image
+            .functions
+            .values()
+            .filter(|function| image.has_code(function.addr))
+            .collect();
         let results = crate::parallel::map(&functions, |function| {
             Self::function(program, function, deadline)
         });

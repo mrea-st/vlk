@@ -99,6 +99,9 @@ impl Index {
         }
         let mut entries = BTreeMap::new();
         for function in binary.functions() {
+            if !binary.image().has_code(function.addr) {
+                continue;
+            }
             if let Err(error) = passed(deadline) {
                 return Err(error);
             }

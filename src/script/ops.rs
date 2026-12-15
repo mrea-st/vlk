@@ -732,7 +732,15 @@ fn decompile_many(
             }
             parsed
         }
-        None => binary.image().functions.keys().copied().collect(),
+        None => {
+            let image = binary.image();
+            image
+                .functions
+                .keys()
+                .copied()
+                .filter(|addr| image.has_code(*addr))
+                .collect()
+        }
     };
     let results = match binary.decompile_many(&addresses, None, deadline) {
         Ok(results) => results,

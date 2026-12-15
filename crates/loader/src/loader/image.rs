@@ -493,6 +493,14 @@ impl Image {
         section_holding(&self.load_segments, vaddr)
     }
 
+    /// Whether the file holds code for the function at `address`. An imported
+    /// function, such as a WebAssembly import or the call stub an object
+    /// file's relocation stands for, has none here.
+    pub fn has_code(&self, address: u64) -> bool {
+        self.section_at(address)
+            .is_some_and(|section| section.file_offset.is_some())
+    }
+
     pub fn virtual_offset(&self, vaddr: u64) -> Option<u64> {
         let Some(section) = self.section_at(vaddr) else {
             return None;

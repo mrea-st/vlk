@@ -153,7 +153,13 @@ impl Snapshot {
             }
         }
         // Use binary names, not names supplied by the annotations being transferred.
-        let functions: Vec<_> = binary.image().functions.values().cloned().collect();
+        let functions: Vec<_> = binary
+            .image()
+            .functions
+            .values()
+            .filter(|function| binary.image().has_code(function.addr))
+            .cloned()
+            .collect();
         let addresses: Vec<_> = functions.iter().map(|function| function.addr).collect();
         let rendered = match binary.decompile_many(&addresses, None, deadline) {
             Ok(rendered) => rendered,

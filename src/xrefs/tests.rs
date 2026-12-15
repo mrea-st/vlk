@@ -175,14 +175,14 @@ fn narrow_register_reads_and_writes_do_not_reuse_a_full_address() {
 
 #[test]
 fn malformed_function_does_not_hide_valid_functions() {
-    let mut program = crate::program::Program::new(image(vec![0xc3]));
+    let mut program = crate::program::Program::new(image(vec![0xc3, 0xc3]));
     let mut invalid = program.image.functions[&0x1000].clone();
-    invalid.addr = u64::MAX;
+    invalid.addr = 0x1001;
     invalid.size = Some(u64::MAX);
-    program.image.functions.insert(u64::MAX, invalid);
+    program.image.functions.insert(invalid.addr, invalid);
     let index = Index::build(&program, None).unwrap();
     assert_eq!(index.failures.len(), 1);
-    assert_eq!(index.failures[0].function, u64::MAX);
+    assert_eq!(index.failures[0].function, 0x1001);
 }
 
 #[test]
