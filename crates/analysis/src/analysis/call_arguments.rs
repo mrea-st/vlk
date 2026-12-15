@@ -194,7 +194,7 @@ pub(super) fn variadic_fixed_arguments(
 /// Up to the last argument register written since the previous call and not used
 /// again before it; a load through a register, as a virtual call's, is no such use.
 /// A variadic library function without a format string takes at least its
-/// fixed arguments.
+/// fixed arguments, unless a tail call forwards all of its caller's.
 pub(super) fn set_up_arguments(
     ir: &mut FunctionIr,
     image: Option<&vlk_loader::loader::Image>,
@@ -331,13 +331,16 @@ pub(super) fn set_up_arguments(
                 );
             }
             constants.clear();
+            let set = registers
+                .iter()
+                .rposition(|register| written.contains(register))
+                .map(|last| last + 1);
+            // A tail call that sets no argument passes on every argument of
+            // its caller, the variadic ones too.
+            let fixed = Some(fixed)
+                .filter(|fixed| *fixed != 0 && (*kind != CallKind::Tail || set.is_some()));
             if args.is_none()
-                && let Some(count) = registers
-                    .iter()
-                    .rposition(|register| written.contains(register))
-                    .map(|last| last + 1)
-                    .max(Some(fixed).filter(|fixed| *fixed != 0))
-                    .filter(|count| *count <= registers.len())
+                && let Some(count) = set.max(fixed).filter(|count| *count <= registers.len())
             {
                 let width = if matches!(
                     convention,

@@ -757,7 +757,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             },
         );
     }
-    let arguments = |target: u64, written: &[u16]| {
+    let arguments = |kind: CallKind, target: u64, written: &[u16]| {
         let mut stmts: Vec<Stmt> = written
             .iter()
             .map(|register| Stmt::Assign {
@@ -770,7 +770,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             })
             .collect();
         stmts.push(Stmt::Call {
-            kind: CallKind::Invoke,
+            kind,
             target: Some(target),
             through: None,
             convention: Convention::SysV,
@@ -795,8 +795,14 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
     };
     // open(path, flags, ...): the flags may come from the caller's own
     // arguments, and a mode the block sets follows them.
-    assert_eq!(arguments(0x2000, &[7]), Some(2));
-    assert_eq!(arguments(0x2000, &[7, 6, 2]), Some(3));
+    assert_eq!(arguments(CallKind::Invoke, 0x2000, &[7]), Some(2));
+    assert_eq!(arguments(CallKind::Invoke, 0x2000, &[7, 6, 2]), Some(3));
     // A function without a prototype takes only what the block sets.
-    assert_eq!(arguments(0x2010, &[7]), Some(1));
+    assert_eq!(arguments(CallKind::Invoke, 0x2010, &[7]), Some(1));
+    // A call that sets nothing still takes the fixed arguments, but a tail
+    // call that sets nothing passes on all of its caller's, the variadic
+    // ones too; one that sets some takes the fixed ones at least.
+    assert_eq!(arguments(CallKind::Invoke, 0x2000, &[]), Some(2));
+    assert_eq!(arguments(CallKind::Tail, 0x2000, &[]), None);
+    assert_eq!(arguments(CallKind::Tail, 0x2000, &[7]), Some(2));
 }
