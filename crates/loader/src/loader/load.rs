@@ -263,6 +263,8 @@ pub fn load(
         objc_selectors: BTreeMap::new(),
         fragments: BTreeMap::new(),
         call_declarations: Default::default(),
+        subprograms: Default::default(),
+        function_types: Default::default(),
         outside_calls: Default::default(),
         go_types: Default::default(),
         go_stack_spills: Default::default(),

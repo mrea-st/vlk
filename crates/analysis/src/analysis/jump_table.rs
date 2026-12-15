@@ -98,7 +98,7 @@ pub(crate) fn bound(block: &Block) -> Option<Bound> {
     else {
         return Option::None;
     };
-    let environment = environment_from(block, rustc_hash::FxHashMap::default());
+    let environment = environment_from(block, &[lhs, rhs], rustc_hash::FxHashMap::default());
     // The limit is a constant, or a register the block loaded one into;
     // `limit < x` and `limit <= x` are the same checks written from the
     // other side.
@@ -338,7 +338,13 @@ pub(super) fn drop_data(
 }
 
 fn register_holding_index(block: &Block, index: &Expr) -> Option<u16> {
+    // Values larger than the index are not resolved, nor values read from
+    // them: resolving every one doubles a register's size each time the block
+    // doubles it in place. One folding back to the index, as `x - x` folds
+    // to zero, is not found, and the switch reads the index itself.
+    let largest = crate::passes::copies::expr_size(index);
     let mut environment = rustc_hash::FxHashMap::default();
+    let mut larger = rustc_hash::FxHashSet::default();
     let mut found = None;
     for stmt in &block.stmts {
         let Stmt::Assign { dest, value, .. } = stmt else {
@@ -347,14 +353,28 @@ fn register_holding_index(block: &Block, index: &Expr) -> Option<u16> {
             }
             continue;
         };
-        let resolved = resolve(value, &environment);
+        let mut read = rustc_hash::FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(value, &mut read);
+        let resolved = read
+            .is_disjoint(&larger)
+            .then(|| resolve(value, &environment))
+            .filter(|resolved| crate::passes::copies::expr_size(resolved) <= largest);
         if found == Some(dest.index) {
             found = None;
         }
-        if dest.width == 64 && resolved == *index && found.is_none() {
+        if dest.width == 64 && resolved.as_ref() == Some(index) && found.is_none() {
             found = Some(dest.index);
         }
-        environment.insert(dest.index, resolved);
+        match resolved {
+            Some(resolved) => {
+                larger.remove(&dest.index);
+                environment.insert(dest.index, resolved);
+            }
+            None => {
+                larger.insert(dest.index);
+                environment.remove(&dest.index);
+            }
+        }
     }
     found
 }
@@ -621,12 +641,32 @@ fn adrp_add(adrp: u32, add: u32, site: u64) -> Option<u64> {
     )
 }
 
+/// The values the registers that `exprs` read hold after `block`, with each
+/// assignment resolved through the ones before it. Only assignments those
+/// registers depend on are resolved: a register doubled in place stays out
+/// of the result unless the expressions read it.
 fn environment_from(
     block: &Block,
+    exprs: &[&Expr],
     mut environment: rustc_hash::FxHashMap<u16, Expr>,
 ) -> rustc_hash::FxHashMap<u16, Expr> {
-    for stmt in &block.stmts {
-        if let Stmt::Assign { dest, value, .. } = stmt {
+    let mut needed = rustc_hash::FxHashSet::default();
+    for expr in exprs {
+        vlk_ir::ir::visit::collect_reads(expr, &mut needed);
+    }
+    let mut used = vec![false; block.stmts.len()];
+    for (at, stmt) in block.stmts.iter().enumerate().rev() {
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && needed.remove(&dest.index)
+        {
+            used[at] = true;
+            vlk_ir::ir::visit::collect_reads(value, &mut needed);
+        }
+    }
+    for (stmt, used) in block.stmts.iter().zip(used) {
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && used
+        {
             let resolved = resolve(value, &environment);
             environment.insert(dest.index, resolved);
         }
@@ -745,7 +785,7 @@ fn recognize(
     let resolved = flatten(fixed_entries(
         flatten(resolve(
             target,
-            &environment_from(block, limits.held.clone()),
+            &environment_from(block, &[target], limits.held.clone()),
         )),
         image,
     ));

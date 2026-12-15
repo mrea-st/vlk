@@ -196,6 +196,7 @@ impl Binary {
             }
         }
         if changed {
+            self.program.image.function_types = Default::default();
             self.program.summaries = Default::default();
             self.program.parameter_kinds = Default::default();
             self.program.unkinded = Default::default();

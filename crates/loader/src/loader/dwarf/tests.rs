@@ -137,6 +137,37 @@ fn invalid_local_location_does_not_hide_the_next_variable() {
 }
 
 #[test]
+fn function_types_are_found_through_the_index_and_read_once() {
+    // Abbreviation 2: a subprogram with name, low_pc and high_pc (data4);
+    // abbreviation 4: a base type.
+    let abbrev = [
+        1, 0x11, 1, 0, 0, 2, 0x2e, 0, 0x03, 0x08, 0x11, 0x01, 0x12, 0x06, 0, 0, 4, 0x24, 0, 0x03,
+        0x08, 0x0b, 0x0b, 0x3e, 0x0b, 0, 0, 0,
+    ];
+    let unit = |name: &str, low: u64| {
+        let mut dies = vec![1, 2];
+        dies.extend(name.as_bytes());
+        dies.push(0);
+        dies.extend(low.to_le_bytes());
+        dies.extend(0x20u32.to_le_bytes());
+        dies.extend([4, b'i', b'n', b't', 0, 4, 5, 0]);
+        information(&dies)
+    };
+    let first = unit("f", 0x2000);
+    let mut info = first.clone();
+    info.extend(unit("g", 0x1000));
+    let image = image(&info, &abbrev);
+    assert!(super::function_types(&image, 0x1000).is_some());
+    let index = image.subprograms.get().expect("subprogram index");
+    assert_eq!(index[&0x1000][0].0, first.len());
+    assert_eq!(index[&0x2000][0].0, 0);
+    assert!(super::function_types(&image, 0x3000).is_none());
+    let read = image.function_types.lock().unwrap();
+    assert!(read[&0x1000].is_some());
+    assert!(read[&0x3000].is_none());
+}
+
+#[test]
 fn malformed_call_address_does_not_hide_other_declarations() {
     // The first subprogram has an invalid indexed address; the second has an address.
     let abbrev = [

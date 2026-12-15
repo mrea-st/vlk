@@ -211,8 +211,27 @@ fn describes_types(unit: &Unit<EndianSlice<'_, RunTimeEndian>>) -> bool {
     false
 }
 
+/// # Panics
+///
+/// Panics if the function types lock was poisoned by another thread.
 pub fn function_types(image: &Image, addr: u64) -> Option<FunctionTypes> {
-    read_function_types(image, addr, TypeDetails::Complete)
+    let known = image
+        .function_types
+        .lock()
+        .expect("function types lock")
+        .get(&addr)
+        .cloned();
+    let types = known.unwrap_or_else(|| {
+        let types =
+            read_function_types(image, addr, TypeDetails::Complete).map(std::sync::Arc::new);
+        image
+            .function_types
+            .lock()
+            .expect("function types lock")
+            .insert(addr, types.clone());
+        types
+    });
+    types.as_deref().cloned()
 }
 
 pub fn has_promoted_parameters(image: &Image, addr: u64) -> bool {
@@ -230,6 +249,34 @@ enum TypeDetails {
     Complete,
 }
 
+pub(crate) type Subprograms = rustc_hash::FxHashMap<u64, Vec<(usize, gimli::UnitOffset<usize>)>>;
+
+fn subprograms(dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>) -> Subprograms {
+    let mut found = Subprograms::default();
+    let mut units = dwarf.units();
+    while let Ok(Some(header)) = units.next() {
+        let Some(unit_offset) = header.offset().to_debug_info_offset(&header) else {
+            continue;
+        };
+        let Ok(unit) = dwarf.unit(header) else {
+            continue;
+        };
+        let mut entries = unit.entries();
+        while let Ok(Some(entry)) = entries.next_dfs() {
+            if entry.tag() != gimli::DW_TAG_subprogram {
+                continue;
+            }
+            if let Some(low) = resolve_low(dwarf, &unit, entry) {
+                found
+                    .entry(low)
+                    .or_default()
+                    .push((unit_offset.0, entry.offset()));
+            }
+        }
+    }
+    found
+}
+
 fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option<FunctionTypes> {
     if let Some(types) = image.codeview.function_types(image, addr) {
         return Some(types);
@@ -239,173 +286,178 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
     });
     let Ok(dwarf) = dwarf else { return None };
 
-    let mut units = dwarf.units();
-    while let Ok(Some(header)) = units.next() {
+    let candidates = image
+        .subprograms
+        .get_or_init(|| subprograms(&dwarf))
+        .get(&addr)
+        .map_or(&[][..], Vec::as_slice);
+    for &(unit_offset, entry_offset) in candidates {
+        let Ok(header) = dwarf
+            .debug_info
+            .header_from_offset(gimli::DebugInfoOffset(unit_offset))
+        else {
+            continue;
+        };
         let Ok(unit) = dwarf.unit(header) else {
             continue;
         };
-        let mut entries = unit.entries();
-        while let Ok(Some(entry)) = entries.next_dfs() {
-            if entry.tag() != gimli::DW_TAG_subprogram {
-                continue;
+        let Ok(entry) = unit.entry(entry_offset) else {
+            continue;
+        };
+        let entry = &entry;
+        // An out-of-line copy of an inlined function, or a definition of a
+        // declared one, keeps the type and the parameters at its origin. A
+        // variant the compiler made of a function, named with a suffix such
+        // as `.isra.0`, may take and return other than its origin does.
+        let variant = image
+            .functions
+            .get(&addr)
+            .and_then(|function| function.name.as_deref())
+            .is_some_and(|name| name.contains('.'));
+        let sources = if variant {
+            Vec::new()
+        } else {
+            origins(&unit, entry)
+        };
+        let typed = |name| {
+            attribute(entry, name).or_else(|| {
+                sources.iter().find_map(|offset| {
+                    unit.entry(*offset)
+                        .ok()
+                        .and_then(|origin| attribute(&origin, name))
+                })
+            })
+        };
+        let ty = typed(gimli::DW_AT_type);
+        // A unit made for line numbers alone describes no type: there
+        // a subprogram without one says nothing of what it returns.
+        if ty.is_none() && !describes_types(&unit) {
+            return None;
+        }
+        let ret_aggregate_size = match ty {
+            Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
+            _ => None,
+        };
+        let ret_layout = match ty {
+            None => Ok(None),
+            Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16).map(Some),
+            _ => Err(AbiIssue::UnknownLayout),
+        };
+        let abi_profile = vlk_types::types::abi::profile(image.isa, image.format)
+            .and_then(|profile| layout::function_profile(&unit, entry).map(|()| profile));
+        // A subprogram without a type returns nothing.
+        let ret = match ty {
+            None => Some(vlk_types::types::CType::Void),
+            Some(value) => match value {
+                AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
+                _ => None,
             }
-            if resolve_low(&dwarf, &unit, entry) != Some(addr) {
+            .filter(plausible_type),
+        };
+        let mut registers = Vec::new();
+        let locals = if details == TypeDetails::Complete {
+            locals::read(image, &dwarf, &unit, entry, &mut registers)
+        } else {
+            Vec::new()
+        };
+        let Some(function) = source_id(&unit, entry.offset()) else {
+            continue;
+        };
+        let result = match ty {
+            Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
+            _ => None,
+        };
+        // The parameters as the copy lists them, each taking what it does not
+        // say from its own origin; a copy may leave out a parameter it never
+        // reads, so the longer list of the origins is the signature.
+        let own = parameter_entries(&unit, entry.offset());
+        let declared = sources
+            .iter()
+            .map(|offset| parameter_entries(&unit, *offset))
+            .max_by_key(|(parameters, _)| parameters.len())
+            .unwrap_or_default();
+        let (listed, variadic) = if declared.0.len() > own.0.len() {
+            (declared.0, declared.1 || own.1)
+        } else {
+            (own.0, own.1 || declared.1)
+        };
+        let mut params = Vec::new();
+        let mut param_aggregate_sizes = Vec::new();
+        let mut param_layouts = Vec::new();
+        let mut parameters = Vec::new();
+        for offset in listed {
+            let Ok(child) = unit.entry(offset) else {
                 continue;
-            }
-            // An out-of-line copy of an inlined function, or a definition of a
-            // declared one, keeps the type and the parameters at its origin. A
-            // variant the compiler made of a function, named with a suffix such
-            // as `.isra.0`, may take and return other than its origin does.
-            let variant = image
-                .functions
-                .get(&addr)
-                .and_then(|function| function.name.as_deref())
-                .is_some_and(|name| name.contains('.'));
-            let sources = if variant {
-                Vec::new()
-            } else {
-                origins(&unit, entry)
             };
-            let typed = |name| {
-                attribute(entry, name).or_else(|| {
-                    sources.iter().find_map(|offset| {
+            let child_origins = origins(&unit, &child);
+            let inherited = |name| {
+                attribute(&child, name).or_else(|| {
+                    child_origins.iter().find_map(|offset| {
                         unit.entry(*offset)
                             .ok()
                             .and_then(|origin| attribute(&origin, name))
                     })
                 })
             };
-            let ty = typed(gimli::DW_AT_type);
-            // A unit made for line numbers alone describes no type: there
-            // a subprogram without one says nothing of what it returns.
-            if ty.is_none() && !describes_types(&unit) {
-                return None;
-            }
-            let ret_aggregate_size = match ty {
-                Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
-                _ => None,
-            };
-            let ret_layout = match ty {
-                None => Ok(None),
-                Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16).map(Some),
-                _ => Err(AbiIssue::UnknownLayout),
-            };
-            let abi_profile = vlk_types::types::abi::profile(image.isa, image.format)
-                .and_then(|profile| layout::function_profile(&unit, entry).map(|()| profile));
-            // A subprogram without a type returns nothing.
-            let ret = match ty {
-                None => Some(vlk_types::types::CType::Void),
-                Some(value) => match value {
-                    AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
-                    _ => None,
-                }
-                .filter(plausible_type),
-            };
-            let mut registers = Vec::new();
-            let locals = if details == TypeDetails::Complete {
-                locals::read(image, &dwarf, &unit, entry, &mut registers)
-            } else {
-                Vec::new()
-            };
-            let Some(function) = source_id(&unit, entry.offset()) else {
-                continue;
-            };
-            let result = match ty {
+            let ty = inherited(gimli::DW_AT_type);
+            parameters.push(match ty {
                 Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
                 _ => None,
-            };
-            // The parameters as the copy lists them, each taking what it does not
-            // say from its own origin; a copy may leave out a parameter it never
-            // reads, so the longer list of the origins is the signature.
-            let own = parameter_entries(&unit, entry.offset());
-            let declared = sources
-                .iter()
-                .map(|offset| parameter_entries(&unit, *offset))
-                .max_by_key(|(parameters, _)| parameters.len())
-                .unwrap_or_default();
-            let (listed, variadic) = if declared.0.len() > own.0.len() {
-                (declared.0, declared.1 || own.1)
-            } else {
-                (own.0, own.1 || declared.1)
-            };
-            let mut params = Vec::new();
-            let mut param_aggregate_sizes = Vec::new();
-            let mut param_layouts = Vec::new();
-            let mut parameters = Vec::new();
-            for offset in listed {
-                let Ok(child) = unit.entry(offset) else {
-                    continue;
-                };
-                let child_origins = origins(&unit, &child);
-                let inherited = |name| {
-                    attribute(&child, name).or_else(|| {
-                        child_origins.iter().find_map(|offset| {
-                            unit.entry(*offset)
-                                .ok()
-                                .and_then(|origin| attribute(&origin, name))
-                        })
-                    })
-                };
-                let ty = inherited(gimli::DW_AT_type);
-                parameters.push(match ty {
-                    Some(AttributeValue::UnitRef(offset)) => source_id(&unit, offset),
+            });
+            param_aggregate_sizes.push(match ty {
+                Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
+                _ => None,
+            });
+            param_layouts.push(match ty {
+                Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16),
+                _ => Err(AbiIssue::UnknownLayout),
+            });
+            let name = inherited(gimli::DW_AT_name)
+                .and_then(|value| attribute_string(&dwarf, &unit, value));
+            let ty = ty
+                .and_then(|value| match value {
+                    AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
                     _ => None,
-                });
-                param_aggregate_sizes.push(match ty {
-                    Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
-                    _ => None,
-                });
-                param_layouts.push(match ty {
-                    Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16),
-                    _ => Err(AbiIssue::UnknownLayout),
-                });
-                let name = inherited(gimli::DW_AT_name)
-                    .and_then(|value| attribute_string(&dwarf, &unit, value));
-                let ty = ty
-                    .and_then(|value| match value {
-                        AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
-                        _ => None,
-                    })
-                    .filter(plausible_type);
-                params.push((name, ty));
-            }
-            if params.is_empty() && ret.is_none() {
-                continue;
-            }
-            let definitions = if details == TypeDetails::Complete {
-                definitions(&dwarf, &unit, abi_profile.ok())
+                })
+                .filter(plausible_type);
+            params.push((name, ty));
+        }
+        if params.is_empty() && ret.is_none() {
+            continue;
+        }
+        let definitions = if details == TypeDetails::Complete {
+            definitions(&dwarf, &unit, abi_profile.ok())
+        } else {
+            Vec::new()
+        };
+        return Some(FunctionTypes {
+            globals: if details == TypeDetails::Complete {
+                globals::read(&dwarf, &unit, image)
             } else {
                 Vec::new()
-            };
-            return Some(FunctionTypes {
-                globals: if details == TypeDetails::Complete {
-                    globals::read(&dwarf, &unit, image)
-                } else {
-                    Vec::new()
-                },
-                locals,
-                registers,
-                params,
-                ret,
-                ret_aggregate_size,
-                param_aggregate_sizes,
-                variadic,
-                members: if details == TypeDetails::Complete {
-                    structure_members(&dwarf, &unit, &definitions)
-                } else {
-                    Vec::new()
-                },
-                definitions,
-                param_layouts,
-                ret_layout,
-                abi_profile,
-                source: FunctionSource {
-                    function,
-                    parameters,
-                    result,
-                },
-            });
-        }
+            },
+            locals,
+            registers,
+            params,
+            ret,
+            ret_aggregate_size,
+            param_aggregate_sizes,
+            variadic,
+            members: if details == TypeDetails::Complete {
+                structure_members(&dwarf, &unit, &definitions)
+            } else {
+                Vec::new()
+            },
+            definitions,
+            param_layouts,
+            ret_layout,
+            abi_profile,
+            source: FunctionSource {
+                function,
+                parameters,
+                result,
+            },
+        });
     }
     None
 }

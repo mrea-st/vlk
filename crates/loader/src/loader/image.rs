@@ -227,6 +227,14 @@ pub struct Image {
     pub fragments: BTreeMap<u64, u64>,
     /// The debug-information declarations of callees, read on demand.
     pub call_declarations: dwarf::calls::Declarations,
+    /// The debug-information subprograms by entry address, each as the
+    /// offsets of its unit and of its entry, in the order the units list
+    /// them. Built on first use.
+    pub(crate) subprograms: std::sync::OnceLock<dwarf::Subprograms>,
+    /// The debug-information types of functions by address, read on first
+    /// use. They depend on the function's name, so renaming one clears them.
+    pub function_types:
+        std::sync::Mutex<FxHashMap<u64, Option<std::sync::Arc<dwarf::FunctionTypes>>>>,
     /// The direct calls and jumps of a MIPS object file to symbols it does
     /// not define: the address of each, and the table entry that stands
     /// for its symbol.
@@ -405,6 +413,8 @@ impl Image {
             objc_selectors: BTreeMap::new(),
             fragments: BTreeMap::new(),
             call_declarations: Default::default(),
+            subprograms: Default::default(),
+            function_types: Default::default(),
             outside_calls: Default::default(),
             go_types: Default::default(),
             go_stack_spills: Default::default(),

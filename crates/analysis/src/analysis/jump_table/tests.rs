@@ -472,3 +472,76 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
     drop_data(&mut exceptional, &[table], &[(10, vec![(0, 1)])]);
     assert_eq!(exceptional.len(), 3);
 }
+
+#[test]
+fn registers_doubled_in_place_are_not_resolved_for_the_table() {
+    // The offsets table of the test above, behind a check of r0 against 2;
+    // both blocks also double r5 in place, which resolving every register
+    // through the block would grow to 2^64 terms.
+    let start = 0x2_0000u64;
+    let table = start + 8;
+    let mut bytes = vec![0; 64];
+    for (position, case) in [start + 32, start + 40, start].into_iter().enumerate() {
+        let offset = (case as u32).wrapping_sub(table as u32);
+        bytes[8 + position * 4..12 + position * 4].copy_from_slice(&offset.to_le_bytes());
+    }
+    let program = vlk_program::program::Program::new(Image::from_code(
+        vlk_base::target::Isa::Arm32,
+        start,
+        bytes,
+    ));
+    let low = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let doubled = || {
+        (0..64).map(|_| Stmt::Assign {
+            dest: vlk_ir::ir::RegRef {
+                index: 5,
+                width: 64,
+            },
+            value: low(Expr::bin(BinOp::Add, Expr::reg(5, 32), Expr::reg(5, 32))),
+            at: None,
+        })
+    };
+    let entry = Expr::Load {
+        addr: Box::new(low(Expr::bin(
+            BinOp::Add,
+            Expr::Const(table),
+            Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::Const(2)),
+        ))),
+        width: 4,
+        signed: false,
+    };
+    let check = Block {
+        start: start + 44,
+        stmts: doubled()
+            .chain([Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Hi,
+                lhs: Expr::reg(0, 32),
+                rhs: Expr::Const(2),
+                target: start + 4,
+                at: None,
+            }])
+            .collect(),
+    };
+    let dispatch = Block {
+        start: start + 48,
+        stmts: doubled()
+            .chain([Stmt::BrIndirect {
+                target: low(Expr::bin(BinOp::Add, Expr::Const(table), low(entry))),
+                at: None,
+            }])
+            .collect(),
+    };
+    let mut blocks = [check, dispatch];
+    let recovered = recover(&blocks, &program, start..start + 64);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(
+        recovered[0].cases,
+        [(0, start + 32), (1, start + 40), (2, start)]
+    );
+    assert_eq!(recovered[0].default, Some(start + 4));
+    apply(&mut blocks, &recovered);
+    assert!(matches!(
+        blocks[1].stmts.last(),
+        Some(Stmt::Switch { index, .. }) if *index == Expr::reg(0, 32)
+    ));
+}
