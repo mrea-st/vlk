@@ -507,7 +507,10 @@ fn automatic_string_recovery_does_not_assume_stdin_is_empty() {
             let mut binary = Binary::open(&path).expect("input-dependent decoder");
             let function = binary.find("input_decode").expect("decoder").addr;
             assert!(
-                binary.decoded_strings_at(function, None).is_empty(),
+                binary
+                    .decoded_strings_at(function, None)
+                    .unwrap()
+                    .is_empty(),
                 "{architecture} {optimization}"
             );
             let options = serde_json::from_value(json!({"reads":[read("decoded")]}))

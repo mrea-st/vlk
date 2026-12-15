@@ -21,7 +21,8 @@ pub struct Options {
     pub step_limit: usize,
     /// Limit for distinct bytes written and mapped bytes saved.
     pub memory_limit: usize,
-    pub time_limit_ms: u64,
+    /// Maximum elapsed milliseconds; unset by default, as for emulation.
+    pub time_limit_ms: Option<u64>,
 }
 
 impl Default for Options {
@@ -30,7 +31,7 @@ impl Default for Options {
             stop_address: None,
             step_limit: 1_000_000,
             memory_limit: 64 << 20,
-            time_limit_ms: 5_000,
+            time_limit_ms: None,
         }
     }
 }
@@ -260,7 +261,10 @@ fn check_request(image: &Image, regions: &[Section], options: &Options) -> Resul
             "memoryLimit exceeds {MAX_MEMORY_LIMIT} bytes"
         )));
     }
-    if options.time_limit_ms > MAX_TIME_LIMIT_MS {
+    if options
+        .time_limit_ms
+        .is_some_and(|limit| limit > MAX_TIME_LIMIT_MS)
+    {
         return Err(Error::Emulation(format!(
             "timeLimitMs exceeds {MAX_TIME_LIMIT_MS}"
         )));

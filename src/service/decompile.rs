@@ -31,7 +31,10 @@ impl Binary {
             return Err(error);
         }
         let decoded_strings = if self.string_decoding {
-            self.decoded_strings_at(addr, deadline).to_vec()
+            match self.decoded_strings_at(addr, deadline) {
+                Ok(strings) => strings.to_vec(),
+                Err(error) => return Err(error),
+            }
         } else {
             Vec::new()
         };
@@ -95,7 +98,10 @@ impl Binary {
         if let Err(error) = self.apply_project(&mut ir, &mut symbols, overrides) {
             return Err(error);
         }
-        let api_hashes = crate::api_hashes::recover(&self.program, &ir, deadline);
+        let api_hashes = match crate::api_hashes::recover(&self.program, &ir, deadline) {
+            Ok(hashes) => hashes,
+            Err(error) => return Err(error),
+        };
         if api_hashes.iter().any(|hash| !hash.candidates.is_empty()) {
             crate::api_hashes::add_comments(&api_hashes, &ir, symbols.to_mut());
         }

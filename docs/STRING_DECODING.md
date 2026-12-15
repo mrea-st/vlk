@@ -66,8 +66,9 @@ literal bytes assembled one by one on the stack also qualify when passed to `put
 
 Each function has a budget of 200000 statements, 64 KiB of written bytes, 200000 byte writes,
 4096 bytes per output buffer and 64 results; the interpreter's code-size and call-depth limits
-also apply, and the caller's deadline is checked. Results are cached per function. Budgets can
-cause misses. Go calling conventions, unknown lengths, unterminated buffers and strings shorter
+also apply. These budgets count work, not time, so the strings found do not depend on machine
+load. A caller's deadline that passes during recovery makes the request fail rather than return
+fewer strings. Results are cached per function. Budgets can cause misses. Go calling conventions, unknown lengths, unterminated buffers and strings shorter
 than four characters are left unchanged.
 
 ## Reproducible examples

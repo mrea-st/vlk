@@ -146,8 +146,10 @@ pub struct Options {
     pub memory: Vec<MemoryWrite>,
     /// Maximum executed IR statements, including hook work units.
     pub step_limit: usize,
-    /// Maximum elapsed milliseconds, including lifting.
-    pub time_limit_ms: u64,
+    /// Maximum elapsed milliseconds, including lifting. Unset by default, so
+    /// that only `step_limit` bounds a run and its report never depends on
+    /// machine load.
+    pub time_limit_ms: Option<u64>,
     pub trace: bool,
     /// Explicit results for calls, keyed by imported name or target address.
     pub call_returns: BTreeMap<String, Word>,
@@ -237,7 +239,7 @@ impl Default for Options {
             arguments: Vec::new(),
             memory: Vec::new(),
             step_limit: 100_000,
-            time_limit_ms: 1_000,
+            time_limit_ms: None,
             trace: false,
             call_returns: BTreeMap::new(),
             skip_calls: false,

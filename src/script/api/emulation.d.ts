@@ -42,7 +42,7 @@ interface EmulationOptions {
   memory?: { address: EmulationWord; bytes?: number[]; value?: EmulationWord; width?: 1 | 2 | 4 | 8 }[];
   /** IR statements plus hook work units; default 100000. */
   stepLimit?: number;
-  /** Elapsed milliseconds, checked during execution and after lifting; default 1000. */
+  /** Elapsed milliseconds, checked during execution and after lifting; unset by default. */
   timeLimitMs?: number;
   trace?: boolean;
   /** Explicit integer results keyed by imported symbol name or hexadecimal address. */

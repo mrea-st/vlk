@@ -183,11 +183,24 @@ impl<'a> Flow<'a> {
     }
 }
 
+/// The hashed imports `ir` resolves, or an error when `deadline` passed
+/// before the search finished: a search the deadline cut short would miss
+/// candidates without saying so.
 pub(crate) fn recover(
     program: &Program,
     ir: &FunctionIr,
     deadline: Option<Instant>,
-) -> Vec<ApiHash> {
+) -> crate::error::Result<Vec<ApiHash>> {
+    let hashes = search(program, ir, deadline);
+    // The deadline only moves closer, so if it has not passed now, it
+    // stopped nothing during the search.
+    match crate::deadline::passed(deadline) {
+        Ok(()) => Ok(hashes),
+        Err(error) => Err(error),
+    }
+}
+
+fn search(program: &Program, ir: &FunctionIr, deadline: Option<Instant>) -> Vec<ApiHash> {
     let image = &program.image;
     if image.go_code(ir.addr)
         || !matches!(
@@ -743,7 +756,6 @@ fn evaluate_resolver(
             .map(|value| Word::Text(crate::addr::format(*value)))
             .collect(),
         step_limit: (*budget).min(200_000),
-        time_limit_ms: 100,
         ..Options::default()
     };
     let Ok(report) = crate::eval::emulation::run_bounded(program, resolver, &options, deadline)

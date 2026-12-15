@@ -204,26 +204,24 @@ impl Binary {
         &mut self,
         function_address: u64,
         deadline: Option<Instant>,
-    ) -> &[crate::eval::emulation::DecodedString] {
+    ) -> Result<&[crate::eval::emulation::DecodedString]> {
         let function_address = self.program.image.code_address(function_address);
-        if let Entry::Vacant(entry) = self.decoded_strings.entry(function_address) {
-            let Some(strings) =
-                crate::string_decoding::recover(&self.program, function_address, deadline)
-            else {
-                return &[];
-            };
-            entry.insert(strings);
-        }
-        match self.decoded_strings.get(&function_address) {
-            Some(strings) => strings,
-            None => &[],
-        }
+        let strings = match self.decoded_strings.entry(function_address) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                match crate::string_decoding::recover(&self.program, function_address, deadline) {
+                    Ok(strings) => entry.insert(strings),
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        Ok(strings)
     }
 
     pub fn decoded_strings(
         &mut self,
         deadline: Option<Instant>,
-    ) -> Vec<crate::eval::emulation::DecodedString> {
+    ) -> Result<Vec<crate::eval::emulation::DecodedString>> {
         let mut functions: Vec<_> = self.program.image.functions.keys().copied().collect();
         functions.sort_unstable();
         let pending: Vec<_> = functions
@@ -234,10 +232,17 @@ impl Binary {
         let recovered = crate::parallel::map(&pending, |&function| {
             crate::string_decoding::recover(&self.program, function, deadline)
         });
+        let mut failed = Ok(());
         for (function, strings) in pending.into_iter().zip(recovered) {
-            if let Some(strings) = strings {
-                self.decoded_strings.insert(function, strings);
+            match strings {
+                Ok(strings) => {
+                    self.decoded_strings.insert(function, strings);
+                }
+                Err(error) => failed = Err(error),
             }
+        }
+        if let Err(error) = failed {
+            return Err(error);
         }
         let mut result = Vec::new();
         for function in functions {
@@ -249,7 +254,7 @@ impl Binary {
             (a.function, a.site, a.addr, &a.text).cmp(&(b.function, b.site, b.addr, &b.text))
         });
         result.dedup();
-        result
+        Ok(result)
     }
 
     fn function_name(&self, address: u64) -> Option<&str> {
@@ -422,7 +427,12 @@ impl Binary {
             calls[position]["signature"] = recovered;
         }
         let api_hashes = match self.shared_analyses.get(&addr) {
-            Some(Ok(analysis)) => crate::api_hashes::recover(&self.program, &analysis.ir, deadline),
+            Some(Ok(analysis)) => {
+                match crate::api_hashes::recover(&self.program, &analysis.ir, deadline) {
+                    Ok(hashes) => hashes,
+                    Err(error) => return Err(error),
+                }
+            }
             _ => Vec::new(),
         };
         let imports: std::collections::BTreeMap<_, _> = self

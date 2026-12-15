@@ -222,8 +222,10 @@ parent ID, debugger answer, dumpability and first `PTRACE_TRACEME` result.
 
 ## Limits and errors
 
-`stepLimit` defaults to 100000 IR statements plus model work units. `timeLimitMs` defaults to
-1000 milliseconds and is checked during execution, not as a hard cutoff. Lifted code ranges
+`stepLimit` defaults to 100000 IR statements plus model work units; it bounds every run, and a
+run stopped by it ends the same way on any machine. `timeLimitMs` is unset by default; when set,
+it is checked during execution, not as a hard cutoff, and a run it stops reports `time limit`,
+so its result can depend on machine load. Lifted code ranges
 are limited to 64 KiB, call depth to 128, and single model memory operations to 16 MiB. With
 `trace`, repeated string instructions can repeat an address. Unmapped reads, writes to
 protected memory, unsupported instructions or system calls, and operations needing external
@@ -391,8 +393,9 @@ const b = vlk.open("packed.elf", {
 JSON.stringify(b.unpacking, null, 2);
 ```
 
-`stopAddress` is optional. Defaults are 1,000,000 IR statements, 64 MiB of written and saved
-bytes, and 5,000 milliseconds; maximums are 10,000,000, 256 MiB and 60,000.
+`stopAddress` and `timeLimitMs` are optional. Defaults are 1,000,000 IR statements and 64 MiB of
+written and saved bytes, with no time limit; maximums are 10,000,000 IR statements, 256 MiB and
+60,000 milliseconds.
 
 An ELF rebuild keeps the input's load regions with emulation's writes applied, and adds
 written heap pages as executable load regions, but not stack or TLS data. `mprotect` is

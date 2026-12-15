@@ -768,7 +768,11 @@ fn strings(
             Ok(binary) => binary,
             Err(error) => return Err(error),
         };
-        for string in binary.decoded_strings_at(address, deadline) {
+        let decoded = match binary.decoded_strings_at(address, deadline) {
+            Ok(decoded) => decoded,
+            Err(error) => return Err(error),
+        };
+        for string in decoded {
             if !strings.contains(&string.text) {
                 strings.push(string.text.clone());
             }

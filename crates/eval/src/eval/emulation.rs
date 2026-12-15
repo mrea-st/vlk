@@ -108,18 +108,24 @@ pub(crate) fn physical_registers(isa: Isa) -> Vec<u16> {
     }
 }
 
+/// Runs from `start`. A `deadline` that passes is an error, so a caller's
+/// time never shows up as a report; only a time limit the options ask for
+/// does, as the reason "time limit".
 pub(crate) fn run(
     program: &Program,
     start: u64,
     options: &Options,
     deadline: Option<Instant>,
 ) -> Result<Report> {
-    let Some(limit) = Instant::now().checked_add(Duration::from_millis(options.time_limit_ms))
-    else {
-        return Err(invalid("timeLimitMs overflows the clock"));
+    let limit = match time_limit(options.time_limit_ms, deadline) {
+        Ok(limit) => limit,
+        Err(error) => return Err(error),
     };
-    let deadline = Some(deadline.map_or(limit, |end| end.min(limit)));
-    run_with_recovery(program, start, options, deadline, None, None).map(|(report, _)| report)
+    let report = run_with_recovery(program, start, options, limit, None, None);
+    if let Err(error) = vlk_base::deadline::passed(deadline) {
+        return Err(error);
+    }
+    report.map(|(report, _)| report)
 }
 
 pub fn run_bounded(
@@ -137,12 +143,22 @@ pub(crate) fn run_for_unpack(
     options: &Options,
     unpack: &crate::unpack::Options,
 ) -> Result<Report> {
-    let Some(limit) = Instant::now().checked_add(Duration::from_millis(unpack.time_limit_ms))
-    else {
-        return Err(invalid("unpacking timeLimitMs overflows the clock"));
+    let limit = match time_limit(unpack.time_limit_ms, None) {
+        Ok(limit) => limit,
+        Err(error) => return Err(error),
     };
-    run_with_recovery(program, start, options, Some(limit), None, Some(unpack))
-        .map(|(report, _)| report)
+    run_with_recovery(program, start, options, limit, None, Some(unpack)).map(|(report, _)| report)
+}
+
+/// The earlier of `deadline` and the end of a requested time limit.
+fn time_limit(milliseconds: Option<u64>, deadline: Option<Instant>) -> Result<Option<Instant>> {
+    let Some(milliseconds) = milliseconds else {
+        return Ok(deadline);
+    };
+    let Some(limit) = Instant::now().checked_add(Duration::from_millis(milliseconds)) else {
+        return Err(invalid("timeLimitMs overflows the clock"));
+    };
+    Ok(Some(deadline.map_or(limit, |end| end.min(limit))))
 }
 
 fn run_with_recovery(
@@ -2076,4 +2092,33 @@ pub(crate) fn x86_instruction_at(
         return Err("invalid x86 instruction".to_owned());
     }
     Ok(instruction)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::time_limit;
+    use crate::emulation::Options;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_the_step_budget_bounds_a_run_by_default() {
+        let options = Options::default();
+        assert_eq!(options.step_limit, 100_000);
+        assert_eq!(options.time_limit_ms, None);
+        assert_eq!(time_limit(options.time_limit_ms, None).unwrap(), None);
+        assert_eq!(crate::unpack::Options::default().time_limit_ms, None);
+    }
+
+    #[test]
+    fn a_requested_time_limit_ends_no_later_than_the_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert_eq!(time_limit(None, Some(deadline)).unwrap(), Some(deadline));
+        assert_eq!(
+            time_limit(Some(3_600_000), Some(deadline)).unwrap(),
+            Some(deadline)
+        );
+        let limit = time_limit(Some(10), Some(deadline)).unwrap().unwrap();
+        assert!(limit < deadline);
+        assert!(limit <= Instant::now() + Duration::from_millis(10));
+    }
 }

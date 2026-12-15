@@ -832,8 +832,12 @@ impl Binary {
         let decoded_strings = if self.string_decoding {
             match self.decoded_strings.get(&addr) {
                 Some(strings) => strings.clone(),
-                None => crate::string_decoding::recover(&self.program, addr, request.deadline)
-                    .unwrap_or_default(),
+                None => {
+                    match crate::string_decoding::recover(&self.program, addr, request.deadline) {
+                        Ok(strings) => strings,
+                        Err(error) => return Err(error),
+                    }
+                }
             }
         } else {
             Vec::new()

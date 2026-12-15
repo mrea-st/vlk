@@ -41,7 +41,9 @@ impl Binary {
         if let Err(error) = self.static_string_indicators(&mut indicators, deadline) {
             return Err(error);
         }
-        self.decoded_string_indicators(&mut indicators, deadline);
+        if let Err(error) = self.decoded_string_indicators(&mut indicators, deadline) {
+            return Err(error);
+        }
         if let Err(error) = self.crypto_constant_indicators(&mut indicators, deadline) {
             return Err(error);
         }
@@ -85,8 +87,12 @@ impl Binary {
         &mut self,
         indicators: &mut Indicators,
         deadline: Option<Instant>,
-    ) {
-        for string in self.decoded_strings(deadline) {
+    ) -> Result<()> {
+        let decoded = match self.decoded_strings(deadline) {
+            Ok(decoded) => decoded,
+            Err(error) => return Err(error),
+        };
+        for string in decoded {
             let target_name = string
                 .target
                 .and_then(|target| self.program.image.imports.get(&target))
@@ -104,6 +110,7 @@ impl Binary {
                     });
             }
         }
+        Ok(())
     }
 
     fn crypto_constant_indicators(

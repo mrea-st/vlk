@@ -354,6 +354,29 @@ fn arm32_matches_compiled_c() {
     check_architecture("thumb32");
 }
 
+/// An endless loop stops at the default step budget, after the same work
+/// on every run, however busy the machine; only a time limit the options
+/// ask for, or a caller's deadline, depends on the clock.
+#[test]
+fn an_endless_loop_stops_at_the_step_budget_every_time() {
+    let binary = Binary::open(&fixture("x86_64")).expect("valid compiled fixture state");
+    let options =
+        json!({"arguments":["0x10000000"],"memory":[{"address":"0x10000000","value":1,"width":4}]});
+    let first = execute(&binary, "spin", options.clone());
+    assert_eq!(first.reason, "step limit", "{first:?}");
+    assert_eq!(first.steps, Options::default().step_limit);
+    let second = execute(&binary, "spin", options.clone());
+    assert_eq!(
+        serde_json::to_value(&first).unwrap(),
+        serde_json::to_value(&second).unwrap()
+    );
+    let options: Options = serde_json::from_value(options).expect("valid options");
+    assert!(matches!(
+        emulation::run(&binary, "spin", &options, Some(std::time::Instant::now())),
+        Err(vlk::error::Error::TimedOut)
+    ));
+}
+
 #[test]
 fn faults_limits_initial_state_and_end_addresses_are_reported() {
     let binary = Binary::open(&fixture("x86_64")).expect("valid compiled fixture state");

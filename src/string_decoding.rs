@@ -53,7 +53,7 @@ pub(crate) fn recover(
     program: &Program,
     function: u64,
     deadline: Option<Instant>,
-) -> Option<Vec<DecodedString>> {
+) -> crate::error::Result<Vec<DecodedString>> {
     crate::eval::emulation::recover_strings(program, function, deadline)
 }
 

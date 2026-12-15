@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use crate::emulation::Options;
 use vlk_analysis::ssa::ranges::Fact;
+use vlk_base::error::Result;
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_program::program::Program;
 use vlk_types::types::{CallKind, Convention};
@@ -48,14 +49,16 @@ pub struct Buffer {
     initial_text: Option<String>,
 }
 
+/// Strings `function` decodes within its step budget; an error once
+/// `deadline` passes, never a shorter list.
 pub fn recover_strings(
     program: &Program,
     function: u64,
     deadline: Option<Instant>,
-) -> Option<Vec<DecodedString>> {
+) -> Result<Vec<DecodedString>> {
     let image = &program.image;
     if image.go {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
     let options = Options {
         step_limit: 200_000,
@@ -71,10 +74,13 @@ pub fn recover_strings(
         inline_writes: FxHashSet::default(),
         returns: FxHashMap::default(),
     };
-    match super::run_with_recovery(program, function, &options, deadline, Some(recovery), None) {
-        Ok((report, _)) if report.reason == "time limit" => None,
-        Ok((_, Some(recovery))) => Some(recovery.results),
-        _ => Some(Vec::new()),
+    let run = super::run_with_recovery(program, function, &options, deadline, Some(recovery), None);
+    if let Err(error) = vlk_base::deadline::passed(deadline) {
+        return Err(error);
+    }
+    match run {
+        Ok((_, Some(recovery))) => Ok(recovery.results),
+        _ => Ok(Vec::new()),
     }
 }
 

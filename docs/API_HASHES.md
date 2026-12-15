@@ -44,8 +44,10 @@ resolver emulation. Go images are skipped. On i386, an indirect call with an unk
 count fails decompilation, so the i386 fixtures return the lookup result instead.
 
 Each scan allows 2,000,000 IR statements and name evaluations in total. A whole-resolver
-evaluation allows at most 200,000 IR steps and 100 ms within the caller's deadline, and a
-separate hash-name evaluation 10,000 IR statements. No host API or system call runs.
+evaluation allows at most 200,000 IR steps, and a separate hash-name evaluation 10,000 IR
+statements. These budgets count work, not time, so the result does not depend on machine load.
+A caller's deadline that passes during the scan makes it an error rather than a shorter result.
+No host API or system call runs.
 
 ## Examples
 

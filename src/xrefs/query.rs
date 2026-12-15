@@ -121,7 +121,10 @@ pub fn run(binary: &mut Binary, query: Query, deadline: Option<Instant>) -> Resu
         }
         Query::Strings { contains, decode } => {
             let decoded = if decode {
-                binary.decoded_strings(deadline)
+                match binary.decoded_strings(deadline) {
+                    Ok(decoded) => decoded,
+                    Err(error) => return Err(error),
+                }
             } else {
                 Vec::new()
             };

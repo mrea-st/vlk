@@ -155,7 +155,7 @@ interface UnpackOptions {
   stepLimit?: number;
   /** Limit for distinct bytes written and mapped bytes saved. Defaults to 64 MiB. */
   memoryLimit?: number;
-  /** Maximum elapsed time in milliseconds. Defaults to 5,000. */
+  /** Maximum elapsed time in milliseconds, at most 60,000. Unset by default. */
   timeLimitMs?: number;
 }
 

@@ -83,7 +83,9 @@ impl Interfaces {
         let report = emulation::run(binary, start, &parsed, None).expect("valid initial state");
         let expected = serde_json::to_value(report).expect("serializing execution report");
         let compare = |actual: &Value, interface: &str| {
-            if parsed.time_limit_ms > 0 && expected["reason"] == "time limit" {
+            if parsed.time_limit_ms.is_some_and(|limit| limit > 0)
+                && expected["reason"] == "time limit"
+            {
                 // The deadline can interrupt different instructions in separate processes.
                 for field in ["reason", "error", "heapBase", "heapSize", "stackPointer"] {
                     assert_eq!(

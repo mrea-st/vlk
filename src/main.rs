@@ -240,16 +240,11 @@ fn decompile_functions(
     signatures: Option<&Database>,
     json: bool,
 ) -> ExitCode {
-    use std::time::Duration;
-
     let mut status = ExitCode::SUCCESS;
     let results: Vec<_> = if addresses.len() <= 1 {
         addresses
             .iter()
-            .map(|&addr| {
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                binary.decompile(addr, signatures, Some(deadline))
-            })
+            .map(|&addr| binary.decompile(addr, signatures, None))
             .collect()
     } else {
         match binary.decompile_program(addresses, signatures, None) {
@@ -284,7 +279,9 @@ fn decompile_functions(
                 "code": code,
             })
         );
-    } else {
+    } else if !code.is_empty() {
+        // With every function failed there is no code to frame; the errors
+        // above say why.
         cli_output::print_code(binary, addr, title, &code, Language::C);
     }
     status

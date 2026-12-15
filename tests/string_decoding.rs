@@ -61,16 +61,15 @@ fn source_text_matches_native_execution() {
 }
 
 #[test]
-fn an_expired_scan_does_not_cache_a_miss() {
+fn an_expired_scan_fails_and_does_not_cache_a_miss() {
     let mut binary = Binary::open(&fixtures().join("x86_64.O0.elf")).unwrap();
     let address = binary.find("case_xor").unwrap().addr;
-    assert!(
-        binary
-            .decoded_strings_at(address, Some(std::time::Instant::now()))
-            .is_empty()
-    );
+    assert!(matches!(
+        binary.decoded_strings_at(address, Some(std::time::Instant::now())),
+        Err(vlk::error::Error::TimedOut)
+    ));
     assert_eq!(
-        binary.decoded_strings_at(address, None)[0].text,
+        binary.decoded_strings_at(address, None).unwrap()[0].text,
         "xor sample text"
     );
 }
@@ -83,7 +82,7 @@ fn architecture_and_optimization_matrix() {
             let mut binary = Binary::open(&path).unwrap();
             for &(name, expected) in CASES {
                 let address = binary.find(name).unwrap().addr;
-                let strings = binary.decoded_strings_at(address, None);
+                let strings = binary.decoded_strings_at(address, None).unwrap();
                 let found: Vec<_> = strings.iter().map(|s| s.text.as_str()).collect();
                 let wrong = found.iter().filter(|text| !expected.contains(text)).count();
                 let missed = expected.iter().filter(|text| !found.contains(text)).count();
@@ -137,16 +136,16 @@ fn architecture_and_optimization_matrix() {
             ] {
                 let address = binary.find(name).unwrap().addr;
                 assert!(
-                    binary.decoded_strings_at(address, None).is_empty(),
+                    binary.decoded_strings_at(address, None).unwrap().is_empty(),
                     "{architecture} {optimization} {name}"
                 );
             }
             if architecture == "x86_64" || architecture == "i386" {
                 let address = binary.find("changed_return").unwrap().addr;
-                assert!(binary.decoded_strings_at(address, None).is_empty());
+                assert!(binary.decoded_strings_at(address, None).unwrap().is_empty());
             }
             let address = binary.find("case_bulk").unwrap().addr;
-            let strings = binary.decoded_strings_at(address, None);
+            let strings = binary.decoded_strings_at(address, None).unwrap();
             assert_eq!(
                 strings.len(),
                 32,
@@ -166,7 +165,7 @@ fn architecture_and_optimization_matrix() {
             let shared = fixtures().join(format!("{architecture}.{optimization}.shared.elf"));
             let mut binary = Binary::open(&shared).unwrap();
             let address = binary.find("case_unknown_call").unwrap().addr;
-            assert!(binary.decoded_strings_at(address, None).is_empty());
+            assert!(binary.decoded_strings_at(address, None).unwrap().is_empty());
             let report = vlk::emulation::run(
                 &binary,
                 "case_unknown_call",
@@ -177,7 +176,7 @@ fn architecture_and_optimization_matrix() {
             assert_eq!(report.reason, "error");
             assert!(report.error.unwrap().contains("external_event"));
             let address = binary.find("case_heap").unwrap().addr;
-            let strings = binary.decoded_strings_at(address, None);
+            let strings = binary.decoded_strings_at(address, None).unwrap();
             assert_eq!(
                 strings.len(),
                 1,
@@ -375,7 +374,7 @@ fn custom_base64_alphabet_is_decoded() {
         .find("case_custom_base64")
         .expect("custom alphabet decoder")
         .addr;
-    let decoded = binary.decoded_strings_at(address, None);
+    let decoded = binary.decoded_strings_at(address, None).unwrap();
     assert!(
         decoded
             .iter()
@@ -523,7 +522,7 @@ fn pe_string_recovery_and_decoded_iocs() {
     let path = fixtures().join("windows.O0.exe");
     let mut binary = Binary::open(&path).expect("open PE fixture");
     let function = binary.find("case_url").expect("URL decoder").addr;
-    let decoded = binary.decoded_strings_at(function, None);
+    let decoded = binary.decoded_strings_at(function, None).unwrap();
     assert!(
         decoded
             .iter()
@@ -581,7 +580,7 @@ fn existing_fixture_findings_are_reviewable() {
         let Ok(mut binary) = Binary::open(&path) else {
             continue;
         };
-        for string in binary.decoded_strings(None) {
+        for string in binary.decoded_strings(None).unwrap() {
             findings.push(format!(
                 "{} {:#x} {:#x} {:?}",
                 path.strip_prefix(common::fixtures_dir()).unwrap().display(),
@@ -647,6 +646,7 @@ fn whole_binary_scan_reaches_functions_after_first_thousand() {
     assert!(
         binary
             .decoded_strings(None)
+            .unwrap()
             .iter()
             .any(|string| { string.function == address && string.text == "xor sample text" })
     );
