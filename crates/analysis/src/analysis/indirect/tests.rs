@@ -1253,3 +1253,82 @@ fn declared_calls_are_not_replaced_by_indirect_resolution() {
         }
     }
 }
+
+#[test]
+fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
+    // The range covers two blocks that both call. The first unwinds with the entry
+    // value of rbx and the second with 0x80, so the pad's call through rbx stays open.
+    let (program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
+    let call = || {
+        crate::lift::call(
+            vlk_types::types::CallKind::Invoke,
+            &program.image,
+            &|_| Default::default(),
+            Some(0x40),
+            0,
+        )
+    };
+    let ret = Stmt::Ret {
+        value: Expr::reg(0, 64),
+        at: None,
+    };
+    let mut blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![
+                call(),
+                Stmt::Br {
+                    target: Some(8),
+                    at: None,
+                },
+            ],
+        },
+        Block {
+            start: 8,
+            stmts: vec![
+                Stmt::Assign {
+                    dest: RegRef {
+                        index: 3,
+                        width: 64,
+                    },
+                    value: Expr::Const(0x80),
+                    at: None,
+                },
+                call(),
+                Stmt::Br {
+                    target: Some(24),
+                    at: None,
+                },
+            ],
+        },
+        Block {
+            start: 16,
+            stmts: vec![
+                crate::lift::call_through(
+                    vlk_types::types::CallKind::Invoke,
+                    &program.image,
+                    Expr::reg(3, 64),
+                ),
+                ret.clone(),
+            ],
+        },
+        Block {
+            start: 24,
+            stmts: vec![ret],
+        },
+    ];
+    let pads = vec![(16, vec![(0, 16)])];
+    resolve(&mut blocks, &pads, &program);
+    assert!(
+        matches!(
+            blocks[2].stmts[0],
+            Stmt::Call {
+                target: None,
+                through: Some(_),
+                ..
+            }
+        ),
+        "{:?}",
+        blocks[2].stmts[0]
+    );
+}

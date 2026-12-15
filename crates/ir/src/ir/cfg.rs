@@ -53,7 +53,7 @@ pub struct BlockSuccessors {
 }
 
 impl BlockSuccessors {
-    fn merged(self) -> Vec<usize> {
+    pub fn merged(self) -> Vec<usize> {
         let mut out = self.normal;
         for next in self.exceptional {
             if !out.contains(&next) {

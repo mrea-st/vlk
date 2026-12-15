@@ -426,12 +426,16 @@ impl Tracker<'_> {
         }
     }
 
-    /// A block ending in a call that unwinds into a landing pad also flows there.
+    /// A block with a call that unwinds into a landing pad also flows there.
     fn solve(&self, blocks: &[Block], pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<Option<State>> {
         let mut entry: Vec<Option<State>> = vec![None; blocks.len()];
         if blocks.is_empty() {
             return entry;
         }
+        let successors: Vec<Vec<usize>> = vlk_ir::ir::cfg::all_edges(blocks, pads)
+            .into_iter()
+            .map(vlk_ir::ir::cfg::BlockSuccessors::merged)
+            .collect();
         entry[0] = Some(State::entry());
         let mut pending = vec![0];
         // Blocks only an exception or an unresolved jump reaches start
@@ -443,7 +447,7 @@ impl Tracker<'_> {
                 for (position, stmt) in blocks[index].stmts.iter().enumerate() {
                     self.step(&mut state, stmt, (index as u32, position as u32));
                 }
-                for next in successors(blocks, pads, index) {
+                for &next in &successors[index] {
                     let merged = match &entry[next] {
                         Some(old) => old.meet(&state, next as u32),
                         None => state.clone(),
@@ -465,23 +469,6 @@ impl Tracker<'_> {
             pending.push(index);
         }
     }
-}
-
-fn successors(blocks: &[Block], pads: &[(u64, Vec<(u64, u64)>)], index: usize) -> Vec<usize> {
-    let mut out = vlk_ir::ir::cfg::block_successors(blocks, index);
-    let start = blocks[index].start;
-    let end = blocks.get(index + 1).map_or(u64::MAX, |next| next.start);
-    for (pad, sites) in pads {
-        if sites
-            .iter()
-            .any(|(from, to)| start < *to && *to <= end && *from < end)
-            && let Some(position) = blocks.iter().position(|block| block.start == *pad)
-            && !out.contains(&position)
-        {
-            out.push(position);
-        }
-    }
-    out
 }
 
 /// Constant indirect destinations proved from statements in the same block.
