@@ -115,6 +115,32 @@ fn summary_body_without_exceptions_keeps_the_shared_lift() {
     let second = super::body(&program, 0, &summaries).expect("second body");
     assert!(Arc::ptr_eq(&first, &second));
 }
+#[test]
+fn summary_bodies_with_jump_tables_are_kept_while_their_lifts_are() {
+    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/switch_jumptable_x64.o");
+    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
+    let summaries = |_| Summary::default();
+    let (addr, first) = program
+        .image
+        .functions
+        .keys()
+        .find_map(|&addr| {
+            let blocks = super::body(&program, addr, &summaries)?;
+            blocks
+                .iter()
+                .any(|block| matches!(block.stmts.last(), Some(vlk_ir::ir::Stmt::Switch { .. })))
+                .then_some((addr, blocks))
+        })
+        .expect("a function with a jump table");
+    let again = super::body(&program, addr, &summaries).expect("kept body");
+    assert!(Arc::ptr_eq(&first, &again));
+    program.lifts.clear();
+    let relifted = super::body(&program, addr, &summaries).expect("body lifted again");
+    assert!(!Arc::ptr_eq(&first, &relifted));
+    assert_eq!(format!("{first:?}"), format!("{relifted:?}"));
+}
+
 /// Parameter kinds left until asked are those settled with the summaries.
 #[test]
 fn summaries_prepared_together_are_those_asked_for_one_by_one() {

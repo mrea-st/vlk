@@ -1,7 +1,7 @@
 pub mod pairs32;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use vlk_base::error::LiftError;
 use vlk_ir::ir::Block;
@@ -70,7 +70,10 @@ type Lifted = Result<Arc<Vec<Block>>, LiftError>;
 /// Lifting reads nothing else that changes, so a lift whose callees all still answer
 /// the same is the lift made again.
 #[derive(Debug, Default)]
-pub struct Lifts(Mutex<FxHashMap<LiftKey, Vec<Arc<CachedLift>>>>);
+pub struct Lifts {
+    kept: Mutex<FxHashMap<LiftKey, Vec<Arc<CachedLift>>>>,
+    bodies: Mutex<FxHashMap<u64, Arc<Body>>>,
+}
 
 type LiftKey = (u64, u64, Vec<u64>);
 
@@ -79,6 +82,15 @@ struct CachedLift {
     answers: Vec<(u64, Summary)>,
     without_summaries: bool,
     blocks: Lifted,
+}
+
+/// A function's blocks with its jump tables applied, and the lifts they
+/// were found from, each with the block starts it was asked for. The same
+/// lifts give the same blocks.
+#[derive(Debug)]
+pub struct Body {
+    pub lifts: Vec<(FxHashSet<u64>, Weak<Vec<Block>>)>,
+    pub blocks: Arc<Vec<Block>>,
 }
 
 /// A lift without callee summaries is kept alongside the recent ones made
@@ -103,7 +115,7 @@ impl Lifts {
         same: impl Fn(u64, Summary) -> bool,
     ) -> Option<Lifted> {
         let kept = self
-            .0
+            .kept
             .lock()
             .expect("lifts lock")
             .get(&key(addr, size, targets))
@@ -129,7 +141,7 @@ impl Lifts {
         without_summaries: bool,
         blocks: Lifted,
     ) -> Lifted {
-        let mut lifts = self.0.lock().expect("lifts lock");
+        let mut lifts = self.kept.lock().expect("lifts lock");
         let kept = lifts.entry(key(addr, size, targets)).or_default();
         if let Some(lift) = kept.iter().find(|lift| lift.answers == answers) {
             return lift.blocks.clone();
@@ -152,29 +164,43 @@ impl Lifts {
     /// Drops the lifts of one function made with callee summaries. What
     /// asks for one again lifts again.
     pub fn forget_summarized(&self, addr: u64, size: u64, targets: &FxHashSet<u64>) {
-        let mut lifts = self.0.lock().expect("lifts lock");
+        let mut lifts = self.kept.lock().expect("lifts lock");
         if let Some(kept) = lifts.get_mut(&key(addr, size, targets)) {
             kept.retain(|lift| lift.without_summaries);
         }
+        self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
     pub fn forget(&self, addr: u64, size: u64, targets: &FxHashSet<u64>) {
-        self.0
+        self.kept
             .lock()
             .expect("lifts lock")
             .remove(&key(addr, size, targets));
+        self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
     pub fn clear(&self) {
-        self.0.lock().expect("lifts lock").clear();
+        self.kept.lock().expect("lifts lock").clear();
+        self.bodies.lock().expect("bodies lock").clear();
     }
 
     pub fn locked(&self) -> bool {
-        self.0.try_lock().is_err()
+        self.kept.try_lock().is_err()
+    }
+
+    pub fn body(&self, addr: u64) -> Option<Arc<Body>> {
+        self.bodies.lock().expect("bodies lock").get(&addr).cloned()
+    }
+
+    pub fn keep_body(&self, addr: u64, body: Body) {
+        self.bodies
+            .lock()
+            .expect("bodies lock")
+            .insert(addr, Arc::new(body));
     }
 
     pub fn most_kept(&self) -> usize {
-        let lifts = self.0.lock().expect("lifts lock");
+        let lifts = self.kept.lock().expect("lifts lock");
         lifts.values().map(Vec::len).max().unwrap_or(0)
     }
 }

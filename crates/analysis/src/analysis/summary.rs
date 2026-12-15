@@ -469,20 +469,41 @@ pub(super) fn body(
     let Some((size, mut starts)) = lifted_as(image, addr) else {
         return None;
     };
-    let blocks = if starts.is_empty() {
-        lift_shared(program, addr, size, summaries).ok()
-    } else {
-        crate::lift::lift_shared_with_targets(program, addr, size, &starts, summaries).ok()
-    }?;
+    let lift = |starts: &FxHashSet<u64>| {
+        if starts.is_empty() {
+            lift_shared(program, addr, size, summaries).ok()
+        } else {
+            crate::lift::lift_shared_with_targets(program, addr, size, starts, summaries).ok()
+        }
+    };
+    let blocks = lift(&starts)?;
     if !blocks
         .iter()
         .any(|block| matches!(block.stmts.last(), Some(Stmt::BrIndirect { .. })))
     {
         return Some(blocks);
     }
+    if let Some(kept) = program.lifts.body(addr)
+        && kept.lifts[0].0 == starts
+        && kept
+            .lifts
+            .iter()
+            .enumerate()
+            .all(|(step, (starts, lifted))| {
+                let current = if step == 0 {
+                    Some(blocks.clone())
+                } else {
+                    lift(starts)
+                };
+                current.is_some_and(|current| std::ptr::eq(Arc::as_ptr(&current), lifted.as_ptr()))
+            })
+    {
+        return Some(kept.blocks.clone());
+    }
     // The blocks a jump table reaches read what the function reads too, as
     // its full lift finds them.
     let extent = addr..addr.saturating_add(size);
+    let mut lifts = vec![(starts.clone(), Arc::downgrade(&blocks))];
     let mut blocks = blocks.as_ref().clone();
     let mut tables = super::lifted::recover_tables(program, &mut blocks, extent.clone());
     for _ in 0..4 {
@@ -494,14 +515,21 @@ pub(super) fn body(
             break;
         }
         starts.extend(found);
-        blocks = crate::lift::lift_shared_with_targets(program, addr, size, &starts, summaries)
-            .ok()?
-            .as_ref()
-            .clone();
+        let lifted = lift(&starts)?;
+        lifts.push((starts.clone(), Arc::downgrade(&lifted)));
+        blocks = lifted.as_ref().clone();
         tables = super::lifted::recover_tables(program, &mut blocks, extent.clone());
     }
     super::jump_table::apply(&mut blocks, &tables);
-    Some(Arc::new(blocks))
+    let blocks = Arc::new(blocks);
+    program.lifts.keep_body(
+        addr,
+        vlk_program::program::Body {
+            lifts,
+            blocks: blocks.clone(),
+        },
+    );
+    Some(blocks)
 }
 
 fn lifted_as(image: &Image, addr: u64) -> Option<(u64, FxHashSet<u64>)> {
