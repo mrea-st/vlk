@@ -1,4 +1,5 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -249,11 +250,95 @@ fn placed_parameters(ir: &crate::ir::FunctionIr) -> Option<Placed> {
     })
 }
 
-/// The definitions of the functions rendered as one program: the
-/// parameters each declares, and the analyses already made for rendering.
-struct Definitions {
-    parameters: FxHashMap<u64, Placed>,
-    prepared: Mutex<FxHashMap<u64, Analysis>>,
+/// The code of one function, with its shared analysis where the request
+/// keeps it.
+type Rendered = Result<(String, Option<Analysis>)>;
+
+/// What every function of one request renders with.
+struct Request<'a> {
+    originals: &'a Mutex<Held>,
+    overrides: &'a std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
+    identified: &'a FxHashMap<u64, String>,
+    deadline: Option<Instant>,
+    /// Whether the request keeps its analyses for later requests.
+    kept: bool,
+}
+
+/// The functions that `ir` calls directly with known arguments.
+fn calls(ir: &crate::ir::FunctionIr) -> impl Iterator<Item = u64> + '_ {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            crate::ir::Stmt::Call {
+                target: Some(target),
+                through: None,
+                args: Some(_),
+                ..
+            } => Some(*target),
+            _ => None,
+        })
+}
+
+/// The definitions of a program placed so far, and the functions waiting
+/// to be rendered until the definitions they call are placed.
+struct Pending<T> {
+    /// The parameters of each function analysed so far, or None for one
+    /// whose calls do not pass what its definition declares.
+    placed: FxHashMap<u64, Option<Placed>>,
+    /// Each waiting function by its position in the request, with how
+    /// many of its callees are not placed yet.
+    parked: FxHashMap<usize, (T, usize)>,
+    /// The positions waiting for each callee.
+    waiting: FxHashMap<u64, Vec<usize>>,
+}
+
+impl<T> Default for Pending<T> {
+    fn default() -> Self {
+        Self {
+            placed: FxHashMap::default(),
+            parked: FxHashMap::default(),
+            waiting: FxHashMap::default(),
+        }
+    }
+}
+
+impl<T> Pending<T> {
+    /// Places `addr`, analysed for `position` as `item`, which calls
+    /// `callees`, and returns the functions now ready to render.
+    fn place(
+        &mut self,
+        addr: u64,
+        placed: Option<Placed>,
+        position: usize,
+        item: Option<T>,
+        callees: &[u64],
+    ) -> Vec<(usize, T)> {
+        self.placed.entry(addr).or_insert(placed);
+        let mut ready = Vec::new();
+        for waiter in self.waiting.remove(&addr).unwrap_or_default() {
+            let (_, missing) = self.parked.get_mut(&waiter).expect("parked");
+            *missing -= 1;
+            if *missing == 0 {
+                ready.push((waiter, self.parked.remove(&waiter).expect("parked").0));
+            }
+        }
+        if let Some(item) = item {
+            let mut missing = 0;
+            for &callee in callees {
+                if !self.placed.contains_key(&callee) {
+                    self.waiting.entry(callee).or_default().push(position);
+                    missing += 1;
+                }
+            }
+            if missing == 0 {
+                ready.push((position, item));
+            } else {
+                self.parked.insert(position, (item, missing));
+            }
+        }
+        ready
+    }
 }
 
 /// Types the calls `analysis` makes to the definitions of `parameters`.
@@ -509,35 +594,37 @@ impl Binary {
                 )
             }),
         });
-        let program = if program {
-            match self.definitions(addresses, &originals, deadline) {
-                Ok(definitions) => Some(definitions),
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
-        };
-        let finished = std::sync::atomic::AtomicUsize::new(0);
-        let results = crate::parallel::map(addresses, |&addr| {
-            if finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % LIFTS_DROPPED_EVERY
-                == LIFTS_DROPPED_EVERY - 1
-            {
-                self.program.lifts.clear();
-            }
-            let result = self.render_one(
-                addr,
-                &originals,
-                &overrides,
-                &identified,
-                program.as_ref(),
+        let results = {
+            let request = Request {
+                kept: originals
+                    .lock()
+                    .expect("analysis cache lock")
+                    .wanted
+                    .is_none(),
+                originals: &originals,
+                overrides: &overrides,
+                identified: &identified,
                 deadline,
-            );
-            originals
-                .lock()
-                .expect("analysis cache lock")
-                .rendered(self.program.image.code_address(addr));
-            result
-        });
+            };
+            if program {
+                match self.render_program(addresses, &request) {
+                    Ok(results) => results,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                let finished = AtomicUsize::new(0);
+                crate::parallel::map(addresses, |&addr| {
+                    self.drop_lifts(&finished);
+                    let addr = self.program.image.code_address(addr);
+                    let result = self.render_one(addr, &request);
+                    originals
+                        .lock()
+                        .expect("analysis cache lock")
+                        .rendered(addr);
+                    result
+                })
+            }
+        };
         let mut originals = originals
             .into_inner()
             .expect("analysis cache lock")
@@ -568,61 +655,117 @@ impl Binary {
         Ok(output)
     }
 
-    /// The parameters each function of `addresses` declares as its
-    /// definition prints them, for the calls between them, with the shared
-    /// analyses made for that where a request keeps its analyses; a larger
-    /// one analyses each function again to render it.
-    fn definitions(
-        &self,
-        addresses: &[u64],
-        originals: &Mutex<Held>,
-        deadline: Option<Instant>,
-    ) -> Result<Definitions> {
+    /// Renders `addresses` as one program: each function once the
+    /// definitions it calls are placed, so that its calls pass their
+    /// arguments as those definitions declare their parameters. Each
+    /// analysis goes once its function is rendered, so that a large
+    /// request holds only those of the functions still waiting for callees.
+    fn render_program(&self, addresses: &[u64], request: &Request<'_>) -> Result<Vec<Rendered>> {
         let image = &self.program.image;
-        let prepared = Mutex::new(FxHashMap::default());
-        if image.go {
-            return Ok(Definitions {
-                parameters: FxHashMap::default(),
-                prepared,
-            });
-        }
-        let kept = addresses.len() <= KEPT_ANALYSES;
-        let placed =
-            crate::parallel::map(addresses, |&addr| {
-                let addr = image.code_address(addr);
-                if image.functions.get(&addr).is_none_or(|function| {
-                    function.sources.contains(&crate::loader::NameSource::Plt)
-                }) {
-                    return Ok(None);
-                }
-                let (analysis, fresh) = match self.shared_one(addr, originals, deadline) {
-                    Ok(shared) => shared,
-                    Err(Error::Lift { .. }) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
-                let placed = placed_parameters(&analysis.ir);
-                if kept && fresh {
-                    prepared
-                        .lock()
-                        .expect("analysis cache lock")
-                        .insert(addr, analysis.into_owned());
-                }
-                Ok(placed.map(|placed| (addr, placed)))
-            });
-        let mut definitions = FxHashMap::default();
-        for result in placed {
-            match result {
-                Ok(Some((addr, placed))) => {
-                    definitions.insert(addr, placed);
-                }
-                Ok(None) => {}
-                Err(error) => return Err(error),
+        let code: Vec<u64> = addresses
+            .iter()
+            .map(|&addr| image.code_address(addr))
+            .collect();
+        // The requested functions whose definitions may declare how their
+        // calls pass arguments; a call to a linkage stub waits for nothing.
+        let defined: FxHashSet<u64> = code
+            .iter()
+            .copied()
+            .filter(|addr| {
+                !image.go
+                    && image.functions.get(addr).is_some_and(|function| {
+                        !function.sources.contains(&crate::loader::NameSource::Plt)
+                    })
+            })
+            .collect();
+        let finished = AtomicUsize::new(0);
+        let pending = Mutex::new(Pending::default());
+        let results: Mutex<Vec<Option<Rendered>>> =
+            Mutex::new((0..code.len()).map(|_| None).collect());
+        let failed = Mutex::new(None);
+        let finish = |position: usize, result| {
+            results.lock().expect("results lock")[position] = Some(result);
+            request
+                .originals
+                .lock()
+                .expect("analysis cache lock")
+                .rendered(code[position]);
+        };
+        let positions: Vec<usize> = (0..code.len()).collect();
+        crate::parallel::map(&positions, |&position| {
+            let addr = code[position];
+            if failed.lock().expect("failure lock").is_some() {
+                return;
             }
+            self.drop_lifts(&finished);
+            let shared = if image.functions.contains_key(&addr) {
+                self.shared_one(addr, request.originals, request.deadline)
+            } else {
+                Err(Error::NoFunctionAt(addr))
+            };
+            let (placed, item, callees) = match shared {
+                Ok((analysis, fresh)) => {
+                    let placed = defined
+                        .contains(&addr)
+                        .then(|| placed_parameters(&analysis.ir))
+                        .flatten();
+                    let callees = calls(&analysis.ir)
+                        .filter(|target| defined.contains(target))
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    (placed, Some((analysis, fresh)), callees)
+                }
+                Err(error @ (Error::Lift { .. } | Error::NoFunctionAt(_))) => {
+                    finish(position, Err(error));
+                    (None, None, Vec::new())
+                }
+                Err(error) => {
+                    *failed.lock().expect("failure lock") = Some(error);
+                    return;
+                }
+            };
+            let ready = pending.lock().expect("pending lock").place(
+                addr,
+                placed,
+                position,
+                item.map(|(analysis, fresh)| (analysis, fresh, callees.clone())),
+                &callees,
+            );
+            for (position, (analysis, fresh, callees)) in ready {
+                let parameters: FxHashMap<u64, Placed> = {
+                    let pending = pending.lock().expect("pending lock");
+                    callees
+                        .iter()
+                        .filter_map(|callee| {
+                            pending.placed[callee]
+                                .clone()
+                                .map(|placed| (*callee, placed))
+                        })
+                        .collect()
+                };
+                let addr = code[position];
+                let rendered =
+                    self.render_shared(addr, analysis, fresh, Some(&parameters), request);
+                finish(position, rendered);
+            }
+        });
+        if let Some(error) = failed.into_inner().expect("failure lock") {
+            return Err(error);
         }
-        Ok(Definitions {
-            parameters: definitions,
-            prepared,
-        })
+        Ok(results
+            .into_inner()
+            .expect("results lock")
+            .into_iter()
+            .map(|result| result.expect("every function is rendered"))
+            .collect())
+    }
+
+    fn drop_lifts(&self, finished: &AtomicUsize) {
+        if finished.fetch_add(1, Ordering::Relaxed) % LIFTS_DROPPED_EVERY == LIFTS_DROPPED_EVERY - 1
+        {
+            self.program.lifts.clear();
+        }
     }
 
     /// The analysis of `addr` after it shared what it shares with the
@@ -664,60 +807,48 @@ impl Binary {
         }
     }
 
-    fn render_one(
+    fn render_one(&self, addr: u64, request: &Request<'_>) -> Rendered {
+        match self.shared_one(addr, request.originals, request.deadline) {
+            Ok((analysis, fresh)) => self.render_shared(addr, analysis, fresh, None, request),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Renders the shared analysis of `addr`, with its calls to the
+    /// definitions of `parameters` passing what those declare, and gives
+    /// the analysis back where the request keeps it.
+    fn render_shared(
         &self,
         addr: u64,
-        originals: &Mutex<Held>,
-        overrides: &std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
-        identified: &FxHashMap<u64, String>,
-        program: Option<&Definitions>,
-        deadline: Option<Instant>,
-    ) -> Result<(String, Option<Analysis>)> {
-        let addr = self.program.image.code_address(addr);
-        // Only a request too large to keep its analyses lists those to drop.
-        let kept = originals
-            .lock()
-            .expect("analysis cache lock")
-            .wanted
-            .is_none();
+        analysis: std::borrow::Cow<'_, Analysis>,
+        fresh: bool,
+        parameters: Option<&FxHashMap<u64, Placed>>,
+        request: &Request<'_>,
+    ) -> Rendered {
         let decoded_strings = if self.string_decoding {
             match self.decoded_strings.get(&addr) {
                 Some(strings) => strings.clone(),
-                None => crate::string_decoding::recover(&self.program, addr, deadline)
+                None => crate::string_decoding::recover(&self.program, addr, request.deadline)
                     .unwrap_or_default(),
             }
         } else {
             Vec::new()
         };
-        let prepared = program.and_then(|program| {
-            program
-                .prepared
-                .lock()
-                .expect("analysis cache lock")
-                .remove(&addr)
-        });
-        let (analysis, fresh) = match prepared {
-            Some(analysis) => (std::borrow::Cow::Owned(analysis), true),
-            None => match self.shared_one(addr, originals, deadline) {
-                Ok(shared) => shared,
-                Err(error) => return Err(error),
-            },
-        };
-        let typed = program.map(|program| {
+        let typed = parameters.map(|parameters| {
             let mut typed = analysis.as_ref().clone();
-            apply_parameters(&mut typed, &program.parameters);
+            apply_parameters(&mut typed, parameters);
             typed
         });
         match self.render_analysis(
             typed.as_ref().unwrap_or(&analysis),
-            overrides,
-            identified.get(&addr).map(String::as_str),
+            request.overrides,
+            request.identified.get(&addr).map(String::as_str),
             &decoded_strings,
-            deadline,
+            request.deadline,
         ) {
             Ok(rendered) => Ok((
                 rendered.code,
-                (kept && fresh).then(|| analysis.into_owned()),
+                (request.kept && fresh).then(|| analysis.into_owned()),
             )),
             Err(error) => Err(error),
         }
@@ -813,5 +944,22 @@ mod tests {
         };
         held.rendered(1);
         assert!(held.keeps(1) && left(&held) == [1]);
+    }
+
+    #[test]
+    fn a_function_waits_until_the_definitions_it_calls_are_placed() {
+        let mut pending = Pending::<&str>::default();
+        // 1 calls 2, 3 and itself.
+        assert!(
+            pending
+                .place(1, None, 0, Some("one"), &[1, 2, 3])
+                .is_empty()
+        );
+        // 2 calls nothing; 4 calls 2, which is placed.
+        assert_eq!(pending.place(2, None, 1, Some("two"), &[]), [(1, "two")]);
+        assert_eq!(pending.place(4, None, 3, Some("four"), &[2]), [(3, "four")]);
+        // 3 did not analyse; 1 may render now.
+        assert_eq!(pending.place(3, None, 2, None, &[]), [(0, "one")]);
+        assert!(pending.parked.is_empty() && pending.waiting.is_empty());
     }
 }
