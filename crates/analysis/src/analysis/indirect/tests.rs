@@ -1332,3 +1332,49 @@ fn every_call_block_of_a_protected_range_flows_into_its_landing_pad() {
         blocks[2].stmts[0]
     );
 }
+
+#[test]
+fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
+    // Two functions, then a C++ table (offset to top, type information, two slots)
+    // and a trait-object table (drop, size, alignment, one method), in 4-byte words.
+    let mut code = vec![0xc3; 0x40];
+    for word in [0u32, 0, 0x10, 0x20, 0x10, 8, 4, 0x20] {
+        code.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut program = vlk_program::program::Program::new(Image::from_code(Isa::I386, 0, code));
+    program.image.sections[0].size = 0x40;
+    program.image.sections.push(Section {
+        name: ".rodata".to_owned(),
+        vaddr: 0x1000,
+        size: 0x20,
+        file_offset: Some(0x40),
+        file_size: 0x20,
+        executable: false,
+        loaded: true,
+        read_only: true,
+    });
+    for addr in [0x10, 0x20] {
+        program.image.functions.insert(
+            addr,
+            Function {
+                addr,
+                size: Some(1),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            },
+        );
+    }
+    program
+        .image
+        .data_symbols
+        .insert(0x1000, "_ZTV5Shape".into());
+    assert!(vtables(&program).contains(&0x1008));
+    assert_eq!(slot_functions(&program, 1), vec![0x20]);
+    let virtual_slot = via(&program, Some((0x1008, 4)));
+    assert_eq!((virtual_slot.table, virtual_slot.slot), (Table::Vtable, 1));
+    let method = via(&program, Some((0x1010, 12)));
+    assert_eq!((method.table, method.slot), (Table::TraitObject, 0));
+}

@@ -403,9 +403,10 @@ impl Tracker<'_> {
                     && object != Value::Unknown
                     && let Some(table) = installed_table(self.program, *target)
                 {
+                    let width = vlk_arch::arch::pointer_bytes(self.program.image.isa);
                     state
                         .memory
-                        .insert((object.key(), 8), Value::Const(table, None));
+                        .insert((object.key(), width), Value::Const(table, None));
                 }
             }
             Stmt::Unsupported { writes, .. } => {
@@ -521,6 +522,11 @@ fn read_only_word(image: &Image, addr: u64) -> Option<u64> {
     }
 }
 
+/// The size of the words of the virtual, interface and trait-object tables.
+fn pointer_bytes(image: &Image) -> u64 {
+    u64::from(vlk_arch::arch::pointer_bytes(image.isa))
+}
+
 fn is_code(image: &Image, word: Option<u64>) -> bool {
     word.is_some_and(|word| image.functions.contains_key(&word))
 }
@@ -531,11 +537,12 @@ fn is_code(image: &Image, word: Option<u64>) -> bool {
 fn vtables(program: &Program) -> &BTreeSet<u64> {
     let image = &program.image;
     image.vtables.get_or_init(|| {
+        let w = pointer_bytes(image);
         let mut found: BTreeSet<u64> = image
             .data_symbols
             .iter()
             .filter(|(_, name)| name.trim_start_matches('_').starts_with("ZTV"))
-            .filter_map(|(addr, _)| addr.checked_add(16))
+            .filter_map(|(addr, _)| addr.checked_add(2 * w))
             .filter(|point| read_only_word(image, *point).is_some())
             .collect();
         for class in image.classes() {
@@ -549,9 +556,12 @@ fn vtables(program: &Program) -> &BTreeSet<u64> {
                 .get_or_init(|| super::jump_table::referenced_addresses(image));
             found.extend(addressed.iter().copied().filter(|point| {
                 let word = |offset: u64| read_only_word(image, point.wrapping_sub(offset));
+                let shift = 64 - 8 * w;
                 is_code(image, read_only_word(image, *point))
-                    && word(16).is_some_and(|top| (-0x1_0000..=0).contains(&(top as i64)))
-                    && word(8).is_some_and(|info| {
+                    && word(2 * w).is_some_and(|top| {
+                        (-0x1_0000..=0).contains(&(((top << shift) as i64) >> shift))
+                    })
+                    && word(w).is_some_and(|info| {
                         info == 0 || image.section_at(info).is_some_and(|s| !s.executable)
                     })
             }));
@@ -564,15 +574,16 @@ fn vtables(program: &Program) -> &BTreeSet<u64> {
 /// it.
 fn slot_functions(program: &Program, slot: u64) -> Vec<u64> {
     let image = &program.image;
+    let w = pointer_bytes(image);
     let mut found: Vec<u64> = vtables(program)
         .iter()
         .filter(|point| {
             (0..slot).all(|earlier| {
-                read_only_word(image, *point + 8 * earlier)
+                read_only_word(image, *point + w * earlier)
                     .is_some_and(|word| word == 0 || image.functions.contains_key(&word))
             })
         })
-        .filter_map(|point| read_only_word(image, point + 8 * slot))
+        .filter_map(|point| read_only_word(image, point + w * slot))
         .filter(|word| image.functions.contains_key(word))
         .collect();
     found.sort_unstable();
@@ -596,23 +607,26 @@ fn via(program: &Program, from: Option<(u64, u64)>) -> Via {
     let data = |word: Option<u64>| {
         word.is_some_and(|word| image.section_at(word).is_some_and(|s| !s.executable))
     };
-    if vtables(program).contains(&table) && offset % 8 == 0 {
-        return make(Table::Vtable, offset / 8);
+    let w = pointer_bytes(image);
+    if vtables(program).contains(&table) && offset % w == 0 {
+        return make(Table::Vtable, offset / w);
     }
-    let method = offset >= 0x18 && offset % 8 == 0;
+    // Go's interface table and Rust's trait-object table start with three words:
+    // the interface and type, then the hash; the drop function, size and alignment.
+    let method = offset >= 3 * w && offset % w == 0;
     if image.go {
         if offset == 0 {
             return make(Table::FuncValue, 0);
         }
-        if method && data(word(0)) && data(word(8)) {
-            return make(Table::Itab, (offset - 0x18) / 8);
+        if method && data(word(0)) && data(word(w)) {
+            return make(Table::Itab, (offset - 3 * w) / w);
         }
     } else if method
         && word(0).is_some_and(|drop| drop == 0 || image.functions.contains_key(&drop))
-        && word(8).is_some_and(|size| size < 1 << 32 && !image.functions.contains_key(&size))
-        && word(16).is_some_and(|align| align.is_power_of_two() && align <= 1 << 16)
+        && word(w).is_some_and(|size| size < 1 << 32 && !image.functions.contains_key(&size))
+        && word(2 * w).is_some_and(|align| align.is_power_of_two() && align <= 1 << 16)
     {
-        return make(Table::TraitObject, (offset - 0x18) / 8);
+        return make(Table::TraitObject, (offset - 3 * w) / w);
     }
     make(Table::Pointer, table.wrapping_add(offset))
 }
@@ -666,7 +680,10 @@ fn find_installed_table(program: &Program, addr: u64) -> Option<u64> {
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
             if let Stmt::Ret { .. } = stmt {
-                let left = state.memory.get(&(Value::Sym(Base::Entry(first), 0), 8));
+                let left = state.memory.get(&(
+                    Value::Sym(Base::Entry(first), 0),
+                    vlk_arch::arch::pointer_bytes(image.isa),
+                ));
                 match (left, table) {
                     (Some(Value::Const(left, _)), None)
                         if tracker.durable(&Value::Const(*left, None)) =>
@@ -1037,10 +1054,11 @@ fn decide(
             let Some(Value::Sym(table @ Base::Def(..), offset)) = loaded.get(&name).copied() else {
                 return None;
             };
-            if offset % 8 != 0 || !matches!(loaded.get(&table), Some(Value::Sym(_, 0))) {
+            let w = pointer_bytes(image);
+            if offset % w != 0 || !matches!(loaded.get(&table), Some(Value::Sym(_, 0))) {
                 return None;
             }
-            let slot = offset / 8;
+            let slot = offset / w;
             let mut candidates = slot_functions(program, slot);
             // The handler a pure virtual slot holds does not return.
             let returns = |candidate: &u64| !super::summary(program, *candidate).noreturn;
