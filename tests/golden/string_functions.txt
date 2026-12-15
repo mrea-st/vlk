@@ -10,7 +10,7 @@ x86_64.clang.O2 string_copy: []; 15 lines
 x86_64.clang.O2 short_compare: []; 29 lines
 x86_64.clang.O2 short_string_compare: []; 35 lines
 x86_64.clang.O2 word_length: []; 21 lines
-x86_64.clang.O2 vector_compare: []; 278 lines
+x86_64.clang.O2 vector_compare: []; 279 lines
 x86_64.clang.O2 vector_length: []; 100 lines
 x86_64.clang.O2 length_plus_one: []; 14 lines
 x86_64.clang.O2 bounded_off_by_one: []; 21 lines
@@ -44,7 +44,7 @@ x86_64.clang.O3 string_copy: []; 15 lines
 x86_64.clang.O3 short_compare: []; 29 lines
 x86_64.clang.O3 short_string_compare: []; 35 lines
 x86_64.clang.O3 word_length: []; 21 lines
-x86_64.clang.O3 vector_compare: []; 278 lines
+x86_64.clang.O3 vector_compare: []; 279 lines
 x86_64.clang.O3 vector_length: []; 100 lines
 x86_64.clang.O3 length_plus_one: []; 14 lines
 x86_64.clang.O3 bounded_off_by_one: []; 21 lines
@@ -78,7 +78,7 @@ x86_64.gcc.O2 string_copy: []; 15 lines
 x86_64.gcc.O2 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
 x86_64.gcc.O2 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
 x86_64.gcc.O2 word_length: []; 24 lines
-x86_64.gcc.O2 vector_compare: []; 58 lines
+x86_64.gcc.O2 vector_compare: []; 60 lines
 x86_64.gcc.O2 vector_length: []; 34 lines
 x86_64.gcc.O2 length_plus_one: []; 17 lines
 x86_64.gcc.O2 bounded_off_by_one: []; 21 lines
@@ -146,7 +146,7 @@ aarch64.clang.O2 string_copy: []; 15 lines
 aarch64.clang.O2 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
 aarch64.clang.O2 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
 aarch64.clang.O2 word_length: []; 22 lines
-aarch64.clang.O2 vector_compare: []; 196 lines
+aarch64.clang.O2 vector_compare: []; 197 lines
 aarch64.clang.O2 vector_length: []; 99 lines
 aarch64.clang.O2 length_plus_one: []; 14 lines
 aarch64.clang.O2 bounded_off_by_one: []; 21 lines
@@ -180,7 +180,7 @@ aarch64.clang.O3 string_copy: []; 15 lines
 aarch64.clang.O3 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
 aarch64.clang.O3 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
 aarch64.clang.O3 word_length: []; 22 lines
-aarch64.clang.O3 vector_compare: []; 196 lines
+aarch64.clang.O3 vector_compare: []; 197 lines
 aarch64.clang.O3 vector_length: []; 99 lines
 aarch64.clang.O3 length_plus_one: []; 14 lines
 aarch64.clang.O3 bounded_off_by_one: []; 21 lines
@@ -214,7 +214,7 @@ aarch64.gcc.O2 string_copy: []; 15 lines
 aarch64.gcc.O2 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
 aarch64.gcc.O2 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
 aarch64.gcc.O2 word_length: []; 25 lines
-aarch64.gcc.O2 vector_compare: []; 63 lines
+aarch64.gcc.O2 vector_compare: []; 65 lines
 aarch64.gcc.O2 vector_length: []; 36 lines
 aarch64.gcc.O2 length_plus_one: []; 17 lines
 aarch64.gcc.O2 bounded_off_by_one: []; 21 lines

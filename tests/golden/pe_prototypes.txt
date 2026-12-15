@@ -506,6 +506,26 @@ metrics/struct_arrays.win64.O2.debug.dll: imports 0/0
   calls 0/0, lift failures 0
 metrics/struct_arrays.win64.O2.stripped.dll: imports 0/0
   calls 0/0, lift failures 0
+metrics/struct_calls.win64.O0.debug.dll: imports 0/0
+  calls 0/3, lift failures 0
+  0x1800010d0:1: unknown
+  0x1800010d0:6: unknown
+  0x1800011a0:6: unknown
+metrics/struct_calls.win64.O0.stripped.dll: imports 0/0
+  calls 0/3, lift failures 0
+  0x1800010d0:1: unknown
+  0x1800010d0:6: unknown
+  0x1800011a0:6: unknown
+metrics/struct_calls.win64.O2.debug.dll: imports 0/0
+  calls 0/3, lift failures 0
+  0x180001070:1: unknown
+  0x180001070:6: unknown
+  0x1800010e0:6: unknown
+metrics/struct_calls.win64.O2.stripped.dll: imports 0/0
+  calls 0/3, lift failures 0
+  0x180001070:1: unknown
+  0x180001070:6: unknown
+  0x1800010e0:6: unknown
 metrics/structs.win64.O0.debug.dll: imports 0/0
   calls 0/0, lift failures 0
 metrics/structs.win64.O0.stripped.dll: imports 0/0
