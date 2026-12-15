@@ -58,6 +58,7 @@ fn call(args: Vec<Expr>) -> Stmt {
         &image,
         &|_| Default::default(),
         Some(0x1000),
+        0,
     );
     if let Stmt::Call {
         args: arguments,

@@ -29,7 +29,7 @@ use vlk_arch::arch::x86::{RAX, RDX, RSP};
 
 use super::calls::bare;
 use super::flags::{Flags, Test};
-use super::{Decoded, Machine, Write, call_through, flags, reverse_bytes, rotate};
+use super::{Decoded, Machine, Write, call_through_as, flags, reverse_bytes, rotate};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CallKind, Precision};
@@ -54,10 +54,13 @@ pub(super) struct Lifter<'a> {
     /// instruction cleared (`xor edx, edx`).
     zeroed_dividend: Option<u8>,
     image: &'a Image,
+    /// The convention of a call through a pointer: that of the language
+    /// of the function lifted.
+    indirect: vlk_types::types::Convention,
 }
 
 impl<'a> Lifter<'a> {
-    pub(super) fn new(image: &'a Image) -> Self {
+    pub(super) fn new(image: &'a Image, addr: u64) -> Self {
         Self {
             out: super::Emitter::default(),
             info: iced_x86::InstructionInfoFactory::new(),
@@ -65,6 +68,7 @@ impl<'a> Lifter<'a> {
             extended_dividend: None,
             zeroed_dividend: None,
             image,
+            indirect: crate::lift::language_convention(image, addr),
         }
     }
 
@@ -291,10 +295,12 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
             let cleanup = vlk_prototypes::prototypes::import_name(lifter.image, &through)
                 .and_then(|name| vlk_prototypes::prototypes::i386_import(lifter.image, name))
                 .map_or(0, |properties| properties.1);
-            lifter
-                .out
-                .stmts
-                .push(call_through(CallKind::Invoke, lifter.image, through));
+            lifter.out.stmts.push(call_through_as(
+                CallKind::Invoke,
+                lifter.image,
+                through,
+                lifter.indirect,
+            ));
             if cleanup != 0 {
                 stack_adjust(lifter, i64::from(cleanup));
             }
@@ -340,10 +346,12 @@ fn jump(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
             ]),
             // A jump through an import's slot calls it for the result.
             None if let Some(summary) = super::import_called(lifter.image, &target) => {
-                lifter
-                    .out
-                    .stmts
-                    .push(call_through(CallKind::Tail, lifter.image, target));
+                lifter.out.stmts.push(call_through_as(
+                    CallKind::Tail,
+                    lifter.image,
+                    target,
+                    lifter.indirect,
+                ));
                 lifter.out.stmts.push(if summary.noreturn {
                     Stmt::Trap { at: None }
                 } else {

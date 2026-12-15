@@ -636,7 +636,7 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             (named != 0).then_some((target, named))
         })
         .collect();
-    if image.go {
+    if image.go_code(ir.addr) {
         ir.listed_callees = ir
             .blocks
             .iter()

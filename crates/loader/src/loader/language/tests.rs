@@ -286,3 +286,78 @@ fn string_conventions_follow_the_language() {
     }
     assert!(!Language::Other.sized_strings() && !Language::Other.terminated_strings());
 }
+
+fn cgo(name: &str) -> Image {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/data/cgo")
+        .join(name);
+    crate::loader::load_file(&path).unwrap()
+}
+
+#[test]
+fn c_linked_into_go_is_not_go() {
+    let image = cgo("cgo_probe");
+    assert!(image.go);
+    for name in [
+        "c_scale",
+        "c_checksum",
+        "c_greeting",
+        "_cgo_0042ca5c174c_Cfunc_c_scale",
+        "x_cgo_init",
+    ] {
+        let addr = named(&image, name);
+        assert_eq!(image.language_of(addr), Some(Language::C), "{name}");
+        assert!(!image.go_code(addr), "{name}");
+    }
+    for name in [
+        "main.scale",
+        "main.add",
+        "main._Cfunc_c_scale.abi0",
+        "runtime.cgocall",
+    ] {
+        let addr = named(&image, name);
+        assert_eq!(image.language_of(addr), Some(Language::Go), "{name}");
+        assert!(image.go_code(addr), "{name}");
+    }
+    // Without debug information or symbols, the function table alone
+    // tells Go code from the rest.
+    let stripped = cgo("cgo_probe_stripped");
+    for addr in [named(&image, "c_scale"), named(&image, "x_cgo_init")] {
+        assert_eq!(stripped.language_of(addr), None, "{addr:#x}");
+        assert!(!stripped.go_code(addr), "{addr:#x}");
+    }
+    assert!(stripped.go_code(named(&stripped, "main.scale")));
+}
+
+#[test]
+fn an_entry_into_a_listed_go_function_is_go() {
+    let image = fixture("go_stripped");
+    let duffzero = named(&image, "runtime.duffzero");
+    let size = image.functions[&duffzero].size.unwrap();
+    for addr in [duffzero, duffzero + 0x40, duffzero + size - 1] {
+        assert_eq!(image.language_of(addr), Some(Language::Go), "{addr:#x}");
+        assert!(image.go_code(addr), "{addr:#x}");
+    }
+}
+
+#[test]
+fn compressed_debug_information_is_read() {
+    let image = cgo("cgo_probe");
+    let stored = image
+        .sections
+        .iter()
+        .find(|section| section.name == ".debug_info")
+        .unwrap()
+        .size;
+    let info = image.section_data(".debug_info").unwrap();
+    assert!(info.len() as u64 > stored);
+    // A unit header: its length, then a DWARF version from 2 to 5.
+    let version = u16::from_le_bytes([info[4], info[5]]);
+    assert!((2..=5).contains(&version), "{version}");
+    let units = &image
+        .languages
+        .get_or_init(|| Languages::read(&image))
+        .units;
+    assert!(units.iter().any(|unit| unit.2 == Language::C));
+    assert!(units.iter().any(|unit| unit.2 == Language::Go));
+}

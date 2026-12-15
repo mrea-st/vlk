@@ -6,8 +6,7 @@ use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, Stmt};
 use vlk_loader::loader::{Function, Image, NameSource};
 use vlk_program::program::Program;
 use vlk_types::types::{
-    AbiLocation, CType, Convention, Passing, Precision, SignatureAbi, StackParam, Structure,
-    ValueAbi,
+    AbiLocation, CType, Passing, Precision, SignatureAbi, StackParam, Structure, ValueAbi,
 };
 
 use super::dead_code::drop_unreached;
@@ -102,7 +101,9 @@ pub(super) fn tail_calls_through_pointers(
     blocks: &mut [vlk_ir::ir::Block],
     switched: &FxHashSet<u64>,
     image: &Image,
+    addr: u64,
 ) {
+    let convention = lift::language_convention(image, addr);
     let heights = crate::lift::stack_heights(blocks, image.isa);
     for (block, height) in blocks.iter_mut().zip(heights) {
         if switched.contains(&block.start) || height.is_some_and(|height| height != 0) {
@@ -151,15 +152,12 @@ pub(super) fn tail_calls_through_pointers(
             kind: vlk_types::types::CallKind::Tail,
             target: None,
             through: Some(through),
-            convention: vlk_types::types::Convention::of(image.isa, image.format, image.go),
+            convention,
             args: None,
             floats_named: false,
             abi: None,
             clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                vlk_types::types::Convention::of(image.isa, image.format, image.go),
-                None,
-            ),
+            outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
             via: None,
             at,
         });
@@ -273,7 +271,10 @@ fn settle_register_return(
     // Without debug info, a function whose callers all ignore the return register returns
     // nothing; a linkage stub returns what its library function does. A Go function
     // returns as many values as its callers read.
-    let further = if (image.go || declared.is_none()) && float.is_none() && !stack_results {
+    let further = if (image.go_code(function.addr) || declared.is_none())
+        && float.is_none()
+        && !stack_results
+    {
         results::further_results(program, function.addr)
     } else {
         0
@@ -309,7 +310,7 @@ fn settle_register_return(
         set_returns(blocks, &Expr::reg(slot, precision.bits()));
     }
     if further > 0 {
-        let convention = Convention::of(image.isa, image.format, image.go);
+        let convention = lift::language_convention(image, function.addr);
         let returned: Vec<Expr> = convention.results()[..=further]
             .iter()
             .map(|register| Expr::reg(*register, 64))
@@ -505,13 +506,14 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         Ok(lifted) => lifted,
         Err(error) => return Err(error),
     };
-    if image.go {
+    let go = image.go_code(function.addr);
+    if go {
         drop_stack_growth_check(&mut blocks, image);
         initialize_go_registers(&mut blocks, image.isa);
     }
     receive_exceptions(&mut blocks, &pads, image.isa);
     let switched: FxHashSet<u64> = tables.iter().map(|table| table.block_start).collect();
-    tail_calls_through_pointers(&mut blocks, &switched, image);
+    tail_calls_through_pointers(&mut blocks, &switched, image, function.addr);
     indirect::resolve(&mut blocks, &landing_pads, program);
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
@@ -568,7 +570,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     // Without landing pads, code no path reaches is dead; so is a linkage
     // stub's code for binding its import on first use.
-    if image.go
+    if go
         || (landing_pads.is_empty() && image.exception_handlers.is_empty())
         || function.sources.contains(&NameSource::Plt)
     {
@@ -576,7 +578,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     }
     let mut signature = recover_signature(image, function, &blocks, &landing_pads);
     // Go's runtime metadata types its arguments.
-    if !image.go {
+    if !go {
         signature::hand_on_pointers(&blocks, image.isa, &mut signature.params, &|target| {
             summary::parameter_kinds(program, target).pointers
         });
@@ -669,7 +671,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     go_types::apply_runtime_signature(&mut ir, image);
     // Its callers take what a runtime function returns from its known
     // declaration; so does its definition.
-    if !image.go
+    if !go
         && ir.declared_signature.is_none()
         && !function.sources.contains(&NameSource::Plt)
         && let Some(prototype) = function

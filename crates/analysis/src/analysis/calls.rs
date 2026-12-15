@@ -33,9 +33,6 @@ pub(crate) fn printable_signatures(
 ) -> std::collections::BTreeMap<u64, DeclaredSignature> {
     let image = &program.image;
     let mut found = std::collections::BTreeMap::new();
-    if image.go {
-        return found;
-    }
     let mut refused = FxHashSet::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let vlk_ir::ir::Stmt::Call {
@@ -237,7 +234,8 @@ fn unit(image: &Image, source: u64) -> Result<Arc<CallUnit>, AbiIssue> {
 }
 
 fn resolve(image: &Image, address: u64) -> Answer {
-    if image.go {
+    // The platform's profile describes no Go function's passing.
+    if image.go_code(address) {
         return Err(AbiIssue::UnsupportedProfile);
     }
     vlk_types::types::abi::profile(image.isa, image.format)?;

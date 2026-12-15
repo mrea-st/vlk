@@ -918,7 +918,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         let through = through.clone();
         match decision {
             Decision::Direct(target, found) => {
-                let mut call = crate::lift::call(kind, image, &summaries, Some(target));
+                let mut call = crate::lift::call(kind, image, &summaries, Some(target), target);
                 if image.isa.mips() && kind == vlk_types::types::CallKind::Invoke {
                     crate::lift::mips32::count_from_block_format(
                         image,

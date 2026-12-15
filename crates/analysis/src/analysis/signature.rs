@@ -360,7 +360,7 @@ pub(super) fn recover_for(
         landing_pads,
         image.isa,
         convention,
-        image.go,
+        image.go_code(function.addr),
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
         typing,
     );

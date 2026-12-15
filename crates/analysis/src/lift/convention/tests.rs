@@ -155,3 +155,66 @@ fn abi0_wrappers_initialize_fixed_registers_before_the_call() {
         assert_eq!(convention_of(&image, 0x1000), expected);
     }
 }
+
+#[test]
+fn c_linked_into_go_takes_the_platform_convention() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    for fixture in ["cgo_probe", "cgo_probe_stripped"] {
+        let path = root.join("tests/data/cgo").join(fixture);
+        let image = crate::lift::load(&path).unwrap();
+        assert!(image.go, "{fixture}");
+        // The same addresses in both builds: the stripped one keeps no
+        // names of its C functions.
+        for (address, name, convention, language) in [
+            (0x46a550, "c_scale", Convention::SysV, Convention::SysV),
+            (0x46a570, "c_checksum", Convention::SysV, Convention::SysV),
+            (
+                0x46a510,
+                "_cgo_0042ca5c174c_Cfunc_c_scale",
+                Convention::SysV,
+                Convention::SysV,
+            ),
+            (
+                0x46a240,
+                "main.scale",
+                Convention::GoAmd64,
+                Convention::GoAmd64,
+            ),
+            (
+                0x46a3a0,
+                "main.add",
+                Convention::GoAmd64,
+                Convention::GoAmd64,
+            ),
+            // The Go side of a call into C passes its arguments on the
+            // stack, as Go's assembly does.
+            (
+                0x46a120,
+                "main._Cfunc_c_scale",
+                Convention::GoAbi0,
+                Convention::GoAmd64,
+            ),
+        ] {
+            let function = &image.functions[&address];
+            if fixture == "cgo_probe" || name.starts_with("main.") {
+                assert!(
+                    function
+                        .name
+                        .as_deref()
+                        .is_some_and(|known| known.starts_with(name)),
+                    "{fixture} {address:#x}"
+                );
+            }
+            assert_eq!(
+                convention_of(&image, address),
+                convention,
+                "{fixture} {name}"
+            );
+            assert_eq!(
+                language_convention(&image, address),
+                language,
+                "{fixture} {name}"
+            );
+        }
+    }
+}

@@ -111,6 +111,12 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
         ],
     );
     ir.name = Some("read_record".into());
+    ir.addr = image
+        .functions
+        .keys()
+        .copied()
+        .find(|addr| image.go_code(*addr))
+        .unwrap();
     ir.ret_type = CType::U64;
     ir.convention = Convention::GoAmd64;
     apply(&mut ir, &image);

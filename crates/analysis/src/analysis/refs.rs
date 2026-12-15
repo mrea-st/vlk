@@ -129,36 +129,42 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     // Strings not guessed: a prototype declares them C strings, or a call
     // passes them with their length.
     let mut settled = Vec::new();
+    // The literals of code in C and the languages built on it end at their
+    // zero byte, so a length passed with one counts only where that byte
+    // follows; those of Go and Rust code have exactly the length passed.
+    let literals = image.language_of(ir.addr).and_then(|language| {
+        if language.terminated_strings() {
+            Some(true)
+        } else if language.sized_strings() {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    // A literal of Go or Rust has no zero byte after it: the bytes that
+    // follow are those of the next literal, so its text is known only from
+    // a length passed or stored with it, or a parameter a prototype
+    // declares a C string. Without that, the constant stays an address
+    // rather than run on.
+    let guessed = literals != Some(false);
     for addr in candidates {
         let Some(section) = image.section_at(addr) else {
             continue;
         };
         let guid = vlk_prototypes::prototypes::guid_at(image, addr);
-        let mut text = if guid.is_none() {
+        let mut text = if guid.is_none() && guessed {
             string_at(image, addr, SHORTEST_GUESSED)
         } else {
             None
         };
         let mut pointer = None;
-        if text.is_none()
-            && guid.is_none()
-            && !section.executable
-            // A big-endian pointer shorter than eight bytes is not the low
-            // part of the eight bytes at its address.
-            && let Some(bytes) = image.read_vaddr(
-                addr,
-                if image.byte_order() == Some(object::Endianness::Big) {
-                    u64::from(vlk_arch::arch::pointer_bytes(image.isa))
-                } else {
-                    8
-                },
-            )
-        {
-            let target = image.value(bytes);
-            if target != 0
-                && image.section_at(target).is_some()
-                && let Some(resolved) = string_at(image, target, SHORTEST_GUESSED)
-            {
+        if text.is_none() && guid.is_none() && !section.executable {
+            let resolved = if guessed {
+                pointed_string(image, addr)
+            } else {
+                string_header(image, addr)
+            };
+            if let Some((target, resolved)) = resolved {
                 text = Some(resolved);
                 pointer = Some(target);
             }
@@ -177,18 +183,6 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     // A pointer and a length, as Go and Rust pass a string, name that many characters
     // with no terminating zero. A small constant passed as a pointer or format points
     // into read-only data too, as in a PIE whose data starts low.
-    // The literals of code in C and the languages built on it end at their
-    // zero byte, so a length passed with one counts only where that byte
-    // follows; those of Go and Rust code have exactly the length passed.
-    let literals = image.language_of(ir.addr).and_then(|language| {
-        if language.terminated_strings() {
-            Some(true)
-        } else if language.sized_strings() {
-            Some(false)
-        } else {
-            None
-        }
-    });
     let predecessors = predecessors(ir);
     let calls = ir
         .blocks
@@ -269,8 +263,10 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
             // A parameter declared a C string holds one whatever its length.
             let shortest = if c_string(position) {
                 0
-            } else {
+            } else if guessed {
                 SHORTEST_GUESSED
+            } else {
+                continue;
             };
             if let Some(text) = string_at(image, *addr, shortest) {
                 if c_string(position) {
@@ -363,6 +359,36 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     }
     references.sort_by_key(|reference| reference.addr);
     references
+}
+
+/// The address and text of a string the word at `addr` points to, up to
+/// its zero byte.
+fn pointed_string(image: &Image, addr: u64) -> Option<(u64, String)> {
+    // A big-endian pointer shorter than eight bytes is not the low part of
+    // the eight bytes at its address.
+    let bytes = image.read_vaddr(
+        addr,
+        if image.byte_order() == Some(object::Endianness::Big) {
+            u64::from(vlk_arch::arch::pointer_bytes(image.isa))
+        } else {
+            8
+        },
+    )?;
+    let target = image.value(bytes);
+    if target == 0 || image.section_at(target).is_none() {
+        return None;
+    }
+    Some((target, string_at(image, target, SHORTEST_GUESSED)?))
+}
+
+/// The address and text of the string whose pointer and length are the two
+/// words at `addr`, as Go and Rust lay out a string they keep in data.
+fn string_header(image: &Image, addr: u64) -> Option<(u64, String)> {
+    let word = u64::from(vlk_arch::arch::pointer_bytes(image.isa));
+    let target = image.value(image.read_vaddr(addr, word)?);
+    let length = image.value(image.read_vaddr(addr.checked_add(word)?, word)?);
+    let (_, text) = sized_string(image, target, length, false)?;
+    (text.len() >= SHORTEST_GUESSED).then_some((target, text))
 }
 
 /// The constants the references name as the addresses of objects the
@@ -635,8 +661,14 @@ mod tests {
     const EMPTY: u64 = 27;
 
     fn program(data: u64) -> Program {
+        program_with(data, &[])
+    }
+
+    /// The program of `program`, with `more` in the file after its data.
+    fn program_with(data: u64, more: &[u8]) -> Program {
         let mut bytes = vec![0xc3; 0x30];
         bytes.extend_from_slice(RODATA);
+        bytes.extend_from_slice(more);
         let mut image = Image::from_code(Isa::X86_64, 0x1000, bytes);
         image.format = Format::Elf;
         image.sections[0].size = 0x30;
@@ -984,5 +1016,129 @@ mod tests {
             )],
         );
         assert_eq!(found, [(data + ONE_CHARACTER, None)]);
+    }
+
+    fn assign(value: u64) -> Stmt {
+        Stmt::Assign {
+            dest: vlk_ir::ir::RegRef {
+                index: 0,
+                width: 64,
+            },
+            value: Expr::Const(value),
+            at: None,
+        }
+    }
+
+    #[test]
+    fn rust_and_go_name_no_text_without_its_end() {
+        use vlk_loader::loader::language::Language;
+        let data = 0x20000;
+        // Code of C ends a literal at its zero byte.
+        assert_eq!(
+            texts(&in_language(data, Language::C), vec![assign(data)]),
+            [(data, Some("%s: failed to unlock %s\n".to_owned()))]
+        );
+        for language in [Language::Rust, Language::Go] {
+            // The bytes after a literal of Rust or Go are the next one's:
+            // without a length the constant stays an address.
+            assert_eq!(
+                texts(&in_language(data, language), vec![assign(data)]),
+                [(data, None)],
+                "{language:?}"
+            );
+            // Nor is a pointer an internal function takes a string.
+            assert_eq!(
+                texts(
+                    &in_language(data, language),
+                    vec![call(INTERNAL, vec![Expr::Const(data + TAIL)])]
+                ),
+                [(data + TAIL, None)],
+                "{language:?}"
+            );
+            // A length passed with it ends it, and a parameter declared a
+            // C string reads it to its zero byte.
+            assert_eq!(
+                texts(
+                    &in_language(data, language),
+                    vec![
+                        assign(data),
+                        call(INTERNAL, vec![Expr::Const(data), Expr::Const(5)]),
+                        call(
+                            SETLOCALE,
+                            vec![Expr::Const(6), Expr::Const(data + ONE_CHARACTER)]
+                        ),
+                    ]
+                ),
+                [
+                    (data, Some("%s: f".to_owned())),
+                    (data + ONE_CHARACTER, Some("C".to_owned())),
+                ],
+                "{language:?}"
+            );
+        }
+    }
+
+    /// A program whose data holds, at the returned address, a pointer to
+    /// the read-only text and the length `length`.
+    fn with_header(
+        data: u64,
+        length: u64,
+        language: vlk_loader::loader::language::Language,
+    ) -> (Program, u64) {
+        let header = 0x30000;
+        let mut words = data.to_le_bytes().to_vec();
+        words.extend_from_slice(&length.to_le_bytes());
+        let mut program = program_with(data, &words);
+        program.image.sections.push(Section {
+            name: ".data.rel.ro".to_owned(),
+            vaddr: header,
+            size: 16,
+            file_offset: Some(0x30 + RODATA.len() as u64),
+            file_size: 16,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        program
+            .image
+            .languages
+            .set(vlk_loader::loader::language::Languages::uniform(language))
+            .unwrap();
+        (program, header)
+    }
+
+    #[test]
+    fn a_string_kept_in_data_has_the_length_beside_its_pointer() {
+        use vlk_loader::loader::language::Language;
+        let data = 0x20000;
+        for language in [Language::Rust, Language::Go] {
+            let (program, header) = with_header(data, 5, language);
+            let found: Vec<_> = collect(
+                &FunctionIr::single_block(Isa::X86_64, vec![assign(header)]),
+                &program,
+            )
+            .into_iter()
+            .map(|reference| (reference.addr, reference.pointer, reference.text))
+            .collect();
+            assert_eq!(
+                found,
+                [(header, Some(data), Some("%s: f".to_owned()))],
+                "{language:?}"
+            );
+            // A word beside the pointer too large for a string's length
+            // says nothing of its end.
+            let (program, header) = with_header(data, 0x10000, language);
+            assert_eq!(
+                texts(&program, vec![assign(header)]),
+                [(header, None)],
+                "{language:?}"
+            );
+        }
+        // C code reads the string the word points to up to its zero byte.
+        let (program, header) = with_header(data, 5, Language::C);
+        assert_eq!(
+            texts(&program, vec![assign(header)]),
+            [(header, Some("%s: failed to unlock %s\n".to_owned()))]
+        );
     }
 }

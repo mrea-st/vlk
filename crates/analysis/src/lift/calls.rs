@@ -128,7 +128,7 @@ impl Calls {
             } if self.rules.fixed.contains(&dest.index) && {
                 let mut reads = rustc_hash::FxHashSet::default();
                 vlk_ir::ir::visit::collect_reads(assigned, &mut reads);
-                Convention::of(image.isa, image.format, image.go)
+                crate::lift::language_convention(image, self.start)
                     .arguments()
                     .iter()
                     .any(|register| reads.contains(register))
@@ -218,12 +218,14 @@ impl Calls {
                 .and_then(|expr| value(&self.known, expr, image, &self.rules))
         });
         if let (None, Some(through)) = (target, through) {
+            // A call through a pointer takes the convention of this
+            // function's language.
             if self.rules.folds {
                 let mut made = super::call_through_as(
                     *kind,
                     image,
                     through.clone(),
-                    Convention::of(image.isa, image.format, image.go),
+                    crate::lift::language_convention(image, self.start),
                 );
                 made.set_origin(stmts[index].origin());
                 stmts[index] = made;
@@ -233,7 +235,7 @@ impl Calls {
             return Some(index + 1);
         }
         let kind = *kind;
-        let mut call = super::call(kind, image, summaries, target);
+        let mut call = super::call(kind, image, summaries, target, self.start);
         if let (true, Some(_), false, Stmt::Call { via, .. }) = (
             through_known,
             target,
@@ -417,14 +419,16 @@ pub(crate) fn arguments(
     Some(args)
 }
 
-/// A call to `target`. A variadic library function's arguments are left to
-/// the analysis, which counts them from its format string or from the
-/// registers set before the call.
+/// A call to `target` from the function at `caller`, which calls a target
+/// it does not know with its own language's convention. A variadic library
+/// function's arguments are left to the analysis, which counts them from
+/// its format string or from the registers set before the call.
 pub(crate) fn call(
     kind: CallKind,
     image: &Image,
     summaries: Summaries<'_>,
     target: Option<u64>,
+    caller: u64,
 ) -> Stmt {
     if let Some(module) = &image.wasm {
         let ty = target
@@ -454,7 +458,7 @@ pub(crate) fn call(
     }
     let convention = match target {
         Some(target) => crate::lift::convention_of(image, target),
-        None => Convention::of(image.isa, image.format, image.go),
+        None => crate::lift::language_convention(image, caller),
     };
     let variadic = target.is_some_and(|target| {
         image
@@ -682,15 +686,20 @@ pub(crate) fn call_through_as(
 
 /// A jump out of the function: the callee's result is this function's,
 /// unless the callee never returns.
-pub(super) fn tail_call(image: &Image, summaries: Summaries<'_>, target: Option<u64>) -> [Stmt; 2] {
+pub(super) fn tail_call(
+    image: &Image,
+    summaries: Summaries<'_>,
+    target: Option<u64>,
+    caller: u64,
+) -> [Stmt; 2] {
     if target.is_some_and(|target| summaries(target).noreturn) {
         return [
-            call(CallKind::Tail, image, summaries, target),
+            call(CallKind::Tail, image, summaries, target, caller),
             Stmt::Trap { at: None },
         ];
     }
     [
-        call(CallKind::Tail, image, summaries, target),
+        call(CallKind::Tail, image, summaries, target, caller),
         Stmt::Ret {
             value: returned(image.isa),
             at: None,

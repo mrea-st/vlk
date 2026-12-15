@@ -56,7 +56,7 @@ use vlk_loader::loader::{Image, Summary};
 use vlk_program::program::Program;
 
 pub use convention::callee_cleanup;
-pub use convention::convention_of;
+pub use convention::{convention_of, language_convention};
 
 #[derive(Clone, Copy, Debug)]
 pub enum ReferenceKind {
@@ -394,7 +394,7 @@ fn lift_bytes(
             let mut blocks = match lift_continuing(
                 program,
                 summaries,
-                || execution::Located::new(x86_64::Lifter::new(image), mode),
+                || execution::Located::new(x86_64::Lifter::new(image, addr), mode),
                 addr,
                 bytes,
                 &if image.isa == Isa::I386 {

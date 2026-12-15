@@ -84,7 +84,7 @@ impl<'a> Lifter<'a> {
         let indirect = if crate::lift::convention_of(image, addr).go_assembly() {
             vlk_types::types::Convention::Aapcs64
         } else {
-            vlk_types::types::Convention::of(image.isa, image.format, image.go)
+            crate::lift::language_convention(image, addr)
         };
         Self {
             out: super::Emitter::default(),

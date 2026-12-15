@@ -375,7 +375,12 @@ fn ends_through_pointer(code: Vec<u8>) -> Option<Stmt> {
     let size = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
     let mut blocks = crate::lift::lift(&program, 0, size, &FxHashSet::default()).expect("lifts");
-    super::lifted::tail_calls_through_pointers(&mut blocks, &FxHashSet::default(), &program.image);
+    super::lifted::tail_calls_through_pointers(
+        &mut blocks,
+        &FxHashSet::default(),
+        &program.image,
+        0,
+    );
     blocks[0].stmts.iter().rev().nth(1).cloned()
 }
 

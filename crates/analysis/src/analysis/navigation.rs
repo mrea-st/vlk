@@ -49,7 +49,7 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
         tables = super::jump_table::recover(&blocks, program, extent.clone());
     }
     let switched = tables.iter().map(|table| table.block_start).collect();
-    super::lifted::tail_calls_through_pointers(&mut blocks, &switched, image);
+    super::lifted::tail_calls_through_pointers(&mut blocks, &switched, image, function.addr);
     super::indirect::resolve(&mut blocks, &pads, program);
     super::jump_table::apply(&mut blocks, &tables);
     Ok(blocks)

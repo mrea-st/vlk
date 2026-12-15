@@ -189,7 +189,7 @@ pub(crate) fn recover(
     deadline: Option<Instant>,
 ) -> Vec<ApiHash> {
     let image = &program.image;
-    if image.go
+    if image.go_code(ir.addr)
         || !matches!(
             image.isa,
             crate::target::Isa::X86_64 | crate::target::Isa::I386 | crate::target::Isa::AArch64

@@ -248,7 +248,7 @@ fn summarize(
 }
 
 fn known_runtime_summary(image: &Image, addr: u64) -> Option<Summary> {
-    if !image.go || image.isa != vlk_base::target::Isa::X86_64 {
+    if !image.go_code(addr) || image.isa != vlk_base::target::Isa::X86_64 {
         return None;
     }
     let Some(function) = image.functions.get(&addr) else {
@@ -857,7 +857,7 @@ fn settle(
                     .copied()
                     .or_else(|| outside(target))
                     .unwrap_or_default();
-                if !image.go
+                if !image.go_code(target)
                     && image.isa != vlk_base::target::Isa::AArch64
                     && let Some(known) = clobbers.get(&target)
                 {
@@ -1002,14 +1002,14 @@ fn own_body(
     let Some(blocks) = body(program, addr, summaries) else {
         return None;
     };
-    Some(without_stack_growth(image, &blocks))
+    Some(without_stack_growth(image, addr, &blocks))
 }
 
 /// The blocks, less those growing a Go stack, which restart the function
 /// with its registers as they came in.
-fn without_stack_growth(image: &Image, blocks: &[Block]) -> Vec<Block> {
+fn without_stack_growth(image: &Image, addr: u64, blocks: &[Block]) -> Vec<Block> {
     let mut blocks = blocks.to_vec();
-    if image.go {
+    if image.go_code(addr) {
         super::go_entry::drop_stack_growth_check(&mut blocks, image);
     }
     blocks
@@ -1018,10 +1018,10 @@ fn without_stack_growth(image: &Image, blocks: &[Block]) -> Vec<Block> {
 fn clobbers_of(image: &Image, addr: u64, blocks: &[Block]) -> Option<Registers> {
     let convention = crate::lift::convention_of(image, addr);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
-    if !image.go {
+    if !image.go_code(addr) {
         return super::clobbers::clobbers(blocks, convention, sp);
     }
-    super::clobbers::clobbers(&without_stack_growth(image, blocks), convention, sp)
+    super::clobbers::clobbers(&without_stack_growth(image, addr, blocks), convention, sp)
 }
 
 fn merge_kinds(current: ParameterKinds, next: ParameterKinds) -> ParameterKinds {
@@ -1285,7 +1285,7 @@ fn compute(
     let argument_bytes = image
         .go_argument_sizes
         .get()
-        .filter(|_| image.go)
+        .filter(|_| image.go_code(addr))
         .and_then(|sizes| sizes.get(&addr))
         .map_or(usize::MAX, |&bytes| bytes as usize)
         // Its function data may list each register that passes one.
@@ -1393,7 +1393,7 @@ fn kinds_of(
     let convention = crate::lift::convention_of(image, addr);
     let runtime = super::go_types::runtime(image, addr);
     ParameterKinds {
-        promoted: (!image.go).then(|| {
+        promoted: (!image.go_code(addr)).then(|| {
             signature.params.iter().any(|param| vlk_types::types::promoted_parameter(&param.ty))
                 || signature.stack_widths.iter().any(|width| *width < 4)
                 // Optimization can expose a parameter passed unchanged to a prototype.

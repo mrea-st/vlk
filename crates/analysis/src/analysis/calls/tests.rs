@@ -937,6 +937,18 @@ mod declarations {
     fn go_rejection_does_not_build_the_dwarf_index() {
         let mut image = Image::from_code(Isa::X86_64, 0, Vec::new());
         image.go = true;
+        image.functions.insert(
+            0x1000,
+            vlk_loader::loader::Function {
+                addr: 0x1000,
+                size: Some(0x10),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: vec![vlk_loader::loader::NameSource::Pclntab],
+            },
+        );
         for _ in 0..2 {
             assert!(matches!(
                 declaration(&image, 0x1000),

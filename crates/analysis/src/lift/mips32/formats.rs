@@ -260,7 +260,7 @@ mod tests {
     }
 
     fn blocks(image: &Image, first: u64, second: u64) -> Vec<Block> {
-        let call = crate::lift::call(CallKind::Invoke, image, &summaries, Some(CALLEE));
+        let call = crate::lift::call(CallKind::Invoke, image, &summaries, Some(CALLEE), 0);
         vec![
             Block {
                 start: 0x100,

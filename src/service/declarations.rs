@@ -6,7 +6,7 @@ use crate::program::Program;
 
 pub(crate) fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> {
     let image = &program.image;
-    if image.go {
+    if image.go_code(root.ir.addr) {
         return BTreeSet::new();
     }
     let mut targets = BTreeSet::from([root.ir.addr]);
@@ -39,6 +39,9 @@ pub(crate) fn dependencies(program: &Program, root: &Analysis) -> BTreeSet<u64> 
     }
     let mut addresses = BTreeSet::new();
     for target in targets {
+        if image.go_code(target) {
+            continue;
+        }
         if crate::analysis::declarations::unknown_import(image, target) {
             addresses.extend(few_callers(program, target));
             continue;

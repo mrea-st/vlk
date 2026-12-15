@@ -9,6 +9,7 @@ C のケースはヘッダを使わず、外部のライブラリに依存しな
 ```
 tests/cases/
   c/      C(算術、分岐、ループ、除算、メモリ、switch、ABI、呼び出し、構造体、構造体の配列、整数、浮動小数点)
+  cgo/    Go から cgo で呼ぶ C(tests/data/cgo/ にビルド)
   cpp/    C++(マングル、クラス、仮想関数、テンプレート)
   go/     Go(pclntab)
   rust/   Rust(デマングル)

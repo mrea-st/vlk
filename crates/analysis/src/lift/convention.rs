@@ -7,7 +7,7 @@ pub fn convention_of(image: &Image, addr: u64) -> vlk_types::types::Convention {
     if image.isa == Isa::I386 {
         return i386::properties(image, addr).0;
     }
-    if image.go
+    if image.go_code(addr)
         && matches!(image.isa, Isa::X86_64 | Isa::AArch64)
         && image
             .go_abi0
@@ -20,7 +20,14 @@ pub fn convention_of(image: &Image, addr: u64) -> vlk_types::types::Convention {
             vlk_types::types::Convention::GoAbi0
         };
     }
-    vlk_types::types::Convention::of(image.isa, image.format, image.go)
+    language_convention(image, addr)
+}
+
+/// The convention of the language of the function at `addr`, which it
+/// calls a callee it does not know with: Go's register ABI from Go code,
+/// the platform's from code of any other language.
+pub fn language_convention(image: &Image, addr: u64) -> vlk_types::types::Convention {
+    vlk_types::types::Convention::of(image.isa, image.format, image.go_code(addr))
 }
 
 pub fn callee_cleanup(image: &Image, addr: u64) -> Option<u16> {

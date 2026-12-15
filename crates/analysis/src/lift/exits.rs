@@ -85,7 +85,7 @@ pub(super) fn resolve_exits(
         let Some(Stmt::Br { target, at }) = stmts.pop() else {
             unreachable!("a jump ends the block")
         };
-        let [call, result] = tail_call(image, summaries, target);
+        let [call, result] = tail_call(image, summaries, target, function);
         stmts.push(call.with_origin(at));
         stmts.push(result);
     }
@@ -113,7 +113,7 @@ pub(super) fn resolve_exits(
     for target in exits {
         blocks.push(Block {
             start: target,
-            stmts: tail_call(image, summaries, Some(target)).into(),
+            stmts: tail_call(image, summaries, Some(target), function).into(),
         });
     }
     continued_code

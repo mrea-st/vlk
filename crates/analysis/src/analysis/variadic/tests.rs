@@ -188,6 +188,7 @@ fn declared_input_reads_keep_saved_registers_as_parameters() {
             &image,
             &|_| Default::default(),
             Some(0x1000),
+            0,
         );
         let Stmt::Call {
             args,

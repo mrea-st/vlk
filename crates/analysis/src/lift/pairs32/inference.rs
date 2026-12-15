@@ -20,7 +20,7 @@ pub(crate) fn parameters(program: &Program, address: u64) -> Option<Vec<CType>> 
 
 pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<Declaration> {
     let image = &program.image;
-    if !vlk_arch::arch::register_pairs(image.isa) || image.go {
+    if !vlk_arch::arch::register_pairs(image.isa) || image.go_code(address) {
         return None;
     }
     let Some(function) = image.functions.get(&address) else {

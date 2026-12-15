@@ -78,7 +78,7 @@ pub(super) fn apply_runtime_signature(ir: &mut FunctionIr, image: &Image) {
 }
 
 pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
-    if !image.go {
+    if !image.go_code(ir.addr) {
         return;
     }
     let types = image

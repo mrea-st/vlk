@@ -1668,6 +1668,7 @@ fn declared_calls_do_not_offer_positional_parameter_types() {
             &image,
             &|_| Default::default(),
             Some(0x1000),
+            0,
         );
         let Stmt::Call {
             args,
@@ -2086,6 +2087,7 @@ fn a_variadic_call_without_a_format_reads_its_fixed_arguments() {
         &image,
         &|_| Default::default(),
         Some(0x1000),
+        0,
     );
     let params = |name: &'static str| {
         super::recover_with(

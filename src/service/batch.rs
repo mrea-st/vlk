@@ -136,20 +136,24 @@ pub(super) fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
         for arg in args {
             let mut reads = rustc_hash::FxHashSet::default();
             crate::ir::visit::collect_reads(arg, &mut reads);
-            stack_arguments |= !image.go && reads.contains(&crate::arch::stack_pointer(ir.isa));
+            stack_arguments |=
+                !image.go_code(addr) && reads.contains(&crate::arch::stack_pointer(ir.isa));
             pointer_arguments |= reads.into_iter().any(pointer);
         }
         let pointer_dependency = pointer_arguments
             || outputs.iter().any(|output| pointer(output.dest.index))
-            || (!image.go && analysis::summary::parameter_kinds(program, *target).pointers != 0);
+            || (!image.go_code(*target)
+                && analysis::summary::parameter_kinds(program, *target).pointers != 0);
         if pointer_dependency
             || stack_arguments
-            || (!image.go && !function.sources.contains(&crate::loader::NameSource::Plt))
+            || (!image.go_code(*target)
+                && !function.sources.contains(&crate::loader::NameSource::Plt))
         {
             neighbors.insert(*target);
             if pointer_dependency
-                || (!image.go && !ir.structures.is_empty())
-                || (!image.go && analysis::summary::needs_parameter_analysis(program, *target))
+                || (!image.go_code(addr) && !ir.structures.is_empty())
+                || (!image.go_code(*target)
+                    && analysis::summary::needs_parameter_analysis(program, *target))
             {
                 required.insert(*target);
             }
@@ -379,14 +383,13 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
 /// cannot pass without knowing them: promoted integers, floats, and the
 /// pointers the debug information types, which a caller's buffer converts
 /// to only when the call knows its type.
-/// A linkage stub is left out: its import's own declaration types the calls.
-pub(super) fn share_parameters(functions: &mut [Analysis], go: bool, stub: &dyn Fn(u64) -> bool) {
-    if go {
-        return;
-    }
+/// A function `left_out` names shares nothing: a linkage stub, whose
+/// import's own declaration types the calls, or a Go function, whose
+/// parameters Go's own metadata types.
+pub(super) fn share_parameters(functions: &mut [Analysis], left_out: &dyn Fn(u64) -> bool) {
     let parameters: FxHashMap<u64, Placed> = functions
         .iter()
-        .filter(|analysis| !stub(analysis.ir.addr))
+        .filter(|analysis| !left_out(analysis.ir.addr))
         .filter_map(|analysis| {
             let declared_types = analysis.ir.declared_signature.is_some();
             placed_parameters(&analysis.ir)
@@ -444,11 +447,12 @@ pub(super) fn shared(
             Err(error) => return Err(error),
         }
     }
-    share_parameters(&mut functions, image.go, &|address| {
-        image
-            .functions
-            .get(&address)
-            .is_some_and(|function| function.sources.contains(&crate::loader::NameSource::Plt))
+    share_parameters(&mut functions, &|address| {
+        image.go_code(address)
+            || image
+                .functions
+                .get(&address)
+                .is_some_and(|function| function.sources.contains(&crate::loader::NameSource::Plt))
     });
     crate::analysis::declarations::recover(program, &mut functions);
     Ok(functions
@@ -672,7 +676,7 @@ impl Binary {
             .iter()
             .copied()
             .filter(|addr| {
-                !image.go
+                !image.go_code(*addr)
                     && image.functions.get(addr).is_some_and(|function| {
                         !function.sources.contains(&crate::loader::NameSource::Plt)
                     })

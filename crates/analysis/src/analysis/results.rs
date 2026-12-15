@@ -28,7 +28,7 @@ pub(crate) fn further_results(program: &Program, addr: u64) -> usize {
 const PASSED_ON: u8 = 2;
 
 pub(crate) fn method_results(image: &Image, addr: u64) -> Option<usize> {
-    if !image.go {
+    if !image.go_code(addr) {
         return None;
     }
     image
@@ -74,9 +74,6 @@ pub(crate) fn callee_float_returns(
 ) -> std::collections::BTreeMap<u64, vlk_types::types::CType> {
     let image = &program.image;
     let mut found = std::collections::BTreeMap::new();
-    if image.go {
-        return found;
-    }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let vlk_ir::ir::Stmt::Call {
             target: Some(target),
@@ -86,7 +83,10 @@ pub(crate) fn callee_float_returns(
         else {
             continue;
         };
-        if found.contains_key(target) || !image.functions.contains_key(target) {
+        if found.contains_key(target)
+            || !image.functions.contains_key(target)
+            || image.go_code(*target)
+        {
             continue;
         }
         let name = match super::summary::summary(program, *target).float_return {
@@ -105,9 +105,6 @@ pub fn callee_results(
 ) -> std::collections::BTreeMap<u64, usize> {
     let image = &program.image;
     let mut found = std::collections::BTreeMap::new();
-    if !vlk_types::types::Convention::of(image.isa, image.format, image.go).several_results() {
-        return found;
-    }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let Stmt::Call {
             target: Some(target),
@@ -115,6 +112,7 @@ pub fn callee_results(
             ..
         } = stmt
             && !found.contains_key(target)
+            && crate::lift::language_convention(image, *target).several_results()
         {
             let further = further_results(program, *target);
             if further > 0 {
@@ -359,7 +357,7 @@ impl ResultReads<'_> {
 
 fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, bool) {
     let image = &program.image;
-    let convention = vlk_types::types::Convention::of(image.isa, image.format, image.go);
+    let convention = crate::lift::language_convention(image, addr);
     if !convention.several_results() {
         return (0, false);
     }

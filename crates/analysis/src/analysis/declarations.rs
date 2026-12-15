@@ -8,9 +8,6 @@ use vlk_types::types::CType;
 
 pub fn recover(program: &Program, functions: &mut [Analysis]) {
     let image = &program.image;
-    if image.go {
-        return;
-    }
     let available: BTreeSet<_> = functions.iter().map(|analysis| analysis.ir.addr).collect();
     let imports = import_parameters(program, functions, &available);
     let targets: BTreeSet<_> = functions
@@ -18,6 +15,7 @@ pub fn recover(program: &Program, functions: &mut [Analysis]) {
         .filter_map(|analysis| {
             let ir = &analysis.ir;
             (ir.params.is_empty()
+                && !image.go_code(ir.addr)
                 && ir.stack_params.is_empty()
                 && !ir.variadic
                 && ir.declared_signature.is_none()

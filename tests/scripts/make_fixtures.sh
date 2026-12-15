@@ -149,6 +149,9 @@ for case in add probe; do
       go build -trimpath -ldflags "-s -w" -o "$ROOT/$OUT/$name" "$case.go" )
 done
 
+# Go calling C through cgo.
+sh tests/scripts/make_cgo_fixtures.sh
+
 # Rust and C++ demangling.
 "${RUSTC[@]}" -O --crate-name rust_demo -o "$OUT/rust_demo" "$CASES/rust/add.rs"
 # GCC moves unlikely paths into cold fragments with frame descriptions of their own.
@@ -232,7 +235,7 @@ PATH="$LLVM23:$PATH" sh tests/scripts/make_macos_native_fixtures.sh
 } > "$OUT/toolchain.txt"
 
 # Refuse to keep fixtures that mention the build machine.
-built=("$OUT" tests/raw_fixtures tests/data/byte_search tests/data/inline_functions tests/data/string_functions
+built=("$OUT" tests/raw_fixtures tests/data/byte_search tests/data/cgo tests/data/inline_functions tests/data/string_functions
   tests/data/upx tests/metadata tests/universal)
 leaks=$(grep -rlaF -e "$ROOT" -e "$HOME" "${built[@]}" || true)
 if [ -n "$leaks" ]; then

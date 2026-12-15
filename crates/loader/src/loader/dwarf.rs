@@ -281,6 +281,11 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
     if let Some(types) = image.codeview.function_types(image, addr) {
         return Some(types);
     }
+    // Go's debug information describes Go's types, which Go's own
+    // conventions pass, not the platform's these types are read for.
+    if image.go_code(addr) {
+        return None;
+    }
     let dwarf = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
         Ok(EndianSlice::new(section(image, id), order(image)))
     });

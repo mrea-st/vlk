@@ -135,8 +135,9 @@ impl Languages {
 
     /// The language of the function at `addr`: that of the compile unit
     /// holding it, else that of its symbol's mangling, else the image's. In
-    /// an image with a Go function table, a function the table lists is Go
-    /// and any other is not.
+    /// an image with a Go function table, code within a function the table
+    /// lists is Go, as an entry into the middle of one is, and any other
+    /// code is not.
     pub(crate) fn of_function(&self, image: &Image, addr: u64) -> Option<Language> {
         let addr = image.code_address(addr);
         let start = self.units.partition_point(|unit| unit.0 <= addr);
@@ -146,8 +147,12 @@ impl Languages {
         if image.go
             && image
                 .functions
-                .get(&addr)
-                .is_some_and(|function| function.sources.contains(&NameSource::Pclntab))
+                .range(..=addr)
+                .rev()
+                .find(|(_, function)| function.sources.contains(&NameSource::Pclntab))
+                .is_some_and(|(start, function)| {
+                    addr == *start || function.size.is_some_and(|size| addr - start < size)
+                })
         {
             return Some(Language::Go);
         }
@@ -168,6 +173,13 @@ impl Image {
         self.languages
             .get_or_init(|| Languages::read(self))
             .of_function(self, addr)
+    }
+
+    /// Whether the function at `addr` is Go built by Go's own toolchain,
+    /// which calls with Go's conventions. Code of another language linked
+    /// into the same image, as C is through cgo, keeps the platform's.
+    pub fn go_code(&self, addr: u64) -> bool {
+        self.go && self.language_of(addr) == Some(Language::Go)
     }
 }
 

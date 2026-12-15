@@ -1208,7 +1208,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             ],
         );
         let mut functions = vec![callee, caller];
-        crate::service::batch::share_parameters(&mut functions, false, &|_| false);
+        crate::service::batch::share_parameters(&mut functions, &|_| false);
         assert_eq!(
             functions[1].callee_parameters.get(&0x1000),
             Some(&vec![ty.clone()])
@@ -1273,7 +1273,7 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
         )
     };
     let mut functions = vec![callee(true), caller()];
-    crate::service::batch::share_parameters(&mut functions, false, &|_| false);
+    crate::service::batch::share_parameters(&mut functions, &|_| false);
     assert_eq!(
         functions[1].callee_parameters.get(&0x1000),
         Some(&vec![bytes.clone()])
@@ -1281,6 +1281,6 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
     // A recovered pointer type is the definition's own guess; calls keep
     // passing what they hold.
     let mut functions = vec![callee(false), caller()];
-    crate::service::batch::share_parameters(&mut functions, false, &|_| false);
+    crate::service::batch::share_parameters(&mut functions, &|_| false);
     assert_eq!(functions[1].callee_parameters.get(&0x1000), None);
 }

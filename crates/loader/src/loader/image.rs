@@ -277,6 +277,9 @@ pub struct Image {
     /// The evidence of the source languages of the image's code. Built on
     /// first use.
     pub languages: std::sync::OnceLock<super::language::Languages>,
+    /// The contents of the sections the file keeps compressed, as Go's
+    /// linker does its debug information, by name. Built on first use.
+    pub(crate) uncompressed: std::sync::OnceLock<FxHashMap<String, Vec<u8>>>,
     pub(crate) go_stack_spills: std::sync::OnceLock<FxHashMap<u64, (i64, i64)>>,
     pub(crate) go_argument_registers: std::sync::OnceLock<FxHashMap<u64, usize>>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
@@ -438,6 +441,7 @@ impl Image {
             relocatable: false,
             go: false,
             languages: Default::default(),
+            uncompressed: Default::default(),
             vtables: Default::default(),
             classes: Default::default(),
             wasm: None,
@@ -540,6 +544,13 @@ impl Image {
     }
 
     pub fn section_data(&self, name: &str) -> Option<&[u8]> {
+        if let Some(data) = self
+            .uncompressed
+            .get_or_init(|| uncompressed_sections(&self.bytes))
+            .get(name)
+        {
+            return Some(data);
+        }
         let Some(section) = self.sections.iter().find(|section| section.name == name) else {
             return None;
         };
@@ -739,4 +750,26 @@ pub fn upsert(
             sources: Vec::new(),
         })
         .merge(name, size, source);
+}
+
+/// The sections `bytes` stores compressed, as ELF allows for those not
+/// loaded, by name, each with its contents uncompressed.
+fn uncompressed_sections(bytes: &[u8]) -> FxHashMap<String, Vec<u8>> {
+    use object::{Object, ObjectSection};
+    let mut found = FxHashMap::default();
+    let Ok(file) = object::File::parse(bytes) else {
+        return found;
+    };
+    for section in file.sections() {
+        let compressed = section
+            .compressed_file_range()
+            .is_ok_and(|range| range.format != object::CompressionFormat::None);
+        if !compressed {
+            continue;
+        }
+        if let (Ok(name), Ok(data)) = (section.name(), section.uncompressed_data()) {
+            found.insert(name.to_owned(), data.into_owned());
+        }
+    }
+    found
 }

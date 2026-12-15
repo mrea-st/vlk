@@ -408,6 +408,11 @@ fn go_function_value_factories_keep_the_existing_table_provenance() {
     let (mut program, _) =
         pointer_factory(Isa::X86_64, true, constant_factory(Isa::X86_64, 0x1000));
     program.image.go = true;
+    for function in program.image.functions.values_mut() {
+        function
+            .sources
+            .push(vlk_loader::loader::NameSource::Pclntab);
+    }
     program.lifts = Default::default();
     let blocks = crate::lift::lift_shared(
         &program,
@@ -804,6 +809,7 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
         &program.image,
         &|_| Default::default(),
         Some(0x40),
+        0,
     );
     let mut state = State::entry();
     tracker.step(&mut state, &factory, (0, 0));
@@ -847,6 +853,7 @@ fn returned_pointer_facts_do_not_cross_register_clobbers() {
         &program.image,
         &|_| Default::default(),
         None,
+        0,
     );
     tracker.step(&mut state, &unknown, (0, 2));
     assert!(decide(&tracker, &state, &load(0), (0, 3), None).is_none());
@@ -865,6 +872,7 @@ fn returned_pointer_facts_require_a_closed_caller_cfg() {
         &program.image,
         &|_| Default::default(),
         Some(0x40),
+        0,
     );
     let indirect = crate::lift::call_through(
         vlk_types::types::CallKind::Invoke,
@@ -1040,6 +1048,7 @@ fn returned_pointer_facts_do_not_flow_through_exception_edges() {
                     &program.image,
                     &|_| Default::default(),
                     Some(0x40),
+                    0,
                 ),
                 Stmt::Br {
                     target: Some(16),

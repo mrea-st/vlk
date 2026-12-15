@@ -1,0 +1,94 @@
+//! Go calling C through cgo: the C functions keep the platform's calling
+//! convention and the prototypes their debug information gives, and the Go
+//! functions keep Go's register convention.
+
+mod common;
+
+use vlk::service::Binary;
+
+fn decompiled(fixture: &str, address: u64) -> String {
+    let mut binary =
+        Binary::open(&common::root().join("tests/data/cgo").join(fixture)).expect("a fixture");
+    binary
+        .decompile(address, None, None)
+        .expect("the function's code")
+}
+
+const C_SCALE: u64 = 0x46a550;
+const C_CHECKSUM: u64 = 0x46a570;
+const C_GREETING: u64 = 0x46a5b0;
+const CFUNC_C_SCALE: u64 = 0x46a510;
+const GO_SCALE: u64 = 0x46a240;
+const GO_CHECKSUM: u64 = 0x46a2c0;
+const GO_ADD: u64 = 0x46a3a0;
+
+#[test]
+fn c_functions_take_their_declared_prototypes() {
+    for (address, prototype) in [
+        (
+            C_SCALE,
+            "long int c_scale(int count, long int base, double factor) {",
+        ),
+        (
+            C_CHECKSUM,
+            "unsigned int c_checksum(unsigned char *data, long unsigned int size) {",
+        ),
+        (C_GREETING, "char *c_greeting(int formal) {"),
+        (
+            CFUNC_C_SCALE,
+            "void _cgo_0042ca5c174c_Cfunc_c_scale(struct S1 *v) {",
+        ),
+    ] {
+        let code = decompiled("cgo_probe", address);
+        assert!(code.contains(prototype), "{code}");
+    }
+    // The trampoline passes the fields of the frame Go hands it in the
+    // registers of the platform's convention.
+    let code = decompiled("cgo_probe", CFUNC_C_SCALE);
+    assert!(
+        code.contains("c_scale(v->f_0, v->f_8, *(double *)((uint8_t *)v + 0x10));"),
+        "{code}"
+    );
+}
+
+#[test]
+fn c_functions_without_symbols_take_the_platform_convention() {
+    for (address, prototype) in [
+        (
+            C_SCALE,
+            "int64_t sub_46a550(int32_t a0, uint64_t a1, double a2) {",
+        ),
+        (CFUNC_C_SCALE, "int64_t sub_46a510(struct S1 *a0) {"),
+    ] {
+        let code = decompiled("cgo_probe_stripped", address);
+        assert!(code.contains(prototype), "{code}");
+    }
+}
+
+#[test]
+fn go_functions_keep_the_go_convention() {
+    for fixture in ["cgo_probe", "cgo_probe_stripped"] {
+        for (address, lines) in [
+            (
+                GO_SCALE,
+                &[
+                    "int64_t main_scale(int32_t a0, int64_t a1, double a2) {",
+                    "(a0 & 0xffffffff, a1, v9);",
+                ][..],
+            ),
+            (
+                GO_CHECKSUM,
+                &[
+                    "int32_t main_checksum(int64_t a0, int64_t a1) {",
+                    "(a0, a1);",
+                ],
+            ),
+            (GO_ADD, &["int64_t main_add(uint64_t a0, uint64_t a1) {"]),
+        ] {
+            let code = decompiled(fixture, address);
+            for line in lines {
+                assert!(code.contains(line), "{fixture}: {code}");
+            }
+        }
+    }
+}
