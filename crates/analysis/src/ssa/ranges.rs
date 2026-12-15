@@ -607,7 +607,7 @@ pub fn refine(cond: Cond, lhs: Fact, rhs: Fact, bits: u32) -> Option<Fact> {
     }
 }
 
-fn swapped(cond: Cond) -> Option<Cond> {
+pub(crate) fn swapped(cond: Cond) -> Option<Cond> {
     Some(match cond {
         Cond::Eq | Cond::Ne => cond,
         Cond::Cc => Cond::Hi,

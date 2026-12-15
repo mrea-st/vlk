@@ -1,8 +1,8 @@
 # group: variables with unrelated webs before -> after splitting; live phi joins; fixed register bindings; variables with unknown successors
-C/C++ debug: 1727 -> 0; 5435; 0; 0
-C/C++ stripped: 488 -> 0; 2349; 0; 0
+C/C++ debug: 1723 -> 0; 5435; 0; 0
+C/C++ stripped: 484 -> 0; 2349; 0; 0
 Go: 21295 -> 0; 95191; 771; 2
-Rust: 14400 -> 0; 94545; 1091; 189
+Rust: 14399 -> 0; 94545; 1091; 189
 # alt.o | C/C++ stripped: 1 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O0.elf | C/C++ debug: 16 -> 0; 0; 0; 0
 # arm32/aggregate_abi.arm.O2.elf | C/C++ debug: 28 -> 0; 0; 0; 0
@@ -343,7 +343,7 @@ Rust: 14400 -> 0; 94545; 1091; 189
 # compilers/memory.gcc16.elf | C/C++ debug: 0 -> 0; 1; 0; 0
 # compilers/rust_probe.rust1.100 | Rust: 1340 -> 0; 8422; 94; 0
 # compilers/rust_probe.rust1.66 | Rust: 922 -> 0; 7468; 91; 0
-# compilers/rust_probe.rust1.75 | Rust: 1095 -> 0; 8564; 102; 0
+# compilers/rust_probe.rust1.75 | Rust: 1094 -> 0; 8564; 102; 0
 # compilers/rust_probe.rust1.83 | Rust: 1360 -> 0; 9223; 91; 0
 # compilers/rust_probe.rust1.92 | Rust: 1413 -> 0; 9649; 100; 0
 # compilers/structs.clang15.elf | C/C++ debug: 0 -> 0; 5; 0; 0
@@ -1130,8 +1130,8 @@ Rust: 14400 -> 0; 94545; 1091; 189
 # mips64/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips64/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
 # mips64/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# mips64/structs.O2.elf | C/C++ debug: 1 -> 0; 2; 0; 0
-# mips64/structs.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 2; 0; 0
+# mips64/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
+# mips64/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
 # mips64/switch_jumptable.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips64/switch_jumptable.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips64/switch_jumptable.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -1211,8 +1211,8 @@ Rust: 14400 -> 0; 94545; 1091; 189
 # mips64be/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips64be/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
 # mips64be/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# mips64be/structs.O2.elf | C/C++ debug: 1 -> 0; 2; 0; 0
-# mips64be/structs.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 2; 0; 0
+# mips64be/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
+# mips64be/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
 # mips64be/switch_jumptable.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips64be/switch_jumptable.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips64be/switch_jumptable.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -1292,8 +1292,8 @@ Rust: 14400 -> 0; 94545; 1091; 189
 # mips64r6/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips64r6/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
 # mips64r6/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# mips64r6/structs.O2.elf | C/C++ debug: 1 -> 0; 2; 0; 0
-# mips64r6/structs.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 2; 0; 0
+# mips64r6/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
+# mips64r6/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
 # mips64r6/switch_jumptable.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips64r6/switch_jumptable.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips64r6/switch_jumptable.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -1373,8 +1373,8 @@ Rust: 14400 -> 0; 94545; 1091; 189
 # mips64r6be/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips64r6be/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
 # mips64r6be/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
-# mips64r6be/structs.O2.elf | C/C++ debug: 1 -> 0; 2; 0; 0
-# mips64r6be/structs.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 2; 0; 0
+# mips64r6be/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
+# mips64r6be/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
 # mips64r6be/switch_jumptable.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips64r6be/switch_jumptable.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips64r6be/switch_jumptable.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0

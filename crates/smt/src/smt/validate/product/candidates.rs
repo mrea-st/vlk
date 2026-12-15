@@ -561,6 +561,14 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             break;
         }
     }
+    for pair in super::loops::candidates(&application.before, &application.after) {
+        if unmodeled(&pair.0).is_none()
+            && unmodeled(&pair.1).is_none()
+            && seen.insert(format!("{pair:?}"))
+        {
+            found.push(pair);
+        }
+    }
     for (register, kind, limit, low) in bounded {
         let within = || Expr::Select {
             cond: match kind {

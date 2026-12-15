@@ -5156,3 +5156,76 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
         Expr::Const(0xffff_ffff)
     ))));
 }
+
+/// A loop that walks a pointer to an end made from a count, rewritten to
+/// count its passes: the pointer is the start plus the step times the
+/// counter on the other side, and the counter stays below its bound.
+#[test]
+fn a_pointer_walk_rewritten_to_a_count_is_proved_through_its_step_relation() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let mask = 0x0fff_ffff_ffff_ffff;
+    let sum = |load: Expr| assign(12, raw_bin(BinOp::Add, r(12), load));
+    let load = |addr: Expr| Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    };
+    let exit = |lhs: Expr, rhs: Expr| Stmt::Brif {
+        at: None,
+        cond: Cond::Ne,
+        lhs,
+        rhs,
+        target: 1,
+    };
+    let start = vec![
+        assign(12, Expr::Const(0)),
+        assign(10, plus(0, 8)),
+        assign(
+            11,
+            raw_bin(BinOp::Add, raw_bin(BinOp::Shl, r(1), Expr::Const(4)), r(10)),
+        ),
+    ];
+    let before = vec![
+        block(0, start.clone()),
+        block(
+            1,
+            vec![
+                sum(load(r(10))),
+                assign(10, plus(10, 16)),
+                exit(r(10), r(11)),
+            ],
+        ),
+        block(2, vec![ret(r(12))]),
+    ];
+    let counted = |bound: Expr| {
+        let mut entry = start.clone();
+        entry.push(assign(13, Expr::Const(0)));
+        let at = raw_bin(
+            BinOp::Add,
+            r(10),
+            raw_bin(BinOp::Shl, r(13), Expr::Const(4)),
+        );
+        vec![
+            block(0, entry),
+            block(
+                1,
+                vec![sum(load(at)), assign(13, plus(13, 1)), exit(r(13), bound)],
+            ),
+            block(2, vec![ret(r(12))]),
+        ]
+    };
+    let bound = raw_bin(
+        BinOp::Add,
+        raw_bin(
+            BinOp::And,
+            raw_bin(BinOp::Sub, r(1), Expr::Const(1)),
+            Expr::Const(mask),
+        ),
+        Expr::Const(1),
+    );
+    assert_eq!(verdict(before.clone(), counted(bound)), Verdict::Proved);
+    // Without the mask the count runs past where the pointer wraps.
+    assert!(not_proved(&verdict(before, counted(r(1)))));
+}

@@ -644,3 +644,97 @@ fn smt_the_indexed_reads_match_the_pointer() {
 fn stmts(ir: &FunctionIr) -> Vec<Vec<Stmt>> {
     ir.blocks.iter().map(|block| block.stmts.clone()).collect()
 }
+
+/// A walk entered only when a 32-bit count is above zero, whose end adds
+/// the sign-extended count of steps: the count bounds the trip, so the
+/// bound needs no mask.
+fn guarded() -> FunctionIr {
+    let widened = Expr::SignExtend {
+        value: Box::new(reg(COUNT, 64)),
+        width: 4,
+    };
+    function(vec![
+        vec![
+            assign(SUM, 64, constant(0)),
+            brif(Cond::Le, reg(COUNT, 32), constant(0), 3),
+        ],
+        vec![
+            assign(POINTER, 64, add(reg(BASE, 64), constant(8))),
+            assign(
+                END,
+                64,
+                add(
+                    reg(POINTER, 64),
+                    Expr::bin(BinOp::Mul, widened, constant(0x18)),
+                ),
+            ),
+        ],
+        vec![
+            assign(
+                SUM,
+                64,
+                add(
+                    reg(SUM, 64),
+                    Expr::Load {
+                        addr: Box::new(reg(POINTER, 64)),
+                        width: 8,
+                        signed: false,
+                    },
+                ),
+            ),
+            assign(POINTER, 64, add(reg(POINTER, 64), constant(0x18))),
+            brif(Cond::Ne, reg(POINTER, 64), reg(END, 64), 2),
+        ],
+        vec![ret(reg(SUM, 64))],
+    ])
+}
+
+#[test]
+fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
+    let before = guarded();
+    let inputs: Vec<[(u16, u64); 3]> = [1u64, 4, 0xffff_ffff_0000_0003, 0x8000_0000]
+        .iter()
+        .map(|count| [(COUNT, *count), (BASE, 0x5000), (LIST, 0)])
+        .collect();
+    let after = same_runs(&before, &inputs);
+    let (_, bound, _, _) = loop_test(&after);
+    assert_eq!(
+        bound,
+        Expr::SignExtend {
+            value: Box::new(reg(COUNT, 64)),
+            width: 4,
+        }
+    );
+    // So does a guard on the low word under a mask.
+    let mut masked = guarded();
+    masked.blocks[0].stmts[1] = brif(
+        Cond::Le,
+        Expr::bin(BinOp::And, reg(COUNT, 64), constant(0xffff_ffff)),
+        constant(0),
+        3,
+    );
+    let (_, bound, _, _) = loop_test(&same_runs(&masked, &inputs));
+    assert_eq!(
+        bound,
+        Expr::SignExtend {
+            value: Box::new(reg(COUNT, 64)),
+            width: 4,
+        }
+    );
+    // Without the guard the count may wrap the pointer: the bound keeps
+    // the mask of the steps that fit.
+    let mut unguarded = guarded();
+    unguarded.blocks[0].stmts.pop();
+    let (_, bound, _, _) = loop_test(&rewritten(&unguarded));
+    assert!(
+        matches!(bound, Expr::Bin { op: BinOp::Add, .. }),
+        "{bound:?}"
+    );
+    assert_ne!(
+        bound,
+        Expr::SignExtend {
+            value: Box::new(reg(COUNT, 64)),
+            width: 4,
+        }
+    );
+}

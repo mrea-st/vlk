@@ -19,6 +19,7 @@ mod abstraction;
 mod candidates;
 mod dead_stores;
 mod horn;
+mod loops;
 mod poison;
 mod run;
 mod samples;
