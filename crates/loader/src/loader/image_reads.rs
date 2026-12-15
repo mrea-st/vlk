@@ -26,6 +26,8 @@ pub fn bounded_bytes(image: &Image, address: u64, size: u64) -> Option<&[u8]> {
     image.read_vaddr(address, size)
 }
 
+/// The `size`-byte unsigned value at `address` in the image's byte order,
+/// when one section holds all of it.
 pub fn word(image: &Image, address: u64, size: u64) -> Option<u64> {
     if size > 8 {
         return None;
@@ -33,7 +35,10 @@ pub fn word(image: &Image, address: u64, size: u64) -> Option<u64> {
     let Some(bytes) = bounded_bytes(image, address, size) else {
         return None;
     };
-    Some(unsigned(bytes, /* little */ true))
+    Some(unsigned(
+        bytes,
+        image.byte_order() != Some(object::Endianness::Big),
+    ))
 }
 
 pub(crate) fn unsigned(bytes: &[u8], little: bool) -> u64 {

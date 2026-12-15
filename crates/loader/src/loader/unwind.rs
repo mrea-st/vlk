@@ -73,13 +73,7 @@ fn eh_frame_and_bases(
     let Some(bytes) = image.section_data(&section.name) else {
         return None;
     };
-    // Only PowerPC's tables are read in the image's byte order.
-    let order = if image.isa.powerpc() && image.byte_order() == Some(object::Endianness::Big) {
-        RunTimeEndian::Big
-    } else {
-        RunTimeEndian::Little
-    };
-    let mut eh_frame = EhFrame::new(bytes, order);
+    let mut eh_frame = EhFrame::new(bytes, super::dwarf::order(image));
     eh_frame.set_address_size(vlk_arch::arch::pointer_bytes(image.isa));
     let bases = BaseAddresses::default().set_eh_frame(section.vaddr);
     Some((eh_frame, bases))
@@ -279,5 +273,72 @@ mod tests {
         assert_eq!(image.stack_at_entry(0x12fa), Some(false));
         assert_eq!(image.stack_at_entry(0x12fc), Some(true));
         assert_eq!(image.stack_at_entry(0), None);
+    }
+
+    /// A 32-bit MIPS image of `order` whose code at 0x1000 one frame
+    /// description in its `.eh_frame` covers, written in `table_order`.
+    fn mips_image(
+        order: object::Endianness,
+        table_order: object::Endianness,
+    ) -> crate::loader::Image {
+        let word = |value: u32| match table_order {
+            object::Endianness::Little => value.to_le_bytes(),
+            object::Endianness::Big => value.to_be_bytes(),
+        };
+        // Version 1, no augmentation, code alignment 1, data alignment -4,
+        // return address in $ra, and the frame address $sp on entry.
+        let cie_body = [&word(0)[..], &[1, 0, 1, 0x7c, 31, 0x0c, 29, 0, 0, 0, 0, 0]].concat();
+        let mut table = [&word(cie_body.len() as u32)[..], &cie_body].concat();
+        let fde_at = table.len() as u32;
+        let fde_body = [word(fde_at + 4), word(0x1000), word(16)].concat();
+        table.extend(word(fde_body.len() as u32));
+        table.extend(fde_body);
+        table.extend(word(0));
+        let mut bytes = vec![0; 16];
+        bytes.extend(&table);
+        let mut image =
+            crate::loader::Image::from_code(vlk_base::target::Isa::Mips32, 0x1000, bytes);
+        image.byte_order = Some(order);
+        image.sections.push(crate::loader::Section {
+            name: ".eh_frame".to_owned(),
+            vaddr: 0x2000,
+            size: table.len() as u64,
+            file_offset: Some(16),
+            file_size: table.len() as u64,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        image
+    }
+
+    #[test]
+    fn the_unwind_table_is_read_in_the_byte_order_of_the_image() {
+        use object::Endianness::{Big, Little};
+
+        for order in [Little, Big] {
+            let image = mips_image(order, order);
+            assert_eq!(
+                super::frames(&image),
+                [super::Frame {
+                    start: 0x1000,
+                    size: 16,
+                    kind: super::FrameKind::Entry,
+                }],
+                "{order:?}"
+            );
+            // The words of the exception tables the frame descriptions
+            // point to are read in the same order.
+            assert_eq!(
+                crate::loader::image_reads::word(&image, 0x1010, 4),
+                Some(16),
+                "{order:?}"
+            );
+            let other = if order == Big { Little } else { Big };
+            assert!(
+                super::frames(&mips_image(order, other)).is_empty(),
+                "{order:?}"
+            );
+        }
     }
 }
