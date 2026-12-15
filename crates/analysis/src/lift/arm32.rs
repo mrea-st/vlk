@@ -1094,42 +1094,14 @@ impl Lifter<'_> {
         };
         if instruction.s {
             let addend = if subtract {
-                Expr::bin(BinOp::Xor, right.clone(), Expr::constant(0xffff_ffff))
+                Expr::bin(BinOp::Xor, right, Expr::constant(0xffff_ffff))
             } else {
-                right.clone()
+                right
             };
-            let carry_out = super::flags::carry_out(&left, &addend, carry, 32);
             let result = low(value.clone());
-            let zero = Test::Compare(Cond::Eq, result.clone(), Expr::constant(0))
-                .select(Expr::constant(64), Expr::constant(0))
-                .expect("a comparison is decided");
-            let sign = Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Shr, result.clone(), Expr::constant(24)),
-                Expr::constant(128),
-            );
-            let first = Expr::bin(
-                BinOp::Xor,
-                left.clone(),
-                if subtract {
-                    right.clone()
-                } else {
-                    result.clone()
-                },
-            );
-            let second = Expr::bin(BinOp::Xor, if subtract { left } else { right }, result);
-            let overflow = Expr::bin(
-                BinOp::Shr,
-                Expr::bin(BinOp::And, first, second),
-                Expr::constant(31),
-            );
-            // The stored-flags representation uses an inverted carry bit.
-            let byte = Expr::bin(
-                BinOp::Or,
-                Expr::bin(BinOp::Or, zero, sign),
-                Expr::bin(BinOp::Xor, carry_out, Expr::constant(1)),
-            );
-            self.set_flags(Flags::stored(byte, Some(overflow)));
+            self.set_flags(super::flags::add_with_carry(
+                &left, &addend, carry, &result, 32,
+            ));
         }
         self.assign(destination.number(), value);
         Some(false)

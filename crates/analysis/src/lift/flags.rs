@@ -663,6 +663,48 @@ pub(super) fn carry_out(a: &Expr, b: &Expr, carry: Expr, bits: u32) -> Expr {
     choose(carry, beyond(Cond::Cs), beyond(Cond::Hi))
 }
 
+/// The flags Arm's `AddWithCarry` sets from `a + addend + carry`, for a
+/// carry of one or zero, whose `bits`-bit result is `result`: those of
+/// `adcs`, and of `sbcs` with the complement of its second operand.
+pub(super) fn add_with_carry(
+    a: &Expr,
+    addend: &Expr,
+    carry: Expr,
+    result: &Expr,
+    bits: u32,
+) -> Flags {
+    let carry = carry_out(a, addend, carry, bits);
+    let zero = Test::Compare(Cond::Eq, result.clone(), Expr::constant(0))
+        .select(Expr::constant(64), Expr::constant(0))
+        .expect("a comparison is decided");
+    let sign = Expr::bin(
+        BinOp::And,
+        Expr::bin(
+            BinOp::Shr,
+            result.clone(),
+            Expr::constant(u64::from(bits - 8)),
+        ),
+        Expr::constant(128),
+    );
+    // Overflow when both operands differ in sign from the result.
+    let overflow = Expr::bin(
+        BinOp::Shr,
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Xor, a.clone(), result.clone()),
+            Expr::bin(BinOp::Xor, addend.clone(), result.clone()),
+        ),
+        Expr::constant(u64::from(bits - 1)),
+    );
+    // The stored byte keeps the carry as x86 does, inverted.
+    let byte = Expr::bin(
+        BinOp::Or,
+        Expr::bin(BinOp::Or, zero, sign),
+        Expr::bin(BinOp::Xor, carry, Expr::constant(1)),
+    );
+    Flags::stored(byte, Some(overflow))
+}
+
 /// One when `a - b - borrow` borrows, for a borrow of one or zero.
 pub(super) fn borrow_out(a: &Expr, b: &Expr, borrow: Expr) -> Expr {
     let below = |cond| truth(Test::Compare(cond, a.clone(), b.clone()));

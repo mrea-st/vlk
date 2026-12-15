@@ -16,7 +16,7 @@ bc03450f8f47575ae5af40342bc005875ae7862a365383c1a68fb989a45693bc  crates/analysi
 a1c5b3116f4ba458882c29aea4a6c6f3469b0b2117a78c102c4ddc4a342db89d  crates/analysis/src/lift/arm32.rs	Opcode::ADC | Opcode::SBC | Opcode::RSC =>
 2d065407efaec6fdfec01eebb35739a418905a5682e2b1a0ad0244796c935f8d  crates/analysis/src/lift/arm32.rs	Opcode::RRX =>
 c7b336fb8859845df9247f7db7b79cefac9f22ff0adda9bf02ad18a9152c1133  crates/analysis/src/lift/arm32.rs	Opcode::UMULL | Opcode::SMULL | Opcode::UMLAL | Opcode::SMLAL =>
-94ae098fb3b79b11bf03370559ab33a40f48038fed3a3a5826eb123a3826b5c4  crates/analysis/src/lift/arm32.rs	fn carry_arithmetic(
+96d391b39b3d8ce1c894f3edef98e5673b52642bc0fc0e8f8f9f209d051503dc  crates/analysis/src/lift/arm32.rs	fn carry_arithmetic(
 69d7ab725abfe3cdba0ce51c147446aa756839b30054a233bd27fd2772b98633  crates/analysis/src/lift/arm32.rs	fn extend(
 abe43e2100f005686a874bf3e079f1ffb514354e163c6f544e4e361c4c93eef1  crates/analysis/src/lift/arm32.rs	fn select_writes(
 2d26764cb80f62f02a0ca003c41e67ea191a2baf640db13b5ae47156ac4d3761  crates/analysis/src/lift/arm32.rs	fn shift_value(

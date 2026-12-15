@@ -344,6 +344,19 @@ fn check_instruction(page: &Page, seed: u64, findings: &mut Findings) {
         };
         instructions.push(instruction);
     }
+    check_after_compare(page, seed, &instructions, false, findings);
+}
+
+/// Runs `instructions` after a random compare and checks the registers, and
+/// every condition after them; a condition the flags leave open counts as
+/// a difference when `decided` is set.
+fn check_after_compare(
+    page: &Page,
+    seed: u64,
+    instructions: &[(u32, a64::Instruction)],
+    decided: bool,
+    findings: &mut Findings,
+) {
     let setter = compare(seed);
     let body: Vec<u32> = std::iter::once(setter)
         .chain(instructions.iter().map(|(word, _)| *word))
@@ -428,6 +441,13 @@ fn check_instruction(page: &Page, seed: u64, findings: &mut Findings) {
             continue;
         };
         if branches_on_unknown_flags(&ir) {
+            if decided {
+                Findings::note(
+                    &mut findings.conditions,
+                    format!("{kind}, condition {code} left open"),
+                    || ir.render(),
+                );
+            }
             continue;
         }
         let expected = condition(code, state[NZCV]);
@@ -453,6 +473,42 @@ fn lifted_instructions_match_the_processor() {
     let mut findings = Findings::default();
     for seed in 0..200_000 {
         check_instruction(&page, seed, &mut findings);
+    }
+    findings.assert_agreement();
+}
+
+#[test]
+fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
+    let page = Page::new();
+    let mut findings = Findings::default();
+    // adc, adcs, sbc and sbcs, on w and x registers.
+    const FORMS: [u32; 8] = [
+        0x1a00_0000,
+        0x3a00_0000,
+        0x5a00_0000,
+        0x7a00_0000,
+        0x9a00_0000,
+        0xba00_0000,
+        0xda00_0000,
+        0xfa00_0000,
+    ];
+    for seed in 0..4_000 {
+        let register = |key| {
+            let index = (hash(seed, key) % 28) as u32;
+            if index == 18 { 0 } else { index }
+        };
+        let word = FORMS[(hash(seed, 8) % 8) as usize]
+            | register(9) << 16
+            | register(10) << 5
+            | register(11);
+        let decoded = decode(word).expect("a defined encoding");
+        check_after_compare(
+            &page,
+            seed,
+            &[(word, decoded)],
+            word & 1 << 29 != 0,
+            &mut findings,
+        );
     }
     findings.assert_agreement();
 }

@@ -378,8 +378,7 @@ pub(super) fn lift_conditional_compare(lifter: &mut Lifter, ops: [Operand; 4], s
 }
 
 /// `adc`, `sbc` and their flag-setting forms: a sum with the carry, or a
-/// difference less its complement. The flag-setting forms keep only the
-/// carry they produce.
+/// difference less its complement.
 pub(super) fn lift_with_carry(
     lifter: &mut Lifter,
     ops: [Operand; 4],
@@ -419,16 +418,32 @@ pub(super) fn lift_with_carry(
     } else {
         b.clone()
     };
-    if flags {
-        let out = super::flags::carry_out(&a, &addend, carry.clone(), u32::from(dest.width));
-        lifter.out.set_flags(Some(Flags::carry(out)));
-    }
     let value = if subtract {
-        let borrow = Expr::bin(BinOp::Xor, carry, Expr::constant(1));
-        Expr::bin(BinOp::Sub, Expr::bin(BinOp::Sub, a, b), borrow)
+        let borrow = Expr::bin(BinOp::Xor, carry.clone(), Expr::constant(1));
+        Expr::bin(BinOp::Sub, Expr::bin(BinOp::Sub, a.clone(), b), borrow)
     } else {
-        Expr::bin(BinOp::Add, Expr::bin(BinOp::Add, a, b), carry)
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(BinOp::Add, a.clone(), b),
+            carry.clone(),
+        )
     };
+    if flags {
+        let low;
+        let result = if dest.width == 64 {
+            &value
+        } else {
+            low = Expr::bin(BinOp::And, value.clone(), Expr::constant(all));
+            &low
+        };
+        lifter.out.set_flags(Some(super::flags::add_with_carry(
+            &a,
+            &addend,
+            carry,
+            result,
+            u32::from(dest.width),
+        )));
+    }
     lifter.assign(dest, value);
 }
 
