@@ -49,6 +49,13 @@ for mode in arm thumb; do
     # Without the exception index only the code shows where functions start.
     llvm-objcopy --strip-all --remove-section .ARM.exidx "$OUT/vectors.$mode.O2.elf" "$ROOT/tests/raw_fixtures/vectors.$mode.O2.bare.elf"
 done
+# An M-profile image whose vector table opens its code, with and without its symbols.
+firmware="$ROOT/tests/raw_fixtures/firmware.cortex-m.O2"
+clang --target=thumbv7m-none-eabi -O2 -fno-inline -ffreestanding -c "$ROOT/tests/cases/cortex_m/firmware.c" -o "$firmware.o"
+ld.lld -n -T "$ROOT/tests/cases/cortex_m/firmware.ld" --entry=reset_handler -o "$firmware.elf" "$firmware.o"
+rm "$firmware.o"
+llvm-objcopy --remove-section .comment "$firmware.elf"
+llvm-objcopy --strip-all --remove-section .ARM.exidx "$firmware.elf" "$firmware.stripped.elf"
 # Windows on ARM and 32-bit iOS run Thumb code. The Mach-O link needs a linker that still
 # takes -arch armv7, such as the one in the macOS command line tools.
 for optimization in O0 O2; do

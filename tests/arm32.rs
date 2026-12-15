@@ -854,3 +854,19 @@ fn stripped_code_without_an_exception_index_is_scanned_for_functions_in_their_mo
         }
     }
 }
+
+#[test]
+fn a_stripped_m_profile_image_finds_its_handlers_and_tail_called_functions() {
+    let raw = common::root().join("tests/raw_fixtures");
+    let stripped = vlk::lift::load(&raw.join("firmware.cortex-m.O2.stripped.elf")).unwrap();
+    let original = vlk::lift::load(&raw.join("firmware.cortex-m.O2.elf")).unwrap();
+    let starts: Vec<u64> = original.functions.keys().copied().collect();
+    assert_eq!(starts.len(), 14);
+    assert_eq!(
+        stripped.functions.keys().copied().collect::<Vec<_>>(),
+        starts
+    );
+    for start in starts {
+        assert_eq!(stripped.arm_mode(start), ArmMode::Thumb, "{start:#x}");
+    }
+}
