@@ -46,7 +46,7 @@ fn average @ 0x1123c (size 102)
     store32(#0x0, (sp + #0xffffffffffffffd4))
     br 0x11250
   blk1 @ 0x11250:
-    brif ge load32((sp + #0xffffffffffffffd4))s, sext32(a1) -> 0x11276
+    brif ge load32((sp + #0xffffffffffffffd4))s, a1 -> 0x11276
   blk2 @ 0x11258:
     br 0x1125a
   blk3 @ 0x1125a:
@@ -60,7 +60,7 @@ fn average @ 0x1123c (size 102)
   blk6 @ 0x1127e:
     br 0x11280
   blk7 @ 0x11280:
-    store64(fdiv.d(load64((sp + #0xffffffffffffffd8)), s32tof.d((sext32(a1) & #0xffffffff))), (sp + #0xffffffffffffffc8))
+    store64(fdiv.d(load64((sp + #0xffffffffffffffd8)), s32tof.d(a1)), (sp + #0xffffffffffffffc8))
     br 0x11298
   blk8 @ 0x11290:
     store64(#0x0, (sp + #0xffffffffffffffc8))

@@ -103,7 +103,7 @@ fn sum_till_neg @ 0x11286 (size 78)
     store32(#0x0, (sp + #0xffffffffffffffdc))
     br 0x1129a
   blk1 @ 0x1129a:
-    brif ge load32((sp + #0xffffffffffffffdc))s, sext32(a1) -> 0x112ca
+    brif ge load32((sp + #0xffffffffffffffdc))s, a1 -> 0x112ca
   blk2 @ 0x112a2:
     br 0x112a4
   blk3 @ 0x112a4:
@@ -151,7 +151,7 @@ fn sum_until_zero @ 0x112d4 (size 100)
     store32(#0x0, (sp + #0xffffffffffffffdc))
     br 0x112e8
   blk1 @ 0x112e8:
-    brif ge load32((sp + #0xffffffffffffffdc))s, sext32(a1) -> 0x1132e
+    brif ge load32((sp + #0xffffffffffffffdc))s, a1 -> 0x1132e
   blk2 @ 0x112f0:
     br 0x112f2
   blk3 @ 0x112f2:

@@ -57,7 +57,7 @@ int (int limit)
 -- ir
 fn sum_until @ 0x10010220 (size 76)
   blk0 @ 0x10010220:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010254
+    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010254
   blk1 @ 0x10010228:
     ret sext32(((((r3 << #0x1) & #0xfffffffe) + ((((r3 + #0xffffffffffffffff) & #0xffffffff) * ((r3 + #0xfffffffffffffffe) & #0xffffffff)) >> #0x1)) + #0xffffffffffffffff))
   blk2 @ 0x10010254:
@@ -93,11 +93,11 @@ int (int * p, int n)
 -- ir
 fn sum_till_neg @ 0x10010270 (size 100)
   blk0 @ 0x10010270:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x100102bc
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102bc
   blk1 @ 0x10010278:
     v3 = (r3 + #0xfffffffffffffffc)
     v4 = #0x0
-    v2 = ((r4 & ((sext32(r4) >>> #0x1f) ^ #0xffffffffffffffff)) & #0xffffffff)
+    v2 = ((r4 & ((r4 >>> #0x1f) ^ #0xffffffffffffffff)) & #0xffffffff)
   blk2 @ 0x100102a0:
     v6 = load32((v3 + #0x4))
     v3 = (v3 + #0x4)
@@ -141,7 +141,7 @@ int (int * p, int n)
 -- ir
 fn sum_until_zero @ 0x100102e0 (size 92)
   blk0 @ 0x100102e0:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010324
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010324
   blk1 @ 0x100102e8:
     v2 = (r3 + #0xfffffffffffffffc)
     v3 = #0x0

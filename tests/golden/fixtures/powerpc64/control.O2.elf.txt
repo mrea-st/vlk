@@ -189,7 +189,7 @@ int (int * m, int n)
 -- ir
 fn matrix_trace @ 0x10010280 (size 932)
   blk0 @ 0x10010280:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001060c
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x1001060c
   blk1 @ 0x10010288:
     v2 = (r4 & #0xffffffff)
     v3 = select cc r4, #0x8 ? #0x1, #0x0
@@ -387,11 +387,11 @@ fn cleanup_on_error @ 0x10010630 (size 52)
   blk1 @ 0x1001063d:
     ret #0xffffffffffffffff
   blk2 @ 0x10010640:
-    brif eq select eq sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010648
+    brif eq select eq r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010648
   blk3 @ 0x10010645:
     ret #0xffffffffffffffff
   blk4 @ 0x10010648:
-    store32((sext32(v1) / sext32(r4)), r5)
+    store32((sext32(v1) / r4), r5)
     ret #0x0
 -- card
 {"accesses":["out +0x0:uint32_t"],"addr":"0x10010630","approxTokens":156,"blocks":5,"hardReasons":[],"name":"cleanup_on_error","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
@@ -451,8 +451,8 @@ int (int x)
 -- ir
 fn sparse @ 0x100106b0 (size 88)
   blk0 @ 0x100106b0:
-    v1 = select eq sext32(r3), #0x3e8 ? #0x1, #0x0
-    brif eq select lt sext32(r3), #0x3e8 ? #0x1, #0x0, #0x0 -> 0x100106d0
+    v1 = select eq r3, #0x3e8 ? #0x1, #0x0
+    brif eq select lt r3, #0x3e8 ? #0x1, #0x0, #0x0 -> 0x100106d0
   blk1 @ 0x100106b8:
     brif ne select eq r3, #0x1 ? #0x1, #0x0, #0x0 -> 0x100106ec
   blk2 @ 0x100106c0:
@@ -497,7 +497,7 @@ fn short_circuit @ 0x10010710 (size 80)
     v2 = #0x0
     brif ne select eq r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1001074c
   blk1 @ 0x1001071c:
-    brif ne select lt sext32(r4), #0x1 ? #0x1, #0x0, #0x0 -> 0x1001074c
+    brif ne select lt r4, #0x1 ? #0x1, #0x0, #0x0 -> 0x1001074c
   blk2 @ 0x10010724:
     v2 = #0x1
     brif ne select eq load32(r3), #0x1 ? #0x1, #0x0, #0x0 -> 0x1001074c
@@ -607,7 +607,7 @@ int (int * p, int n)
 -- ir
 fn skip_negatives @ 0x10010760 (size 588)
   blk0 @ 0x10010760:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010784
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010784
   blk1 @ 0x10010768:
     v2 = (r4 & #0xffffffff)
     brif eq select cc r4, #0x4 ? #0x1, #0x0, #0x0 -> 0x10010790
@@ -753,7 +753,7 @@ int (int * p, int n, int target)
 fn find_pair @ 0x100109b0 (size 180)
   blk0 @ 0x100109b0:
     v1 = #0xffffffffffffffff
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010a50
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010a50
   blk1 @ 0x100109bc:
     v2 = r4
     v3 = (r3 + #0x4)
@@ -788,7 +788,7 @@ fn find_pair @ 0x100109b0 (size 180)
   blk7 @ 0x10010a38:
     br 0x100109e0
   blk8 @ 0x10010a3c:
-    v1 = ((sext32(r4) * sext32(v7)) + v13)
+    v1 = ((r4 * sext32(v7)) + v13)
   blk9 @ 0x10010a44:
   blk10 @ 0x10010a50:
     ret sext32(v1)

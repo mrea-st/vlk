@@ -110,7 +110,7 @@ fn sign_of @ 0x1125e (size 46)
     v3 = #0x1
     br 0x11280
   blk3 @ 0x11278:
-    v3 = (sext32(a0) >>> #0x3f)
+    v3 = (a0 >>> #0x3f)
     br 0x11280
   blk4 @ 0x11280:
     ret sext32(v3)

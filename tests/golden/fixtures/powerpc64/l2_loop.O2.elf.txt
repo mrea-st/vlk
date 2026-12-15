@@ -70,7 +70,7 @@ int (int n)
 -- ir
 fn sum_while @ 0x10010240 (size 240)
   blk0 @ 0x10010240:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010318
+    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010318
   blk1 @ 0x10010250:
     v1 = (r3 & #0x7)
     v2 = #0x0
@@ -256,7 +256,7 @@ int (int n)
 -- ir
 fn sum_skip_odd @ 0x10010410 (size 236)
   blk0 @ 0x10010410:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x100104e4
+    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x100104e4
   blk1 @ 0x10010420:
     v2 = (r3 & #0x7)
     v3 = #0x0
@@ -331,7 +331,7 @@ int (int * p, int n, int v)
 -- ir
 fn find_first @ 0x10010500 (size 84)
   blk0 @ 0x10010500:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010534
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010534
   blk1 @ 0x1001050c:
     v3 = (r3 + #0xfffffffffffffffc)
     v4 = #0x0

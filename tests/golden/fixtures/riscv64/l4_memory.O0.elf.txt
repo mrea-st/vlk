@@ -54,7 +54,7 @@ fn array_sum @ 0x11286 (size 66)
     store32(#0x0, (sp + #0xffffffffffffffdc))
     br 0x1129a
   blk1 @ 0x1129a:
-    brif ge load32((sp + #0xffffffffffffffdc))s, sext32(a1) -> 0x112be
+    brif ge load32((sp + #0xffffffffffffffdc))s, a1 -> 0x112be
   blk2 @ 0x112a2:
     br 0x112a4
   blk3 @ 0x112a4:

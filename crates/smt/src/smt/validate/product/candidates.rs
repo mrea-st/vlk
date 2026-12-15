@@ -101,6 +101,26 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             found.push((Expr::reg(index, width), Expr::reg(index, width)));
         }
     }
+    // A register the ABI extends at entry stays extended where the
+    // function leaves it alone.
+    for (&index, extension) in &application.entry_extensions {
+        let low = Expr::reg(index, extension.bits);
+        let extended = if extension.signed {
+            Expr::SignExtend {
+                value: Box::new(low),
+                width: extension.bits / 8,
+            }
+        } else {
+            low
+        };
+        let difference = Expr::Bin {
+            op: vlk_ir::ir::BinOp::Sub,
+            lhs: Box::new(Expr::reg(index, 64)),
+            rhs: Box::new(extended),
+        };
+        found.push((difference.clone(), Expr::Const(0)));
+        found.push((Expr::Const(0), difference));
+    }
     let mut seen: BTreeSet<String> = found.iter().map(|pair| format!("{pair:?}")).collect();
     // A partial write keeps the register's bits under a mask, which may agree
     // on the two sides where the bits it writes do not.

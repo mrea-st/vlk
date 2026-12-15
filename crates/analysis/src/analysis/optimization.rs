@@ -764,6 +764,7 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
         return Err(error);
     }
     passes::copies::copy_propagate_guarded(ir);
+    super::extensions::assume(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
@@ -776,6 +777,7 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
         return Err(error);
     }
     crate::ssa::ranges::simplify(ir);
+    super::extensions::forget(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }

@@ -4069,6 +4069,8 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         saved_slots: Vec::new(),
         frame_bottom: 0,
         entry_alignment: None,
+        entry_extensions: Default::default(),
+        result_extensions: Default::default(),
         callee_signatures: Default::default(),
         big_endian: false,
         float_abi: Default::default(),

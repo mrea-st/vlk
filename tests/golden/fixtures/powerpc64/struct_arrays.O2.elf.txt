@@ -144,7 +144,7 @@ long (struct item * items, int n)
 -- ir
 fn item_last_key @ 0x10010210 (size 316)
   blk0 @ 0x10010210:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x100102f4
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102f4
   blk1 @ 0x10010218:
     v2 = (r4 & #0xffffffff)
     v3 = #0x0

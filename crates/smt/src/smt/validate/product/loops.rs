@@ -3,7 +3,8 @@
 //! a constant is the value it entered the loop with plus a constant times
 //! another stepped value, on either side; a definition the loop leaves
 //! alone still holds in it; and a counter that a test leaves the loop at
-//! stays below what it is tested against.
+//! stays below what it is tested against, and so does its start where the
+//! loop is entered.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +25,9 @@ struct Side {
     defined: BTreeMap<u16, (Expr, u8)>,
     /// The two operands of each equality test in the loop.
     tests: Vec<(Expr, Expr)>,
+    /// Each register the loop steps that is assigned a constant once outside
+    /// it, by that constant.
+    starts: BTreeMap<u16, u64>,
 }
 
 impl Side {
@@ -149,10 +153,14 @@ fn side(blocks: &[Block], body: &BTreeSet<usize>) -> Side {
         }
     }
     for (register, stmts) in &outside {
-        if let [Stmt::Assign { dest, value, .. }] = stmts.as_slice()
-            && !side.written.contains(register)
-        {
-            side.defined.insert(*register, (value.clone(), dest.width));
+        if let [Stmt::Assign { dest, value, .. }] = stmts.as_slice() {
+            if !side.written.contains(register) {
+                side.defined.insert(*register, (value.clone(), dest.width));
+            } else if let Expr::Const(start) = value
+                && side.steps.contains_key(register)
+            {
+                side.starts.insert(*register, *start);
+            }
         }
     }
     side
@@ -260,8 +268,17 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                         continue;
                     }
                     let counter = Expr::reg(*index, 64);
-                    for cond in [Cond::Cc, Cond::Ls] {
-                        let holds = below(&counter, limit, cond);
+                    let mut bounds: Vec<Expr> = [Cond::Cc, Cond::Ls]
+                        .into_iter()
+                        .map(|cond| below(&counter, limit, cond))
+                        .collect();
+                    // Where it starts, as the branches into the loop leave
+                    // the limit, signed or not.
+                    if let Some(&start) = here.starts.get(index) {
+                        let start = Expr::Const(start);
+                        bounds.extend([Cond::Cc, Cond::Lt].map(|cond| below(&start, limit, cond)));
+                    }
+                    for holds in bounds {
                         found.push(if on == 0 {
                             (holds, Expr::Const(1))
                         } else {

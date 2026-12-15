@@ -72,7 +72,7 @@ double (double * values, int n)
 -- ir
 fn average @ 0x100101e0 (size 216)
   blk0 @ 0x100101e0:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010204
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010204
   blk1 @ 0x100101e8:
     v1 = r4
     v2 = (v1 & #0x7)

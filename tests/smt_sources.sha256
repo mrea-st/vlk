@@ -1,4 +1,6 @@
 9fbf6437c042beacdb6262c3f77ddb8e33e170946da283858c1f354b53f68d17  crates/analysis/src/analysis/constant_data.rs	pub(super) fn fold_constant_data(
+1d93c640516a5e4b6d306628f0ca46612153cab6976beea462f8a9feb743da38  crates/analysis/src/analysis/extensions.rs	pub(crate) fn assume(
+6a91e414705e3de2e1432198ee528843d861bf8a853a47a783f04bd6eecc8936  crates/analysis/src/analysis/extensions.rs	pub(crate) fn forget(
 ad405ad4a46cb3d3a4c9e7f771b4c4ff0ceb780d945482c6d1e6117d05fb7d18  crates/analysis/src/analysis/indirect.rs	(BinOp::And, value, Value::Const(0xffff_ffff, _))
 9acca9ccd48fe06170efc02902a71f46afb04fd56d8839adbdd12fc8f758fbe3  crates/analysis/src/analysis/indirect.rs	fn pointer_value(
 ca899db7cbd97d936fbee3391014036fdfc2f4ed7fec45a2225211030e60eb42  crates/analysis/src/analysis/pairs32.rs	fn narrow_parameter_loads(

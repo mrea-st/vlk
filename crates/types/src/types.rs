@@ -12,7 +12,7 @@ pub mod unions;
 use std::fmt;
 
 pub use calls::CallAbi;
-pub use convention::{CallKind, Convention, EntryAlignment};
+pub use convention::{CallKind, Convention, EntryAlignment, Extension};
 pub use names::{short_name, structure_prefix};
 pub use registers::Registers;
 

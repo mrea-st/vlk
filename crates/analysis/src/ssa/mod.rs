@@ -6,8 +6,7 @@ mod demand;
 pub mod split;
 mod variadic;
 
-#[cfg(test)]
-use demand::demanded_bits;
+pub(crate) use demand::demanded_bits;
 pub use demand::entry_demands;
 pub use demand::narrow_partial_writes;
 pub use split::split_render_variables;

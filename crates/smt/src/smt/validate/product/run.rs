@@ -59,6 +59,12 @@ pub(super) fn starting(
         if application.narrow_registers.contains(&register) {
             facts.push(format!("(bvult {before} {})", constant(1 << 32)));
         }
+        if let Some(extension) = application.entry_extensions.get(&register) {
+            facts.push(format!(
+                "(= {before} {})",
+                super::extended(&before, *extension)
+            ));
+        }
         if application.narrow_stack == Some(register) {
             facts.push(format!(
                 "(bvuge {before} {}) (bvule {before} {})",
@@ -98,8 +104,8 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
     let layers = Rc::default();
     let mut before = Side::new("r", &unshared, "m", application.big_endian, &layers);
     let mut after = Side::new("r", &unshared, "m", application.big_endian, &layers);
-    // A narrow register enters zero-extended, and a parameter in two
-    // registers as the two joined.
+    // A narrow register enters zero-extended, one the ABI extends from its
+    // low bits extended, and a parameter in two registers as the two joined.
     let mut entered = BTreeSet::new();
     for candidate in candidates {
         for expr in [&candidate.0, &candidate.1] {
@@ -123,6 +129,12 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
             let low = format!("q{register}");
             script.declare(&low, "(_ BitVec 32)");
             let term = script.define(BITS, format!("((_ zero_extend 32) {low})"));
+            before.registers.insert(register, term.clone());
+            after.registers.insert(register, term);
+        } else if let Some(extension) = application.entry_extensions.get(&register) {
+            let any = format!("q{register}");
+            script.declare(&any, BITS);
+            let term = script.define(BITS, super::extended(&any, *extension));
             before.registers.insert(register, term.clone());
             after.registers.insert(register, term);
         }
@@ -606,6 +618,18 @@ pub(super) fn run(
                 {
                     let low = script.havoc("(_ BitVec 32)");
                     *value = script.define(BITS, format!("((_ zero_extend 32) {low})"));
+                }
+                if let Stmt::Call {
+                    target: Some(target),
+                    through: None,
+                    ..
+                } = old_stmt
+                    && let Some(extension) = application.result_extensions.get(target)
+                    && let Some(primary) = old_stmt.primary_call_output()
+                    && let Some(value) = fresh.get_mut(&primary.register)
+                {
+                    let any = script.havoc(BITS);
+                    *value = script.define(BITS, super::extended(&any, *extension));
                 }
                 // A changed register an output takes leaves its value in the
                 // output's destination alone, as the passes read a call: the

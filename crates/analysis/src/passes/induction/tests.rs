@@ -721,6 +721,42 @@ fn a_guard_that_bounds_the_count_leaves_the_bound_unmasked() {
             width: 4,
         }
     );
+    // And a guard on its sign extension, compared with a constant that
+    // extends the same: the low word orders as the extension does.
+    let mut extended = guarded();
+    extended.blocks[0].stmts[1] = brif(
+        Cond::Ge,
+        constant(0),
+        Expr::SignExtend {
+            value: Box::new(reg(COUNT, 32)),
+            width: 4,
+        },
+        3,
+    );
+    let (_, bound, _, _) = loop_test(&same_runs(&extended, &inputs));
+    assert_eq!(
+        bound,
+        Expr::SignExtend {
+            value: Box::new(reg(COUNT, 64)),
+            width: 4,
+        }
+    );
+    // A constant the extension never equals says nothing of the low word.
+    let mut beyond = guarded();
+    beyond.blocks[0].stmts[1] = brif(
+        Cond::Le,
+        Expr::SignExtend {
+            value: Box::new(reg(COUNT, 32)),
+            width: 4,
+        },
+        constant(0xffff_ffff),
+        3,
+    );
+    let (_, bound, _, _) = loop_test(&rewritten(&beyond));
+    assert!(
+        matches!(bound, Expr::Bin { op: BinOp::Add, .. }),
+        "{bound:?}"
+    );
     // Without the guard the count may wrap the pointer: the bound keeps
     // the mask of the steps that fit.
     let mut unguarded = guarded();

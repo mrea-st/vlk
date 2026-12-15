@@ -46,7 +46,7 @@ long record_total(struct record *items, int n) {
         uint64_t v9 = *(uint64_t *)((uint8_t *)items + (int64_t)((uint64_t)v10 * 0x18) + 0x8) * v8;
         v10 = (uint64_t)v10 + 1;
         v2 += v9;
-    } while (v10 != ((int64_t)n - 1 & 0x1fffffffffffffff) + 1);
+    } while (v10 != n);
     return v2;
 }
 -- signature
@@ -65,7 +65,7 @@ fn record_total @ 0x11226 (size 46)
     v9 = (load64(((a0 + (v10 * #0x18)) + #0x8)) * sext32(v8))
     v10 = (v10 + #0x1)
     v2 = (v2 + v9)
-    brif ne v10, (((a1 - #0x1) & #0x1fffffffffffffff) + #0x1) -> 0x1123a
+    brif ne v10, a1 -> 0x1123a
   blk3 @ 0x1124e:
     ret v2
   blk4 @ 0x11250:

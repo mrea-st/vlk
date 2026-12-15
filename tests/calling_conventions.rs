@@ -250,3 +250,54 @@ int main(void) {
         assert!(result.status.success(), "{result:?}\n{code}");
     }
 }
+
+/// Where the ABI has a caller extend a declared narrow integer argument and
+/// a callee such a result, the analysis takes the declarations of the debug
+/// information as facts: `item_last_key(struct item *items, int n)` enters
+/// with `n` sign-extended, and a call to `int factorial(int)` leaves its
+/// result so. Without the debug information the types are inferred, and
+/// give nothing; nor does a 32-bit target, whose registers `int` fills.
+#[test]
+fn declared_narrow_integers_are_extended_where_the_abi_says() {
+    use vlk::types::{Convention, Extension};
+    let word = Extension {
+        bits: 32,
+        signed: true,
+    };
+    for (directory, extended) in [
+        ("riscv64", true),
+        ("mips64", true),
+        ("mips64be", true),
+        ("powerpc64", true),
+        ("riscv32", false),
+        ("mips32", false),
+        ("powerpc", false),
+    ] {
+        let open = |name: &str| {
+            Binary::open(&common::fixtures_dir().join(format!("{directory}/{name}"))).unwrap()
+        };
+        let mut binary = open("struct_arrays.O2.elf");
+        let convention = Convention::of(binary.image().isa, binary.image().format, false);
+        let function = binary.find("item_last_key").unwrap().addr;
+        let ir = &binary.analysis(function, None).unwrap().ir;
+        let expected = if extended {
+            [(convention.arguments()[1], word)].into()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        assert_eq!(ir.entry_extensions, expected, "{directory}");
+        let mut stripped = open("struct_arrays.O2.nodebug.elf");
+        let function = stripped.find("item_last_key").unwrap().addr;
+        let ir = &stripped.analysis(function, None).unwrap().ir;
+        assert!(ir.entry_extensions.is_empty(), "{directory}");
+        let mut calls = open("calls.O0.elf");
+        let factorial = calls.find("factorial").unwrap().addr;
+        let ir = &calls.analysis(factorial, None).unwrap().ir;
+        let expected = if extended {
+            [(factorial, word)].into()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        assert_eq!(ir.result_extensions, expected, "{directory}");
+    }
+}

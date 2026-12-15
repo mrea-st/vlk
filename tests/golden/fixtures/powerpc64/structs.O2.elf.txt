@@ -131,7 +131,7 @@ long (struct record * items, int n)
 -- ir
 fn record_total @ 0x10010250 (size 680)
   blk0 @ 0x10010250:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x100103d8
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100103d8
   blk1 @ 0x10010258:
     v3 = (r4 & #0xffffffff)
     v4 = #0x0

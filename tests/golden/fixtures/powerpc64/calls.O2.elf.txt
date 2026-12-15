@@ -121,7 +121,7 @@ int (int x)
 -- ir
 fn square @ 0x10010320 (size 24)
   blk0 @ 0x10010320:
-    t1 = sext32(r3)
+    t1 = r3
     ret ((t1 * t1) & #0xffffffff)
 -- card
 {"addr":"0x10010320","approxTokens":114,"blocks":1,"hardReasons":[],"name":"square","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
@@ -297,7 +297,7 @@ int (int n)
 fn factorial @ 0x10010420 (size 592)
   blk0 @ 0x10010420:
     v2 = #0x1
-    brif ne select lt sext32(r3), #0x2 ? #0x1, #0x0, #0x0 -> 0x1001065c
+    brif ne select lt r3, #0x2 ? #0x1, #0x0, #0x0 -> 0x1001065c
   blk1 @ 0x10010434:
     v2 = #0x1
     brif eq select cc r3, #0x5 ? #0x1, #0x0, #0x0 -> 0x10010468
@@ -663,7 +663,7 @@ fn sum_varargs @ 0x10010790 (size 976)
     store64(r9, (sp + #0x50))
     store64(r10, (sp + #0x58))
     store64((sp + #0x28), (sp + #0xffffffffffffffc8))
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001081c
+    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1001081c
   blk1 @ 0x100107d8:
     v3 = load64((sp + #0xffffffffffffffc8))
     v4 = #0x0

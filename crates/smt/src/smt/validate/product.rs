@@ -100,6 +100,13 @@ pub struct Application {
     /// Parameters the function enters with in one half of a register: the
     /// register and the shift of that half.
     pub entry_halves: BTreeMap<u16, (u16, u32)>,
+    /// Registers the function enters with extended from their low bits,
+    /// as the ABI has callers extend the narrow integers its declaration
+    /// takes.
+    pub entry_extensions: BTreeMap<u16, vlk_types::types::Extension>,
+    /// Callees whose declared narrow integer results the ABI has them
+    /// extend.
+    pub result_extensions: BTreeMap<u64, vlk_types::types::Extension>,
     /// Bytes of the binary's constant data that loads of constant addresses read.
     pub constant_reads: BTreeMap<u64, u8>,
 }
@@ -142,6 +149,8 @@ impl Application {
             narrow_registers,
             entry_pairs,
             entry_halves,
+            entry_extensions,
+            result_extensions,
             constant_reads,
         } = self;
         let mut hashing = Hashing(sha2::Sha256::new());
@@ -160,6 +169,7 @@ impl Application {
              without_result_address {without_result_address:?}\n\
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
+             entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
              constant_reads {constant_reads:?}\n"
         )
         .expect("hashing does not fail");
@@ -184,11 +194,33 @@ impl Application {
     }
 
     fn entry_facts<'a>(&self, registers: impl Iterator<Item = &'a u16>) -> Vec<String> {
-        registers
-            .filter(|register| self.narrow_registers.contains(register))
-            .map(|register| format!("(bvult r{register} {})", constant(1 << 32)))
-            .collect()
+        let mut facts = Vec::new();
+        for register in registers {
+            let name = format!("r{register}");
+            if self.narrow_registers.contains(register) {
+                facts.push(format!("(bvult {name} {})", constant(1 << 32)));
+            }
+            if let Some(extension) = self.entry_extensions.get(register) {
+                facts.push(format!("(= {name} {})", extended(&name, *extension)));
+            }
+        }
+        facts
     }
+}
+
+/// The 64-bit term of `value`'s low bits extended as `extension` says.
+fn extended(value: &str, extension: vlk_types::types::Extension) -> String {
+    let bits = u32::from(extension.bits);
+    format!(
+        "((_ {} {}) ((_ extract {} 0) {value}))",
+        if extension.signed {
+            "sign_extend"
+        } else {
+            "zero_extend"
+        },
+        64 - bits,
+        bits - 1
+    )
 }
 
 /// The 32-bit half of `register` at `shift`.

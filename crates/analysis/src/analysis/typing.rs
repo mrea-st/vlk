@@ -1255,7 +1255,7 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
 
 /// Places a scalar declaration without changing aggregate physical inputs.
 fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut FunctionIr) {
-    use vlk_types::types::{Convention, StackParam};
+    use vlk_types::types::Convention;
     let convention = ir.convention;
     if ir.isa == vlk_base::target::Isa::I386
         && matches!(convention, Convention::Cdecl | Convention::Stdcall)
@@ -1290,9 +1290,9 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
         super::pairs32::place_parameters(types, ir);
         return;
     }
-    if convention.go_registers() {
+    let Some((mut params, stack_params)) = placed_parameters(types, ir) else {
         return;
-    }
+    };
     let integers = convention.arguments();
     let floats = convention.float_arguments();
     let recovered: rustc_hash::FxHashMap<u16, Param> = ir
@@ -1300,10 +1300,42 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
         .iter()
         .map(|param| (param.index, param.clone()))
         .collect();
+    // Registers the body reads that the declaration does not name keep
+    // their recovered parameter, unless the function is variadic, whose
+    // further arguments those are.
+    if !types.variadic {
+        for param in recovered.values() {
+            if !params.iter().any(|placed| placed.index == param.index)
+                && !integers.contains(&param.index)
+                && !floats.contains(&param.index)
+            {
+                params.push(param.clone());
+            }
+        }
+    }
+    ir.params = params;
+    ir.stack_params = stack_params;
+}
+
+/// Where the function's convention places the parameters of `types`: those
+/// in registers, then those on the stack. None where it is not placed
+/// parameter by parameter, as for Go's register ABI, the x86-32
+/// conventions, or a 64-bit value in two o32 registers.
+fn placed_parameters(
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    ir: &FunctionIr,
+) -> Option<(Vec<Param>, Vec<vlk_types::types::StackParam>)> {
+    use vlk_types::types::{Convention, StackParam};
+    let convention = ir.convention;
+    if convention.go_registers() {
+        return None;
+    }
+    let integers = convention.arguments();
+    let floats = convention.float_arguments();
     let (mut next_int, mut next_float) = (0usize, 0usize);
     let mut stack = match convention {
         Convention::Cdecl | Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => {
-            return;
+            return None;
         }
         Convention::SysV | Convention::PowerPc => 8,
         Convention::Elfv2 => 96,
@@ -1325,7 +1357,7 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
         | Convention::SyscallPowerPc
         | Convention::SyscallPowerPc64
         | Convention::GoWriteBarrier
-        | Convention::Wasm => return,
+        | Convention::Wasm => return None,
         Convention::GoAbi0 | Convention::GoAbi0Arm64 => 8,
     };
     let slot_bytes = u64::from(vlk_arch::arch::pointer_bytes(ir.isa));
@@ -1363,7 +1395,7 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
                 } else if pair {
                     // Two general registers hold the value: the registers
                     // the body reads stay its parameters.
-                    return;
+                    return None;
                 } else {
                     // A float in a general register is its bits there.
                     if float {
@@ -1422,21 +1454,20 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
             }
         }
     }
-    // Registers the body reads that the declaration does not name keep
-    // their recovered parameter, unless the function is variadic, whose
-    // further arguments those are.
-    if !types.variadic {
-        for param in recovered.values() {
-            if !params.iter().any(|placed| placed.index == param.index)
-                && !integers.contains(&param.index)
-                && !floats.contains(&param.index)
-            {
-                params.push(param.clone());
-            }
-        }
+    Some((params, stack_params))
+}
+
+/// The register parameters a declaration whose every parameter has a
+/// scalar type the debug information reads places, with those types; none
+/// for any other declaration.
+pub(crate) fn declared_parameters(
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    ir: &FunctionIr,
+) -> Vec<Param> {
+    if super::abi::has_aggregate(types) || types.params.iter().any(|(_, ty)| ty.is_none()) {
+        return Vec::new();
     }
-    ir.params = params;
-    ir.stack_params = stack_params;
+    placed_parameters(types, ir).map_or_else(Vec::new, |(params, _)| params)
 }
 
 pub(crate) fn apply_dwarf_types(

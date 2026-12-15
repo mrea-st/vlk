@@ -273,8 +273,23 @@ fn sample(
             return;
         }
         let mut memories = Vec::new();
-        let old_exit = run(&mut old, before, &index, key, Calls::Record(&mut memories));
-        let new_exit = run(&mut new, after, &index, key, Calls::Find(&memories));
+        let extended = &application.result_extensions;
+        let old_exit = run(
+            &mut old,
+            before,
+            &index,
+            key,
+            extended,
+            Calls::Record(&mut memories),
+        );
+        let new_exit = run(
+            &mut new,
+            after,
+            &index,
+            key,
+            extended,
+            Calls::Find(&memories),
+        );
         match (old_exit, new_exit) {
             (Some(a), Some(b)) if a == b => {
                 let next = a.unwrap_or(block + 1);
@@ -300,6 +315,10 @@ fn starting(application: &Application, seed: u64) -> Option<State> {
     };
     for &register in &application.narrow_registers {
         let value = state.register(register) & 0xffff_ffff;
+        state.registers.insert(register, value);
+    }
+    for (&register, extension) in &application.entry_extensions {
+        let value = extension.apply(state.register(register));
         state.registers.insert(register, value);
     }
     for (&parameter, &(low, high)) in &application.entry_pairs {
@@ -349,6 +368,7 @@ fn run(
     block: &Block,
     index: &BTreeMap<u64, usize>,
     key: [u64; 3],
+    extended: &BTreeMap<u64, vlk_types::types::Extension>,
     mut calls: Calls,
 ) -> Option<Option<usize>> {
     let mut made = 0;
@@ -380,7 +400,7 @@ fn run(
                     .iter()
                     .map(|output| output.register)
                     .collect();
-                let fresh: BTreeMap<u16, u64> = stmt
+                let mut fresh: BTreeMap<u16, u64> = stmt
                     .call_clobbers()
                     .into_iter()
                     .map(|register| {
@@ -388,6 +408,17 @@ fn run(
                         (register, chosen(&parts) & 0xffff_ffff)
                     })
                     .collect();
+                if let Stmt::Call {
+                    target: Some(target),
+                    through: None,
+                    ..
+                } = stmt
+                    && let Some(extension) = extended.get(target)
+                    && let Some(primary) = stmt.primary_call_output()
+                    && let Some(value) = fresh.get_mut(&primary.register)
+                {
+                    *value = extension.apply(*value);
+                }
                 let outputs: Vec<(RegRef, u64)> = stmt
                     .call_outputs()
                     .iter()

@@ -60,7 +60,7 @@ int (int x)
 -- ir
 fn helper @ 0x10010200 (size 108)
   blk0 @ 0x10010200:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010254
+    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010254
   blk1 @ 0x10010208:
     v1 = (((r3 + #0xffffffffffffffff) & #0xffffffff) * ((r3 + #0xfffffffffffffffe) & #0xffffffff))
     v2 = (v1 * (r3 + #0xfffffffffffffffd))
@@ -200,7 +200,7 @@ int (int * p, int n)
 -- ir
 fn sum_arr @ 0x10010290 (size 516)
   blk0 @ 0x10010290:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x100102b4
+    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102b4
   blk1 @ 0x10010298:
     v2 = (r4 & #0xffffffff)
     brif eq select cc r4, #0x4 ? #0x1, #0x0, #0x0 -> 0x100102c0

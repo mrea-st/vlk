@@ -1097,6 +1097,7 @@ impl State {
                 calls: Vec::new(),
                 blocks: &[],
                 block_indices_by_address: rustc_hash::FxHashMap::default(),
+                result_extensions: &super::NO_EXTENSIONS,
             };
             let concrete: Vec<(&Expr, u64)> = operands
                 .iter()

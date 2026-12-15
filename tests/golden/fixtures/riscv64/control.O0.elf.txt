@@ -40,14 +40,14 @@ fn matrix_trace @ 0x1128c (size 114)
     store32(#0x0, (sp + #0xffffffffffffffdc))
     br 0x112a0
   blk1 @ 0x112a0:
-    brif ge load32((sp + #0xffffffffffffffdc))s, sext32(a1) -> 0x112f4
+    brif ge load32((sp + #0xffffffffffffffdc))s, a1 -> 0x112f4
   blk2 @ 0x112a8:
     br 0x112aa
   blk3 @ 0x112aa:
     store32(#0x0, (sp + #0xffffffffffffffd8))
     br 0x112b0
   blk4 @ 0x112b0:
-    brif ge load32((sp + #0xffffffffffffffd8))s, sext32(a1) -> 0x112ea
+    brif ge load32((sp + #0xffffffffffffffd8))s, a1 -> 0x112ea
   blk5 @ 0x112b8:
     br 0x112ba
   blk6 @ 0x112ba:
@@ -111,7 +111,7 @@ fn cleanup_on_error @ 0x112fe (size 64)
   blk5 @ 0x11320:
     br 0x11334
   blk6 @ 0x11322:
-    store32(((sext32(a0) & #0xffffffff) / (sext32(a1) & #0xffffffff)), a2)
+    store32((a0 / a1), a2)
     store32(#0x0, (sp + #0xffffffffffffffdc))
     br 0x11334
   blk7 @ 0x11334:
@@ -333,7 +333,7 @@ fn skip_negatives @ 0x1146e (size 84)
     store32(#0x0, (sp + #0xffffffffffffffdc))
     br 0x11482
   blk1 @ 0x11482:
-    brif ge load32((sp + #0xffffffffffffffdc))s, sext32(a1) -> 0x114b8
+    brif ge load32((sp + #0xffffffffffffffdc))s, a1 -> 0x114b8
   blk2 @ 0x1148a:
     br 0x1148c
   blk3 @ 0x1148c:
@@ -381,7 +381,7 @@ fn find_pair @ 0x114c2 (size 128)
     store32(#0x0, (sp + #0xffffffffffffffd4))
     br 0x114d6
   blk1 @ 0x114d6:
-    brif ge load32((sp + #0xffffffffffffffd4))s, sext32(a1) -> 0x11532
+    brif ge load32((sp + #0xffffffffffffffd4))s, a1 -> 0x11532
   blk2 @ 0x114de:
     br 0x114e0
   blk3 @ 0x114e0:

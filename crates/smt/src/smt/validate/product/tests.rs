@@ -91,6 +91,8 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         narrow_registers: BTreeSet::new(),
         entry_pairs: BTreeMap::new(),
         entry_halves: BTreeMap::new(),
+        entry_extensions: BTreeMap::new(),
+        result_extensions: BTreeMap::new(),
         constant_reads: BTreeMap::new(),
     }
 }
@@ -132,6 +134,8 @@ fn assuming(
             narrow_registers: BTreeSet::new(),
             entry_pairs: BTreeMap::new(),
             entry_halves: BTreeMap::new(),
+            entry_extensions: BTreeMap::new(),
+            result_extensions: BTreeMap::new(),
             constant_reads: BTreeMap::new(),
         },
         50_000_000,
@@ -167,6 +171,8 @@ fn aligned(
             narrow_registers: BTreeSet::new(),
             entry_pairs: BTreeMap::new(),
             entry_halves: BTreeMap::new(),
+            entry_extensions: BTreeMap::new(),
+            result_extensions: BTreeMap::new(),
             constant_reads: BTreeMap::new(),
         },
         50_000_000,
@@ -948,6 +954,8 @@ fn functions_are_compared_across_blocks_and_loops() {
                 narrow_registers: narrow,
                 entry_pairs: [(5000, (0, 1))].into(),
                 entry_halves: BTreeMap::new(),
+                entry_extensions: BTreeMap::new(),
+                result_extensions: BTreeMap::new(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,
@@ -993,6 +1001,8 @@ fn functions_are_compared_across_blocks_and_loops() {
                 narrow_registers: if narrow { [13].into() } else { BTreeSet::new() },
                 entry_pairs: BTreeMap::new(),
                 entry_halves: BTreeMap::new(),
+                entry_extensions: BTreeMap::new(),
+                result_extensions: BTreeMap::new(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,
@@ -1711,6 +1721,8 @@ fn functions_are_compared_across_blocks_and_loops() {
             narrow_registers: BTreeSet::new(),
             entry_pairs: BTreeMap::new(),
             entry_halves: BTreeMap::new(),
+            entry_extensions: BTreeMap::new(),
+            result_extensions: BTreeMap::new(),
             constant_reads: BTreeMap::new(),
         };
         application.without_result_address = without;
@@ -5228,4 +5240,254 @@ fn a_pointer_walk_rewritten_to_a_count_is_proved_through_its_step_relation() {
     assert_eq!(verdict(before.clone(), counted(bound)), Verdict::Proved);
     // Without the mask the count runs past where the pointer wraps.
     assert!(not_proved(&verdict(before, counted(r(1)))));
+}
+
+fn extended_entry(
+    before: &[Block],
+    after: &[Block],
+    entry_extensions: BTreeMap<u16, vlk_types::types::Extension>,
+) -> Verdict {
+    check(
+        &Application {
+            convention: Convention::Lp64,
+            entry_extensions,
+            ..application(before.to_vec(), after.to_vec())
+        },
+        50_000_000,
+        1_000_000_000,
+    )
+}
+
+const WORD: vlk_types::types::Extension = vlk_types::types::Extension {
+    bits: 32,
+    signed: true,
+};
+
+fn sign_extended_word(index: u16) -> Expr {
+    Expr::SignExtend {
+        value: Box::new(Expr::reg(index, 32)),
+        width: 4,
+    }
+}
+
+/// The ABI has the caller extend a declared narrow integer, so a function
+/// enters with that register equal to its extended low bits: reading it so
+/// is proved under the fact, and only under it.
+#[test]
+fn an_argument_the_abi_extends_enters_extended() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let before = vec![block(0, vec![ret(r(1))])];
+    let after = vec![block(0, vec![ret(sign_extended_word(1))])];
+    assert_eq!(
+        extended_entry(&before, &after, [(1, WORD)].into()),
+        Verdict::Proved
+    );
+    assert!(not_proved(&extended_entry(
+        &before,
+        &after,
+        BTreeMap::new()
+    )));
+    // An unsigned byte is zero-extended: its low byte alone is no sign.
+    let byte = vlk_types::types::Extension {
+        bits: 8,
+        signed: false,
+    };
+    let zero = vec![block(0, vec![assign(1, Expr::reg(1, 8)), ret(r(1))])];
+    assert_eq!(
+        extended_entry(&before, &zero, [(1, byte)].into()),
+        Verdict::Proved
+    );
+    let sign = vec![block(
+        0,
+        vec![
+            assign(
+                1,
+                Expr::SignExtend {
+                    value: Box::new(Expr::reg(1, 8)),
+                    width: 1,
+                },
+            ),
+            ret(r(1)),
+        ],
+    )];
+    assert!(not_proved(&extended_entry(
+        &before,
+        &sign,
+        [(1, byte)].into()
+    )));
+    // The fact is the argument's, not that of another register.
+    assert!(not_proved(&extended_entry(
+        &before,
+        &after,
+        [(2, WORD)].into()
+    )));
+}
+
+/// A callee declared to return a narrow integer extends it, so the result
+/// a call leaves equals its extended low bits, for that callee alone.
+#[test]
+fn a_result_the_abi_extends_leaves_the_call_extended() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x2000),
+        through: None,
+        convention: Convention::Lp64,
+        args: Some(Vec::new()),
+        floats_named: false,
+        abi: None,
+        outputs: vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: 0,
+                width: 64,
+            },
+        }],
+        clobbers: None,
+        via: None,
+        at: None,
+    };
+    let before = vec![block(0, vec![call.clone(), ret(r(0))])];
+    let after = vec![block(0, vec![call, ret(sign_extended_word(0))])];
+    let checked = |result_extensions: BTreeMap<u64, vlk_types::types::Extension>| {
+        check(
+            &Application {
+                convention: Convention::Lp64,
+                result_extensions,
+                ..application(before.clone(), after.clone())
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked([(0x2000, WORD)].into()), Verdict::Proved);
+    assert!(not_proved(&checked(BTreeMap::new())));
+    assert!(not_proved(&checked([(0x3000, WORD)].into())));
+}
+
+/// The bound a loop of 16-byte steps counted up to an `int` argument has:
+/// the steps that fit, `((n - 1) & (2^60 - 1)) + 1`, is `n` itself once the
+/// loop is entered only for a positive `n` and the argument is
+/// sign-extended, as it is below 2^31; without the fact the whole register
+/// may be as large as 2^63 - 1, and the steps wrap.
+#[test]
+fn a_count_from_an_extended_argument_bounds_the_loop_without_a_mask() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let guard = Stmt::Brif {
+        at: None,
+        cond: Cond::Ge,
+        lhs: Expr::Const(0),
+        rhs: r(1),
+        target: 2,
+    };
+    let fitting = raw_bin(
+        BinOp::Add,
+        raw_bin(
+            BinOp::And,
+            raw_bin(BinOp::Sub, r(1), Expr::Const(1)),
+            Expr::Const(0x0fff_ffff_ffff_ffff),
+        ),
+        Expr::Const(1),
+    );
+    let function = |bound: Expr| {
+        vec![
+            block(0, vec![guard.clone()]),
+            block(1, vec![ret(bound)]),
+            block(2, vec![ret(Expr::Const(0))]),
+        ]
+    };
+    let (before, after) = (function(fitting), function(r(1)));
+    assert_eq!(
+        extended_entry(&before, &after, [(1, WORD)].into()),
+        Verdict::Proved
+    );
+    assert!(not_proved(&extended_entry(
+        &before,
+        &after,
+        BTreeMap::new()
+    )));
+}
+
+/// The loop of a pointer walk whose count is an `int` argument, entered
+/// only when the count is positive, rewritten to a counter bounded by the
+/// count: the argument stays extended through the loop, so the counter stays
+/// below 2^31 and the pointer never wraps; without the fact the whole
+/// register may be as large as 2^63 - 1, past where the pointer wraps.
+#[test]
+fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let sum = |load: Expr| assign(12, raw_bin(BinOp::Add, r(12), load));
+    let load = |addr: Expr| Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    };
+    let exit = |lhs: Expr, rhs: Expr| Stmt::Brif {
+        at: None,
+        cond: Cond::Ne,
+        lhs,
+        rhs,
+        target: 2,
+    };
+    let guard = Stmt::Brif {
+        at: None,
+        cond: Cond::Ge,
+        lhs: Expr::Const(0),
+        rhs: r(1),
+        target: 3,
+    };
+    let start = vec![
+        assign(12, Expr::Const(0)),
+        assign(10, plus(0, 8)),
+        assign(
+            11,
+            raw_bin(BinOp::Add, raw_bin(BinOp::Shl, r(1), Expr::Const(4)), r(10)),
+        ),
+    ];
+    let before = vec![
+        block(0, vec![guard.clone()]),
+        block(1, start.clone()),
+        block(
+            2,
+            vec![
+                sum(load(r(10))),
+                assign(10, plus(10, 16)),
+                exit(r(10), r(11)),
+            ],
+        ),
+        block(3, vec![ret(r(12))]),
+    ];
+    let mut entry = start;
+    entry.push(assign(13, Expr::Const(0)));
+    let at = raw_bin(
+        BinOp::Add,
+        r(10),
+        raw_bin(BinOp::Shl, r(13), Expr::Const(4)),
+    );
+    let after = vec![
+        block(0, vec![guard]),
+        block(1, entry),
+        block(
+            2,
+            vec![sum(load(at)), assign(13, plus(13, 1)), exit(r(13), r(1))],
+        ),
+        block(3, vec![ret(r(12))]),
+    ];
+    assert_eq!(
+        extended_entry(&before, &after, [(1, WORD)].into()),
+        Verdict::Proved
+    );
+    assert!(not_proved(&extended_entry(
+        &before,
+        &after,
+        BTreeMap::new()
+    )));
 }

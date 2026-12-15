@@ -10,6 +10,7 @@ mod constant_tables;
 mod dead_code;
 pub mod declarations;
 mod exceptions;
+mod extensions;
 mod float_result;
 mod go_entry;
 pub mod go_types;

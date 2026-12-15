@@ -735,33 +735,51 @@ impl Context<'_> {
                 _ => continue,
             };
             let bits = operand_width(lhs, rhs);
-            // A register, or the low bits of one under a mask.
+            // A register, the low bits of one under a mask, or the sign
+            // extension of its low bits: compared with the extension of a
+            // constant as narrow, that orders and equals as the low bits do.
             let compared = |expr: &Expr| match expr {
-                Expr::Reg { index, .. } => Some(*index),
+                Expr::Reg { index, .. } => Some((*index, bits)),
                 Expr::Bin {
                     op: BinOp::And,
                     lhs,
                     rhs,
                 } => match (lhs.as_ref(), rhs.as_ref()) {
                     (Expr::Reg { index, .. }, Expr::Const(low)) if *low == mask(bits) => {
-                        Some(*index)
+                        Some((*index, bits))
+                    }
+                    _ => None,
+                },
+                Expr::SignExtend { value, width } => match value.as_ref() {
+                    Expr::Reg { index, width: read }
+                        if u32::from(*read) == u32::from(*width) * 8 =>
+                    {
+                        Some((*index, u32::from(*read)))
                     }
                     _ => None,
                 },
                 _ => None,
             };
-            let (register, holds, limit) = match (compared(lhs), lhs, rhs) {
-                (Some(index), _, Expr::Const(limit)) => (index, holds, *limit),
+            let (register, holds, limit, bits) = match (compared(lhs), lhs, rhs) {
+                (Some((index, read)), _, Expr::Const(limit)) => (index, holds, *limit, read),
                 (None, Expr::Const(limit), _) => {
-                    let (Some(index), Some(holds)) =
+                    let (Some((index, read)), Some(holds)) =
                         (compared(rhs), crate::ssa::ranges::swapped(holds))
                     else {
                         continue;
                     };
-                    (index, holds, *limit)
+                    (index, holds, *limit, read)
                 }
                 _ => continue,
             };
+            let wide = operand_width(lhs, rhs);
+            if bits < wide
+                && semantics::sign_extend(limit & mask(bits), bits) as u64 & mask(wide)
+                    != limit & mask(wide)
+            {
+                continue;
+            }
+            let limit = limit & mask(bits);
             let at = (block, self.ir.blocks[block].stmts.len() - 1);
             if !self.unchanged(at, register) {
                 continue;

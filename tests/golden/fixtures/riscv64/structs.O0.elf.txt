@@ -60,7 +60,7 @@ fn record_total @ 0x112d8 (size 80)
     store32(#0x0, (sp + #0xffffffffffffffd4))
     br 0x112ec
   blk1 @ 0x112ec:
-    brif ge load32((sp + #0xffffffffffffffd4))s, sext32(a1) -> 0x1131e
+    brif ge load32((sp + #0xffffffffffffffd4))s, a1 -> 0x1131e
   blk2 @ 0x112f4:
     br 0x112f6
   blk3 @ 0x112f6:

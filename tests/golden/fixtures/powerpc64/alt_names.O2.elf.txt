@@ -41,7 +41,7 @@ int (int x)
 -- ir
 fn alt_helper @ 0x100101c0 (size 108)
   blk0 @ 0x100101c0:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010214
+    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010214
   blk1 @ 0x100101c8:
     v1 = (((r3 + #0xffffffffffffffff) & #0xffffffff) * ((r3 + #0xfffffffffffffffe) & #0xffffffff))
     v2 = (v1 * (r3 + #0xfffffffffffffffd))

@@ -75,7 +75,7 @@ fn item_last_key @ 0x1124e (size 82)
     store32(#0x0, (sp + #0xffffffffffffffd4))
     br 0x11262
   blk1 @ 0x11262:
-    brif ge load32((sp + #0xffffffffffffffd4))s, sext32(a1) -> 0x11296
+    brif ge load32((sp + #0xffffffffffffffd4))s, a1 -> 0x11296
   blk2 @ 0x1126a:
     br 0x1126c
   blk3 @ 0x1126c:

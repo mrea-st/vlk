@@ -5,7 +5,7 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 /// A store needs its width, a mask its bits, and the low bits of a sum, product or
 /// bitwise operation only the operands' bits up to the highest one needed. Anything
 /// else needs every bit.
-pub(super) fn demanded_bits(
+pub(crate) fn demanded_bits(
     ssa: &Ssa,
     returns: Option<&[u64]>,
     stores: &FxHashMap<(usize, usize), u64>,

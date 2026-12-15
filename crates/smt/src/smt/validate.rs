@@ -457,6 +457,8 @@ fn record(
                         Some((param.index, (D0 + single / 2, 32 * u32::from(single % 2))))
                     })
                     .collect(),
+                entry_extensions: ir.entry_extensions.clone(),
+                result_extensions: ir.result_extensions.clone(),
                 returned: returned(ir),
                 constant_reads,
             };
@@ -1534,6 +1536,8 @@ mod tests {
                 narrow_registers: BTreeSet::new(),
                 entry_pairs: BTreeMap::new(),
                 entry_halves: BTreeMap::new(),
+                entry_extensions: BTreeMap::new(),
+                result_extensions: BTreeMap::new(),
                 constant_reads: BTreeMap::new(),
             },
             50_000_000,

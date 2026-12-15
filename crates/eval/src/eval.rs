@@ -69,6 +69,10 @@ enum Flow {
     Return(u64),
 }
 
+/// No call's result is known to be extended.
+static NO_EXTENSIONS: std::collections::BTreeMap<u64, vlk_types::types::Extension> =
+    std::collections::BTreeMap::new();
+
 struct Machine<'a> {
     strict_memory: Option<crate::emulation::Memory<'a>>,
     source: Option<&'a MachineSource<'a>>,
@@ -81,6 +85,7 @@ struct Machine<'a> {
     calls: Vec<Call>,
     blocks: &'a [Block],
     block_indices_by_address: FxHashMap<u64, usize>,
+    result_extensions: &'a std::collections::BTreeMap<u64, vlk_types::types::Extension>,
 }
 
 /// Supplies raw instruction outputs in their declared order. For `WriteFlags`,
@@ -163,7 +168,13 @@ impl<'a> Machine<'a> {
                 .enumerate()
                 .map(|(index, block)| (block.start, index))
                 .collect(),
+            result_extensions: &ir.result_extensions,
         };
+        // The caller extended the narrow integers the declaration takes.
+        for (&register, extension) in &ir.entry_extensions {
+            let value = extension.apply(machine.register(register));
+            machine.registers.insert(register, value);
+        }
         for param in &ir.params {
             if let Some(register) = crate::eval::trials::register_pair(ir, param)
                 && !machine.registers.contains_key(&param.index)
@@ -652,6 +663,20 @@ impl Machine<'_> {
                                 (*index, value)
                             })
                             .collect();
+                        // A callee declared to return a narrow integer
+                        // extends it.
+                        let extension = match stmt {
+                            Stmt::Call {
+                                target: Some(callee),
+                                through: None,
+                                ..
+                            } => self
+                                .result_extensions
+                                .get(callee)
+                                .zip(stmt.primary_call_output())
+                                .map(|(extension, primary)| (primary.register, *extension)),
+                            _ => None,
+                        };
                         let values: Vec<_> = outputs
                             .iter()
                             .map(|output| {
@@ -662,6 +687,12 @@ impl Machine<'_> {
                                         || self.register(output.register),
                                         |(_, value)| *value,
                                     );
+                                let value = match extension {
+                                    Some((register, extension)) if register == output.register => {
+                                        extension.apply(value)
+                                    }
+                                    _ => value,
+                                };
                                 (output.dest, value)
                             })
                             .collect();
@@ -793,5 +824,88 @@ impl Machine<'_> {
             self.assign(*dest, value);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vlk_types::types::{CallKind, Convention as CallingConvention, Extension};
+
+    const WORD: Extension = Extension {
+        bits: 32,
+        signed: true,
+    };
+
+    fn returned(ir: &FunctionIr, registers: &[(u16, u64)]) -> u64 {
+        let setup = Setup {
+            seed: 3,
+            convention: Convention {
+                arguments: &[0, 1],
+                clobbered: &[0, 1],
+            },
+            registers,
+            memory: &[],
+            step_limit: 100,
+        };
+        match run(ir, &setup) {
+            Outcome::Return { value, .. } => value,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The caller extends an argument the declaration makes a narrow
+    /// integer, so the run enters with it extended.
+    #[test]
+    fn a_declared_narrow_argument_enters_extended() {
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::RiscV64,
+            vec![Stmt::Ret {
+                at: None,
+                value: Expr::reg(1, 64),
+            }],
+        );
+        let raw = 0x1234_5678_8000_0000;
+        assert_eq!(returned(&ir, &[(1, raw)]), raw);
+        ir.entry_extensions = [(1, WORD)].into();
+        assert_eq!(returned(&ir, &[(1, raw)]), 0xffff_ffff_8000_0000);
+    }
+
+    /// A callee declared to return a narrow integer extends it; another
+    /// callee's result may be anything.
+    #[test]
+    fn a_declared_narrow_result_arrives_extended() {
+        let call = |target| Stmt::Call {
+            kind: CallKind::Invoke,
+            target: Some(target),
+            through: None,
+            convention: CallingConvention::Lp64,
+            args: Some(Vec::new()),
+            floats_named: false,
+            abi: None,
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            clobbers: None,
+            via: None,
+            at: None,
+        };
+        let ret = Stmt::Ret {
+            at: None,
+            value: Expr::reg(0, 64),
+        };
+        let extended = |value: u64| value == WORD.apply(value);
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::RiscV64,
+            vec![call(0x2000), ret.clone()],
+        );
+        ir.result_extensions = [(0x2000, WORD)].into();
+        assert!(extended(returned(&ir, &[])));
+        ir.blocks[0].stmts = vec![call(0x3000), ret];
+        assert!(!extended(returned(&ir, &[])));
     }
 }

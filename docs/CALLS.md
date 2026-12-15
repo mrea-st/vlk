@@ -40,6 +40,26 @@ system headers. Other functions take types from debug information, or else from 
 code. Variadic declarations come from debug information or recognized register saves; they do
 not determine the arguments of every call to an arbitrary variadic function.
 
+## Narrow integers in 64-bit registers
+
+The 64-bit ABIs of RISC-V (LP64), MIPS (n64) and PowerPC (ELF v2) have the caller extend an
+integer argument narrower than its register to the whole register, and the callee its result.
+RISC-V and MIPS sign-extend every 32-bit value, `unsigned int` too, and extend narrower types by
+their own signedness; PowerPC extends every type by its own signedness. Where the debug
+information declares a function's parameters, the function enters with those registers
+extended; where it, or else a library prototype, declares what a callee returns, a direct call
+to it leaves the result extended. A type vlk infers from the code gives neither: it describes
+the value, and no caller extended a register because of it. x86-64 and AArch64 leave the bits
+above a narrow value undefined, and vlk assumes nothing of them there. The 32-bit ABIs that
+widen 8- and 16-bit values to their 32-bit registers are not used this way.
+
+Once the stack and the copies are folded, each read of such a signed value whose upper bits
+matter, in a comparison, an address or a 64-bit result, becomes the sign extension of its low bits, so the passes that
+follow see the value's range: a loop counted up to an `int` bound compares with that bound,
+not with a masked copy of it. Reads that depend on the low bits alone stay as they are. Once
+the loops are counted and the ranges simplified, each such extension is read back as the value,
+so the code shows the parameter or the result as declared.
+
 ## Parameter recovery
 
 On x86 and ARM32, parameters of calls to internal functions are recovered from the registers

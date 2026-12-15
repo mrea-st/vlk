@@ -168,11 +168,11 @@ fn find_first @ 0x1131e (size 80)
     store32(#0x0, (sp + #0xffffffffffffffd4))
     br 0x11332
   blk1 @ 0x11332:
-    brif ge load32((sp + #0xffffffffffffffd4))s, sext32(a1) -> 0x1135e
+    brif ge load32((sp + #0xffffffffffffffd4))s, a1 -> 0x1135e
   blk2 @ 0x1133a:
     br 0x1133c
   blk3 @ 0x1133c:
-    brif ne load32((a0 + (load32((sp + #0xffffffffffffffd4))s << #0x2)))s, sext32(a2) -> 0x11354
+    brif ne load32((a0 + (load32((sp + #0xffffffffffffffd4))s << #0x2)))s, a2 -> 0x11354
   blk4 @ 0x1134c:
     br 0x1134e
   blk5 @ 0x1134e:

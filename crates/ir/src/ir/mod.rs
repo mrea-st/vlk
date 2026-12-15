@@ -16,7 +16,7 @@ pub mod visit;
 
 use vlk_types::types::{
     Access, CType, CallAbi, CallKind, Convention, DebugLocal, DeclaredSignature, Definition,
-    EntryAlignment, Member, Param, Precision, Registers, StackParam, Structure,
+    EntryAlignment, Extension, Member, Param, Precision, Registers, StackParam, Structure,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1203,6 +1203,13 @@ pub struct FunctionIr {
     /// pointer reaches once its adjustments are gone; 0 while they remain.
     pub frame_bottom: i64,
     pub entry_alignment: Option<EntryAlignment>,
+    /// The argument registers the function's declaration gives integers
+    /// narrower than them, and how the convention has the caller extend each.
+    pub entry_extensions: std::collections::BTreeMap<u16, Extension>,
+    /// The functions called directly whose declarations return integers
+    /// narrower than the result register, and how the convention has them
+    /// extend the result.
+    pub result_extensions: std::collections::BTreeMap<u64, Extension>,
     /// The declarations of functions called directly or addressed, from
     /// their debug information, where every parameter and the result is an
     /// integer or a pointer passed whole as the convention orders.
@@ -1268,6 +1275,8 @@ impl FunctionIr {
             saved_slots: Vec::new(),
             frame_bottom: 0,
             entry_alignment: None,
+            entry_extensions: Default::default(),
+            result_extensions: Default::default(),
             callee_signatures: Default::default(),
             callee_composites: Default::default(),
             big_endian: false,

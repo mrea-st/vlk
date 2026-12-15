@@ -64,7 +64,7 @@ long item_last_key(struct item *items, int n) {
             v2 = *(uint64_t *)((uint8_t *)items + (i << 4));
         }
         ++i;
-    } while (i != ((int64_t)n - 1 & 0xfffffffffffffff) + 1);
+    } while (i != n);
     return v2;
 }
 -- signature
@@ -81,7 +81,7 @@ fn item_last_key @ 0x111d0 (size 38)
     br 0x111e6
   blk2 @ 0x111e0:
     v6 = (v6 + #0x1)
-    brif eq v6, (((a1 - #0x1) & #0xfffffffffffffff) + #0x1) -> 0x111f4
+    brif eq v6, a1 -> 0x111f4
   blk3 @ 0x111e6:
     brif ge #0x0, load32(((a0 + (v6 << #0x4)) + #0x8))s -> 0x111e0
   blk4 @ 0x111ec:
