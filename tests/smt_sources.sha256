@@ -71,9 +71,9 @@ f2b56ce28e9f595006cef1008f92aa91afce7bb0bdb4e024fe8b3394e2ff7b26  crates/analysi
 e2eaa719f50795f55b05f0dc8f722afe0e91f29d5fedb402820e044a73ee9c12  crates/analysis/src/passes/division/remainder.rs	pub(crate) fn apply_remainder_follows(
 5c0063dc6df4cca6f740b9bf2002b96055c9d09c2dfce4c32f229891ed961459  crates/analysis/src/passes/division/remainder.rs	pub(crate) fn remainder_scan(
 25a4768f1009cd94b0e138c9726e282b1b0b4f0a9ead11b9b45758de8b9bf119  crates/analysis/src/passes/division/select.rs	pub(crate) fn conditional_negation_chain(
-d9158cdf223b0056a9905642675d0a031f8f47cacc6891abf9a748121f20eaf2  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_chain(
-dfe1bcec5b55aa4581f665b238fe2d3ebbbf5f044806a16cf433999ce11c1570  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_mod_chain(
-38ac6d6df41dde41cc392a03410378ccc207c12e15af862fccbf3f9ea84393a1  crates/analysis/src/passes/division/widened.rs	pub(crate) fn widened_signed_site(
+77703b9f7fd73a4e2cef8aa010a9f9a979e842eb5badc87d63e99aa9bdf2e60a  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_chain(
+4810b200bab2d855ac63003fa4634f8b29e76c175824d49c09449d82727d13dd  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_mod_chain(
+22bc232dda4b497682d06633a1c35a97bd94139856ac9c73298a77f9b14a5ed4  crates/analysis/src/passes/division/widened.rs	pub(crate) fn widened_signed_site(
 b8f6ff4b7226b12e891c7333977107cf23444b34b05af7a2f9e78f7b50464786  crates/analysis/src/passes/frame.rs	fn drop_dead_frame_stores_unchecked(
 3e52b15819b80cbd7560f6c23f178eb5dad489200d2e432e44da628306dafa82  crates/analysis/src/passes/frame_slots.rs	fn rewrite_expr_frame(
 17d338e130050fb5f0737090dff02a1cd52f13106152928d44a0779285a156d2  crates/analysis/src/passes/frame_slots.rs	fn substitute_frame_pointer(

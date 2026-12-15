@@ -78,9 +78,9 @@ fn signed_power_of_two_chain_matchers_are_equivalent() {
                         "power-of-two proof must accept {bits}/{shift}/{cond:?}/{remainder}"
                     );
                     let matcher = if remainder {
-                        signed_select_mod_chain(&statements)
+                        signed_select_mod_chain(&statements, 0)
                     } else {
-                        signed_select_chain(&statements)
+                        signed_select_chain(&statements, 0)
                     };
                     assert!(matcher.is_some(), "chain matcher must accept the template");
                     statements.push(Stmt::Ret {
@@ -226,7 +226,7 @@ fn reciprocal_matchers_keep_their_certified_expression_shapes() {
             );
             if bits == 32 && signed {
                 assert!(signed_chain(&statements, 0, 3, magic, 32).is_some());
-                assert!(widened_signed_site(&statements).is_some());
+                assert!(widened_signed_site(&statements, 0).is_some());
             } else if signed {
                 assert!(signed64_chain(&statements, 0, 3, magic, 64, true).is_some());
             } else if bits == 64 {
@@ -406,4 +406,67 @@ fn multiply_back_remainder_matchers_preserve_symbolic_dividends() {
         }
     }
     proofs.check();
+}
+
+#[test]
+fn every_signed_power_of_two_chain_in_a_block_is_recovered() {
+    // r5 = x0 / 4 and r9 = x1 / 8 in one block, then the same with `%`.
+    for remainder in [false, true] {
+        let mut statements = Vec::new();
+        for (x, base, shift) in [(0u16, 2u16, 2u64), (1, 6, 3)] {
+            let divisor = 1u64 << shift;
+            let value = Expr::reg(x, 64);
+            statements.push(assign(
+                base,
+                64,
+                raw_bin(BinOp::Add, value.clone(), Expr::Const(divisor - 1)),
+            ));
+            statements.push(assign(
+                base + 1,
+                64,
+                selected(Cond::Ge, value.clone(), value.clone(), Expr::reg(base, 64)),
+            ));
+            if remainder {
+                statements.push(assign(
+                    base + 2,
+                    64,
+                    raw_bin(
+                        BinOp::And,
+                        Expr::reg(base + 1, 64),
+                        Expr::Const(divisor.wrapping_neg()),
+                    ),
+                ));
+                statements.push(assign(
+                    base + 3,
+                    64,
+                    raw_bin(BinOp::Sub, value, Expr::reg(base + 2, 64)),
+                ));
+            } else {
+                statements.push(assign(
+                    base + 3,
+                    64,
+                    raw_bin(BinOp::Sar, Expr::reg(base + 1, 64), Expr::Const(shift)),
+                ));
+            }
+        }
+        statements.push(Stmt::Ret {
+            value: raw_bin(BinOp::Xor, Expr::reg(5, 64), Expr::reg(9, 64)),
+            at: None,
+        });
+        let before = FunctionIr::single_block(Isa::AArch64, statements);
+        let mut after = before.clone();
+        recover_divisions(&mut after);
+        let op = if remainder { BinOp::ModS } else { BinOp::DivS };
+        let recovered = after.blocks[0]
+            .stmts
+            .iter()
+            .filter(|stmt| matches!(stmt, Stmt::Assign { value: Expr::Bin { op: found, .. }, .. } if *found == op))
+            .count();
+        assert_eq!(recovered, 2, "{remainder}: {}", after.render());
+        if Proofs::available() {
+            let mut proofs = Proofs::default();
+            proofs.function(format!("two chains/{remainder}"), &before, &after);
+            proofs.check();
+        }
+    }
 }

@@ -49,8 +49,13 @@ fn inline_shift(expr: &Expr) -> Option<(u16, u64)> {
     Some((base, *amount))
 }
 
-pub(crate) fn widened_signed_site(stmts: &[vlk_ir::ir::Stmt]) -> Option<(usize, Expr, u64)> {
-    for probe in 0..stmts.len() {
+/// The first widened signed division whose sum is at `from` or later: its
+/// position, dividend and divisor.
+pub(crate) fn widened_signed_site(
+    stmts: &[vlk_ir::ir::Stmt],
+    from: usize,
+) -> Option<(usize, Expr, u64)> {
+    for probe in from..stmts.len() {
         let vlk_ir::ir::Stmt::Assign { value, .. } = &stmts[probe] else {
             continue;
         };

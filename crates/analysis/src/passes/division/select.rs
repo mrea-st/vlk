@@ -169,13 +169,15 @@ fn adjusted_branch<'a>(
     }
 }
 
-/// Signed `x % 2^k` as `x - (select(x >= 0, x, x + (2^k - 1)) & -2^k)`.
-/// Returns (sub position, select position, adjusted definition, divisor,
-/// dividend, domain bits).
+/// Signed `x % 2^k` as `x - (select(x >= 0, x, x + (2^k - 1)) & -2^k)`,
+/// the first whose subtraction is at `from` or later. Returns (sub
+/// position, select position, adjusted definition, divisor, dividend,
+/// domain bits).
 pub(crate) fn signed_select_mod_chain(
     statements: &[Stmt],
+    from: usize,
 ) -> Option<(usize, usize, Option<usize>, u64, Expr, u64)> {
-    for sub_index in 0..statements.len() {
+    for sub_index in from..statements.len() {
         let Some((_, sub_value)) = assignment(&statements[sub_index]) else {
             continue;
         };
@@ -303,12 +305,14 @@ pub(crate) fn signed_select_mod_chain(
     None
 }
 
-/// Signed `x / 2^k` as `(x >= 0 ? x : x + (2^k - 1)) >> k`; the adjusted
-/// value usually comes from a preceding `lea`.
+/// Signed `x / 2^k` as `(x >= 0 ? x : x + (2^k - 1)) >> k`, the first whose
+/// shift is at `from` or later; the adjusted value usually comes from a
+/// preceding `lea`.
 pub(crate) fn signed_select_chain(
     statements: &[Stmt],
+    from: usize,
 ) -> Option<(usize, usize, Option<usize>, u64, Expr, u64)> {
-    for sar_index in 0..statements.len() {
+    for sar_index in from..statements.len() {
         let Some((sar_dest, value)) = assignment(&statements[sar_index]) else {
             continue;
         };

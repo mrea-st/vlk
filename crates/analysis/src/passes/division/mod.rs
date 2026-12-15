@@ -117,9 +117,12 @@ fn magic_block(
     //   x = x >> k
     //   r = (x & 0xffffffff) + (s & 0xffffffff)
     // is `a / d` (ARM64 `smull` plus two shifts).
-    if let Some((probe, leaf, divisor)) = widened_signed_site(&block.stmts)
-        && let Stmt::Assign { dest, value, .. } = &mut block.stmts[probe]
-    {
+    let mut from = 0;
+    while let Some((probe, leaf, divisor)) = widened_signed_site(&block.stmts, from) {
+        from = probe + 1;
+        let Stmt::Assign { dest, value, .. } = &mut block.stmts[probe] else {
+            continue;
+        };
         let in_return = dest.index == 0;
         *value = division(leaf.clone(), divisor);
         if let Some(param) = operand_index(&leaf) {
@@ -132,9 +135,11 @@ fn magic_block(
 
     // Signed power-of-two division collapses from its sign select; run before
     // the widening-product scans so either shape claims the block cleanly.
-    if let Some((sar_index, select_index, adjusted_def, divisor, leaf, domain_bits)) =
-        signed_select_chain(block.stmts.as_slice())
+    let mut from = 0;
+    while let Some((sar_index, select_index, adjusted_def, divisor, leaf, domain_bits)) =
+        signed_select_chain(block.stmts.as_slice(), from)
     {
+        from = sar_index + 1;
         // Check uses of the select's result, not the dividend: the dividend
         // stays live in the rewritten expression.
         let select_src = statement_register_dest_or_zero(block, select_index);
@@ -241,9 +246,11 @@ fn magic_block(
 
     // Signed power-of-two modulus: `x - (select(x >= 0, x, x + d) & ~d)`
     // is one exact `% d`. It shares the division shape's sign select.
-    if let Some((sub_index, select_index, adjusted_def, divisor, leaf, domain_bits)) =
-        signed_select_mod_chain(block.stmts.as_slice())
+    let mut from = 0;
+    while let Some((sub_index, select_index, adjusted_def, divisor, leaf, domain_bits)) =
+        signed_select_mod_chain(block.stmts.as_slice(), from)
     {
+        from = sub_index + 1;
         let select_src = statement_register_dest_or_zero(block, select_index);
         if single_use(block.stmts.as_slice(), select_index, sub_index, select_src)
             && dropped_dest_safe(
