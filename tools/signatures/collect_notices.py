@@ -16,7 +16,7 @@ def write_notices(sources):
         for path in sorted(source.rglob('*')):
             if not path.is_file() or '.git' in path.parts:
                 continue
-            if any(path.match(pattern) for pattern in ('.env*', '*.pem', 'id_rsa', 'credentials.*', 'secrets.*', 'idapro.hexlic')):
+            if any(path.match(pattern) for pattern in ('.env*', '*.pem', 'id_rsa', 'credentials.*', 'secrets.*')):
                 continue
             if path.suffix not in ('.c', '.h', '.S', '.s'):
                 continue

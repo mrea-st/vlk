@@ -242,11 +242,11 @@ def main():
     mbedtls = args.sources.resolve() / 'mbedtls'
     local_mbedtls = OUT / 'mbedtls-source'
     if not local_mbedtls.exists():
-        shutil.copytree(mbedtls, local_mbedtls, ignore=shutil.ignore_patterns('.git', '.env*', '*.pem', 'id_rsa', 'credentials.*', 'secrets.*', 'idapro.hexlic'))
+        shutil.copytree(mbedtls, local_mbedtls, ignore=shutil.ignore_patterns('.git', '.env*', '*.pem', 'id_rsa', 'credentials.*', 'secrets.*'))
         shutil.copytree(local_mbedtls / 'framework', local_mbedtls / 'tf-psa-crypto/framework', dirs_exist_ok=True)
     local_openssl = OUT / 'openssl-source'
     if not local_openssl.exists():
-        shutil.copytree(args.sources.resolve() / 'openssl', local_openssl, ignore=shutil.ignore_patterns('.git', '.env*', '*.pem', 'id_rsa', 'credentials.*', 'secrets.*', 'idapro.hexlic'))
+        shutil.copytree(args.sources.resolve() / 'openssl', local_openssl, ignore=shutil.ignore_patterns('.git', '.env*', '*.pem', 'id_rsa', 'credentials.*', 'secrets.*'))
     import collect_notices
     collect_notices.write_notices(args.sources.resolve())
     for arch in ([args.arch] if args.arch else TARGETS):
