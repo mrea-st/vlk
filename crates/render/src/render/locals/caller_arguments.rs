@@ -1,6 +1,7 @@
 use super::{Ctx, FunctionIr, Locals, Stmt, render_expr};
 use vlk_ir::ir::Expr;
 
+#[derive(Clone)]
 pub(in crate::render) struct CallerArgument {
     pub(in crate::render) name: String,
     pub(in crate::render) provider: String,

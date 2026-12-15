@@ -117,21 +117,35 @@ fn render_unaligned(
         };
     }
     let Some(merged) = super::structure::merge_exits::merged(ir) else {
-        return render_function(ir, references, symbols, data_ranges, Variables::Split);
+        return prepare_function(ir, references, symbols).render(
+            references,
+            symbols,
+            data_ranges,
+            Variables::Split,
+        );
     };
-    let original = render_function(ir, references, symbols, data_ranges, Variables::Merged);
-    let candidate = render_function(&merged, references, symbols, data_ranges, Variables::Merged);
-    let lines = candidate.code.lines().count();
-    let gotos = candidate.code.matches("goto ").count();
-    let original_lines = original.code.lines().count();
-    let original_gotos = original.code.matches("goto ").count();
+    // Either function is rendered twice, so each is structured only once.
+    let original = prepare_function(ir, references, symbols);
+    let original_code = original
+        .render(references, symbols, data_ranges, Variables::Merged)
+        .code;
+    let candidate = prepare_function(&merged, references, symbols);
+    let candidate_code = candidate
+        .render(references, symbols, data_ranges, Variables::Merged)
+        .code;
+    let lines = candidate_code.lines().count();
+    let gotos = candidate_code.matches("goto ").count();
+    let original_lines = original_code.lines().count();
+    let original_gotos = original_code.matches("goto ").count();
     if lines <= original_lines
         && gotos <= original_gotos
         && (lines < original_lines || gotos < original_gotos)
     {
-        render_function(&merged, references, symbols, data_ranges, Variables::Split)
+        drop(original);
+        candidate.render(references, symbols, data_ranges, Variables::Split)
     } else {
-        render_function(ir, references, symbols, data_ranges, Variables::Split)
+        drop(candidate);
+        original.render(references, symbols, data_ranges, Variables::Split)
     }
 }
 
@@ -141,13 +155,20 @@ enum Variables {
     Split,
 }
 
-fn render_function(
+/// A function made ready to render: everything before its variables are
+/// merged or split, for the folded function and for the copy-folding
+/// candidate if there is one.
+struct PreparedFunction {
+    variadic: Option<super::variadic::Plan>,
+    baseline: Prepared,
+    candidate: Option<Prepared>,
+}
+
+fn prepare_function(
     ir: &FunctionIr,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
-    data_ranges: &[(u64, u64)],
-    variables: Variables,
-) -> Rendered {
+) -> PreparedFunction {
     let original = ir;
     let mut folded = ir.clone();
     for block in &mut folded.blocks {
@@ -167,46 +188,61 @@ fn render_function(
         .or_else(|| params::integer_copy_candidate(&folded))
         .or_else(|| vlk_analysis::passes::copies::integer_expression_candidate(&folded))
         .or_else(|| vlk_analysis::passes::read_once::frame_load_candidate(&folded));
-    let baseline = render_prepared(
-        original,
-        folded,
-        references,
-        symbols,
-        data_ranges,
-        variadic.as_ref(),
-        variables,
-    );
-    let Some(candidate) = candidate else {
-        return baseline;
-    };
-    let candidate = render_prepared(
-        original,
-        candidate,
-        references,
-        symbols,
-        data_ranges,
-        variadic.as_ref(),
-        variables,
-    );
-    if super::cost::casts(&candidate.code) <= super::cost::casts(&baseline.code)
-        && candidate.code.lines().count() <= baseline.code.lines().count()
-        && candidate.code.matches("goto ").count() <= baseline.code.matches("goto ").count()
-    {
-        candidate
-    } else {
-        baseline
+    PreparedFunction {
+        baseline: prepare(original, folded, references, symbols),
+        candidate: candidate.map(|candidate| prepare(original, candidate, references, symbols)),
+        variadic,
     }
 }
 
-fn render_prepared(
+impl PreparedFunction {
+    fn render(
+        &self,
+        references: &[Reference],
+        symbols: &FunctionSymbols<'_>,
+        data_ranges: &[(u64, u64)],
+        variables: Variables,
+    ) -> Rendered {
+        let variadic = self.variadic.as_ref();
+        let baseline = self
+            .baseline
+            .render(references, symbols, data_ranges, variadic, variables);
+        let Some(candidate) = &self.candidate else {
+            return baseline;
+        };
+        let candidate = candidate.render(references, symbols, data_ranges, variadic, variables);
+        if super::cost::casts(&candidate.code) <= super::cost::casts(&baseline.code)
+            && candidate.code.lines().count() <= baseline.code.lines().count()
+            && candidate.code.matches("goto ").count() <= baseline.code.matches("goto ").count()
+        {
+            candidate
+        } else {
+            baseline
+        }
+    }
+}
+
+struct Prepared {
+    folded: FunctionIr,
+    /// The variant of `folded` the structure was found for, when it is
+    /// not `folded` itself.
+    structured: Option<FunctionIr>,
+    nodes: Vec<Node>,
+    trimmed_calls: Vec<(vlk_ir::ir::Stmt, vlk_ir::ir::Stmt)>,
+    block_addresses: rustc_hash::FxHashSet<u64>,
+    locals: Locals,
+    logical: Option<abi::Plan>,
+    incoming: Option<stack_bytes::Plan>,
+    float_entries: rustc_hash::FxHashSet<u16>,
+    classification: Option<(FunctionIr, Vec<Node>)>,
+}
+
+fn prepare(
     original: &FunctionIr,
     mut folded: FunctionIr,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
-    data_ranges: &[(u64, u64)],
-    variadic: Option<&super::variadic::Plan>,
-    variables: Variables,
-) -> Rendered {
+) -> Prepared {
     // A saved parameter returned reads as the parameter now.
     vlk_analysis::analysis::typing::apply_pointer_return(&mut folded);
     naming::roles::name_parameters(&mut folded, symbols);
@@ -218,9 +254,9 @@ fn render_prepared(
     params::standard_main(&mut folded, symbols);
     stack_bytes::protect_parameter_names(&mut folded);
     let float_entries = physical_float_parameters(&mut folded);
-    let mut logical = abi::prepare(&mut folded, symbols);
+    let logical = abi::prepare(&mut folded, symbols);
     variables::call_pointer_types(&mut folded, symbols);
-    let mut incoming = if logical.is_none() {
+    let incoming = if logical.is_none() {
         stack_bytes::prepare(&mut folded)
     } else {
         None
@@ -245,8 +281,13 @@ fn render_prepared(
             .map(|((_, index), ty)| (*index, ty.clone())),
     );
     vlk_analysis::analysis::variables::pointer_fields(&mut folded, &types);
+    let (mut nodes, structured) = super::structure::best_structure(&folded);
+    let structured = match structured {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(structured) => Some(structured),
+    };
     let ir = &folded;
-    let (mut nodes, structured_ir) = super::structure::best_structure(ir);
+    let structured_ir = structured.as_ref().unwrap_or(ir);
     let strings: FxHashMap<u64, &str> = references
         .iter()
         .filter_map(|reference| Some((reference.addr, reference.text.as_deref()?)))
@@ -275,67 +316,98 @@ fn render_prepared(
         &objects,
     );
     locals.bind_register_tops(original);
-    let classification = super::structure::classify::capturing()
-        .then(|| (structured_ir.clone().into_owned(), nodes.clone()));
-    let (mut split, split_locations) = match variables {
-        Variables::Merged => (folded.clone(), None),
-        Variables::Split => match super::structure::lower::split_variables_before_copy_coalescing(
-            &structured_ir,
-            &mut nodes,
-        ) {
-            Some((split, locations)) => (split, Some(locations)),
-            None => (structured_ir.as_ref().clone(), None),
-        },
-    };
-    variables::call_pointer_types(&mut split, symbols);
-    let placement = match variables {
-        Variables::Merged => super::initializers::Placement::Assignments,
-        Variables::Split => super::initializers::Placement::Scoped,
-    };
-    let variable_types = vlk_analysis::analysis::variables::variable_types(
-        &split,
-        &narrow_registers(&split),
-        split.ret_type.precision(),
-        vlk_analysis::analysis::variables::MixedAccess::Bytes,
-    );
-    if let Some(locations) = split_locations {
-        super::structure::lower::coalesce_render_variables(
-            &mut split,
-            &mut nodes,
-            &locations,
-            &variable_types,
-        );
-    }
-    let ir = &split;
-    let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
-    if let Some(logical) = &mut logical {
-        resolve_logical_names(logical, ir, &locals, &variable_types);
-    }
-    if let Some(incoming) = &mut incoming {
-        name_incoming_bytes(incoming, ir, symbols, &locals, &variable_types);
-    }
-    render_with(
-        ir,
-        references,
+    let classification =
+        super::structure::classify::capturing().then(|| (structured_ir.clone(), nodes.clone()));
+    Prepared {
+        nodes,
+        trimmed_calls,
+        block_addresses,
         locals,
-        symbols,
-        data_ranges,
-        EntryStorage {
-            variadic,
-            logical: logical.as_ref(),
-            incoming: incoming.as_ref(),
-            float_entries,
-        },
-        PreparedBody {
-            nodes,
-            trimmed_calls,
-            classification,
-            roles,
-            block_addresses,
-            landing_pads: folded.landing_pads.clone(),
-            placement,
-        },
-    )
+        logical,
+        incoming,
+        float_entries,
+        classification,
+        structured,
+        folded,
+    }
+}
+
+impl Prepared {
+    fn render(
+        &self,
+        references: &[Reference],
+        symbols: &FunctionSymbols<'_>,
+        data_ranges: &[(u64, u64)],
+        variadic: Option<&super::variadic::Plan>,
+        variables: Variables,
+    ) -> Rendered {
+        let structured_ir = self.structured.as_ref().unwrap_or(&self.folded);
+        let mut nodes = self.nodes.clone();
+        let mut logical = self.logical.clone();
+        let mut incoming = self.incoming.clone();
+        let locals = self.locals.clone();
+        let (mut split, split_locations) = match variables {
+            Variables::Merged => (self.folded.clone(), None),
+            Variables::Split => {
+                match super::structure::lower::split_variables_before_copy_coalescing(
+                    structured_ir,
+                    &mut nodes,
+                ) {
+                    Some((split, locations)) => (split, Some(locations)),
+                    None => (structured_ir.clone(), None),
+                }
+            }
+        };
+        variables::call_pointer_types(&mut split, symbols);
+        let placement = match variables {
+            Variables::Merged => super::initializers::Placement::Assignments,
+            Variables::Split => super::initializers::Placement::Scoped,
+        };
+        let variable_types = vlk_analysis::analysis::variables::variable_types(
+            &split,
+            &narrow_registers(&split),
+            split.ret_type.precision(),
+            vlk_analysis::analysis::variables::MixedAccess::Bytes,
+        );
+        if let Some(locations) = split_locations {
+            super::structure::lower::coalesce_render_variables(
+                &mut split,
+                &mut nodes,
+                &locations,
+                &variable_types,
+            );
+        }
+        let ir = &split;
+        let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
+        if let Some(logical) = &mut logical {
+            resolve_logical_names(logical, ir, &locals, &variable_types);
+        }
+        if let Some(incoming) = &mut incoming {
+            name_incoming_bytes(incoming, ir, symbols, &locals, &variable_types);
+        }
+        render_with(
+            ir,
+            references,
+            locals,
+            symbols,
+            data_ranges,
+            EntryStorage {
+                variadic,
+                logical: logical.as_ref(),
+                incoming: incoming.as_ref(),
+                float_entries: self.float_entries.clone(),
+            },
+            PreparedBody {
+                nodes,
+                trimmed_calls: self.trimmed_calls.clone(),
+                classification: self.classification.clone(),
+                roles,
+                block_addresses: self.block_addresses.clone(),
+                landing_pads: self.folded.landing_pads.clone(),
+                placement,
+            },
+        )
+    }
 }
 
 struct EntryStorage<'a> {

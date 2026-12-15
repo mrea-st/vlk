@@ -14,6 +14,7 @@ struct Frame {
     limit: i64,
 }
 
+#[derive(Clone)]
 pub(super) struct Plan {
     pub register: u16,
     pub name: String,

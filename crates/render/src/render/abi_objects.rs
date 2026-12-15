@@ -21,6 +21,7 @@ pub struct Object {
     pub defined_bits: Vec<(u64, u64)>,
 }
 
+#[derive(Clone)]
 pub(super) struct Binding {
     pub register: u16,
     pub name: String,

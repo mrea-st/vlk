@@ -11,6 +11,7 @@ use vlk_types::types::sanitize;
 mod fields;
 mod words;
 
+#[derive(Clone)]
 pub(super) struct Capture {
     pub register: u16,
     pub name: String,
@@ -25,6 +26,7 @@ pub(super) struct Capture {
     pub direct: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct ResultObject {
     pub name: String,
     pub ty: CType,
@@ -34,6 +36,7 @@ pub(super) struct ResultObject {
     pub parts: Vec<Vec<vlk_types::types::Member>>,
 }
 
+#[derive(Clone)]
 pub(super) struct Plan {
     pub params: Vec<(String, CType)>,
     pub variadic: bool,

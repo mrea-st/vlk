@@ -30,6 +30,7 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::CType;
 use vlk_types::types::type_of;
 
+#[derive(Clone)]
 pub(super) struct Local {
     pub(super) name: String,
     pub(super) slot: i64,
@@ -85,6 +86,7 @@ impl Local {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Locals {
     pub(super) slots: FxHashMap<String, String>,
     pub(super) parts: FxHashMap<String, String>,
