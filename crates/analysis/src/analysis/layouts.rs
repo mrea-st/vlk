@@ -52,7 +52,7 @@ pub fn usable(ir: &FunctionIr, definition: &Definition, name: &str) -> bool {
             return false;
         }
         let width = match &field.ty {
-            CType::Pointer(_) => 8,
+            CType::Pointer(_) => u64::from(vlk_arch::arch::pointer_bytes(ir.isa)),
             ty => match CType::pointer_to(ty.clone()).pointee_size() {
                 Some(width) => u64::from(width),
                 None => return false,
@@ -168,3 +168,6 @@ fn scalar_width(ty: &CType) -> Option<u8> {
     ty.integer()
         .and_then(|(bits, _)| matches!(bits, 8 | 16 | 32 | 64).then_some((bits / 8) as u8))
 }
+
+#[cfg(test)]
+mod tests;
