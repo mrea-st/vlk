@@ -339,3 +339,17 @@ fn an_unsupported_conditional_call_names_its_whole_64_bit_target() {
         "{texts:?}"
     );
 }
+
+#[test]
+fn a_counter_in_r30_keeps_counting() {
+    // li r30, 0; loop: addi r30, r30, 1; cmpwi r30, 10; bne loop; mr r3, r30; blr
+    let ir = lifted(&[
+        0x3bc0_0000,
+        0x3bde_0001,
+        0x2c1e_000a,
+        0x4082_fff8,
+        0x7fc3_f378,
+        RETURN,
+    ]);
+    assert_eq!(run(&ir, 0, 0), 10, "{}", ir.render());
+}

@@ -300,3 +300,29 @@ fn a_word_the_first_block_stores_stays_where_nothing_can_change_it() {
     ));
     assert_eq!(read(&moved), (None, None));
 }
+
+#[test]
+fn a_fixed_register_a_block_changes_unknowably_is_not_kept() {
+    let (image, rules) = (image(), rules());
+    // gp is set once, then stepped in a loop: no one value holds it.
+    let blocks = vec![
+        block(0x1000, vec![assign(GP, Expr::Const(0x5a_4c90))]),
+        block(
+            0x1010,
+            vec![
+                assign(GP, Expr::bin(BinOp::Add, Expr::reg(GP, 64), Expr::Const(4))),
+                branch(1, 0x1010),
+            ],
+        ),
+        block(0x1020, Vec::new()),
+    ];
+    let begins = entries(&image, &blocks, &FxHashSet::default(), &rules);
+    for start in [0x1010, 0x1020] {
+        assert!(
+            begins
+                .get(&start)
+                .is_none_or(|known| !known.registers.contains_key(&GP)),
+            "{start:x}"
+        );
+    }
+}

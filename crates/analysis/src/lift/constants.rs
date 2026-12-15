@@ -277,7 +277,9 @@ fn solve(
 }
 
 /// A register that keeps one value through the function, where the blocks setting it
-/// agree, has it in every block, including jump-table cases and unreachable blocks.
+/// agree, has it in every block, including jump-table cases and unreachable blocks. One
+/// the convention does not give on entry needs every block that runs and writes it to
+/// leave it known: a callee-saved register may hold a variable instead.
 pub(super) fn entries(
     image: &Image,
     blocks: &[Block],
@@ -291,7 +293,17 @@ pub(super) fn entries(
             .iter()
             .flatten()
             .filter_map(|known| known.registers.get(register));
-        if let Some(first) = values.next()
+        let left_unknown = !rules.at_entry.contains_key(register)
+            && blocks.iter().zip(&ends).any(|(block, end)| {
+                end.as_ref()
+                    .is_some_and(|known| !known.registers.contains_key(register))
+                    && block
+                        .stmts
+                        .iter()
+                        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
+            });
+        if !left_unknown
+            && let Some(first) = values.next()
             && values.all(|value| value == first)
         {
             kept.registers.insert(*register, *first);
