@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::decode::{self, Alu, Branch, Instruction, Op, Variant};
+use super::decode::{self, Alu, Instruction, Op, Variant};
 use super::steps::always_taken;
 use super::text;
 
@@ -203,15 +203,8 @@ pub(crate) fn function_starts(
         }
         closed = false;
         padded = false;
-        let always = matches!(
-            instruction.op,
-            Op::Branch {
-                test: Branch::Equal,
-                link: false,
-                ..
-            }
-        ) && instruction.rs == 0
-            && instruction.rt == 0;
+        let always =
+            matches!(instruction.op, Op::Branch { link: false, .. }) && always_taken(instruction);
         let previous_add = index
             .checked_sub(1)
             .and_then(|previous| instructions[previous])

@@ -1003,6 +1003,13 @@ fn code_that_sets_gp_after_a_call_or_a_jump_to_it_begins_a_function() {
         function_starts(&goes_on, 0x1000, decode::Variant::default(), &none, &none),
         [0x1008]
     );
+    // Or with the other unconditional branch: bgez $zero, <next>
+    let mut always = goes_on.clone();
+    always[0..4].copy_from_slice(&0x0401_0001u32.to_le_bytes());
+    assert_eq!(
+        function_starts(&always, 0x1000, decode::Variant::default(), &none, &none),
+        [0x1008]
+    );
     // Code that does not set gp there is a part of the same function:
     // move $v0, $a0; nop
     goes_on[8..12].copy_from_slice(&0x0080_1025u32.to_le_bytes());
