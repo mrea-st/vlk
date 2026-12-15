@@ -1,7 +1,5 @@
 //! Lifts used for navigation, before rendering passes discard machine accesses.
 
-use rustc_hash::FxHashSet;
-
 use rustc_hash::FxHashMap;
 use vlk_base::error::LiftError;
 use vlk_ir::ir::{Block, Expr};
@@ -13,41 +11,17 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
     let size = function.size.unwrap_or(super::UNKNOWN_SIZE);
     let extent = function.addr..function.addr.saturating_add(size);
     let pads = image.landing_pads_of(extent.clone());
-    let mut targets = super::exceptions::exception_starts(&pads, extent.clone());
+    let targets = super::exceptions::exception_starts(&pads, extent.clone());
     // Navigation needs no inferred argument or return types from other functions.
     let summaries = |_| Summary::default();
-    let mut blocks = match crate::lift::lift_shared_with_targets(
-        program,
-        function.addr,
-        size,
-        &targets,
-        &summaries,
-    ) {
-        Ok(blocks) => (*blocks).clone(),
-        Err(error) => return Err(error),
-    };
-    let mut tables = super::jump_table::recover(&blocks, program, extent.clone());
-    for _ in 0..4 {
-        let found: FxHashSet<_> = tables
-            .iter()
-            .flat_map(super::jump_table::Recovered::targets)
-            .collect();
-        if found.is_subset(&targets) {
-            break;
-        }
-        targets.extend(found);
-        blocks = match crate::lift::lift_shared_with_targets(
-            program,
-            function.addr,
-            size,
-            &targets,
-            &summaries,
-        ) {
-            Ok(blocks) => (*blocks).clone(),
+    let (mut blocks, tables) =
+        match super::lifted::lift_with_tables(program, extent, targets, |targets| {
+            crate::lift::lift_shared_with_targets(program, function.addr, size, targets, &summaries)
+                .map(|blocks| (*blocks).clone())
+        }) {
+            Ok(lifted) => lifted,
             Err(error) => return Err(error),
         };
-        tables = super::jump_table::recover(&blocks, program, extent.clone());
-    }
     let switched = tables.iter().map(|table| table.block_start).collect();
     super::lifted::tail_calls_through_pointers(&mut blocks, &switched, image, function.addr);
     super::indirect::resolve(&mut blocks, &pads, program);

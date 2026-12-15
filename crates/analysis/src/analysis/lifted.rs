@@ -192,32 +192,37 @@ pub(super) fn recover_tables(
     tables
 }
 
-fn lift_with_tables(
+/// The blocks lifted from `starts`, lifted again from the targets of the jump tables
+/// they hold until no new one turns up, with those tables.
+pub(super) fn lift_with_tables<E>(
     program: &Program,
-    function: &Function,
-    size: u64,
-    starts: FxHashSet<u64>,
-) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), LiftError> {
-    let extent = function.addr..function.addr.saturating_add(size);
-    let mut blocks = match lift::lift(program, function.addr, size, &starts) {
-        Ok(blocks) => blocks,
-        Err(error) => return Err(error),
-    };
+    extent: std::ops::Range<u64>,
+    mut starts: FxHashSet<u64>,
+    mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
+) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
+    let blocks = lift(&starts)?;
+    tables_of(program, extent, &mut starts, blocks, lift)
+}
+
+/// As `lift_with_tables`, from the blocks already lifted from `starts`.
+pub(super) fn tables_of<E>(
+    program: &Program,
+    extent: std::ops::Range<u64>,
+    starts: &mut FxHashSet<u64>,
+    mut blocks: Vec<Block>,
+    mut lift: impl FnMut(&FxHashSet<u64>) -> Result<Vec<Block>, E>,
+) -> Result<(Vec<Block>, Vec<jump_table::Recovered>), E> {
     let mut tables = recover_tables(program, &mut blocks, extent.clone());
-    let mut targets = starts;
     for _ in 0..4 {
         let found: FxHashSet<u64> = tables
             .iter()
             .flat_map(jump_table::Recovered::targets)
             .collect();
-        if found.is_subset(&targets) {
+        if found.is_subset(starts) {
             break;
         }
-        targets.extend(found);
-        blocks = match lift::lift(program, function.addr, size, &targets) {
-            Ok(blocks) => blocks,
-            Err(error) => return Err(error),
-        };
+        starts.extend(found);
+        blocks = lift(starts)?;
         tables = recover_tables(program, &mut blocks, extent.clone());
     }
     Ok((blocks, tables))
@@ -501,8 +506,10 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let extent = function.addr..function.addr.saturating_add(size);
     let landing_pads = image.landing_pads_of(extent.clone());
     let pads: FxHashSet<u64> = landing_pads.iter().map(|(pad, _)| *pad).collect();
-    let starts = exception_starts(&landing_pads, extent);
-    let (mut blocks, tables) = match lift_with_tables(program, function, size, starts) {
+    let starts = exception_starts(&landing_pads, extent.clone());
+    let (mut blocks, tables) = match lift_with_tables(program, extent, starts, |starts| {
+        lift::lift(program, function.addr, size, starts)
+    }) {
         Ok(lifted) => lifted,
         Err(error) => return Err(error),
     };

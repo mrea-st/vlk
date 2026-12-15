@@ -504,22 +504,18 @@ pub(super) fn body(
     // its full lift finds them.
     let extent = addr..addr.saturating_add(size);
     let mut lifts = vec![(starts.clone(), Arc::downgrade(&blocks))];
-    let mut blocks = blocks.as_ref().clone();
-    let mut tables = super::lifted::recover_tables(program, &mut blocks, extent.clone());
-    for _ in 0..4 {
-        let found: FxHashSet<u64> = tables
-            .iter()
-            .flat_map(super::jump_table::Recovered::targets)
-            .collect();
-        if found.is_subset(&starts) {
-            break;
-        }
-        starts.extend(found);
-        let lifted = lift(&starts)?;
-        lifts.push((starts.clone(), Arc::downgrade(&lifted)));
-        blocks = lifted.as_ref().clone();
-        tables = super::lifted::recover_tables(program, &mut blocks, extent.clone());
-    }
+    let (mut blocks, tables) = super::lifted::tables_of(
+        program,
+        extent,
+        &mut starts,
+        blocks.as_ref().clone(),
+        |starts| {
+            let lifted = lift(starts).ok_or(())?;
+            lifts.push((starts.clone(), Arc::downgrade(&lifted)));
+            Ok::<_, ()>(lifted.as_ref().clone())
+        },
+    )
+    .ok()?;
     super::jump_table::apply(&mut blocks, &tables);
     let blocks = Arc::new(blocks);
     program.lifts.keep_body(
