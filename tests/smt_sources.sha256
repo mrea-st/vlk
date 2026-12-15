@@ -27,10 +27,10 @@ abe43e2100f005686a874bf3e079f1ffb514354e163c6f544e4e361c4c93eef1  crates/analysi
 3d99100eb858d9deaf7aaab5e22b3520f272434858113b50d3e95fa47021da06  crates/analysis/src/lift/flags.rs	fn both(
 17b0b2b02a24bd95a1c678fd0a881835105523bbb4dba713d3cb71e6980d6acc  crates/analysis/src/lift/flags.rs	fn fixed_holds(
 5a87205126e643ffc8294d84b6eb4589627db0c18c35673bf0ba5de75847402b  crates/analysis/src/lift/flags.rs	fn float_test(
-ff22b1b395d8decd7a295c2d82ab68e44e9ba46ed51c7c923909e76263c031a1  crates/analysis/src/lift/flags.rs	fn own_test(
+0774c782bf63ab10ee843fff17fd728c4c34aa32a193f064d4e06790e6be45c9  crates/analysis/src/lift/flags.rs	fn own_test(
 30a0914862ba4c0b887c87e8eff049ce47c1c37f3162c2a14eca4263b2e8d360  crates/analysis/src/lift/flags.rs	fn shift_test(
 46e1e9327a6dc9e5fb9b3f6d5c7efff1484c37213aa7cb715a46a4c8ed39b538  crates/analysis/src/lift/flags.rs	fn stored_test(
-4d47c50d6c83129a2c892bc10c1304c7803429c5007aa56a5a889a7663e33378  crates/analysis/src/lift/flags.rs	fn sum(a:
+bf04f2ff630323606d849a23e5572d0141d364dce751a0619c0273b8e7ba5fde  crates/analysis/src/lift/flags.rs	fn sum(a:
 a0a6889284fafab715bc68eb76542509e62d39c35627748de0d7082e7d0e77f0  crates/analysis/src/lift/flags.rs	pub fn adjust(
 f3942e76e9439d86ae88922586d9a2aafd137669cd3ab7fdb5c6fc1432ffd17c  crates/analysis/src/lift/flags.rs	pub fn parity(
 434945d44f50371a777fabf73992ac230e3f48de0fa110ff29268a5c5c5eb89d  crates/analysis/src/lift/flags.rs	pub fn test(

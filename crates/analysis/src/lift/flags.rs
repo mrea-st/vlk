@@ -329,7 +329,7 @@ impl Flags {
             },
             Source::Carry => {
                 // On x86 "below" asks for a set carry, on AArch64 `hs`.
-                let set = if matches!(isa, Isa::I386 | Isa::X86_64) {
+                let set = if carry_is_borrow(isa) {
                     Cond::Cc
                 } else {
                     Cond::Cs
@@ -413,21 +413,27 @@ impl Flags {
                     Cond::Vs => Test::Never,
                     Cond::Vc => Test::Always,
                     Cond::Ge | Cond::Lt | Cond::Gt | Cond::Le => compare(cond, a, &zero),
-                    // The carry is clear: on AArch64 that fails `hs`; on x86
-                    // it passes "above or equal", and "above" asks for nonzero.
-                    _ => match (isa, cond) {
-                        (Isa::I386 | Isa::X86_64, Cond::Cs)
-                        | (Isa::AArch64, Cond::Cc | Cond::Ls) => Test::Always,
-                        (Isa::I386 | Isa::X86_64, Cond::Cc)
-                        | (Isa::AArch64, Cond::Cs | Cond::Hi) => Test::Never,
-                        (_, Cond::Hi) => compare(Cond::Ne, a, &zero),
-                        _ => compare(Cond::Eq, a, &zero),
-                    },
+                    // The carry is clear. Where it is a borrow that passes
+                    // "above or equal", and "above" asks for nonzero; where
+                    // it is "no borrow", `hs` and `hi` fail.
+                    Cond::Cs if carry_is_borrow(isa) => Test::Always,
+                    Cond::Cc if carry_is_borrow(isa) => Test::Never,
+                    Cond::Hi if carry_is_borrow(isa) => compare(Cond::Ne, a, &zero),
+                    Cond::Ls if carry_is_borrow(isa) => compare(Cond::Eq, a, &zero),
+                    Cond::Cc | Cond::Ls => Test::Always,
+                    _ => Test::Never,
                 }
             }
             Source::Sum => sum(a, b, bits, cond, isa),
         }
     }
+}
+
+/// Whether a subtraction leaves a borrow in the carry flag, as on x86, so
+/// that the conditions, named as after a compare, read it inverted; Arm
+/// sets it on no borrow.
+fn carry_is_borrow(isa: Isa) -> bool {
+    matches!(isa, Isa::I386 | Isa::X86_64)
 }
 
 fn bit_set(value: &Expr, bit: u64) -> Test {
@@ -574,12 +580,14 @@ fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
     let s = Expr::bin(BinOp::Add, a.clone(), b.clone());
     if let Expr::Const(c) = b {
         let c = c & all;
-        // Adding zero carries nothing and cannot overflow: AArch64 reads
-        // that as a logical result, x86 as a compare with zero.
+        // Adding zero carries nothing and cannot overflow: the flags are
+        // those of a compare with zero where the carry is a borrow, and of
+        // a logical result where it is not.
         if c == 0 {
-            let flags = match isa {
-                Isa::I386 | Isa::X86_64 => Flags::difference(a.clone(), Expr::constant(0)),
-                _ => Flags::logic(a.clone()),
+            let flags = if carry_is_borrow(isa) {
+                Flags::difference(a.clone(), Expr::constant(0))
+            } else {
+                Flags::logic(a.clone())
             };
             return flags.test(cond, isa);
         }
@@ -593,8 +601,8 @@ fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
                 (_, Cond::Vs | Cond::Vc) => cond,
                 // On x86 the carry of a sum is set when `a >= -c`, which
                 // fails "above or equal" and "above".
-                (Isa::I386 | Isa::X86_64, Cond::Cs | Cond::Hi) => Cond::Cc,
-                (Isa::I386 | Isa::X86_64, Cond::Cc | Cond::Ls) => Cond::Cs,
+                (_, Cond::Cs | Cond::Hi) if carry_is_borrow(isa) => Cond::Cc,
+                (_, Cond::Cc | Cond::Ls) if carry_is_borrow(isa) => Cond::Cs,
                 (_, other) => other,
             };
             if !matches!(cond, Cond::Vs | Cond::Vc) {
@@ -612,9 +620,10 @@ fn sum(a: &Expr, b: &Expr, bits: u32, cond: Cond, isa: Isa) -> Test {
     let inverted = Expr::bin(BinOp::Xor, b.clone(), Expr::constant(all));
     let carry = Test::Compare(Cond::Hi, a.clone(), inverted);
     // The flags' carry: set by a carry on AArch64, clear on x86.
-    let carry_flag = match isa {
-        Isa::I386 | Isa::X86_64 => not(carry),
-        _ => carry,
+    let carry_flag = if carry_is_borrow(isa) {
+        not(carry)
+    } else {
+        carry
     };
     // Overflow when both operands differ in sign from the sum.
     let overflow_bits = Expr::bin(
@@ -859,7 +868,7 @@ mod tests {
     #[test]
     fn every_condition_decides_as_the_flags_do() {
         const EDGES: [u64; 7] = [0, 1, 0x7f, 0x80, 0x7fff_ffff, 0x8000_0000, 1 << 63];
-        for isa in [Isa::AArch64, Isa::X86_64] {
+        for isa in [Isa::Arm32, Isa::AArch64, Isa::X86_64] {
             for bits in [8u32, 32, 64] {
                 for seed in 0..600u64 {
                     let pick = |key: u64| match hash(seed, key) % 3 {
