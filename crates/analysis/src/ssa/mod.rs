@@ -277,9 +277,8 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                     implicit_reads.insert((block, position), implicit);
                 }
                 rename_reads(stmt, &mut |register| builder.current(register));
+                // The writes come ascending, and so `defined` does too.
                 let mut defined = Vec::new();
-                let mut writes: Vec<u16> = writes.into_iter().collect();
-                writes.sort_unstable();
                 for register in writes {
                     let value = builder.fresh(register);
                     builder.stacks.entry(register).or_default().push(value);
@@ -294,7 +293,6 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                     }
                 }
                 if !defined.is_empty() {
-                    defined.sort_unstable();
                     implicit_writes.insert((block, position), defined);
                 }
             }

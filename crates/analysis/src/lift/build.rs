@@ -249,7 +249,7 @@ fn build<M: Machine>(
         // A fragment follows the code before it in the list, not in memory:
         // code running off the end goes on at the next address.
         if d.pc != expected {
-            pending.extend(std::mem::take(&mut machine.out().stmts));
+            pending.append(&mut machine.out().stmts);
             if block_start != expected || !pending.is_empty() {
                 pending.push(Stmt::Br {
                     target: Some(expected),
@@ -270,7 +270,7 @@ fn build<M: Machine>(
         }
         expected = d.next;
         if d.pc != block_start && targets.contains(&d.pc) {
-            pending.extend(std::mem::take(&mut machine.out().stmts));
+            pending.append(&mut machine.out().stmts);
             // Instructions without statements, such as padding, leave no block unless they
             // set flags a later block may read or a jump table lands on them.
             if pending.is_empty()
@@ -311,7 +311,7 @@ fn build<M: Machine>(
             }
         }
         if ended {
-            pending.extend(std::mem::take(&mut machine.out().stmts));
+            pending.append(&mut machine.out().stmts);
             ends.insert(block_start, d.pc);
             let stmts = std::mem::take(&mut pending);
             blocks.push(end(
@@ -337,7 +337,7 @@ fn build<M: Machine>(
             begin(&mut machine, &mut calls, carried, block_start);
         }
     }
-    pending.extend(std::mem::take(&mut machine.out().stmts));
+    pending.append(&mut machine.out().stmts);
     if let Some(text) = stop {
         pending.push(Stmt::unsupported(text));
     }

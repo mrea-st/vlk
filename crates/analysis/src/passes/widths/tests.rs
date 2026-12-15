@@ -31,7 +31,7 @@ fn narrow_call_return_applies_only_to_primary_provenance() {
         start: 0,
         stmts: vec![two_outputs()],
     }];
-    let writes = register_writes(&blocks, &|_| true);
+    let writes = register_writes(&blocks, &|_| true, None);
     assert_eq!(writes[&VARIABLE_BASE], [32]);
     assert_eq!(writes[&(VARIABLE_BASE + 1)], [64]);
     assert!(!writes.contains_key(&0));
@@ -307,4 +307,28 @@ fn a_low_byte_written_over_a_narrow_value_in_the_block_returns_32_bits() {
         ],
     }];
     assert!(!returns_32(&wide, &|_| false));
+}
+
+#[test]
+fn writes_of_chosen_registers_match_the_full_record() {
+    let narrow = Expr::bin(
+        vlk_ir::ir::BinOp::And,
+        Expr::reg(4, 64),
+        Expr::Const(0xffff_ffff),
+    );
+    let blocks = vec![Block {
+        start: 0,
+        stmts: vec![
+            assign(3, narrow),
+            assign(5, Expr::reg(3, 64)),
+            two_outputs(),
+        ],
+    }];
+    let all = register_writes(&blocks, &|_| true, None);
+    let chosen = [3, VARIABLE_BASE + 1];
+    let only = register_writes(&blocks, &|_| true, Some(&chosen));
+    assert_eq!(only.len(), chosen.len());
+    for register in chosen {
+        assert_eq!(only[&register], all[&register]);
+    }
 }

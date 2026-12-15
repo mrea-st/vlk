@@ -1085,7 +1085,20 @@ fn decide(
             } else {
                 // A call with more candidates than that names none, so the
                 // rest need not be summarized once one too many returns.
-                candidates = candidates
+                // Which ones return does not depend on the order they are
+                // asked in: those summarized already go first, then the
+                // smallest, whose summaries tend to reach the fewest functions.
+                let mut order = candidates;
+                order.sort_by_key(|candidate| {
+                    (
+                        super::summary::known(program, *candidate).is_none(),
+                        image.functions[candidate]
+                            .size
+                            .unwrap_or(super::UNKNOWN_SIZE),
+                        *candidate,
+                    )
+                });
+                candidates = order
                     .into_iter()
                     .filter(returns)
                     .take(MAX_CANDIDATES + 1)
@@ -1093,6 +1106,7 @@ fn decide(
                 if candidates.len() > MAX_CANDIDATES {
                     candidates.clear();
                 }
+                candidates.sort_unstable();
             }
             Some(Decision::Slot(Via {
                 table: Table::Vtable,

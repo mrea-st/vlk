@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::path::Path;
@@ -805,11 +805,22 @@ fn symbol_functions(
     outside: Vec<(String, u64)>,
 ) -> BTreeMap<u64, Function> {
     let mut functions = BTreeMap::new();
+    // The tables name most functions more than once: a name a function has
+    // already taken is not demangled again.
+    let mut named = FxHashSet::default();
+    let mut add = |functions: &mut BTreeMap<u64, Function>,
+                   address: u64,
+                   name: Option<String>,
+                   size: Option<u64>,
+                   source: NameSource| {
+        let name = name.filter(|name| named.insert((address, name.clone())));
+        upsert(functions, address, name, size, source);
+    };
     for sym in file.symbols() {
         if sym.kind() != object::SymbolKind::Text || sym.is_undefined() {
             continue;
         }
-        upsert(
+        add(
             &mut functions,
             physical(relocate::symbol_address(&sym, bases), arm),
             symbol_name(&sym),
@@ -818,16 +829,16 @@ fn symbol_functions(
         );
     }
     for (address, name) in plt::stubs(file) {
-        upsert(&mut functions, address, Some(name), None, NameSource::Plt);
+        add(&mut functions, address, Some(name), None, NameSource::Plt);
     }
     for (name, address) in outside {
-        upsert(&mut functions, address, Some(name), None, NameSource::Plt);
+        add(&mut functions, address, Some(name), None, NameSource::Plt);
     }
     for sym in file.dynamic_symbols() {
         if sym.kind() != object::SymbolKind::Text || sym.is_undefined() {
             continue;
         }
-        upsert(
+        add(
             &mut functions,
             physical(sym.address(), arm),
             symbol_name(&sym),
@@ -847,7 +858,7 @@ fn symbol_functions(
                 }
                 object::read::NameOrOrdinal::Ordinal(_) => None,
             };
-            upsert(
+            add(
                 &mut functions,
                 physical(address, arm),
                 name,

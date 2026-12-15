@@ -359,6 +359,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
     }
     let mut drop: rustc_hash::FxHashSet<(usize, usize)> = rustc_hash::FxHashSet::default();
     let mut saved: Vec<i64> = Vec::new();
+    let read_through_copy = std::cell::OnceCell::new();
     for list in by_slot.values() {
         let [save, restores @ ..] = list.as_slice() else {
             continue;
@@ -408,7 +409,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             // the entry saves it and each return restores it, unless the body reads the
             // saved value through the frame pointer.
             if callee_saved(ir, first.register, sp)
-                && !reads_through_stack_pointer_copy(ir, sp)
+                && !*read_through_copy.get_or_init(|| reads_through_stack_pointer_copy(ir, sp))
                 && saves_entry_value(ir, first)
                 && restores
                     .iter()

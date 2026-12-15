@@ -453,7 +453,7 @@ impl fmt::Display for CType {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {
     pub index: u16,
     pub name: String,
@@ -471,7 +471,7 @@ pub struct StackParam {
     pub position: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
     pub register: u16,
     pub fields: Vec<(u64, CType)>,

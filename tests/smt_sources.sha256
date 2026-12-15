@@ -112,7 +112,7 @@ eb836b6a1b96d38f49b393cbcedf7853f3db19311b8d21383910f116e93f9f4e  crates/analysi
 2a9d86ddf70c46497e4ea1ab7d790bfeda55e8db2b83a6aee4f335892e4d3961  crates/analysis/src/passes/simplify.rs	fn unpack(
 6093b5711bab29e21901891458a5d00f7257e454d87695593002ca5966b69571  crates/analysis/src/passes/simplify.rs	fn widen_compared_constant(
 8c210c4079b0e111fda0b23a4d078f234e1b6ab0c424fef6c7f90b975b912dc9  crates/analysis/src/passes/widths.rs	pub fn narrow_extended_words(
-6615242287f942d6b38fa8e64138d1d41a34d02bc49c0ba24808b857d4a43c96  crates/analysis/src/passes/widths.rs	pub fn specialize_widths(
+955b21e02db510d370206cb4160e2a30a123f15f7fa73781d4a7a8cf32e76267  crates/analysis/src/passes/widths.rs	pub fn specialize_widths(
 ac5e2dbf12c33b8b3d70642eecfbea37ba12a9d9e7e69fd82af8c9a6178e80ab  crates/analysis/src/ssa/demand.rs	fn narrow_partial_writes_unchecked(
 660ab5f731daa77dc807f12fa657262a41236d9a58114e4020331c8fd47acceb  crates/analysis/src/ssa/ranges.rs	fn rewrite(
 843da05dd590cce5d7c4a1103accff0e01313d107fdba5c69f4e70f29e992e64  crates/analysis/src/ssa/ranges.rs	fn rewrite_value(

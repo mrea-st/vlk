@@ -7,15 +7,30 @@ pub type NarrowReturn<'a> = &'a dyn Fn(u64) -> bool;
 /// A write is 32-bit when the lifter wrapped it in a zero-extension mask or it is a
 /// call to a function returning 32 bits; a constant that fits 32 bits is width 0, as
 /// wide as whatever else the register holds. A write of the low byte or two of a
-/// register written narrow before it in the same block is width 8.
-fn register_writes(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> FxHashMap<u16, Vec<u8>> {
+/// register written narrow before it in the same block is width 8. With `only`, just
+/// the writes of those registers.
+fn register_writes(
+    blocks: &[Block],
+    narrow_return: NarrowReturn<'_>,
+    only: Option<&[u16]>,
+) -> FxHashMap<u16, Vec<u8>> {
     use vlk_ir::ir::BinOp;
 
+    let written_by = |stmt: &Stmt| match only {
+        Some(registers) => registers
+            .iter()
+            .copied()
+            .filter(|register| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
+            .collect(),
+        None => vlk_ir::ir::visit::statement_writes(stmt),
+    };
     let mut writes: FxHashMap<u16, Vec<u8>> = FxHashMap::default();
     for block in blocks {
         let mut narrow = rustc_hash::FxHashSet::default();
         for stmt in &block.stmts {
             match stmt {
+                Stmt::Assign { dest, .. }
+                    if only.is_some_and(|registers| !registers.contains(&dest.index)) => {}
                 Stmt::Assign { dest, value, .. } => {
                     let width = match value {
                         Expr::Bin {
@@ -46,7 +61,7 @@ fn register_writes(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> FxHashM
                     let narrow_call =
                         !stmt.has_declared_call() && target.is_some_and(narrow_return);
                     let returned = stmt.primary_call_output().map(|output| output.dest.index);
-                    for written in vlk_ir::ir::visit::statement_writes(stmt) {
+                    for written in written_by(stmt) {
                         narrow.remove(&written);
                         let width = if narrow_call && Some(written) == returned {
                             32
@@ -57,7 +72,7 @@ fn register_writes(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> FxHashM
                     }
                 }
                 _ => {
-                    for written in vlk_ir::ir::visit::statement_writes(stmt) {
+                    for written in written_by(stmt) {
                         narrow.remove(&written);
                         writes.entry(written).or_default().push(64);
                     }
@@ -78,24 +93,27 @@ fn only_32_bit_writes(writes: &FxHashMap<u16, Vec<u8>>, register: u16) -> bool {
 /// at 32 bits, and otherwise only with constants that fit, so the function
 /// returns 32-bit values.
 pub fn returns_32(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> bool {
-    let writes = register_writes(blocks, narrow_return);
-    let mut returns = blocks
-        .iter()
-        .filter_map(|block| match block.stmts.last() {
-            Some(Stmt::Ret { value, .. }) => Some(value),
-            _ => None,
-        })
-        .peekable();
-    returns.peek().is_some()
-        && returns.all(|value| {
+    let mut returned = Vec::new();
+    for block in blocks {
+        if let Some(Stmt::Ret { value, .. }) = block.stmts.last() {
             let Expr::Reg { index, width: 64 } = value else {
                 return false;
             };
-            writes.get(index).is_some_and(|widths| {
-                widths.iter().any(|width| matches!(width, 8 | 32))
-                    && widths.iter().all(|width| *width <= 32)
-            })
+            if !returned.contains(index) {
+                returned.push(*index);
+            }
+        }
+    }
+    if returned.is_empty() {
+        return false;
+    }
+    let writes = register_writes(blocks, narrow_return, Some(&returned));
+    returned.iter().all(|index| {
+        writes.get(index).is_some_and(|widths| {
+            widths.iter().any(|width| matches!(width, 8 | 32))
+                && widths.iter().all(|width| *width <= 32)
         })
+    })
 }
 
 /// Registers read and written only as 32-bit values become 32-bit variables
@@ -107,7 +125,7 @@ pub fn specialize_widths(
     use rustc_hash::FxHashSet;
     use vlk_ir::ir::BinOp;
 
-    let writes = register_writes(&ir.blocks, narrow_return);
+    let writes = register_writes(&ir.blocks, narrow_return, None);
 
     // A returned register that is only ever written at 32 bits returns its
     // 32-bit view.

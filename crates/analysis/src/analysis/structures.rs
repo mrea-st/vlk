@@ -33,6 +33,7 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         })
         .collect();
     let mut structures = Vec::new();
+    let mut known_copies = None;
     for at in 0..ir.params.len() {
         let param = &ir.params[at];
         // An integer only ever offset may be the pointer into an array too.
@@ -64,6 +65,7 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         }
         let structure = match found {
             Some(mut array) => {
+                known_copies = None;
                 array
                     .elements
                     .extend(pointers::normalize(ir, &array.phases));
@@ -78,7 +80,8 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
             }
             None if !direct || integer => continue,
             None => {
-                let Some(FixedLayout { fields, aliases }) = fixed_layout(ir, index, &touches)
+                let Some(FixedLayout { fields, aliases }) =
+                    fixed_layout(ir, index, &touches, &mut known_copies)
                 else {
                     continue;
                 };
@@ -176,6 +179,7 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
     let stepped = stepped_variables(ir);
     let mut touches = memory_accesses(ir);
     let mut number = 0;
+    let mut known_copies = None;
     for variable in pointer_variables(ir, &touches) {
         if stepped.contains(&variable)
             || structures
@@ -200,6 +204,7 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
         }
         let (fields, size, aliases) = match found {
             Some(mut array) => {
+                known_copies = None;
                 let normalized = pointers::normalize(ir, &array.phases);
                 if !normalized.is_empty() {
                     touches = memory_accesses(ir);
@@ -212,7 +217,8 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
                 (array.fields, Some(array.size), aliases)
             }
             None => {
-                let Some(FixedLayout { fields, aliases }) = fixed_layout(ir, variable, &touches)
+                let Some(FixedLayout { fields, aliases }) =
+                    fixed_layout(ir, variable, &touches, &mut known_copies)
                 else {
                     continue;
                 };
@@ -314,11 +320,18 @@ struct FixedLayout {
     aliases: Vec<u16>,
 }
 
-fn fixed_layout(ir: &mut FunctionIr, base: u16, touches: &[MemoryAccess]) -> Option<FixedLayout> {
-    if let Some(layout) = adjusted_layout(ir, base, touches) {
+/// `known_copies` keeps the copy sources of `ir` between calls, as its code stays the same
+/// for most of the pointers asked about; it is replaced where the code changes.
+fn fixed_layout(
+    ir: &mut FunctionIr,
+    base: u16,
+    touches: &[MemoryAccess],
+    known_copies: &mut Option<CopySources>,
+) -> Option<FixedLayout> {
+    if let Some(layout) = adjusted_layout(ir, base, touches, known_copies) {
         return Some(layout);
     }
-    let aliases = copies(ir, base);
+    let aliases = copies_among(known_copies.get_or_insert_with(|| copy_sources(ir)), base);
     layout(ir, &aliases, touches).map(|fields| FixedLayout { fields, aliases })
 }
 
@@ -326,6 +339,7 @@ fn adjusted_layout(
     ir: &mut FunctionIr,
     base: u16,
     touches: &[MemoryAccess],
+    known_copies: &mut Option<CopySources>,
 ) -> Option<FixedLayout> {
     let sources = holders(ir, base, true);
     let mut offsets = FxHashMap::from_iter([(Base::Register(base), 0i64), (Base::Slot, 0)]);
@@ -372,7 +386,7 @@ fn adjusted_layout(
         }
     }
     if phases.is_empty() {
-        let aliases = copies(ir, base);
+        let aliases = copies_among(known_copies.get_or_insert_with(|| copy_sources(ir)), base);
         return layout(ir, &aliases, touches).map(|fields| FixedLayout { fields, aliases });
     }
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -392,7 +406,8 @@ fn adjusted_layout(
     if pointers::normalize(&mut candidate, &phases).len() != phases.len() {
         return None;
     }
-    let aliases = copies(&candidate, base);
+    let candidate_sources = copy_sources(&candidate);
+    let aliases = copies_among(&candidate_sources, base);
     let Some(fields) = layout(&candidate, &aliases, &memory_accesses(&candidate)) else {
         return None;
     };
@@ -417,16 +432,15 @@ fn adjusted_layout(
         return None;
     }
     *ir = candidate;
+    *known_copies = Some(candidate_sources);
     Some(FixedLayout { fields, aliases })
 }
 
-fn copies(ir: &FunctionIr, base: u16) -> Vec<u16> {
-    copies_among(&copy_sources(ir), base)
-}
+type CopySources = BTreeMap<u16, Vec<Option<u16>>>;
 
 /// Each register the function writes, with the register each definition copies whole,
 /// if it is such a copy.
-fn copy_sources(ir: &FunctionIr) -> BTreeMap<u16, Vec<Option<u16>>> {
+fn copy_sources(ir: &FunctionIr) -> CopySources {
     let mut definitions: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let source = match stmt {
@@ -444,7 +458,7 @@ fn copy_sources(ir: &FunctionIr) -> BTreeMap<u16, Vec<Option<u16>>> {
     definitions
 }
 
-fn copies_among(definitions: &BTreeMap<u16, Vec<Option<u16>>>, base: u16) -> Vec<u16> {
+fn copies_among(definitions: &CopySources, base: u16) -> Vec<u16> {
     let mut aliases = vec![base];
     loop {
         let mut changed = false;
@@ -540,7 +554,7 @@ fn layout(ir: &FunctionIr, aliases: &[u16], touches: &[MemoryAccess]) -> Option<
 pub(super) struct Facts {
     pub(super) touches: Vec<MemoryAccess>,
     frame: FrameSlots,
-    copies: BTreeMap<u16, Vec<Option<u16>>>,
+    copies: CopySources,
 }
 
 impl Facts {

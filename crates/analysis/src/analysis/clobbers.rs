@@ -75,18 +75,21 @@ impl State {
         });
     }
 
+    /// What machine register `index` holds on entry.
+    fn entry_value(sp: u16, index: usize) -> Value {
+        if index == usize::from(sp) {
+            Value::Frame(0)
+        } else {
+            Value::Entry(index as u16)
+        }
+    }
+
     fn entry(sp: u16, narrow: u16, alignment: u64) -> Self {
         State {
             sp,
             alignment,
             narrow,
-            machine: std::array::from_fn(|index| {
-                if index == usize::from(sp) {
-                    Value::Frame(0)
-                } else {
-                    Value::Entry(index as u16)
-                }
-            }),
+            machine: std::array::from_fn(|index| Self::entry_value(sp, index)),
             other_registers: BTreeMap::new(),
             slots: BTreeMap::new(),
             exposed: BTreeSet::new(),
@@ -868,10 +871,8 @@ pub(crate) fn clobbers_knowing(
                     if state.register(sp) != Value::Frame(0) || (state.narrow != 0 && state.lost) {
                         return None;
                     }
-                    let entry = State::entry(sp, narrow, alignment);
-                    let machine_pairs = state.machine.iter().zip(&entry.machine).enumerate();
-                    for (index, (held, was)) in machine_pairs {
-                        if held != was {
+                    for (index, held) in state.machine.iter().enumerate() {
+                        if *held != State::entry_value(sp, index) {
                             if state.lost && !clobbered.contains(&(index as u16)) {
                                 return None;
                             }

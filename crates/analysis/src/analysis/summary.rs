@@ -1159,7 +1159,8 @@ fn recover_signature(
     typing: Typing,
 ) -> signature::Signature {
     let image = &program.image;
-    let returns_nothing = matches!(
+    let signature = signature::recover_for(image, function, blocks, landing_pads, typing);
+    let may_return_nothing = matches!(
         crate::lift::convention_of(image, function.addr),
         vlk_types::types::Convention::Aapcs64
             | vlk_types::types::Convention::Lp64
@@ -1170,14 +1171,20 @@ fn recover_signature(
     ) && !blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, vlk_arch::arch::RETURN))
-        && super::results::ignored_by_callers(program, function.addr);
-    if !returns_nothing {
-        return signature::recover_for(image, function, blocks, landing_pads, typing);
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, vlk_arch::arch::RETURN));
+    if !may_return_nothing {
+        return signature;
     }
-    let mut blocks = blocks.to_vec();
-    super::lifted::set_returns(&mut blocks, &vlk_ir::ir::Expr::Const(0));
-    signature::recover_for(image, function, &blocks, landing_pads, typing)
+    let mut returning_nothing = blocks.to_vec();
+    super::lifted::set_returns(&mut returning_nothing, &vlk_ir::ir::Expr::Const(0));
+    let without = signature::recover_for(image, function, &returning_nothing, landing_pads, typing);
+    // Whether the callers read the result is asked only where it decides the
+    // signature: answering it lifts them.
+    if without != signature && super::results::ignored_by_callers(program, function.addr) {
+        without
+    } else {
+        signature
+    }
 }
 
 fn argument_count(

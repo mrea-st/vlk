@@ -11,7 +11,7 @@ mod strings;
 
 use stack::{StackFrame, stack_arguments};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Signature {
     pub params: Vec<Param>,
     pub inputs: Option<vlk_types::types::Registers>,
@@ -1176,6 +1176,7 @@ fn register_inputs(
     } else {
         None
     };
+    let mut used = FxHashSet::default();
     for (index, block) in blocks.iter().enumerate() {
         let mut written = entry[index];
         for (position, stmt) in block.stmts.iter().enumerate() {
@@ -1200,7 +1201,7 @@ fn register_inputs(
                     }
                 }
             }
-            let mut used = FxHashSet::default();
+            used.clear();
             match stmt {
                 Stmt::Machine { inputs, .. } => {
                     for input in inputs {
@@ -1324,7 +1325,7 @@ fn register_inputs(
                 }
                 _ => {}
             }
-            for register in used {
+            for register in used.drain() {
                 if !written.contains(register) {
                     inputs.insert(register);
                     // A write of the low bits keeps the rest without reading it.
@@ -1356,11 +1357,7 @@ fn register_inputs(
                         written.insert(output.index);
                     }
                 }
-                Stmt::Call { .. } => {
-                    for register in call_writes(stmt, go) {
-                        written.insert(register);
-                    }
-                }
+                Stmt::Call { .. } => written = written.union(call_writes(stmt, go)),
                 Stmt::Unsupported { .. } => {
                     for &register in float_arguments {
                         written.insert(register);
@@ -1379,37 +1376,34 @@ fn register_inputs(
     }
 }
 
-fn call_writes(stmt: &Stmt, go: bool) -> Vec<u16> {
+fn call_writes(stmt: &Stmt, go: bool) -> Registers {
     // Internal calls can preserve argument registers the ABI permits them
     // to change. Their summaries determine which entry values survive.
-    match stmt {
-        Stmt::Call { convention, .. } => {
-            let mut written = Vec::new();
-            vlk_ir::ir::visit::for_each_write(stmt, |register| written.push(register));
-            if go
-                || matches!(
-                    convention,
-                    Convention::Aapcs64 | Convention::Lp64 | Convention::Ilp32
-                )
-            {
-                // Save/restore reads can otherwise introduce extra arguments.
-                written.extend(convention.clobbered().iter().copied().filter(|register| {
-                    !stmt
-                        .call_outputs()
-                        .iter()
-                        .any(|output| output.register == *register)
-                }));
-            }
-            for (output, source) in stmt.preserved_output_sources() {
-                let dest = stmt.call_outputs()[output].dest;
-                if dest.index == source && dest.width == 64 {
-                    written.retain(|register| *register != source);
-                }
-            }
-            written
+    let mut written = Registers::default();
+    let Stmt::Call { convention, .. } = stmt else {
+        return written;
+    };
+    vlk_ir::ir::visit::for_each_write(stmt, |register| written.insert(register));
+    if go
+        || matches!(
+            convention,
+            Convention::Aapcs64 | Convention::Lp64 | Convention::Ilp32
+        )
+    {
+        // Save/restore reads can otherwise introduce extra arguments.
+        let mut clobbered: Registers = convention.clobbered().iter().copied().collect();
+        for output in stmt.call_outputs() {
+            clobbered.remove(output.register);
         }
-        _ => Vec::new(),
+        written = written.union(clobbered);
     }
+    for (output, source) in stmt.preserved_output_sources() {
+        let dest = stmt.call_outputs()[output].dest;
+        if dest.index == source && dest.width == 64 {
+            written.remove(source);
+        }
+    }
+    written
 }
 
 fn written_on_entry(
@@ -1422,21 +1416,27 @@ fn written_on_entry(
     let writes: Vec<Registers> = blocks
         .iter()
         .map(|block| {
-            block
-                .stmts
-                .iter()
-                .flat_map(|stmt| match stmt {
-                    Stmt::Assign { dest, .. } => vec![dest.index],
+            let mut written = Registers::default();
+            for stmt in &block.stmts {
+                match stmt {
+                    Stmt::Assign { dest, .. } => written.insert(dest.index),
                     Stmt::Machine { outputs, .. } => {
-                        outputs.iter().map(|output| output.index).collect()
+                        for output in outputs {
+                            written.insert(output.index);
+                        }
                     }
-                    Stmt::Call { .. } => call_writes(stmt, go),
+                    Stmt::Call { .. } => written = written.union(call_writes(stmt, go)),
                     // Unsupported instructions are mostly vector ones, which
                     // may write any floating-point register.
-                    Stmt::Unsupported { .. } => float_arguments.to_vec(),
-                    _ => Vec::new(),
-                })
-                .collect()
+                    Stmt::Unsupported { .. } => {
+                        for &register in float_arguments {
+                            written.insert(register);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            written
         })
         .collect();
     let mut entry: Vec<Registers> = vec![universe; blocks.len()];
@@ -1483,7 +1483,7 @@ fn definite_path_writes(
                 .stmts
                 .iter()
                 .map(|stmt| match stmt {
-                    Stmt::Call { .. } => call_writes(stmt, go).into_iter().collect(),
+                    Stmt::Call { .. } => call_writes(stmt, go),
                     Stmt::Unsupported { .. } => float_arguments.iter().copied().collect(),
                     _ => {
                         let mut written = Registers::default();
