@@ -12,6 +12,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import fetch_sources
 import gzip_output
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -211,10 +212,7 @@ def main():
         wrapper.chmod(0o755)
     manifest_path = ROOT / 'tools/signatures/library_sources.json'
     manifest = json.loads(manifest_path.read_text())
-    for name, expected in manifest['reference_sources'].items():
-        path = args.sources / 'references/memcmp.c'
-        if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-            raise SystemExit(f'wrong reference source checksum: {name}')
+    fetch_sources.check_references(args.sources, manifest['reference_sources'])
     for tool, expected in manifest['compilers'].items():
         actual = next(line for line in command_output([tool, '--version']).splitlines() if line.strip())
         if actual != expected:

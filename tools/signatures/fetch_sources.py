@@ -23,6 +23,18 @@ def download(url, destination, expected):
     destination.write_bytes(source_bytes)
 
 
+def reference_path(sources, name):
+    """Where the reference source the manifest names `name` is kept."""
+    return sources / 'references' / name
+
+
+def check_references(sources, references):
+    for name, expected in references.items():
+        path = reference_path(sources, name)
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f'wrong reference source checksum: {name}')
+
+
 def checkout(destination, url, commit, expected):
     if not (destination / ".git").exists():
         subprocess.run(['git', 'init', str(destination)], check=True, stdout=subprocess.DEVNULL)
@@ -56,7 +68,7 @@ def main():
     libraries = json.loads((MANIFESTS / 'library_sources.json').read_text())
     record = libraries['libraries']['musl']
     download(f'https://git.musl-libc.org/cgit/musl/plain/src/string/memcmp.c?id={record["commit"]}',
-             SOURCES / 'references/memcmp.c', libraries['reference_sources']['musl/memcmp.c'])
+             reference_path(SOURCES, 'musl/memcmp.c'), libraries['reference_sources']['musl/memcmp.c'])
     if not args.all:
         return
     for library, record in libraries['libraries'].items():
