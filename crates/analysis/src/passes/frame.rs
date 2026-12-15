@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use vlk_arch::arch::{stack_pointer, x86};
+use vlk_arch::arch::stack_pointer;
 
 use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
@@ -620,9 +620,10 @@ fn is_frame_setup(stmt: &Stmt, sp: u16) -> bool {
     }
 }
 
-/// Removes an x86 `push rbp; mov rbp, rsp` prologue and `pop rbp` epilogue
-/// in the same block when nothing between them reads the frame pointer or
-/// the stack pointer.
+/// Removes a prologue that pushes the frame pointer and copies the stack
+/// pointer to it, as x86 `push rbp; mov rbp, rsp` does, and the epilogue
+/// that pops it, in the same block, when nothing between them reads the
+/// frame pointer or the stack pointer.
 pub fn elide_frame_pointer(ir: &mut FunctionIr) {
     crate::passes::checked(
         "passes::frame::elide_frame_pointer",
@@ -632,22 +633,23 @@ pub fn elide_frame_pointer(ir: &mut FunctionIr) {
 }
 
 fn elide_frame_pointer_unchecked(ir: &mut FunctionIr) {
+    let sp = stack_pointer(ir.isa);
+    let word = vlk_arch::arch::pointer_bytes(ir.isa);
     for block in &mut ir.blocks {
-        elide_frame_pointer_block(block);
+        elide_frame_pointer_block(block, sp, word);
     }
 }
 
-fn elide_frame_pointer_block(block: &mut vlk_ir::ir::Block) {
-    let Some((prologue, frame)) = frame_prologue(&block.stmts) else {
+fn elide_frame_pointer_block(block: &mut vlk_ir::ir::Block, sp: u16, word: u8) {
+    let Some((prologue, frame)) = frame_prologue(&block.stmts, sp, word) else {
         return;
     };
-    let Some(epilogue) = frame_epilogue(&block.stmts, frame) else {
+    let Some(epilogue) = frame_epilogue(&block.stmts, frame, sp, word) else {
         return;
     };
     for position in prologue.end..epilogue.start {
-        let (writes, reads) = statement_registers(&block.stmts[position]);
-        let _ = writes;
-        if reads.contains(&frame) || reads.contains(&x86::RSP) {
+        let (_, reads) = statement_registers(&block.stmts[position]);
+        if reads.contains(&frame) || reads.contains(&sp) {
             return;
         }
     }
@@ -781,9 +783,14 @@ fn stack_delta(value: &Expr, sp: u16) -> Option<i64> {
     }
 }
 
-/// Matches `rsp -= 8; *(u64 *)rsp = rbp; rbp = rsp` at the block's head and
-/// returns its range and the frame pointer register.
-fn frame_prologue(stmts: &[Stmt]) -> Option<(std::ops::Range<usize>, u16)> {
+/// Matches `sp -= word; *sp = fp; fp = sp`, the push of a pointer-sized
+/// frame pointer, at the block's head and returns its range and the frame
+/// pointer register.
+fn frame_prologue(
+    stmts: &[Stmt],
+    sp_index: u16,
+    word: u8,
+) -> Option<(std::ops::Range<usize>, u16)> {
     let Some(first) = stmts.first() else {
         return None;
     };
@@ -793,25 +800,28 @@ fn frame_prologue(stmts: &[Stmt]) -> Option<(std::ops::Range<usize>, u16)> {
     else {
         return None;
     };
-    if sp.index != x86::RSP {
+    if sp.index != sp_index {
         return None;
     }
-    let Some(delta) = stack_delta(value, x86::RSP) else {
+    let Some(delta) = stack_delta(value, sp_index) else {
         return None;
     };
-    if delta != -(8i64) {
+    if delta != -i64::from(word) {
         return None;
     }
     let Some(second) = stmts.get(1) else {
         return None;
     };
     let Stmt::Store {
-        addr, value: saved, ..
+        addr,
+        value: saved,
+        width,
+        ..
     } = second
     else {
         return None;
     };
-    if !matches!(addr, Expr::Reg { index, .. } if *index == x86::RSP) {
+    if *width != word || !matches!(addr, Expr::Reg { index, .. } if *index == sp_index) {
         return None;
     }
     let Expr::Reg { index: frame, .. } = saved else {
@@ -828,15 +838,20 @@ fn frame_prologue(stmts: &[Stmt]) -> Option<(std::ops::Range<usize>, u16)> {
     else {
         return None;
     };
-    if next.index != *frame || !matches!(source, Expr::Reg { index, .. } if *index == x86::RSP) {
+    if next.index != *frame || !matches!(source, Expr::Reg { index, .. } if *index == sp_index) {
         return None;
     }
     Some((0..3, *frame))
 }
 
-/// Matches `rbp = *(u64 *)rsp; rsp += 8` at the block's tail, restoring the
-/// same frame pointer register, and returns its range.
-fn frame_epilogue(stmts: &[Stmt], frame: u16) -> Option<std::ops::Range<usize>> {
+/// Matches `fp = *sp; sp += word` at the block's tail, the pop of the same
+/// frame pointer register, and returns its range.
+fn frame_epilogue(
+    stmts: &[Stmt],
+    frame: u16,
+    sp_index: u16,
+    word: u8,
+) -> Option<std::ops::Range<usize>> {
     // The pair may sit just before a trailing `Ret`.
     let mut len = stmts.len();
     if matches!(stmts.get(len.saturating_sub(1)), Some(Stmt::Ret { .. })) {
@@ -851,13 +866,13 @@ fn frame_epilogue(stmts: &[Stmt], frame: u16) -> Option<std::ops::Range<usize>> 
     else {
         return None;
     };
-    if sp.index != x86::RSP {
+    if sp.index != sp_index {
         return None;
     }
-    let Some(delta) = stack_delta(value, x86::RSP) else {
+    let Some(delta) = stack_delta(value, sp_index) else {
         return None;
     };
-    if delta != 8 {
+    if delta != i64::from(word) {
         return None;
     }
     let Stmt::Assign {
@@ -871,10 +886,10 @@ fn frame_epilogue(stmts: &[Stmt], frame: u16) -> Option<std::ops::Range<usize>> 
     if restored.index != frame {
         return None;
     }
-    let Expr::Load { addr, .. } = value else {
+    let Expr::Load { addr, width, .. } = value else {
         return None;
     };
-    if !matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == x86::RSP) {
+    if *width != word || !matches!(addr.as_ref(), Expr::Reg { index, .. } if *index == sp_index) {
         return None;
     }
     Some(len - 2..len)

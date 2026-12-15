@@ -798,3 +798,68 @@ fn a_register_holding_one_frame_address_reads_as_that_address() {
         before
     );
 }
+
+/// `push fp; mov fp, sp; r0 = 1; pop fp; ret` in one block, with `sp` the
+/// stack pointer and the push `word` bytes wide.
+fn pushed_frame_pointer(isa: Isa, sp: u16, frame: u16, word: u8) -> FunctionIr {
+    let bits = word * 8;
+    let step = |delta: i64| Stmt::Assign {
+        dest: RegRef {
+            index: sp,
+            width: bits,
+        },
+        value: Expr::bin(BinOp::Add, Expr::reg(sp, bits), Expr::Const(delta as u64)),
+        at: None,
+    };
+    let set = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: bits },
+        value,
+        at: None,
+    };
+    FunctionIr::single_block(
+        isa,
+        vec![
+            step(-i64::from(word)),
+            Stmt::Store {
+                addr: Expr::reg(sp, bits),
+                value: Expr::reg(frame, bits),
+                width: word,
+                at: None,
+            },
+            set(frame, Expr::reg(sp, bits)),
+            set(0, Expr::Const(1)),
+            set(
+                frame,
+                Expr::Load {
+                    addr: Box::new(Expr::reg(sp, bits)),
+                    width: word,
+                    signed: false,
+                },
+            ),
+            step(i64::from(word)),
+            Stmt::Ret {
+                value: Expr::reg(0, bits),
+                at: None,
+            },
+        ],
+    )
+}
+
+#[test]
+fn elides_a_frame_pointer_pushed_through_the_stack_pointer_of_the_isa() {
+    for isa in [Isa::X86_64, Isa::I386, Isa::AArch64] {
+        let word = vlk_arch::arch::pointer_bytes(isa);
+        let mut ir = pushed_frame_pointer(isa, vlk_arch::arch::stack_pointer(isa), RBP, word);
+        super::elide_frame_pointer(&mut ir);
+        assert_eq!(ir.blocks[0].stmts.len(), 2, "{isa:?}: {}", ir.render());
+    }
+    // On AArch64, registers 4 and 5 are general registers: x4 is no stack
+    // pointer, and storing x5 through it is no push.
+    let mut ir = pushed_frame_pointer(Isa::AArch64, RSP, RBP, 8);
+    super::elide_frame_pointer(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 7, "{}", ir.render());
+    // A push is as wide as a pointer.
+    let mut ir = pushed_frame_pointer(Isa::X86_64, RSP, RBP, 4);
+    super::elide_frame_pointer(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 7, "{}", ir.render());
+}
