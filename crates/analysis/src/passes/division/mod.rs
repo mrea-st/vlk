@@ -552,7 +552,7 @@ fn magic_block(
         wide_signed_return_registers,
     );
 
-    if consumed.is_empty() {
+    if replacements.is_empty() {
         return;
     }
     let mut kept: Vec<Stmt> = Vec::with_capacity(block.stmts.len());
