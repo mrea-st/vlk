@@ -507,6 +507,10 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .is_some_and(|params| params.len() != args.len())
     {
         Some(&ctx.ir.ret_type)
+    } else if prototype.is_none()
+        && super::super::support::header_declares_import(&callee, ctx.symbols)
+    {
+        Some(return_type(call, ctx).unwrap_or(&vlk_types::types::CType::U64))
     } else if let Some(prototype) = prototype
         && (args.len() < prototype.params.len()
             || (!prototype.variadic && args.len() != prototype.params.len()))

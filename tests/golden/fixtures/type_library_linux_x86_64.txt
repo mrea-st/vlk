@@ -41,7 +41,6 @@ extern uint8_t completed_0; /* address: 0x4040 */
 int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
 int (fsync)(int);
 int (mprotect)(void *, size_t, int);
-int (pthread_kill)(unsigned long, int);
 int (shutdown)(int, int);
 int main(int, char **, char **);
 int32_t deregister_tm_clones();

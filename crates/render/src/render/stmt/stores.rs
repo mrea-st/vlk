@@ -45,8 +45,24 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: &u8, ctx: &Ctx<'_>) -> St
                 format!("{target} {op}= {};", render_at(rhs, ctx, stored_bits))
             }
             _ => {
-                let printed = integer_value(value, stored_bits, ctx);
-                format!("{target} = {};", conformed(value, printed, None, ctx))
+                // An object a header declares as a pointer takes one.
+                let pointer = match addr {
+                    Expr::Const(address) => ctx
+                        .globals
+                        .header_object(*address, *width)
+                        .filter(|(_, ty)| ty.is_pointer())
+                        .map(|(_, ty)| ty.to_string()),
+                    _ => None,
+                };
+                let printed = if pointer.is_some() {
+                    stored_value(value, stored_bits, ctx)
+                } else {
+                    integer_value(value, stored_bits, ctx)
+                };
+                format!(
+                    "{target} = {};",
+                    conformed(value, printed, pointer.as_deref(), ctx)
+                )
             }
         };
     }

@@ -66,7 +66,8 @@ pub struct Base {
     linkable: FxHashSet<u64>,
     types: FxHashMap<u64, CType>,
     sizes: FxHashMap<u64, u64>,
-    headers: FxHashMap<u64, String>,
+    /// The library variables, with the header that declares each.
+    headers: FxHashMap<u64, Option<&'static str>>,
     names: FxHashMap<u64, String>,
     repeated: FxHashSet<String>,
     bindings: FxHashMap<u64, (String, i64)>,
@@ -143,7 +144,7 @@ impl Base {
                 .collect(),
             headers: variables
                 .iter()
-                .map(|(address, variable)| (**address, variable.header.clone()))
+                .map(|(address, variable)| (**address, variable.header))
                 .collect(),
             extents: symbols
                 .data_sizes
@@ -477,7 +478,7 @@ impl<'shared> Globals<'shared> {
             .iter()
             .filter(|(_, name)| super::function::code_mentions(body, name))
             .map(|(address, name)| {
-                if let Some(header) = self.base.headers.get(address) {
+                if let Some(Some(header)) = self.base.headers.get(address) {
                     return format!("#include <{header}>\n\n");
                 }
                 format!(

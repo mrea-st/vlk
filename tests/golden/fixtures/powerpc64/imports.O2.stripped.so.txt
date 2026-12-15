@@ -12,7 +12,6 @@
 0x106a4 20 strlen plt,prologue
 0x106b8 20 memcpy plt,prologue
 /* vlk prelude */
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

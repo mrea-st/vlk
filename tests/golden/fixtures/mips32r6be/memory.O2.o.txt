@@ -8,7 +8,6 @@
 0x100e0 16 read_volatile symtab
 0x100f0 20 swap_ints symtab
 /* vlk prelude */
-#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 

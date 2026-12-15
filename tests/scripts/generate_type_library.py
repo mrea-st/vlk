@@ -4,13 +4,15 @@ Run with UV_CACHE_DIR=target/uv-cache uv run tests/scripts/generate_type_library
 Clang supplies declarations and record layouts; no binary database is read.
 macOS shares signatures identical on arm64 and x86_64; Windows and Linux keep
 separate target declarations and layouts. Aggregate values,
-long doubles, vectors, blocks, mixed integer/floating signatures, and new variadic
-APIs are excluded. Active lifters use register-argument signatures.
+long doubles, vectors, blocks and mixed integer/floating signatures are
+excluded. Active lifters use register-argument signatures.
 """
 
 import argparse
+from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -41,7 +43,7 @@ def run(args):
     return result.stdout
 
 
-def compiler_args(clang, sdk, target):
+def compiler_args(clang, sdk, target, extensions=True):
     args = [clang, "-target", target, "-Wno-deprecated-declarations", "-fno-builtin"]
     if sdk:
         args.extend(["-isysroot", str(sdk)])
@@ -50,7 +52,7 @@ def compiler_args(clang, sdk, target):
         args.extend(["--sysroot=/usr/" + prefix + "-w64-mingw32", "-D_WIN32_WINNT=0x0602"])
     elif target.startswith("aarch64-linux"):
         args.append("--sysroot=/usr/aarch64-linux-gnu")
-    if "linux" in target:
+    if "linux" in target and extensions:
         args.append("-D_GNU_SOURCE")
     return args
 
@@ -108,8 +110,8 @@ def guid_constants(nodes):
     return values
 
 
-def extract(clang, sdk, target, source):
-    args = compiler_args(clang, sdk, target) + ["-fsyntax-only", str(source)]
+def extract(clang, sdk, target, source, extensions=True):
+    args = compiler_args(clang, sdk, target, extensions) + ["-fsyntax-only", str(source)]
     nodes = json.loads(run(args + ["-Xclang", "-ast-dump=json"]))["inner"]
     standard = source.parent / "standard.c"
     standard.write_text("".join(f"#include <{h}>\n" for h in STANDARD_HEADERS))
@@ -120,6 +122,7 @@ def extract(clang, sdk, target, source):
                   and n.get("tagUsed") == "struct" and n.get("completeDefinition")}
     typedefs = {n["name"]: n["type"].get("desugaredQualType", n["type"]["qualType"])
                 for n in nodes if n.get("kind") == "TypedefDecl"}
+    aliased = {n["name"]: n["type"]["qualType"] for n in nodes if n.get("kind") == "TypedefDecl"}
     enum_nodes = [n for n in nodes if n.get("kind") == "EnumDecl"]
     enum_names = {n["id"]: "enum " + n["name"] for n in enum_nodes if n.get("name")}
     enum_spellings = {}
@@ -221,6 +224,21 @@ def extract(clang, sdk, target, source):
             inner = normalize(text[:-1], depth + 1)
             if inner and re.search(r"\(\*+\)", inner):
                 return re.sub(r"\((\*+)\)", r"(*\1)", inner, count=1)
+            pointee = text[:-1].strip()
+            qualifier = "const " if pointee.startswith("const ") else ""
+            pointee = pointee.removeprefix("const ").strip()
+            record = re.fullmatch(r"(?:const )?((?:struct|union) \w+)", inner or "")
+            unprintable = inner is None or (record is not None and record[1] not in layouts)
+            if unprintable and pointee.startswith("_"):
+                # An internal name, as __sigset_t, by the public one it stands for.
+                public = [name for name, target in aliased.items()
+                          if target == pointee and not name.startswith("_")]
+                pointee = public[0] if len(public) == 1 else pointee
+            if unprintable and pointee in typedefs and not pointee.startswith("_"):
+                # A public typedef of a type without a printable layout, such
+                # as sigset_t or DIR, is named as its header names it.
+                used_typedefs.add(pointee)
+                return f"{qualifier}{pointee} *"
             return inner + " *" if inner else None
         if text.startswith("volatile "):
             inner = normalize(text[9:], depth + 1)
@@ -267,6 +285,11 @@ def extract(clang, sdk, target, source):
                              or ("mingw" in target and name.endswith("__")),
                              "fields": members}
 
+    # The compiler knows the format strings of the C library's own functions
+    # as builtins, which -fno-builtin hides.
+    builtin_args = [arg for arg in args if arg != "-fno-builtin"]
+    formatted = {n["name"] for n in json.loads(run(builtin_args + ["-Xclang", "-ast-dump=json"]))["inner"]
+                 if n.get("kind") == "FunctionDecl" and any(c.get("kind") == "FormatAttr" for c in n.get("inner", []))}
     functions = {}
     parameter_names = {}
     conventions = {}
@@ -279,7 +302,7 @@ def extract(clang, sdk, target, source):
                (c.get("kind") == "AvailabilityAttr" and c.get("platform") == "macos" and c.get("unavailable"))
                for c in n.get("inner", [])):
             continue
-        if n.get("variadic") or any(c.get("kind") == "CompoundStmt" for c in n.get("inner", [])):
+        if any(c.get("kind") == "CompoundStmt" for c in n.get("inner", [])):
             rejected += 1
             continue
         function_type = n["type"]["qualType"]
@@ -290,7 +313,9 @@ def extract(clang, sdk, target, source):
         return_type = normalize(result.strip())
         parameter_types = [normalize(p["type"]["qualType"]) for p in n.get("inner", []) if p.get("kind") == "ParmVarDecl"]
         types = [return_type] + parameter_types
-        if any(t is None or "(" in t or "union " in t or (not t.endswith("*") and t.removeprefix("const ") not in SCALARS) for t in types):
+        if return_type is None or not (return_type.endswith("*") or return_type.removeprefix("const ") in SCALARS) or any(
+                t is None or not (t.endswith("*") or re.search(r"\(\*+\)", t) or t.removeprefix("const ") in SCALARS)
+                for t in parameter_types):
             rejected += 1
             continue
         floating = [t in ("float", "double") for t in parameter_types]
@@ -303,6 +328,11 @@ def extract(clang, sdk, target, source):
             rejected += 1
             continue
         conventions[name] = "stdcall" if "stdcall" in n["type"]["qualType"] else "c"
+        if n.get("variadic"):
+            if name in formatted and parameter_types and parameter_types[-1] == "const char *":
+                # The parameter named format is the format string (see tables.rs).
+                parameter_types[-1] = "const char *format"
+            parameter_types.append("...")
         functions[name] = return_type + " " + name + "(" + (", ".join(parameter_types) or "void") + ")"
         names = [parameter.get("name", "") for parameter in n.get("inner", [])
                  if parameter.get("kind") == "ParmVarDecl"]
@@ -377,12 +407,121 @@ def header_variables(clang, sdk, target, headers):
                     parent = location.get("includedFrom", {}).get("file", "")
                     depth = depths.get(parent, len(nodes))
                     if name not in variables or depth < include_depths[name]:
-                        variables[name] = {"type": ty, "size": size, "header": header}
+                        variables[name] = {"type": ty, "size": size}
                         include_depths[name] = depth
                     checks.append(f'_Static_assert(sizeof({name}) == {size}, "{name}");')
             source.write_text(source.read_text() + "\n".join(checks) + "\n")
             run(args + ["-fsyntax-only", str(source)])
     return variables
+
+
+KINDS = {"FunctionDecl": "functions", "VarDecl": "variables", "TypedefDecl": "types", "RecordDecl": "records"}
+
+
+def header_declarations(clang, sdk, target, headers):
+    """For each header included alone with the compiler's default feature macros, as
+    printed C is compiled: the headers it includes directly, and the kind of each
+    function, variable, typedef and record it declares with how often its functions
+    name it."""
+    args = compiler_args(clang, sdk, target, extensions=False)
+    found = {}
+    with tempfile.TemporaryDirectory() as temp:
+        source = Path(temp) / "header.c"
+        for header in headers:
+            source.write_text(f"#include <{header}>\n")
+            result = subprocess.run(
+                args + ["-fsyntax-only", "-H", str(source), "-Xclang", "-ast-dump=json"],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+            files = [(len(m[1]), os.path.realpath(m[2])) for m in re.finditer(r"^(\.+) (.+)$", result.stderr, re.M)]
+            nodes = json.loads(result.stdout)["inner"]
+            signatures = " ".join(
+                node["type"]["qualType"] for node in nodes if node.get("kind") == "FunctionDecl" and "type" in node
+            )
+            uses = Counter(re.findall(r"(?:(?:struct|union) )?\w+", signatures))
+            names = {}
+            for node in nodes:
+                kind, name = node.get("kind"), node.get("name")
+                if not name or node.get("isImplicit") or kind not in KINDS:
+                    continue
+                if kind == "VarDecl" and node.get("storageClass") != "extern":
+                    continue
+                if kind == "RecordDecl":
+                    if not node.get("completeDefinition") or node.get("tagUsed") not in ("struct", "union"):
+                        continue
+                    name = node["tagUsed"] + " " + name
+                names[name] = (KINDS[kind], uses[name])
+            found[header] = {
+                "path": files[0][1],
+                "includes": {path for depth, path in files if depth == 2},
+                "names": names,
+            }
+    return found
+
+
+def declaring_headers(primary, portable):
+    """The headers that declare each name of `primary`: those that also declare it in
+    `portable`, then the rest, each preferred first. Preferred is one most of the
+    others include directly, as the base they share; then one whose
+    functions name it most; then one declaring fewest names."""
+    candidates = {}
+    for header, found in primary.items():
+        for name in found["names"]:
+            candidates.setdefault(name, []).append(header)
+    result = {kind: {} for kind in sorted(KINDS.values())}
+    for name, headers in sorted(candidates.items()):
+
+        def rank(header, name=name, headers=headers):
+            found = primary[header]
+            includers = sum(found["path"] in primary[other]["includes"] for other in headers)
+            return (-includers, -found["names"][name][1], len(found["names"]), header)
+
+        headers = sorted(headers, key=rank)
+        shared = [h for h in headers if name in portable.get(h, {}).get("names", {})]
+        result[primary[headers[0]]["names"][name][0]][name] = [shared, [h for h in headers if h not in shared]]
+    return result
+
+
+def default_declarations(clang, target, headers, functions):
+    """The functions whose declaration, as the headers make it with the default
+    feature macros, differs from the one in `functions`."""
+    args = compiler_args(clang, None, target, extensions=False)
+    with tempfile.TemporaryDirectory() as temp:
+        source = Path(temp) / "check.c"
+        lines = [f"#include <{h}>" for h in headers]
+        for i, (name, declaration) in enumerate(functions.items()):
+            alias = f"vlk_api_{i}"
+            lines.extend([
+                f"#ifdef {name}",
+                f"#undef {name}",
+                "#endif",
+                f"typedef {declaration.replace(name + '(', '(*' + alias + ')(', 1)};",
+                f'_Static_assert(__builtin_types_compatible_p(__typeof__(&{name}), {alias}), "{name}");',
+            ])
+        source.write_text("\n".join(lines) + "\n")
+        result = subprocess.run(args + ["-fsyntax-only", "-ferror-limit=0", str(source)], capture_output=True, text=True)
+    undeclared = set(re.findall(r"use of undeclared identifier '(\w+)'", result.stderr))
+    failed = set(re.findall(r'static assertion failed[^"]*"(\w+)"', result.stderr))
+    return failed - undeclared
+
+
+def default_overrides(clang, target, headers, names):
+    """The declarations of `names` the headers make with the default feature
+    macros, as printed code is compiled, where they declare the same symbol."""
+    with tempfile.TemporaryDirectory() as temp:
+        source = Path(temp) / "headers.c"
+        source.write_text("".join(f"#include <{h}>\n" for h in headers))
+        data, _ = extract(clang, None, target, source, extensions=False)
+        args = compiler_args(clang, None, target, extensions=False)
+        nodes = json.loads(run(args + ["-fsyntax-only", str(source), "-Xclang", "-ast-dump=json"]))["inner"]
+    redirected = {n["name"] for n in nodes if n.get("kind") == "FunctionDecl"
+                  and any(c.get("kind") == "AsmLabelAttr" for c in n.get("inner", []))}
+    kept = [name for name in names if name in data["functions"] and name not in redirected]
+    return ({name: data["functions"][name] for name in kept},
+            {name: data["parameter_names"][name] for name in kept if name in data["parameter_names"]})
 
 
 def header_guids(clang, target, headers):
@@ -531,7 +670,14 @@ def write_targets(output, result):
                 value_text = encode(value)
             sections.append(encode(kind) + ":" + value_text)
         targets.append(encode(target) + ":{\n" + ",\n".join(sections) + "\n}")
-    output.write_text(text + ",\n".join(targets) + "\n}\n}\n")
+    text += ",\n".join(targets) + "\n}"
+    if "headers" in result:
+        sections = [
+            encode(kind) + ":{\n" + ",\n".join(encode(name) + ":" + encode(headers) for name, headers in sorted(names.items())) + "\n}"
+            for kind, names in sorted(result["headers"].items())
+        ]
+        text += ',\n"headers":{\n' + ",\n".join(sections) + "\n}"
+    output.write_text(text + "\n}\n")
 
 
 def generate_platform(args):
@@ -620,6 +766,28 @@ def generate_platform(args):
         print(target, {kind: len(data[kind]) for kind in ["functions", "records", "typedefs"]})
     result = {"version": 2, "source": {"compiler": run([args.clang, "--version"]).splitlines()[0],
               "headers": headers, "guid_header": "initguid.h" if windows else None, "header_sha256": header_hashes}, "targets": datasets}
+    if not windows:
+        # The headers printed code includes, compiled with the default feature
+        # macros; those that declare a name on macOS too, given its SDK, first.
+        common = STANDARD_HEADERS + ["stdarg.h", "sys/types.h"]
+        linux = header_declarations(args.clang, None, "x86_64-linux-gnu", sorted(set(LINUX_HEADERS + common)))
+        macos = {}
+        if args.sdk:
+            macos = header_declarations(args.clang, args.sdk, "arm64-apple-macos", sorted(set(HEADERS + common)))
+            result["source"]["portable"] = json.loads((args.sdk / "SDKSettings.json").read_text())["CanonicalName"]
+        result["headers"] = declaring_headers(linux, macos)
+        for target, data in datasets.items():
+            differing = default_declarations(args.clang, target, headers, data["functions"])
+            # Some declarations the extensions make unprintable, such as the
+            # transparent union of a socket address, are plain without them.
+            missing = {name for name in result["headers"]["functions"] if name not in data["functions"]}
+            functions, names = default_overrides(args.clang, target, headers, differing | missing)
+            data["conventions"].update({name: "c" for name in functions})
+            data["functions"].update(functions)
+            data["parameter_names"].update(names)
+            left = default_declarations(args.clang, target, headers, data["functions"])
+            print(target, "declared as with the default feature macros:", sorted(functions),
+                  "otherwise:", sorted(left))
     output = args.output if args.output != Path("src/prototypes/macos.json") else Path(f"src/prototypes/{args.platform}.json")
     write_targets(output, result)
 

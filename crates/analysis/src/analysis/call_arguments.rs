@@ -180,10 +180,24 @@ pub(super) fn consumed_writes(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
     consumed
 }
 
+/// The fixed arguments of a variadic function without a format string,
+/// whose calls pass those and whatever more the caller sets; none for any
+/// other.
+pub(super) fn variadic_fixed_arguments(
+    prototype: Option<&vlk_prototypes::prototypes::Prototype>,
+) -> usize {
+    prototype
+        .filter(|prototype| prototype.variadic && prototype.format.is_none())
+        .map_or(0, vlk_prototypes::prototypes::Prototype::fixed)
+}
+
 /// Up to the last argument register written since the previous call and not used
 /// again before it; a load through a register, as a virtual call's, is no such use.
+/// A variadic library function without a format string takes at least its
+/// fixed arguments.
 pub(super) fn set_up_arguments(
     ir: &mut FunctionIr,
+    image: Option<&vlk_loader::loader::Image>,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
     consumed: &FxHashSet<(u64, u16)>,
 ) {
@@ -244,6 +258,9 @@ pub(super) fn set_up_arguments(
                 written.clear();
                 continue;
             }
+            let fixed = variadic_fixed_arguments(
+                image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt)),
+            );
             let Stmt::Call {
                 kind,
                 convention,
@@ -315,9 +332,12 @@ pub(super) fn set_up_arguments(
             }
             constants.clear();
             if args.is_none()
-                && let Some(last) = registers
+                && let Some(count) = registers
                     .iter()
                     .rposition(|register| written.contains(register))
+                    .map(|last| last + 1)
+                    .max(Some(fixed).filter(|fixed| *fixed != 0))
+                    .filter(|count| *count <= registers.len())
             {
                 let width = if matches!(
                     convention,
@@ -328,7 +348,7 @@ pub(super) fn set_up_arguments(
                     64
                 };
                 *args = Some(
-                    registers[..=last]
+                    registers[..count]
                         .iter()
                         .map(|register| Expr::reg(*register, width))
                         .collect(),

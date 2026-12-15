@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::collections::BTreeSet;
+use vlk_prototypes::prototypes::headers;
 
 mod calls;
 mod structures;
@@ -147,7 +148,47 @@ impl Prelude {
         if self.definitions.is_empty() {
             return String::new();
         }
-        let mut definitions: Vec<_> = self.definitions.iter().collect();
+        let mut included: Vec<&str> = self
+            .definitions
+            .iter()
+            .filter_map(|definition| definition.strip_prefix("#include <")?.strip_suffix('>'))
+            .collect();
+        let known = included.len();
+        let mut replaced = rustc_hash::FxHashSet::default();
+        loop {
+            let mut added = Vec::new();
+            for definition in &self.definitions {
+                if let Some((kind, name, typed)) = library_declaration(definition)
+                    && !replaced.contains(definition)
+                    && if typed {
+                        headers::declared_on_both(kind, name, included.iter().copied())
+                    } else {
+                        headers::declared(kind, name, included.iter().copied())
+                    }
+                {
+                    replaced.insert(definition);
+                    if let Some(header) = headers::needed(kind, name, included.iter().copied())
+                        && !added.contains(&header)
+                    {
+                        added.push(header);
+                    }
+                }
+            }
+            if added.is_empty() {
+                break;
+            }
+            included.extend(added);
+        }
+        let added: Vec<String> = included[known..]
+            .iter()
+            .map(|header| format!("#include <{header}>"))
+            .collect();
+        let mut definitions: Vec<_> = self
+            .definitions
+            .iter()
+            .filter(|definition| !replaced.contains(definition))
+            .chain(&added)
+            .collect();
         definitions.sort_by_key(|definition| definition_order(definition));
         let mut dependencies = vec![0usize; definitions.len()];
         let mut dependents = vec![Vec::new(); definitions.len()];
@@ -246,6 +287,38 @@ impl Prelude {
         output.push_str(END);
         output
     }
+}
+
+/// The record `definition` defines, or the function it declares, either
+/// from the signature data as `int (name)(int);`, which it marks, or
+/// without parameters. Where a header the code includes declares it, the
+/// declaration gives way to that header's, which it could conflict with.
+/// One from the signature data agrees with the Linux header's, so it gives
+/// way only to a header that declares it on either system.
+fn library_declaration(definition: &str) -> Option<(headers::Declared, &str, bool)> {
+    if let Some((record, _)) = definition.split_once(" {")
+        && (record.starts_with("struct ") || record.starts_with("union "))
+    {
+        return Some((headers::Declared::Record, record, false));
+    }
+    if !definition.contains(['{', '#'])
+        && let Some((before, _)) = definition.trim_end().split_once(")(")
+        && let Some((_, name)) = before.rsplit_once('(')
+        && !name.is_empty()
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return Some((headers::Declared::Function, name, true));
+    }
+    let declaration = definition
+        .lines()
+        // The first branch of a declaration made for each calling convention.
+        .nth(usize::from(definition.starts_with("#if ")))?
+        .strip_suffix("();")
+        .filter(|declaration| !declaration.contains(['{', '#']))?;
+    let name = declaration
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()?;
+    Some((headers::Declared::Function, name, false))
 }
 
 fn definition_order(definition: &str) -> u8 {
@@ -352,6 +425,41 @@ fn repeated_definitions_removed(body: &str, prelude: &BTreeSet<String>) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declarations_an_included_header_makes_give_way_to_it() {
+        let record = "struct stat {\n    uint64_t st_dev;\n};\n\nuint64_t execle();\n\nstruct stat; int (fstat)(int, struct stat *);\n\n#if defined(__x86_64__) && !defined(_WIN32)\nuint64_t execl();\n#else\nuint64_t execl(int64_t);\n#endif\n";
+        let code = section(&format!("#include <stdint.h>\n\n{record}"));
+        let alone = combine(&format!("{code}int f(void) {{ return 0; }}\n"));
+        assert!(alone.contains("struct stat {"), "{alone}");
+        assert!(alone.contains("uint64_t execle();"), "{alone}");
+        assert!(
+            alone.contains("int (fstat)(int, struct stat *);"),
+            "{alone}"
+        );
+        assert!(alone.contains("uint64_t execl(int64_t);"), "{alone}");
+        let headers = section("#include <sys/stat.h>\n#include <unistd.h>\n");
+        let included = combine(&format!("{code}{headers}int f(void) {{ return 0; }}\n"));
+        assert!(!included.contains("struct stat {"), "{included}");
+        assert!(!included.contains("execl"), "{included}");
+        assert!(!included.contains("fstat"), "{included}");
+        // <fcntl.h> defines it on Linux only; <sys/stat.h> does on either.
+        let linux = section("#include <fcntl.h>\n");
+        let linux = combine(&format!("{code}{linux}int f(void) {{ return 0; }}\n"));
+        assert!(!linux.contains("struct stat {"), "{linux}");
+        assert!(linux.contains("#include <sys/stat.h>"), "{linux}");
+        // A declaration from the signature data agrees with the Linux
+        // header's; it stays for systems whose header lacks it.
+        let typed = section("#include <stdint.h>\n\nsize_t (__ctype_get_mb_cur_max)(void);\n");
+        let stdlib = section("#include <stdlib.h>\n");
+        let kept = combine(&format!("{typed}{stdlib}int f(void) {{ return 0; }}\n"));
+        assert!(kept.contains("(__ctype_get_mb_cur_max)(void);"), "{kept}");
+        // Only the declarations a header makes give way.
+        let own = section("struct vlk_state {\n    uint64_t n;\n};\n\nuint64_t helper();\n");
+        let kept = combine(&format!("{own}{headers}int f(void) {{ return 0; }}\n"));
+        assert!(kept.contains("struct vlk_state {"), "{kept}");
+        assert!(kept.contains("uint64_t helper();"), "{kept}");
+    }
 
     #[test]
     fn a_definition_several_functions_print_alike_is_kept_once() {

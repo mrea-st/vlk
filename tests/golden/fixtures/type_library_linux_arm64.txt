@@ -47,7 +47,6 @@ extern uint8_t completed_0; /* address: 0x20060 */
 int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
 int (fsync)(int);
 int (mprotect)(void *, size_t, int);
-int (pthread_kill)(unsigned long, int);
 int (shutdown)(int, int);
 int32_t call_weak_fn();
 int32_t register_tm_clones();

@@ -10,7 +10,6 @@
 0x11000 16 memset plt
 0x11010 16 strlen plt
 /* vlk prelude */
-#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 

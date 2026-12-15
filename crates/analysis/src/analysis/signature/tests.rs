@@ -2076,3 +2076,34 @@ fn a_store_stored_over_before_any_read_reads_no_argument() {
     // Kept, the stored value may be read by whoever reads the slot.
     assert!(params(false).contains(&2));
 }
+
+#[test]
+fn a_variadic_call_without_a_format_reads_its_fixed_arguments() {
+    let image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
+    // A stub that jumps on to open(path, flags, ...) passes its own two.
+    let call = crate::lift::call(
+        vlk_types::types::CallKind::Tail,
+        &image,
+        &|_| Default::default(),
+        Some(0x1000),
+    );
+    let params = |name: &'static str| {
+        super::recover_with(
+            &[Block {
+                start: 0,
+                stmts: vec![call.clone()],
+            }],
+            &[],
+            Isa::AArch64,
+            Convention::Aapcs64,
+            false,
+            &|_| vlk_prototypes::prototypes::of(name, false),
+        )
+        .params
+        .iter()
+        .map(|param| param.index)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(params("open"), [0, 1]);
+    assert_eq!(params("printf"), Vec::<u16>::new());
+}

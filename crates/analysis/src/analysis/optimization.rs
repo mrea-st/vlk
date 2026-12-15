@@ -154,7 +154,7 @@ fn split_into_variables(
         return Err(error);
     }
     passes::checked("analysis::set_up_arguments", ir, |ir| {
-        set_up_arguments(ir, types, consumed)
+        set_up_arguments(ir, Some(image), types, consumed)
     });
     if let Err(error) = passed(deadline) {
         return Err(error);

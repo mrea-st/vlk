@@ -418,7 +418,8 @@ pub(crate) fn arguments(
 }
 
 /// A call to `target`. A variadic library function's arguments are left to
-/// the analysis, which counts them from its format string.
+/// the analysis, which counts them from its format string or from the
+/// registers set before the call.
 pub(crate) fn call(
     kind: CallKind,
     image: &Image,
@@ -461,7 +462,7 @@ pub(crate) fn call(
             .get(&target)
             .and_then(|function| function.name.as_deref())
             .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
-            .is_some_and(|prototype| prototype.format.is_some())
+            .is_some_and(|prototype| prototype.variadic)
     });
     let summary = target.filter(|_| !variadic).map(summaries);
     let cleanup_slots = if convention == Convention::Stdcall {
@@ -652,9 +653,7 @@ pub(crate) fn call_through_as(
         .map_or(default, |properties| properties.0);
     let variadic = vlk_prototypes::prototypes::import_name(image, &through)
         .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
-        .is_some_and(|prototype| {
-            prototype.format.is_some() || (kind == CallKind::Tail && prototype.variadic)
-        });
+        .is_some_and(|prototype| prototype.variadic);
     let summary = import_called(image, &through).filter(|_| !variadic);
     let arity = summary.as_ref().and_then(|summary| summary.arity);
     let mut args = arguments(kind, convention, image.isa, arity, 0);

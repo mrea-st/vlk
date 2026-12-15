@@ -494,6 +494,53 @@ fn selected_global_addresses_keep_the_requested_access_width() {
 }
 
 #[test]
+fn integers_stored_to_a_pointer_a_header_declares_are_converted() {
+    let ir = synthetic_ir(
+        "set_name",
+        vec![Param {
+            index: 7,
+            name: "name".into(),
+            ty: CType::U64,
+        }],
+        CType::Void,
+        vec![
+            Stmt::Store {
+                addr: Expr::Const(0x2000),
+                value: Expr::reg(7, 64),
+                width: 8,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    let symbols = vlk::render::Symbols {
+        data: [(0x2000, "optarg".into())].into_iter().collect(),
+        library_variables: [(
+            0x2000,
+            vlk::prototypes::LibraryVariable {
+                name: "optarg".into(),
+                ty: CType::Pointer(Box::new(CType::Named("char".into()))),
+                size: 8,
+                header: Some("unistd.h"),
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let code = vlk::render::render(&ir, &[], &symbols, &[(0x2000, 8)]);
+    assert!(code.contains("optarg = (char *)name;"), "{code}");
+    syntax::run_printed(
+        &format!("#include <stdint.h>\n#include <unistd.h>\n{code}"),
+        "",
+        "set_name((uint64_t)(uintptr_t)\"x\"); return optarg[0] != 'x';",
+    );
+}
+
+#[test]
 fn narrow_address_assignments_keep_truncation_on_32_bit_targets() {
     let path = common::fixtures_dir().join("arm32/control.arm.O2.elf");
     let mut binary = Binary::open(&path).expect("open ARM32 control flow fixture");

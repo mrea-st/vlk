@@ -32,8 +32,6 @@ struct Variable<'a> {
     #[serde(rename = "type", borrow)]
     ty: &'a str,
     size: u64,
-    #[serde(borrow)]
-    header: &'a str,
 }
 
 pub fn variable(name: &str, image: &Image) -> Option<super::LibraryVariable> {
@@ -53,7 +51,7 @@ pub fn variable(name: &str, image: &Image) -> Option<super::LibraryVariable> {
         name: name.to_owned(),
         ty: super::parse_type(variable.ty),
         size: variable.size,
-        header: variable.header.to_owned(),
+        header: super::headers::header(super::headers::Declared::Variable, name),
     })
 }
 
@@ -221,6 +219,8 @@ struct Targets<'a> {
     version: u32,
     #[serde(borrow)]
     targets: FxHashMap<&'a str, Target<'a>>,
+    #[serde(default, borrow)]
+    headers: Option<super::headers::Headers<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +253,19 @@ struct TargetLibrary {
 
 static WINDOWS: OnceLock<FxHashMap<&'static str, TargetLibrary>> = OnceLock::new();
 static LINUX: OnceLock<FxHashMap<&'static str, TargetLibrary>> = OnceLock::new();
+static LINUX_HEADERS: OnceLock<super::headers::Headers<'static>> = OnceLock::new();
+
+fn linux() -> &'static FxHashMap<&'static str, TargetLibrary> {
+    LINUX.get_or_init(|| targets(include_str!("linux.json")))
+}
+
+/// The headers that declare each C library name, from the Linux dataset.
+pub(super) fn linux_headers() -> &'static super::headers::Headers<'static> {
+    linux();
+    LINUX_HEADERS
+        .get()
+        .expect("the Linux dataset lists the declaring headers")
+}
 
 pub fn is_i386_com_interface(name: &str) -> bool {
     if !name.starts_with("struct I") {
@@ -274,6 +287,9 @@ fn targets(text: &'static str) -> FxHashMap<&'static str, TargetLibrary> {
     let source: Targets<'static> =
         serde_json::from_str(text).expect("valid generated target libraries");
     assert_eq!(source.version, 2, "supported target library version");
+    if let Some(headers) = source.headers {
+        let _ = LINUX_HEADERS.set(headers);
+    }
     source
         .targets
         .into_iter()
@@ -403,14 +419,8 @@ fn target_library(image: &Image) -> Option<&'static TargetLibrary> {
             WINDOWS.get_or_init(|| targets(include_str!("windows.json"))),
             "x86_64-w64-mingw32",
         ),
-        (Format::Elf, Isa::X86_64) => (
-            LINUX.get_or_init(|| targets(include_str!("linux.json"))),
-            "x86_64-linux-gnu",
-        ),
-        (Format::Elf, Isa::AArch64) => (
-            LINUX.get_or_init(|| targets(include_str!("linux.json"))),
-            "aarch64-linux-gnu",
-        ),
+        (Format::Elf, Isa::X86_64) => (linux(), "x86_64-linux-gnu"),
+        (Format::Elf, Isa::AArch64) => (linux(), "aarch64-linux-gnu"),
         _ => return None,
     };
     libraries.get(name)
@@ -441,7 +451,7 @@ pub(super) fn inherit_parameter_name(name: &str, prototype: &mut Prototype) {
     if !prototype.parameter_names.is_empty() {
         return;
     }
-    let libraries = LINUX.get_or_init(|| targets(include_str!("linux.json")));
+    let libraries = linux();
     let Some(source) = libraries.get("x86_64-linux-gnu") else {
         return;
     };

@@ -41,7 +41,6 @@ char *(strchr)(const char *, int);
 double (sin)(double);
 int (_close)(int);
 int (_getpid)(void);
-int (fputs)(const char *, FILE *);
 int (isalpha)(int);
 int (strcpy_s)(char *, unsigned int, const char *);
 int (wcscpy_s)(unsigned short *, unsigned int, const unsigned short *);

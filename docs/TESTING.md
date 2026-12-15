@@ -134,7 +134,6 @@ Generate the Windows and Linux datasets and fixtures in the reference environmen
 docker compose build fixtures
 docker compose run --rm fixtures uv run tests/scripts/generate_type_library.py --platform windows
 docker compose run --rm fixtures uv run tests/scripts/test_generate_type_library.py
-docker compose run --rm fixtures uv run tests/scripts/generate_type_library.py --platform linux
 docker compose run --rm fixtures sh tests/scripts/make_type_library_fixtures.sh linux
 ```
 
@@ -145,6 +144,18 @@ Fields whose types or alignment cannot be represented remain padding. The datase
 declarations only: function types, calling conventions, structure layouts and constant values,
 without header text. The Windows header license notices are in
 [windows.LICENSE](../crates/prototypes/src/prototypes/windows.LICENSE).
+
+The Linux dataset also lists the headers that declare each function, variable, type and record
+when compiled with the default feature macros, as printed C is compiled, those that also declare
+it on macOS first. Printed C takes the library's types and variables from these headers. A record
+it defines, or a function it declares without parameters, gives way to the declaration of a header
+the code includes, which it could conflict with. The macOS order needs a copy of the macOS SDK's
+`usr/include` and `SDKSettings.json` inside the repository, here `target/sdk`:
+
+```sh
+docker compose run --rm fixtures uv run tests/scripts/generate_type_library.py --platform linux \
+    --clang clang-18 --sdk target/sdk --output crates/prototypes/src/prototypes/linux.json
+```
 
 The script API returns these layouts as data, including method parameters, result types and
 calling conventions. This example also runs through the CLI's `-r` option and MCP's

@@ -11,6 +11,7 @@ use vlk_types::types::CType;
 
 pub mod effects;
 mod generated;
+pub mod headers;
 pub mod syscalls;
 mod tables;
 pub use generated::variable;
@@ -21,7 +22,8 @@ pub struct LibraryVariable {
     pub name: String,
     pub ty: CType,
     pub size: u64,
-    pub header: String,
+    /// The header that declares it, unless none does with default feature macros.
+    pub header: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

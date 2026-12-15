@@ -217,7 +217,9 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                 let params = unused_signature(&ordered, &mut rustc_hash::FxHashSet::<String>::default());
                 return format!("{};\n", declaration(ret, &format!("{taken}({params})")));
             }
-            if body.contains(&format!("{taken}(")) {
+            if body.contains(&format!("{taken}("))
+                || super::super::support::header_declares_import(taken, symbols)
+            {
                 let ty = call_returns.get(taken).copied().unwrap_or(&CType::U64);
                 format!("{ty} {taken}();\n")
             } else {

@@ -6,7 +6,6 @@
 0x105a8 32 - prologue
 0x105c8 120 copy dynamic,prologue
 /* vlk prelude */
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

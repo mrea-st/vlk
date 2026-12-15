@@ -1,14 +1,21 @@
 use super::function::code_names;
+use vlk_prototypes::prototypes::headers::{Declared, header, needed};
 
 pub(super) fn definitions(code: &str) -> String {
     let names_in_code: rustc_hash::FxHashSet<&str> = code_names(code).collect();
     let mut definitions = String::from("#include <stdint.h>\n\n");
+    let mut included: Vec<&str> = code
+        .lines()
+        .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
+        .chain(["stdint.h"])
+        .collect();
     for (names, header) in [
         (&["bool", "true", "false"][..], "stdbool.h"),
-        (&["size_t", "ptrdiff_t", "NULL", "wchar_t"][..], "stddef.h"),
+        (&["NULL"][..], "stddef.h"),
     ] {
         if names.iter().any(|name| names_in_code.contains(name)) {
             definitions.push_str(&format!("#include <{header}>\n\n"));
+            included.push(header);
         }
     }
     for name in [
@@ -37,29 +44,41 @@ pub(super) fn definitions(code: &str) -> String {
             break;
         }
     }
-    if names_in_code.contains("FILE") && !code.contains("#include <wchar.h>") {
-        definitions.push_str("#include <stdio.h>\n\n");
-    }
-    if names_in_code.contains("DIR") {
-        definitions.push_str("typedef struct vlk_directory DIR;\n\n");
-    }
-    // The system headers the code includes may define these types already.
-    if [
-        "pthread_mutex_t",
-        "pthread_mutexattr_t",
-        "pthread_attr_t",
-        "pthread_t",
-        "pthread_key_t",
-        "pid_t",
-        "ssize_t",
-        "off_t",
-    ]
-    .iter()
-    .any(|name| names_in_code.contains(name))
-    {
-        definitions.push_str("#include <sys/types.h>\n\n");
+    // A library type comes from a header that declares it, as the code's
+    // other declarations do; a definition of its own could conflict.
+    let mut types: Vec<&str> = names_in_code
+        .iter()
+        .copied()
+        .filter(|name| header(Declared::Type, name).is_some())
+        .collect();
+    types.sort_unstable();
+    for name in types {
+        if let Some(header) = needed(Declared::Type, name, included.iter().copied()) {
+            definitions.push_str(&format!("#include <{header}>\n\n"));
+            included.push(header);
+        }
     }
     super::prelude::section(&definitions)
+}
+
+/// Whether a system header declares `name`, a function the binary imports.
+/// Where the signature data cannot describe it, as with a `va_list` or
+/// `long double` parameter, its declaration made from its calls gives way
+/// to that header's where the code includes it, so its calls, whose
+/// argument types are unknown, go through an unprototyped pointer.
+pub(super) fn header_declares_import(name: &str, symbols: &super::Symbols) -> bool {
+    matches!(
+        symbols.target_format,
+        Some(vlk_base::target::Format::Elf | vlk_base::target::Format::MachO)
+    ) && header(Declared::Function, name).is_some()
+        && (symbols
+            .import_thunks
+            .iter()
+            .any(|address| symbols.function_name(*address) == name)
+            || symbols
+                .import_slots
+                .values()
+                .any(|slot| vlk_types::types::sanitize(slot) == name))
 }
 
 pub(super) fn prototype(
@@ -133,5 +152,65 @@ pub(super) fn declaration_header(
         "malloc" | "calloc" | "realloc" | "free" | "abort" | "exit" | "atoi" | "strtol"
         | "strtoul" | "strtoll" | "strtoull" | "strtod" | "strtof" | "abs" => Some("stdlib.h"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn includes(code: &str) -> Vec<String> {
+        definitions(code)
+            .lines()
+            .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn library_types_come_from_a_header_that_declares_them() {
+        assert_eq!(
+            includes("int f(fd_set *set, sigset_t *mask, pthread_cond_t *c);"),
+            ["stdint.h", "sys/types.h", "sys/select.h"]
+        );
+        assert_eq!(includes("int f(DIR *directory);"), ["stdint.h", "dirent.h"]);
+        assert_eq!(includes("uint64_t f(size_t n);"), ["stdint.h", "stddef.h"]);
+    }
+
+    #[test]
+    fn a_type_an_included_header_declares_adds_no_header() {
+        let code = super::super::prelude::section("#include <signal.h>\n#include <wchar.h>\n");
+        let code = format!("{code}int f(sigset_t *mask, FILE *file, size_t n);\n");
+        assert_eq!(includes(&code), ["stdint.h"]);
+    }
+
+    #[test]
+    fn identifiers_that_are_not_library_types_add_no_header() {
+        assert_eq!(
+            includes("uint64_t f(uint64_t open, uint64_t stat) { return open + stat; }"),
+            ["stdint.h"]
+        );
+    }
+
+    fn importing(format: vlk_base::target::Format) -> super::super::Symbols {
+        super::super::Symbols {
+            functions: [(0x1000, "execle".into()), (0x2000, "execlp".into())]
+                .into_iter()
+                .collect(),
+            import_thunks: [0x1000].into_iter().collect(),
+            target_format: Some(format),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_imports_a_system_header_declares_are_called_unprototyped() {
+        let symbols = importing(vlk_base::target::Format::Elf);
+        assert!(header_declares_import("execle", &symbols));
+        // A function of the binary itself is not the library's.
+        assert!(!header_declares_import("execlp", &symbols));
+        assert!(!header_declares_import("sub_1000", &symbols));
+        let symbols = importing(vlk_base::target::Format::Pe);
+        assert!(!header_declares_import("execle", &symbols));
     }
 }

@@ -9,7 +9,6 @@
 0x15b0 16 strlen plt
 0x15c0 16 memcpy plt
 /* vlk prelude */
-#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

@@ -421,6 +421,8 @@ l5_switch.elf: 0
 l5_switch.o: 0
 l6_abi_a64.o: 0
 l6_abi_x64.o: 0
+library_types_gcc: 3
+library_types_gcc_stripped: 3
 member_types_a64.elf: 2
 member_types_x64.elf: 2
 metrics/aggregate_abi.aarch64.O0.debug.elf: 8
@@ -1761,10 +1763,10 @@ riscv64/tail_indirect.O0.elf: 0
 riscv64/tail_indirect.O2.elf: 0
 riscv64/tail_indirect.O2.nodebug.elf: 0
 rust_demo: 422
-rust_demo_arm64: 423
+rust_demo_arm64: 422
 rust_probe: 422
-rust_probe_arm64: 423
-rust_probe_arm64_stripped: 436
+rust_probe_arm64: 422
+rust_probe_arm64_stripped: 435
 rust_probe_stripped: 429
 seh.O0.dll: 0
 seh.O2.dll: 0

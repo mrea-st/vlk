@@ -248,7 +248,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                 ],
             },
         ];
-        super::call_arguments::set_up_arguments(&mut ir, None, &Default::default());
+        super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
         let Stmt::Call {
             args: Some(args), ..
         } = &ir.blocks[2].stmts[2]
@@ -688,7 +688,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
         for index in dropped.iter().rev() {
             ir.blocks[0].stmts.remove(*index);
         }
-        super::call_arguments::set_up_arguments(&mut ir, None, &consumed);
+        super::call_arguments::set_up_arguments(&mut ir, None, None, &consumed);
         let Some(Stmt::Call { args, .. }) = ir.blocks[0]
             .stmts
             .iter()
@@ -731,4 +731,67 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
         *convention = Convention::Cdecl;
     }
     assert_eq!(arguments(vec![rsi, store, cdecl], &[1]), None);
+}
+
+#[test]
+fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more() {
+    use vlk_ir::ir::{Block, Expr, FunctionIr, RegRef};
+    use vlk_types::types::{CallKind, Convention};
+    let mut image = Image::from_code(Isa::X86_64, 0x1000, vec![0xc3; 0x20]);
+    for (addr, name) in [(0x2000, "open"), (0x2010, "frobnicate")] {
+        image.functions.insert(
+            addr,
+            vlk_loader::loader::Function {
+                addr,
+                size: Some(0x10),
+                size_estimated: false,
+                name: Some(name.to_owned()),
+                aliases: Vec::new(),
+                library: None,
+                sources: vec![vlk_loader::loader::NameSource::Plt],
+            },
+        );
+    }
+    let arguments = |target: u64, written: &[u16]| {
+        let mut stmts: Vec<Stmt> = written
+            .iter()
+            .map(|register| Stmt::Assign {
+                dest: RegRef {
+                    index: *register,
+                    width: 64,
+                },
+                value: Expr::Const(1),
+                at: None,
+            })
+            .collect();
+        stmts.push(Stmt::Call {
+            kind: CallKind::Invoke,
+            target: Some(target),
+            through: None,
+            convention: Convention::SysV,
+            args: None,
+            floats_named: false,
+            abi: None,
+            clobbers: None,
+            outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+            via: None,
+            at: None,
+        });
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = vec![Block {
+            start: 0x1000,
+            stmts,
+        }];
+        super::call_arguments::set_up_arguments(&mut ir, Some(&image), None, &Default::default());
+        let Some(Stmt::Call { args, .. }) = ir.blocks[0].stmts.last() else {
+            panic!("a call");
+        };
+        args.as_ref().map(Vec::len)
+    };
+    // open(path, flags, ...): the flags may come from the caller's own
+    // arguments, and a mode the block sets follows them.
+    assert_eq!(arguments(0x2000, &[7]), Some(2));
+    assert_eq!(arguments(0x2000, &[7, 6, 2]), Some(3));
+    // A function without a prototype takes only what the block sets.
+    assert_eq!(arguments(0x2010, &[7]), Some(1));
 }

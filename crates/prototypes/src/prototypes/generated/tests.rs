@@ -570,3 +570,33 @@ fn macos_declarations_do_not_supply_other_platforms() {
             .is_pointer()
     );
 }
+
+#[test]
+fn functions_the_headers_declare_have_their_prototypes() {
+    let libraries = targets(include_str!("../linux.json"));
+    let library = &libraries["x86_64-linux-gnu"].library;
+    let execle = library.prototype("execle").unwrap();
+    assert!(execle.variadic);
+    assert_eq!(execle.params.len(), 2);
+    assert_eq!(execle.format, None);
+    let printf = library.prototype("printf").unwrap();
+    assert!(printf.variadic);
+    assert_eq!(printf.format, Some(0));
+    assert_eq!(library.prototype("snprintf").unwrap().format, Some(2));
+    // Types without a printable layout are named as the headers name them.
+    let init = library.prototype("pthread_condattr_init").unwrap();
+    assert_eq!(init.params[0].to_string(), "pthread_condattr_t *");
+    let mask = library.prototype("pthread_sigmask").unwrap();
+    assert_eq!(mask.params[2].to_string(), "sigset_t *");
+    assert_eq!(
+        library.prototype("opendir").unwrap().ret.to_string(),
+        "DIR *"
+    );
+    let sort = library.prototype("qsort").unwrap();
+    assert!(matches!(sort.params[3], CType::Pointer(_)));
+    // As declared without the extension macros, which printed code does not define.
+    let limit = library.prototype("getrlimit").unwrap();
+    assert_eq!(limit.params[0].to_string(), "int");
+    let accept = library.prototype("accept").unwrap();
+    assert_eq!(accept.params[1].to_string(), "struct sockaddr *");
+}

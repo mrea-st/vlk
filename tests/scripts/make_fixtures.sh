@@ -154,6 +154,9 @@ done
 # GCC moves unlikely paths into cold fragments with frame descriptions of their own.
 gcc "-ffile-prefix-map=$ROOT=." -O2 -o "$OUT/cold_gcc" "$CASES/gcc/cold.c"
 strip -s "$OUT/cold_gcc" -o "$OUT/cold_gcc_stripped"
+# Calls whose declarations name C library types, records and variables.
+gcc "-ffile-prefix-map=$ROOT=." -O2 -fno-inline -o "$OUT/library_types_gcc" "$CASES/gcc/library_types.c"
+strip -s "$OUT/library_types_gcc" -o "$OUT/library_types_gcc_stripped"
 
 "${RUSTC[@]}" -O --crate-name rust_probe -o "$OUT/rust_probe" "$CASES/rust/probe.rs"
 llvm-strip -s "$OUT/rust_probe" -o "$OUT/rust_probe_stripped"

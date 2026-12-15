@@ -375,6 +375,7 @@ pub(super) fn recover_for(
             landing_pads,
             image.isa,
             convention,
+            &|stmt| vlk_prototypes::prototypes::called(image, stmt),
             typing,
         );
     }
@@ -441,6 +442,7 @@ fn add_register_parameters(
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: Isa,
     convention: Convention,
+    callees: CalleePrototypeLookup<'_>,
     typing: Typing,
 ) {
     let registers: Vec<u16> = match isa {
@@ -466,6 +468,7 @@ fn add_register_parameters(
         false,
         &registers,
         &[],
+        callees,
     );
     if !recovered.known_inputs {
         return;
@@ -540,6 +543,7 @@ fn recover_in(
         go,
         arguments,
         float_arguments,
+        callees,
     );
 
     // Arguments are passed in order, so every register before the last one
@@ -1101,6 +1105,10 @@ struct RegisterInputs {
     known_inputs: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The registers a body reads depend on its blocks, its convention and the prototypes of the functions it calls together."
+)]
 fn register_inputs(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
@@ -1109,6 +1117,7 @@ fn register_inputs(
     go: bool,
     arguments: &[u16],
     float_arguments: &[u16],
+    callees: CalleePrototypeLookup<'_>,
 ) -> RegisterInputs {
     // AArch64's indirect result register is no argument, but whether the
     // body reads it says whether the function returns through memory.
@@ -1280,6 +1289,7 @@ fn register_inputs(
                             position,
                             *called,
                             through.as_ref(),
+                            super::call_arguments::variadic_fixed_arguments(callees(stmt)),
                             &mut used,
                         );
                     }
@@ -1494,6 +1504,7 @@ fn inherited_call_arguments(
     position: usize,
     called: Convention,
     through: Option<&Expr>,
+    fixed: usize,
     used: &mut FxHashSet<u16>,
 ) {
     let registers = called.arguments();
@@ -1521,6 +1532,7 @@ fn inherited_call_arguments(
     {
         used.extend(&registers[..last]);
     }
+    used.extend(&registers[..fixed.min(registers.len())]);
 }
 
 fn system_call_reads(

@@ -1081,6 +1081,70 @@ fn library_pointer_arguments_preserve_address_bits() {
     );
 }
 
+/// The functions of a program that calls into the C library compile one at
+/// a time and all together: the library's types come from headers, and a
+/// record or function a header the code includes declares is not declared
+/// again.
+#[test]
+fn library_declarations_agree_with_system_headers() {
+    let scratch = scratch_dir("syntax-library-declarations");
+    let compiler = compiler();
+    for fixture in ["library_types_gcc", "library_types_gcc_stripped"] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let symbols = vlk::render::callee_names(binary.program());
+        let returns = return_types(&symbols);
+        let mut addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
+        addresses.sort_unstable();
+        let mut all = String::new();
+        for address in addresses {
+            let code = binary.decompile(address, None, None).unwrap();
+            let error =
+                check_with_compiler(&code, &scratch.join("function.c"), &returns, &compiler);
+            assert!(
+                error.is_none(),
+                "{fixture} 0x{address:x}: {error:?}\n{code}"
+            );
+            all.push_str(&code);
+        }
+        let all = vlk::render::combine(&all);
+        let error = check_with_compiler(&all, &scratch.join("program.c"), &returns, &compiler);
+        assert!(error.is_none(), "{fixture}: {error:?}\n{all}");
+    }
+    let mut binary = Binary::open(&common::fixtures_dir().join("library_types_gcc")).unwrap();
+    let mut printed = |name: &str| {
+        let address = binary.find(name).unwrap().addr;
+        binary.decompile(address, None, None).unwrap()
+    };
+    let code = printed("wait_readable");
+    assert!(code.contains("#include <sys/types.h>"), "{code}");
+    assert!(code.contains("fd_set *"), "{code}");
+    // Called as the headers declare them, the variadic one with its fixed
+    // arguments converted and the rest passed as they are.
+    let code = printed("run_clean");
+    assert!(
+        code.contains("int (execle)(const char *, const char *, ...);"),
+        "{code}"
+    );
+    assert!(
+        code.contains("return execle(__path, __path, 0, a1);"),
+        "{code}"
+    );
+    let code = printed("wait_signal");
+    assert!(
+        code.contains("pthread_condattr_init((pthread_condattr_t *)"),
+        "{code}"
+    );
+    assert!(!code.contains("unresolved call signature"), "{code}");
+    // Declared by <errno.h> only with _GNU_SOURCE, which printed code does
+    // not define.
+    let code = printed("report");
+    assert!(
+        code.contains("extern char *program_invocation_name;"),
+        "{code}"
+    );
+    assert!(!code.contains("#include <errno.h>"), "{code}");
+}
+
 #[test]
 fn every_fixture_function_compiles_0() {
     every_fixture_function_compiles(0);
