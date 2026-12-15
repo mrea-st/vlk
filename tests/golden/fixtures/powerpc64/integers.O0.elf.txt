@@ -72,12 +72,12 @@ fn mixed_sign @ 0x100102c0 (size 48)
 -- decompile
 /* vlk pseudo-C: in_range @ 0x100102f0 */
 _Bool in_range(int x, int lo, int hi) {
-    uint32_t v13 = 0;
+    int32_t v13 = 0;
     if (x < lo) {
-        return v13 >> 20 >> 11 != 0;
+        return v13 != 0;
     }
-    uint32_t v14 = (uint64_t)((x > hi) ^ 0x1) << 31;
-    return v14 >> 20 >> 11 != 0;
+    int32_t v14 = (uint64_t)((x > hi) ^ 0x1) << 31;
+    return v14 != 0;
 }
 -- signature
 _Bool (int x, int lo, int hi)
@@ -93,7 +93,7 @@ fn in_range @ 0x100102f0 (size 124)
   blk1 @ 0x10010320:
     v13 = (((select gt sext32(v10), sext32(v12) ? #0x1, #0x0 ^ #0x1) << #0x1f) & #0xffffffff)
   blk2 @ 0x10010340:
-    ret select ne ((v13 >> #0x14) >> #0xb), #0x0 ? #0x1, #0x0
+    ret select ne v13, #0x0 ? #0x1, #0x0
 -- card
 {"addr":"0x100102f0","approxTokens":240,"blocks":3,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 

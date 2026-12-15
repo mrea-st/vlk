@@ -164,7 +164,7 @@ pub(super) fn tail_calls_through_pointers(
             at,
         });
         block.stmts.push(Stmt::Ret {
-            value: Expr::reg(vlk_arch::arch::RETURN, 64),
+            value: crate::lift::returned(image.isa),
             at: None,
         });
     }

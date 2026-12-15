@@ -310,11 +310,11 @@ fn sum9 @ 0x100103bc (size 40)
 == 0x100103e4 call_sum9
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x100103e4 */
-int32_t call_sum9(int64_t a0) {
+int32_t call_sum9(int32_t a0) {
     return sum9((uint32_t)a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 -- signature
-int32_t (int64_t a0)
+int32_t (int32_t a0)
 -- references
 
 -- ir

@@ -286,12 +286,12 @@ fn smod10 @ 0x20354 (size 48)
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x20384 */
 /* ref: 0x30518 .got */
-int32_t lmod10(int64_t a0, int64_t a1) {
+int32_t lmod10(int32_t a0, int32_t a1) {
     int32_t v1 = g_30518;
     return ((uint32_t (*)())(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 10, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 0x30518 .got
 -- ir
@@ -451,12 +451,12 @@ fn lnegate @ 0x20474 (size 8)
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x2047c */
 /* ref: 0x30518 .got */
-int32_t lmod3(int64_t a0, int64_t a1) {
+int32_t lmod3(int32_t a0, int32_t a1) {
     int32_t v1 = g_30518;
     return ((uint32_t (*)())(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 3, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 0x30518 .got
 -- ir
@@ -472,12 +472,12 @@ fn lmod3 @ 0x2047c (size 48)
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x204ac */
 /* ref: 0x3051c .got */
-int32_t ldiv3(int64_t a0, int64_t a1) {
+int32_t ldiv3(int32_t a0, int32_t a1) {
     int32_t v1 = g_3051c;
     return ((uint32_t (*)())(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 3, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 0x3051c .got
 -- ir
@@ -493,12 +493,12 @@ fn ldiv3 @ 0x204ac (size 48)
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x204dc */
 /* ref: 0x3051c .got */
-int32_t ldiv10(int64_t a0, int64_t a1) {
+int32_t ldiv10(int32_t a0, int32_t a1) {
     int32_t v1 = g_3051c;
     return ((uint32_t (*)())(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 10, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 0x3051c .got
 -- ir

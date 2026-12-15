@@ -101,7 +101,7 @@ fn abi_mixed_adjust @ 0x201ec (size 136)
 == 0x20274 abi_hfa1_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x20274 */
-int32_t abi_hfa1_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
+int32_t abi_hfa1_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t sp = vlk_entry_stack_pointer();
     double local_0; /* [sp-10] */
 
@@ -113,7 +113,7 @@ int32_t abi_hfa1_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_
     return a0;
 }
 -- signature
-int32_t (uint32_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (uint32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 
 -- ir
@@ -131,7 +131,7 @@ fn abi_hfa1_adjust @ 0x20274 (size 84)
 == 0x202c8 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x202c8 */
-int32_t abi_hfa2_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+int32_t abi_hfa2_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint64_t sp = vlk_entry_stack_pointer();
     double local_0; /* [sp-10] */
 
@@ -146,7 +146,7 @@ int32_t abi_hfa2_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_
     return a0;
 }
 -- signature
-int32_t (uint32_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (uint32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 
 -- ir

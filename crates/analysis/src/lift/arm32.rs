@@ -1126,9 +1126,9 @@ impl Lifter<'_> {
         Some(false)
     }
 
-    /// A load into the program counter: a return where it pops the stack,
-    /// and a jump through the loaded word where a pre-indexed `ldr` writes
-    /// its base back.
+    /// A load into the program counter: a return where it pops the stack, as
+    /// `ldr pc, [sp], #imm` does, and a jump through the loaded word where a
+    /// pre-indexed `ldr` writes its base back.
     fn load_program_counter(
         &mut self,
         instruction: &Instruction,
@@ -1140,7 +1140,8 @@ impl Lifter<'_> {
         }
         if addr == Expr::reg(13, 64)
             && let Some((13, value)) = &back
-            && *value == Expr::bin(BinOp::Add, Expr::reg(13, 64), Expr::constant(4))
+            && matches!(value, Expr::Bin { op: BinOp::Add, lhs, rhs }
+                if **lhs == Expr::reg(13, 64) && matches!(**rhs, Expr::Const(4..)))
         {
             self.assign(13, value.clone());
             self.out.stmts.push(Stmt::Ret {
@@ -1339,23 +1340,7 @@ fn shifted_carry(value: Expr, style: ShiftStyle, amount: &Expr, old: Option<Expr
 }
 
 fn shift_flags(value: Expr, carry: Expr, overflow: Option<Expr>) -> Flags {
-    let result = low(value);
-    let zero = Test::Compare(Cond::Eq, result.clone(), Expr::constant(0))
-        .select(Expr::constant(64), Expr::constant(0))
-        .expect("a comparison is decided");
-    let sign = Expr::bin(
-        BinOp::And,
-        Expr::bin(BinOp::Shr, result, Expr::constant(24)),
-        Expr::constant(128),
-    );
-    Flags::stored(
-        Expr::bin(
-            BinOp::Or,
-            Expr::bin(BinOp::Or, sign, zero),
-            Expr::bin(BinOp::Xor, carry, Expr::constant(1)),
-        ),
-        overflow,
-    )
+    Flags::shift(low(value), carry).keeping_overflow(overflow)
 }
 
 fn shift_value(value: Expr, style: ShiftStyle, amount: Expr) -> Option<Expr> {

@@ -205,7 +205,7 @@ fn abi_hfa4_adjust @ 0x1125a (size 54)
 == 0x11290 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x11290 */
-int32_t abi_exhaust_five(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int64_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
+int32_t abi_exhaust_five(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
     uintptr_t v1;
 
     v1 = a10;
@@ -214,7 +214,7 @@ int32_t abi_exhaust_five(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint3
     return *(uint32_t *)(v1) * 13 + (a12 * 19 + (a8 * 11 + (a6 * 7 + (a4 * 5 + (a0 + a2 * 3))))) + *(uint32_t *)((v1 + 8) & 0xffffffff) * 17;
 }
 -- signature
-int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int64_t a5, uint32_t a6, int32_t a7)
+int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7)
 -- references
 
 -- ir
@@ -230,7 +230,7 @@ fn abi_exhaust_five @ 0x11290 (size 232)
 == 0x11378 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x11378 */
-int32_t abi_exhaust_seven(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int64_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17) {
+int32_t abi_exhaust_seven(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17) {
     uintptr_t v1;
 
     v1 = a14;
@@ -239,7 +239,7 @@ int32_t abi_exhaust_seven(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint
     return *(uint32_t *)(v1) * 19 + (a16 * 29 + (a12 * 17 + (a10 * 13 + (a8 * 11 + (a6 * 7 + (a4 * 5 + (a0 + a2 * 3))))))) + *(uint32_t *)((v1 + 8) & 0xffffffff) * 23;
 }
 -- signature
-int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int64_t a7)
+int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7)
 -- references
 
 -- ir
@@ -294,7 +294,7 @@ fn abi_indirect_make @ 0x114b0 (size 60)
 == 0x114ec abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x114ec */
-int32_t abi_exhaust_five_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int64_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
+int32_t abi_exhaust_five_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
     uintptr_t v1;
 
     v1 = a10;
@@ -303,7 +303,7 @@ int32_t abi_exhaust_five_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a
     return *(uint32_t *)(v1) * 13 + (a12 * 19 + (a8 * 11 + (a6 * 7 + (a4 * 5 + (a0 + a2 * 3))))) + *(uint32_t *)((v1 + 8) & 0xffffffff) * 17;
 }
 -- signature
-int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int64_t a5, uint32_t a6, int32_t a7)
+int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7)
 -- references
 
 -- ir
@@ -319,7 +319,7 @@ fn abi_exhaust_five_aligned @ 0x114ec (size 232)
 == 0x115d4 abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x115d4 */
-int32_t abi_exhaust_seven_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int64_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17) {
+int32_t abi_exhaust_seven_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17) {
     uintptr_t v1;
 
     v1 = a14;
@@ -328,7 +328,7 @@ int32_t abi_exhaust_seven_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t 
     return *(uint32_t *)(v1) * 19 + (a16 * 29 + (a12 * 17 + (a10 * 13 + (a8 * 11 + (a6 * 7 + (a4 * 5 + (a0 + a2 * 3))))))) + *(uint32_t *)((v1 + 8) & 0xffffffff) * 23;
 }
 -- signature
-int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int64_t a7)
+int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7)
 -- references
 
 -- ir

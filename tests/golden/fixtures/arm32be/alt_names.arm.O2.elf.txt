@@ -35,7 +35,7 @@ int alt_helper(int x) {
         uint64_t v4 = (uint64_t)((uint32_t)x - 1) * ((uint32_t)x - 2);
         uint32_t v5 = v4;
         uint8_t v6 = v4 >> 32;
-        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v6 & 0x1 ^ 0x1) == 0) << 31) * 3 - 1;
+        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v6 & 0x1) != 0) << 31) * 3 - 1;
     }
     return x;
 }
@@ -59,6 +59,6 @@ fn alt_helper @ 0x200f8 (size 76)
     v4 = (((r0 - #0x1) & #0xffffffff) * ((r0 - #0x2) & #0xffffffff))
     v5 = (v4 & #0xffffffff)
     v6 = (v4 >> #0x20)
-    ret (((((r0 + ((((v5 * (r0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + (((v5 >> #0x1) | (select eq ((v6 & #0x1) ^ #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) * #0x3)) - #0x1) & #0xffffffff)
+    ret (((((r0 + ((((v5 * (r0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + (((v5 >> #0x1) | (select ne (v6 & #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) * #0x3)) - #0x1) & #0xffffffff)
 -- card
 {"addr":"0x200f8","approxTokens":210,"blocks":5,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}

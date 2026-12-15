@@ -25,7 +25,8 @@ abe43e2100f005686a874bf3e079f1ffb514354e163c6f544e4e361c4c93eef1  crates/analysi
 3d99100eb858d9deaf7aaab5e22b3520f272434858113b50d3e95fa47021da06  crates/analysis/src/lift/flags.rs	fn both(
 17b0b2b02a24bd95a1c678fd0a881835105523bbb4dba713d3cb71e6980d6acc  crates/analysis/src/lift/flags.rs	fn fixed_holds(
 5a87205126e643ffc8294d84b6eb4589627db0c18c35673bf0ba5de75847402b  crates/analysis/src/lift/flags.rs	fn float_test(
-ff0be344620c570049e24aa5fe1818f4f2e1edcc5d878c11d22649779587693e  crates/analysis/src/lift/flags.rs	fn own_test(
+ff22b1b395d8decd7a295c2d82ab68e44e9ba46ed51c7c923909e76263c031a1  crates/analysis/src/lift/flags.rs	fn own_test(
+30a0914862ba4c0b887c87e8eff049ce47c1c37f3162c2a14eca4263b2e8d360  crates/analysis/src/lift/flags.rs	fn shift_test(
 46e1e9327a6dc9e5fb9b3f6d5c7efff1484c37213aa7cb715a46a4c8ed39b538  crates/analysis/src/lift/flags.rs	fn stored_test(
 4d47c50d6c83129a2c892bc10c1304c7803429c5007aa56a5a889a7663e33378  crates/analysis/src/lift/flags.rs	fn sum(a:
 a0a6889284fafab715bc68eb76542509e62d39c35627748de0d7082e7d0e77f0  crates/analysis/src/lift/flags.rs	pub fn adjust(
@@ -101,8 +102,9 @@ f1061889d5af6c10e3d11b0d268cfd3084d6e26c94a9798710b8c8d57ac332c2  crates/analysi
 2c6473a87826b4a3031ed8e4b3bf8b0dfa8d9eb27d7b7fe965a82dcba3da4201  crates/analysis/src/passes/simplify.rs	fn record_packed(
 6e105007ed677dd9ffa007bec3256b9eac24396d214ab0c61fc29ed2a2a5fce1  crates/analysis/src/passes/simplify.rs	fn rejoin(
 fa42ab7a72b796809389efb5368cc58dad8ffedf02a1df2c4d6596e81f81c60a  crates/analysis/src/passes/simplify.rs	fn scaled_register(
-cd659b3c03d6ad83c7b6bdc3f40e0339fa787550dfa8b5dbc31709d8171ee85a  crates/analysis/src/passes/simplify.rs	fn simplify_expr(
-01ac61eff6898bd4a60520610c9b638b5ad740ec88ee99dc66277f1c173c171f  crates/analysis/src/passes/simplify.rs	fn simplify_stmt(
+40882466c679bba35a50fc6c77b8503384254733c7e1fb5120810174a8721094  crates/analysis/src/passes/simplify.rs	fn shifted_bits_test(
+248b76387f6de2949315250ee22b1aca91ba7cfad45a80c0260ad63b97592296  crates/analysis/src/passes/simplify.rs	fn simplify_expr(
+eb836b6a1b96d38f49b393cbcedf7853f3db19311b8d21383910f116e93f9f4e  crates/analysis/src/passes/simplify.rs	fn simplify_stmt(
 2a9d86ddf70c46497e4ea1ab7d790bfeda55e8db2b83a6aee4f335892e4d3961  crates/analysis/src/passes/simplify.rs	fn unpack(
 6093b5711bab29e21901891458a5d00f7257e454d87695593002ca5966b69571  crates/analysis/src/passes/simplify.rs	fn widen_compared_constant(
 8c210c4079b0e111fda0b23a4d078f234e1b6ab0c424fef6c7f90b975b912dc9  crates/analysis/src/passes/widths.rs	pub fn narrow_extended_words(

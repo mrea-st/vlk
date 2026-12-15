@@ -479,7 +479,7 @@ fn add_register_parameters(
         signature.params.push(Param {
             index: register,
             name: format!("a{}", signature.params.len()),
-            ty: CType::U64,
+            ty: register_word(isa),
         });
         signature.arguments.insert(register);
     }
@@ -554,7 +554,7 @@ fn recover_in(
         .map(|(position, register)| Param {
             index: *register,
             name: format!("a{position}"),
-            ty: CType::U64,
+            ty: register_word(isa),
         })
         .collect();
     // The floating-point arguments follow, a float where only the low 32
@@ -597,7 +597,7 @@ fn recover_in(
             params.push(Param {
                 index: *register,
                 name: format!("a{position}"),
-                ty: CType::U64,
+                ty: register_word(isa),
             });
         }
     }
@@ -654,7 +654,7 @@ fn recover_in(
         params.push(Param {
             index: register,
             name: format!("a{}", params.len()),
-            ty: CType::U64,
+            ty: register_word(isa),
         });
     }
 
@@ -1782,6 +1782,17 @@ fn prototype_types(
         }
     });
     offered
+}
+
+/// What an integer argument register holds before its uses say more: a word
+/// on a machine whose registers are 32 bits wide, where a wider value takes a
+/// pair.
+fn register_word(isa: Isa) -> CType {
+    if vlk_arch::arch::register_pairs(isa) {
+        CType::U32
+    } else {
+        CType::U64
+    }
 }
 
 fn expression_type(expr: &Expr) -> CType {

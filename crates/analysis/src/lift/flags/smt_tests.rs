@@ -136,7 +136,7 @@ fn integer_flag_recovery_is_equivalent() {
                     }
                     Source::Shift | Source::Carry => {
                         let bit = if source == Source::Shift { &b } else { &a };
-                        if source == Source::Shift || matches!(isa, Isa::X86_64 | Isa::I386) {
+                        if matches!(isa, Isa::X86_64 | Isa::I386) {
                             format!("(= {bit} {zero})")
                         } else {
                             format!("(not (= {bit} {zero}))")
@@ -201,6 +201,47 @@ fn integer_flag_recovery_is_equivalent() {
                         );
                     }
                 }
+            }
+        }
+    }
+    // An ARM shift's N and Z follow the result, C is the bit shifted out
+    // last, and V stays as the earlier flags left it.
+    for bits in [8, 32] {
+        for kept in [None, Some(Expr::reg(2, 1))] {
+            let a = Expr::reg(0, bits);
+            let b = Expr::reg(1, 1);
+            let flags = Flags::shift(a.clone(), b.clone()).keeping_overflow(kept.clone());
+            let (a, b) = (smt::term(&a), smt::term(&b));
+            let zero = smt::constant(0);
+            let negative = format!("(bvslt {} {zero})", smt::signed(&a, u32::from(bits)));
+            let is_zero = format!("(= {a} {zero})");
+            let carry = format!("(not (= {b} {zero}))");
+            let overflow = kept
+                .as_ref()
+                .map(|kept| format!("(not (= {} {zero}))", smt::term(kept)));
+            for cond in CONDITIONS {
+                let test = flags.test(cond, Isa::Arm32);
+                let reads_overflow = matches!(
+                    cond,
+                    Cond::Vs | Cond::Vc | Cond::Ge | Cond::Lt | Cond::Gt | Cond::Le
+                );
+                let Some(overflow) = &overflow else {
+                    assert_eq!(test == Test::Unknown, reads_overflow, "{cond:?}");
+                    if reads_overflow {
+                        continue;
+                    }
+                    let expected = reference(cond, &negative, &is_zero, &carry, "false");
+                    let actual = decided(test).expect("condition is known");
+                    proofs.predicate(format!("arm shift/{bits}/{cond:?}"), &expected, &actual);
+                    continue;
+                };
+                let expected = reference(cond, &negative, &is_zero, &carry, overflow);
+                let actual = decided(test).expect("condition is known");
+                proofs.predicate(
+                    format!("arm shift kept overflow/{bits}/{cond:?}"),
+                    &expected,
+                    &actual,
+                );
             }
         }
     }

@@ -29,7 +29,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
         int32_t v1 = n & 0x3;
         uint32_t v2 = n >> 2;
         int32_t v4 = 0;
-        if (((n >> 2 == 0 ? 0x40 : 0x0) | n >> 1 & 0x1 ^ 0x1) >> 6 == 0) {
+        if (n >> 2 != 0) {
             v2 = -(v2 << 2);
             int32_t v6 = (uint32_t)(uintptr_t)dst + 1;
             int32_t v7 = (uint32_t)(uintptr_t)src + 1;
@@ -79,7 +79,7 @@ fn copy_bytes @ 0x2013c (size 108)
     v1 = (r2 & #0x3)
     v2 = (r2 >> #0x2)
     v4 = #0x0
-    brif eq ((select eq (r2 >> #0x2), #0x0 ? #0x40, #0x0 | (((r2 >> #0x1) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x20150
+    brif ne (r2 >> #0x2), #0x0 -> 0x20150
   blk3 @ 0x2014f:
     br 0x20186
   blk4 @ 0x20150:

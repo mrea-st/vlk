@@ -572,6 +572,10 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
             if matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
                 move_offset_across(lhs, rhs);
             }
+            if let Some((tested, bits)) = shifted_bits_test(*cond, lhs, rhs) {
+                *cond = tested;
+                *lhs = bits;
+            }
         }
         Stmt::BrIndirect { target, .. } => {
             *target = simplify_expr(target.clone(), constants);
@@ -783,6 +787,13 @@ fn simplify_expr(expr: Expr, constants: &FxHashMap<u16, u64>) -> Expr {
             {
                 (lhs, rhs) = original;
             }
+            let cond = match shifted_bits_test(cond, &lhs, &rhs) {
+                Some((tested, bits)) if known.is_none() => {
+                    lhs = bits;
+                    tested
+                }
+                _ => cond,
+            };
             match known {
                 Some(true) => then,
                 Some(false) => els,
@@ -1392,6 +1403,89 @@ fn decided_alternative(cond: Cond, lhs: &Expr, rhs: &Expr, alternative: Expr, ho
             decided_alternative(cond, lhs, rhs, *taken, holds)
         }
         other => other,
+    }
+}
+
+/// A comparison with zero that reads only bits of a shifted value, as the
+/// flags of a shift do, as a test of those bits before the shift: at width
+/// `w`, `(x << n) < 0` reads bit `w - 1 - n` of `x`, `(x << n & m) == 0` the
+/// bits `m >> n`, and `(x >> n & 1 << k) == 0` the bit `n + k`. Returns the
+/// condition and the masked `x` it compares with zero.
+fn shifted_bits_test(cond: Cond, lhs: &Expr, rhs: &Expr) -> Option<(Cond, Expr)> {
+    use vlk_ir::ir::semantics::{mask, operand_width};
+    if *rhs != Expr::Const(0) {
+        return None;
+    }
+    let bits = operand_width(lhs, rhs);
+    let (shifted, kept) = match lhs {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs: shifted,
+            rhs: kept,
+        } => match kept.as_ref() {
+            Expr::Const(kept) => (shifted.as_ref(), kept & mask(bits)),
+            _ => return None,
+        },
+        _ => (lhs, mask(bits)),
+    };
+    let Expr::Bin {
+        op: op @ (BinOp::Shl | BinOp::Shr),
+        lhs: value,
+        rhs: count,
+    } = shifted
+    else {
+        return None;
+    };
+    let Expr::Const(count @ 1..64) = **count else {
+        return None;
+    };
+    let sign = 1 << (bits - 1);
+    let (set, tested) = match (cond, op) {
+        (Cond::Lt | Cond::Ge, BinOp::Shl) if count < u64::from(bits) && kept & sign != 0 => {
+            (cond == Cond::Lt, sign >> count)
+        }
+        (Cond::Eq | Cond::Ne, BinOp::Shl) => (cond == Cond::Ne, kept >> count),
+        (Cond::Eq | Cond::Ne, BinOp::Shr) if (kept & u64::MAX >> count).is_power_of_two() => {
+            (cond == Cond::Ne, (kept & u64::MAX >> count) << count)
+        }
+        _ => return None,
+    };
+    let masked = Expr::bin(
+        BinOp::And,
+        narrow_read(value, bits, tested),
+        Expr::constant(tested),
+    );
+    // The comparison must read every tested bit.
+    if tested == 0 || tested & !mask(operand_width(&masked, rhs)) != 0 {
+        return None;
+    }
+    Some((if set { Cond::Ne } else { Cond::Eq }, masked))
+}
+
+/// `value` where only the bits `tested` of it are read, at no more than the
+/// `bits` the comparison read: a mask keeping those bits goes, and a wider
+/// register is read at that width.
+fn narrow_read(value: &Expr, bits: u32, tested: u64) -> Expr {
+    let mut value = value;
+    while let Expr::Bin {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = value
+        && let Expr::Const(kept) = rhs.as_ref()
+        && tested & !kept == 0
+    {
+        value = lhs;
+    }
+    match value {
+        Expr::Reg { index, width }
+            if matches!(bits, 8 | 16 | 32)
+                && u32::from(*width) > bits
+                && tested & !vlk_ir::ir::semantics::mask(bits) == 0 =>
+        {
+            Expr::reg(*index, bits as u8)
+        }
+        _ => value.clone(),
     }
 }
 

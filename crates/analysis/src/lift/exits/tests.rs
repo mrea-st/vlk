@@ -136,6 +136,23 @@ fn a_jump_into_another_function_s_body_continues_there() {
 }
 
 #[test]
+fn a_jump_into_another_function_s_body_continues_there_under_estimated_extents() {
+    // jmp 0x12; 0x10: xor eax, eax; mov eax, 7; ret, where the scan only
+    // estimated how far each function reaches.
+    let mut code = vec![0xeb, 0x10];
+    code.resize(0x10, 0xcc);
+    code.extend([0x31, 0xc0, 0xb8, 7, 0, 0, 0, 0xc3]);
+    let mut image = image(Isa::X86_64, code, &[(0, 0x10), (0x10, 8)]);
+    for function in image.functions.values_mut() {
+        function.size_estimated = true;
+    }
+    let program = vlk_program::program::Program::new(image);
+    let blocks = lifted(&program);
+    assert_eq!(calls(&blocks), []);
+    assert_eq!(returns(Isa::X86_64, blocks, &[]), 7);
+}
+
+#[test]
 fn a_branch_to_padding_goes_on_to_the_code_after_it() {
     // test edi, edi; jne 7; jmp 6; 6: nop; 7: mov eax, 2; ret
     let code = vec![

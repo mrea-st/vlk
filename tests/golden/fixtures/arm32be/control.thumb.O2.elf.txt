@@ -112,7 +112,7 @@ int matrix_trace(int *m, int n) {
             L_2014c:
                 v4 += 2;
             } while (v4 != v6);
-            if ((((((uint64_t)n << 31) & 0xffffffff) >> 24 | ((uint32_t)((uint64_t)n << 31) == 0 ? 0x40 : 0x0) | (uint32_t)n >> 1 & 0x1 ^ 0x1) >> 6 & 0x1) != 0) {
+            if ((n & 0x1) == 0) {
                 return v5;
             }
         }
@@ -301,7 +301,7 @@ fn matrix_trace @ 0x20118 (size 418)
   blk53 @ 0x2022a:
     br 0x2014c
   blk54 @ 0x2022c:
-    brif eq (((((((r1 << #0x1f) & #0xffffffff) >> #0x18) | select eq ((r1 << #0x1f) & #0xffffffff), #0x0 ? #0x40, #0x0) | (((r1 >> #0x1) & #0x1) ^ #0x1)) >> #0x6) & #0x1), #0x0 -> 0x20230
+    brif ne (r1 & #0x1), #0x0 -> 0x20230
   blk55 @ 0x2022f:
     br 0x202b6
   blk56 @ 0x20230:
@@ -552,7 +552,7 @@ int skip_negatives(int *p, int n) {
         int32_t v1 = n & 0x3;
         uint32_t v3 = (uint32_t)n >> 2;
         uint32_t v4 = 0;
-        if ((((uint32_t)n >> 2 == 0 ? 0x40 : 0x0) | (uint32_t)n >> 1 & 0x1 ^ 0x1) >> 6 == 0) {
+        if ((uint32_t)n >> 2 != 0) {
             v5 = (uint32_t)(uintptr_t)p - 16;
             int32_t v6 = -(v3 << 2);
             v20 = 0;
@@ -608,7 +608,7 @@ fn skip_negatives @ 0x20348 (size 136)
     v1 = (r1 & #0x3)
     v3 = (r1 >> #0x2)
     v4 = #0x0
-    brif eq ((select eq (r1 >> #0x2), #0x0 ? #0x40, #0x0 | (((r1 >> #0x1) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x2035c
+    brif ne (r1 >> #0x2), #0x0 -> 0x2035c
   blk3 @ 0x2035b:
     br 0x203a0
   blk4 @ 0x2035c:

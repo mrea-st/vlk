@@ -399,6 +399,30 @@ fn stack_saves_and_stack_arguments_are_four_bytes() {
 }
 
 #[test]
+fn a_post_indexed_load_of_the_pc_from_the_stack_returns() {
+    // str lr, [sp, #-8]!; movs r0, #5; ldr pc, [sp], #8
+    assert_eq!(
+        run(
+            halves(&[0xf84d, 0xed08, 0x2005, 0xf85d, 0xfb08]),
+            /* thumb */ true,
+            &[(13, 0x1000), (14, 0x2001)],
+            &[]
+        ),
+        5
+    );
+    // str lr, [sp, #-8]!; mov r0, #5; ldr pc, [sp], #8
+    assert_eq!(
+        run(
+            words(&[0xe52d_e008, 0xe3a0_0005, 0xe49d_f008]),
+            /* thumb */ false,
+            &[(13, 0x1000), (14, 0x2001)],
+            &[]
+        ),
+        5
+    );
+}
+
+#[test]
 fn halfword_post_indexed_transfers_update_the_base() {
     for instruction in [0xe0d100b2, 0xe0c100b2] {
         assert_eq!(

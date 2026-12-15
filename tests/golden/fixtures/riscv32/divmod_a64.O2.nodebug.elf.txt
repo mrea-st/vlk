@@ -289,11 +289,11 @@ fn smod10 @ 0x11454 (size 32)
 == 0x11474 lmod10
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x11474 */
-int32_t lmod10(int64_t a0, int64_t a1) {
+int32_t lmod10(int32_t a0, int32_t a1) {
     return sub_1147c((uint32_t)a0, (uint32_t)a1, 10, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir
@@ -451,11 +451,11 @@ fn lnegate @ 0x114fc (size 6)
 == 0x11502 lmod3
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x11502 */
-int32_t lmod3(int64_t a0, int64_t a1) {
+int32_t lmod3(int32_t a0, int32_t a1) {
     return sub_1150a((uint32_t)a0, (uint32_t)a1, 3, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir
@@ -469,11 +469,11 @@ fn lmod3 @ 0x11502 (size 18)
 == 0x11514 ldiv3
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x11514 */
-int32_t ldiv3(int64_t a0, int64_t a1) {
+int32_t ldiv3(int32_t a0, int32_t a1) {
     return sub_1151c((uint32_t)a0, (uint32_t)a1, 3, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir
@@ -487,11 +487,11 @@ fn ldiv3 @ 0x11514 (size 18)
 == 0x11526 ldiv10
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x11526 */
-int32_t ldiv10(int64_t a0, int64_t a1) {
+int32_t ldiv10(int32_t a0, int32_t a1) {
     return sub_1152e((uint32_t)a0, (uint32_t)a1, 10, 0);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1)
+int32_t (int32_t a0, int32_t a1)
 -- references
 
 -- ir

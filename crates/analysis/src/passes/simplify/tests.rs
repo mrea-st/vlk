@@ -587,3 +587,185 @@ fn a_word_of_a_register_holding_two_joined_words_reads_as_that_word() {
     }
     proofs.check();
 }
+
+#[test]
+fn comparisons_of_shifted_values_with_zero_test_the_bits_before_the_shift() {
+    use super::shifted_bits_test;
+    use vlk_ir::ir::Cond;
+    use vlk_ir::ir::semantics::{mask, operand_width};
+    use vlk_smt::smt::{self, Proofs};
+    let available = Proofs::available();
+    let mut proofs = Proofs::default();
+    let mut rewritten = 0;
+    for bits in [8u8, 16, 32, 64] {
+        let viewed = Expr::Bin {
+            op: BinOp::And,
+            lhs: Box::new(Expr::reg(0, 64)),
+            rhs: Box::new(Expr::constant(mask(u32::from(bits)))),
+        };
+        for value in [Expr::reg(0, bits), Expr::reg(0, 64), viewed] {
+            for op in [BinOp::Shl, BinOp::Shr] {
+                for count in [1, 3, u64::from(bits) - 1, u64::from(bits), 63] {
+                    let shifted = Expr::Bin {
+                        op,
+                        lhs: Box::new(value.clone()),
+                        rhs: Box::new(Expr::constant(count)),
+                    };
+                    let masks = [
+                        None,
+                        Some(mask(u32::from(bits))),
+                        Some(0x0ff0_0f0f_f0f0_ff00),
+                        Some(1),
+                        Some(0x10),
+                    ];
+                    for kept in masks {
+                        let lhs = match kept {
+                            None => shifted.clone(),
+                            Some(kept) => Expr::Bin {
+                                op: BinOp::And,
+                                lhs: Box::new(shifted.clone()),
+                                rhs: Box::new(Expr::constant(kept)),
+                            },
+                        };
+                        let zero = Expr::constant(0);
+                        for cond in [Cond::Lt, Cond::Ge, Cond::Eq, Cond::Ne, Cond::Gt] {
+                            let Some((tested, masked)) = shifted_bits_test(cond, &lhs, &zero)
+                            else {
+                                continue;
+                            };
+                            rewritten += 1;
+                            assert!(matches!(tested, Cond::Eq | Cond::Ne));
+                            assert!(
+                                matches!(&masked, Expr::Bin { op: BinOp::And, lhs, .. }
+                                    if !matches!(lhs.as_ref(), Expr::Bin { op: BinOp::Shl | BinOp::Shr, .. })),
+                                "{lhs:?} -> {masked:?}"
+                            );
+                            if !available {
+                                continue;
+                            }
+                            let name = format!(
+                                "shifted bits/{bits}/{value:?}/{op:?}/{count}/{kept:?}/{cond:?}"
+                            );
+                            let before = smt::condition(
+                                cond,
+                                &smt::term(&lhs),
+                                &smt::term(&zero),
+                                operand_width(&lhs, &zero),
+                            );
+                            let after = smt::condition(
+                                tested,
+                                &smt::term(&masked),
+                                &smt::term(&zero),
+                                operand_width(&masked, &zero),
+                            );
+                            proofs.predicate(name.clone(), &before, &after);
+                            proofs.counterexample(
+                                name,
+                                &before,
+                                &smt::condition(
+                                    tested.invert(),
+                                    &smt::term(&masked),
+                                    &smt::term(&zero),
+                                    operand_width(&masked, &zero),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(rewritten > 100, "{rewritten}");
+    proofs.check();
+}
+
+#[test]
+fn a_branch_on_the_sign_of_a_left_shift_tests_one_bit() {
+    use vlk_ir::ir::Cond;
+    // The N flag of `lsls r3, r1, #23` reads bit 8 of r1, and its Z flag the low nine bits.
+    for (cond, tested, bit) in [
+        (Cond::Lt, Cond::Ne, 0x100),
+        (Cond::Ge, Cond::Eq, 0x100),
+        (Cond::Eq, Cond::Eq, 0x1ff),
+        (Cond::Ne, Cond::Ne, 0x1ff),
+    ] {
+        let shifted = Expr::Bin {
+            op: BinOp::And,
+            lhs: Box::new(Expr::Bin {
+                op: BinOp::Shl,
+                lhs: Box::new(Expr::reg(1, 64)),
+                rhs: Box::new(Expr::constant(23)),
+            }),
+            rhs: Box::new(Expr::constant(0xffff_ffff)),
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::Arm32,
+            vec![Stmt::Brif {
+                cond,
+                lhs: shifted,
+                rhs: Expr::constant(0),
+                target: 0x100,
+                at: None,
+            }],
+        );
+        simplify(&mut ir);
+        let Stmt::Brif { cond, lhs, rhs, .. } = &ir.blocks[0].stmts[0] else {
+            panic!("{}", ir.render());
+        };
+        assert_eq!(*cond, tested, "{}", ir.render());
+        assert_eq!(
+            *lhs,
+            Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::constant(bit)),
+            "{}",
+            ir.render()
+        );
+        assert_eq!(*rhs, Expr::constant(0));
+    }
+}
+
+#[test]
+fn a_select_on_a_shifted_bit_tests_it_in_place() {
+    // `(x >> 9 & 1) != 0 ? 3 : 5` tests bit 9 of x.
+    let select = Expr::Select {
+        cond: vlk_ir::ir::Cond::Ne,
+        lhs: Box::new(Expr::Bin {
+            op: BinOp::And,
+            lhs: Box::new(Expr::Bin {
+                op: BinOp::Shr,
+                lhs: Box::new(Expr::reg(0, 32)),
+                rhs: Box::new(Expr::constant(9)),
+            }),
+            rhs: Box::new(Expr::constant(1)),
+        }),
+        rhs: Box::new(Expr::constant(0)),
+        then: Box::new(Expr::constant(3)),
+        els: Box::new(Expr::constant(5)),
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![Stmt::Ret {
+            value: select,
+            at: None,
+        }],
+    );
+    let before = ir.clone();
+    simplify(&mut ir);
+    let Stmt::Ret {
+        value: Expr::Select { lhs, .. },
+        ..
+    } = &ir.blocks[0].stmts[0]
+    else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(
+        **lhs,
+        Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::constant(0x200)),
+        "{}",
+        ir.render()
+    );
+    if vlk_smt::smt::Proofs::available() {
+        let mut proofs = vlk_smt::smt::Proofs::default();
+        proofs.function("shifted bit select".to_owned(), &before, &ir);
+        proofs.check();
+    }
+}

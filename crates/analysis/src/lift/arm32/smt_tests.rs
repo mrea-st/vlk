@@ -861,3 +861,97 @@ fn conditional_writes_select_between_the_written_and_kept_values() {
     }
     proofs.check();
 }
+
+#[test]
+fn shift_flags_read_the_shifted_bits_and_keep_the_overflow() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let thumb =
+        |halves: &[u16]| -> Vec<u8> { halves.iter().flat_map(|h| h.to_le_bytes()).collect() };
+    let word = "((_ extract 31 0) r1)";
+    let bit = |index: u64| format!("(= ((_ extract {index} {index}) {word}) #b1)");
+    // lsls, lsrs and asrs r0, r1, #amount, where 0 means 32 for the right shifts.
+    for (opcode, name) in [(0x0000u16, "lsl"), (0x0800, "lsr"), (0x1000, "asr")] {
+        for amount in [1u64, 7, 23, 31, 32] {
+            if opcode == 0 && amount == 32 {
+                continue;
+            }
+            let (result, carry) = match name {
+                "lsl" => (
+                    format!("(bvshl {word} (_ bv{amount} 32))"),
+                    bit(32 - amount),
+                ),
+                "lsr" => (
+                    format!("(bvlshr {word} (_ bv{amount} 32))"),
+                    bit(amount - 1),
+                ),
+                _ => (
+                    format!("(bvashr {word} (_ bv{} 32))", amount.min(31)),
+                    bit(amount.min(32) - 1),
+                ),
+            };
+            let negative = format!("(bvslt {result} (_ bv0 32))");
+            let zero = format!("(= {result} (_ bv0 32))");
+            let overflow = smt::condition(Cond::Vs, "r2", "r3", 32);
+            let shift = opcode | ((amount & 31) as u16) << 6 | 1 << 3;
+            for code in 0..14u16 {
+                let cond = Cond::from_code(code as u8).expect("condition");
+                let holds = match cond {
+                    Cond::Eq => zero.clone(),
+                    Cond::Ne => format!("(not {zero})"),
+                    Cond::Cs => carry.clone(),
+                    Cond::Cc => format!("(not {carry})"),
+                    Cond::Mi => negative.clone(),
+                    Cond::Pl => format!("(not {negative})"),
+                    Cond::Vs => overflow.clone(),
+                    Cond::Vc => format!("(not {overflow})"),
+                    Cond::Hi => format!("(and {carry} (not {zero}))"),
+                    Cond::Ls => format!("(not (and {carry} (not {zero})))"),
+                    Cond::Ge => format!("(= {negative} {overflow})"),
+                    Cond::Lt => format!("(not (= {negative} {overflow}))"),
+                    Cond::Gt => format!("(and (not {zero}) (= {negative} {overflow}))"),
+                    Cond::Le => format!("(not (and (not {zero}) (= {negative} {overflow})))"),
+                };
+                let truth = format!("((_ zero_extend 32) (ite {holds} #x00000001 #x00000000))");
+                // cmp r2, r3; <shift> r0, r1; ite c; movc r2, #1; mov!c r2, #0
+                let mut stmts = lifted_line(
+                    thumb(&[
+                        0x429a,
+                        shift,
+                        0xbf04 | code << 4 | (1 - (code & 1)) << 3,
+                        0x2201,
+                        0x2200,
+                    ]),
+                    ArmMode::Thumb,
+                );
+                stmts.push(Stmt::Ret {
+                    value: Expr::reg(2, 32),
+                    at: None,
+                });
+                let lifted = smt::returned(&stmts).term;
+                proofs.predicate(format!("{name} #{amount}/{cond:?}"), &truth, &lifted);
+                // Simplified, a test of N, Z or C reads the source's bits.
+                let mut ir = vlk_ir::ir::FunctionIr::single_block(Isa::Arm32, stmts);
+                crate::passes::simplify::simplify(&mut ir);
+                let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+                    panic!("{}", ir.render());
+                };
+                proofs.predicate(
+                    format!("{name} #{amount}/{cond:?}/simplified"),
+                    &truth,
+                    &smt::returned(&ir.blocks[0].stmts).term,
+                );
+                if name == "lsl" && matches!(cond, Cond::Eq | Cond::Ne | Cond::Mi | Cond::Pl) {
+                    fn shifts(expr: &Expr) -> bool {
+                        matches!(expr, Expr::Bin { op: BinOp::Shl, .. })
+                            || vlk_ir::ir::visit::children(expr).into_iter().any(shifts)
+                    }
+                    assert!(!shifts(value), "{name} #{amount} {cond:?}: {}", ir.render());
+                }
+            }
+        }
+    }
+    proofs.check();
+}

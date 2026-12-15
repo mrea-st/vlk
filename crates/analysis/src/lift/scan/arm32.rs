@@ -309,10 +309,10 @@ fn arm_starts(sweep: &mut Sweep, words: &[[u8; 4]], base: u64, big: bool) {
             sweep.literal(literal((word & 0xff) * 4), 4 << (word >> 8 & 1));
         } else if word & 0xffff_fff0 == 0xe12f_ff10
             || word & 0xffff_8000 == 0xe8bd_8000
-            || word == 0xe49d_f004
+            || word & 0xffff_f000 == 0xe49d_f000
             || word & 0xfff0_00f0 == 0xe7f0_00f0
         {
-            // `bx`, `pop {..., pc}`, `ldr pc, [sp], #4` or `udf`
+            // `bx`, `pop {..., pc}`, `ldr pc, [sp], #imm` or `udf`
             sweep.end(pc, 4);
         } else if matches!(word, 0 | 0xe320_f000 | 0xe1a0_0000) {
             sweep.padding.insert(pc);
@@ -466,6 +466,14 @@ fn thumb_starts(
                 (false, false) if first >> 6 & 0xe != 0xe => {
                     sweep.branch(pc, 4, target, true);
                 }
+                // `nop.w` shares the encoding space of b<c>.w.
+                (false, false) if first == 0xf3af && second == 0x8000 => {
+                    sweep.padding.insert(pc);
+                    sweep.padding.insert(pc + 2);
+                    if resume == pc {
+                        resume += 4;
+                    }
+                }
                 (false, false) => {}
             }
         } else if first == 0xe8df && second & 0xffe0 == 0xf000 {
@@ -501,16 +509,11 @@ fn thumb_starts(
                 4 << (second >> 8 & 1),
             );
         } else if !inside
-            && (first == 0xe8bd && second & 0x8000 != 0 || first == 0xf85d && second == 0xfb04)
+            && (first == 0xe8bd && second & 0x8000 != 0
+                || first == 0xf85d && second & 0xff00 == 0xfb00)
         {
-            // `pop.w {..., pc}` or `ldr pc, [sp], #4`
+            // `pop.w {..., pc}` or `ldr pc, [sp], #imm`
             sweep.end(pc, 4);
-        } else if first == 0xf3af && second == 0x8000 {
-            sweep.padding.insert(pc);
-            sweep.padding.insert(pc + 2);
-            if resume == pc {
-                resume += 4;
-            }
         }
         index += 2;
     }
@@ -618,6 +621,23 @@ mod tests {
             0x2002, 0x4770,
         ];
         assert_eq!(thumb_starts_of(&code), [0x1001]);
+    }
+
+    #[test]
+    fn a_wide_nop_after_a_return_is_padding() {
+        // movs; bx lr; nop.w; movs; bx lr
+        let starts = thumb_starts_of(&[0x2001, 0x4770, 0xf3af, 0x8000, 0x2002, 0x4770]);
+        assert_eq!(starts, [0x1001, 0x1009]);
+    }
+
+    #[test]
+    fn a_post_indexed_load_of_the_pc_from_the_stack_returns() {
+        // str lr, [sp, #-8]!; movs; ldr pc, [sp], #8 | movs; bx lr
+        let starts = thumb_starts_of(&[0xf84d, 0xed08, 0x2001, 0xf85d, 0xfb08, 0x2002, 0x4770]);
+        assert_eq!(starts, [0x1001, 0x100b]);
+        // ldr pc, [sp], #8 | mov r0, #2; bx lr
+        let mut sweep = arm(&[0xe49d_f008, 0xe3a0_0002, 0xe12f_ff1e]);
+        assert_eq!(sweep.starts(0x1000, 0x100c, 4, false), [0x1000, 0x1004]);
     }
 
     #[test]

@@ -403,6 +403,28 @@ fn registers_before_the_last_argument_read_are_parameters() {
 }
 
 #[test]
+fn an_argument_register_of_a_32_bit_machine_holds_a_word() {
+    // r1 is a parameter only because r2, after it, is read.
+    for (isa, expected) in [
+        (Isa::Arm32, vlk_types::types::CType::U32),
+        (Isa::RiscV32, vlk_types::types::CType::U32),
+        (Isa::AArch64, vlk_types::types::CType::U64),
+    ] {
+        let convention = Convention::of(isa, Format::Elf, false);
+        let blocks = vec![Block {
+            start: 0,
+            stmts: vec![Stmt::Ret {
+                value: Expr::reg(convention.arguments()[2], 32),
+                at: None,
+            }],
+        }];
+        let signature = recover(&blocks, isa, convention, false);
+        assert_eq!(signature.params.len(), 3, "{isa:?}");
+        assert_eq!(signature.params[1].ty, expected, "{isa:?}");
+    }
+}
+
+#[test]
 fn incoming_reads_follow_live_values_across_blocks() {
     let blocks = vec![
         Block {

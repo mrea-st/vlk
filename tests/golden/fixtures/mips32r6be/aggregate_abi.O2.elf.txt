@@ -83,14 +83,14 @@ fn abi_mixed_adjust @ 0x20190 (size 60)
 == 0x201cc abi_hfa1_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x201cc */
-int32_t abi_hfa1_adjust(int32_t a0, int64_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
+int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     *(uint64_t *)((uint32_t)a0) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x10) + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value }).bits;
     return a0;
 }
 -- signature
-int32_t (int32_t a0, int64_t a1, uint32_t a2, int32_t a3)
+int32_t (int32_t a0, int32_t a1, uint32_t a2, int32_t a3)
 -- references
 
 -- ir
@@ -104,7 +104,7 @@ fn abi_hfa1_adjust @ 0x201cc (size 28)
 == 0x201e8 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x201e8 */
-int32_t abi_hfa2_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+int32_t abi_hfa2_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     *(uint64_t *)(a0 + 8) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x18) + *(double *)(sp + 0x10) }).bits;
@@ -113,7 +113,7 @@ int32_t abi_hfa2_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_
     return a0;
 }
 -- signature
-int32_t (uint32_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (uint32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 
 -- ir
@@ -129,7 +129,7 @@ fn abi_hfa2_adjust @ 0x201e8 (size 32)
 == 0x20208 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x20208 */
-int32_t abi_hfa3_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
+int32_t abi_hfa3_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     int32_t v1 = a4;
@@ -142,7 +142,7 @@ int32_t abi_hfa3_adjust(uint32_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_
     return a0;
 }
 -- signature
-int32_t (uint32_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (uint32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 
 -- ir

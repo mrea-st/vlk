@@ -33,7 +33,7 @@ mod x86_64;
 use build::lift_continuing;
 use calls::tail_call;
 pub(crate) use calls::{
-    arguments, call, call_through, call_through_as, import_called, pointer_target,
+    arguments, call, call_through, call_through_as, import_called, pointer_target, returned,
 };
 use carry::flag_predecessors;
 #[cfg(test)]

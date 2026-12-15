@@ -30,8 +30,9 @@ pub(super) enum Source {
     Result,
     /// Only the zero flag, as a bit in `lhs`.
     Zero,
-    /// An x86 shift's result `lhs`, with the carry the bit `rhs` it shifted
-    /// out last; overflow is unknown.
+    /// A shift's result `lhs`, with the carry the bit `rhs` it shifted out
+    /// last. Overflow is unknown on x86; an ARM shift leaves the earlier one,
+    /// which `kept_overflow` holds where known.
     Shift,
     /// Set to the given N, Z, C and V bits, from high to low (`AArch64`).
     Fixed(u8),
@@ -65,6 +66,8 @@ pub(super) struct Flags {
     /// The width the operation computed at, when wider than its result reads:
     /// a 64-bit `ands` with `0xff` leaves a result whose sign bit is clear.
     pub width: Option<u32>,
+    /// The overflow, one or zero, that earlier flags set and these leave.
+    pub kept_overflow: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +127,13 @@ impl Flags {
 
     pub fn shift(result: Expr, carry: Expr) -> Self {
         Self::new(Source::Shift, result, carry)
+    }
+
+    pub fn keeping_overflow(self, overflow: Option<Expr>) -> Self {
+        Self {
+            kept_overflow: overflow,
+            ..self
+        }
     }
 
     pub fn float_compare(lhs: Expr, rhs: Expr, precision: Precision) -> Self {
@@ -222,6 +232,7 @@ impl Flags {
             low_cleared: false,
             chosen: None,
             width: None,
+            kept_overflow: None,
         }
     }
 
@@ -269,6 +280,8 @@ impl Flags {
             operands.push(&mut choice.lhs);
             operands.push(&mut choice.rhs);
         }
+        operands.extend(&mut self.kept_overflow);
+        debug_assert!(operands.len() <= vlk_ir::ir::FLAG_CARRIED.len());
         operands
     }
 
@@ -375,6 +388,9 @@ impl Flags {
                     _ => compare(Cond::Eq, a, &zero),
                 }
             }
+            Source::Shift if !matches!(isa, Isa::I386 | Isa::X86_64) => {
+                shift_test(a, b, self.kept_overflow.as_ref(), cond)
+            }
             Source::Logic | Source::Result | Source::Shift => {
                 let sign = |cond| match cond {
                     Cond::Mi => Cond::Lt,
@@ -424,6 +440,50 @@ fn bit_set(value: &Expr, bit: u64) -> Test {
         Expr::bin(BinOp::And, shifted, Expr::constant(1)),
         Expr::constant(0),
     )
+}
+
+/// `cond` after an ARM shift whose result is `result` and carry the bit
+/// `carry`, with the overflow left as `overflow` says.
+fn shift_test(result: &Expr, carry: &Expr, overflow: Option<&Expr>, cond: Cond) -> Test {
+    let zero = || Expr::constant(0);
+    let negative = || Test::Compare(Cond::Lt, result.clone(), zero());
+    let is_zero = || Test::Compare(Cond::Eq, result.clone(), zero());
+    let carry_set = || Test::Compare(Cond::Ne, carry.clone(), zero());
+    let above = || both(carry_set(), not(is_zero()));
+    let Some(overflow) = overflow else {
+        return match cond {
+            Cond::Eq => is_zero(),
+            Cond::Ne => not(is_zero()),
+            Cond::Cs => carry_set(),
+            Cond::Cc => not(carry_set()),
+            Cond::Mi => negative(),
+            Cond::Pl => not(negative()),
+            Cond::Hi => above(),
+            Cond::Ls => not(above()),
+            _ => Test::Unknown,
+        };
+    };
+    let bits = operand_width(result, &zero());
+    let sign = Expr::bin(
+        BinOp::And,
+        Expr::bin(
+            BinOp::Shr,
+            result.clone(),
+            Expr::constant(u64::from(bits - 1)),
+        ),
+        Expr::constant(1),
+    );
+    let sign_is_overflow = || Test::Compare(Cond::Eq, sign.clone(), overflow.clone());
+    let greater = || both(not(is_zero()), sign_is_overflow());
+    match cond {
+        Cond::Vs => Test::Compare(Cond::Ne, overflow.clone(), zero()),
+        Cond::Vc => Test::Compare(Cond::Eq, overflow.clone(), zero()),
+        Cond::Ge => sign_is_overflow(),
+        Cond::Lt => not(sign_is_overflow()),
+        Cond::Gt => greater(),
+        Cond::Le => not(greater()),
+        _ => shift_test(result, carry, None, cond),
+    }
 }
 
 fn stored_test(byte: &Expr, overflow: &Expr, known: bool, cond: Cond) -> Test {

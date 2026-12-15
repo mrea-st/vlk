@@ -701,7 +701,7 @@ pub(super) fn tail_call(image: &Image, summaries: Summaries<'_>, target: Option<
 
 /// The return register as a return reads it: a word on a machine whose
 /// registers are 32 bits wide, where a wider result takes a pair.
-fn returned(isa: Isa) -> Expr {
+pub(crate) fn returned(isa: Isa) -> Expr {
     let bits = if vlk_arch::arch::register_pairs(isa) {
         32
     } else {

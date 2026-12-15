@@ -49,7 +49,7 @@ int32_t record_total(struct record *items, int n) {
         int32_t v2 = n & 0x3;
         uint32_t v3 = (uint32_t)n >> 2;
         uint32_t v5 = 0;
-        if ((((uint32_t)n >> 2 == 0 ? 0x40 : 0x0) | (uint32_t)n >> 1 & 0x1 ^ 0x1) >> 6 == 0) {
+        if ((uint32_t)n >> 2 != 0) {
             v6 = (uint64_t)(uint32_t)v1 + 44;
             int32_t v7 = -(v3 << 2);
             v17 = 0;
@@ -100,7 +100,7 @@ fn record_total @ 0x2012c (size 164)
     v2 = (r1 & #0x3)
     v3 = (r1 >> #0x2)
     v5 = #0x0
-    brif eq ((select eq (r1 >> #0x2), #0x0 ? #0x40, #0x0 | (((r1 >> #0x1) & #0x1) ^ #0x1)) >> #0x6), #0x0 -> 0x20144
+    brif ne (r1 >> #0x2), #0x0 -> 0x20144
   blk3 @ 0x20143:
     br 0x20198
   blk4 @ 0x20144:
@@ -255,7 +255,7 @@ unsigned int flags_level(struct flags f) {
     uint32_t f_bits = 0;
     __builtin_memcpy(&f_bits, &f, 4);
 
-    return (((f_bits << 31 >> 24 | (f_bits << 31 == 0 ? 0x40 : 0x0) | f_bits >> 1 & 0x1 ^ 0x1) >> 6 & 0x1) != 0 ? f_bits >> 1 & 0x7 : f_bits >> 4 & 0xf);
+    return ((f_bits & 0x1) == 0 ? f_bits >> 1 & 0x7 : f_bits >> 4 & 0xf);
 }
 -- signature
 uint32_t (uint32_t f_bits)
@@ -264,7 +264,7 @@ uint32_t (uint32_t f_bits)
 -- ir
 fn flags_level @ 0x201fc (size 16)
   blk0 @ 0x201fc:
-    ret select ne (((((((r0 << #0x1f) & #0xffffffff) >> #0x18) | select eq ((r0 << #0x1f) & #0xffffffff), #0x0 ? #0x40, #0x0) | (((r0 >> #0x1) & #0x1) ^ #0x1)) >> #0x6) & #0x1), #0x0 ? ((r0 >> #0x1) & #0x7), ((r0 >> #0x4) & #0xf)
+    ret select eq (r0 & #0x1), #0x0 ? ((r0 >> #0x1) & #0x7), ((r0 >> #0x4) & #0xf)
 -- card
 {"addr":"0x201fc","approxTokens":132,"blocks":1,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 

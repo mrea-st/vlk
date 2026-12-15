@@ -19,7 +19,8 @@ enum Leaving {
 
 /// Conditional branches get a block of their own holding the tail call, so its
 /// arguments stay visible. With an estimated extent only a branch to another known
-/// function counts, since one past the extent may mean the estimate is short.
+/// function is a tail call, since one past the extent may mean the estimate is short;
+/// a branch into another function's body takes in the code there.
 pub(super) fn resolve_exits(
     image: &Image,
     summaries: Summaries<'_>,
@@ -44,7 +45,17 @@ pub(super) fn resolve_exits(
             }) => (*target, true),
             _ => continue,
         };
-        if starts.contains(&target) || !(exact || image.functions.contains_key(&target)) {
+        if starts.contains(&target) {
+            continue;
+        }
+        if !(exact || image.functions.contains_key(&target)) {
+            // Past an estimated extent the code goes on in the body of the
+            // function that holds the target; without one the branch stays.
+            if ends.contains_key(&block.start)
+                && let Leaving::Continues(start, size) = leaving(image, function, target, None)
+            {
+                continued_code.insert(start, size);
+            }
             continue;
         }
         // Code running off the end of a part of the function into the next

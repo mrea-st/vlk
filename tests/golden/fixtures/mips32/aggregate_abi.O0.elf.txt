@@ -102,7 +102,7 @@ fn abi_mixed_adjust @ 0x201e8 (size 132)
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x2026c */
 /* ref: 0x31158 .got */
-int32_t abi_hfa1_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
+int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t sp = vlk_entry_stack_pointer();
     _Alignas(16) struct __attribute__((packed)) { union { int64_t as_i64; uint32_t as_u32[2]; } f_0; } local_0; /* [sp-10] */
 
@@ -113,7 +113,7 @@ int32_t abi_hfa1_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t
     return ((uint32_t (*)())(uint32_t)v4)((uint32_t)a0, &local_0.f_0.as_i64, 8);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
 -- ir
@@ -132,7 +132,7 @@ fn abi_hfa1_adjust @ 0x2026c (size 100)
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x202d0 */
 /* ref: 0x31158 .got */
-int32_t abi_hfa2_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+int32_t abi_hfa2_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint64_t sp = vlk_entry_stack_pointer();
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; union { int64_t as_i64; uint32_t as_u32[2]; } f_8; } local_0; /* [sp-18] */
 
@@ -147,7 +147,7 @@ int32_t abi_hfa2_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t
     return ((uint32_t (*)())(uint32_t)v6)((uint32_t)a0, &local_0.f_0, 16);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
 -- ir
@@ -170,7 +170,7 @@ fn abi_hfa2_adjust @ 0x202d0 (size 116)
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x20344 */
 /* ref: 0x31158 .got */
-int32_t abi_hfa3_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
+int32_t abi_hfa3_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
     uint64_t sp = vlk_entry_stack_pointer();
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; union { int64_t as_i64; uint32_t as_u32[2]; } f_10; } local_0; /* [sp-20] */
 
@@ -189,7 +189,7 @@ int32_t abi_hfa3_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t
     return ((uint32_t (*)())(uint32_t)v9)((uint32_t)a0, &local_0.f_0, 24);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
 -- ir
@@ -216,7 +216,7 @@ fn abi_hfa3_adjust @ 0x20344 (size 136)
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x203cc */
 /* ref: 0x31158 .got */
-int32_t abi_hfa4_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11) {
+int32_t abi_hfa4_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11) {
     uint64_t sp = vlk_entry_stack_pointer();
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; union { int64_t as_i64; uint32_t as_u32[2]; } f_18; } local_0; /* [sp-28] */
 
@@ -239,7 +239,7 @@ int32_t abi_hfa4_adjust(int64_t a0, int64_t a1, int32_t a2, int32_t a3, uint32_t
     return ((uint32_t (*)())(uint32_t)v12)((uint32_t)a0, &local_0.f_0, 32);
 }
 -- signature
-int32_t (int64_t a0, int64_t a1, int32_t a2, int32_t a3)
+int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
 -- ir

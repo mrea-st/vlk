@@ -53,7 +53,7 @@ fn copy_bytes @ 0x20150 (size 40)
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x20178 */
 /* ref: 0x30278 .got */
-int32_t fill_bytes(int64_t a0, int64_t a1, int32_t a2) {
+int32_t fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
     if (a2 == 0) {
         return 0x180e8;
     }
@@ -61,7 +61,7 @@ int32_t fill_bytes(int64_t a0, int64_t a1, int32_t a2) {
     return ((uint32_t (*)())(uint32_t)v2)();
 }
 -- signature
-int32_t (int64_t a0, int64_t a1, int32_t a2)
+int32_t (int32_t a0, int32_t a1, int32_t a2)
 -- references
 0x30278 .got
 -- ir
