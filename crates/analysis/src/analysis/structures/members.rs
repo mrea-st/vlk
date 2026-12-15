@@ -1,0 +1,383 @@
+//! Arrays inside a recovered structure: accesses at a fixed offset plus a scaled index
+//! reach the elements of an array member, whose element size the scale gives.
+
+use std::collections::BTreeMap;
+
+use vlk_types::types::{CType, Structure};
+
+/// An access through the structure's pointer at `constant` plus an index scaled by
+/// `stride`, or by an unknown multiple when `stride` is 0.
+pub(super) struct Indexed {
+    pub(super) constant: u64,
+    pub(super) width: u8,
+    pub(super) stride: u64,
+    pub(super) signed: bool,
+}
+
+/// An array inside a structure: where it starts, the size of its elements and the
+/// fields read in them. Accesses show one element: an index says nothing of how many
+/// there are, and an access at a fixed offset past the first is a member of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrayMember {
+    pub offset: u64,
+    pub stride: u64,
+    pub fields: Vec<(u64, CType)>,
+}
+
+impl ArrayMember {
+    /// Where the element accesses show ends.
+    pub(crate) fn end(&self) -> u64 {
+        self.offset.saturating_add(self.stride)
+    }
+}
+
+/// A structure's layout: its fields at fixed offsets and the arrays inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Layout {
+    pub fields: Vec<(u64, CType)>,
+    pub arrays: Vec<ArrayMember>,
+}
+
+impl Layout {
+    pub(crate) fn scalars(fields: Vec<(u64, CType)>) -> Self {
+        Layout {
+            fields,
+            arrays: Vec::new(),
+        }
+    }
+
+    /// The structure `name` declares for this layout, and before it those of the
+    /// elements of its arrays that hold more than one scalar.
+    pub fn declare(
+        &self,
+        name: &str,
+        size: Option<u64>,
+        elements: Vec<u16>,
+    ) -> (Structure, Vec<Structure>) {
+        let mut fields = self.fields.clone();
+        let mut inner = Vec::new();
+        for array in &self.arrays {
+            let element = match array.fields.as_slice() {
+                [(0, CType::Int { bytes, signed })] if u64::from(*bytes) == array.stride => {
+                    CType::int(*bytes, *signed)
+                }
+                _ => {
+                    let element = element_name(name, array.offset);
+                    inner.push(Structure {
+                        name: element.clone(),
+                        fields: array.fields.clone(),
+                        size: Some(array.stride),
+                        elements: Vec::new(),
+                    });
+                    CType::Named(format!("struct {element}"))
+                }
+            };
+            fields.push((array.offset, CType::Array(Box::new(element))));
+        }
+        fields.sort_by_key(|(offset, _)| *offset);
+        (
+            Structure {
+                name: name.to_owned(),
+                fields,
+                size,
+                elements,
+            },
+            inner,
+        )
+    }
+
+    /// The layout `structure` declares, with the elements of its arrays from `known`.
+    pub fn of(structure: &Structure, known: &[Structure]) -> Option<Self> {
+        let mut layout = Layout::default();
+        for (offset, ty) in &structure.fields {
+            let CType::Array(element) = ty else {
+                layout.fields.push((*offset, ty.clone()));
+                continue;
+            };
+            let (stride, fields) = match element.as_ref() {
+                CType::Int { bytes, .. } => {
+                    (u64::from(*bytes), vec![(0, element.as_ref().clone())])
+                }
+                CType::Named(name) => {
+                    let name = name.strip_prefix("struct ")?;
+                    let element = known.iter().find(|known| known.name == name)?;
+                    (element.size?, element.fields.clone())
+                }
+                _ => return None,
+            };
+            layout.arrays.push(ArrayMember {
+                offset: *offset,
+                stride,
+                fields,
+            });
+        }
+        Some(layout)
+    }
+
+    /// How many members the structure declares.
+    pub(crate) fn members(&self) -> usize {
+        vlk_types::types::unions::cells(&self.fields).len() + self.arrays.len()
+    }
+}
+
+/// The tag of the element structure of the array at `offset` in structure `name`.
+pub fn element_name(name: &str, offset: u64) -> String {
+    format!("{name}_e{offset:x}")
+}
+
+/// Places the indexed accesses as arrays, each starting at its lowest access. Fixed
+/// fields inside the first element of one are fields of its elements. An access that
+/// fits no array is left out.
+pub(super) fn place(
+    indexed: &[Indexed],
+    fields: &mut BTreeMap<(u64, u8), bool>,
+) -> Vec<ArrayMember> {
+    // A byte read at an index scaled elsewhere is an element of a byte array.
+    let mut strides: BTreeMap<u64, Vec<&Indexed>> = BTreeMap::new();
+    for access in indexed {
+        let stride = match access.stride {
+            0 if access.width == 1 => 1,
+            0 => continue,
+            stride => stride,
+        };
+        if access.constant >= 1 << 31 || u64::from(access.width) > stride {
+            continue;
+        }
+        strides.entry(stride).or_default().push(access);
+    }
+    let mut arrays: Vec<ArrayMember> = Vec::new();
+    let mut groups: Vec<(u64, u64, Vec<&Indexed>)> = strides
+        .into_iter()
+        .filter_map(|(stride, accesses)| {
+            let start = accesses.iter().map(|access| access.constant).min()?;
+            Some((start, stride, accesses))
+        })
+        .collect();
+    groups.sort_by_key(|(start, stride, _)| (*start, *stride));
+    for (start, stride, accesses) in groups {
+        let mut element: BTreeMap<(u64, u8), bool> = BTreeMap::new();
+        for access in &accesses {
+            let phase = (access.constant - start) % stride;
+            *element.entry((phase, access.width)).or_default() |= access.signed;
+        }
+        let first: Vec<(u64, u8)> = fields
+            .range((start, 0)..(start.saturating_add(stride), 0))
+            .map(|(key, _)| *key)
+            .collect();
+        for (offset, width) in &first {
+            let signed = fields[&(*offset, *width)];
+            *element.entry((offset - start, *width)).or_default() |= signed;
+        }
+        let fits = element
+            .keys()
+            .all(|(phase, width)| phase + u64::from(*width) <= stride);
+        let previous_end = arrays.last().map_or(0, ArrayMember::end);
+        let settled = super::settle(&element).filter(|_| fits && start >= previous_end);
+        let Some(settled) = settled.filter(|settled| {
+            // The fields of an element sit where C would place them.
+            settled.iter().all(|(offset, ty)| {
+                ty.integer().is_some_and(|(bits, _)| {
+                    let width = u64::from(bits / 8);
+                    stride.is_multiple_of(width)
+                        && offset.is_multiple_of(width)
+                        && start.is_multiple_of(width)
+                })
+            })
+        }) else {
+            continue;
+        };
+        for key in first {
+            fields.remove(&key);
+        }
+        arrays.push(ArrayMember {
+            offset: start,
+            stride,
+            fields: settled,
+        });
+    }
+    arrays
+}
+
+/// Adds a field to the evidence of the others: a field read at the same width is
+/// signed when one of them extends its sign, while a different width there conflicts.
+pub(crate) fn view(fields: &mut BTreeMap<u64, CType>, offset: u64, ty: &CType) -> bool {
+    let Some(known) = fields.get_mut(&offset) else {
+        fields.insert(offset, ty.clone());
+        return true;
+    };
+    match (known, ty) {
+        (
+            CType::Int {
+                bytes: known,
+                signed: known_signed,
+            },
+            CType::Int { bytes, signed },
+        ) if known == bytes => {
+            *known_signed |= signed;
+            true
+        }
+        (known, ty) => known == ty,
+    }
+}
+
+fn width(ty: &CType) -> Option<u64> {
+    match ty {
+        CType::Pointer(_) => Some(8),
+        other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
+    }
+}
+
+impl Layout {
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.arrays.is_empty()
+    }
+
+    /// Whether it reads one scalar at offset 0 and nothing else, as a pointer to the
+    /// first member of a larger structure does.
+    pub(crate) fn first_member_only(&self) -> bool {
+        self.arrays.is_empty()
+            && !self.fields.is_empty()
+            && self.fields.iter().all(|(offset, _)| *offset == 0)
+    }
+
+    /// Both layouts' evidence together, or None where they conflict: different widths
+    /// or strides at one offset, members that overlap or that C would place elsewhere,
+    /// or members past the element size of an array of them. A union one of them reads
+    /// stays a union where the other reads one of its views or none.
+    pub(crate) fn merged(&self, other: &Layout, size: Option<u64>) -> Option<Layout> {
+        let mut arrays: BTreeMap<u64, (u64, BTreeMap<u64, CType>)> = BTreeMap::new();
+        for array in self.arrays.iter().chain(&other.arrays) {
+            let (stride, fields) = arrays
+                .entry(array.offset)
+                .or_insert_with(|| (array.stride, BTreeMap::new()));
+            if *stride != array.stride {
+                return None;
+            }
+            for (offset, ty) in &array.fields {
+                if !view(fields, *offset, ty) {
+                    return None;
+                }
+            }
+        }
+        let mut fields: Vec<(u64, CType)> = Vec::new();
+        let mut ours = 0;
+        for (side, (offset, ty)) in self
+            .fields
+            .iter()
+            .map(|field| (0, field))
+            .chain(other.fields.iter().map(|field| (1, field)))
+        {
+            // A field inside the first element of an array is a field of its elements.
+            if let Some((start, (_, element))) = arrays
+                .range_mut(..=*offset)
+                .next_back()
+                .filter(|(start, (stride, _))| offset - **start < *stride)
+            {
+                if !view(element, offset - *start, ty) {
+                    return None;
+                }
+                continue;
+            }
+            let width = width(ty)?;
+            if side == 0 {
+                fields.push((*offset, ty.clone()));
+                ours += 1;
+                continue;
+            }
+            let overlapping = |(known, ty): &(u64, CType)| {
+                width_or_zero(ty).saturating_add(*known) > *offset
+                    && *known < offset.saturating_add(width)
+            };
+            let same = fields.iter().position(|(known, known_ty)| {
+                *known == *offset && width_or_zero(known_ty) == width
+            });
+            match same {
+                Some(at) => {
+                    let mut one = BTreeMap::from([(0, fields[at].1.clone())]);
+                    if !view(&mut one, 0, ty) {
+                        return None;
+                    }
+                    fields[at].1 = one.remove(&0).expect("the field viewed");
+                }
+                None if fields[..ours].iter().any(overlapping) => return None,
+                None => fields.push((*offset, ty.clone())),
+            }
+        }
+        fields.sort_by_key(|(offset, ty)| (*offset, std::cmp::Reverse(width_or_zero(ty))));
+        let layout = Layout {
+            fields,
+            arrays: arrays
+                .into_iter()
+                .map(|(offset, (stride, fields))| ArrayMember {
+                    offset,
+                    stride,
+                    fields: fields.into_iter().collect(),
+                })
+                .collect(),
+        };
+        layout.placed(size).then_some(layout)
+    }
+
+    /// Whether every member sits where C would place it, none overlapping another but
+    /// in a union cell, all within `size` when it is known.
+    pub(crate) fn placed(&self, size: Option<u64>) -> bool {
+        let mut spans: Vec<(u64, u64, u64)> = Vec::new();
+        for (start, span, fields) in vlk_types::types::unions::cells(&self.fields) {
+            let Some(views) = fields
+                .iter()
+                .map(|(offset, ty)| {
+                    let width = u8::try_from(width(ty)?).ok()?;
+                    Some((i64::try_from(offset.checked_sub(start)?).ok()?, width))
+                })
+                .collect::<Option<Vec<(i64, u8)>>>()
+            else {
+                return false;
+            };
+            let alignment = match views.as_slice() {
+                [(_, width)] => u64::from(*width),
+                _ => match vlk_types::types::unions::cell(&views) {
+                    Some(cell) => u64::from(cell),
+                    None => return false,
+                },
+            };
+            spans.push((start, span, alignment));
+        }
+        for array in &self.arrays {
+            let mut end = 0;
+            let mut alignment = 1;
+            for (offset, ty) in &array.fields {
+                let Some(width) = width(ty) else {
+                    return false;
+                };
+                if *offset < end
+                    || !offset.is_multiple_of(width)
+                    || !array.stride.is_multiple_of(width)
+                {
+                    return false;
+                }
+                end = offset + width;
+                alignment = alignment.max(width);
+            }
+            if end > array.stride {
+                return false;
+            }
+            spans.push((array.offset, array.stride, alignment));
+        }
+        spans.sort_unstable();
+        let mut end = 0;
+        for (offset, span, alignment) in spans {
+            if offset < end
+                || !offset.is_multiple_of(alignment)
+                || size.is_some_and(|size| !size.is_multiple_of(alignment) || offset + span > size)
+            {
+                return false;
+            }
+            end = offset + span;
+        }
+        true
+    }
+}
+
+fn width_or_zero(ty: &CType) -> u64 {
+    width(ty).unwrap_or(0)
+}

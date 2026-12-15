@@ -7,16 +7,52 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint32_t f_8; };
-struct S2 { uint8_t gap_0x0[0x10]; struct sub_1800010e0_s1 *f_10; uint32_t f_18; };
-struct sub_180001010_a0 {
+struct S1 {
+    uint8_t gap_0x0[0x8];
+    uint64_t f_8;
+    uint32_t f_10;
+    uint32_t f_14;
+    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
+    uint8_t gap_0x20[0x40];
+    union { uint32_t as_u32; uint16_t as_u16; } f_60;
+    uint32_t f_64;
+    int32_t f_68;
+};
+struct S2 { uint8_t *f_0; uint32_t f_8; };
+struct S3 {
+    struct S2 *f_0;
+    uint8_t *f_8;
+    uint8_t gap_0x10[0x4];
+    uint32_t f_14;
+    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
+    uint8_t gap_0x20[0x40];
+    union { uint32_t as_u32; uint16_t as_u16; } f_60;
+    uint32_t f_64;
+    int32_t f_68;
+};
+struct S4 {
+    uint64_t f_0;
+    uint8_t *f_8;
+    uint32_t f_10;
+    uint32_t f_14;
+    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
+    uint8_t gap_0x20[0x40];
+    union { uint32_t as_u32; uint16_t as_u16; } f_60;
+    uint32_t f_64;
+    int32_t f_68;
+};
+struct S5 {
     uint64_t f_0;
     uint64_t f_8;
-    uint8_t gap_0x10[0x8];
-    uint32_t f_18;
-    uint32_t f_1c;
+    uint32_t f_10;
+    uint32_t f_14;
+    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
+    uint8_t gap_0x20[0x40];
+    union { uint32_t as_u32; uint16_t as_u16; } f_60;
+    uint32_t f_64;
+    int32_t f_68;
 };
-struct sub_1800010e0_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint32_t f_10; };
+struct S6 { uint8_t gap_0x0[0x10]; struct S5 *f_10; uint32_t f_18; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -40,13 +76,13 @@ uint64_t sub_180001070();
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
-void sub_180001000(uint16_t *a0, int32_t a1) {
-    uint16_t *t1 = a0 + ((a1 & 0xf) * 0x2 + 0x10);
+void sub_180001000(struct S1 *a0, int32_t a1) {
+    uint16_t *t1 = (uint16_t *)((uint8_t *)a0 + (a1 & 0xf) * 0x4 + 0x20);
     *t1 += 1;
-    *(uint32_t *)(a0 + 0x8) = *(uint32_t *)(a0 + 0x8) + 1;
+    a0->f_10 += 1;
 }
 -- signature
-void (uint16_t * a0, int32_t a1)
+void (struct S1 * a0, int32_t a1)
 -- references
 
 -- ir
@@ -57,25 +93,25 @@ fn <unnamed> @ 0x180001000 (size 16)
     store32((load32((rcx + #0x10)) + #0x1), (rcx + #0x10))
     ret #0x0
 -- card
-{"accesses":["a0 +0x10:uint32_t"],"addr":"0x180001000","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
+{"accesses":["a0 +0x10:uint32_t"],"addr":"0x180001000","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;\n    uint8_t gap_0x20[0x40];\n    union { uint32_t as_u32; uint16_t as_u16; } f_60;\n    uint32_t f_64;\n    int32_t f_68;\n};"],"unsupported":0}
 
 == 0x180001010 -
 -- decompile
 /* vlk pseudo-C: sub_180001010 @ 0x180001010 */
-int32_t sub_180001010(struct sub_180001010_a0 *a0, int32_t a1) {
-    if (a0->f_18 > 3) {
+int32_t sub_180001010(struct S3 *a0, int32_t a1) {
+    if (a0->f_18.as_u32[0] > 3) {
         return 0;
     }
     while (true) {
-        struct S1 *v1 = (struct S1 *)a0->f_0;
+        struct S2 *v1 = a0->f_0;
         if (v1->f_8 == 0) break;
-        uint8_t *v2 = (uint8_t *)v1->f_0;
-        v1->f_0 = (uintptr_t)(v2 + 0x1);
-        *(uint8_t *)(a0->f_8 + (a0->f_18 + a0->f_1c)) = *v2;
-        uint32_t *t1 = (uint32_t *)(a0->f_0 + 8);
+        uint8_t *v2 = v1->f_0;
+        v1->f_0 = v2 + 0x1;
+        a0->f_8[a0->f_18.as_u32[0] + a0->f_18.as_u32[1]] = *v2;
+        uint32_t *t1 = (uint32_t *)((uint8_t *)a0->f_0 + 0x8);
         *t1 -= 1;
-        uint32_t v3 = a0->f_18 + 1;
-        a0->f_18 = v3;
+        uint32_t v3 = a0->f_18.as_u32[0] + 1;
+        a0->f_18.as_u32[0] = v3;
         if (v3 >= 4) {
             return 0;
         }
@@ -83,7 +119,7 @@ int32_t sub_180001010(struct sub_180001010_a0 *a0, int32_t a1) {
     return a1;
 }
 -- signature
-int32_t (struct sub_180001010_a0 * a0, int32_t a1)
+int32_t (struct S1 * a0, int32_t a1)
 -- references
 
 -- ir
@@ -107,28 +143,28 @@ fn <unnamed> @ 0x180001010 (size 96)
   blk4 @ 0x180001061:
     ret edx
 -- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint64_t, +0x18:uint32_t"],"addr":"0x180001010","approxTokens":234,"blocks":5,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"sizeEstimated":true,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"}],"minimumSize":32,"name":"sub_180001010_a0","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct sub_180001010_a0 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0x8];\n    uint32_t f_18;\n    uint32_t f_1c;\n};","struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
+{"accesses":["a0 +0x0:uint64_t, +0x8:uint64_t, +0x18:uint32_t"],"addr":"0x180001010","approxTokens":234,"blocks":5,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"sizeEstimated":true,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0x4];\n    uint32_t f_14;\n    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;\n    uint8_t gap_0x20[0x40];\n    union { uint32_t as_u32; uint16_t as_u16; } f_60;\n    uint32_t f_64;\n    int32_t f_68;\n};","struct S2 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x180001070 -
 -- decompile
 /* vlk pseudo-C: sub_180001070 @ 0x180001070 */
-int32_t sub_180001070(uint32_t *a0, int64_t a1) {
+int32_t sub_180001070(struct S4 *a0, int64_t a1) {
     int32_t v2 = sub_180001010(a0, a1);
-    if (v2 != 0 || a0[6] == 0) {
+    if (v2 != 0 || a0->f_18.as_u32[0] == 0) {
         return -1;
     }
-    uint8_t v5 = *(uint8_t *)(*(uint64_t *)(a0 + 0x2) + a0[7]);
+    uint8_t v5 = a0->f_8[a0->f_18.as_u32[1]];
     sub_180001000(a0, v5);
-    uint64_t v7 = vlk_add_lanes32(*(uint64_t *)(a0 + 0x6), 0x1ffffffff);
-    *(uint64_t *)(a0 + 0x6) = v7;
-    *(uint16_t *)(a0 + 0x18) = (a0[5] & 0x1) + a0[24] * 2;
-    if ((int32_t)a0[26] < 0) {
-        a0[26] = v7 >> 32;
+    uint64_t v7 = vlk_add_lanes32(a0->f_18.as_u64, 0x1ffffffff);
+    a0->f_18.as_u64 = v7;
+    a0->f_60.as_u16 = (a0->f_14 & 0x1) + a0->f_60.as_u32 * 2;
+    if (a0->f_68 < 0) {
+        a0->f_68 = v7 >> 32;
     }
-    return a0[25];
+    return a0->f_64;
 }
 -- signature
-int32_t (uint32_t * a0, int64_t a1)
+int32_t (struct S1 * a0, int64_t a1)
 -- references
 
 -- ir
@@ -154,13 +190,13 @@ fn <unnamed> @ 0x180001070 (size 108)
   blk5 @ 0x1800010d6:
     ret v4
 -- card
-{"accesses":["a0 +0x8:uint64_t, +0x14:uint32_t, +0x18:uint64_t, +0x1c:uint32_t, +0x60:uint32_t, +0x64:uint32_t, +0x68:uint32_t"],"addr":"0x180001070","approxTokens":240,"blocks":6,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
+{"accesses":["a0 +0x8:uint64_t, +0x14:uint32_t, +0x18:uint64_t, +0x1c:uint32_t, +0x60:uint32_t, +0x64:uint32_t, +0x68:uint32_t"],"addr":"0x180001070","approxTokens":240,"blocks":6,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;\n    uint8_t gap_0x20[0x40];\n    union { uint32_t as_u32; uint16_t as_u16; } f_60;\n    uint32_t f_64;\n    int32_t f_68;\n};"],"unsupported":0}
 
 == 0x1800010e0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010e0 @ 0x1800010e0 */
-int32_t sub_1800010e0(struct S2 *a0, int64_t a1) {
-    struct sub_1800010e0_s1 *v1 = a0->f_10;
+int32_t sub_1800010e0(struct S6 *a0, int64_t a1) {
+    struct S5 *v1 = a0->f_10;
     if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
         int32_t v2 = sub_180001070(v1, a1);
         a0->f_18 += v1->f_10;
@@ -169,7 +205,7 @@ int32_t sub_1800010e0(struct S2 *a0, int64_t a1) {
     return -2;
 }
 -- signature
-int32_t (struct S1 * a0, int64_t a1)
+int32_t (struct S2 * a0, int64_t a1)
 -- references
 
 -- ir
@@ -189,4 +225,4 @@ fn <unnamed> @ 0x1800010e0 (size 51)
   blk4 @ 0x18000110c:
     ret v2
 -- card
-{"accesses":["a0 +0x10:uint64_t, +0x18:uint32_t"],"addr":"0x1800010e0","approxTokens":156,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":51,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"}],"minimumSize":20,"name":"sub_1800010e0_s1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"}],"minimumSize":28,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct sub_1800010e0_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint32_t f_10; };","struct S1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint32_t f_18; };"],"unsupported":0}
+{"accesses":["a0 +0x10:uint64_t, +0x18:uint32_t"],"addr":"0x1800010e0","approxTokens":156,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":51,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"}],"minimumSize":28,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;\n    uint8_t gap_0x20[0x40];\n    union { uint32_t as_u32; uint16_t as_u16; } f_60;\n    uint32_t f_64;\n    int32_t f_68;\n};","struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint32_t f_18; };"],"unsupported":0}

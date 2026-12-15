@@ -6,8 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct state_fill_s1 { uint64_t f_0; uint32_t f_8; };
-struct stream_run_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
+struct S2 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
+struct state_fill_s1 { uint8_t *f_0; uint32_t f_8; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -98,8 +98,8 @@ int state_fill(struct state *s, int flush) {
     struct state_fill_s1 *v2 = (struct state_fill_s1 *)s->owner;
     int32_t v3 = v2->f_8;
     while (v3 != 0) {
-        uint8_t *v4 = (uint8_t *)v2->f_0;
-        v2->f_0 = (uintptr_t)(v4 + 0x1);
+        uint8_t *v4 = v2->f_0;
+        v2->f_0 = v4 + 0x1;
         s->window[v1 + s->position] = *v4;
         v2 = (struct state_fill_s1 *)s->owner;
         v3 = v2->f_8 - 1;
@@ -205,7 +205,7 @@ fn state_step @ 0x201230 (size 106)
   blk5 @ 0x201295:
     ret load32((v1 + #0x68))
 -- card
-{"accesses":["s +0x8:uint64_t, +0x18:uint32_t, +0x1c:uint64_t, +0x20:uint32_t, +0x64:uint32_t, +0x68:uint32_t, +0x70:uint64_t"],"addr":"0x201230","approxTokens":150,"blocks":6,"hardReasons":[],"name":"state_step","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":106,"unsupported":0}
+{"accesses":["s +0x8:uint64_t, +0x18:uint32_t, +0x1c:uint64_t, +0x20:uint32_t, +0x64:uint32_t, +0x68:uint32_t, +0x70:uint64_t"],"addr":"0x201230","approxTokens":150,"blocks":6,"hardReasons":[],"name":"state_step","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":106,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x20","size":4,"type":"uint32_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"uint32_t"},{"offset":"0x70","size":8,"type":"int64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint8_t gap_0x10[0x8];\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint32_t f_20;\n    uint8_t gap_0x24[0x40];\n    union { uint32_t as_u32; uint16_t as_u16; } f_64;\n    uint32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    int64_t f_70;\n};"],"unsupported":0}
 
 == 0x2012a0 stream_run
 -- decompile
@@ -233,7 +233,7 @@ struct stream {
     long total;
 };
 int stream_run(struct stream *strm, int flush) {
-    struct stream_run_s1 *v1 = (struct stream_run_s1 *)strm->state;
+    struct S2 *v1 = (struct S2 *)strm->state;
     if (v1 != 0 && v1->f_0 == (uintptr_t)strm) {
         int32_t v2 = state_step(v1, flush);
         strm->total += v1->f_10;
@@ -261,4 +261,4 @@ fn stream_run @ 0x2012a0 (size 52)
   blk4 @ 0x2012cc:
     ret v2
 -- card
-{"accesses":["strm +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x2012a0","approxTokens":156,"blocks":5,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"stream_run_s1","sourceFields":null,"sourceSize":null}],"structures":["struct stream_run_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}
+{"accesses":["strm +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x2012a0","approxTokens":156,"blocks":5,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S2 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}

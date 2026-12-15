@@ -48,6 +48,7 @@ pub use lifted::absorb_jump_table_cases;
 use lifted::lift_function;
 use optimization::optimize;
 use refs::Reference;
+pub use structures::index_constants;
 pub use summary::summary;
 use vlk_base::deadline::passed;
 use vlk_base::error::Error;

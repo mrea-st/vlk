@@ -47,7 +47,7 @@ use body::{indent, render_node, render_nodes, via_comment};
 pub use function::code_mentions;
 pub(crate) use function::declaration;
 pub use function::render_with_symbols;
-pub use function::structure_definition;
+pub use function::{element_size, structure_definition};
 pub use function::{render, render_with_dependencies};
 use names::{vacant_name, variable_name};
 pub use prelude::project_section;

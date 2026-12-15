@@ -29,24 +29,43 @@ apart from inferred layouts.
 
 Fixed offsets and access widths give the fields. Indexed accesses and pointer steps give a
 stride, which does not prove the source element size. An indexed access next to fixed
-fields of other widths reaches an array inside the structure: it leaves the fixed fields
-in place but adds none. Direct pointer copies, calls, returns and shared static addresses
-connect layouts across functions, and connected functions can contribute different fields.
-A field one function reads signed is signed for all of them. Different widths at one
-offset, overlaps, alignments or strides prevent sharing, and unknown indirect calls
-connect nothing. Pointers are followed in full 64-bit registers and in frame slots whose
-address never leaves the function and which only full 8-byte stores write, as unoptimized
-code keeps its variables. A slot that holds a loaded pointer, such as one read from
-another structure's field, gets a structure of its own unless the code steps it.
+fields of other widths reaches an array inside the structure: an array member starting at
+the lowest constant offset indexed with that stride, as `s->f_18[i]`. Its elements are
+scalars, or structures such as `struct S1_e18` where accesses at several constant offsets
+within one stride show several fields. An index says nothing of how many elements there
+are, and an access at a fixed offset past the first element cannot be told from a member
+after the array, so the array holds one element and the bytes after it up to the next
+member are a gap; the last member is a flexible array member. Indexed accesses of one
+stride form one array, even where the source has two of the same element size. An access C
+could not place as a member, such as one wide access to two adjacent fields, reads through
+a cast and leaves the members it overlaps.
+
+Direct pointer copies, calls, returns, shared static addresses and pointers loaded from
+one field of a shared structure connect layouts across functions. The pointers form
+classes that grow one connection at a time, each joined only where the fields, widths,
+alignments and strides of both agree; a conflict keeps two classes apart without stopping
+the rest. A field one function reads signed is signed for all of them. A parameter read
+only at offset 0 that receives a pointer to a larger structure may point at its first
+member rather than the structure, so it is not joined with it. Unknown indirect calls
+connect nothing. Connections reach the functions that directly call or are called by the
+one printed, so the same source structure can print as different partial declarations in
+functions that share no caller or callee. Pointers are followed in full 64-bit registers
+and in frame slots whose address never leaves the function and which only full 8-byte
+stores write, as unoptimized code keeps its variables. A slot that holds a loaded pointer,
+such as one read from another structure's field, gets a structure of its own unless the
+code steps it.
 
 Fields are named after their hexadecimal offset, such as `f_c`. A tag describes the whole
 access layout and stride, not a guessed class name; identical declarations are shared in
-the C prelude. Members are unsigned unless a load extends the sign. Overlapping accesses
-that fit one aligned cell can print as a union. None of these are claims about the source
-declaration. Loop pointers into an array are written relative to the element start, so
-loads and stores use field syntax, unless partial register accesses or a read before
-definition prevent it. Unused fields, nested source types and unaccessed trailing bytes are
-not inferred.
+the C prelude. Members are unsigned unless a load extends the sign or the variables a
+field is loaded into are only compared, divided or extended as signed numbers. An 8-byte
+field whose value the code indexes, passes for a pointer parameter or keeps in a pointer
+variable, and to which only pointers are stored, is a pointer to what is read there, which
+can be another recovered structure. Overlapping accesses that fit one aligned cell can
+print as a union. None of these are claims about the source declaration. Loop pointers
+into an array are written relative to the element start, so loads and stores use field
+syntax, unless partial register accesses or a read before definition prevent it. Unused
+fields, nested source types and unaccessed trailing bytes are not inferred.
 
 ## Accuracy measurement
 

@@ -79,6 +79,11 @@ pub(crate) struct Ctx<'a> {
     /// For a field that shares a cell with others, the union members there
     /// by offset, one per width.
     pub(in crate::render) member_views: FxHashMap<(String, i64), Vec<Member>>,
+    /// The arrays inside recovered structures, by struct: each one's offset and
+    /// element type.
+    pub(in crate::render) array_members: FxHashMap<String, Vec<(i64, CType)>>,
+    /// The constant each index register adds to the rest of its value.
+    pub(in crate::render) index_constants: FxHashMap<u16, u64>,
     pub(in crate::render) element_types: FxHashMap<u16, CType>,
     /// The pointers, by name, to `char`, whose sign the platform decides.
     pub(in crate::render) plain_chars: rustc_hash::FxHashSet<String>,

@@ -243,6 +243,8 @@ pub(super) fn stack_locals_with_roles(
         data_ranges: &[],
         members: FxHashMap::default(),
         member_views: FxHashMap::default(),
+        array_members: FxHashMap::default(),
+        index_constants: FxHashMap::default(),
         element_types: FxHashMap::default(),
         plain_chars: rustc_hash::FxHashSet::default(),
         arrays: FxHashMap::default(),

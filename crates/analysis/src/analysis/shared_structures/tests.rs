@@ -90,9 +90,16 @@ fn conflicting_widths_overlaps_and_array_strides_stay_separate() {
         let mut second = function(2, &fields);
         second.structures[0].size = size;
         first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-        let before = (render(&first), render(&second));
+        let before = (first.structures.clone(), second.structures.clone());
         share(&mut [&mut first, &mut second], &[]);
-        assert_eq!((render(&first), render(&second)), before);
+        assert_ne!(first.params[0].ty, second.params[0].ty);
+        for (after, before) in [
+            (&first.structures, &before.0),
+            (&second.structures, &before.1),
+        ] {
+            assert_eq!(after[0].fields, before[0].fields);
+            assert_eq!(after[0].size, before[0].size);
+        }
     }
 }
 
@@ -101,10 +108,11 @@ fn a_conflicting_single_field_prevents_the_whole_merge() {
     let mut first = function(1, &[(0, 8), (8, 4)]);
     let mut second = function(2, &[(4, 4)]);
     first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    let before = render(&first);
+    let before = first.structures[0].fields.clone();
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!(render(&first), before);
+    assert_eq!(first.structures[0].fields, before);
     assert!(second.structures.is_empty());
+    assert_eq!(second.params[0].ty, CType::pointer_to(CType::U32));
 }
 
 #[test]
@@ -368,9 +376,10 @@ fn declared_named_pointer_targets_are_preserved() {
     let mut second = function(2, &[(16, 8), (24, 4)]);
     second.params[0].ty = CType::pointer_to(CType::Named("union choice".into()));
     first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    let before = (render(&first), render(&second));
+    let (fields, before) = (first.structures[0].fields.clone(), render(&second));
     share(&mut [&mut first, &mut second], &[]);
-    assert_eq!((render(&first), render(&second)), before);
+    assert_eq!(first.structures[0].fields, fields);
+    assert_eq!(render(&second), before);
 }
 
 #[test]
@@ -432,9 +441,10 @@ fn partial_indexed_accesses_refuse_conflicting_scales_widths_and_alignment() {
         let mut first = indexed_function(1, &[(0, 4), (8, 4)], 16);
         let mut second = indexed_function(2, &[(offset, width)], scale);
         first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-        let before = (render(&first), render(&second));
+        let (fields, before) = (first.structures[0].fields.clone(), render(&second));
         share(&mut [&mut first, &mut second], &[]);
-        assert_eq!((render(&first), render(&second)), before);
+        assert_eq!(first.structures[0].fields, fields);
+        assert_eq!(render(&second), before);
     }
 }
 
@@ -1099,8 +1109,65 @@ fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
     first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second], &[]);
     assert_eq!(first.params[0].ty, second.params[0].ty);
+    let name = &first.structures.last().expect("the shared structure").name;
+    let shared = second
+        .structures
+        .iter()
+        .find(|known| known.name == *name)
+        .expect("the shared structure");
     assert_eq!(
-        second.structures[0].fields,
-        vec![(0, CType::U64), (8, CType::U64), (0x10, CType::U64)]
+        shared.fields,
+        vec![
+            (0, CType::U64),
+            (8, CType::U64),
+            (0x10, CType::U64),
+            (
+                0x24,
+                CType::Array(Box::new(CType::Named(format!("struct {name}_e24"))))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_conflict_keeps_one_pointer_apart_and_joins_the_rest() {
+    // f1 passes its pointer to f2 and f3, which read offset 16 at different widths.
+    let mut first = function(1, &[(0, 8), (8, 4)]);
+    let mut second = function(2, &[(16, 4), (20, 4)]);
+    let mut third = function(3, &[(16, 8), (24, 8)]);
+    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    first.blocks[0].stmts.push(call(3, Expr::reg(7, 64)));
+    share(&mut [&mut first, &mut second, &mut third], &[]);
+    assert_eq!(first.params[0].ty, second.params[0].ty);
+    assert_ne!(first.params[0].ty, third.params[0].ty);
+    let shared = first.structures.last().expect("the shared structure");
+    assert_eq!(
+        shared.fields,
+        vec![
+            (0, CType::U64),
+            (8, CType::U32),
+            (16, CType::U32),
+            (20, CType::U32)
+        ]
+    );
+    assert_eq!(
+        third.structures[0].fields,
+        vec![(16, CType::U64), (24, CType::U64)]
+    );
+}
+
+#[test]
+fn a_parameter_read_only_at_its_start_may_point_at_the_first_member() {
+    // f1 passes s to f2, which reads only 4 bytes at its start and 4 at 4: f2 may
+    // take &s->first, a structure of its own.
+    let mut first = function(1, &[(0, 4), (8, 8), (16, 8)]);
+    let mut second = function(2, &[(0, 4)]);
+    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    let fields = first.structures[0].fields.clone();
+    share(&mut [&mut first, &mut second], &[]);
+    assert_ne!(first.params[0].ty, second.params[0].ty);
+    assert_eq!(
+        first.structures.last().expect("its structure").fields,
+        fields
     );
 }

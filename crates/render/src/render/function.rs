@@ -5,8 +5,8 @@ mod register_names;
 mod signature;
 mod types;
 
-pub use definitions::structure_definition;
 use definitions::{debug_definitions, drop_unused_structures, union_views};
+pub use definitions::{element_size, structure_definition};
 use register_names::{
     debug_register_names, entry_names, exception_providers, function_reservations, machine_names,
     name_incoming_bytes, name_segment_bases, project_names, resolve_logical_names,
@@ -546,6 +546,7 @@ fn render_with(
     let StructureMembers {
         members,
         member_views,
+        array_members,
     } = structure_members(ir);
     let arrays = structure_layouts(ir);
     let scaled = scaled_registers(ir, &variable_types, &go_groups);
@@ -680,6 +681,12 @@ fn render_with(
         data_ranges,
         members,
         member_views,
+        index_constants: if array_members.is_empty() {
+            FxHashMap::default()
+        } else {
+            vlk_analysis::analysis::index_constants(ir)
+        },
+        array_members,
         element_types,
         plain_chars,
         arrays,
@@ -729,7 +736,7 @@ fn render_with(
     let mut definitions: Vec<(String, String)> = Vec::new();
     let definitions_at = out.len();
     for structure in &ir.structures {
-        let definition = structure_definition(structure);
+        let definition = structure_definition(structure, &ir.structures);
         out.push_str(&definition);
         definitions.push((structure.name.clone(), definition));
     }

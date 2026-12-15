@@ -322,6 +322,7 @@ pub(super) fn signed_locals(
 pub(super) struct StructureMembers {
     pub(super) members: FxHashMap<(String, i64), vlk_types::types::Member>,
     pub(super) member_views: FxHashMap<(String, i64), Vec<vlk_types::types::Member>>,
+    pub(super) array_members: FxHashMap<String, Vec<(i64, CType)>>,
 }
 
 pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
@@ -335,11 +336,19 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
         .cloned()
         .map(|member| ((member.structure.clone(), member.offset), member))
         .collect();
+    let mut array_members: FxHashMap<String, Vec<(i64, CType)>> = FxHashMap::default();
     for structure in &ir.structures {
         for (start, size, fields) in vlk_types::types::unions::cells(&structure.fields) {
             let Ok(start) = i64::try_from(start) else {
                 continue;
             };
+            if let [(_, CType::Array(element))] = fields.as_slice() {
+                array_members
+                    .entry(structure.name.clone())
+                    .or_default()
+                    .push((start, element.as_ref().clone()));
+                continue;
+            }
             let name = format!("f_{start:x}");
             if let [(_, ty)] = fields.as_slice() {
                 members.insert(
@@ -389,6 +398,7 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
     StructureMembers {
         members,
         member_views,
+        array_members,
     }
 }
 

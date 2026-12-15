@@ -47,14 +47,19 @@ pub struct StructureLayout {
     pub source_size: Option<u64>,
 }
 
-impl From<&Structure> for StructureLayout {
-    fn from(layout: &Structure) -> Self {
+impl StructureLayout {
+    /// The layout of `layout`, whose array members' elements may be among `known`. An
+    /// array member's size is the one element accesses show.
+    pub fn of(layout: &Structure, known: &[Structure]) -> Self {
         let mut minimum_size = 0;
         let mut fields = Vec::new();
         for (offset, ty) in &layout.fields {
-            let size = CType::pointer_to(ty.clone())
-                .pointee_size()
-                .map_or(0, u64::from);
+            let size = match ty {
+                CType::Array(element) => crate::render::element_size(element, known).unwrap_or(0),
+                ty => CType::pointer_to(ty.clone())
+                    .pointee_size()
+                    .map_or(0, u64::from),
+            };
             minimum_size = minimum_size.max(offset.saturating_add(size));
             fields.push(StructureField {
                 offset: addr::format(*offset),
@@ -165,7 +170,7 @@ pub fn build(
                 a.ir.structures
                     .iter()
                     .map(|layout| {
-                        crate::render::structure_definition(layout)
+                        crate::render::structure_definition(layout, &a.ir.structures)
                             .trim_end()
                             .to_owned()
                     })
@@ -174,7 +179,13 @@ pub fn build(
             .unwrap_or_default(),
         simplification: analysis.map(|a| a.simplification).unwrap_or_default(),
         structure_layouts: analysis
-            .map(|a| a.ir.structures.iter().map(StructureLayout::from).collect())
+            .map(|a| {
+                let known = &a.ir.structures;
+                known
+                    .iter()
+                    .map(|layout| StructureLayout::of(layout, known))
+                    .collect()
+            })
             .unwrap_or_default(),
         identified,
         approx_tokens: disasm_preview.len() * TOKENS_PER_LINE + BASE_TOKENS,

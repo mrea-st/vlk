@@ -6,10 +6,9 @@
 # struct_arrays.aarch64.O0 cell_set parameter 0: access at 0x0: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.aarch64.O0 cell_set parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.aarch64.O0 item_last_key parameter 0: access at 0x0: uint64_t (Some(8) bytes), source Scalar { bytes: 8, signed: true } (Some(8) bytes)
-# struct_arrays.aarch64.O0 item_last_key parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 struct_arrays.aarch64.O0 | field offsets | 6 | 0 | 3
 struct_arrays.aarch64.O0 | field widths | 6 | 0 | 3
-struct_arrays.aarch64.O0 | field types | 1 | 5 | 3
+struct_arrays.aarch64.O0 | field types | 2 | 4 | 3
 struct_arrays.aarch64.O0 | element sizes | 3 | 0 | 0
 struct_arrays.aarch64.O0 | source field offsets | 0 | 0 | 9
 struct_arrays.aarch64.O0 | source field widths | 0 | 0 | 9
@@ -19,10 +18,9 @@ struct_arrays.aarch64.O0 | source sizes | 0 | 0 | 3
 # struct_arrays.aarch64.O2 cell_set parameter 0: access at 0x0: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.aarch64.O2 cell_set parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.aarch64.O2 item_last_key parameter 0: access at 0x0: uint64_t (Some(8) bytes), source Scalar { bytes: 8, signed: true } (Some(8) bytes)
-# struct_arrays.aarch64.O2 item_last_key parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 struct_arrays.aarch64.O2 | field offsets | 6 | 0 | 3
 struct_arrays.aarch64.O2 | field widths | 6 | 0 | 3
-struct_arrays.aarch64.O2 | field types | 1 | 5 | 3
+struct_arrays.aarch64.O2 | field types | 2 | 4 | 3
 struct_arrays.aarch64.O2 | element sizes | 3 | 0 | 0
 struct_arrays.aarch64.O2 | source field offsets | 0 | 0 | 9
 struct_arrays.aarch64.O2 | source field widths | 0 | 0 | 9
@@ -32,10 +30,9 @@ struct_arrays.aarch64.O2 | source sizes | 0 | 0 | 3
 # struct_arrays.win64.O0 cell_set parameter 0: access at 0x0: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.win64.O0 cell_set parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.win64.O0 item_last_key parameter 0: access at 0x0: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
-# struct_arrays.win64.O0 item_last_key parameter 0: access at 0x4: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 struct_arrays.win64.O0 | field offsets | 6 | 0 | 3
 struct_arrays.win64.O0 | field widths | 6 | 0 | 3
-struct_arrays.win64.O0 | field types | 1 | 5 | 3
+struct_arrays.win64.O0 | field types | 2 | 4 | 3
 struct_arrays.win64.O0 | element sizes | 3 | 0 | 0
 struct_arrays.win64.O0 | source field offsets | 0 | 0 | 9
 struct_arrays.win64.O0 | source field widths | 0 | 0 | 9
@@ -56,10 +53,9 @@ struct_arrays.win64.O2 | source sizes | 0 | 0 | 3
 # struct_arrays.x86_64.O0 cell_set parameter 0: access at 0x0: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.x86_64.O0 cell_set parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 # struct_arrays.x86_64.O0 item_last_key parameter 0: access at 0x0: uint64_t (Some(8) bytes), source Scalar { bytes: 8, signed: true } (Some(8) bytes)
-# struct_arrays.x86_64.O0 item_last_key parameter 0: access at 0x8: uint32_t (Some(4) bytes), source Scalar { bytes: 4, signed: true } (Some(4) bytes)
 struct_arrays.x86_64.O0 | field offsets | 6 | 0 | 3
 struct_arrays.x86_64.O0 | field widths | 6 | 0 | 3
-struct_arrays.x86_64.O0 | field types | 1 | 5 | 3
+struct_arrays.x86_64.O0 | field types | 2 | 4 | 3
 struct_arrays.x86_64.O0 | element sizes | 3 | 0 | 0
 struct_arrays.x86_64.O0 | source field offsets | 0 | 0 | 9
 struct_arrays.x86_64.O0 | source field widths | 0 | 0 | 9

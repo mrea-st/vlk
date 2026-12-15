@@ -406,6 +406,9 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     {
         return place.scalar(u64::from(width));
     }
+    if let Some(place) = array_member(addr, width, ctx) {
+        return Some(place);
+    }
     if let Some((base, offset)) = member_address(addr)
         && let Some(pointee) = pointee_of(&Expr::reg(base, 64), ctx)
         && !ctx.arrays.contains_key(&pointee)
@@ -442,6 +445,174 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         }
     }
     None
+}
+
+/// An access to an element of an array inside a structure, at the structure's pointer
+/// plus a constant and an index a multiple of the element size: `p->f_94[i]`, or
+/// `p->f_94[i].f_2` for an element of several fields; or at a constant inside the
+/// first element, `p->f_94[0]`.
+fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
+    if ctx.array_members.is_empty() {
+        return None;
+    }
+    let mut terms = Vec::new();
+    sum_terms(addr, false, &mut terms);
+    let mut base: Option<(&Expr, String)> = None;
+    let mut constant: i64 = 0;
+    let mut indexes: Vec<(Expr, u64)> = Vec::new();
+    for (term, negative) in terms {
+        if let Expr::Const(value) = term {
+            constant = if negative {
+                constant.wrapping_sub(*value as i64)
+            } else {
+                constant.wrapping_add(*value as i64)
+            };
+            continue;
+        }
+        if negative {
+            return None;
+        }
+        if base.is_none()
+            && let Some(structure) = pointee_of(term, ctx)
+            && ctx.array_members.contains_key(&structure)
+        {
+            base = Some((term, structure));
+            continue;
+        }
+        let (value, scale) = match term {
+            Expr::Bin {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            } => match (lhs.as_ref(), rhs.as_ref()) {
+                (value, Expr::Const(scale)) | (Expr::Const(scale), value) => (value, *scale),
+                _ => (term, 1),
+            },
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } => match rhs.as_ref() {
+                Expr::Const(shift) if *shift < 32 => (lhs.as_ref(), 1 << shift),
+                _ => (term, 1),
+            },
+            _ => (term, 1),
+        };
+        // (i + c) * scale reaches c * scale past i * scale.
+        let (value, inner) = match value {
+            Expr::Reg { index, width: 64 } if ctx.index_constants.contains_key(index) => {
+                let inner = ctx.index_constants[index];
+                (
+                    Expr::bin(BinOp::Sub, value.clone(), Expr::Const(inner)),
+                    inner as i64,
+                )
+            }
+            value => without_constant(value)?,
+        };
+        constant = constant.wrapping_add(inner.wrapping_mul(scale as i64));
+        indexes.push((value, scale));
+    }
+    let (base, structure) = base?;
+    let (start, element) = ctx.array_members[&structure]
+        .iter()
+        .filter(|(start, _)| *start <= constant)
+        .max_by_key(|(start, _)| *start)?;
+    let stride = match element {
+        CType::Named(name) => ctx.arrays.get(name.strip_prefix("struct ")?)?.size,
+        other => u64::from(other.integer()?.0 / 8),
+    };
+    let size = i64::try_from(stride).ok().filter(|size| *size > 0)?;
+    // An access at a fixed offset reaches only the element accesses show.
+    if indexes.is_empty() && constant - start >= size {
+        return None;
+    }
+    let mut index: Option<Expr> = None;
+    for (value, scale) in indexes {
+        if !scale.is_multiple_of(stride) {
+            return None;
+        }
+        let term = match scale / stride {
+            1 => value,
+            step => Expr::bin(BinOp::Mul, value, Expr::Const(step)),
+        };
+        index = Some(match index {
+            Some(sum) => Expr::bin(BinOp::Add, sum, term),
+            None => term,
+        });
+    }
+    let steps = (constant - start).div_euclid(size);
+    let phase = (constant - start).rem_euclid(size);
+    let index = match (index, steps) {
+        (None, steps) => Expr::Const(steps as u64),
+        (Some(index), 0) => index,
+        (Some(index), steps) if steps < 0 => {
+            Expr::bin(BinOp::Sub, index, Expr::Const(steps.unsigned_abs()))
+        }
+        (Some(index), steps) => Expr::bin(BinOp::Add, index, Expr::Const(steps as u64)),
+    };
+    let pointer = match base {
+        Expr::Reg { index, .. } => ctx.register(*index, 64),
+        Expr::Load { addr, .. } => match ctx.slots.get(&render_expr(addr, ctx)) {
+            Some(name) => name.clone(),
+            None => {
+                let text = member_access(addr, 8, ctx)?.text;
+                if text.starts_with('*') {
+                    format!("({text})")
+                } else {
+                    text
+                }
+            }
+        },
+        _ => return None,
+    };
+    let array = format!(
+        "{pointer}->f_{start:x}[{}]",
+        crate::render::expr::integer_sum(&index, ctx).text
+    );
+    let place = match element {
+        CType::Named(name) => {
+            let member = field_of(name.strip_prefix("struct ")?, phase, u64::from(width), ctx)?;
+            Place {
+                text: format!("{array}.{}", member.name),
+                ty: member.ty.clone(),
+            }
+        }
+        element if phase == 0 => Place {
+            text: array,
+            ty: element.clone(),
+        },
+        _ => return None,
+    };
+    place.scalar(u64::from(width))
+}
+
+/// The sum `expr` without its constant terms, and their total; None when nothing else
+/// is left.
+fn without_constant(expr: &Expr) -> Option<(Expr, i64)> {
+    let mut terms = Vec::new();
+    sum_terms(expr, false, &mut terms);
+    let mut constant: i64 = 0;
+    let mut rest: Option<Expr> = None;
+    for (term, negative) in terms {
+        if let Expr::Const(value) = term {
+            constant = if negative {
+                constant.wrapping_sub(*value as i64)
+            } else {
+                constant.wrapping_add(*value as i64)
+            };
+            continue;
+        }
+        rest = Some(match (rest, negative) {
+            (None, false) => term.clone(),
+            (None, true) => Expr::bin(BinOp::Sub, Expr::Const(0), term.clone()),
+            (Some(sum), false) => Expr::bin(BinOp::Add, sum, term.clone()),
+            (Some(sum), true) => Expr::bin(BinOp::Sub, sum, term.clone()),
+        });
+    }
+    if constant == 0 {
+        return Some((expr.clone(), 0));
+    }
+    Some((rest?, constant))
 }
 
 /// The field of `structure` at `offset` read `width` bytes wide: the field

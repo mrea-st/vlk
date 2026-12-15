@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct stream_run_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
+struct S1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
 
 uint64_t state_fill();
 uint64_t state_step();
@@ -232,9 +232,9 @@ struct stream {
     long total;
 };
 int stream_run(struct stream *strm, int flush) {
-    struct stream_run_s1 *local_0; /* [sp-30] */
+    struct S1 *local_0; /* [sp-30] */
 
-    struct stream_run_s1 *v1 = (struct stream_run_s1 *)strm->state;
+    struct S1 *v1 = (struct S1 *)strm->state;
     local_0 = v1;
     if (v1 != 0 && local_0->f_0 == (uintptr_t)strm) {
         int32_t v6 = state_step(local_0, (uint32_t)flush);
@@ -273,4 +273,4 @@ fn stream_run @ 0x2103a0 (size 148)
   blk6 @ 0x210424:
     ret load32((sp + #0xffffffffffffffec))
 -- card
-{"addr":"0x2103a0","approxTokens":240,"blocks":7,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"stream_run_s1","sourceFields":null,"sourceSize":null}],"structures":["struct stream_run_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}
+{"addr":"0x2103a0","approxTokens":240,"blocks":7,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}

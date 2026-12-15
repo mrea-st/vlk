@@ -626,19 +626,33 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
 }
 
 #[test]
-fn indexed_accesses_inside_a_structure_leave_its_fixed_fields() {
-    // s->count, s->total and s->tree[i].freq, the array placed by an index.
+fn indexed_accesses_inside_a_structure_make_an_array_member() {
+    // s->count, s->total and s->tree[i].freq: an array of 4-byte elements at 0xd4,
+    // each with a 2-byte field at its start.
     let mut ir = pointer_function(vec![
         put(at(Expr::reg(7, 64), 0x60), 8),
         put(at(Expr::reg(7, 64), 0xb4), 4),
         put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0xd4), 2),
     ]);
     recover(&mut ir);
+    let [element, outer] = ir.structures.as_slice() else {
+        panic!("{:?}", ir.structures);
+    };
+    assert_eq!(element.name, format!("{}_ed4", outer.name));
+    assert_eq!(element.fields, vec![(0, CType::int(2, false))]);
+    assert_eq!(element.size, Some(4));
     assert_eq!(
-        ir.structures[0].fields,
-        vec![(0x60, CType::U64), (0xb4, CType::U32)]
+        outer.fields,
+        vec![
+            (0x60, CType::U64),
+            (0xb4, CType::U32),
+            (
+                0xd4,
+                CType::Array(Box::new(CType::Named(format!("struct {}", element.name))))
+            ),
+        ]
     );
-    assert_eq!(ir.structures[0].size, None);
+    assert_eq!(outer.size, None);
 }
 
 #[test]
@@ -698,4 +712,118 @@ fn an_index_scaled_elsewhere_keeps_an_array_of_scalars() {
     ]);
     recover(&mut ir);
     assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+}
+
+#[test]
+fn a_constant_inside_a_scaled_index_moves_the_array() {
+    // s->len; s->heap[n + 1]; s->heap[n] with heap at 0xbc0: (n + 0x2f0) * 4.
+    let heap = |extra: u64| {
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(7, 64),
+            Expr::bin(
+                BinOp::Mul,
+                Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(0x2f0 + extra)),
+                Expr::Const(4),
+            ),
+        )
+    };
+    let mut ir = pointer_function(vec![
+        put(at(Expr::reg(7, 64), 0x10), 8),
+        put(heap(0), 4),
+        put(heap(1), 4),
+    ]);
+    recover(&mut ir);
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![
+            (0x10, CType::U64),
+            (0xbc0, CType::Array(Box::new(CType::U32)))
+        ]
+    );
+}
+
+#[test]
+fn a_fixed_access_past_the_first_element_is_a_member_of_its_own() {
+    // s->len; s->tree[i].freq; s->tree[0].len; s->tree[3].freq, which nothing tells
+    // from a member after the array; s->total.
+    let mut ir = pointer_function(vec![
+        put(at(Expr::reg(7, 64), 0x10), 8),
+        put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0x18), 2),
+        assign(VARIABLE_BASE, load(at(Expr::reg(7, 64), 0x1a), 2, false)),
+        put(at(Expr::reg(7, 64), 0x18 + 12), 2),
+        put(at(Expr::reg(7, 64), 0x40), 4),
+        Stmt::Ret {
+            value: Expr::reg(VARIABLE_BASE, 64),
+            at: None,
+        },
+    ]);
+    ir.ret_type = CType::U64;
+    recover(&mut ir);
+    let [element, outer] = ir.structures.as_slice() else {
+        panic!("{:?}", ir.structures);
+    };
+    assert_eq!(
+        element.fields,
+        vec![(0, CType::int(2, false)), (2, CType::int(2, false))]
+    );
+    let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(
+        text.contains(&format!("struct {}_e18 f_18[1];", outer.name)),
+        "{text}"
+    );
+    assert!(text.contains("uint8_t gap_0x1c[0x8];"), "{text}");
+    assert!(text.contains("uint16_t f_24;"), "{text}");
+    assert!(text.contains("a0->f_18[0].f_2"), "{text}");
+    assert!(text.contains("a0->f_24 = 0;"), "{text}");
+}
+
+#[test]
+fn a_constant_an_index_register_adds_moves_the_array() {
+    // k = n + 0x2f0; s->len; s->heap[k - 0x2f0] reads at s + k * 4.
+    let k = VARIABLE_BASE;
+    let mut ir = pointer_function(vec![
+        assign(
+            k,
+            Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(0x2f0)),
+        ),
+        put(at(Expr::reg(7, 64), 0x10), 8),
+        put(element(Expr::reg(7, 64), Expr::reg(k, 64), 4, 0), 4),
+    ]);
+    ir.params.push(Param {
+        index: 6,
+        name: "n".into(),
+        ty: CType::U64,
+    });
+    recover(&mut ir);
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![
+            (0x10, CType::U64),
+            (0xbc0, CType::Array(Box::new(CType::U32)))
+        ]
+    );
+    let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("a0->f_bc0["), "{text}");
+}
+
+#[test]
+fn a_field_compared_as_a_signed_number_is_signed() {
+    // if (s->balance < 0) ...; s->count, compared unsigned.
+    let compare = |cond, offset| Stmt::Brif {
+        cond,
+        lhs: load(at(Expr::reg(7, 64), offset), 4, false),
+        rhs: Expr::Const(0),
+        target: 1,
+        at: None,
+    };
+    let mut ir = pointer_function(vec![
+        compare(vlk_ir::ir::Cond::Lt, 0x8),
+        compare(vlk_ir::ir::Cond::Cc, 0xc),
+    ]);
+    recover(&mut ir);
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![(0x8, CType::int(4, true)), (0xc, CType::U32)]
+    );
 }

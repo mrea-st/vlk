@@ -6,6 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1_e20 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
 struct S1 {
     uint8_t gap_0x0[0x8];
     uint64_t f_8;
@@ -13,15 +14,16 @@ struct S1 {
     uint32_t f_14;
     uint32_t f_18;
     uint32_t f_1c;
-    uint8_t gap_0x20[0x40];
+    struct S1_e20 f_20[1];
+    uint8_t gap_0x24[0x3c];
     uint16_t f_60;
     uint8_t gap_0x62[0x2];
     uint32_t f_64;
-    uint32_t f_68;
+    int32_t f_68;
 };
 struct S2 {
-    uint64_t f_0;
-    uint64_t f_8;
+    void *f_0;
+    uint8_t *f_8;
     uint8_t gap_0x10[0x4];
     uint32_t f_14;
     uint32_t f_18;
@@ -30,9 +32,23 @@ struct S2 {
     uint16_t f_60;
     uint8_t gap_0x62[0x2];
     uint32_t f_64;
-    uint32_t f_68;
+    int32_t f_68;
 };
 struct S3 {
+    uint64_t f_0;
+    uint8_t *f_8;
+    uint32_t f_10;
+    uint32_t f_14;
+    uint32_t f_18;
+    uint32_t f_1c;
+    struct S1_e20 f_20[1];
+    uint8_t gap_0x24[0x3c];
+    uint16_t f_60;
+    uint8_t gap_0x62[0x2];
+    uint32_t f_64;
+    int32_t f_68;
+};
+struct S4 {
     uint64_t f_0;
     uint64_t f_8;
     uint32_t f_10;
@@ -43,9 +59,9 @@ struct S3 {
     uint16_t f_60;
     uint8_t gap_0x62[0x2];
     uint32_t f_64;
-    uint32_t f_68;
+    int32_t f_68;
 };
-struct S4 { uint8_t gap_0x0[0x10]; struct S3 *f_10; uint32_t f_18; };
+struct S5 { uint8_t gap_0x0[0x10]; struct S4 *f_10; uint32_t f_18; };
 
 uint64_t sub_180001000();
 uint64_t sub_180001040();
@@ -57,8 +73,8 @@ uint64_t sub_1800010d0();
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 void sub_180001000(struct S1 *a0, int32_t a1) {
     uint8_t v2 = a1 & 0xf;
-    uint16_t v3 = *(uint16_t *)((uint8_t *)a0 + v2 * 0x4 + 0x20);
-    *(uint16_t *)((uint8_t *)a0 + v2 * 0x4 + 0x20) = v3 + 1;
+    uint16_t v3 = a0->f_20[v2].f_0;
+    a0->f_20[v2].f_0 = v3 + 1;
     a0->f_10 += 1;
 }
 -- signature
@@ -75,24 +91,23 @@ fn <unnamed> @ 0x180001000 (size 59)
     store32((load32((rcx + #0x10)) + #0x1), (rcx + #0x10))
     ret #0x0
 -- card
-{"addr":"0x180001000","approxTokens":192,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":59,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"uint32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint8_t gap_0x20[0x40];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    uint32_t f_68;\n};"],"unsupported":0}
+{"addr":"0x180001000","approxTokens":192,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":59,"structureLayouts":[{"elementSize":4,"fields":[{"offset":"0x0","size":2,"type":"uint16_t"}],"minimumSize":2,"name":"S1_e20","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x20","size":4,"type":"struct S1_e20 []"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1_e20 { uint16_t f_0; uint8_t gap_0x2[0x2]; };","struct S1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    struct S1_e20 f_20[1];\n    uint8_t gap_0x24[0x3c];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    int32_t f_68;\n};"],"unsupported":0}
 
 == 0x180001040 -
 -- decompile
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
 int32_t sub_180001040(struct S2 *a0, int32_t a1) {
     while (a0->f_18 < 4) {
-        if (*(uint32_t *)(a0->f_0 + 0x8) == 0) {
+        if (*(uint32_t *)((uint8_t *)a0->f_0 + 0x8) == 0) {
             return a1;
         }
-        uint64_t *v1 = (uint64_t *)a0->f_0;
+        uint64_t *v1 = a0->f_0;
         uint8_t *v2 = (uint8_t *)*v1;
         *v1 = (uintptr_t)(v2 + 0x1);
-        *(uint8_t *)(a0->f_8 + (a0->f_1c + a0->f_18)) = *v2;
-        uint32_t *v5 = (uint32_t *)a0->f_0;
+        a0->f_8[a0->f_1c + a0->f_18] = *v2;
+        uint32_t *v5 = a0->f_0;
         v5[2] += -1;
-        uint8_t *v8 = (uint8_t *)a0;
-        *(uint32_t *)(v8 + 0x18) = *(uint32_t *)(v8 + 0x18) + 1;
+        a0->f_18 += 1;
     }
     return 0;
 }
@@ -119,15 +134,15 @@ fn <unnamed> @ 0x180001040 (size 143)
     store8((load8(v2) & #0xffffffff), (load64((load64((rsp + #0xfffffffffffffff0)) + #0x8)) + ((load32((load64((rsp + #0xfffffffffffffff0)) + #0x1c)) + load32((load64((rsp + #0xfffffffffffffff0)) + #0x18))) & #0xffffffff)))
     v5 = load64(load64((rsp + #0xfffffffffffffff0)))
     store32((load32((v5 + #0x8)) + #0xffffffffffffffff), (v5 + #0x8))
-    v5 = load64((rsp + #0xfffffffffffffff0))
-    store32((load32((v5 + #0x18)) + #0x1), (v5 + #0x18))
+    v6 = load64((rsp + #0xfffffffffffffff0))
+    store32((load32((v6 + #0x18)) + #0x1), (v6 + #0x18))
     br 0x18000104c
   blk5 @ 0x1800010be:
     store32(#0x0, (rsp + #0xfffffffffffffffc))
   blk6 @ 0x1800010c6:
     ret load32((rsp + #0xfffffffffffffffc))
 -- card
-{"addr":"0x180001040","approxTokens":174,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":143,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"uint32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0x4];\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint8_t gap_0x20[0x40];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    uint32_t f_68;\n};"],"unsupported":0}
+{"addr":"0x180001040","approxTokens":174,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":143,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0x4];\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint8_t gap_0x20[0x40];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    int32_t f_68;\n};"],"unsupported":0}
 
 == 0x1800010d0 -
 -- decompile
@@ -135,11 +150,11 @@ fn <unnamed> @ 0x180001040 (size 143)
 int32_t sub_1800010d0(struct S3 *a0, int32_t a1) {
     int32_t v1 = sub_180001040(a0, a1 & 0xffffffff);
     if (v1 == 0 && a0->f_18 != 0) {
-        sub_180001000(a0, *(uint8_t *)(a0->f_8 + a0->f_1c));
+        sub_180001000(a0, a0->f_8[a0->f_1c]);
         a0->f_1c += 1;
         a0->f_18 += -1;
         a0->f_60 = a0->f_60 << 1 | a0->f_14 & 0x1;
-        if ((int32_t)a0->f_68 < 0) {
+        if (a0->f_68 < 0) {
             a0->f_68 = a0->f_1c;
         }
         return a0->f_64;
@@ -176,13 +191,13 @@ fn <unnamed> @ 0x1800010d0 (size 198)
   blk6 @ 0x18000118d:
     ret load32((rsp + #0xfffffffffffffffc))
 -- card
-{"addr":"0x1800010d0","approxTokens":174,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":198,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"uint32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint8_t gap_0x20[0x40];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    uint32_t f_68;\n};"],"unsupported":0}
+{"addr":"0x1800010d0","approxTokens":174,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":198,"structureLayouts":[{"elementSize":4,"fields":[{"offset":"0x0","size":2,"type":"uint16_t"}],"minimumSize":2,"name":"S1_e20","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x20","size":4,"type":"struct S1_e20 []"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1_e20 { uint16_t f_0; uint8_t gap_0x2[0x2]; };","struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    struct S1_e20 f_20[1];\n    uint8_t gap_0x24[0x3c];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    int32_t f_68;\n};"],"unsupported":0}
 
 == 0x1800011a0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
-int32_t sub_1800011a0(struct S4 *a0, int32_t a1) {
-    struct S3 *v1 = a0->f_10;
+int32_t sub_1800011a0(struct S5 *a0, int32_t a1) {
+    struct S4 *v1 = a0->f_10;
     if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
         int32_t v2 = sub_1800010d0(v1, (uint32_t)a1);
         a0->f_18 += v1->f_10;
@@ -213,4 +228,4 @@ fn <unnamed> @ 0x1800011a0 (size 114)
   blk4 @ 0x180001209:
     ret load32((rsp + #0xfffffffffffffffc))
 -- card
-{"addr":"0x1800011a0","approxTokens":180,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":114,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"uint32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"}],"minimumSize":28,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint8_t gap_0x20[0x40];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    uint32_t f_68;\n};","struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint32_t f_18; };"],"unsupported":0}
+{"addr":"0x1800011a0","approxTokens":180,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":114,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":4,"type":"uint32_t"},{"offset":"0x14","size":4,"type":"uint32_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x60","size":2,"type":"uint16_t"},{"offset":"0x64","size":4,"type":"uint32_t"},{"offset":"0x68","size":4,"type":"int32_t"}],"minimumSize":108,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"}],"minimumSize":28,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint32_t f_10;\n    uint32_t f_14;\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint8_t gap_0x20[0x40];\n    uint16_t f_60;\n    uint8_t gap_0x62[0x2];\n    uint32_t f_64;\n    int32_t f_68;\n};","struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint32_t f_18; };"],"unsupported":0}

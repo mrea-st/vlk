@@ -476,8 +476,10 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
     }
 }
 
-/// A recovered structure's field that only ever holds pointers gets a pointer type;
-/// one holding pointers of several types is `void *`.
+/// A recovered structure's field that holds pointers gets a pointer type: one whose
+/// loads the code reads through, passes for a pointer parameter or keeps in pointer
+/// variables, and to which it stores only pointers. One holding pointers of several
+/// types is `void *`.
 pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
     let type_of = |index: u16| {
         types.get(&index).cloned().or_else(|| {
@@ -487,25 +489,51 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
                 .map(|param| param.ty.clone())
         })
     };
+    // The pointers to recovered structures frame slots hold, by slot address.
+    let slots = super::structures::slot_pointers(ir);
+    let pointee = |base: &Expr| match base {
+        Expr::Reg { index, width: 64 } => {
+            type_of(*index).and_then(|ty| ty.pointee_struct().map(str::to_owned))
+        }
+        Expr::Load { addr, width: 8, .. } => slots
+            .get(addr.as_ref())
+            .and_then(|ty| ty.pointee_struct().map(str::to_owned)),
+        _ => None,
+    };
     let field = |addr: &Expr| -> Option<(String, u64)> {
-        let (index, offset) = match addr {
-            Expr::Reg { index, width: 64 } => (*index, 0),
+        let (base, offset) = match addr {
             Expr::Bin {
                 op: BinOp::Add,
                 lhs,
                 rhs,
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, width: 64 }, Expr::Const(offset)) => (*index, *offset),
-                _ => return None,
+                (base, Expr::Const(offset)) => (base, *offset),
+                _ => (addr, 0),
             },
-            _ => return None,
+            _ => (addr, 0),
         };
-        let Some(ty) = type_of(index) else {
-            return None;
-        };
-        ty.pointee_struct().map(|name| (name.to_owned(), offset))
+        pointee(base).map(|name| (name, offset))
     };
     let mut held: FxHashMap<(String, u64), Option<Vec<CType>>> = FxHashMap::default();
+    // The registers that only ever hold a field's whole value.
+    let mut loaded: FxHashMap<u16, Option<(String, u64)>> = FxHashMap::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt::Assign { dest, value, .. } = stmt {
+            let key = match value {
+                Expr::Load { addr, width: 8, .. } if dest.width == 64 => field(addr),
+                _ => None,
+            };
+            let entry = loaded.entry(dest.index).or_insert_with(|| key.clone());
+            if *entry != key {
+                *entry = None;
+            }
+        }
+    }
+    let field_value = |term: &Expr| match term {
+        Expr::Load { addr, width: 8, .. } => field(addr),
+        Expr::Reg { index, width: 64 } => loaded.get(index).cloned().flatten(),
+        _ => None,
+    };
     let mut note = |key: (String, u64), ty: Option<CType>| {
         let entry = held.entry(key).or_insert_with(|| Some(Vec::new()));
         match (entry.as_mut(), ty) {
@@ -513,35 +541,29 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
             _ => *entry = None,
         }
     };
-    let mut loads: FxHashMap<(String, u64), usize> = FxHashMap::default();
-    let mut whole: FxHashMap<(String, u64), usize> = FxHashMap::default();
-    fn count_loads(
-        expr: &Expr,
-        field: &dyn Fn(&Expr) -> Option<(String, u64)>,
-        loads: &mut FxHashMap<(String, u64), usize>,
-    ) {
-        if let Expr::Load { addr, .. } = expr
-            && let Some(key) = field(addr)
-        {
-            *loads.entry(key).or_default() += 1;
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            count_loads(child, field, loads);
-        }
-    }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for value in stmt.operands() {
-            count_loads(value, &field, &mut loads);
+            field_reads(value, &field_value, &mut note);
         }
         match stmt {
             Stmt::Store {
                 addr, value, width, ..
             } => {
+                if let Some((key, ty)) = read_through(addr, *width, &field_value) {
+                    note(key, Some(ty));
+                }
                 if let Some(key) = field(addr) {
                     match (width, value) {
                         (8, Expr::Reg { index, width: 64 }) => note(key, type_of(*index)),
                         // A null pointer is any pointer.
                         (8, Expr::Const(0)) => {}
+                        // A pointer stepped from the field's own value.
+                        (8, value)
+                            if stepped(value, &|load| field(load).as_ref() == Some(&key)) => {}
+                        (8, value) => match stepped_pointer(value, &type_of) {
+                            Some(ty) => note(key, Some(ty)),
+                            None => note(key, None),
+                        },
                         _ => note(key, None),
                     }
                 }
@@ -550,9 +572,26 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
                 if let Expr::Load { addr, width: 8, .. } = value
                     && dest.width == 64
                     && let Some(key) = field(addr)
+                    && let Some(ty) = type_of(dest.index).filter(CType::is_pointer)
                 {
-                    note(key.clone(), type_of(dest.index));
-                    *whole.entry(key).or_default() += 1;
+                    note(key, Some(ty));
+                }
+            }
+            Stmt::Call {
+                target: Some(target),
+                args: Some(args),
+                ..
+            } => {
+                let Some(signature) = ir.callee_signatures.get(target) else {
+                    continue;
+                };
+                for (arg, (_, ty)) in args.iter().zip(&signature.params) {
+                    if let Expr::Load { addr, width: 8, .. } = arg
+                        && ty.is_pointer()
+                        && let Some(key) = field(addr)
+                    {
+                        note(key, Some(ty.clone()));
+                    }
                 }
             }
             Stmt::Machine { inputs, .. } => {
@@ -563,11 +602,6 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
             _ => {}
         }
     }
-    for (key, count) in loads {
-        if whole.get(&key).copied().unwrap_or(0) < count {
-            note(key, None);
-        }
-    }
     for structure in &mut ir.structures {
         // A field sharing its cell with others is a member of a union.
         let shared: FxHashSet<u64> = vlk_types::types::unions::cells(&structure.fields)
@@ -576,21 +610,110 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
             .flat_map(|(_, _, fields)| fields.into_iter().map(|(offset, _)| offset))
             .collect();
         for (offset, ty) in &mut structure.fields {
+            let key = (structure.name.clone(), *offset);
             if ty.integer().map(|(bits, _)| bits) != Some(64) || shared.contains(offset) {
                 continue;
             }
-            let Some(Some(seen)) = held.get(&(structure.name.clone(), *offset)) else {
+            let Some(Some(seen)) = held.get(&key) else {
                 continue;
             };
-            let Some(first) = seen.first() else {
-                continue;
-            };
-            *ty = if seen.iter().all(|other| other == first) {
-                first.clone()
-            } else {
-                CType::pointer_to(CType::Void)
+            // Where some say only that it is a pointer, the others say to what.
+            let specific: Vec<&CType> = seen
+                .iter()
+                .filter(|seen| !vlk_prototypes::prototypes::void_pointer(seen))
+                .collect();
+            *ty = match specific.split_first() {
+                Some((first, rest)) if rest.iter().all(|other| other == first) => (*first).clone(),
+                Some(_) => CType::pointer_to(CType::Void),
+                None if seen.is_empty() => continue,
+                None => CType::pointer_to(CType::Void),
             };
         }
+    }
+}
+
+/// Notes the fields whose value `expr` reads through: the pointer to an access of the
+/// width read at it, or at an index of that width, or to bytes.
+fn field_reads(
+    expr: &Expr,
+    field: &dyn Fn(&Expr) -> Option<(String, u64)>,
+    note: &mut dyn FnMut((String, u64), Option<CType>),
+) {
+    if let Expr::Load { addr, width, .. } = expr
+        && let Some((key, ty)) = read_through(addr, *width, field)
+    {
+        note(key, Some(ty));
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        field_reads(child, field, note);
+    }
+}
+
+/// The field whose value `addr` indexes `width` bytes wide, and the pointer type that
+/// makes the field: the value plus an index scaled by the width, or any index for a
+/// byte. `field` gives the field a term holds the value of.
+fn read_through(
+    addr: &Expr,
+    width: u8,
+    field: &dyn Fn(&Expr) -> Option<(String, u64)>,
+) -> Option<((String, u64), CType)> {
+    let mut terms = Vec::new();
+    vlk_ir::ir::visit::sum_terms(addr, false, &mut terms);
+    let mut found = None;
+    let mut rest = Vec::new();
+    for (term, negative) in &terms {
+        match field(term) {
+            Some(key) if !negative => {
+                if found.replace(key).is_some() {
+                    return None;
+                }
+            }
+            _ => rest.push(*term),
+        }
+    }
+    let key = found?;
+    let element = u64::from(width);
+    // A value read at its start may point at the first field of a structure.
+    let fits = !rest.is_empty() && rest.iter().all(|term| match term {
+        _ if width == 1 => !matches!(term, Expr::Const(_)),
+        Expr::Bin {
+            op: BinOp::Mul,
+            rhs,
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(scale) if scale.is_multiple_of(element)),
+        Expr::Bin {
+            op: BinOp::Shl,
+            rhs,
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(shift) if *shift < 32 && (1u64 << shift).is_multiple_of(element)),
+        _ => false,
+    });
+    fits.then(|| (key, CType::pointer_to(CType::int(width, false))))
+}
+
+/// Whether `value` is the value one of `loads` reads, stepped by a constant.
+fn stepped(value: &Expr, loads: &dyn Fn(&Expr) -> bool) -> bool {
+    match value {
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped(lhs, loads),
+        Expr::Load { addr, width: 8, .. } => loads(addr),
+        _ => false,
+    }
+}
+
+/// The type of the pointer variable `value` steps by a constant.
+fn stepped_pointer(value: &Expr, type_of: &dyn Fn(u16) -> Option<CType>) -> Option<CType> {
+    match value {
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => stepped_pointer(lhs, type_of),
+        Expr::Reg { index, width: 64 } => type_of(*index).filter(CType::is_pointer),
+        _ => None,
     }
 }
 

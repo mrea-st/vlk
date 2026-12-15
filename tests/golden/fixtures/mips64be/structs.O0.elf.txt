@@ -33,7 +33,7 @@ fn rect_area @ 0x20210 (size 80)
     v1 = a0
     ret sext32(((load32((v1 + #0x8))s - load32(v1)s) * ((load32((v1 + #0xc))s & #0xffffffff) - load32((v1 + #0x4))s)))
 -- card
-{"addr":"0x20210","approxTokens":216,"blocks":1,"hardReasons":[],"name":"rect_area","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"int32_t"},{"offset":"0x4","size":4,"type":"int32_t"},{"offset":"0x8","size":4,"type":"int32_t"},{"offset":"0xc","size":4,"type":"int32_t"}],"minimumSize":16,"name":"rect_area_s1","sourceFields":null,"sourceSize":null}],"structures":["struct rect_area_s1 { int32_t f_0; int32_t f_4; int32_t f_8; int32_t f_c; };"],"unsupported":0}
+{"addr":"0x20210","approxTokens":216,"blocks":1,"hardReasons":[],"name":"rect_area","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"int32_t"},{"offset":"0x4","size":4,"type":"int32_t"},{"offset":"0x8","size":4,"type":"int32_t"},{"offset":"0xc","size":4,"type":"int32_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { int32_t f_0; int32_t f_4; int32_t f_8; int32_t f_c; };"],"unsupported":0}
 
 == 0x20260 record_total
 -- decompile

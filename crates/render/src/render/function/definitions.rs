@@ -17,22 +17,40 @@ pub(super) fn drop_unused_structures(
     out
 }
 
-/// A structure's definition: on one line when short, else a member a line.
-pub fn structure_definition(structure: &vlk_types::types::Structure) -> String {
+/// A structure's definition: on one line when short, else a member a line. An array
+/// inside it holds the one element accesses show, and the bytes after it up to the next
+/// member are a gap; one last in a structure of no known size is a flexible array
+/// member. `known` holds the structures of the elements of its arrays.
+pub fn structure_definition(
+    structure: &vlk_types::types::Structure,
+    known: &[vlk_types::types::Structure],
+) -> String {
     let mut members = Vec::new();
     let mut end = 0;
-    for (offset, size, fields) in vlk_types::types::unions::cells(&structure.fields) {
+    let cells = vlk_types::types::unions::cells(&structure.fields);
+    for (at, (offset, size, fields)) in cells.iter().enumerate() {
+        let (offset, size) = (*offset, *size);
         if offset > end {
             members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", offset - end));
         }
         let name = format!("f_{offset:x}");
         match fields.as_slice() {
+            [(_, CType::Array(element))] => {
+                if cells.get(at + 1).is_some() || structure.size.is_some() {
+                    members.push(format!("{};", declaration(element, &format!("{name}[1]"))));
+                    end = offset.saturating_add(element_size(element, known).unwrap_or(1));
+                } else {
+                    members.push(format!("{};", declaration(element, &format!("{name}[]"))));
+                    end = offset;
+                }
+                continue;
+            }
             [(_, ty)] => members.push(format!("{};", declaration(ty, &name))),
             _ => members.push(format!(
                 "union {{ {} }} {name};",
                 vlk_types::types::unions::members(
                     u8::try_from(size).unwrap_or(8),
-                    &union_views(offset, &fields)
+                    &union_views(offset, fields)
                 )
                 .join(" ")
             )),
@@ -45,6 +63,21 @@ pub fn structure_definition(structure: &vlk_types::types::Structure) -> String {
         members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", size - end));
     }
     defined(&format!("struct {}", structure.name), &members)
+}
+
+/// The size of an element of an array inside a recovered structure.
+pub fn element_size(element: &CType, known: &[vlk_types::types::Structure]) -> Option<u64> {
+    match element {
+        CType::Named(name) => {
+            let name = name.strip_prefix("struct ")?;
+            known
+                .iter()
+                .find(|structure| structure.name == name)
+                .and_then(|structure| structure.size)
+        }
+        CType::Pointer(_) => Some(8),
+        other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
+    }
 }
 
 /// The accesses a structure's cell at `start` shares: each field's offset

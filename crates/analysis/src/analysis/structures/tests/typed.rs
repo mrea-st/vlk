@@ -590,7 +590,9 @@ int main(void) {
 }
 
 #[test]
-fn conflicting_outer_widths_with_an_indirect_access_stay_as_casts() {
+fn a_pointer_read_through_a_field_leaves_the_outer_layout_alone() {
+    // a0->f_10 read at two widths, and a0->f_0->f_8: the inner access goes through
+    // another pointer, so the outer cell at 16 stays a union.
     let nested = load(at(7, 0), 8, false);
     let mut ir = pointer_function(vec![
         assign(VARIABLE_BASE, load(at(7, 16), 8, false)),
@@ -602,9 +604,12 @@ fn conflicting_outer_widths_with_an_indirect_access_stay_as_casts() {
     ]);
     recover(&mut ir);
     let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(ir.structures.is_empty(), "{code}");
-    assert!(code.contains("*(uint64_t *)(a0 + 0x4)"), "{code}");
-    assert!(code.contains("a0[4]"), "{code}");
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![(0, CType::U64), (16, CType::U32), (16, CType::U64)],
+        "{code}"
+    );
+    assert!(code.contains("a0->f_10.as_"), "{code}");
 }
 
 #[test]
@@ -804,4 +809,145 @@ fn adjusted_pointers_with_other_machine_memory_accesses_keep_casts() {
     recover(&mut ir);
     assert!(ir.structures.is_empty());
     assert_eq!(format!("{:?}", ir.blocks), format!("{before:?}"));
+}
+
+fn indexed(base: u16, index: u16, scale: u64, offset: u64) -> Expr {
+    element(Expr::reg(base, 64), Expr::reg(index, 64), scale, offset)
+}
+
+#[test]
+fn arrays_inside_a_structure_are_indexed_members() {
+    // s->count += 1; s->tree[i].freq += 1; s->tree[i].len = 7; s->depth[i] = 3;
+    // return s->depth[i + 1].
+    let field = |address: Expr, width: u8, value: Expr| Stmt::Store {
+        addr: address,
+        value,
+        width,
+        at: None,
+    };
+    let mut ir = pointer_function(vec![
+        field(
+            at(7, 0x10),
+            8,
+            Expr::bin(BinOp::Add, load(at(7, 0x10), 8, false), Expr::Const(1)),
+        ),
+        field(
+            indexed(7, 6, 4, 0x18),
+            2,
+            Expr::bin(
+                BinOp::Add,
+                load(indexed(7, 6, 4, 0x18), 2, false),
+                Expr::Const(1),
+            ),
+        ),
+        field(indexed(7, 6, 4, 0x1a), 2, Expr::Const(7)),
+        field(indexed(7, 6, 2, 0x98), 2, Expr::Const(3)),
+        Stmt::Ret {
+            value: load(indexed(7, 6, 2, 0x9a), 2, false),
+            at: None,
+        },
+    ]);
+    ir.params.push(Param {
+        index: 6,
+        name: "i".into(),
+        ty: CType::U64,
+    });
+    ir.name = Some("tree_member".into());
+    ir.ret_type = CType::U64;
+    recover(&mut ir);
+    let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("a0->f_10 += 1;"), "{text}");
+    assert!(text.contains("a0->f_18[i].f_0 += 1;"), "{text}");
+    assert!(text.contains("a0->f_18[i].f_2 = 7;"), "{text}");
+    assert!(text.contains("a0->f_98[i] = 3;"), "{text}");
+    assert!(text.contains("a0->f_98[i + 1]"), "{text}");
+    assert!(
+        text.contains("struct tree_member_a0_e18 f_18[1];"),
+        "{text}"
+    );
+    assert!(text.contains("uint16_t f_98[];"), "{text}");
+    compile_and_run(
+        "tree_member",
+        &text,
+        r#"
+int main(void) {
+    _Static_assert(offsetof(struct tree_member_a0, f_18) == 0x18, "offset");
+    _Static_assert(offsetof(struct tree_member_a0, f_98) == 0x98, "offset");
+    _Static_assert(sizeof(struct tree_member_a0_e18) == 4, "size");
+    static struct { struct tree_member_a0 s; uint16_t more[8]; } value;
+    value.s.f_18[0].f_0 = 40;
+    value.s.f_98[1] = 9;
+    if (tree_member(&value.s, 0) != 9) return 1;
+    if (value.s.f_10 != 1 || value.s.f_18[0].f_0 != 41 || value.s.f_18[0].f_2 != 7) return 2;
+    return value.s.f_98[0] != 3;
+}
+"#,
+    );
+}
+
+#[test]
+fn a_field_read_through_is_a_pointer_and_one_read_signed_is_signed() {
+    // char *text = s->text; int n = s->count; if (n < 0) return 0; return text[n].
+    let (text, count) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let mut ir = pointer_function(vec![
+        assign(text, load(at(7, 8), 8, false)),
+        Stmt::Assign {
+            dest: RegRef {
+                index: count,
+                width: 32,
+            },
+            value: load(at(7, 0x14), 4, false),
+            at: None,
+        },
+        Stmt::Brif {
+            cond: vlk_ir::ir::Cond::Lt,
+            lhs: Expr::reg(count, 32),
+            rhs: Expr::Const(0),
+            target: 1,
+            at: None,
+        },
+        Stmt::Ret {
+            value: load(
+                Expr::bin(
+                    BinOp::Add,
+                    Expr::reg(text, 64),
+                    Expr::SignExtend {
+                        value: Box::new(Expr::reg(count, 32)),
+                        width: 4,
+                    },
+                ),
+                1,
+                false,
+            ),
+            at: None,
+        },
+    ]);
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 1,
+        stmts: vec![Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        }],
+    });
+    ir.name = Some("read_through".into());
+    ir.ret_type = CType::U64;
+    recover(&mut ir);
+    let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(code.contains("uint8_t *f_8;"), "{code}");
+    assert!(code.contains("int32_t f_14;"), "{code}");
+    compile_and_run(
+        "read_through",
+        &code,
+        r#"
+int main(void) {
+    static uint8_t bytes[] = {5, 6, 7};
+    struct read_through_a0 value = {0};
+    value.f_8 = bytes;
+    value.f_14 = 2;
+    if (read_through(&value) != 7) return 1;
+    value.f_14 = -1;
+    return read_through(&value) != 0;
+}
+"#,
+    );
 }

@@ -18,11 +18,11 @@ struct S1 {
     uint8_t gap_0x66[0x2];
     int32_t f_68;
     uint8_t gap_0x6c[0x4];
-    uint64_t f_70;
+    int64_t f_70;
 };
 struct S2 {
     struct state_fill_s1 *f_0;
-    uint64_t f_8;
+    uint8_t *f_8;
     uint8_t gap_0x10[0x8];
     int32_t f_18;
     int32_t f_1c;
@@ -32,7 +32,7 @@ struct S2 {
     uint8_t gap_0x66[0x2];
     int32_t f_68;
     uint8_t gap_0x6c[0x4];
-    uint64_t f_70;
+    int64_t f_70;
 };
 struct S3 {
     uint64_t f_0;
@@ -46,10 +46,10 @@ struct S3 {
     uint8_t gap_0x66[0x2];
     int32_t f_68;
     uint8_t gap_0x6c[0x4];
-    uint64_t f_70;
+    int64_t f_70;
 };
 struct S4 { uint8_t gap_0x0[0x10]; struct S3 *f_10; uint64_t f_18; };
-struct state_fill_s1 { uint64_t f_0; int32_t f_8; };
+struct state_fill_s1 { uint8_t *f_0; int32_t f_8; };
 
 uint64_t state_fill();
 uint64_t state_step();
@@ -76,7 +76,7 @@ fn state_tally @ 0x20210 (size 40)
     store64((load64((a0 + #0x10)) + #0x1), (a0 + #0x10))
     ret #0x0
 -- card
-{"accesses":["a0 +0x10:uint64_t"],"addr":"0x20210","approxTokens":156,"blocks":1,"hardReasons":[],"name":"state_tally","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"uint64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint64_t f_10;\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    uint64_t f_70;\n};"],"unsupported":0}
+{"accesses":["a0 +0x10:uint64_t"],"addr":"0x20210","approxTokens":156,"blocks":1,"hardReasons":[],"name":"state_tally","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"int64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint64_t f_10;\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    int64_t f_70;\n};"],"unsupported":0}
 
 == 0x20238 state_fill
 -- decompile
@@ -89,10 +89,10 @@ int32_t state_fill(struct S2 *a0, int32_t a1) {
     struct state_fill_s1 *v4 = a0->f_0;
     uint32_t v5 = v4->f_8;
     while (v5 != 0) {
-        uint8_t *v6 = (uint8_t *)v4->f_0;
-        v4->f_0 = (uintptr_t)(v6 + 0x1);
+        uint8_t *v6 = v4->f_0;
+        v4->f_0 = v6 + 0x1;
         int32_t v8 = a0->f_20 + v1;
-        *(uint8_t *)(a0->f_8 + (v8 & 0xffffffff)) = *v6;
+        a0->f_8[v8 & 0xffffffff] = *v6;
         v4 = a0->f_0;
         v5 = (uint32_t)v4->f_8 - 1;
         v4->f_8 = v5;
@@ -134,7 +134,7 @@ fn state_fill @ 0x20238 (size 124)
   blk5 @ 0x202ac:
     ret sext32(a1)
 -- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint64_t, +0x1c:uint32_t, +0x20:uint32_t"],"addr":"0x20238","approxTokens":240,"blocks":6,"hardReasons":[],"name":"state_fill","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"int32_t"}],"minimumSize":12,"name":"state_fill_s1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"uint64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct state_fill_s1 { uint64_t f_0; int32_t f_8; };","struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0x8];\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    uint64_t f_70;\n};"],"unsupported":0}
+{"accesses":["a0 +0x0:uint64_t, +0x8:uint64_t, +0x1c:uint32_t, +0x20:uint32_t"],"addr":"0x20238","approxTokens":240,"blocks":6,"hardReasons":[],"name":"state_fill","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"int32_t"}],"minimumSize":12,"name":"state_fill_s1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"int64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct state_fill_s1 { uint64_t f_0; int32_t f_8; };","struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0x8];\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    int64_t f_70;\n};"],"unsupported":0}
 
 == 0x202b8 state_step
 -- decompile
@@ -152,7 +152,7 @@ int32_t state_step(struct S3 *a0, int64_t a1) {
     a0->f_1c -= 1;
     uint16_t v10 = a0->f_64;
     a0->f_64 = a0->f_18 & 0x1 | v10 << 1;
-    if ((int64_t)a0->f_70 < 0) {
+    if (a0->f_70 < 0) {
         a0->f_70 = v7 & 0xffffffff;
     }
     int32_t v11 = a0->f_68;
@@ -187,7 +187,7 @@ fn state_step @ 0x202b8 (size 176)
   blk5 @ 0x20350:
     ret sext32(v3)
 -- card
-{"accesses":["a0 +0x8:uint64_t, +0x18:uint32_t, +0x1c:uint32_t, +0x20:uint32_t, +0x64:uint16_t, +0x68:uint32_t, +0x70:uint64_t"],"addr":"0x202b8","approxTokens":240,"blocks":6,"hardReasons":[],"name":"state_step","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":176,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"uint64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint64_t f_10;\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    uint64_t f_70;\n};"],"unsupported":0}
+{"accesses":["a0 +0x8:uint64_t, +0x18:uint32_t, +0x1c:uint32_t, +0x20:uint32_t, +0x64:uint16_t, +0x68:uint32_t, +0x70:uint64_t"],"addr":"0x202b8","approxTokens":240,"blocks":6,"hardReasons":[],"name":"state_step","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":176,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"int64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint64_t f_10;\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    int64_t f_70;\n};"],"unsupported":0}
 
 == 0x20368 stream_run
 -- decompile
@@ -220,4 +220,4 @@ fn stream_run @ 0x20368 (size 120)
   blk3 @ 0x203c4:
     ret sext32(v2)
 -- card
-{"accesses":["a0 +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x20368","approxTokens":240,"blocks":4,"hardReasons":[],"name":"stream_run","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"uint64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":8,"type":"uint64_t"}],"minimumSize":32,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint64_t f_10;\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    uint64_t f_70;\n};","struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };"],"unsupported":0}
+{"accesses":["a0 +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x20368","approxTokens":240,"blocks":4,"hardReasons":[],"name":"stream_run","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"int32_t"},{"offset":"0x1c","size":4,"type":"int32_t"},{"offset":"0x20","size":4,"type":"int32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"int32_t"},{"offset":"0x70","size":8,"type":"int64_t"}],"minimumSize":120,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":8,"type":"uint64_t"}],"minimumSize":32,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint64_t f_10;\n    int32_t f_18;\n    int32_t f_1c;\n    int32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    int32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    int64_t f_70;\n};","struct S2 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };"],"unsupported":0}
