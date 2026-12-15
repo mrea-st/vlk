@@ -62,5 +62,11 @@ int named_parameters(int count, const void *buffer);
                 generator.verify_target("clang", target, [str(source)], type_library)
 
 
+class DefaultOutput(unittest.TestCase):
+    def test_every_platform_writes_its_data_file(self):
+        for platform in ["macos", "windows", "linux"]:
+            self.assertTrue(generator.default_output(platform).is_file(), platform)
+
+
 if __name__ == "__main__":
     unittest.main()

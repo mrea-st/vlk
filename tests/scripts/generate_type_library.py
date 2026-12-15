@@ -534,13 +534,18 @@ def header_guids(clang, target, headers):
         return guid_constants(nodes), dependencies
 
 
+def default_output(platform):
+    return Path(__file__).resolve().parents[2] / "crates/prototypes/src/prototypes" / f"{platform}.json"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=["macos", "windows", "linux"], default="macos")
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--clang", default="clang")
-    parser.add_argument("--output", type=Path, default=Path("src/prototypes/macos.json"))
+    parser.add_argument("--output", type=Path, help="default: the platform's data file of the prototypes crate")
     args = parser.parse_args()
+    args.output = args.output or default_output(args.platform)
     if args.platform != "macos":
         generate_platform(args)
         return
@@ -788,8 +793,7 @@ def generate_platform(args):
             left = default_declarations(args.clang, target, headers, data["functions"])
             print(target, "declared as with the default feature macros:", sorted(functions),
                   "otherwise:", sorted(left))
-    output = args.output if args.output != Path("src/prototypes/macos.json") else Path(f"src/prototypes/{args.platform}.json")
-    write_targets(output, result)
+    write_targets(args.output, result)
 
 
 if __name__ == "__main__":
