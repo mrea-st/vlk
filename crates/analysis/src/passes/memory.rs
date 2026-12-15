@@ -7,7 +7,9 @@ use vlk_ir::ir::memory::{
     CallReach, FrameBases, argument_words, call_reach, frame_loads, frame_offset, sp_offset,
     statement_frame_bases,
 };
-pub use vlk_ir::ir::memory::{disjoint, loads_avoid, memory_ordering_barrier, split_offset};
+pub use vlk_ir::ir::memory::{
+    disjoint, frame_addresses_escape, loads_avoid, memory_ordering_barrier, split_offset,
+};
 
 mod frame_values;
 
@@ -320,38 +322,6 @@ pub(crate) fn crosses_atomic(value: &Expr, sp: u16, private_frame: bool) -> bool
 /// computed with, rather than only loaded and stored through.
 pub fn frame_address_escapes(ir: &FunctionIr, sp: u16) -> bool {
     frame_addresses_escape(&ir.blocks, sp)
-}
-
-pub fn frame_addresses_escape(blocks: &[vlk_ir::ir::Block], sp: u16) -> bool {
-    fn escapes(expr: &Expr, sp: u16) -> bool {
-        match expr {
-            Expr::Reg { index, .. } => *index == sp,
-            Expr::Load { addr, .. } => {
-                let (base, _) = split_offset(addr);
-                if matches!(base, Expr::Reg { index, .. } if *index == sp) {
-                    false
-                } else {
-                    escapes(addr, sp)
-                }
-            }
-            other => vlk_ir::ir::visit::children(other)
-                .into_iter()
-                .any(|child| escapes(child, sp)),
-        }
-    }
-    blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| match stmt {
-            Stmt::Assign { dest, .. } if dest.index == sp => false,
-            Stmt::Store { addr, value, .. } => {
-                let (base, _) = split_offset(addr);
-                escapes(value, sp)
-                    || (!matches!(base, Expr::Reg { index, .. } if *index == sp)
-                        && escapes(addr, sp))
-            }
-            other => other.operands().into_iter().any(|value| escapes(value, sp)),
-        })
 }
 
 fn forward_comparison(

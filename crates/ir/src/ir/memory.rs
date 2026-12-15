@@ -488,6 +488,40 @@ pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<Fr
     entries.into_iter().collect()
 }
 
+/// Whether an address in the frame is used as a value: stored, passed, or
+/// computed with, rather than only loaded and stored through.
+pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
+    fn escapes(expr: &Expr, sp: u16) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => *index == sp,
+            Expr::Load { addr, .. } => {
+                let (base, _) = split_offset(addr);
+                if matches!(base, Expr::Reg { index, .. } if *index == sp) {
+                    false
+                } else {
+                    escapes(addr, sp)
+                }
+            }
+            other => super::visit::children(other)
+                .into_iter()
+                .any(|child| escapes(child, sp)),
+        }
+    }
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| match stmt {
+            Stmt::Assign { dest, .. } if dest.index == sp => false,
+            Stmt::Store { addr, value, .. } => {
+                let (base, _) = split_offset(addr);
+                escapes(value, sp)
+                    || (!matches!(base, Expr::Reg { index, .. } if *index == sp)
+                        && escapes(addr, sp))
+            }
+            other => other.operands().into_iter().any(|value| escapes(value, sp)),
+        })
+}
+
 /// Whether no statement lets a frame address escape, where [`frame_addresses`] follows
 /// the function: the frame bases are its only frame addresses, and no callee is handed one.
 pub fn frame_kept(blocks: &[Block], sp: u16) -> bool {

@@ -283,7 +283,7 @@ pub fn check(application: &Application, rlimit: u64, bounded_rlimit: u64) -> Ver
 /// as a value, or uses them only as frame bases and lets none escape.
 #[must_use]
 pub fn private_frame(blocks: &[Block], sp: u16) -> Option<u16> {
-    (!vlk_analysis::passes::memory::frame_addresses_escape(blocks, sp)
+    (!vlk_ir::ir::memory::frame_addresses_escape(blocks, sp)
         || vlk_ir::ir::memory::frame_kept(blocks, sp))
     .then_some(sp)
 }

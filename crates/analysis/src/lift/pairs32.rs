@@ -8,7 +8,7 @@ use vlk_loader::loader::{Image, NameSource};
 use vlk_program::program::Program;
 use vlk_types::types::{CType, Precision};
 
-pub const PARAMETER_BASE: u16 = vlk_ir::ir::TEMP_BASE + 0x60;
+pub use vlk_ir::ir::PARAMETER_BASE;
 
 pub(crate) const TEMPORARIES: [u16; 4] = [
     vlk_ir::ir::TEMP_BASE + 0x50,
