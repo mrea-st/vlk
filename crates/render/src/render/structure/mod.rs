@@ -273,7 +273,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
     // second of them can never win. A setting seen before gives the same
     // nodes; otherwise a hash of the nodes finds an earlier structuring to
     // build again and compare, so that a large function is not kept once
-    // per setting. The first is hashed only once another one is built.
+    // per setting.
     let hash = |candidate: &[Node]| {
         use std::hash::{Hash, Hasher};
         let mut hasher = rustc_hash::FxHasher::default();
@@ -281,7 +281,7 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
         hasher.finish()
     };
     let mut seen = vec![first.clone()];
-    let mut tried: Vec<(Option<u64>, dominance::Setting)> = vec![(None, first)];
+    let mut tried = vec![(hash(&nodes), first)];
     let mut untried = |graph: &mut dominance::Graph<'_>,
                        absorb: dominance::Absorb,
                        switch_cases: bool,
@@ -293,16 +293,14 @@ fn by_dominance(ir: &FunctionIr) -> Option<Vec<Node>> {
         seen.push(setting.clone());
         let candidate = graph.structure_with(&setting)?;
         let candidate_hash = hash(&candidate);
-        for (earlier_hash, earlier) in &mut tried {
-            let earlier_hash = *earlier_hash
-                .get_or_insert_with(|| hash(&graph.structure_with(earlier).expect("built before")));
-            if earlier_hash == candidate_hash
+        for (earlier_hash, earlier) in &tried {
+            if *earlier_hash == candidate_hash
                 && graph.structure_with(earlier).as_ref() == Some(&candidate)
             {
                 return None;
             }
         }
-        tried.push((Some(candidate_hash), setting));
+        tried.push((candidate_hash, setting));
         Some(candidate)
     };
     cleanup_structure(&mut nodes, entries.clone(), ir);
