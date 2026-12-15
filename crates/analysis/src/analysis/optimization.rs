@@ -98,6 +98,11 @@ fn prepare_frame(
         });
         passes::frame_slots::settle_i386(ir);
     } else if ir.isa == vlk_base::target::Isa::Arm32 {
+        // The arguments past the registers are read from the stack as the
+        // call finds it, before the stack adjustments are dropped.
+        passes::checked("ssa::count_variadic_arguments", ir, |ir| {
+            crate::ssa::count_variadic_arguments(ir, image)
+        });
         passes::frame_slots::settle(ir);
     }
 }

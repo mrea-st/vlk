@@ -269,6 +269,25 @@ impl Convention {
         )
     }
 
+    /// Whether a floating-point argument past the named ones of a variadic call takes the
+    /// next integer register or stack slot, as the bits of its value or, on Windows x64 and
+    /// PowerPC ELF v2, beside a copy in a float register. System V x86-64, `AArch64` and
+    /// 32-bit PowerPC pass it in a float register instead.
+    #[must_use]
+    pub fn unnamed_floats_take_integer_places(self) -> bool {
+        matches!(
+            self,
+            Self::Cdecl
+                | Self::Aapcs32
+                | Self::O32
+                | Self::Ilp32
+                | Self::Lp64
+                | Self::N64
+                | Self::Win64
+                | Self::Elfv2
+        )
+    }
+
     /// How many leading arguments travel in registers whatever their types. A 64-bit argument
     /// split in two takes a pair, which some conventions align by skipping a register after an
     /// odd count, so the first `n` arguments take at most `2n` registers.

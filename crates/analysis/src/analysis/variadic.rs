@@ -461,39 +461,34 @@ pub(crate) fn further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: C
         .map_or(0, |first| first as u8)
 }
 
-/// A 64-bit value or a double takes two words from an even position; the word skipped
-/// to get there is left unset.
-/// The argument registers and stack words a call with `format` passes, and the words
-/// left unset before a value that takes two.
-pub fn argument_words(convention: Convention, format: &str, named: usize) -> (usize, Vec<usize>) {
-    match convention {
-        Convention::N64 => (
-            named + vlk_prototypes::prototypes::all_conversion_types(format, false).len(),
-            Vec::new(),
-        ),
-        _ => o32_argument_words(format, named),
-    }
-}
-
-pub fn o32_argument_words(format: &str, named: usize) -> (usize, Vec<usize>) {
+/// The argument registers and stack words a call with `format` passes under
+/// a MIPS convention, past `named` named ones, and the words left unset
+/// before a value that takes two, which starts at an even word. Unnamed
+/// floating-point values take integer words too. `None` where a conversion
+/// of the format is unknown.
+pub fn argument_words(
+    convention: Convention,
+    format: &str,
+    named: usize,
+) -> Option<(usize, Vec<usize>)> {
+    let isa = if convention == Convention::N64 {
+        vlk_base::target::Isa::Mips64
+    } else {
+        vlk_base::target::Isa::Mips32
+    };
+    let model = vlk_arch::arch::DataModel::of(isa, vlk_base::target::Format::Elf);
+    let word = usize::from(model.pointer);
     let mut words = named;
     let mut skipped = Vec::new();
-    for ty in vlk_prototypes::prototypes::all_conversion_types(format, false) {
-        // A long is one word here; a long long and every float, which is
-        // passed as a double, are two.
-        let wide = matches!(&ty, vlk_types::types::CType::Named(name)
-            if name.contains("long long") || name.contains("double") || name.contains("float"));
-        if wide {
-            if words % 2 == 1 {
-                skipped.push(words);
-                words += 1;
-            }
-            words += 2;
-        } else {
+    for conversion in vlk_prototypes::prototypes::conversions(format, false)? {
+        let taken = usize::from(conversion.width.bytes(model)).div_ceil(word);
+        if taken == 2 && words % 2 == 1 {
+            skipped.push(words);
             words += 1;
         }
+        words += taken;
     }
-    (words, skipped)
+    Some((words, skipped))
 }
 
 fn slot(addr: &Expr, sp: u16) -> Option<u64> {

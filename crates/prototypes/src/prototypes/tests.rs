@@ -136,56 +136,231 @@ fn known_layouts_name_their_members() {
     assert!(layout("stat").is_none());
 }
 
-#[test]
-fn stack_format_types_include_floating_point_values() {
-    assert_eq!(
-        super::all_conversion_types("%d %f %Lf %lld", false),
-        ["int", "double", "long double", "long long"].map(|name| CType::Named(name.into()))
-    );
-    assert_eq!(
-        conversion_types("%d %f %Lf", false),
-        [CType::Named("int".into())]
-    );
+fn names(format: &str, scans: bool) -> Vec<String> {
+    super::conversions(format, scans)
+        .expect("known conversions")
+        .iter()
+        .map(|conversion| conversion.ty.to_string())
+        .collect()
 }
 
-#[test]
-fn conversions_count_the_variadic_arguments() {
-    let count = |format: &str| conversion_types(format, false).len();
-    assert_eq!(count("missing key %d among %d"), 2);
-    assert_eq!(count("  %s=%d\n"), 2);
-    assert_eq!(count("100%% %*.*ld"), 3);
-    assert_eq!(count("no conversions"), 0);
-    assert_eq!(count("%d %.2f"), 1);
-}
-
-#[test]
-fn conversions_give_the_types_of_the_variadic_arguments() {
-    let types = |format: &str, scans: bool| -> Vec<String> {
-        conversion_types(format, scans)
+/// The bytes of each argument of `format` on targets of each data model:
+/// ILP32 (i386 Linux), LLP64 (x86-64 Windows) and LP64 (x86-64 Linux).
+fn sizes(format: &str, scans: bool) -> [Vec<u8>; 3] {
+    use vlk_base::target::{Format, Isa};
+    [
+        (Isa::I386, Format::Elf),
+        (Isa::X86_64, Format::Pe),
+        (Isa::X86_64, Format::Elf),
+    ]
+    .map(|(isa, format_kind)| {
+        let model = vlk_arch::arch::DataModel::of(isa, format_kind);
+        super::conversions(format, scans)
+            .expect("known conversions")
             .iter()
-            .map(ToString::to_string)
+            .map(|conversion| conversion.width.bytes(model))
             .collect()
-    };
+    })
+}
+
+#[test]
+fn length_modifiers_give_the_c_types_of_printf_arguments() {
     assert_eq!(
-        types("%s=%lu (%zu) %p %x", false),
+        names("%d %hhd %hd %ld %lld %qd %jd %zd %td", false),
         [
-            "const char *",
+            "int",
+            "int",
+            "int",
+            "long",
+            "long long",
+            "long long",
+            "intmax_t",
+            "ssize_t",
+            "ptrdiff_t"
+        ]
+    );
+    assert_eq!(
+        names("%u %hhx %ho %lX %llu %ju %zu %tx %b", false),
+        [
+            "unsigned int",
+            "unsigned int",
+            "unsigned int",
             "unsigned long",
+            "unsigned long long",
+            "uintmax_t",
             "size_t",
-            "void *",
+            "size_t",
             "unsigned int"
         ]
     );
     assert_eq!(
-        types("%*d %lld %c", false),
-        ["int", "int", "long long", "int"]
+        names("%c %lc %s %ls %p %f %lf %Le %a", false),
+        [
+            "int",
+            "wint_t",
+            "const char *",
+            "const wchar_t *",
+            "void *",
+            "double",
+            "double",
+            "long double",
+            "double"
+        ]
     );
     assert_eq!(
-        types("%d %15s %lf %[^,] %hhu", true),
-        ["int *", "char *", "double *", "char *", "unsigned char *"]
+        names("%n %hhn %hn %ln %lln %jn %zn %tn", false),
+        [
+            "int *",
+            "signed char *",
+            "short *",
+            "long *",
+            "long long *",
+            "intmax_t *",
+            "ssize_t *",
+            "ptrdiff_t *"
+        ]
+    );
+}
+
+#[test]
+fn length_modifiers_give_the_c_types_scanf_stores_through() {
+    assert_eq!(
+        names("%d %hhd %hu %ld %llx %jd %zu %td %n %hhn", true),
+        [
+            "int *",
+            "signed char *",
+            "unsigned short *",
+            "long *",
+            "unsigned long long *",
+            "intmax_t *",
+            "size_t *",
+            "ptrdiff_t *",
+            "int *",
+            "signed char *"
+        ]
     );
     assert_eq!(
-        types("%d %15s %*d %lf %[^,] %*[]x] %hhu", true),
+        names(
+            "%f %lf %Lg %c %lc %5s %ls %[a-z] %l[^]x] %p %ms %m[0-9]",
+            true
+        ),
+        [
+            "float *",
+            "double *",
+            "long double *",
+            "char *",
+            "wchar_t *",
+            "char *",
+            "wchar_t *",
+            "char *",
+            "wchar_t *",
+            "void **",
+            "char **",
+            "char **"
+        ]
+    );
+    // `*` suppresses the assignment: a set it reads, `]` and all, takes no argument.
+    assert_eq!(
+        names("%d %15s %*d %lf %[^,] %*[]x] %*[^]x] %hhu", true),
         ["int *", "char *", "double *", "char *", "unsigned char *"]
+    );
+}
+
+#[test]
+fn widths_and_precisions_take_ints_and_some_conversions_take_nothing() {
+    assert_eq!(
+        names("100%% %*.*ld %-+ #08.3d %1$d %m", false),
+        ["int", "int", "long", "int", "int"]
+    );
+    assert_eq!(names("no conversions, %%", false), Vec::<String>::new());
+    // A conversion no library defines leaves the arguments unknown.
+    assert!(super::conversions("%y", false).is_none());
+    assert!(super::conversions("%hf", false).is_none());
+    assert!(super::conversions("50%\n", false).is_none());
+    assert!(super::conversions("%Ls", true).is_none());
+}
+
+#[test]
+fn argument_sizes_follow_the_data_model() {
+    // `long` is 4 bytes on ILP32 and LLP64, 8 on LP64; `size_t` and
+    // `ptrdiff_t` are a pointer's size; `intmax_t` and `long long` are 8.
+    assert_eq!(
+        sizes("%d %ld %lld %jd %zu %td %p %s", false),
+        [
+            vec![4, 4, 8, 8, 4, 4, 4, 4],
+            vec![4, 4, 8, 8, 8, 8, 8, 8],
+            vec![4, 8, 8, 8, 8, 8, 8, 8],
+        ]
+    );
+    // A wide character is promoted to `wint_t`, passed as an `int`; a wide
+    // string is a pointer.
+    assert_eq!(
+        sizes("%lc %ls %c", false),
+        [vec![4, 4, 4], vec![4, 8, 4], vec![4, 8, 4]]
+    );
+    // `long double` is the x87 format, padded to 12 or 16 bytes, except on
+    // Windows, where it is a double.
+    assert_eq!(
+        sizes("%f %Lf", false),
+        [vec![8, 12], vec![8, 8], vec![8, 16]]
+    );
+    // Whatever it stores, `scanf` takes a pointer.
+    assert_eq!(
+        sizes("%lld %Lf %jd", true),
+        [vec![4, 4, 4], vec![8, 8, 8], vec![8, 8, 8]]
+    );
+}
+
+#[test]
+fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
+    use vlk_base::target::{Format, Isa};
+    use vlk_types::types::Convention;
+    let types = |isa, format_kind, convention| {
+        let model = vlk_arch::arch::DataModel::of(isa, format_kind);
+        conversion_types("%d %f %Lf %lld", false, convention, model)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    // In vector registers, or for `long double` in memory.
+    assert_eq!(
+        types(Isa::X86_64, Format::Elf, Convention::SysV),
+        ["int", "long long"]
+    );
+    assert_eq!(
+        types(Isa::AArch64, Format::Elf, Convention::Aapcs64),
+        ["int", "long long"]
+    );
+    assert_eq!(
+        types(Isa::PowerPc, Format::Elf, Convention::PowerPc),
+        ["int", "long long"]
+    );
+    // In integer registers or slots: a `long double` that is a double too.
+    assert_eq!(
+        types(Isa::X86_64, Format::Pe, Convention::Win64),
+        ["int", "double", "long double", "long long"]
+    );
+    assert_eq!(
+        types(Isa::Arm32, Format::Elf, Convention::Aapcs32),
+        ["int", "double", "long double", "long long"]
+    );
+    // 32-bit RISC-V passes the address of a `long double`.
+    assert_eq!(
+        types(Isa::RiscV32, Format::Elf, Convention::Ilp32),
+        ["int", "double", "long double *", "long long"]
+    );
+    // Nowhere a count of integer places tells: two aligned ones on 64-bit
+    // RISC-V, three words on i386.
+    assert!(types(Isa::RiscV64, Format::Elf, Convention::Lp64).is_empty());
+    assert!(types(Isa::I386, Format::Elf, Convention::Cdecl).is_empty());
+    assert_eq!(
+        conversion_types(
+            "%d %f",
+            false,
+            Convention::Lp64,
+            vlk_arch::arch::DataModel::of(Isa::RiscV64, Format::Elf)
+        )
+        .len(),
+        2
     );
 }

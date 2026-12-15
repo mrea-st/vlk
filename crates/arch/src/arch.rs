@@ -538,3 +538,78 @@ pub fn pointer_bytes(isa: Isa) -> u8 {
         | Isa::Unsupported => 8,
     }
 }
+
+/// The sizes, in bytes, of the C types whose size differs between targets.
+/// `size_t`, `ptrdiff_t` and `intptr_t` are as wide as a pointer, and
+/// `long long` and `intmax_t` are 8 bytes, on every target here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataModel {
+    pub pointer: u8,
+    /// 4 on ILP32 and Windows (LLP64), the pointer's size elsewhere (LP64).
+    pub long: u8,
+    pub long_double: u8,
+}
+
+impl DataModel {
+    #[must_use]
+    pub fn of(isa: Isa, format: vlk_base::target::Format) -> Self {
+        use vlk_base::target::Format;
+        let pointer = pointer_bytes(isa);
+        let windows = matches!(format, Format::Pe | Format::Coff);
+        let apple = format == Format::MachO;
+        let long_double = match isa {
+            // The x87 extended format: 10 bytes, padded to 12 on 32-bit
+            // Linux and to 16 elsewhere; Windows makes `long double` a double.
+            Isa::X86_64 | Isa::I386 if windows => 8,
+            Isa::I386 if !apple => 12,
+            Isa::X86_64 | Isa::I386 => 16,
+            Isa::AArch64 if windows || apple => 8,
+            Isa::Arm32 | Isa::Mips32 => 8,
+            Isa::AArch64
+            | Isa::RiscV32
+            | Isa::RiscV64
+            | Isa::Mips64
+            | Isa::PowerPc
+            | Isa::PowerPc64
+            | Isa::Wasm32
+            | Isa::Unsupported => 16,
+        };
+        Self {
+            pointer,
+            long: if windows { 4 } else { pointer },
+            long_double,
+        }
+    }
+}
+
+#[cfg(test)]
+mod data_model_tests {
+    use super::DataModel;
+    use vlk_base::target::{Format, Isa};
+
+    #[test]
+    fn long_follows_the_data_model_of_the_target() {
+        let model = |isa, format| {
+            let model = DataModel::of(isa, format);
+            (model.pointer, model.long, model.long_double)
+        };
+        // ILP32.
+        assert_eq!(model(Isa::I386, Format::Elf), (4, 4, 12));
+        assert_eq!(model(Isa::Arm32, Format::Elf), (4, 4, 8));
+        assert_eq!(model(Isa::Mips32, Format::Elf), (4, 4, 8));
+        assert_eq!(model(Isa::RiscV32, Format::Elf), (4, 4, 16));
+        assert_eq!(model(Isa::PowerPc, Format::Elf), (4, 4, 16));
+        assert_eq!(model(Isa::I386, Format::Pe), (4, 4, 8));
+        // LLP64.
+        assert_eq!(model(Isa::X86_64, Format::Pe), (8, 4, 8));
+        assert_eq!(model(Isa::AArch64, Format::Coff), (8, 4, 8));
+        // LP64.
+        assert_eq!(model(Isa::X86_64, Format::Elf), (8, 8, 16));
+        assert_eq!(model(Isa::X86_64, Format::MachO), (8, 8, 16));
+        assert_eq!(model(Isa::AArch64, Format::Elf), (8, 8, 16));
+        assert_eq!(model(Isa::AArch64, Format::MachO), (8, 8, 8));
+        assert_eq!(model(Isa::RiscV64, Format::Elf), (8, 8, 16));
+        assert_eq!(model(Isa::Mips64, Format::Elf), (8, 8, 16));
+        assert_eq!(model(Isa::PowerPc64, Format::Elf), (8, 8, 16));
+    }
+}

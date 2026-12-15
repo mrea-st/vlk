@@ -305,13 +305,23 @@ pub(super) fn pair_starts(isa: Isa) -> u64 {
     }
 }
 
+/// The words at which a 64-bit value past the named arguments of a variadic
+/// call may begin: on RISC-V an even register too, as it takes an aligned
+/// pair; elsewhere those of a named one.
+fn unnamed_pair_starts(isa: Isa) -> u64 {
+    match isa {
+        Isa::RiscV32 => 0x5555_5555_5555_5555,
+        _ => pair_starts(isa),
+    }
+}
+
 pub(crate) fn locations(
     isa: Isa,
     abi: vlk_base::target::FloatAbi,
     params: &[CType],
 ) -> Option<Vec<(Location, bool)>> {
     let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
-    allocate(isa, abi, &arguments, false)?
+    allocate(isa, abi, &arguments, false, arguments.len())?
         .into_iter()
         .map(|placed| match placed {
             Placed::Scalar(location, pair) => Some((location, pair)),
@@ -361,13 +371,15 @@ pub(crate) enum Placed {
 }
 
 /// The places of the arguments in order, after the address of a result
-/// returned in memory when `hidden_result` is set. Composites follow the
-/// ARM procedure call standard, on other targets they have none.
+/// returned in memory when `hidden_result` is set, the first `named` of
+/// them named by the callee's declaration. Composites follow the ARM
+/// procedure call standard, on other targets they have none.
 pub(crate) fn allocate(
     isa: Isa,
     abi: vlk_base::target::FloatAbi,
     arguments: &[Argument<'_>],
     hidden_result: bool,
+    named: usize,
 ) -> Option<Vec<Placed>> {
     let registers = register_words(isa);
     let mut word = u16::from(hidden_result);
@@ -375,7 +387,12 @@ pub(crate) fn allocate(
     let mut stack = 0u16;
     let mut vfp = Vfp::default();
     let mut result = Vec::new();
-    for argument in arguments {
+    for (index, argument) in arguments.iter().enumerate() {
+        let starts = if index < named {
+            pair_starts(isa)
+        } else {
+            unnamed_pair_starts(isa)
+        };
         let ty = match argument {
             Argument::Scalar(ty) => ty,
             Argument::Composite(composite) => {
@@ -412,7 +429,7 @@ pub(crate) fn allocate(
         let pair = wide(ty);
         let words = if pair { 2 } else { 1 };
         if word < registers {
-            if pair && pair_starts(isa) >> (word % 64) & 1 == 0 {
+            if pair && starts >> (word % 64) & 1 == 0 {
                 word += 1;
             }
             // RISC-V passes the high word of a value that starts in the last
@@ -439,7 +456,7 @@ pub(crate) fn allocate(
             }
         }
         word = registers;
-        if pair && pair_starts(isa) >> ((registers + stack) % 64) & 1 == 0 {
+        if pair && starts >> ((registers + stack) % 64) & 1 == 0 {
             stack += 1;
         }
         result.push(Placed::Scalar(
@@ -800,6 +817,50 @@ fn composite_call(
         });
     }
     false
+}
+
+/// The arguments of a call, under a convention that splits 64-bit values
+/// into words, of a variadic function that names `named` and is passed
+/// `unnamed` after them: a value of 8 bytes from its pair of words, as the
+/// convention aligns them past the named ones, and a floating-point one
+/// among them as its bits.
+pub(crate) fn variadic_arguments(
+    image: &Image,
+    kind: vlk_types::types::CallKind,
+    convention: vlk_types::types::Convention,
+    named: &[CType],
+    unnamed: &[vlk_prototypes::prototypes::Conversion],
+) -> Option<Vec<Expr>> {
+    if !convention.splits_wide_arguments() {
+        return None;
+    }
+    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
+    let passed = unnamed.iter().map(|conversion| {
+        if conversion.ty.is_pointer() {
+            conversion.ty.clone()
+        } else {
+            let signed = conversion.ty.integer().is_none_or(|(_, signed)| signed);
+            CType::int(conversion.width.bytes(model), signed)
+        }
+    });
+    let params: Vec<CType> = named.iter().cloned().chain(passed).collect();
+    let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
+    let placed = allocate(
+        image.isa,
+        vlk_base::target::FloatAbi::Soft,
+        &arguments,
+        false,
+        named.len(),
+    )?;
+    placed
+        .into_iter()
+        .map(|placed| match placed {
+            Placed::Scalar(location, pair) => {
+                location_value(image, kind, convention, location, pair)
+            }
+            Placed::Composite(_) => None,
+        })
+        .collect()
 }
 
 /// The value of an argument at `location`, both words of it where `pair`
@@ -1225,7 +1286,7 @@ mod tests {
             Word::Double(number) => format!("d{number}"),
             Word::Stack(offset) => format!("sp+{offset}"),
         };
-        allocate(Isa::Arm32, abi, &arguments, hidden)
+        allocate(Isa::Arm32, abi, &arguments, hidden, arguments.len())
             .expect("arguments have places")
             .into_iter()
             .map(|placed| match placed {

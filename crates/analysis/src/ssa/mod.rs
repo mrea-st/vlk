@@ -535,16 +535,18 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
             let Some(format) = c_string(image, *address) else {
                 continue;
             };
+            let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
             if vlk_base::target::apple_arm64(image.isa, image.format) {
                 // Apple places unnamed arguments in eight-byte stack slots, even
                 // when unused integer argument registers remain.
-                let conversions =
-                    vlk_prototypes::prototypes::all_conversion_types(&format, prototype.scans);
+                let Some(conversions) =
+                    vlk_prototypes::prototypes::conversions(&format, prototype.scans)
+                else {
+                    continue;
+                };
                 if prototype.floats() != 0
                     || fixed > registers.len()
-                    || conversions.iter().any(|ty| {
-                        !ty.is_pointer() && ty.integer().is_none_or(|(bits, _)| bits > 64)
-                    })
+                    || conversions.iter().any(|conversion| conversion.floating())
                 {
                     continue;
                 }
@@ -556,20 +558,49 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
                     conversions.len(),
                 );
                 if let Some(args) = args {
-                    for (value, ty) in args.iter_mut().skip(fixed).zip(&conversions) {
+                    for (value, conversion) in args.iter_mut().skip(fixed).zip(&conversions) {
                         if let Expr::Load { width, signed, .. } = value
-                            && let Some((bits, is_signed)) = ty.integer()
+                            && !conversion.ty.is_pointer()
                         {
-                            *width = (bits / 8) as u8;
-                            *signed = is_signed;
+                            *width = conversion.width.bytes(model);
+                            *signed = conversion.ty.integer().is_some_and(|(_, signed)| signed);
                         }
                     }
                 }
                 continue;
             }
-            let count = fixed.saturating_add(
-                vlk_prototypes::prototypes::conversion_types(&format, prototype.scans).len(),
-            );
+            let Some(unnamed) = vlk_prototypes::prototypes::integer_conversions(
+                &format,
+                prototype.scans,
+                *convention,
+                model,
+            ) else {
+                continue;
+            };
+            if convention.splits_wide_arguments() {
+                let named: Vec<_> = prototype.integer_params().cloned().collect();
+                *args = crate::lift::pairs32::variadic_arguments(
+                    image,
+                    *kind,
+                    *convention,
+                    &named,
+                    &unnamed,
+                );
+                continue;
+            }
+            let count = fixed.saturating_add(unnamed.len());
+            // System V passes a `long double` in memory, among the arguments
+            // the registers leave to the stack.
+            let in_memory = |conversion: &vlk_prototypes::prototypes::Conversion| {
+                conversion.width == vlk_prototypes::prototypes::Width::LongDouble
+            };
+            if *convention == vlk_types::types::Convention::SysV
+                && count > registers.len()
+                && vlk_prototypes::prototypes::conversions(&format, prototype.scans)
+                    .is_some_and(|all| all.iter().any(in_memory))
+            {
+                continue;
+            }
             // The rest are read from the stack, where the call finds them.
             *args = crate::lift::arguments(
                 *kind,

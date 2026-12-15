@@ -175,8 +175,14 @@ fn aapcs32_values(
                 .ok_or(AbiIssue::UnknownLayout),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let placed = pairs32::allocate(vlk_base::target::Isa::Arm32, float_abi, &arguments, hidden)
-        .ok_or(AbiIssue::UnsupportedType)?;
+    let placed = pairs32::allocate(
+        vlk_base::target::Isa::Arm32,
+        float_abi,
+        &arguments,
+        hidden,
+        arguments.len(),
+    )
+    .ok_or(AbiIssue::UnsupportedType)?;
     let returned = returned.map(|(value, pieces)| (value, pieces.flatten()));
     Ok((values, returned, placed, hidden))
 }

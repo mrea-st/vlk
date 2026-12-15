@@ -826,3 +826,146 @@ fn aligned_i386_frame_addresses_use_local_storage() {
         "{printed}"
     );
 }
+
+/// Each argument a `printf` call passes past a 64-bit `long long` or
+/// `intmax_t` is read from the word after the pair, as the format's
+/// conversions and the convention place them, so the call passes each
+/// value the source passes, in its order.
+#[test]
+fn format_arguments_after_wide_values_take_their_own_places() {
+    let scratch = common::root().join("target/pairs32-formats");
+    std::fs::create_dir_all(&scratch).unwrap();
+    // The parameter each argument after the format passes, by position.
+    let calls = [
+        ("long_long_then_int", vec![0, 1]),
+        ("intmax_then_ints", vec![0, 1, 2]),
+        ("int_then_long_long", vec![0, 1, 2]),
+        ("long_and_size", vec![0, 1, 2]),
+        ("wide_values_then_int", vec![0, 1, 2, 3, 4]),
+    ];
+    for (target, mode) in TARGETS.into_iter().chain([
+        ("riscv32-linux-gnu", "-march=rv32gc"),
+        ("powerpc-linux-gnu", "-mhard-float"),
+    ]) {
+        for level in ["-O0", "-O2"] {
+            // Optimized i386 code copies the stack arguments with vector moves
+            // through locals, which are not traced back to the parameters.
+            if target.starts_with("i386") && level == "-O2" {
+                continue;
+            }
+            let tag = format!("{target}{mode}{level}");
+            let object = scratch.join(format!("{tag}.o"));
+            let mut compiler = Command::new("clang");
+            compiler.args(["-target", target, "-c", "-g", "-fno-pic", "-fno-pie", level]);
+            if !mode.is_empty() {
+                compiler.arg(mode);
+            }
+            let output = common::compiler::run(
+                compiler
+                    .arg(common::root().join("tests/cases/format_calls.c"))
+                    .arg("-o")
+                    .arg(&object),
+                None,
+            );
+            let optional = target.starts_with("riscv32") || target.starts_with("powerpc");
+            if optional && !output.status.success() {
+                vlk_base::skip_test(format!(
+                    "the {target} format check: no compiler for the target on PATH"
+                ));
+                break;
+            }
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut binary = Binary::open(&object).unwrap();
+            for (function, expected) in &calls {
+                let address = binary.find(function).unwrap().addr;
+                let printed = binary.decompile(address, None, None).unwrap();
+                let arguments =
+                    printf_arguments(&printed).unwrap_or_else(|| panic!("{tag}: {printed}"));
+                let parameters = parameter_names(&printed, function)
+                    .unwrap_or_else(|| panic!("{tag}: {printed}"));
+                // Each argument reads the one parameter the source passes
+                // there, directly or through a variable assigned it.
+                let read: Vec<Vec<&str>> = arguments
+                    .iter()
+                    .map(|argument| parameters_read(argument, &printed, &parameters))
+                    .collect();
+                let wanted: Vec<Vec<&str>> = expected
+                    .iter()
+                    .map(|position| vec![parameters[*position]])
+                    .collect();
+                assert_eq!(read, wanted, "{tag} {function}: {printed}");
+            }
+        }
+    }
+}
+
+/// The parameters an argument names, and those named where a variable it
+/// names is assigned.
+fn parameters_read<'a>(argument: &str, printed: &str, parameters: &[&'a str]) -> Vec<&'a str> {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut read: Vec<&'a str> = words(argument)
+        .into_iter()
+        .flat_map(|name| {
+            let assigned = printed
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(&format!("{name} = ")).map(words));
+            assigned.unwrap_or_else(|| vec![name])
+        })
+        .filter_map(|name| {
+            parameters
+                .iter()
+                .find(|parameter| **parameter == name)
+                .copied()
+        })
+        .collect();
+    read.dedup();
+    read
+}
+
+/// The names of the parameters `function` is printed with.
+fn parameter_names<'a>(printed: &'a str, function: &str) -> Option<Vec<&'a str>> {
+    let start = printed.find(&format!(" {function}("))? + function.len() + 2;
+    let list = &printed[start..start + printed[start..].find(')')?];
+    list.split(',')
+        .map(|parameter| parameter.trim().rsplit([' ', '*']).next())
+        .collect()
+}
+
+/// The arguments of the `printf` call in `printed` after its format, split
+/// at the commas outside parentheses.
+fn printf_arguments(printed: &str) -> Option<Vec<String>> {
+    let call = &printed[printed.find("printf(\"")? + "printf(".len()..];
+    let format_end = call[1..].find('"')? + 2;
+    let mut depth = 0usize;
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    for c in call[format_end..].chars() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => break,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                arguments.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    arguments.push(current);
+    Some(
+        arguments
+            .into_iter()
+            .map(|argument| argument.trim().to_owned())
+            .filter(|argument| !argument.is_empty())
+            .collect(),
+    )
+}

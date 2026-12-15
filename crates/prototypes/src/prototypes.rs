@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use vlk_ir::ir::Stmt;
 use vlk_loader::loader::{Image, NameSource};
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Convention};
 
 pub mod effects;
 mod generated;
@@ -509,18 +509,179 @@ pub fn void_pointer(ty: &CType) -> bool {
     }
 }
 
-/// Each `*` width or precision takes an `int`, `%%` takes none, and a floating-point
-/// value goes in a vector register. A function that `scans` its input takes pointers.
-#[must_use]
-pub fn conversion_types(format: &str, scans: bool) -> Vec<CType> {
-    let mut types = all_conversion_types(format, scans);
-    types.retain(|ty| !ty.is_sse_float() && *ty != CType::Named("long double".into()));
-    types
+/// How wide a value a conversion takes is: the target's data model gives
+/// the bytes of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    /// `int`, and every narrower type, which the default argument
+    /// promotions widen to it.
+    Int,
+    Long,
+    /// `long long` and `intmax_t`.
+    LongLong,
+    /// A pointer, `size_t` or `ptrdiff_t`.
+    Pointer,
+    Double,
+    LongDouble,
 }
 
-pub fn all_conversion_types(format: &str, scans: bool) -> Vec<CType> {
-    let named = |name: &str| CType::Named(name.to_owned());
-    let mut types = Vec::new();
+impl Width {
+    #[must_use]
+    pub fn bytes(self, model: vlk_arch::arch::DataModel) -> u8 {
+        match self {
+            Self::Int => 4,
+            Self::Long => model.long,
+            Self::LongLong | Self::Double => 8,
+            Self::Pointer => model.pointer,
+            Self::LongDouble => model.long_double,
+        }
+    }
+}
+
+/// The argument a conversion of a format string takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversion {
+    pub ty: CType,
+    pub width: Width,
+}
+
+impl Conversion {
+    #[must_use]
+    pub fn floating(&self) -> bool {
+        matches!(self.width, Width::Double | Width::LongDouble)
+    }
+}
+
+fn named(name: &str) -> CType {
+    CType::Named(name.to_owned())
+}
+
+fn pointer_to_named(name: &str) -> Conversion {
+    Conversion {
+        ty: CType::pointer_to(named(name)),
+        width: Width::Pointer,
+    }
+}
+
+/// The integer type the length modifier `length` gives a conversion,
+/// signed or unsigned, as C defines them; `q` and, for integers, `L` are
+/// the GNU C library's spellings of `ll`.
+fn integer_type(length: &str, signed: bool) -> Option<(&'static str, Width)> {
+    Some(match (length, signed) {
+        ("hh", true) => ("signed char", Width::Int),
+        ("hh", false) => ("unsigned char", Width::Int),
+        ("h", true) => ("short", Width::Int),
+        ("h", false) => ("unsigned short", Width::Int),
+        ("", true) => ("int", Width::Int),
+        ("", false) => ("unsigned int", Width::Int),
+        ("l", true) => ("long", Width::Long),
+        ("l", false) => ("unsigned long", Width::Long),
+        ("ll" | "q" | "L", true) => ("long long", Width::LongLong),
+        ("ll" | "q" | "L", false) => ("unsigned long long", Width::LongLong),
+        ("j", true) => ("intmax_t", Width::LongLong),
+        ("j", false) => ("uintmax_t", Width::LongLong),
+        ("z", true) => ("ssize_t", Width::Pointer),
+        ("t", true) => ("ptrdiff_t", Width::Pointer),
+        ("z" | "t", false) => ("size_t", Width::Pointer),
+        _ => return None,
+    })
+}
+
+/// The argument of `printf` conversion `letter` with length modifier
+/// `length`, after the default argument promotions, as C, POSIX and the
+/// GNU C library define it; `None` for a conversion none of them defines.
+fn printed(letter: char, length: &str) -> Option<Conversion> {
+    Some(match letter {
+        // The promotions make a narrower value an `int` or `unsigned int`.
+        'd' | 'i' | 'o' | 'u' | 'x' | 'X' | 'b' | 'B' => {
+            let signed = matches!(letter, 'd' | 'i');
+            let (name, width) = match integer_type(length, signed)? {
+                (_, Width::Int) if signed => ("int", Width::Int),
+                (_, Width::Int) => ("unsigned int", Width::Int),
+                found => found,
+            };
+            Conversion {
+                ty: named(name),
+                width,
+            }
+        }
+        'n' => pointer_to_named(integer_type(length, true)?.0),
+        'a' | 'A' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' => match length {
+            "" | "l" => Conversion {
+                ty: named("double"),
+                width: Width::Double,
+            },
+            "L" => Conversion {
+                ty: named("long double"),
+                width: Width::LongDouble,
+            },
+            _ => return None,
+        },
+        'c' if length.is_empty() => Conversion {
+            ty: named("int"),
+            width: Width::Int,
+        },
+        'c' if length == "l" => Conversion {
+            ty: named("wint_t"),
+            width: Width::Int,
+        },
+        's' if length.is_empty() => pointer_to_named("const char"),
+        's' if length == "l" => pointer_to_named("const wchar_t"),
+        'p' if length.is_empty() => Conversion {
+            ty: CType::pointer_to(CType::Void),
+            width: Width::Pointer,
+        },
+        _ => return None,
+    })
+}
+
+/// The pointer `scanf` conversion `letter` with length modifier `length`
+/// stores through, as C, POSIX and the GNU C library define it. `allocates`
+/// is POSIX's `m`, which stores the address of memory it allocates. `None`
+/// for a conversion none of them defines.
+fn scanned(letter: char, length: &str, allocates: bool) -> Option<Conversion> {
+    Some(match letter {
+        'd' | 'i' | 'n' => pointer_to_named(integer_type(length, true)?.0),
+        'o' | 'u' | 'x' | 'X' | 'b' => pointer_to_named(integer_type(length, false)?.0),
+        'a' | 'A' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' => pointer_to_named(match length {
+            "" => "float",
+            "l" => "double",
+            "L" => "long double",
+            _ => return None,
+        }),
+        'c' | 's' | '[' => {
+            let character = match length {
+                "" => named("char"),
+                "l" => named("wchar_t"),
+                _ => return None,
+            };
+            let stored = if allocates {
+                CType::pointer_to(character)
+            } else {
+                character
+            };
+            Conversion {
+                ty: CType::pointer_to(stored),
+                width: Width::Pointer,
+            }
+        }
+        'p' if length.is_empty() => Conversion {
+            ty: CType::pointer_to(CType::pointer_to(CType::Void)),
+            width: Width::Pointer,
+        },
+        _ => return None,
+    })
+}
+
+/// The arguments the conversions of `format` take, in order: a `printf`
+/// format, or a `scanf` one when `scans` is set. Each `*` width or precision
+/// of `printf` takes an `int`; `%%`, a `scanf` conversion that `*`
+/// suppresses and the GNU C library's `%m` of `printf` take none. `None`
+/// where a conversion is not one the C standard, POSIX or that library
+/// defines, so what the arguments after it are is unknown.
+#[must_use]
+pub fn conversions(format: &str, scans: bool) -> Option<Vec<Conversion>> {
+    let mut found = Vec::new();
     let mut chars = format.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '%' {
@@ -530,94 +691,101 @@ pub fn all_conversion_types(format: &str, scans: bool) -> Vec<CType> {
             chars.next();
             continue;
         }
-        // Flags, width, precision and length, up to the conversion letter.
         let mut length = String::new();
-        // In input, `*` reads a value and stores it nowhere.
         let mut suppressed = false;
-        while let Some(&next) = chars.peek() {
-            chars.next();
-            if next == '*' {
-                if scans {
-                    suppressed = true;
-                } else {
-                    types.push(named("int"));
+        let mut allocates = false;
+        // Flags, width and precision, then the length, up to the conversion.
+        let letter = loop {
+            let Some(next) = chars.next() else {
+                return Some(found);
+            };
+            match next {
+                '*' if scans => suppressed = true,
+                '*' => found.push(Conversion {
+                    ty: CType::Named("int".to_owned()),
+                    width: Width::Int,
+                }),
+                'm' if scans => allocates = true,
+                'h' | 'l' | 'q' | 'j' | 'z' | 't' | 'L' => length.push(next),
+                _ if next.is_ascii_alphabetic() || next == '[' => break next,
+                '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '$' | '\'' => {}
+                _ => return None,
+            }
+        };
+        if letter == '[' {
+            // The set runs to the first `]` after an opening `^` and a `]`
+            // that would otherwise close it at once.
+            if chars.peek() == Some(&'^') {
+                chars.next();
+            }
+            if chars.peek() == Some(&']') {
+                chars.next();
+            }
+            for c in chars.by_ref() {
+                if c == ']' {
+                    break;
                 }
-            } else if matches!(next, 'h' | 'l' | 'q' | 'j' | 'z' | 't' | 'L') {
-                length.push(next);
-            } else if next.is_ascii_alphabetic() || next == '[' {
-                let integer = |signed: bool| {
-                    let base = match length.as_str() {
-                        "l" | "j" | "t" => "long",
-                        "ll" | "q" => "long long",
-                        "z" if signed => "ssize_t",
-                        "z" => "size_t",
-                        "h" if scans => "short",
-                        "hh" if scans => "char",
-                        _ => "int",
-                    };
-                    match (signed, base) {
-                        (false, "ssize_t" | "size_t") => named("size_t"),
-                        (false, base) => named(&format!("unsigned {base}")),
-                        (true, base) => named(base),
-                    }
-                };
-                let ty = match next {
-                    _ if suppressed => {
-                        if next == '[' {
-                            for c in chars.by_ref().skip(1) {
-                                if c == ']' {
-                                    break;
-                                }
-                            }
-                        }
-                        break;
-                    }
-                    'd' | 'i' => integer(true),
-                    'u' | 'x' | 'X' | 'o' => integer(false),
-                    'c' if !scans => named("int"),
-                    // glibc's `%m` prints the error `errno` holds.
-                    'm' => break,
-                    'c' | 's' | '[' if scans => {
-                        // A scanned set runs to its closing bracket.
-                        if next == '[' {
-                            if chars.peek() == Some(&']') {
-                                chars.next();
-                            }
-                            for c in chars.by_ref() {
-                                if c == ']' {
-                                    break;
-                                }
-                            }
-                        }
-                        types.push(CType::pointer_to(named("char")));
-                        break;
-                    }
-                    's' => CType::pointer_to(named("const char")),
-                    'p' => CType::pointer_to(CType::Void),
-                    'n' => CType::pointer_to(named("int")),
-                    'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' if scans => {
-                        let float = match length.as_str() {
-                            "l" => "double",
-                            "L" => "long double",
-                            _ => "float",
-                        };
-                        types.push(CType::pointer_to(named(float)));
-                        break;
-                    }
-                    'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => named(if length == "L" {
-                        "long double"
-                    } else {
-                        "double"
-                    }),
-                    // Some other letter: an argument of no type known.
-                    _ => CType::U64,
-                };
-                types.push(if scans { CType::pointer_to(ty) } else { ty });
-                break;
             }
         }
+        if suppressed || (letter == 'm' && !scans) {
+            continue;
+        }
+        found.push(if scans {
+            scanned(letter, &length, allocates)?
+        } else {
+            printed(letter, &length)?
+        });
     }
-    types
+    Some(found)
+}
+
+/// The arguments of the conversions of `format` that a call under
+/// `convention` passes among its integer arguments, in their order: all
+/// but the floating ones where the convention passes those in float
+/// registers or in memory of their own. `None` where a conversion is
+/// unknown, or a `long double` takes integer places the count of them
+/// cannot give: on 32-bit RISC-V, where the caller passes the address of
+/// one, it is a pointer.
+#[must_use]
+pub fn integer_conversions(
+    format: &str,
+    scans: bool,
+    convention: Convention,
+    model: vlk_arch::arch::DataModel,
+) -> Option<Vec<Conversion>> {
+    let mut found = conversions(format, scans)?;
+    if !convention.unnamed_floats_take_integer_places() {
+        found.retain(|conversion| !conversion.floating());
+        return Some(found);
+    }
+    for conversion in &mut found {
+        if conversion.width != Width::LongDouble || model.long_double == 8 {
+            continue;
+        }
+        if convention != Convention::Ilp32 {
+            return None;
+        }
+        *conversion = Conversion {
+            ty: CType::pointer_to(conversion.ty.clone()),
+            width: Width::Pointer,
+        };
+    }
+    Some(found)
+}
+
+/// The types of [`integer_conversions`], none where those are unknown.
+#[must_use]
+pub fn conversion_types(
+    format: &str,
+    scans: bool,
+    convention: Convention,
+    model: vlk_arch::arch::DataModel,
+) -> Vec<CType> {
+    integer_conversions(format, scans, convention, model)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|conversion| conversion.ty)
+        .collect()
 }
 
 #[cfg(test)]

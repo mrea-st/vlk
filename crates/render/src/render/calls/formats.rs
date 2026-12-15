@@ -62,12 +62,9 @@ fn statement(
             _ => None,
         }
         && let Some(text) = strings.get(&address)
+        && let Some((words, skipped)) =
+            vlk_analysis::analysis::variadic::argument_words(*convention, text, usize::from(*named))
     {
-        let (words, skipped) = vlk_analysis::analysis::variadic::argument_words(
-            *convention,
-            text,
-            usize::from(*named),
-        );
         // Each argument printed is one word while none was skipped.
         if skipped.is_empty() && words < args.len() {
             args.truncate(words);

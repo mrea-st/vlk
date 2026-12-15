@@ -19,9 +19,9 @@ pub(super) fn count_from_format(
             convention,
             ..
         } = made
+        && let Some((words, skipped)) =
+            crate::analysis::variadic::argument_words(*convention, &format, named)
     {
-        let (words, skipped) =
-            crate::analysis::variadic::argument_words(*convention, &format, named);
         let registers = convention.arguments().len();
         *args = arguments(
             *kind,

@@ -1572,7 +1572,9 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             continue;
         }
         let Stmt::Call {
-            args: Some(args), ..
+            args: Some(args),
+            convention,
+            ..
         } = stmt
         else {
             continue;
@@ -1585,7 +1587,12 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         if let Some(Expr::Const(address)) = prototype.format.and_then(|format| args.get(format))
             && let Some(format) = crate::ssa::c_string(image, *address)
         {
-            types.extend(conversion_types(&format, prototype.scans));
+            types.extend(conversion_types(
+                &format,
+                prototype.scans,
+                *convention,
+                vlk_arch::arch::DataModel::of(image.isa, image.format),
+            ));
         }
         let typed_arguments = args.iter().zip(&types).enumerate();
         for (position, (arg, ty)) in typed_arguments {

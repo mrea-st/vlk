@@ -119,18 +119,40 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
 }
 
 #[test]
-fn o32_words_follow_the_conversions_of_the_format() {
-    assert_eq!(super::o32_argument_words("plain", 1), (1, vec![]));
-    assert_eq!(super::o32_argument_words("%d and %s", 1), (3, vec![]));
-    assert_eq!(super::o32_argument_words("100%% %c", 1), (2, vec![]));
+fn mips_words_follow_the_conversions_of_the_format() {
+    use vlk_types::types::Convention;
+    let o32 = |format: &str, named: usize| {
+        super::argument_words(Convention::O32, format, named).expect("known conversions")
+    };
+    assert_eq!(o32("plain", 1), (1, vec![]));
+    assert_eq!(o32("%d and %s", 1), (3, vec![]));
+    assert_eq!(o32("100%% %c", 1), (2, vec![]));
     // A 64-bit value starts at an even word: word 1 is skipped.
-    assert_eq!(super::o32_argument_words("%lld", 1), (4, vec![1]));
-    assert_eq!(super::o32_argument_words("%d %llu", 1), (4, vec![]));
-    // A long is one word.
-    assert_eq!(super::o32_argument_words("%lu and %lx", 1), (3, vec![]));
-    assert_eq!(super::o32_argument_words("%zu %Lf", 1), (4, vec![]));
-    assert_eq!(super::o32_argument_words("%f %d", 2), (5, vec![]));
-    assert_eq!(super::o32_argument_words("%d %f %d", 2), (7, vec![3]));
+    assert_eq!(o32("%lld", 1), (4, vec![1]));
+    assert_eq!(o32("%jd then %d", 1), (5, vec![1]));
+    assert_eq!(o32("%d %llu", 1), (4, vec![]));
+    // A long, a size and a difference of pointers are one word.
+    assert_eq!(o32("%lu and %lx", 1), (3, vec![]));
+    assert_eq!(o32("%zu %td", 1), (3, vec![]));
+    // A long double is a double, which takes two.
+    assert_eq!(o32("%zu %Lf", 1), (4, vec![]));
+    assert_eq!(o32("%f %d", 2), (5, vec![]));
+    assert_eq!(o32("%d %f %d", 2), (7, vec![3]));
+    assert_eq!(super::argument_words(Convention::O32, "%y", 1), None);
+    // On n64 each takes a doubleword but a long double, which takes an
+    // aligned pair of them.
+    assert_eq!(
+        super::argument_words(Convention::N64, "%lld %f %jd %d", 1),
+        Some((5, vec![]))
+    );
+    assert_eq!(
+        super::argument_words(Convention::N64, "%Lf %d", 2),
+        Some((5, vec![]))
+    );
+    assert_eq!(
+        super::argument_words(Convention::N64, "%Lf %d", 1),
+        Some((5, vec![1]))
+    );
 }
 
 fn saves_from_register(from: u16) -> FunctionIr {

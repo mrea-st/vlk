@@ -361,8 +361,8 @@ impl CType {
 /// register passes it extended to 32.
 fn typedef_integer(name: &str) -> Option<(u32, bool)> {
     Some(match name {
-        "off_t" | "time_t" | "clock_t" => (64, true),
-        "pthread_t" | "nfds_t" => (64, false),
+        "off_t" | "time_t" | "clock_t" | "intmax_t" => (64, true),
+        "pthread_t" | "nfds_t" | "uintmax_t" => (64, false),
         "pid_t" | "clockid_t" => (32, true),
         "uid_t" | "gid_t" | "mode_t" | "useconds_t" | "socklen_t" | "in_addr_t" => (32, false),
         _ => return None,

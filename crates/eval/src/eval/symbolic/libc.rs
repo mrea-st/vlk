@@ -951,14 +951,8 @@ impl State {
         if base != 0 && !(2..=36).contains(&base) {
             return Err(invalid("symbolic integer base is outside 0..=36 or 2..=36").into());
         }
-        let long_bits = if matches!(
-            binary.image().format,
-            vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
-        ) {
-            32
-        } else {
-            u32::from(vlk_arch::arch::pointer_bytes(self.isa)) * 8
-        };
+        let long_bits =
+            u32::from(vlk_arch::arch::DataModel::of(self.isa, binary.image().format).long) * 8;
         let integer_kind = match hook {
             Hook::Integer => IntegerKind::Strtol,
             Hook::LongInteger | Hook::IntegerEnd => IntegerKind::Strtol,
