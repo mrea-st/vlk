@@ -72,7 +72,7 @@ long record_total(struct record *items, int n) {
     uint8_t v13 = (v2 << 3) * 3;
     int64_t i = 0;
     do {
-        uint64_t v15 = *(int16_t *)((int64_t)((uint64_t)v11 + i)) * *(uint64_t *)((int64_t)((uint64_t)v11 + i - 0x8));
+        uint64_t v15 = *(int16_t *)((uint64_t)v11 + i) * *(uint64_t *)((uint64_t)v11 + i - 0x8);
         v4 += v15;
         i = (uint64_t)i + 24;
     } while (v13 != i);

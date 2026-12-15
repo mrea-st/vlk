@@ -25,7 +25,7 @@ static inline uint64_t vlk_add_lanes8(uint64_t a, uint64_t b) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
         int64_t sx = (int8_t)x, sy = (int8_t)y;
         int64_t high = (int64_t)(mask >> 1), low = -high - 1;
-        out |= ((uint64_t)(x + y) & mask) << i;
+        out |= ((x + y) & mask) << i;
     }
     return out;
 }
@@ -39,7 +39,7 @@ static inline uint64_t vlk_add_saturating_lanes8(uint64_t a, uint64_t b) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
         int64_t sx = (int8_t)x, sy = (int8_t)y;
         int64_t high = (int64_t)(mask >> 1), low = -high - 1;
-        out |= ((uint64_t)(sy > 0 && sx > high - sy ? high : (sy < 0 && sx < low - sy ? low : sx + sy)) & mask) << i;
+        out |= ((sy > 0 && sx > high - sy ? high : (sy < 0 && sx < low - sy ? low : sx + sy)) & mask) << i;
     }
     return out;
 }
@@ -79,7 +79,7 @@ static inline uint64_t vlk_pack_lanes32(uint64_t a, uint64_t b) {
         uint64_t half = i < 64 / 32 ? a : b;
         int64_t x = (int32_t)(half >> ((i % (64 / 32)) * 32));
         int64_t low = -((int64_t)1 << (32 / 2 - 1)), high = ((int64_t)1 << (32 / 2 - 1)) - 1;
-        uint64_t held = (uint64_t)(x < low ? low : (x > high ? high : x));
+        uint64_t held = x < low ? low : (x > high ? high : x);
         out |= (held & (mask >> (32 / 2))) << (i * 32 / 2);
     }
     return out;
@@ -159,7 +159,7 @@ static inline uint64_t vlk_widen_high16_s(uint64_t a) {
     uint64_t out = 0;
     for (unsigned i = 0; i < 32 / 16; ++i) {
         uint64_t x = (a >> (32 + i * 16)) & mask;
-        out |= ((uint64_t)(int64_t)(int16_t)x & (UINT64_MAX >> (64 - 2 * 16))) << (2 * i * 16);
+        out |= ((int16_t)x & (UINT64_MAX >> (64 - 2 * 16))) << (2 * i * 16);
     }
     return out;
 }
@@ -171,7 +171,7 @@ static inline uint64_t vlk_widen_low16_s(uint64_t a) {
     uint64_t out = 0;
     for (unsigned i = 0; i < 32 / 16; ++i) {
         uint64_t x = (a >> (0 + i * 16)) & mask;
-        out |= ((uint64_t)(int64_t)(int16_t)x & (UINT64_MAX >> (64 - 2 * 16))) << (2 * i * 16);
+        out |= ((int16_t)x & (UINT64_MAX >> (64 - 2 * 16))) << (2 * i * 16);
     }
     return out;
 }

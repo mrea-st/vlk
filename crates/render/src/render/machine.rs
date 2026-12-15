@@ -434,9 +434,11 @@ fn render_atomic(
         8 => "uint64_t",
         _ => "unsigned __int128",
     };
+    // Types are compared as C spells them: an integer type may also be held by name.
+    let spelled = |target: &vlk_types::types::CType| target.to_string().trim_end() == ty;
     let ptr = if super::expr::print(&inputs[0], ctx, 64).is_pointer()
         && crate::render::naming::pointer_target(&inputs[0], ctx)
-            == Some(vlk_types::types::CType::int(width, false))
+            .is_some_and(|target| spelled(&target))
     {
         input(0)
     } else if let Some(member) = crate::render::naming::member_access(&inputs[0], width, ctx)
@@ -445,13 +447,16 @@ fn render_atomic(
             .integer()
             .is_some_and(|(bits, _)| bits == u32::from(width) * 8)
     {
-        if member.ty == vlk_types::types::CType::int(width, false) {
+        if spelled(&member.ty) {
             format!("&{}", member.text)
         } else {
             format!("({ty} *)&{}", member.text)
         }
     } else {
-        format!("({ty} *)({})", input(0))
+        format!(
+            "({ty} *)({})",
+            super::expr::pointer_operand(&inputs[0], ctx).text
+        )
     };
     let operand = |index| {
         let value = super::expr::print(&inputs[index], ctx, 64);
@@ -529,7 +534,7 @@ fn render_atomic(
                 "{} = ({ty})__atomic_fetch_{name}(({} *)({}), {}, {order});",
                 output(0),
                 &ty[1..],
-                input(0),
+                super::expr::pointer_operand(&inputs[0], ctx).text,
                 operand(1)
             )
         }
@@ -542,7 +547,7 @@ fn render_atomic(
             format!(
                 "{} = __atomic_fetch_{name}(({ty} *)({}), {}, {order});",
                 output(0),
-                input(0),
+                super::expr::pointer_operand(&inputs[0], ctx).text,
                 operand(1)
             )
         }

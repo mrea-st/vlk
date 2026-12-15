@@ -3473,3 +3473,78 @@ mod analysed {
         }
     }
 }
+
+#[test]
+fn atomics_take_a_pointer_to_their_type_as_it_is_spelled() {
+    use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::Machine {
+                at: None,
+                instruction: MachineInstruction::Atomic {
+                    op: AtomicOp::Add,
+                    width: 4,
+                    ordering: Ordering::SeqCst,
+                },
+                inputs: vec![Expr::reg(7, 64), Expr::Const(1)],
+                outputs: vec![RegRef {
+                    index: 0,
+                    width: 32,
+                }],
+            },
+            Stmt::Ret {
+                value: Expr::reg(0, 32),
+                at: None,
+            },
+        ],
+    );
+    ir.ret_type = CType::int(4, false);
+    ir.params = vec![Param {
+        index: 7,
+        name: "count".into(),
+        ty: CType::pointer_to(CType::Named("uint32_t".into())),
+    }];
+    let code = rendered(&ir);
+    assert!(
+        code.contains("__atomic_fetch_add(count, 0x1, __ATOMIC_SEQ_CST)"),
+        "{code}"
+    );
+}
+
+#[test]
+fn stores_through_a_wrapping_signed_sum_keep_no_cast_to_its_sign() {
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::Store {
+                addr: Expr::bin(
+                    BinOp::Add,
+                    Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64)),
+                    Expr::Const(8),
+                ),
+                value: Expr::Const(6),
+                width: 8,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    ir.ret_type = CType::Void;
+    ir.params = [(7, "base"), (6, "offset")]
+        .into_iter()
+        .map(|(index, name)| Param {
+            index,
+            name: name.into(),
+            ty: CType::int(8, true),
+        })
+        .collect();
+    let code = rendered(&ir);
+    assert!(
+        code.contains("*(uint64_t *)((uint64_t)base + offset + 0x8) = 6;"),
+        "{code}"
+    );
+}

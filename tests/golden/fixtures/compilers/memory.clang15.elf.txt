@@ -51,7 +51,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
                 uint8_t v22 = v4 << 5;
                 int64_t i = 0;
                 do {
-                    __builtin_memmove((void *)((int64_t)((uint64_t)v20 + i - 0x10)), (void *)((int64_t)((uint64_t)v21 + i - 0x10)), 32);
+                    __builtin_memmove((void *)((uint64_t)v20 + i - 0x10), (void *)((uint64_t)v21 + i - 0x10), 32);
                     i = (uint64_t)i + 32;
                 } while (v22 != i);
             }

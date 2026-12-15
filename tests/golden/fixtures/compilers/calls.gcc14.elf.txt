@@ -272,7 +272,7 @@ int sum_varargs(int count, ...) {
         int64_t v7 = v3;
         ++v5;
         v3 += 8;
-        v6 += *(uint32_t *)((int64_t)((uint64_t)v1 + v7));
+        v6 += *(uint32_t *)((uint64_t)v1 + v7);
         if (count == v5) {
             return v6;
         }

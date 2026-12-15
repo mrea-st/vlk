@@ -241,7 +241,8 @@ impl Printed {
     }
 
     /// Omits outer integer casts when the destination keeps only `bits` bits.
-    /// This must only be used at an integer assignment, return or fixed parameter.
+    /// This must only be used at an integer assignment, return or fixed parameter,
+    /// or where an integer is converted to a pointer.
     pub(crate) fn assigned(self, bits: u32) -> Printed {
         if self.kind == ValueKind::Integer {
             self.without_casts(bits)

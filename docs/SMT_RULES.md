@@ -498,6 +498,11 @@ destinations, since the latter can be `_Bool`. Destinations of at most 32 bits o
 keep their casts, because address locals may be declared as `uintptr_t`, which is wider on a
 64-bit host. Recompiling the printed C checks integer returns on all four instruction sets.
 
+An integer converted to a pointer keeps no outer cast to 64 bits, because C compilers define that
+conversion as the one to a 64-bit integer, extending the value as its type says. Loads through sums of signed and unsigned 32- and 64-bit
+parameters are translated from the printed C, reading memory as a byte array, and must read what
+the IR reads.
+
 Parameters of 32 or 64 bits used in wrapping addition, subtraction, multiplication or as the left
 operand of a left shift are declared unsigned when no signed operation reads them. SMT checks
 compare the unsigned operations with the machine result, and recompile tests exercise boundary

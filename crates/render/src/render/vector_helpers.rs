@@ -49,11 +49,11 @@ fn definition(op: Operation) -> Option<String> {
         Operation::Lanes(LaneOp::Add, 64) => return None,
         Operation::Lanes(lane, bits) => {
             let value = lane_expression(lane, bits);
-            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        int64_t sx = (int{bits}_t)x, sy = (int{bits}_t)y;\n        int64_t high = (int64_t)(mask >> 1), low = -high - 1;\n        out |= ((uint64_t)({value}) & mask) << i;\n    }}\n"))
+            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        int64_t sx = (int{bits}_t)x, sy = (int{bits}_t)y;\n        int64_t high = (int64_t)(mask >> 1), low = -high - 1;\n        out |= (({value}) & mask) << i;\n    }}\n"))
         }
         Operation::Widen { bits, signed, high } => {
             let start = if high { 32 } else { 0 };
-            let lane = if signed { format!("(uint64_t)(int64_t)(int{bits}_t)x") } else { "x".into() };
+            let lane = if signed { format!("(int{bits}_t)x") } else { "x".into() };
             (bits, format!("    for (unsigned i = 0; i < 32 / BITS; ++i) {{\n        uint64_t x = (a >> ({start} + i * BITS)) & mask;\n        out |= ({lane} & (UINT64_MAX >> (64 - 2 * BITS))) << (2 * i * BITS);\n    }}\n"))
         }
         Operation::Narrow(bits) => (bits, "    for (unsigned i = 0; i < 128 / BITS; ++i) {\n        uint64_t half = i < 64 / BITS ? a : b;\n        out |= ((half >> ((i % (64 / BITS)) * BITS)) & (mask >> (BITS / 2))) << (i * BITS / 2);\n    }\n".into()),
@@ -65,13 +65,12 @@ fn definition(op: Operation) -> Option<String> {
         Operation::SignBits(bits) => (bits, "    for (unsigned i = 0; i < 64 / BITS; ++i) out |= ((a >> ((i + 1) * BITS - 1)) & 1) << i;\n".into()),
         Operation::Pack { from: bits, unsigned } => {
             let low = if unsigned { "0".into() } else { "-((int64_t)1 << (BITS / 2 - 1))".to_owned() };
-            let high = if unsigned { "(int64_t)(mask >> (BITS / 2))" } else { "((int64_t)1 << (BITS / 2 - 1)) - 1" };
-            (bits, format!("    for (unsigned i = 0; i < 128 / BITS; ++i) {{\n        uint64_t half = i < 64 / BITS ? a : b;\n        int64_t x = (int{bits}_t)(half >> ((i % (64 / BITS)) * BITS));\n        int64_t low = {low}, high = {high};\n        uint64_t held = (uint64_t)(x < low ? low : (x > high ? high : x));\n        out |= (held & (mask >> (BITS / 2))) << (i * BITS / 2);\n    }}\n"))
+            let high = if unsigned { "mask >> (BITS / 2)" } else { "((int64_t)1 << (BITS / 2 - 1)) - 1" };
+            (bits, format!("    for (unsigned i = 0; i < 128 / BITS; ++i) {{\n        uint64_t half = i < 64 / BITS ? a : b;\n        int64_t x = (int{bits}_t)(half >> ((i % (64 / BITS)) * BITS));\n        int64_t low = {low}, high = {high};\n        uint64_t held = x < low ? low : (x > high ? high : x);\n        out |= (held & (mask >> (BITS / 2))) << (i * BITS / 2);\n    }}\n"))
         }
         Operation::SumLanesLong { bits, signed } => {
-            let x = if signed { format!("(int{bits}_t)x") } else { "x".into() };
-            let y = if signed { format!("(int{bits}_t)y") } else { "y".into() };
-            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        out += (uint64_t)({x}) + (uint64_t)({y});\n    }}\n    out &= UINT64_MAX >> (64 - 2 * BITS);\n"))
+            let sum = if signed { format!("(uint64_t)(int{bits}_t)x + (int{bits}_t)y") } else { "x + y".into() };
+            (bits, format!("    for (unsigned i = 0; i < 64; i += BITS) {{\n        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;\n        out += {sum};\n    }}\n    out &= UINT64_MAX >> (64 - 2 * BITS);\n"))
         }
         Operation::MultiplyAddPairs => (16, "    for (unsigned i = 0; i < 2; ++i) {\n        int64_t x = (int16_t)(a >> (32 * i)), y = (int16_t)(b >> (32 * i));\n        int64_t z = (int16_t)(a >> (32 * i + 16)), w = (int16_t)(b >> (32 * i + 16));\n        out |= ((uint64_t)(x * y + z * w) & UINT32_MAX) << (32 * i);\n    }\n".into()),
         Operation::SumAbsoluteDifferences => (8, "    for (unsigned i = 0; i < 64; i += 8) {\n        uint64_t x = (a >> i) & 255, y = (b >> i) & 255;\n        out += x > y ? x - y : y - x;\n    }\n".into()),
@@ -190,6 +189,19 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use vlk_ir::ir::{LaneOp, Operation};
+
+    #[test]
+    fn lane_results_convert_to_the_mask_type_without_casts() {
+        let sum = super::definition(Operation::Lanes(LaneOp::Add, 8)).expect("a lane helper");
+        assert!(sum.contains("out |= ((x + y) & mask) << i;"), "{sum}");
+        let widened = super::definition(Operation::Widen {
+            bits: 16,
+            signed: true,
+            high: false,
+        })
+        .expect("a widening helper");
+        assert!(widened.contains("out |= ((int16_t)x & "), "{widened}");
+    }
 
     #[test]
     fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {

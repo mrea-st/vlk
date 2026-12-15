@@ -354,6 +354,13 @@ pub(super) fn print_address(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     print_in(value, ctx, 64, ConstantUse::Hex)
 }
 
+/// `value` as the operand of a cast to a pointer. An integer of at most 64
+/// bits converts to a pointer as to a 64-bit integer, keeping its low bits
+/// and extending as its type says, so outer casts to 64 bits are left out.
+pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
+    print_address(value, ctx).assigned(64)
+}
+
 pub(crate) fn render_expr(value: &Expr, ctx: &Ctx<'_>) -> String {
     print_in(value, ctx, 64, ConstantUse::Hex).text
 }

@@ -136,7 +136,10 @@ pub(crate) fn float_operand(
                 Some(name) => format!("*({float_type} *)&({name})"),
                 None => match global_pointer(addr, view, ctx) {
                     Some(name) => format!("*{name}"),
-                    None => format!("*({float_type} *)({address})"),
+                    None => format!(
+                        "*({float_type} *)({})",
+                        super::pointer_operand(addr, ctx).text
+                    ),
                 },
             }
         }

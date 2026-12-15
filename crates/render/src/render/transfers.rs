@@ -133,7 +133,7 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
         }
         return naming::global_pointer(&Expr::Const(*value), view, ctx);
     }
-    let address = expr::print_address(value, ctx);
+    let address = expr::pointer_operand(value, ctx);
     Some(if address.is_pointer() {
         address.text
     } else {

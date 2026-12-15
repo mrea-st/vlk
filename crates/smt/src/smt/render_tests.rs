@@ -505,6 +505,98 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
     prove_rendered(source, originals);
 }
 
+/// A wrapping signed sum is cast back to its signed type for readers that
+/// need the sign. An address converted to a pointer does not, and reads the
+/// memory the IR reads without that cast.
+#[test]
+fn integer_addresses_read_memory_without_casts_to_their_sign() {
+    if !Proofs::available() {
+        return;
+    }
+    for executable in ["uv", "clang"] {
+        if Command::new(executable).arg("--version").output().is_err() {
+            vlk_base::skip_test(format!(
+                "rendered address SMT proofs: {executable} unavailable"
+            ));
+            return;
+        }
+    }
+    let mut source = String::from("#include <stdint.h>\n");
+    let mut originals = BTreeMap::new();
+    let mut sample = None;
+    for bits in [32, 64] {
+        for signed in [false, true] {
+            let ty = CType::int(bits / 8, signed);
+            let x = Expr::reg(7, 64);
+            let y = Expr::reg(6, 64);
+            let sum = raw_bin(BinOp::Add, x.clone(), y.clone());
+            let addresses = [
+                sum.clone(),
+                raw_bin(BinOp::Add, sum, Expr::Const(8)),
+                raw_bin(BinOp::Add, x.clone(), Expr::Const(u64::MAX - 7)),
+                raw_bin(BinOp::Sub, x, y),
+            ];
+            for (index, address) in addresses.into_iter().enumerate() {
+                for width in [1, 2, 4, 8] {
+                    let name = format!("smt_address_{bits}_{signed}_{index}_{width}");
+                    let value = Expr::Load {
+                        addr: Box::new(address.clone()),
+                        width,
+                        signed: false,
+                    };
+                    let mut ir = FunctionIr::single_block(
+                        Isa::X86_64,
+                        vec![Stmt::Ret {
+                            value: value.clone(),
+                            at: None,
+                        }],
+                    );
+                    ir.name = Some(name.clone());
+                    ir.params = [7, 6]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(position, index)| Param {
+                            index,
+                            name: format!("a{position}"),
+                            ty: ty.clone(),
+                        })
+                        .collect();
+                    let code = vlk_render::render::render(
+                        &ir,
+                        &[],
+                        &vlk_render::render::Symbols::default(),
+                        &[],
+                    );
+                    if bits == 64 && signed && index == 1 && width == 8 {
+                        sample = Some(code.clone());
+                    }
+                    source.push_str(&code);
+                    source.push('\n');
+                    let mut registers = BTreeMap::new();
+                    for register in [7, 6] {
+                        let input = low(&format!("r{register}"), u32::from(bits));
+                        registers.insert(
+                            register,
+                            if signed {
+                                super::signed(&input, u32::from(bits))
+                            } else {
+                                input
+                            },
+                        );
+                    }
+                    originals.insert(name, super::value(&value, &registers));
+                }
+            }
+        }
+    }
+    let sample = sample.expect("a signed 64-bit sum was rendered");
+    assert!(
+        sample.contains("return *(uint64_t *)((uint64_t)a0 + a1 + 0x8);"),
+        "{sample}"
+    );
+    prove_rendered(source, originals);
+}
+
 #[test]
 fn recovered_argument_conversions_preserve_native_pointer_bits() {
     if !Proofs::available() {

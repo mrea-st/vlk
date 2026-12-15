@@ -24,7 +24,7 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
         int64_t sx = (int32_t)x, sy = (int32_t)y;
         int64_t high = (int64_t)(mask >> 1), low = -high - 1;
-        out |= ((uint64_t)(x + y) & mask) << i;
+        out |= ((x + y) & mask) << i;
     }
     return out;
 }
@@ -453,7 +453,7 @@ int sum_varargs(int count, ...) {
         return v5;
     }
     uint32_t v21 = count - v30;
-    uint32_t *v22 = (uint32_t *)(int64_t)((uint64_t)v3 + 16);
+    uint32_t *v22 = (uint32_t *)((uint64_t)v3 + 16);
     do {
         local_0 = v22 - 0x2;
         v5 += v22[-4];

@@ -25,7 +25,7 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
         int64_t sx = (int32_t)x, sy = (int32_t)y;
         int64_t high = (int64_t)(mask >> 1), low = -high - 1;
-        out |= ((uint64_t)(x + y) & mask) << i;
+        out |= ((x + y) & mask) << i;
     }
     return out;
 }
@@ -63,7 +63,7 @@ static inline uint64_t vlk_mul_lanes32(uint64_t a, uint64_t b) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
         int64_t sx = (int32_t)x, sy = (int32_t)y;
         int64_t high = (int64_t)(mask >> 1), low = -high - 1;
-        out |= ((uint64_t)(x * y) & mask) << i;
+        out |= ((x * y) & mask) << i;
     }
     return out;
 }
@@ -587,7 +587,7 @@ int sum_varargs(int count, ...) {
                 int64_t v153 = v148;
                 v148 = (uint64_t)v148 + 16;
                 v154 = v153 + v151;
-                struct S1 *v110 = (struct S1 *)(int64_t)((uint64_t)v153 + v152);
+                struct S1 *v110 = (struct S1 *)((uint64_t)v153 + v152);
                 uint64_t v155 = v110->f_8;
                 uint64_t v156 = v110->f_0;
                 vector_9.low.u64 = vlk_add_lanes32(vlk_narrow_lanes64(v156, v155), vector_9.low.u64);
@@ -602,7 +602,7 @@ L_10010a38:;
     uint32_t v157 = count - v4;
     uint8_t v118 = v157 & 0x7;
     if (v118 != 0) {
-        uint32_t *v120 = (uint32_t *)(int64_t)((uint64_t)v145 - 8);
+        uint32_t *v120 = (uint32_t *)((uint64_t)v145 - 8);
         uint64_t i = (uint64_t)((uint32_t)v118 - 1) + 1;
         do {
             v145 = (uintptr_t)(v120 + 0x4);
@@ -620,7 +620,7 @@ L_10010a38:;
     uint64_t v159 = (uint64_t)v145 + 64;
     uint32_t v160 = v157 - v118 - 8;
     uint64_t v161 = (v160 >> 3) + 1;
-    uint32_t *v126 = (uint32_t *)(int64_t)((uint64_t)v145 - 64);
+    uint32_t *v126 = (uint32_t *)((uint64_t)v145 - 64);
     uint32_t *v130 = v126;
     do {
         local_0 = (uintptr_t)(v126 + 0x12);

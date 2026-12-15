@@ -27,7 +27,7 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
         uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
         int64_t sx = (int32_t)x, sy = (int32_t)y;
         int64_t high = (int64_t)(mask >> 1), low = -high - 1;
-        out |= ((uint64_t)(x + y) & mask) << i;
+        out |= ((x + y) & mask) << i;
     }
     return out;
 }

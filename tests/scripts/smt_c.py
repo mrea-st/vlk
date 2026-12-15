@@ -1,5 +1,7 @@
 """Translate Clang's typed AST of rendered scalar C to SMT bit vectors.
 
+Memory is read through addresses that integers hold, as the array `memory`.
+
 Run through uv. No Python packages or runtime dependencies are required.
 Unsupported syntax fails the test instead of silently reducing coverage.
 """
@@ -61,9 +63,44 @@ def bounds(node):
     return full
 
 
+def is_pointer(node):
+    return node["type"].get("desugaredQualType", node["type"]["qualType"]).endswith("*")
+
+
+def pointer(node, parameters):
+    """A pointer as its 64-bit address. C compilers convert an integer to one as to a
+    64-bit integer, extending it as its type says."""
+    kind = node["kind"]
+    children = node.get("inner", [])
+    if kind == "ParenExpr":
+        return pointer(children[0], parameters)
+    if kind == "DeclRefExpr":
+        return parameters[node["referencedDecl"]["name"]], "true"
+    if kind in ("ImplicitCastExpr", "CStyleCastExpr"):
+        if node.get("castKind") == "IntegralToPointer":
+            a, old, sign, defined = expression(children[0], parameters)
+            return cast(a, old, 64, sign), defined
+        if node.get("castKind") in ("BitCast", "NoOp", "LValueToRValue"):
+            return pointer(children[0], parameters)
+    raise ValueError(f"unsupported C pointer: {kind} {node.get('castKind')}")
+
+
 def expression(node, parameters):
     kind = node["kind"]
     children = node.get("inner", [])
+    if kind == "UnaryOperator" and node["opcode"] == "*":
+        # Memory holds the least significant byte of a value first.
+        address, defined = pointer(children[0], parameters)
+        bits, signed = integer_type(node)
+        term = None
+        for index in range(bits // 8):
+            byte = f"(select memory (bvadd {address} {bv(index, 64)}))"
+            term = byte if term is None else f"(concat {byte} {term})"
+        return term, bits, signed, defined
+    if kind in ("ImplicitCastExpr", "CStyleCastExpr") and node.get("castKind") == "PointerToIntegral":
+        address, defined = pointer(children[0], parameters)
+        bits, signed = integer_type(node)
+        return cast(address, 64, bits, False), bits, signed, defined
     if kind == "CallExpr":
         callee = children[0]
         while callee.get("inner"):
