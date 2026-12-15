@@ -1,21 +1,75 @@
 use super::{
-    BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, Precision,
-    Rounding, gpr, load_at, memory_address, operand, operand_width, xmm,
+    BinOp, Cond, EncodingKind, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation,
+    Precision, Rounding, gpr, load_at, memory_address, operand, operand_width, xmm,
 };
+
+/// The legacy SSE form of a VEX scalar floating-point instruction.
+fn legacy(mnemonic: Mnemonic) -> Mnemonic {
+    use Mnemonic::*;
+    match mnemonic {
+        Vaddsd => Addsd,
+        Vaddss => Addss,
+        Vsubsd => Subsd,
+        Vsubss => Subss,
+        Vmulsd => Mulsd,
+        Vmulss => Mulss,
+        Vdivsd => Divsd,
+        Vdivss => Divss,
+        Vsqrtsd => Sqrtsd,
+        Vsqrtss => Sqrtss,
+        Vminsd => Minsd,
+        Vminss => Minss,
+        Vmaxsd => Maxsd,
+        Vmaxss => Maxss,
+        Vucomisd => Ucomisd,
+        Vucomiss => Ucomiss,
+        Vcomisd => Comisd,
+        Vcomiss => Comiss,
+        Vcvtsi2sd => Cvtsi2sd,
+        Vcvtsi2ss => Cvtsi2ss,
+        Vcvttsd2si => Cvttsd2si,
+        Vcvttss2si => Cvttss2si,
+        Vcvtsd2si => Cvtsd2si,
+        Vcvtss2si => Cvtss2si,
+        Vcvtsd2ss => Cvtsd2ss,
+        Vcvtss2sd => Cvtss2sd,
+        Vroundsd => Roundsd,
+        Vroundss => Roundss,
+        other => other,
+    }
+}
 
 /// The scalar SSE floating-point instructions: arithmetic on the low double
 /// or single of an xmm register, which keeps the register's other bits,
-/// conversions, and the compares that set the flags.
+/// conversions, and the compares that set the flags. A VEX form that writes
+/// an xmm register takes those other bits from its first source, an
+/// operand before those of the legacy form, and clears the bits above the
+/// xmm register.
 pub(super) fn lift_float(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     use Mnemonic::*;
-    let precision = match instruction.mnemonic() {
+    let vex = instruction.encoding() == EncodingKind::VEX;
+    let mnemonic = if vex {
+        legacy(instruction.mnemonic())
+    } else {
+        instruction.mnemonic()
+    };
+    let precision = match mnemonic {
         Addsd | Subsd | Mulsd | Divsd | Sqrtsd | Minsd | Maxsd | Ucomisd | Comisd | Cvtsi2sd
         | Cvttsd2si | Cvtsd2si | Cvtsd2ss | Roundsd => Precision::Double,
         Addss | Subss | Mulss | Divss | Sqrtss | Minss | Maxss | Ucomiss | Comiss | Cvtsi2ss
         | Cvttss2si | Cvtss2si | Cvtss2sd | Roundss => Precision::Single,
         _ => return None,
     };
+    let writes_vector = !matches!(
+        mnemonic,
+        Ucomisd | Comisd | Ucomiss | Comiss | Cvttsd2si | Cvtsd2si | Cvttss2si | Cvtss2si
+    );
+    // How far past the legacy form's the operands are.
+    let shift = u32::from(vex && writes_vector);
+    // The register the destination keeps its other bits from.
+    let kept = xmm(instruction.op_register(shift));
     let float_operand = |index: u32, precision: Precision| -> Option<Expr> {
+        let index = index + shift;
         match instruction.op_kind(index) {
             OpKind::Register => {
                 let Some(slot) = xmm(instruction.op_register(index)) else {
@@ -33,7 +87,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, instruction: &Instruction) -> Opti
         }
     };
     let write_low = |lifter: &mut Lifter, value: Expr, precision: Precision| -> Option<()> {
-        let Some(slot) = xmm(instruction.op0_register()) else {
+        let (Some(slot), Some(kept)) = (xmm(instruction.op0_register()), kept) else {
             return None;
         };
         let merged = match precision {
@@ -42,18 +96,29 @@ pub(super) fn lift_float(lifter: &mut Lifter, instruction: &Instruction) -> Opti
                 BinOp::Or,
                 Expr::bin(
                     BinOp::And,
-                    Lifter::read_reg(slot, 64),
+                    Lifter::read_reg(kept, 64),
                     Expr::constant(!0xffff_ffff),
                 ),
                 value,
             ),
         };
         lifter.assign(slot, 64, merged);
+        if vex {
+            if slot != kept {
+                lifter.assign(slot + 1, 64, Lifter::read_reg(kept + 1, 64));
+            }
+            let number = (slot - vlk_arch::arch::x86::XMM0) / 2;
+            for part in 2..8 {
+                if let Some(upper) = vlk_arch::arch::x86::vector_slot(number, part) {
+                    lifter.assign(upper, 64, Expr::constant(0));
+                }
+            }
+        }
         Some(())
     };
-    match instruction.mnemonic() {
+    match mnemonic {
         Addsd | Addss | Subsd | Subss | Mulsd | Mulss | Divsd | Divss => {
-            let op = match instruction.mnemonic() {
+            let op = match mnemonic {
                 Addsd | Addss => Operation::FloatAdd(precision),
                 Subsd | Subss => Operation::FloatSub(precision),
                 Mulsd | Mulss => Operation::FloatMul(precision),
@@ -92,7 +157,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, instruction: &Instruction) -> Opti
             let Some(b) = float_operand(1, precision) else {
                 return None;
             };
-            let (smaller, larger) = if matches!(instruction.mnemonic(), Minsd | Minss) {
+            let (smaller, larger) = if matches!(mnemonic, Minsd | Minss) {
                 (a.clone(), b.clone())
             } else {
                 (b.clone(), a.clone())
@@ -121,10 +186,10 @@ pub(super) fn lift_float(lifter: &mut Lifter, instruction: &Instruction) -> Opti
             lifter.set_flags(Flags::float_compare(a, b, precision));
         }
         Cvtsi2sd | Cvtsi2ss => {
-            let Some(bits) = operand_width(instruction, 1) else {
+            let Some(bits) = operand_width(instruction, 1 + shift) else {
                 return None;
             };
-            let Some(value) = operand(lifter, instruction, 1) else {
+            let Some(value) = operand(lifter, instruction, 1 + shift) else {
                 return None;
             };
             let converted = Expr::apply(
@@ -147,7 +212,7 @@ pub(super) fn lift_float(lifter: &mut Lifter, instruction: &Instruction) -> Opti
             let Some(value) = float_operand(1, precision) else {
                 return None;
             };
-            let rounding = match instruction.mnemonic() {
+            let rounding = match mnemonic {
                 Cvttsd2si | Cvttss2si => Rounding::TowardZero,
                 _ => Rounding::NearestEven,
             };

@@ -999,6 +999,42 @@ fn compare_exchange_writes_the_accumulator_as_the_processor_does() {
     agree_on_cases(runner, &codes);
 }
 
+#[test]
+fn vex_scalar_floats_match_the_processor() {
+    let runner = runner().expect("an x86-64 compiler is required");
+    let mut codes: Vec<Vec<u8>> = vec![
+        vec![0xc5, 0xeb, 0x58, 0xcb],             // vaddsd xmm1, xmm2, xmm3
+        vec![0xc5, 0xea, 0x58, 0xcb],             // vaddss xmm1, xmm2, xmm3
+        vec![0xc5, 0xeb, 0x58, 0xdb],             // vaddsd xmm3, xmm2, xmm3
+        vec![0xc5, 0xea, 0x59, 0xd3],             // vmulss xmm2, xmm2, xmm3
+        vec![0xc5, 0xeb, 0x5c, 0x0b],             // vsubsd xmm1, xmm2, [rbx]
+        vec![0xc5, 0xea, 0x5e, 0xcb],             // vdivss xmm1, xmm2, xmm3
+        vec![0xc5, 0xeb, 0x5d, 0xcb],             // vminsd xmm1, xmm2, xmm3
+        vec![0xc5, 0xea, 0x5f, 0xcb],             // vmaxss xmm1, xmm2, xmm3
+        vec![0xc5, 0xeb, 0x51, 0xcb],             // vsqrtsd xmm1, xmm2, xmm3
+        vec![0xc5, 0xeb, 0x2a, 0xc8],             // vcvtsi2sd xmm1, xmm2, eax
+        vec![0xc4, 0xe1, 0xea, 0x2a, 0xc8],       // vcvtsi2ss xmm1, xmm2, rax
+        vec![0xc5, 0xeb, 0x5a, 0xcb],             // vcvtsd2ss xmm1, xmm2, xmm3
+        vec![0xc5, 0xea, 0x5a, 0xcb],             // vcvtss2sd xmm1, xmm2, xmm3
+        vec![0xc5, 0xfb, 0x2c, 0xc3],             // vcvttsd2si eax, xmm3
+        vec![0xc4, 0xe1, 0xfa, 0x2d, 0xc3],       // vcvtss2si rax, xmm3
+        vec![0xc4, 0xe3, 0x69, 0x0b, 0xcb, 0x01], // vroundsd xmm1, xmm2, xmm3, 1
+        vec![0xc5, 0xeb, 0x10, 0xcb],             // vmovsd xmm1, xmm2, xmm3
+        vec![0xc5, 0xea, 0x10, 0xcb],             // vmovss xmm1, xmm2, xmm3
+        vec![0xc5, 0xfb, 0x10, 0x0b],             // vmovsd xmm1, [rbx]
+        vec![0xc5, 0xfa, 0x10, 0x0b],             // vmovss xmm1, [rbx]
+        vec![0xc5, 0xfb, 0x11, 0x0b],             // vmovsd [rbx], xmm1
+    ];
+    for compare in [
+        vec![0xc5, 0xf9, 0x2e, 0xcb], // vucomisd xmm1, xmm3
+        vec![0xc5, 0xf8, 0x2f, 0xcb], // vcomiss xmm1, xmm3
+    ] {
+        // lahf; seto cl
+        codes.push([compare, vec![0x9f, 0x0f, 0x90, 0xc1]].concat());
+    }
+    agree_on_cases(runner, &codes);
+}
+
 /// Runs each code on many register and memory values, and checks that the
 /// lifted code leaves the registers and memory the processor does.
 fn agree_on_cases(runner: Command, codes: &[Vec<u8>]) {

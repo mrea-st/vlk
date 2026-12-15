@@ -323,9 +323,31 @@ fn lift_xmm(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
         Vmovaps | Vmovntps | Movntps => Movaps,
         Vmovupd => Movupd,
         Vmovapd | Vmovntpd | Movntpd => Movapd,
+        Vmovsd if ins.op_count() == 2 => Movsd,
+        Vmovss if ins.op_count() == 2 => Movss,
         other => other,
     };
     match (mnemonic, ins.op0_kind(), ins.op1_kind()) {
+        // Between registers, a VEX scalar move takes the low element from
+        // its second source and the other bits from its first.
+        (Vmovsd | Vmovss, OpKind::Register, OpKind::Register) if ins.op_count() == 3 => {
+            let (Some(to), Some(first), Some(second)) =
+                (destination, source, xmm(ins.op2_register()))
+            else {
+                return None;
+            };
+            let value = if mnemonic == Vmovss {
+                Expr::bin(
+                    BinOp::Or,
+                    Expr::bin(BinOp::And, low(first), Expr::constant(!0xffff_ffff)),
+                    Lifter::read_reg(second, 32),
+                )
+            } else {
+                low(second)
+            };
+            lifter.assign(to, 64, value);
+            lifter.assign(to + 1, 64, low(first + 1));
+        }
         // A VEX bitwise operation names two sources apart from its destination.
         (
             Vpxor | Vpand | Vpor | Vpandn | Vxorps | Vxorpd | Vandps | Vandpd | Vorps | Vorpd,
@@ -545,7 +567,7 @@ fn lift_xmm(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             let Some(to) = destination else {
                 return None;
             };
-            let width = match ins.mnemonic() {
+            let width = match mnemonic {
                 Movd | Movss => 4,
                 _ => 8,
             };
@@ -562,7 +584,7 @@ fn lift_xmm(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
                     None => return None,
                 },
             };
-            let keeps = source.is_some() && matches!(ins.mnemonic(), Movsd | Movss);
+            let keeps = source.is_some() && matches!(mnemonic, Movsd | Movss);
             let value = if keeps && width == 4 {
                 Expr::bin(
                     BinOp::Or,
@@ -583,7 +605,7 @@ fn lift_xmm(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
             let Some(from) = source else {
                 return None;
             };
-            let width = match ins.mnemonic() {
+            let width = match mnemonic {
                 Movd | Movss => 4,
                 _ => 8,
             };
