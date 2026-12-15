@@ -411,16 +411,16 @@ int sum_varargs(int count, ...) {
     } else {
         v4 = 0;
     }
-    if ((count & 0x1) == 0) {
-        return v4;
+    if ((count & 0x1) != 0) {
+        if (v1 >= 41) {
+            local_2 = v3 + 0x2;
+        } else {
+            *(uint32_t *)&local_3 = v1 + 8;
+            v3 = (uint32_t *)(v2 + v1);
+        }
+        v4 += *v3;
     }
-    if (v1 >= 41) {
-        local_2 = v3 + 0x2;
-    } else {
-        *(uint32_t *)&local_3 = v1 + 8;
-        v3 = (uint32_t *)(v2 + v1);
-    }
-    return v4 + *v3;
+    return v4;
 }
 -- signature
 int (int count)

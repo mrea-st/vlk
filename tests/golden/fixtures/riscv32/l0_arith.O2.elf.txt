@@ -45,10 +45,10 @@ fn scale @ 0x11142 (size 12)
 -- decompile
 /* vlk pseudo-C: pick @ 0x1114e */
 int pick(int a, int b) {
-    if (b < a) {
-        return a;
+    if (b >= a) {
+        a = b;
     }
-    return b;
+    return a;
 }
 -- signature
 int (int a, int b)

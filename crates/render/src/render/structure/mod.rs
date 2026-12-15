@@ -243,6 +243,7 @@ fn cleanup_structure(nodes: &mut Vec<Node>, kept: rustc_hash::FxHashSet<u64>, ir
     cleanup::fold_forward_exits(nodes);
     cleanup::drop_jumps_to_next(nodes, None);
     prune(nodes);
+    cleanup::hoist_shared_tails(nodes);
     short_circuit::fold_conditions(nodes);
 }
 

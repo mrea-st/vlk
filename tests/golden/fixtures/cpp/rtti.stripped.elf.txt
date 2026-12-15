@@ -646,8 +646,7 @@ fn <unnamed> @ 0x201bd0 (size 12)
 -- decompile
 /* vlk pseudo-C: sub_201be0 @ 0x201be0 */
 int32_t sub_201be0(uint64_t *a0) {
-    uint64_t *v1 = (uint64_t *)*a0;
-    return ((uint64_t (*)())*v1)(); /* vtable slot 0 */
+    return ((uint64_t (*)())(*(uint64_t *)(*a0)))(); /* vtable slot 0 */
 }
 -- signature
 int32_t (uint64_t * a0)

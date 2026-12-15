@@ -143,17 +143,16 @@ fn apply_pointer @ 0x202e0 (size 36)
 int factorial(int n) {
     int32_t v2;
 
-    int32_t v1 = 1;
-    if (n < 2) {
-        return v1;
+    int32_t result = 1;
+    if (n >= 2) {
+        result = 1;
+        do {
+            result = (uint32_t)n * result;
+            v2 = (uint64_t)n < 3;
+            n = (uint32_t)n - 1;
+        } while (v2 == 0);
     }
-    int32_t v4 = 1;
-    do {
-        v4 = (uint32_t)n * v4;
-        v2 = (uint64_t)n < 3;
-        n = (uint32_t)n - 1;
-    } while (v2 == 0);
-    return v4;
+    return result;
 }
 -- signature
 int (int n)

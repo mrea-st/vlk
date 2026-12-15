@@ -4085,73 +4085,72 @@ void blend(unsigned int *out, unsigned int *a, unsigned int *b, unsigned int *m,
     struct vlk_vector vector;
 
     int32_t v1 = n;
-    if (v1 < 1) {
-        return;
-    }
-    uint32_t v2 = 0;
-    if ((uint32_t)v1 >= 8) {
-        uint32_t v3 = (uint32_t)(uintptr_t)a - (uint32_t)(uintptr_t)out;
-        if (v3 <= 0xffffffef || v3 == -16) {
-            uint32_t v32 = (uint32_t)(uintptr_t)m - (uint32_t)(uintptr_t)out;
-            uint32_t v5 = v32;
-            uint32_t v6 = 16;
-            if (v32 <= 0xffffffef || v32 == -16) {
-                v32 = (uint32_t)(uintptr_t)b - (uint32_t)(uintptr_t)out;
-            }
-            if (v5 <= (v6 ^ 0xffffffff) || v5 == -v6) {
-                v5 = v32;
-                v6 = 16;
-            }
-            if (v5 <= (v6 ^ 0xffffffff) || v5 == -v6) {
-                v15 = (uint32_t)(uintptr_t)a;
-                v16 = (uint32_t)(uintptr_t)m;
-                v17 = (uint32_t)(uintptr_t)b;
-                uint64_t *v18 = (uint64_t *)out;
-                v2 = v1 & 0x7ffffffc;
-                uint32_t v33 = v2;
-                while (true) {
-                    vector.low.u64 = *(uint64_t *)(v16) << 32 | *(uint64_t *)(v16) >> 32;
-                    t1 = (v16 + 8) & 0xffffffff;
-                    vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
-                    v16 = (v16 + 16) & 0xffffffff;
-                    v33 -= 4;
-                    int64_t v24 = *(uint64_t *)(v15) << 32 | *(uint64_t *)(v15) >> 32;
-                    t1 = (v15 + 8) & 0xffffffff;
-                    int64_t v25 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
-                    v15 = (v15 + 16) & 0xffffffff;
-                    int64_t v28 = *(uint64_t *)(v17) << 32 | *(uint64_t *)(v17) >> 32;
-                    t1 = (v17 + 8) & 0xffffffff;
-                    int64_t v29 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
-                    v17 = (v17 + 16) & 0xffffffff;
-                    vector.low.u64 = v28 & ~vector.low.u64 | vector.low.u64 & v24;
-                    vector.high.u64 = v29 & ~vector.high.u64 | vector.high.u64 & v25;
-                    *v18 = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                    v18[1] = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                    v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
-                    if (v33 == 0) break;
+    if (v1 >= 1) {
+        uint32_t v2 = 0;
+        if ((uint32_t)v1 >= 8) {
+            uint32_t v3 = (uint32_t)(uintptr_t)a - (uint32_t)(uintptr_t)out;
+            if (v3 <= 0xffffffef || v3 == -16) {
+                uint32_t v32 = (uint32_t)(uintptr_t)m - (uint32_t)(uintptr_t)out;
+                uint32_t v5 = v32;
+                uint32_t v6 = 16;
+                if (v32 <= 0xffffffef || v32 == -16) {
+                    v32 = (uint32_t)(uintptr_t)b - (uint32_t)(uintptr_t)out;
                 }
-                if (v1 == v2) {
-                    return;
+                if (v5 <= (v6 ^ 0xffffffff) || v5 == -v6) {
+                    v5 = v32;
+                    v6 = 16;
+                }
+                if (v5 <= (v6 ^ 0xffffffff) || v5 == -v6) {
+                    v15 = (uint32_t)(uintptr_t)a;
+                    v16 = (uint32_t)(uintptr_t)m;
+                    v17 = (uint32_t)(uintptr_t)b;
+                    uint64_t *v18 = (uint64_t *)out;
+                    v2 = v1 & 0x7ffffffc;
+                    uint32_t v33 = v2;
+                    while (true) {
+                        vector.low.u64 = *(uint64_t *)(v16) << 32 | *(uint64_t *)(v16) >> 32;
+                        t1 = (v16 + 8) & 0xffffffff;
+                        vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                        v16 = (v16 + 16) & 0xffffffff;
+                        v33 -= 4;
+                        int64_t v24 = *(uint64_t *)(v15) << 32 | *(uint64_t *)(v15) >> 32;
+                        t1 = (v15 + 8) & 0xffffffff;
+                        int64_t v25 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                        v15 = (v15 + 16) & 0xffffffff;
+                        int64_t v28 = *(uint64_t *)(v17) << 32 | *(uint64_t *)(v17) >> 32;
+                        t1 = (v17 + 8) & 0xffffffff;
+                        int64_t v29 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                        v17 = (v17 + 16) & 0xffffffff;
+                        vector.low.u64 = v28 & ~vector.low.u64 | vector.low.u64 & v24;
+                        vector.high.u64 = v29 & ~vector.high.u64 | vector.high.u64 & v25;
+                        *v18 = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                        v18[1] = vector.high.u64 << 32 | vector.high.u64 >> 32;
+                        v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
+                        if (v33 == 0) break;
+                    }
+                    if (v1 == v2) {
+                        return;
+                    }
                 }
             }
         }
-    }
-    v7 = (uint32_t)(uintptr_t)a + (v2 << 2);
-    v8 = (uint32_t)(uintptr_t)m + ((uint64_t)v2 << 2);
-    v9 = (uint32_t)(uintptr_t)b + ((uint64_t)v2 << 2);
-    v10 = (uint32_t)(uintptr_t)out + ((uint64_t)v2 << 2);
-    uint32_t v11 = v1 - v2;
-    while (true) {
-        int32_t v12 = *(uint32_t *)(v7);
-        v7 = (v7 + 4) & 0xffffffff;
-        --v11;
-        int32_t v13 = *(uint32_t *)((uint32_t)v8);
-        v8 = (uint64_t)(uint32_t)v8 + 4;
-        int32_t v14 = *(uint32_t *)((uint32_t)v9);
-        v9 = (uint64_t)(uint32_t)v9 + 4;
-        *(uint32_t *)((uint32_t)v10) = v14 & (v13 ^ 0xffffffff) | v13 & v12;
-        v10 = (uint64_t)(uint32_t)v10 + 4;
-        if (v11 == 0) break;
+        v7 = (uint32_t)(uintptr_t)a + (v2 << 2);
+        v8 = (uint32_t)(uintptr_t)m + ((uint64_t)v2 << 2);
+        v9 = (uint32_t)(uintptr_t)b + ((uint64_t)v2 << 2);
+        v10 = (uint32_t)(uintptr_t)out + ((uint64_t)v2 << 2);
+        uint32_t v11 = v1 - v2;
+        while (true) {
+            int32_t v12 = *(uint32_t *)(v7);
+            v7 = (v7 + 4) & 0xffffffff;
+            --v11;
+            int32_t v13 = *(uint32_t *)((uint32_t)v8);
+            v8 = (uint64_t)(uint32_t)v8 + 4;
+            int32_t v14 = *(uint32_t *)((uint32_t)v9);
+            v9 = (uint64_t)(uint32_t)v9 + 4;
+            *(uint32_t *)((uint32_t)v10) = v14 & (v13 ^ 0xffffffff) | v13 & v12;
+            v10 = (uint64_t)(uint32_t)v10 + 4;
+            if (v11 == 0) break;
+        }
     }
 }
 -- signature

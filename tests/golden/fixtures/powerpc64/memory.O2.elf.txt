@@ -118,27 +118,26 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
                 --v63;
             } while (v63 != 0);
         }
-        if (v5 - n > -8) {
-            return;
+        if (v5 - n <= -8) {
+            int64_t v66 = v64 - 8;
+            uint8_t *v49 = (uint8_t *)(src + v66);
+            uint8_t *v50 = (uint8_t *)(dst + v66);
+            uint64_t i_2 = ((n - v64 - 0x8) >> 3) + 1;
+            do {
+                uint8_t v53 = v49[8];
+                v49 += 0x8;
+                v50[8] = v53;
+                v50 += 0x8;
+                v50[1] = v49[1];
+                v50[2] = v49[2];
+                v50[3] = v49[3];
+                v50[4] = v49[4];
+                v50[5] = v49[5];
+                v50[6] = v49[6];
+                v50[7] = v49[7];
+                --i_2;
+            } while (i_2 != 0);
         }
-        int64_t v66 = v64 - 8;
-        uint8_t *v49 = (uint8_t *)(src + v66);
-        uint8_t *v50 = (uint8_t *)(dst + v66);
-        uint64_t i_2 = ((n - v64 - 0x8) >> 3) + 1;
-        do {
-            uint8_t v53 = v49[8];
-            v49 += 0x8;
-            v50[8] = v53;
-            v50 += 0x8;
-            v50[1] = v49[1];
-            v50[2] = v49[2];
-            v50[3] = v49[3];
-            v50[4] = v49[4];
-            v50[5] = v49[5];
-            v50[6] = v49[6];
-            v50[7] = v49[7];
-            --i_2;
-        } while (i_2 != 0);
         return;
     }
 }

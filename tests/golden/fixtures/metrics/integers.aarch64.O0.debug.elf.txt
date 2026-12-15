@@ -68,11 +68,11 @@ fn mixed_sign @ 0x21026c (size 32)
 -- decompile
 /* vlk pseudo-C: in_range @ 0x21028c */
 _Bool in_range(int x, int lo, int hi) {
-    uint8_t v3 = 0;
-    if (x < lo) {
-        return v3;
+    uint8_t result = 0;
+    if (x >= lo) {
+        result = (int32_t)((uint32_t)x - hi + hi) <= hi;
     }
-    return (int32_t)((uint32_t)x - hi + hi) <= hi;
+    return result;
 }
 -- signature
 _Bool (int x, int lo, int hi)

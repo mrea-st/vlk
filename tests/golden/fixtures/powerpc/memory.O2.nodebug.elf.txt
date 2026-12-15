@@ -71,10 +71,10 @@ fn copy_bytes @ 0x100101e4 (size 36)
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10010208 */
 int32_t fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
-    if (a2 == 0) {
-        return a0;
+    if (a2 != 0) {
+        a0 = __LongThunk_memset();
     }
-    return __LongThunk_memset();
+    return a0;
 }
 -- signature
 int32_t (int32_t a0, int32_t a1, int32_t a2)

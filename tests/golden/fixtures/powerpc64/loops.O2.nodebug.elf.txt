@@ -12,14 +12,13 @@
 /* vlk pseudo-C: count_bits @ 0x100101e0 */
 int64_t count_bits(uint32_t a0) {
     int32_t result = 0;
-    if (a0 == 0) {
-        return result;
+    if (a0 != 0) {
+        do {
+            uint32_t v3 = a0 & 0x1;
+            a0 >>= 1;
+            result += v3;
+        } while (a0 != 0);
     }
-    do {
-        uint32_t v3 = a0 & 0x1;
-        a0 >>= 1;
-        result += v3;
-    } while (a0 != 0);
     return result;
 }
 -- signature

@@ -96,32 +96,31 @@ int64_t record_total(struct S2 *a0, int32_t a1) {
             --v65;
         } while (v65 != 0);
     }
-    if (v4 - (uint32_t)a1 > -8) {
-        return v5;
+    if (v4 - (uint32_t)a1 <= -8) {
+        struct S2 *v39 = a0 + (v66 - 0x8);
+        uint64_t i = (((uint32_t)a1 - v4 - v26 - 0x8) >> 3) + 1;
+        do {
+            uint64_t v38 = v39[8].f_8;
+            v39 += 0x8;
+            uint64_t v42 = v39->f_10;
+            uint64_t v44 = v39[1].f_10;
+            v5 = v38 * v42 + v5;
+            uint64_t v70 = v39[2].f_10;
+            uint64_t v49 = v39[2].f_8 * v70;
+            uint64_t v71 = v39[3].f_10;
+            uint64_t v52 = v39[3].f_8 * v71;
+            uint64_t v72 = v39[4].f_10;
+            uint64_t v55 = v39[4].f_8 * v72;
+            uint64_t v73 = v39[5].f_10;
+            v5 = v55 + (v52 + (v49 + (v39[1].f_8 * v44 + v5)));
+            uint64_t v74 = v39[5].f_8 * v73;
+            uint64_t v75 = v39[6].f_10;
+            uint64_t v76 = v39[6].f_8 * v75;
+            uint64_t v77 = v39[7].f_10;
+            v5 = v39[7].f_8 * v77 + (v76 + (v74 + v5));
+            --i;
+        } while (i != 0);
     }
-    struct S2 *v39 = a0 + (v66 - 0x8);
-    uint64_t i = (((uint32_t)a1 - v4 - v26 - 0x8) >> 3) + 1;
-    do {
-        uint64_t v38 = v39[8].f_8;
-        v39 += 0x8;
-        uint64_t v42 = v39->f_10;
-        uint64_t v44 = v39[1].f_10;
-        v5 = v38 * v42 + v5;
-        uint64_t v70 = v39[2].f_10;
-        uint64_t v49 = v39[2].f_8 * v70;
-        uint64_t v71 = v39[3].f_10;
-        uint64_t v52 = v39[3].f_8 * v71;
-        uint64_t v72 = v39[4].f_10;
-        uint64_t v55 = v39[4].f_8 * v72;
-        uint64_t v73 = v39[5].f_10;
-        v5 = v55 + (v52 + (v49 + (v39[1].f_8 * v44 + v5)));
-        uint64_t v74 = v39[5].f_8 * v73;
-        uint64_t v75 = v39[6].f_10;
-        uint64_t v76 = v39[6].f_8 * v75;
-        uint64_t v77 = v39[7].f_10;
-        v5 = v39[7].f_8 * v77 + (v76 + (v74 + v5));
-        --i;
-    } while (i != 0);
     return v5;
 }
 -- signature

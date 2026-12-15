@@ -105,13 +105,12 @@ fn rotate_left @ 0x11262 (size 16)
 /* vlk pseudo-C: popcount @ 0x11272 */
 int popcount(unsigned int x) {
     int32_t result = 0;
-    if (x == 0) {
-        return result;
+    if (x != 0) {
+        do {
+            x &= (int32_t)(x - 1);
+            result = (uint32_t)result + 1;
+        } while (x != 0);
     }
-    do {
-        x &= (int32_t)(x - 1);
-        result = (uint32_t)result + 1;
-    } while (x != 0);
     return result;
 }
 -- signature

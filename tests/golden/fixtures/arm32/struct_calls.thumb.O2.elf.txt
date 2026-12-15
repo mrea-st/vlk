@@ -129,10 +129,9 @@ int state_step(struct state *s, int flush) {
             uint16_t v6 = *(uint16_t *)((v1 + 88) & 0xffffffff);
             int32_t v7 = *(uint32_t *)((v1 + 96) & 0xffffffff);
             *(uint16_t *)((v1 + 88) & 0xffffffff) = v8 & 0x1 | v6 << 1;
-            if (v7 > -1) {
-                return *(uint32_t *)((v1 + 92) & 0xffffffff);
+            if (v7 <= -1) {
+                *(uint32_t *)((v1 + 96) & 0xffffffff) = v9;
             }
-            *(uint32_t *)((v1 + 96) & 0xffffffff) = v9;
             return *(uint32_t *)((v1 + 92) & 0xffffffff);
         }
         return -1;

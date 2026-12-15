@@ -3842,63 +3842,62 @@ void blend(unsigned int *out, unsigned int *a, unsigned int *b, unsigned int *m,
     uintptr_t v17;
 
     int32_t v1 = n;
-    if (v1 < 1) {
-        return;
-    }
-    if ((uint32_t)v1 < 8) {
-        v2 = 0;
-    } else {
-        uint32_t v3 = (uint32_t)(uintptr_t)a - (uint32_t)(uintptr_t)out;
-        v2 = 0;
-        if (v3 <= 0xffffffef || v3 == -16) {
-            uint32_t v26 = (uint32_t)(uintptr_t)m - (uint32_t)(uintptr_t)out;
-            uint32_t v6 = 16;
-            if (v26 <= 0xffffffef || v26 == -16) {
-                v26 = (uint32_t)(uintptr_t)b - (uint32_t)(uintptr_t)out;
-                v6 = 16;
-            }
-            if (v26 <= (v6 ^ 0xffffffff) || v26 == -v6) {
-                v15 = (uint32_t)(uintptr_t)a;
-                v16 = (uint32_t)(uintptr_t)m;
-                v17 = (uint32_t)(uintptr_t)b;
-                uint64_t *v18 = (uint64_t *)out;
-                v2 = v1 & 0x7ffffffc;
-                uint32_t v27 = v2;
-                while (true) {
-                    struct vlk_vector vector = { .low.s64 = *(uint64_t *)(v16), .high.s64 = *(uint64_t *)((v16 + 8) & 0xffffffff) };
-                    v16 = (v16 + 16) & 0xffffffff;
-                    v27 -= 4;
-                    struct vlk_vector vector_2 = { .low.s64 = *(uint64_t *)(v17), .high.s64 = *(uint64_t *)((v17 + 8) & 0xffffffff) };
-                    v17 = (v17 + 16) & 0xffffffff;
-                    struct vlk_vector vector_3 = { .low.s64 = *(uint64_t *)(v15), .high.s64 = *(uint64_t *)((v15 + 8) & 0xffffffff) };
-                    v15 = (v15 + 16) & 0xffffffff;
-                    *v18 = vector_3.low.s64 & vector.low.s64 | vector_2.low.s64 & ~vector.low.s64;
-                    v18[1] = vector_3.high.s64 & vector.high.s64 | vector_2.high.s64 & ~vector.high.s64;
-                    v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
-                    if (v27 == 0) break;
+    if (v1 >= 1) {
+        if ((uint32_t)v1 < 8) {
+            v2 = 0;
+        } else {
+            uint32_t v3 = (uint32_t)(uintptr_t)a - (uint32_t)(uintptr_t)out;
+            v2 = 0;
+            if (v3 <= 0xffffffef || v3 == -16) {
+                uint32_t v26 = (uint32_t)(uintptr_t)m - (uint32_t)(uintptr_t)out;
+                uint32_t v6 = 16;
+                if (v26 <= 0xffffffef || v26 == -16) {
+                    v26 = (uint32_t)(uintptr_t)b - (uint32_t)(uintptr_t)out;
+                    v6 = 16;
                 }
-                if (v1 == v2) {
-                    return;
+                if (v26 <= (v6 ^ 0xffffffff) || v26 == -v6) {
+                    v15 = (uint32_t)(uintptr_t)a;
+                    v16 = (uint32_t)(uintptr_t)m;
+                    v17 = (uint32_t)(uintptr_t)b;
+                    uint64_t *v18 = (uint64_t *)out;
+                    v2 = v1 & 0x7ffffffc;
+                    uint32_t v27 = v2;
+                    while (true) {
+                        struct vlk_vector vector = { .low.s64 = *(uint64_t *)(v16), .high.s64 = *(uint64_t *)((v16 + 8) & 0xffffffff) };
+                        v16 = (v16 + 16) & 0xffffffff;
+                        v27 -= 4;
+                        struct vlk_vector vector_2 = { .low.s64 = *(uint64_t *)(v17), .high.s64 = *(uint64_t *)((v17 + 8) & 0xffffffff) };
+                        v17 = (v17 + 16) & 0xffffffff;
+                        struct vlk_vector vector_3 = { .low.s64 = *(uint64_t *)(v15), .high.s64 = *(uint64_t *)((v15 + 8) & 0xffffffff) };
+                        v15 = (v15 + 16) & 0xffffffff;
+                        *v18 = vector_3.low.s64 & vector.low.s64 | vector_2.low.s64 & ~vector.low.s64;
+                        v18[1] = vector_3.high.s64 & vector.high.s64 | vector_2.high.s64 & ~vector.high.s64;
+                        v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
+                        if (v27 == 0) break;
+                    }
+                    if (v1 == v2) {
+                        return;
+                    }
                 }
             }
         }
-    }
-    v7 = (uint32_t)(uintptr_t)a + (v2 << 2);
-    v8 = (uint32_t)(uintptr_t)m + ((uint64_t)v2 << 2);
-    v9 = (uint32_t)(uintptr_t)b + ((uint64_t)v2 << 2);
-    v10 = (uint32_t)(uintptr_t)out + ((uint64_t)v2 << 2);
-    uint32_t v11 = v1 - v2;
-    while (true) {
-        uint32_t v12 = *(uint32_t *)(v7);
-        v7 = (v7 + 4) & 0xffffffff;
-        --v11;
-        uint32_t v13 = *(uint32_t *)((uint32_t)v8);
-        v8 = (uint64_t)(uint32_t)v8 + 4;
-        uint32_t v14 = *(uint32_t *)((uint32_t)v9);
-        v9 = (uint64_t)(uint32_t)v9 + 4;
-        *(uint32_t *)((uint32_t)v10) = (v12 & v13) + (v14 & (v13 ^ 0xffffffff));
-        v10 = (uint64_t)(uint32_t)v10 + 4;
-        if (v11 == 0) break;
+        v7 = (uint32_t)(uintptr_t)a + (v2 << 2);
+        v8 = (uint32_t)(uintptr_t)m + ((uint64_t)v2 << 2);
+        v9 = (uint32_t)(uintptr_t)b + ((uint64_t)v2 << 2);
+        v10 = (uint32_t)(uintptr_t)out + ((uint64_t)v2 << 2);
+        uint32_t v11 = v1 - v2;
+        while (true) {
+            uint32_t v12 = *(uint32_t *)(v7);
+            v7 = (v7 + 4) & 0xffffffff;
+            --v11;
+            uint32_t v13 = *(uint32_t *)((uint32_t)v8);
+            v8 = (uint64_t)(uint32_t)v8 + 4;
+            uint32_t v14 = *(uint32_t *)((uint32_t)v9);
+            v9 = (uint64_t)(uint32_t)v9 + 4;
+            *(uint32_t *)((uint32_t)v10) = (v12 & v13) + (v14 & (v13 ^ 0xffffffff));
+            v10 = (uint64_t)(uint32_t)v10 + 4;
+            if (v11 == 0) break;
+        }
     }
 }
 -- signature

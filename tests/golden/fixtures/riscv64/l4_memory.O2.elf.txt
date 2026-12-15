@@ -33,15 +33,14 @@ fn point_dot @ 0x1120c (size 20)
 /* vlk pseudo-C: array_sum @ 0x11220 */
 int array_sum(int *a, int n) {
     int32_t result = 0;
-    if (0 >= n) {
-        return result;
+    if (0 < n) {
+        uint64_t v3 = (uintptr_t)(a + n);
+        do {
+            uint32_t v4 = *a;
+            ++a;
+            result += v4;
+        } while ((uintptr_t)a != v3);
     }
-    uint64_t v3 = (uintptr_t)(a + n);
-    do {
-        uint32_t v4 = *a;
-        ++a;
-        result += v4;
-    } while ((uintptr_t)a != v3);
     return result;
 }
 -- signature

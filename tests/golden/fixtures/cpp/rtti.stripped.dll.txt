@@ -351,8 +351,7 @@ fn <unnamed> @ 0x180001170 (size 32)
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x180001190 */
 int32_t dispatch(uint64_t *a0) {
-    uint64_t *v1 = (uint64_t *)*a0;
-    return ((uint64_t (*)())*v1)(a0); /* vtable slot 0 */
+    return ((uint64_t (*)())(*(uint64_t *)(*a0)))(a0); /* vtable slot 0 */
 }
 -- signature
 int32_t (uint64_t * a0)
@@ -371,8 +370,7 @@ fn dispatch @ 0x180001190 (size 16)
 -- decompile
 /* vlk pseudo-C: dispatch_multiple @ 0x1800011a0 */
 int32_t dispatch_multiple(uint64_t *a0) {
-    uint64_t *v1 = (uint64_t *)a0[2];
-    return ((uint64_t (*)())*v1)(a0 + 0x2);
+    return ((uint64_t (*)())(*(uint64_t *)(a0[2])))(a0 + 0x2);
 }
 -- signature
 int32_t (uint64_t * a0)
@@ -995,10 +993,9 @@ fn <unnamed> @ 0x180001560 (size 15)
 int64_t sub_180001570(int64_t a0, int32_t a1) {
     uint64_t v1;
 
-    if ((a1 & 0x1) == 0) {
-        return a0;
+    if ((a1 & 0x1) != 0) {
+        sub_180001510(v1);
     }
-    sub_180001510(v1);
     return a0;
 }
 -- signature
@@ -1023,10 +1020,9 @@ fn <unnamed> @ 0x180001570 (size 35)
 int64_t sub_1800015a0(int64_t a0, int32_t a1) {
     uint64_t v1;
 
-    if ((a1 & 0x1) == 0) {
-        return a0;
+    if ((a1 & 0x1) != 0) {
+        sub_180001510(v1);
     }
-    sub_180001510(v1);
     return a0;
 }
 -- signature
@@ -1050,10 +1046,9 @@ fn <unnamed> @ 0x1800015a0 (size 35)
 /* vlk pseudo-C: sub_1800015d0 @ 0x1800015d0 */
 void *sub_1800015d0(void *a0, int32_t a1) {
     int64_t v2 = sub_180001070(a0);
-    if ((a1 & 0x1) == 0) {
-        return a0;
+    if ((a1 & 0x1) != 0) {
+        sub_180001510(v2);
     }
-    sub_180001510(v2);
     return a0;
 }
 -- signature
@@ -1079,10 +1074,9 @@ fn <unnamed> @ 0x1800015d0 (size 45)
 int64_t sub_180001600(int64_t a0, int32_t a1) {
     uint64_t v1;
 
-    if ((a1 & 0x1) == 0) {
-        return a0;
+    if ((a1 & 0x1) != 0) {
+        sub_180001510(v1);
     }
-    sub_180001510(v1);
     return a0;
 }
 -- signature
@@ -1109,10 +1103,9 @@ int64_t sub_180001630(uint64_t a0, int32_t a1) {
 
     int64_t v1 = a0 - 24;
     sub_180001540(v2);
-    if ((a1 & 0x1) == 0) {
-        return v1;
+    if ((a1 & 0x1) != 0) {
+        sub_180001510(v2);
     }
-    sub_180001510(v2);
     return v1;
 }
 -- signature

@@ -158,28 +158,27 @@ struct state {
 };
 int state_step(struct state *s, int flush) {
     int32_t v2 = state_fill(s, flush);
-    int32_t v4 = -1;
-    if (v2 != 0) {
-        return v4;
+    int32_t result = -1;
+    if (v2 == 0) {
+        uint8_t v5 = s->lookahead == 0;
+        if (v5 != 0) {
+            return result;
+        }
+        uint8_t v6 = s->window[s->position];
+        state_tally((void *)s, v6);
+        uint16_t v7 = s->level;
+        uint32_t v13 = s->position + 1;
+        s->lookahead += -1;
+        uint16_t v14 = s->bits;
+        s->position = v13;
+        int64_t v15 = s->start;
+        s->bits = v14 << 1 | v7 & 0xffffffff00000001;
+        if (v15 < 0) {
+            s->start = v13;
+        }
+        result = s->valid;
     }
-    uint8_t v5 = s->lookahead == 0;
-    if (v5 != 0) {
-        return v4;
-    }
-    uint8_t v6 = s->window[s->position];
-    state_tally((void *)s, v6);
-    uint16_t v7 = s->level;
-    uint32_t v13 = s->position + 1;
-    s->lookahead += -1;
-    uint16_t v14 = s->bits;
-    s->position = v13;
-    int64_t v15 = s->start;
-    s->bits = v14 << 1 | v7 & 0xffffffff00000001;
-    if (v15 < 0) {
-        s->start = v13;
-    }
-    int32_t v16 = s->valid;
-    return v16;
+    return result;
 }
 -- signature
 int (struct state * s, int flush)

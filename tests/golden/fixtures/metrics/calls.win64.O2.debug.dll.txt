@@ -449,23 +449,22 @@ int sum_varargs(int count, ...) {
         } while (v16 != i);
         v30 = v2 - i;
     }
-    if ((uint32_t)(v2 - count) > 0xfffffffc) {
-        return v5;
+    if ((uint32_t)(v2 - count) <= 0xfffffffc) {
+        uint32_t v21 = count - v30;
+        uint32_t *v22 = (uint32_t *)((uint64_t)v3 + 16);
+        do {
+            local_0 = v22 - 0x2;
+            v5 += v22[-4];
+            local_0 = v22;
+            v5 += v22[-2];
+            local_0 = v22 + 0x2;
+            v5 += *v22;
+            local_0 = v22 + 0x4;
+            v5 += v22[2];
+            v22 += 0x8;
+            v21 -= 4;
+        } while (v21 != 0);
     }
-    uint32_t v21 = count - v30;
-    uint32_t *v22 = (uint32_t *)((uint64_t)v3 + 16);
-    do {
-        local_0 = v22 - 0x2;
-        v5 += v22[-4];
-        local_0 = v22;
-        v5 += v22[-2];
-        local_0 = v22 + 0x2;
-        v5 += *v22;
-        local_0 = v22 + 0x4;
-        v5 += v22[2];
-        v22 += 0x8;
-        v21 -= 4;
-    } while (v21 != 0);
     return v5;
 }
 -- signature

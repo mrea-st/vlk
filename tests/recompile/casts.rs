@@ -126,11 +126,13 @@ fn wrapping_locals_keep_unsigned_bits_for_every_architecture() {
             },
         ];
         let candidate = printed_candidate(ir, inputs.clone());
+        // The wrapping value lives in a local or in the parameter it starts from.
         assert!(
             candidate.code.lines().any(|line| {
                 let line = line.trim_start();
                 line.starts_with(&format!("uint{bits}_t result"))
                     || line.starts_with(&format!("uint{bits}_t v"))
+                    || line.contains(&format!("(uint{bits}_t input, "))
             }),
             "{}",
             candidate.code

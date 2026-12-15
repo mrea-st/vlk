@@ -800,8 +800,7 @@ fn {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x8
 -- decompile
 /* vlk pseudo-C: _dispatch @ 0x89c */
 int32_t dispatch(uint64_t *a0) {
-    int64_t v2 = *(uint64_t *)(*a0);
-    return ((uint64_t (*)())v2)(); /* vtable slot 0 */
+    return ((uint64_t (*)())(*(uint64_t *)(*a0)))(); /* vtable slot 0 */
 }
 -- signature
 int32_t (uint64_t * a0)

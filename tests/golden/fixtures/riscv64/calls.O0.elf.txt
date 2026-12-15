@@ -61,12 +61,11 @@ fn square @ 0x113b4 (size 24)
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x113cc */
 void *pick_op(int which) {
-    int32_t v4 = (uintptr_t)square;
-    if (which != 0) {
-        return (void *)v4;
+    int32_t result = (uintptr_t)square;
+    if (which == 0) {
+        result = (uintptr_t)twice;
     }
-    int32_t v5 = (uintptr_t)twice;
-    return (void *)v5;
+    return (void *)result;
 }
 -- signature
 void * (int which)
@@ -89,8 +88,7 @@ fn pick_op @ 0x113cc (size 48)
 /* vlk pseudo-C: apply_table @ 0x113fc */
 /* ref: 0x125c0 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    int64_t v4 = *(uint64_t *)((uintptr_t)table + ((uint64_t)(int32_t)(index - ((uint64_t)index * 0xaaaaaaab >> 33) * 3) << 32 >> 29));
-    return ((uint64_t (*)())v4)(x);
+    return ((uint64_t (*)())(*(uint64_t *)((uintptr_t)table + ((uint64_t)(int32_t)(index - ((uint64_t)index * 0xaaaaaaab >> 33) * 3) << 32 >> 29))))(x);
 }
 -- signature
 int (unsigned int index, int x)

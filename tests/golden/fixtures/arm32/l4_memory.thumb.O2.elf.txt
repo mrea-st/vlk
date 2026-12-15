@@ -72,10 +72,9 @@ int array_sum(int *a, int n) {
         if (v1 != 1) {
             v13 = (uint32_t)(uintptr_t)a + (v4 << 2);
             v14 += *(uint32_t *)((v13 + 4) & 0xffffffff);
-            if (v1 == 2) {
-                return v14;
+            if (v1 != 2) {
+                v14 += *(uint32_t *)((v13 + 8) & 0xffffffff);
             }
-            v14 += *(uint32_t *)((v13 + 8) & 0xffffffff);
             return v14;
         }
         return v14;

@@ -64,16 +64,15 @@ L_2012b6:;
             --v15;
         } while (v15 != 0);
     }
-    if (v6 - n > -4) {
-        return;
+    if (v6 - n <= -4) {
+        do {
+            dst[v14] = src[v14];
+            dst[(int64_t)((uint64_t)v14 + 1)] = src[(int64_t)((uint64_t)v14 + 1)];
+            dst[(int64_t)((uint64_t)v14 + 2)] = src[(int64_t)((uint64_t)v14 + 2)];
+            dst[(int64_t)((uint64_t)v14 + 3)] = src[(int64_t)((uint64_t)v14 + 3)];
+            v14 = (uint64_t)v14 + 4;
+        } while (n != v14);
     }
-    do {
-        dst[v14] = src[v14];
-        dst[(int64_t)((uint64_t)v14 + 1)] = src[(int64_t)((uint64_t)v14 + 1)];
-        dst[(int64_t)((uint64_t)v14 + 2)] = src[(int64_t)((uint64_t)v14 + 2)];
-        dst[(int64_t)((uint64_t)v14 + 3)] = src[(int64_t)((uint64_t)v14 + 3)];
-        v14 = (uint64_t)v14 + 4;
-    } while (n != v14);
 }
 -- signature
 void (unsigned char * dst, unsigned char * src, unsigned long n)

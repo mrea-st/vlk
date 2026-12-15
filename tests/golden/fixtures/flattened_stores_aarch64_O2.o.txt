@@ -206,10 +206,10 @@ int32_t variable_transition(int32_t a0) {
     do {
         v1 = a0;
     } while (v1 == 11);
-    if (v1 != 29) {
-        return a0;
+    if (v1 == 29) {
+        a0 = 32;
     }
-    return 32;
+    return a0;
 }
 -- signature
 int32_t (int32_t a0)

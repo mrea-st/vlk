@@ -88,10 +88,7 @@ int cleanup_on_error(int a, int b, int *out) {
     uint32_t result; /* [sp-10] */
 
     result = 0xffffffff;
-    if (a <= -1) {
-        return result;
-    }
-    if (b != 0) {
+    if (a > -1 && b != 0) {
         *(uint32_t *)((uint32_t)(uintptr_t)out) = (b == 0 ? 0 : (int64_t)((__int128)(int64_t)a / (int64_t)b));
         return 0;
     }
@@ -266,20 +263,19 @@ int short_circuit(int *p, int n) {
     uint32_t local_1; /* [sp-10] */
 
     result = 0;
-    if ((uint32_t)(uintptr_t)p == 0) {
-        return result & 0x1;
-    }
-    result = 0;
-    if (n >= 1) {
-        int32_t v2 = *(uint32_t *)((uint32_t)(uintptr_t)p);
-        local_1 = 1;
-        if (v2 != 1) {
-            uint32_t v3 = *(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
-            uint32_t v5 = (v3 == 0 ? 32 : __builtin_clzg(v3, 32));
-            local_1 = v5 >> 5;
+    if ((uint32_t)(uintptr_t)p != 0) {
+        result = 0;
+        if (n >= 1) {
+            int32_t v2 = *(uint32_t *)((uint32_t)(uintptr_t)p);
+            local_1 = 1;
+            if (v2 != 1) {
+                uint32_t v3 = *(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
+                uint32_t v5 = (v3 == 0 ? 32 : __builtin_clzg(v3, 32));
+                local_1 = v5 >> 5;
+            }
+            result = local_1;
+            return result & 0x1;
         }
-        result = local_1;
-        return result & 0x1;
     }
     return result & 0x1;
 }

@@ -59,11 +59,11 @@ fn square @ 0x112fa (size 24)
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x11312 */
 void *pick_op(int which) {
-    int32_t v3 = (uintptr_t)square;
-    if (which != 0) {
-        return (void *)v3;
+    int32_t result = (uintptr_t)square;
+    if (which == 0) {
+        result = (uintptr_t)twice;
     }
-    return (void *)twice;
+    return (void *)result;
 }
 -- signature
 void * (int which)

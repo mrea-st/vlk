@@ -915,5 +915,65 @@ pub(crate) fn drop_jumps_to_next(nodes: &mut Vec<Node>, follow: Option<u64>) {
     }
 }
 
+/// Code both arms of an `if` end with, from the same instructions, runs once after it:
+/// `if (c) { a; x; } else { b; x; }` reads `if (c) { a; } else { b; } x;`. A branch
+/// that ends as the code after it does, `if (c) { x; } b; x;` with `x` never falling
+/// through, reads `if (!c) { b; } x;`. Code with a label stays where gotos reach it.
+pub(super) fn hoist_shared_tails(nodes: &mut Vec<Node>) {
+    for node in nodes.iter_mut() {
+        for child in children_mut(node) {
+            hoist_shared_tails(child);
+        }
+    }
+    let mut at = 0;
+    while at < nodes.len() {
+        let Node::If { then, els, .. } = &nodes[at] else {
+            at += 1;
+            continue;
+        };
+        let shared = then
+            .iter()
+            .rev()
+            .zip(els.iter().rev())
+            .take_while(|(one, other)| one == other && !has_label(one))
+            .count();
+        let after = nodes.len().saturating_sub(then.len());
+        let repeated = els.is_empty()
+            && !then.is_empty()
+            && after > at + 1
+            && ends(then, true)
+            && nodes[after..] == then[..]
+            && !nodes[at + 1..].iter().any(has_label);
+        let Node::If {
+            cond, then, els, ..
+        } = &mut nodes[at]
+        else {
+            unreachable!("matched above");
+        };
+        if shared > 0 && shared < then.len().max(els.len()) {
+            let tail = then.split_off(then.len() - shared);
+            els.truncate(els.len() - shared);
+            if then.is_empty() {
+                std::mem::swap(then, els);
+                *cond = cond.invert();
+            }
+            nodes.splice(at + 1..at + 1, tail);
+        } else if repeated {
+            *cond = cond.invert();
+            then.clear();
+            let skipped: Vec<Node> = nodes.drain(at + 1..after).collect();
+            if let Node::If { then, .. } = &mut nodes[at] {
+                *then = skipped;
+            }
+        } else {
+            at += 1;
+        }
+    }
+}
+
+fn has_label(node: &Node) -> bool {
+    matches!(node, Node::Label(_)) || children(node).into_iter().flatten().any(has_label)
+}
+
 #[cfg(test)]
 mod tests;

@@ -68,10 +68,10 @@ fn copy_bytes @ 0x10000 (size 36)
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10024 */
 void *fill_bytes(void *dst, int c, size_t n) {
-    if ((uint32_t)n == 0) {
-        return dst;
+    if ((uint32_t)n != 0) {
+        dst = (void *)(uintptr_t)((uint32_t)((uint64_t)memset(dst, (uint32_t)c, (uint32_t)n)));
     }
-    return ((void *)(uintptr_t)((uint32_t)((uint64_t)memset(dst, (uint32_t)c, (uint32_t)n))));
+    return dst;
 }
 -- signature
 void * (void * a0, int a1, size_t a2)

@@ -12,14 +12,13 @@
 /* vlk pseudo-C: count_bits @ 0x111c4 */
 int32_t count_bits(int64_t a0) {
     int32_t result = 0;
-    if (a0 == 0) {
-        return result;
+    if (a0 != 0) {
+        do {
+            uint32_t v2 = a0 & 0x1;
+            a0 = (int32_t)((a0 & 0xffffffff) >> 1);
+            result += v2;
+        } while (a0 != 0);
     }
-    do {
-        uint32_t v2 = a0 & 0x1;
-        a0 = (int32_t)((a0 & 0xffffffff) >> 1);
-        result += v2;
-    } while (a0 != 0);
     return result;
 }
 -- signature
@@ -116,18 +115,17 @@ fn sum_till_neg @ 0x111fa (size 38)
 /* vlk pseudo-C: sum_until_zero @ 0x11220 */
 int32_t sum_until_zero(uint32_t *a0, int64_t a1) {
     int32_t result = 0;
-    if (0 >= a1) {
-        return result;
+    if (0 < a1) {
+        do {
+            int32_t v2 = *a0;
+            if (v2 == 0) {
+                break;
+            }
+            a1 = (uint64_t)a1 - 1;
+            result = (uint32_t)result + (v2 & -(0 < v2));
+            ++a0;
+        } while (a1 != 0);
     }
-    do {
-        int32_t v2 = *a0;
-        if (v2 == 0) {
-            break;
-        }
-        a1 = (uint64_t)a1 - 1;
-        result = (uint32_t)result + (v2 & -(0 < v2));
-        ++a0;
-    } while (a1 != 0);
     return result;
 }
 -- signature

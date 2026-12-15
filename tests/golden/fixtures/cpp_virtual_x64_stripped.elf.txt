@@ -127,8 +127,7 @@ fn <unnamed> @ 0x201400 (size 2)
 -- decompile
 /* vlk pseudo-C: sub_201410 @ 0x201410 */
 int32_t sub_201410(uint64_t *a0, int32_t a1) {
-    uint64_t *v2 = (uint64_t *)*a0;
-    uint32_t v3 = ((uint64_t (*)())v2[2])(a0); /* vtable slot 2: sub_201430, sub_201460 */
+    uint32_t v3 = ((uint64_t (*)())(*(uint64_t *)(*a0 + 0x10)))(a0); /* vtable slot 2: sub_201430, sub_201460 */
     return v3 * a1;
 }
 -- signature
@@ -309,8 +308,7 @@ fn <unnamed> @ 0x2014e0 (size 77)
 -- decompile
 /* vlk pseudo-C: sub_201530 @ 0x201530 */
 int32_t sub_201530(uint64_t *a0) {
-    uint64_t *v1 = (uint64_t *)*a0;
-    return ((uint64_t (*)())v1[2])(a0); /* vtable slot 2: sub_201430, sub_201460 */
+    return ((uint64_t (*)())(*(uint64_t *)(*a0 + 0x10)))(a0); /* vtable slot 2: sub_201430, sub_201460 */
 }
 -- signature
 int32_t (uint64_t * a0)
@@ -329,8 +327,7 @@ fn <unnamed> @ 0x201530 (size 6)
 -- decompile
 /* vlk pseudo-C: sub_201540 @ 0x201540 */
 int32_t sub_201540(uint64_t *a0, int64_t a1) {
-    int64_t v1 = *(uint64_t *)(*a0 + 0x18);
-    return ((uint64_t (*)())v1)(a0, a1); /* vtable slot 3: sub_201410, sub_201470 */
+    return ((uint64_t (*)())(*(uint64_t *)(*a0 + 0x18)))(a0, a1); /* vtable slot 3: sub_201410, sub_201470 */
 }
 -- signature
 int32_t (uint64_t * a0, int64_t a1)

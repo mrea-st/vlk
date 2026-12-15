@@ -404,16 +404,16 @@ int32_t sub_2014f0(int32_t a0, ...) {
     } else {
         v4 = 0;
     }
-    if ((a0 & 0x1) == 0) {
-        return v4;
+    if ((a0 & 0x1) != 0) {
+        if (v1 >= 41) {
+            local_2 = v3 + 0x2;
+        } else {
+            *(uint32_t *)&local_3 = v1 + 8;
+            v3 = (uint32_t *)(v2 + v1);
+        }
+        v4 += *v3;
     }
-    if (v1 >= 41) {
-        local_2 = v3 + 0x2;
-    } else {
-        *(uint32_t *)&local_3 = v1 + 8;
-        v3 = (uint32_t *)(v2 + v1);
-    }
-    return v4 + *v3;
+    return v4;
 }
 -- signature
 int32_t (int32_t a0)

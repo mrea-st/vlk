@@ -978,3 +978,171 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
     super::collect_targets(&long, &mut targets);
     assert_eq!(targets, [10].into_iter().collect(), "{long:#?}");
 }
+
+fn shared_tail_cases() -> Vec<(&'static str, Vec<Node>)> {
+    use vlk_ir::ir::BinOp;
+
+    let test = |then, els| Node::If {
+        cond: Cond::Eq,
+        lhs: Expr::reg(0, 64),
+        rhs: Expr::Const(0),
+        then,
+        els,
+        at: Some(0x10),
+    };
+    let store = |value, at| {
+        Node::Stmt(Stmt::Store {
+            addr: Expr::reg(3, 64),
+            value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(value)),
+            width: 8,
+            at: Some(at),
+        })
+    };
+    let ret = || {
+        Node::Stmt(Stmt::Ret {
+            value: Expr::Load {
+                addr: Box::new(Expr::reg(3, 64)),
+                width: 8,
+                signed: false,
+            },
+            at: Some(0x40),
+        })
+    };
+    vec![
+        (
+            "arms end alike",
+            vec![
+                test(
+                    vec![store(1, 0x20), store(3, 0x30)],
+                    vec![store(2, 0x24), store(3, 0x30)],
+                ),
+                ret(),
+            ],
+        ),
+        (
+            "one arm is the tail",
+            vec![
+                test(vec![store(3, 0x30)], vec![store(2, 0x24), store(3, 0x30)]),
+                ret(),
+            ],
+        ),
+        (
+            "a leaving arm repeats the end",
+            vec![
+                test(vec![store(3, 0x30), ret()], Vec::new()),
+                store(2, 0x24),
+                store(3, 0x30),
+                ret(),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn shared_tails_run_once_after_the_test() {
+    for (name, before) in shared_tail_cases() {
+        let mut after = before.clone();
+        super::hoist_shared_tails(&mut after);
+        assert!(
+            crate::render::structure::dominance::size(&after)
+                < crate::render::structure::dominance::size(&before),
+            "{name}: {after:?}"
+        );
+        let Node::If {
+            cond, then, els, ..
+        } = &after[0]
+        else {
+            panic!("{name}: expected if");
+        };
+        match name {
+            "arms end alike" => {
+                assert_eq!(
+                    (*cond, then.len(), els.len(), after.len()),
+                    (Cond::Eq, 1, 1, 3)
+                );
+            }
+            _ => assert_eq!(
+                (*cond, then.len(), els.len(), after.len()),
+                (Cond::Ne, 1, 0, 3)
+            ),
+        }
+    }
+}
+
+#[test]
+fn shared_tails_keep_return_values_and_memory_smt() {
+    use crate::render::structure::lower;
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::FunctionIr;
+    use vlk_smt::smt::Proofs;
+
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
+        for (name, before) in shared_tail_cases() {
+            let mut after = before.clone();
+            super::hoist_shared_tails(&mut after);
+            let ir = FunctionIr::single_block(isa, Vec::new());
+            proofs.function(
+                format!("shared tail {name} {isa:?}"),
+                &lower::lower(&ir, &before),
+                &lower::lower(&ir, &after),
+            );
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn shared_tails_stay_apart_where_they_differ_or_hold_a_label() {
+    let ret = |value, at| {
+        Node::Stmt(Stmt::Ret {
+            value: Expr::Const(value),
+            at: Some(at),
+        })
+    };
+    let assign = |value, at| {
+        Node::Stmt(Stmt::Assign {
+            dest: vlk_ir::ir::RegRef {
+                index: 1,
+                width: 64,
+            },
+            value: Expr::Const(value),
+            at: Some(at),
+        })
+    };
+    let test = |then, els| Node::If {
+        cond: Cond::Eq,
+        lhs: Expr::reg(0, 64),
+        rhs: Expr::Const(0),
+        then,
+        els,
+        at: None,
+    };
+    for before in [
+        // The same value returned by other instructions.
+        vec![test(vec![ret(1, 0x20)], vec![ret(1, 0x30)])],
+        // A goto reaches into the shared code.
+        vec![test(
+            vec![
+                assign(2, 0x28),
+                test(vec![Node::Label(0x20), ret(1, 0x20)], Vec::new()),
+            ],
+            vec![
+                assign(3, 0x2c),
+                test(vec![Node::Label(0x20), ret(1, 0x20)], Vec::new()),
+            ],
+        )],
+        vec![
+            test(vec![ret(1, 0x20)], Vec::new()),
+            Node::Label(0x18),
+            ret(1, 0x20),
+        ],
+    ] {
+        let mut after = before.clone();
+        super::hoist_shared_tails(&mut after);
+        assert_eq!(after, before);
+    }
+}

@@ -68,11 +68,11 @@ fn <unnamed> @ 0x21026c (size 32)
 -- decompile
 /* vlk pseudo-C: sub_21028c @ 0x21028c */
 int32_t sub_21028c(int32_t a0, int32_t a1, int32_t a2) {
-    int32_t v3 = 0;
-    if (a0 < a1) {
-        return v3;
+    int32_t result = 0;
+    if (a0 >= a1) {
+        result = (int32_t)((uint32_t)a0 - a2 + a2) <= a2;
     }
-    return (int32_t)((uint32_t)a0 - a2 + a2) <= a2;
+    return result;
 }
 -- signature
 int32_t (int32_t a0, int32_t a1, int32_t a2)

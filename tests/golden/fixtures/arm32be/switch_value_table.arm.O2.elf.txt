@@ -8,22 +8,21 @@
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x200ec */
 int dispatch(int x) {
-    uintptr_t v2;
+    uintptr_t result;
 
-    v2 = 0;
+    result = 0;
     uint32_t v1 = (uint32_t)x - 10;
     uint32_t v4 = 4;
     if (v1 <= 4) {
-        v2 = 0xfffeffe0;
+        result = 0xfffeffe0;
     }
     if (v1 <= v4) {
-        v2 = (0x20104 + v2) & 0xffffffff;
+        result = (0x20104 + result) & 0xffffffff;
     }
-    if (v1 > v4) {
-        return v2;
+    if (v1 <= v4) {
+        result = *(uint8_t *)(result + v1);
     }
-    int32_t v5 = *(uint8_t *)(v2 + v1);
-    return v5;
+    return result;
 }
 -- signature
 int (int x)

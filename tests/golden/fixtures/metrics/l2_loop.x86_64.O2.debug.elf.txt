@@ -147,15 +147,14 @@ int count_down(int n) {
         } while (v6 + v4 + 8 != 4);
         v3 -= 4;
     }
-    if (v2 == 0) {
-        return v1;
-    }
-    ++v3;
-    do {
-        sink = v3;
+    if (v2 != 0) {
         ++v3;
-        --v2;
-    } while (v2 != 0);
+        do {
+            sink = v3;
+            ++v3;
+            --v2;
+        } while (v2 != 0);
+    }
     return v1;
 }
 -- signature

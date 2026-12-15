@@ -17,15 +17,14 @@ extern int grid[]; /* address: 0x122b8 */
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x1124c */
 void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
-    if (n == 0) {
-        return;
+    if (n != 0) {
+        uint64_t v1 = (uintptr_t)(dst + n);
+        do {
+            *dst = *src;
+            ++dst;
+            ++src;
+        } while ((uintptr_t)dst != v1);
     }
-    uint64_t v1 = (uintptr_t)(dst + n);
-    do {
-        *dst = *src;
-        ++dst;
-        ++src;
-    } while ((uintptr_t)dst != v1);
 }
 -- signature
 void (unsigned char * dst, unsigned char * src, unsigned long n)

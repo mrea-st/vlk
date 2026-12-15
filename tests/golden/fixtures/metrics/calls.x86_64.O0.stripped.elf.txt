@@ -78,8 +78,7 @@ fn <unnamed> @ 0x201330 (size 33)
 /* ref: 0x202670 .data.rel.ro */
 int32_t sub_201360(uint32_t a0, int32_t a1) {
     uint32_t v1 = a0 % 3;
-    int64_t v3 = g_202670[v1];
-    return ((uint64_t (*)())v3)(a1 & 0xffffffff);
+    return ((uint64_t (*)())g_202670[v1])(a1 & 0xffffffff);
 }
 -- signature
 int32_t (uint32_t a0, int32_t a1)

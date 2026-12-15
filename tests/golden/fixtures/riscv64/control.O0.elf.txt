@@ -253,24 +253,22 @@ int short_circuit(int *p, int n) {
     int64_t local_1; /* [sp-30] */
 
     local_0 = 0;
-    if (p == 0) {
-        int32_t v2 = local_0 & 0x1;
-        return v2;
+    if (p != 0) {
+        local_0 = 0;
+        if (0 >= n) {
+            int32_t v2 = local_0 & 0x1;
+            return v2;
+        }
+        int32_t v6 = *p;
+        local_1 = 1;
+        if (v6 != 1) {
+            int32_t v7 = (uint64_t)((int64_t)p[(int32_t)((uint32_t)n - 1)] - 1) < 1;
+            local_1 = v7;
+        }
+        local_0 = local_1;
     }
-    local_0 = 0;
-    if (0 >= n) {
-        int32_t v6 = local_0 & 0x1;
-        return v6;
-    }
-    int32_t v7 = *p;
-    local_1 = 1;
-    if (v7 != 1) {
-        int32_t v8 = (uint64_t)((int64_t)p[(int32_t)((uint32_t)n - 1)] - 1) < 1;
-        local_1 = v8;
-    }
-    local_0 = local_1;
-    int32_t v9 = local_0 & 0x1;
-    return v9;
+    int32_t v8 = local_0 & 0x1;
+    return v8;
 }
 -- signature
 int (int * p, int n)

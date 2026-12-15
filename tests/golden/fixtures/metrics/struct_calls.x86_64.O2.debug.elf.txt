@@ -171,10 +171,9 @@ int state_step(struct state *s, int flush) {
         uint64_t v7 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)s + 0x1c), 0x1ffffffff);
         *(uint64_t *)((uint8_t *)s + 0x1c) = v7;
         s->bits = (s->level & 0x1) + *(uint32_t *)((uint8_t *)s + 0x64) * 2;
-        if (s->start >= 0) {
-            return s->valid;
+        if (s->start < 0) {
+            s->start = v7 >> 32;
         }
-        s->start = v7 >> 32;
         return s->valid;
     }
     return -1;

@@ -1,4 +1,4 @@
-# compilers/go_probe.go1.22: elf x86_64 0x45b7a0, 1156 functions, 0 lift failures, 0 unsupported, 59 gotos
+# compilers/go_probe.go1.22: elf x86_64 0x45b7a0, 1156 functions, 0 lift failures, 0 unsupported, 58 gotos
 0x401000 128 internal/abi.Name.IsBlank pclntab
 0x401080 192 internal/abi.Name.Name pclntab
 0x401140 288 internal/abi.Name.Tag pclntab

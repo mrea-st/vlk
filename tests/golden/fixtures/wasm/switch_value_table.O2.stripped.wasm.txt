@@ -29,12 +29,12 @@ fn __wasm_call_ctors @ 0x100000185 (size 3)
 int32_t dispatch(uint8_t *a0) {
     uintptr_t v2;
 
-    int32_t v1 = 0;
+    int32_t result = 0;
     v2 = (uint64_t)(uint32_t)(uintptr_t)a0 + 0xfffffff6;
-    if ((uint32_t)v2 > 4) {
-        return v1;
+    if ((uint32_t)v2 <= 4) {
+        result = g_10000[(uint32_t)v2];
     }
-    return g_10000[(uint32_t)v2];
+    return result;
 }
 -- signature
 int32_t (uint8_t * a0)

@@ -61,7 +61,11 @@ pub(super) fn tail_duplicated(ir: &FunctionIr) -> Option<FunctionIr> {
             incoming
         });
         let entered = &predecessors[candidate];
-        if entered.len() < 2 || entered.contains(&candidate) {
+        // A landing pad is also entered by exceptions, so it stays where they arrive.
+        if entered.len() < 2
+            || entered.contains(&candidate)
+            || landing_pad(&ir, ir.blocks[candidate].start)
+        {
             candidate += 1;
             continue;
         }
@@ -118,6 +122,10 @@ pub(super) fn tail_duplicated(ir: &FunctionIr) -> Option<FunctionIr> {
         incoming = None;
     }
     changed.then_some(ir)
+}
+
+fn landing_pad(ir: &FunctionIr, start: u64) -> bool {
+    ir.landing_pads.iter().any(|(pad, _)| *pad == start)
 }
 
 fn is_straight_line_statement(stmt: &Stmt) -> bool {
@@ -329,14 +337,23 @@ pub(super) fn threaded(ir: &FunctionIr) -> Option<FunctionIr> {
     if !changed {
         return None;
     }
-    // A jump-only block stays while anything still falls or branches to it.
+    // A jump-only block stays while anything still falls or branches to it,
+    // or exceptions arrive at it.
     let reached: rustc_hash::FxHashSet<usize> = (0..ir.blocks.len())
         .flat_map(|from| crate::render::structure::compare_chain::successors(&ir, from))
+        .collect();
+    let pads: Vec<bool> = ir
+        .blocks
+        .iter()
+        .map(|block| landing_pad(&ir, block.start))
         .collect();
     let mut position = 0;
     ir.blocks.retain(|block| {
         position += 1;
-        position == 1 || reached.contains(&(position - 1)) || only_jump(&block.stmts).is_none()
+        position == 1
+            || reached.contains(&(position - 1))
+            || pads[position - 1]
+            || only_jump(&block.stmts).is_none()
     });
     Some(ir)
 }
@@ -766,5 +783,63 @@ mod tests {
             }]
         )));
         assert!(super::unthreaded(&shape(3)).is_none());
+    }
+
+    #[test]
+    fn landing_pads_stay_where_exceptions_arrive() {
+        let branch = |target| Stmt::Br {
+            target: Some(target),
+            at: None,
+        };
+        let store = |value| Stmt::Store {
+            addr: Expr::reg(7, 64),
+            value: Expr::Const(value),
+            width: 8,
+            at: None,
+        };
+        let ret = Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        };
+        // Two landing pads jump to a third, which other calls reach, and the
+        // entry branches to the first.
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        ir.blocks = vec![
+            Block {
+                start: 0,
+                stmts: vec![Stmt::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(0, 64),
+                    rhs: Expr::Const(0),
+                    target: 8,
+                    at: None,
+                }],
+            },
+            Block {
+                start: 4,
+                stmts: vec![ret.clone()],
+            },
+            Block {
+                start: 8,
+                stmts: vec![branch(24)],
+            },
+            Block {
+                start: 16,
+                stmts: vec![branch(24)],
+            },
+            Block {
+                start: 24,
+                stmts: vec![store(1), branch(32)],
+            },
+            Block {
+                start: 32,
+                stmts: vec![ret],
+            },
+        ];
+        ir.landing_pads = vec![(8, vec![(0, 4)]), (16, vec![(4, 8)]), (24, vec![(8, 12)])];
+        assert!(super::tail_duplicated(&ir).is_none());
+        let threaded = super::threaded(&ir).expect("the pads jump on to another block");
+        let starts: Vec<u64> = threaded.blocks.iter().map(|block| block.start).collect();
+        assert_eq!(starts, [0, 4, 8, 16, 24, 32]);
     }
 }

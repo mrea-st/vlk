@@ -232,23 +232,22 @@ int short_circuit(int *p, int n) {
     uint8_t local_1; /* [sp-16] */
 
     result = 0;
-    if (p == 0) {
-        return result & 0x1;
+    if (p != 0) {
+        int32_t v3 = n;
+        result = 0;
+        if (v3 <= 0) {
+            return result & 0x1;
+        }
+        int32_t v13 = *p;
+        local_1 = 1;
+        if (v13 != 1) {
+            int64_t v7 = (int32_t)((uint32_t)n - 1);
+            int32_t v14 = p[v7];
+            uint8_t v9 = p[v7] == 1;
+            local_1 = v9;
+        }
+        result = local_1;
     }
-    int32_t v3 = n;
-    result = 0;
-    if (v3 <= 0) {
-        return result & 0x1;
-    }
-    int32_t v13 = *p;
-    local_1 = 1;
-    if (v13 != 1) {
-        int64_t v7 = (int32_t)((uint32_t)n - 1);
-        int32_t v14 = p[v7];
-        uint8_t v9 = p[v7] == 1;
-        local_1 = v9;
-    }
-    result = local_1;
     return result & 0x1;
 }
 -- signature

@@ -85,8 +85,7 @@ fn pick_op @ 0x202f0 (size 88)
 /* ref: 0x30768 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     int32_t v2 = (uint64_t)((int32_t)index & 0xffffffff) * 0xaaaaaaab >> 32;
-    int64_t v8 = table[(int32_t)(index - ((v2 & 0xfffffffffffffffe) + ((v2 & 0xffffffff) >> 1))) & 0xffffffff];
-    int32_t v10 = ((uint64_t (*)())v8)(x);
+    int32_t v10 = ((uint64_t (*)())(table[(int32_t)(index - ((v2 & 0xfffffffffffffffe) + ((v2 & 0xffffffff) >> 1))) & 0xffffffff]))(x);
     return v10;
 }
 -- signature

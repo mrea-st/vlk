@@ -539,17 +539,17 @@ int sum_varargs(int count, ...) {
     } else {
         v3 = 0;
     }
-    if ((count & 0x1) == 0) {
-        return v3;
+    if ((count & 0x1) != 0) {
+        if (v2 >= 41) {
+            v5 = local_2;
+            local_2 = v5 + 0x2;
+        } else {
+            v5 = (uint32_t *)(v1 + v2);
+            *(uint32_t *)&local_3 = v2 + 8;
+        }
+        v3 += *v5;
     }
-    if (v2 >= 41) {
-        v5 = local_2;
-        local_2 = v5 + 0x2;
-    } else {
-        v5 = (uint32_t *)(v1 + v2);
-        *(uint32_t *)&local_3 = v2 + 8;
-    }
-    return v3 + *v5;
+    return v3;
 }
 -- signature
 int (int count)

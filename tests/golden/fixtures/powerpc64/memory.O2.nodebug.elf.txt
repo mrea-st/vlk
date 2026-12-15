@@ -120,27 +120,26 @@ int64_t copy_bytes(uint64_t *result, uint64_t *a1, uint64_t a2) {
                 --v62;
             } while (v62 != 0);
         }
-        if (v5 - a2 > -8) {
-            return (uintptr_t)result;
+        if (v5 - a2 <= -8) {
+            int64_t v65 = v63 - 8;
+            uint8_t *v49 = (uint8_t *)a1 + v65;
+            result = (uint64_t *)((uint8_t *)result + v65);
+            uint64_t i_2 = ((a2 - v63 - 0x8) >> 3) + 1;
+            do {
+                uint8_t v52 = v49[8];
+                v49 += 0x8;
+                *(uint8_t *)(result + 0x1) = v52;
+                ++result;
+                *((uint8_t *)result + 0x1) = v49[1];
+                *((uint8_t *)result + 0x2) = v49[2];
+                *((uint8_t *)result + 0x3) = v49[3];
+                *((uint8_t *)result + 0x4) = v49[4];
+                *((uint8_t *)result + 0x5) = v49[5];
+                *((uint8_t *)result + 0x6) = v49[6];
+                *((uint8_t *)result + 0x7) = v49[7];
+                --i_2;
+            } while (i_2 != 0);
         }
-        int64_t v65 = v63 - 8;
-        uint8_t *v49 = (uint8_t *)a1 + v65;
-        result = (uint64_t *)((uint8_t *)result + v65);
-        uint64_t i_2 = ((a2 - v63 - 0x8) >> 3) + 1;
-        do {
-            uint8_t v52 = v49[8];
-            v49 += 0x8;
-            *(uint8_t *)(result + 0x1) = v52;
-            ++result;
-            *((uint8_t *)result + 0x1) = v49[1];
-            *((uint8_t *)result + 0x2) = v49[2];
-            *((uint8_t *)result + 0x3) = v49[3];
-            *((uint8_t *)result + 0x4) = v49[4];
-            *((uint8_t *)result + 0x5) = v49[5];
-            *((uint8_t *)result + 0x6) = v49[6];
-            *((uint8_t *)result + 0x7) = v49[7];
-            --i_2;
-        } while (i_2 != 0);
         return (uintptr_t)result;
     }
     return (uintptr_t)result;

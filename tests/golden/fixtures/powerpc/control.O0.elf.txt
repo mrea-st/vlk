@@ -269,19 +269,18 @@ int short_circuit(int *p, int n) {
 
     local_0 = (uintptr_t)p;
     result = 0;
-    if ((uint32_t)(uintptr_t)p == 0) {
-        return result & 0x1;
+    if ((uint32_t)(uintptr_t)p != 0) {
+        result = 0;
+        if (n < 1) {
+            return result & 0x1;
+        }
+        uint8_t v3 = *(uint32_t *)(local_0) == 1;
+        local_2 = 1;
+        if (v3 == 0) {
+            local_2 = __builtin_clzg(*(uint32_t *)((((uint64_t)n << 2) + local_0 - 4) & 0xffffffff) ^ 0x1, 32) >> 5;
+        }
+        result = local_2;
     }
-    result = 0;
-    if (n < 1) {
-        return result & 0x1;
-    }
-    uint8_t v3 = *(uint32_t *)(local_0) == 1;
-    local_2 = 1;
-    if (v3 == 0) {
-        local_2 = __builtin_clzg(*(uint32_t *)((((uint64_t)n << 2) + local_0 - 4) & 0xffffffff) ^ 0x1, 32) >> 5;
-    }
-    result = local_2;
     return result & 0x1;
 }
 -- signature

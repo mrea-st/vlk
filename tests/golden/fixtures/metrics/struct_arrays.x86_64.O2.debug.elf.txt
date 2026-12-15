@@ -79,14 +79,14 @@ long item_last_key(struct item *items, int n) {
         v2 = 0;
         v3 = 0;
     }
-    if ((n & 0x1) == 0) {
-        return v3;
+    if ((n & 0x1) != 0) {
+        int64_t v4 = v2 << 4;
+        if (items[v4 / 16].count <= 0) {
+            return v3;
+        }
+        v3 = items[v4 / 16].key;
     }
-    int64_t v4 = v2 << 4;
-    if (items[v4 / 16].count <= 0) {
-        return v3;
-    }
-    return items[v4 / 16].key;
+    return v3;
 }
 -- signature
 long (struct item * items, int n)

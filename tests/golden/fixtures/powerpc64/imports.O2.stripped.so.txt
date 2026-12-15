@@ -53,15 +53,14 @@ fn report @ 0x104a0 (size 112)
 int64_t sub_10510(uint8_t *a0, int32_t a1) {
     int32_t v1 = *a0;
     int32_t result = 0;
-    if (v1 == 0) {
-        return result;
+    if (v1 != 0) {
+        do {
+            result = (uint32_t)a1 * v1 + result;
+            sink = result;
+            v1 = a0[1];
+            ++a0;
+        } while (v1 != 0);
     }
-    do {
-        result = (uint32_t)a1 * v1 + result;
-        sink = result;
-        v1 = a0[1];
-        ++a0;
-    } while (v1 != 0);
     return result;
 }
 -- signature
@@ -152,15 +151,14 @@ int64_t copy(uint8_t *a0, const char *s) {
     memcpy(dst, s, len + 1);
     int32_t v5 = *dst;
     int32_t result = 0;
-    if (v5 == 0) {
-        return result;
+    if (v5 != 0) {
+        do {
+            result = (uint32_t)(1 * v5) + result;
+            sink = result;
+            v5 = dst[1];
+            ++dst;
+        } while (v5 != 0);
     }
-    do {
-        result = (uint32_t)(1 * v5) + result;
-        sink = result;
-        v5 = dst[1];
-        ++dst;
-    } while (v5 != 0);
     return result;
 }
 -- signature

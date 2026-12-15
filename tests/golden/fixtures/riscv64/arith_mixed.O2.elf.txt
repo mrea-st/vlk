@@ -75,15 +75,14 @@ fn pair_sum @ 0x1120a (size 8)
 /* vlk pseudo-C: sum_arr @ 0x11212 */
 int sum_arr(int *p, int n) {
     int32_t result = 0;
-    if (0 >= n) {
-        return result;
+    if (0 < n) {
+        uint64_t v3 = (uintptr_t)(p + n);
+        do {
+            uint32_t v4 = *p;
+            ++p;
+            result += v4;
+        } while ((uintptr_t)p != v3);
     }
-    uint64_t v3 = (uintptr_t)(p + n);
-    do {
-        uint32_t v4 = *p;
-        ++p;
-        result += v4;
-    } while ((uintptr_t)p != v3);
     return result;
 }
 -- signature

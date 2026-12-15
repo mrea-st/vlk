@@ -187,11 +187,10 @@ int32_t short_circuit(uint32_t *a0, int64_t a1) {
         return 0;
     }
     int32_t v1 = 1;
-    if ((int32_t)*a0 == 1) {
-        return v1;
+    if ((int32_t)*a0 != 1) {
+        v1 = (uint64_t)((int64_t)(int32_t)a0[(int64_t)((uint64_t)a1 - 1)] - 1) < 1;
     }
-    int32_t v4 = (uint64_t)((int64_t)(int32_t)a0[(int64_t)((uint64_t)a1 - 1)] - 1) < 1;
-    return v4;
+    return v1;
 }
 -- signature
 int32_t (uint32_t * a0, int64_t a1)
@@ -218,15 +217,14 @@ fn short_circuit @ 0x112b8 (size 42)
 /* vlk pseudo-C: skip_negatives @ 0x112e2 */
 int32_t skip_negatives(uint32_t *a0, int64_t a1) {
     int32_t result = 0;
-    if (0 >= a1) {
-        return result;
+    if (0 < a1) {
+        uint64_t v3 = (uintptr_t)(a0 + a1);
+        do {
+            int32_t v4 = *a0;
+            ++a0;
+            result = (uint32_t)result + (v4 & -(0 < v4));
+        } while ((uintptr_t)a0 != v3);
     }
-    uint64_t v3 = (uintptr_t)(a0 + a1);
-    do {
-        int32_t v4 = *a0;
-        ++a0;
-        result = (uint32_t)result + (v4 & -(0 < v4));
-    } while ((uintptr_t)a0 != v3);
     return result;
 }
 -- signature
@@ -255,35 +253,34 @@ fn skip_negatives @ 0x112e2 (size 34)
 /* vlk pseudo-C: find_pair @ 0x11304 */
 int32_t find_pair(uint32_t *a0, int64_t a1, int64_t a2) {
     int32_t v2 = -1;
-    if (0 >= a1) {
-        return v2;
+    if (0 < a1) {
+        uint64_t v3 = 0;
+        uint32_t v4 = (uint64_t)a1 + 1;
+        int64_t v5 = (uintptr_t)(a0 + 0x1);
+        uint64_t v6 = (uint64_t)a1 - 1;
+        int32_t v7 = 1;
+        do {
+            uint64_t v8 = v3;
+            ++v3;
+            if (v3 < a1) {
+                int32_t v11 = a0[v8];
+                uint64_t v12 = v6;
+                int32_t *v13 = (int32_t *)v5;
+                int32_t v14 = v7;
+                do {
+                    if ((int32_t)((uint32_t)*v13 + v11) == a2) {
+                        return v14;
+                    }
+                    --v12;
+                    v14 = (uint32_t)v14 + 1;
+                    ++v13;
+                } while (v12 != 0);
+            }
+            v7 += v4;
+            v5 = (uint64_t)v5 + 4;
+            --v6;
+        } while (v3 != a1);
     }
-    uint64_t v3 = 0;
-    uint32_t v4 = (uint64_t)a1 + 1;
-    int64_t v5 = (uintptr_t)(a0 + 0x1);
-    uint64_t v6 = (uint64_t)a1 - 1;
-    int32_t v7 = 1;
-    do {
-        uint64_t v8 = v3;
-        ++v3;
-        if (v3 < a1) {
-            int32_t v11 = a0[v8];
-            uint64_t v12 = v6;
-            int32_t *v13 = (int32_t *)v5;
-            int32_t v14 = v7;
-            do {
-                if ((int32_t)((uint32_t)*v13 + v11) == a2) {
-                    return v14;
-                }
-                --v12;
-                v14 = (uint32_t)v14 + 1;
-                ++v13;
-            } while (v12 != 0);
-        }
-        v7 += v4;
-        v5 = (uint64_t)v5 + 4;
-        --v6;
-    } while (v3 != a1);
     return v2;
 }
 -- signature

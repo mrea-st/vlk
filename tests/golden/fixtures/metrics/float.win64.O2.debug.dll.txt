@@ -59,10 +59,10 @@ double average(double *values, int n) {
             i_2 = (uint64_t)i_2 + 1;
         } while (v4 != i_2);
     }
-    if (n <= 0) {
-        return v1;
+    if (n > 0) {
+        v1 = v2 / n;
     }
-    return v2 / n;
+    return v1;
 }
 -- signature
 double (double * values, int n)

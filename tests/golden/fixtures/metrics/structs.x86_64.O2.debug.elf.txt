@@ -62,11 +62,11 @@ long record_total(struct record *items, int n) {
         v2 = 0;
         v3 = 0;
     }
-    if ((n & 0x1) == 0) {
-        return v3;
+    if ((n & 0x1) != 0) {
+        int64_t v7 = (uint64_t)v2 * 3;
+        v3 += *(int16_t *)((uint8_t *)items + (int64_t)((uint64_t)v7 * 0x8) + 0x10) * *(uint64_t *)((uint8_t *)items + (int64_t)((uint64_t)v7 * 0x8) + 0x8);
     }
-    int64_t v7 = (uint64_t)v2 * 3;
-    return v3 + *(int16_t *)((uint8_t *)items + (int64_t)((uint64_t)v7 * 0x8) + 0x10) * *(uint64_t *)((uint8_t *)items + (int64_t)((uint64_t)v7 * 0x8) + 0x8);
+    return v3;
 }
 -- signature
 long (struct record * items, int n)

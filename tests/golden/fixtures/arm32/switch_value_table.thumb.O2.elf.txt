@@ -10,12 +10,11 @@
 /* ref: 0x100e4 .rodata */
 int dispatch(int x) {
     uint32_t v1 = (uint32_t)x - 10;
-    int32_t v3 = (v1 > 4 ? 0 : v1);
-    if (v1 > 4) {
-        return v3;
+    int32_t result = (v1 > 4 ? 0 : v1);
+    if (v1 <= 4) {
+        result = *(uint8_t *)(0x100e4 + (uint32_t)result);
     }
-    int32_t v4 = *(uint8_t *)(0x100e4 + (uint32_t)v3);
-    return v4;
+    return result;
 }
 -- signature
 int (int x)

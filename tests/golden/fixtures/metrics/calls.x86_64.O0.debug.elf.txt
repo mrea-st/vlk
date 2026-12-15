@@ -80,8 +80,7 @@ fn pick_op @ 0x201330 (size 33)
 /* ref: 0x202670 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     uint32_t v1 = index % 3;
-    int64_t v3 = table[v1];
-    return ((uint64_t (*)())v3)(x & 0xffffffff);
+    return ((uint64_t (*)())table[v1])(x & 0xffffffff);
 }
 -- signature
 int (unsigned int index, int x)

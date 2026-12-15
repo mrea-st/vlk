@@ -78,16 +78,15 @@ L_1800010a6:;
             --v16;
         } while (v16 != 0);
     }
-    if (v7 - n > -4) {
-        return;
+    if (v7 - n <= -4) {
+        do {
+            dst[v15] = src[v15];
+            dst[(int64_t)((uint64_t)v15 + 1)] = src[(int64_t)((uint64_t)v15 + 1)];
+            dst[(int64_t)((uint64_t)v15 + 2)] = src[(int64_t)((uint64_t)v15 + 2)];
+            dst[(int64_t)((uint64_t)v15 + 3)] = src[(int64_t)((uint64_t)v15 + 3)];
+            v15 = (uint64_t)v15 + 4;
+        } while (n != v15);
     }
-    do {
-        dst[v15] = src[v15];
-        dst[(int64_t)((uint64_t)v15 + 1)] = src[(int64_t)((uint64_t)v15 + 1)];
-        dst[(int64_t)((uint64_t)v15 + 2)] = src[(int64_t)((uint64_t)v15 + 2)];
-        dst[(int64_t)((uint64_t)v15 + 3)] = src[(int64_t)((uint64_t)v15 + 3)];
-        v15 = (uint64_t)v15 + 4;
-    } while (n != v15);
 }
 -- signature
 void (unsigned char * dst, unsigned char * src, uint32_t n)

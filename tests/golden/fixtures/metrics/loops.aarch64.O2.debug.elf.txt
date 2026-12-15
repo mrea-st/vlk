@@ -13,17 +13,16 @@
 int count_bits(unsigned int x) {
     uint32_t v3;
 
-    if (x == 0) {
-        return x;
+    if (x != 0) {
+        uint32_t v1 = x;
+        x = 0;
+        do {
+            x += (v1 & 0x1);
+            v3 = v1;
+            v1 >>= 1;
+        } while (v3 > 1);
     }
-    uint32_t v1 = x;
-    int32_t v4 = 0;
-    do {
-        v4 += (v1 & 0x1);
-        v3 = v1;
-        v1 >>= 1;
-    } while (v3 > 1);
-    return v4;
+    return x;
 }
 -- signature
 int (unsigned int x)

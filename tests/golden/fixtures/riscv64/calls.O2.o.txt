@@ -268,17 +268,16 @@ int32_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
     local_0 = (__typeof__(local_0)){ a1, a2, a3, a4, a5, a6, a7 };
     local_1 = (int32_t *)(&local_0.f_0);
     int32_t result = 0;
-    if (0 >= a0) {
-        return result;
+    if (0 < a0) {
+        int32_t *v3 = local_1;
+        uint64_t v9 = 0;
+        do {
+            local_1 = v3 + (v9 * 0x2 + 0x2);
+            uint32_t v8 = v3[v9 * 2];
+            ++v9;
+            result += v8;
+        } while (v9 != ((int64_t)((uint64_t)a0 - 1) & 0xffffffff) + 1);
     }
-    int32_t *v3 = local_1;
-    uint64_t v9 = 0;
-    do {
-        local_1 = v3 + (v9 * 0x2 + 0x2);
-        uint32_t v8 = v3[v9 * 2];
-        ++v9;
-        result += v8;
-    } while (v9 != ((int64_t)((uint64_t)a0 - 1) & 0xffffffff) + 1);
     return result;
 }
 -- signature

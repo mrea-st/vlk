@@ -19,11 +19,10 @@ uint64_t sub_0();
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x201220 */
 void copy_bytes(unsigned char *dst, unsigned char *src, long unsigned int n) {
-    if (n == 0) {
-        return;
-    }
-    for (int64_t i = 0; n != i; i = (uint64_t)i + 1) {
-        dst[i] = src[i];
+    if (n != 0) {
+        for (int64_t i = 0; n != i; i = (uint64_t)i + 1) {
+            dst[i] = src[i];
+        }
     }
 }
 -- signature

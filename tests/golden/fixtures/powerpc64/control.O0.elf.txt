@@ -254,20 +254,19 @@ int short_circuit(int *p, int n) {
 
     uint8_t v3 = p == 0;
     local_0 = 0;
-    if (v3 != 0) {
-        return (local_0 >> 20 & 0x800) >> 11 != 0;
+    if (v3 == 0) {
+        local_0 = 0;
+        if (n <= 0) {
+            return (local_0 >> 20 & 0x800) >> 11 != 0;
+        }
+        uint8_t v17 = *p == 1;
+        local_1 = 0x80000000;
+        if (v17 == 0) {
+            uint8_t v18 = p[(int32_t)((uint32_t)n - 1)] == 1;
+            local_1 = (uint64_t)v18 << 31;
+        }
+        local_0 = (local_1 >> 20 & 0x800) >> 11 << 31;
     }
-    local_0 = 0;
-    if (n <= 0) {
-        return (local_0 >> 20 & 0x800) >> 11 != 0;
-    }
-    uint8_t v17 = *p == 1;
-    local_1 = 0x80000000;
-    if (v17 == 0) {
-        uint8_t v18 = p[(int32_t)((uint32_t)n - 1)] == 1;
-        local_1 = (uint64_t)v18 << 31;
-    }
-    local_0 = (local_1 >> 20 & 0x800) >> 11 << 31;
     return (local_0 >> 20 & 0x800) >> 11 != 0;
 }
 -- signature

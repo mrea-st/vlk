@@ -88,12 +88,12 @@ fn mixed_sign @ 0x100000291 (size 42)
 -- decompile
 /* vlk pseudo-C: in_range @ 0x1000002bb */
 int32_t in_range(int32_t a0, int32_t a1, int32_t a2) {
-    int32_t v1 = 0;
+    int32_t result = 0;
     int32_t v2 = a0 < a1;
-    if (v2 != 0) {
-        return v1;
+    if (v2 == 0) {
+        result = a0 <= a2;
     }
-    return a0 <= a2;
+    return result;
 }
 -- signature
 int32_t (int32_t a0, int32_t a1, int32_t a2)

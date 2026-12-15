@@ -51,11 +51,10 @@ int sum_while(int n) {
         if (v1 != 1) {
             v3 = v3 + v2 + 1;
             sink = v3;
-            if (v1 == 2) {
-                return v3;
+            if (v1 != 2) {
+                v3 = v3 + v2 + 2;
+                sink = v3;
             }
-            v3 = v3 + v2 + 2;
-            sink = v3;
             return v3;
         }
         return v3;
@@ -153,10 +152,9 @@ int count_down(int n) {
     sink = v5 + 1;
     if (v4 != 1) {
         sink = v5 + 2;
-        if (v4 == 2) {
-            return v2;
+        if (v4 != 2) {
+            sink = v5 + 3;
         }
-        sink = v5 + 3;
         return v2;
     }
     return v2;

@@ -96,32 +96,31 @@ long record_total(struct record *items, int n) {
             --v65;
         } while (v65 != 0);
     }
-    if (v4 - (uint32_t)n > -8) {
-        return v5;
+    if (v4 - (uint32_t)n <= -8) {
+        uint8_t *v39 = (uint8_t *)items + v66 * 0x18 - 0xb8;
+        uint64_t i = (((uint32_t)n - v4 - v26 - 0x8) >> 3) + 1;
+        do {
+            uint64_t v38 = *(uint64_t *)(v39 + 0xc0);
+            v39 += 0xc0;
+            uint64_t v42 = *(int16_t *)(v39 + 0x8);
+            uint64_t v44 = *(int16_t *)(v39 + 0x20);
+            v5 = v38 * v42 + v5;
+            uint64_t v70 = *(int16_t *)(v39 + 0x38);
+            uint64_t v49 = *(uint64_t *)(v39 + 0x30) * v70;
+            uint64_t v71 = *(int16_t *)(v39 + 0x50);
+            uint64_t v52 = *(uint64_t *)(v39 + 0x48) * v71;
+            uint64_t v72 = *(int16_t *)(v39 + 0x68);
+            uint64_t v55 = *(uint64_t *)(v39 + 0x60) * v72;
+            uint64_t v73 = *(int16_t *)(v39 + 0x80);
+            v5 = v55 + (v52 + (v49 + (*(uint64_t *)(v39 + 0x18) * v44 + v5)));
+            uint64_t v74 = *(uint64_t *)(v39 + 0x78) * v73;
+            uint64_t v75 = *(int16_t *)(v39 + 0x98);
+            uint64_t v76 = *(uint64_t *)(v39 + 0x90) * v75;
+            uint64_t v77 = *(int16_t *)(v39 + 0xb0);
+            v5 = *(uint64_t *)(v39 + 0xa8) * v77 + (v76 + (v74 + v5));
+            --i;
+        } while (i != 0);
     }
-    uint8_t *v39 = (uint8_t *)items + v66 * 0x18 - 0xb8;
-    uint64_t i = (((uint32_t)n - v4 - v26 - 0x8) >> 3) + 1;
-    do {
-        uint64_t v38 = *(uint64_t *)(v39 + 0xc0);
-        v39 += 0xc0;
-        uint64_t v42 = *(int16_t *)(v39 + 0x8);
-        uint64_t v44 = *(int16_t *)(v39 + 0x20);
-        v5 = v38 * v42 + v5;
-        uint64_t v70 = *(int16_t *)(v39 + 0x38);
-        uint64_t v49 = *(uint64_t *)(v39 + 0x30) * v70;
-        uint64_t v71 = *(int16_t *)(v39 + 0x50);
-        uint64_t v52 = *(uint64_t *)(v39 + 0x48) * v71;
-        uint64_t v72 = *(int16_t *)(v39 + 0x68);
-        uint64_t v55 = *(uint64_t *)(v39 + 0x60) * v72;
-        uint64_t v73 = *(int16_t *)(v39 + 0x80);
-        v5 = v55 + (v52 + (v49 + (*(uint64_t *)(v39 + 0x18) * v44 + v5)));
-        uint64_t v74 = *(uint64_t *)(v39 + 0x78) * v73;
-        uint64_t v75 = *(int16_t *)(v39 + 0x98);
-        uint64_t v76 = *(uint64_t *)(v39 + 0x90) * v75;
-        uint64_t v77 = *(int16_t *)(v39 + 0xb0);
-        v5 = *(uint64_t *)(v39 + 0xa8) * v77 + (v76 + (v74 + v5));
-        --i;
-    } while (i != 0);
     return v5;
 }
 -- signature

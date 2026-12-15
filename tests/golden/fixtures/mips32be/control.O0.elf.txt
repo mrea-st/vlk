@@ -81,11 +81,11 @@ int cleanup_on_error(int a, int b, int *out) {
 
     local_0 = (uintptr_t)out;
     result = 0xffffffff;
-    if (a < 0 || b == 0) {
-        return result;
+    if (a >= 0 && b != 0) {
+        *(uint32_t *)(local_0) = (int64_t)a / b;
+        result = 0;
     }
-    *(uint32_t *)(local_0) = (int64_t)a / b;
-    return 0;
+    return result;
 }
 -- signature
 int (int a, int b, int * out)

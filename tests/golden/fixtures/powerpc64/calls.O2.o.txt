@@ -632,38 +632,37 @@ L_10738:;
         } while (i != 0);
     }
     uint32_t v123 = v4 - a0;
-    if (v123 > 0xfffffff8) {
-        return v145;
+    if (v123 <= 0xfffffff8) {
+        uint64_t v160 = (uint64_t)v146 + 64;
+        uint32_t v161 = v158 - v118 - 8;
+        uint64_t v162 = (v161 >> 3) + 1;
+        uint32_t *v126 = (uint32_t *)((uint64_t)v146 - 64);
+        uint32_t *v130 = v126;
+        do {
+            local_0 = (uintptr_t)(v126 + 0x12);
+            uint32_t v131 = v130[16];
+            v130 += 0x10;
+            local_0 = (uintptr_t)(v130 + 0x4);
+            uint32_t v132 = v126[18];
+            local_0 = (uintptr_t)(v130 + 0x6);
+            uint32_t v163 = v132 + (v131 + v145);
+            uint32_t v164 = v130[4];
+            local_0 = (uintptr_t)(v130 + 0x8);
+            uint32_t v136 = v130[6];
+            local_0 = (uintptr_t)(v130 + 0xa);
+            uint32_t v165 = v130[8];
+            local_0 = (uintptr_t)(v130 + 0xc);
+            uint32_t v139 = v130[10];
+            local_0 = (uintptr_t)(v130 + 0xe);
+            uint32_t v166 = v139 + (v165 + (v136 + (v164 + v163)));
+            uint32_t v167 = v130[12];
+            local_0 = v160;
+            v160 += 64;
+            v126 = v130;
+            v145 = v130[14] + (v167 + v166);
+            --v162;
+        } while (v162 != 0);
     }
-    uint64_t v160 = (uint64_t)v146 + 64;
-    uint32_t v161 = v158 - v118 - 8;
-    uint64_t v162 = (v161 >> 3) + 1;
-    uint32_t *v126 = (uint32_t *)((uint64_t)v146 - 64);
-    uint32_t *v130 = v126;
-    do {
-        local_0 = (uintptr_t)(v126 + 0x12);
-        uint32_t v131 = v130[16];
-        v130 += 0x10;
-        local_0 = (uintptr_t)(v130 + 0x4);
-        uint32_t v132 = v126[18];
-        local_0 = (uintptr_t)(v130 + 0x6);
-        uint32_t v163 = v132 + (v131 + v145);
-        uint32_t v164 = v130[4];
-        local_0 = (uintptr_t)(v130 + 0x8);
-        uint32_t v136 = v130[6];
-        local_0 = (uintptr_t)(v130 + 0xa);
-        uint32_t v165 = v130[8];
-        local_0 = (uintptr_t)(v130 + 0xc);
-        uint32_t v139 = v130[10];
-        local_0 = (uintptr_t)(v130 + 0xe);
-        uint32_t v166 = v139 + (v165 + (v136 + (v164 + v163)));
-        uint32_t v167 = v130[12];
-        local_0 = v160;
-        v160 += 64;
-        v126 = v130;
-        v145 = v130[14] + (v167 + v166);
-        --v162;
-    } while (v162 != 0);
     return v145;
 }
 -- signature

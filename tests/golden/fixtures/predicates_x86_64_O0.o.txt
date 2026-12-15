@@ -50,11 +50,10 @@ fn original64 @ 0x10 (size 18)
 /* vlk pseudo-C: original_fixed @ 0x30 */
 int32_t original_fixed(int32_t a0) {
     uint32_t v1 = a0;
-    if ((a0 & 0x1) == 0) {
-        return v1 + 7;
+    if ((a0 & 0x1) != 0) {
+        v1 += 2;
     }
-    uint32_t v2 = v1 + 2;
-    return v2 + 7;
+    return v1 + 7;
 }
 -- signature
 int32_t (int32_t a0)

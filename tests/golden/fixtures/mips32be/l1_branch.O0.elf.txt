@@ -50,13 +50,14 @@ fn classify @ 0x20150 (size 152)
 -- decompile
 /* vlk pseudo-C: clamp @ 0x201e8 */
 int clamp(int x, int lo, int hi) {
-    if (x < lo) {
-        return lo;
+    int32_t v4 = lo;
+    if (x >= lo) {
+        if (hi < x) {
+            return hi;
+        }
+        v4 = x;
     }
-    if (hi < x) {
-        return hi;
-    }
-    return x;
+    return v4;
 }
 -- signature
 int (int x, int lo, int hi)

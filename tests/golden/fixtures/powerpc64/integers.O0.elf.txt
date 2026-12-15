@@ -73,11 +73,10 @@ fn mixed_sign @ 0x100102c0 (size 48)
 /* vlk pseudo-C: in_range @ 0x100102f0 */
 _Bool in_range(int x, int lo, int hi) {
     int32_t v13 = 0;
-    if (x < lo) {
-        return v13 != 0;
+    if (x >= lo) {
+        v13 = (uint64_t)((x > hi) ^ 0x1) << 31;
     }
-    int32_t v14 = (uint64_t)((x > hi) ^ 0x1) << 31;
-    return v14 != 0;
+    return v13 != 0;
 }
 -- signature
 _Bool (int x, int lo, int hi)
@@ -208,11 +207,11 @@ fn min3 @ 0x10010480 (size 128)
 -- decompile
 /* vlk pseudo-C: labs_value @ 0x10010500 */
 long labs_value(long x) {
-    int64_t v1 = x;
-    if (x >= 0) {
-        return v1;
+    int64_t result = x;
+    if (x < 0) {
+        result = -(uint64_t)result;
     }
-    return -(uint64_t)v1;
+    return result;
 }
 -- signature
 long (long x)

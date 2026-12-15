@@ -107,8 +107,7 @@ fn pick_op @ 0x2102c4 (size 28)
 /* vlk pseudo-C: apply_table @ 0x2102e0 */
 /* ref: 0x220538 .data.rel.ro */
 int32_t apply_table(uint32_t a0, int32_t a1) {
-    int64_t v3 = table[a0 % 3];
-    return ((uint64_t (*)())v3)(a1 & 0xffffffff);
+    return ((uint64_t (*)())(table[a0 % 3]))(a1 & 0xffffffff);
 }
 -- signature
 int32_t (uint32_t a0, int32_t a1)

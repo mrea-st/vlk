@@ -56,10 +56,10 @@ void (__cxa_finalize)(void *);
 /* vlk pseudo-C: _init @ 0x1000 */
 int64_t _init(void) {
     int64_t v1 = __gmon_start___3fd0;
-    if (v1 == 0) {
-        return v1;
+    if (v1 != 0) {
+        v1 = __gmon_start__();
     }
-    return __gmon_start__();
+    return v1;
 }
 -- signature
 int64_t ()

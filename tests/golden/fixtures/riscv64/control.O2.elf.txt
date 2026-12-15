@@ -187,11 +187,10 @@ int short_circuit(int *p, int n) {
         return 0;
     }
     int32_t v1 = 1;
-    if (*p == 1) {
-        return v1;
+    if (*p != 1) {
+        v1 = (uint64_t)((int64_t)p[(int64_t)n - 1] - 1) < 1;
     }
-    int32_t v4 = (uint64_t)((int64_t)p[(int64_t)n - 1] - 1) < 1;
-    return v4;
+    return v1;
 }
 -- signature
 int (int * p, int n)
@@ -218,15 +217,14 @@ fn short_circuit @ 0x112b8 (size 42)
 /* vlk pseudo-C: skip_negatives @ 0x112e2 */
 int skip_negatives(int *p, int n) {
     int32_t result = 0;
-    if (0 >= n) {
-        return result;
+    if (0 < n) {
+        uint64_t v3 = (uintptr_t)(p + n);
+        do {
+            int32_t v4 = *p;
+            ++p;
+            result = (uint32_t)result + (v4 & -(0 < v4));
+        } while ((uintptr_t)p != v3);
     }
-    uint64_t v3 = (uintptr_t)(p + n);
-    do {
-        int32_t v4 = *p;
-        ++p;
-        result = (uint32_t)result + (v4 & -(0 < v4));
-    } while ((uintptr_t)p != v3);
     return result;
 }
 -- signature
@@ -255,35 +253,34 @@ fn skip_negatives @ 0x112e2 (size 34)
 /* vlk pseudo-C: find_pair @ 0x11304 */
 int find_pair(int *p, int n, int target) {
     int32_t v2 = -1;
-    if (0 >= n) {
-        return v2;
+    if (0 < n) {
+        uint64_t v3 = 0;
+        uint32_t v4 = (uint32_t)n + 1;
+        int64_t v5 = (uintptr_t)(p + 0x1);
+        uint64_t v6 = (int64_t)n - 1;
+        int32_t v7 = 1;
+        do {
+            uint64_t v8 = v3;
+            ++v3;
+            if (v3 < n) {
+                int32_t v11 = p[v8];
+                uint64_t v12 = v6;
+                int32_t *v13 = (int32_t *)v5;
+                int32_t v14 = v7;
+                do {
+                    if ((int32_t)((uint32_t)*v13 + v11) == target) {
+                        return v14;
+                    }
+                    --v12;
+                    v14 = (uint32_t)v14 + 1;
+                    ++v13;
+                } while (v12 != 0);
+            }
+            v7 += v4;
+            v5 = (uint64_t)v5 + 4;
+            --v6;
+        } while (v3 != n);
     }
-    uint64_t v3 = 0;
-    uint32_t v4 = (uint32_t)n + 1;
-    int64_t v5 = (uintptr_t)(p + 0x1);
-    uint64_t v6 = (int64_t)n - 1;
-    int32_t v7 = 1;
-    do {
-        uint64_t v8 = v3;
-        ++v3;
-        if (v3 < n) {
-            int32_t v11 = p[v8];
-            uint64_t v12 = v6;
-            int32_t *v13 = (int32_t *)v5;
-            int32_t v14 = v7;
-            do {
-                if ((int32_t)((uint32_t)*v13 + v11) == target) {
-                    return v14;
-                }
-                --v12;
-                v14 = (uint32_t)v14 + 1;
-                ++v13;
-            } while (v12 != 0);
-        }
-        v7 += v4;
-        v5 = (uint64_t)v5 + 4;
-        --v6;
-    } while (v3 != n);
     return v2;
 }
 -- signature

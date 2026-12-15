@@ -59,10 +59,10 @@ double sub_180001000(double *a0, int32_t a1) {
             i_2 = (uint64_t)i_2 + 1;
         } while (v4 != i_2);
     }
-    if (a1 <= 0) {
-        return v1;
+    if (a1 > 0) {
+        v1 = v2 / a1;
     }
-    return v2 / a1;
+    return v1;
 }
 -- signature
 double (double * a0, int32_t a1)

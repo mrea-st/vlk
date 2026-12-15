@@ -460,10 +460,11 @@ fn is_zero @ 0x10010878 (size 40)
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x100108a0 */
 int is_pos(int x) {
-    if (x > 0) {
-        return 1;
+    int32_t result = 1;
+    if (x <= 0) {
+        result = 0;
     }
-    return 0;
+    return result;
 }
 -- signature
 int (int x)

@@ -285,24 +285,23 @@ int find_pair(int *p, int n, int target) {
     int64_t v3 = (uint64_t)((uint32_t)n - 1) << 2;
     int64_t v5 = -4;
     int64_t v6 = 0;
-    if (v3 == 0) {
-        return -1;
-    }
-    do {
-        uint32_t v8 = p[v1 / 4];
-        int64_t v7 = (uint64_t)v6 + 1;
-        int64_t v9 = v7;
-        uint32_t *v10 = (uint32_t *)(p + (int64_t)((uint64_t)(v1 / 4) + v5 / 4));
+    if (v3 != 0) {
         do {
-            if (v10[(int64_t)((uint64_t)v9 + 1)] + v8 == target) {
-                return (uint64_t)n * v6 + v9;
-            }
-            v9 = (uint64_t)v9 + 1;
-        } while (n > (int32_t)v9);
-        v1 = (uint64_t)v1 + 4;
-        v5 = (uint64_t)v5 - 4;
-        v6 = v7;
-    } while (v1 != v3);
+            uint32_t v8 = p[v1 / 4];
+            int64_t v7 = (uint64_t)v6 + 1;
+            int64_t v9 = v7;
+            uint32_t *v10 = (uint32_t *)(p + (int64_t)((uint64_t)(v1 / 4) + v5 / 4));
+            do {
+                if (v10[(int64_t)((uint64_t)v9 + 1)] + v8 == target) {
+                    return (uint64_t)n * v6 + v9;
+                }
+                v9 = (uint64_t)v9 + 1;
+            } while (n > (int32_t)v9);
+            v1 = (uint64_t)v1 + 4;
+            v5 = (uint64_t)v5 - 4;
+            v6 = v7;
+        } while (v1 != v3);
+    }
     return -1;
 }
 -- signature

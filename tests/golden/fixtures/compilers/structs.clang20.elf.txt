@@ -65,17 +65,16 @@ long record_total(struct record *items, int n) {
         v3 = 0;
         v4 = 0;
     }
-    if (v2 == 0) {
-        return v4;
+    if (v2 != 0) {
+        int64_t v11 = (uintptr_t)&items[v3].count;
+        uint8_t v13 = (v2 << 3) * 3;
+        int64_t i = 0;
+        do {
+            uint64_t v15 = *(int16_t *)((uint64_t)v11 + i) * *(uint64_t *)((uint64_t)v11 + i - 0x8);
+            v4 += v15;
+            i = (uint64_t)i + 24;
+        } while (v13 != i);
     }
-    int64_t v11 = (uintptr_t)&items[v3].count;
-    uint8_t v13 = (v2 << 3) * 3;
-    int64_t i = 0;
-    do {
-        uint64_t v15 = *(int16_t *)((uint64_t)v11 + i) * *(uint64_t *)((uint64_t)v11 + i - 0x8);
-        v4 += v15;
-        i = (uint64_t)i + 24;
-    } while (v13 != i);
     return v4;
 }
 -- signature

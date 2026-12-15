@@ -68,10 +68,9 @@ fn copy_bytes @ 0x100101e4 (size 36)
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10010208 */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
-    if (n == 0) {
-        return;
+    if (n != 0) {
+        __LongThunk_memset();
     }
-    __LongThunk_memset();
 }
 -- signature
 void (unsigned char * dst, unsigned char value, uint32_t n)

@@ -204,10 +204,10 @@ fn flattened_loop @ 0x100 (size 85)
 int32_t variable_transition(int32_t a0) {
     do {
     } while (a0 == 11);
-    if (a0 != 29) {
-        return a0;
+    if (a0 == 29) {
+        a0 = 32;
     }
-    return 32;
+    return a0;
 }
 -- signature
 int32_t (int32_t a0)
