@@ -1258,16 +1258,6 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
             _ => {}
         }
     }
-    // Only registers some assignment defines can become holders.
-    for stmt in stmts() {
-        if !matches!(stmt, Stmt::Store { .. } | Stmt::Assign { .. }) {
-            vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                if let Some(definitions) = values.get_mut(&register) {
-                    definitions.push(None);
-                }
-            });
-        }
-    }
     let mut holders = PointerSources {
         direct: direct.then_some(param),
         slots: stored
@@ -1304,8 +1294,10 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
     }
     // Every register some definition of which adds to a holder, and then
     // only those every definition of which splits, stepping themselves or
-    // each other as loops do.
+    // each other as loops do. Only registers assignments alone define can
+    // become holders; what else writes registers is found when first asked.
     let assigned = |values: &[Option<&Expr>]| values.iter().all(Option::is_some);
+    let mut written: Option<FxHashSet<u16>> = None;
     loop {
         let mut grew = false;
         for (register, values) in &values {
@@ -1313,7 +1305,21 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
             {
                 continue;
             }
-            if values.iter().flatten().any(|value| holders.adds_to(value)) {
+            if values.iter().flatten().any(|value| holders.adds_to(value))
+                && !written
+                    .get_or_insert_with(|| {
+                        let mut written = FxHashSet::default();
+                        for stmt in stmts() {
+                            if !matches!(stmt, Stmt::Store { .. } | Stmt::Assign { .. }) {
+                                vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                                    written.insert(register);
+                                });
+                            }
+                        }
+                        written
+                    })
+                    .contains(register)
+            {
                 holders.definitions.insert(*register, Vec::new());
                 grew = true;
             }
