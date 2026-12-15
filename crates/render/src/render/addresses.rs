@@ -93,7 +93,10 @@ pub fn instruction_addresses(code: &str) -> BTreeMap<usize, Vec<String>> {
     result
 }
 
-// Text rewrites must see ordinary C. Only unambiguous, unchanged lines retain an origin.
+// Text rewrites must see ordinary C. A line keeps an origin when the annotated
+// render has it unchanged: the k-th of the lines with its text takes the k-th
+// origin when both renders have as many of them, and otherwise the origin they
+// all share, if they share one.
 pub(super) fn reconcile(plain: &str, annotated: &str) -> String {
     let mut lines = plain.lines();
     let unchanged = annotated
@@ -103,33 +106,34 @@ pub(super) fn reconcile(plain: &str, annotated: &str) -> String {
     if unchanged {
         return annotated.to_owned();
     }
-    let mut origins = BTreeMap::new();
+    let mut origins: BTreeMap<&str, Vec<Option<u64>>> = BTreeMap::new();
     for line in annotated.lines() {
-        let (text, at) = match split(line) {
-            Some((text, address)) => {
-                let digits = address
-                    .strip_suffix(" */")
-                    .expect("split checks the suffix");
-                (text, u64::from_str_radix(digits, 16).ok())
-            }
-            None => (line, None),
-        };
-        origins
-            .entry(text.trim())
-            .and_modify(|known| {
-                if *known != at {
-                    *known = None;
-                }
-            })
-            .or_insert(at);
+        let (text, at) = line_origin(line);
+        origins.entry(text.trim()).or_default().push(at);
     }
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in plain.lines() {
+        *counts.entry(line.trim()).or_default() += 1;
+    }
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     let mut out = String::with_capacity(plain.len());
     for line in plain.lines() {
         out.push_str(line);
         out.push('\n');
-        if let Some(at) = origins.get(line.trim()) {
-            append(&mut out, *at, true);
-        }
+        let text = line.trim();
+        let index = seen.entry(text).or_default();
+        let at = origins.get(text).and_then(|all| {
+            if all.len() == counts[text] {
+                all[*index]
+            } else {
+                all.iter()
+                    .all(|at| *at == all[0])
+                    .then_some(all[0])
+                    .flatten()
+            }
+        });
+        *index += 1;
+        append(&mut out, at, true);
     }
     out
 }

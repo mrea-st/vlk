@@ -155,12 +155,12 @@ fn map_skips_literals_and_preserves_line_numbers_and_full_addresses() {
 }
 
 #[test]
-fn text_rewrites_preserve_only_unambiguous_lines() {
+fn text_rewrites_preserve_only_lines_found_unchanged() {
     let plain = "x = 1;\nx = 1;\ny = 2;\nz = 3;\n";
     let annotated = "x = 1; /* 0x1 */\nx = 1; /* 0x2 */\ny = 2; /* 0x3 */\n";
     assert_eq!(
         reconcile(plain, annotated),
-        "x = 1;\nx = 1;\ny = 2; /* 0x3 */\nz = 3;\n"
+        "x = 1; /* 0x1 */\nx = 1; /* 0x2 */\ny = 2; /* 0x3 */\nz = 3;\n"
     );
     assert_eq!(reconcile("x = 1;\nx = 1;\ny = 2;\n", annotated), annotated);
 }
@@ -205,4 +205,26 @@ fn comments_align_when_they_fit_and_wide_statements_keep_one_space() {
     assert_eq!(lines[0].find("/*"), lines[1].find("/*"));
     assert_eq!(lines[2], format!("{wide}; /* 0x8 */"));
     assert_eq!(lines[3], "}");
+}
+
+#[test]
+fn repeated_lines_keep_their_own_origins_when_a_render_differs() {
+    let plain = "int f(void) {\n    if (a)\n        return 0;\n    g();\n    return 0;\n}\n";
+    let annotated = "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    h(); /* 0x18 */\n    return 0; /* 0x1c */\n}\n";
+    assert_eq!(
+        reconcile(plain, annotated),
+        "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    g();\n    return 0; /* 0x1c */\n}\n"
+    );
+    // Where the renders hold different numbers of a line, which is which is
+    // not known; an origin they all share still holds.
+    let annotated = "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    return 0; /* 0x18 */\n    return 0; /* 0x1c */\n}\n";
+    assert_eq!(
+        reconcile(plain, annotated),
+        "int f(void) {\n    if (a) /* 0x10 */\n        return 0;\n    g();\n    return 0;\n}\n"
+    );
+    let annotated = "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n}\n";
+    assert_eq!(
+        reconcile(plain, annotated),
+        "int f(void) {\n    if (a) /* 0x10 */\n        return 0; /* 0x14 */\n    g();\n    return 0; /* 0x14 */\n}\n"
+    );
 }
