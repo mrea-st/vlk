@@ -1090,7 +1090,9 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
         || (carries_argument
             && (matches!(
                 ir.convention,
-                vlk_types::types::Convention::Aapcs64 | vlk_types::types::Convention::Lp64
+                vlk_types::types::Convention::Aapcs64
+                    | vlk_types::types::Convention::Lp64
+                    | vlk_types::types::Convention::Ilp32
             ) || !side_effect))
         || used_elsewhere
     {

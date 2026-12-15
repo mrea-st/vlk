@@ -1206,6 +1206,29 @@ fn a_return_register_nothing_writes_holds_no_result() {
 }
 
 #[test]
+fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width() {
+    for isa in [Isa::RiscV64, Isa::RiscV32] {
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                Stmt::Store {
+                    addr: Expr::reg(11, 64),
+                    value: Expr::Const(1),
+                    width: 4,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::reg(0, 64),
+                    at: None,
+                },
+            ],
+        );
+        apply_void_return(&mut ir);
+        assert_ne!(ir.ret_type, CType::Void, "{isa:?}");
+    }
+}
+
+#[test]
 fn a_return_register_that_carries_the_first_argument_may_return_it() {
     // AArch64 `int id(int x) { return x; }` is a bare `ret`.
     assert_ne!(returns_register(Isa::AArch64), CType::Void);
