@@ -1,4 +1,4 @@
-mod encoding;
+pub(crate) mod encoding;
 
 use std::collections::BTreeSet;
 

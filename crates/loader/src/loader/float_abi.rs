@@ -152,16 +152,11 @@ fn find(mut attributes: &[u8], arm: bool, wanted: u64) -> Option<u64> {
 }
 
 fn uleb(bytes: &mut &[u8]) -> Option<u64> {
-    let mut value = 0u64;
-    for shift in (0..64).step_by(7) {
+    super::unwind::lsda::encoding::uleb(|_| {
         let (&byte, rest) = bytes.split_first()?;
         *bytes = rest;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
+        Some(u64::from(byte))
+    })
 }
 
 fn string(bytes: &mut &[u8]) -> Option<()> {
@@ -205,5 +200,16 @@ mod tests {
         let gnu = section("gnu", &[5, b'a', 0, 4, 2]);
         assert_eq!(file_attribute(&gnu, true, "gnu", 4), Some(2));
         assert_eq!(file_attribute(&gnu[..gnu.len() - 1], true, "gnu", 4), None);
+    }
+
+    #[test]
+    fn an_attribute_value_past_64_bits_is_rejected() {
+        let widest = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        let gnu = section("gnu", &[[4].as_slice(), &widest].concat());
+        assert_eq!(file_attribute(&gnu, true, "gnu", 4), Some(u64::MAX));
+        let mut wider = widest;
+        wider[9] = 0x02;
+        let gnu = section("gnu", &[[4].as_slice(), &wider].concat());
+        assert_eq!(file_attribute(&gnu, true, "gnu", 4), None);
     }
 }

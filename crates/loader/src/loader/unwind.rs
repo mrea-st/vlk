@@ -2,7 +2,7 @@
 //! starts in tells a function entry, where only the return address is saved,
 //! from a fragment split off a function, such as its cold part.
 
-mod lsda;
+pub(crate) mod lsda;
 mod macho;
 mod pe;
 pub use lsda::Region;
