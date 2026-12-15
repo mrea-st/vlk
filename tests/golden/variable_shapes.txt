@@ -655,6 +655,22 @@ arm32/struct_arrays.thumb.O0.elf 0x20140: 4for ( 8if (
 arm32/struct_arrays.thumb.O2.elf 0x200f4:
 arm32/struct_arrays.thumb.O2.elf 0x20108:
 arm32/struct_arrays.thumb.O2.elf 0x2011c: 4if ( 8if ( 8else 12for ( 16if ( 16if ( 16if ( 16if ( 16if ( 20break; 12if ( 8if ( 8if ( 12if ( 12if ( 16if (
+arm32/struct_calls.arm.O0.elf 0x200fc:
+arm32/struct_calls.arm.O0.elf 0x2014c: 4while ( 8if (
+arm32/struct_calls.arm.O0.elf 0x2020c: 4if ( 8if (
+arm32/struct_calls.arm.O0.elf 0x202f0: 4if (
+arm32/struct_calls.arm.O2.elf 0x200fc:
+arm32/struct_calls.arm.O2.elf 0x20120: 4if ( 8while ( 12if (
+arm32/struct_calls.arm.O2.elf 0x20198: 4if ( 8if ( 12if (
+arm32/struct_calls.arm.O2.elf 0x20214: 4if ( 8if (
+arm32/struct_calls.thumb.O0.elf 0x200fc:
+arm32/struct_calls.thumb.O0.elf 0x20124: 4while ( 8if (
+arm32/struct_calls.thumb.O0.elf 0x20180: 4if ( 8if (
+arm32/struct_calls.thumb.O0.elf 0x201f8: 4if (
+arm32/struct_calls.thumb.O2.elf 0x200fc:
+arm32/struct_calls.thumb.O2.elf 0x20114: 4if ( 8while ( 12if (
+arm32/struct_calls.thumb.O2.elf 0x20168: 4if ( 8if ( 12if (
+arm32/struct_calls.thumb.O2.elf 0x201b8: 4if (
 arm32/structs.arm.O0.elf 0x2011c:
 arm32/structs.arm.O0.elf 0x20160: 4for (
 arm32/structs.arm.O0.elf 0x201f0:
@@ -1431,6 +1447,22 @@ arm32be/struct_arrays.thumb.O0.elf 0x20140: 4for ( 8if (
 arm32be/struct_arrays.thumb.O2.elf 0x200f4:
 arm32be/struct_arrays.thumb.O2.elf 0x20108:
 arm32be/struct_arrays.thumb.O2.elf 0x2011c: 4if ( 8if ( 8else 12for ( 16if ( 16if ( 16if ( 16if ( 16if ( 20break; 12if ( 8if ( 8if ( 12if ( 12if ( 16if (
+arm32be/struct_calls.arm.O0.elf 0x200fc:
+arm32be/struct_calls.arm.O0.elf 0x2014c: 4while ( 8if (
+arm32be/struct_calls.arm.O0.elf 0x2020c: 4if ( 8if (
+arm32be/struct_calls.arm.O0.elf 0x202f0: 4if (
+arm32be/struct_calls.arm.O2.elf 0x200fc:
+arm32be/struct_calls.arm.O2.elf 0x20120: 4if ( 8while ( 12if (
+arm32be/struct_calls.arm.O2.elf 0x20198: 4if ( 8if ( 12if (
+arm32be/struct_calls.arm.O2.elf 0x20214: 4if ( 8if (
+arm32be/struct_calls.thumb.O0.elf 0x200fc:
+arm32be/struct_calls.thumb.O0.elf 0x20124: 4while ( 8if (
+arm32be/struct_calls.thumb.O0.elf 0x20180: 4if ( 8if (
+arm32be/struct_calls.thumb.O0.elf 0x201f8: 4if (
+arm32be/struct_calls.thumb.O2.elf 0x200fc:
+arm32be/struct_calls.thumb.O2.elf 0x20114: 4if ( 8while ( 12if (
+arm32be/struct_calls.thumb.O2.elf 0x20168: 4if ( 8if ( 12if (
+arm32be/struct_calls.thumb.O2.elf 0x201b8: 4if (
 arm32be/structs.arm.O0.elf 0x2011c:
 arm32be/structs.arm.O0.elf 0x20160: 4for (
 arm32be/structs.arm.O0.elf 0x201f0:
@@ -25443,6 +25475,54 @@ metrics/struct_arrays.x86_64.O2.debug.elf 0x2011b0: 4if ( 4if ( 8do { 12if ( 12i
 metrics/struct_arrays.x86_64.O2.stripped.elf 0x201180:
 metrics/struct_arrays.x86_64.O2.stripped.elf 0x2011a0:
 metrics/struct_arrays.x86_64.O2.stripped.elf 0x2011b0: 4if ( 4if ( 8do { 12if ( 12if ( 8while ( 4else 4if ( 4if (
+metrics/struct_calls.aarch64.O0.debug.elf 0x2101bc:
+metrics/struct_calls.aarch64.O0.debug.elf 0x210200: 4while ( 8if (
+metrics/struct_calls.aarch64.O0.debug.elf 0x2102c0: 4if ( 8if (
+metrics/struct_calls.aarch64.O0.debug.elf 0x2103a0: 4if (
+metrics/struct_calls.aarch64.O0.stripped.elf 0x2101bc:
+metrics/struct_calls.aarch64.O0.stripped.elf 0x210200: 4while ( 8if (
+metrics/struct_calls.aarch64.O0.stripped.elf 0x2102c0: 4if ( 8if (
+metrics/struct_calls.aarch64.O0.stripped.elf 0x2103a0: 4if (
+metrics/struct_calls.aarch64.O2.debug.elf 0x2101cc:
+metrics/struct_calls.aarch64.O2.debug.elf 0x2101f0: 4if ( 8do { 12if ( 8while (
+metrics/struct_calls.aarch64.O2.debug.elf 0x21025c: 4if ( 8if (
+metrics/struct_calls.aarch64.O2.debug.elf 0x2102dc: 4if (
+metrics/struct_calls.aarch64.O2.stripped.elf 0x2101cc:
+metrics/struct_calls.aarch64.O2.stripped.elf 0x2101f0: 4if ( 8do { 12if ( 8while (
+metrics/struct_calls.aarch64.O2.stripped.elf 0x21025c: 4if ( 8if (
+metrics/struct_calls.aarch64.O2.stripped.elf 0x2102dc: 4if (
+metrics/struct_calls.win64.O0.debug.dll 0x180001000:
+metrics/struct_calls.win64.O0.debug.dll 0x180001040: 4while ( 8if (
+metrics/struct_calls.win64.O0.debug.dll 0x1800010d0: 4if ( 8if (
+metrics/struct_calls.win64.O0.debug.dll 0x1800011a0: 4if (
+metrics/struct_calls.win64.O0.stripped.dll 0x180001000:
+metrics/struct_calls.win64.O0.stripped.dll 0x180001040: 4while ( 8if (
+metrics/struct_calls.win64.O0.stripped.dll 0x1800010d0: 4if ( 8if (
+metrics/struct_calls.win64.O0.stripped.dll 0x1800011a0: 4if (
+metrics/struct_calls.win64.O2.debug.dll 0x180001000:
+metrics/struct_calls.win64.O2.debug.dll 0x180001010: 4if ( 4while ( 8if ( 8if (
+metrics/struct_calls.win64.O2.debug.dll 0x180001070: 4if ( 4if (
+metrics/struct_calls.win64.O2.debug.dll 0x1800010e0: 4if (
+metrics/struct_calls.win64.O2.stripped.dll 0x180001000:
+metrics/struct_calls.win64.O2.stripped.dll 0x180001010: 4if ( 4while ( 8if ( 8if (
+metrics/struct_calls.win64.O2.stripped.dll 0x180001070: 4if ( 4if (
+metrics/struct_calls.win64.O2.stripped.dll 0x1800010e0: 4if (
+metrics/struct_calls.x86_64.O0.debug.elf 0x2011c0:
+metrics/struct_calls.x86_64.O0.debug.elf 0x201200: 4while ( 8if (
+metrics/struct_calls.x86_64.O0.debug.elf 0x2012a0: 4if ( 8if (
+metrics/struct_calls.x86_64.O0.debug.elf 0x201370: 4if (
+metrics/struct_calls.x86_64.O0.stripped.elf 0x2011c0:
+metrics/struct_calls.x86_64.O0.stripped.elf 0x201200: 4while ( 8if (
+metrics/struct_calls.x86_64.O0.stripped.elf 0x2012a0: 4if ( 8if (
+metrics/struct_calls.x86_64.O0.stripped.elf 0x201370: 4if (
+metrics/struct_calls.x86_64.O2.debug.elf 0x2011c0:
+metrics/struct_calls.x86_64.O2.debug.elf 0x2011d0: 4if ( 4while ( 8if (
+metrics/struct_calls.x86_64.O2.debug.elf 0x201230: 4if ( 8if ( 8if (
+metrics/struct_calls.x86_64.O2.debug.elf 0x2012a0: 4if (
+metrics/struct_calls.x86_64.O2.stripped.elf 0x2011c0:
+metrics/struct_calls.x86_64.O2.stripped.elf 0x2011d0: 4if ( 4while ( 8if (
+metrics/struct_calls.x86_64.O2.stripped.elf 0x201230: 4if ( 8if ( 8if (
+metrics/struct_calls.x86_64.O2.stripped.elf 0x2012a0: 4if (
 metrics/structs.aarch64.O0.debug.elf 0x2101fc:
 metrics/structs.aarch64.O0.debug.elf 0x210238: 4for (
 metrics/structs.aarch64.O0.debug.elf 0x2102c0:
@@ -26132,6 +26212,18 @@ mips32/struct_arrays.O2.elf 0x20190: 4if ( 4do { 8if ( 4while (
 mips32/struct_arrays.O2.nodebug.elf 0x20150:
 mips32/struct_arrays.O2.nodebug.elf 0x20170:
 mips32/struct_arrays.O2.nodebug.elf 0x20190: 4if ( 4do { 8if ( 4while (
+mips32/struct_calls.O0.elf 0x20150:
+mips32/struct_calls.O0.elf 0x201b8: 4while ( 8if (
+mips32/struct_calls.O0.elf 0x202c4: 4if ( 8if (
+mips32/struct_calls.O0.elf 0x2042c: 4if (
+mips32/struct_calls.O2.elf 0x20150:
+mips32/struct_calls.O2.elf 0x20178: 4if ( 4while ( 8if (
+mips32/struct_calls.O2.elf 0x201f0: 4if ( 4if (
+mips32/struct_calls.O2.elf 0x202a4: 4if (
+mips32/struct_calls.O2.nodebug.elf 0x20150:
+mips32/struct_calls.O2.nodebug.elf 0x20178: 4if ( 4while ( 8if (
+mips32/struct_calls.O2.nodebug.elf 0x201f0: 4if ( 4if (
+mips32/struct_calls.O2.nodebug.elf 0x202a4: 4if (
 mips32/structs.O0.elf 0x20150:
 mips32/structs.O0.elf 0x201a8: 4for (
 mips32/structs.O0.elf 0x20264:
@@ -26658,6 +26750,18 @@ mips32be/struct_arrays.O2.elf 0x20190: 4if ( 4do { 8if ( 4while (
 mips32be/struct_arrays.O2.nodebug.elf 0x20150:
 mips32be/struct_arrays.O2.nodebug.elf 0x20170:
 mips32be/struct_arrays.O2.nodebug.elf 0x20190: 4if ( 4do { 8if ( 4while (
+mips32be/struct_calls.O0.elf 0x20150:
+mips32be/struct_calls.O0.elf 0x201b8: 4while ( 8if (
+mips32be/struct_calls.O0.elf 0x202c4: 4if ( 8if (
+mips32be/struct_calls.O0.elf 0x2042c: 4if (
+mips32be/struct_calls.O2.elf 0x20150:
+mips32be/struct_calls.O2.elf 0x20178: 4if ( 4while ( 8if (
+mips32be/struct_calls.O2.elf 0x201f0: 4if ( 4if (
+mips32be/struct_calls.O2.elf 0x202a4: 4if (
+mips32be/struct_calls.O2.nodebug.elf 0x20150:
+mips32be/struct_calls.O2.nodebug.elf 0x20178: 4if ( 4while ( 8if (
+mips32be/struct_calls.O2.nodebug.elf 0x201f0: 4if ( 4if (
+mips32be/struct_calls.O2.nodebug.elf 0x202a4: 4if (
 mips32be/structs.O0.elf 0x20150:
 mips32be/structs.O0.elf 0x201a8: 4for (
 mips32be/structs.O0.elf 0x20264:
@@ -28239,6 +28343,18 @@ mips64/struct_arrays.O2.elf 0x20248: 4if ( 4do { 8if ( 4while (
 mips64/struct_arrays.O2.nodebug.elf 0x20210:
 mips64/struct_arrays.O2.nodebug.elf 0x20228:
 mips64/struct_arrays.O2.nodebug.elf 0x20248: 4if ( 4do { 8if ( 4while (
+mips64/struct_calls.O0.elf 0x20210:
+mips64/struct_calls.O0.elf 0x20278: 4while ( 8if ( 8if (
+mips64/struct_calls.O0.elf 0x20370: 4if ( 8if (
+mips64/struct_calls.O0.elf 0x204a8: 4if (
+mips64/struct_calls.O2.elf 0x20210:
+mips64/struct_calls.O2.elf 0x20238: 4if ( 4while ( 8if (
+mips64/struct_calls.O2.elf 0x202b8: 4if ( 4if (
+mips64/struct_calls.O2.elf 0x20368: 4if (
+mips64/struct_calls.O2.nodebug.elf 0x20210:
+mips64/struct_calls.O2.nodebug.elf 0x20238: 4if ( 4while ( 8if (
+mips64/struct_calls.O2.nodebug.elf 0x202b8: 4if ( 4if (
+mips64/struct_calls.O2.nodebug.elf 0x20368: 4if (
 mips64/structs.O0.elf 0x20210:
 mips64/structs.O0.elf 0x20260: 4while ( 8if (
 mips64/structs.O0.elf 0x20318:
@@ -28768,6 +28884,18 @@ mips64be/struct_arrays.O2.elf 0x20248: 4if ( 4do { 8if ( 4while (
 mips64be/struct_arrays.O2.nodebug.elf 0x20210:
 mips64be/struct_arrays.O2.nodebug.elf 0x20228:
 mips64be/struct_arrays.O2.nodebug.elf 0x20248: 4if ( 4do { 8if ( 4while (
+mips64be/struct_calls.O0.elf 0x20210:
+mips64be/struct_calls.O0.elf 0x20278: 4while ( 8if ( 8if (
+mips64be/struct_calls.O0.elf 0x20370: 4if ( 8if (
+mips64be/struct_calls.O0.elf 0x204a8: 4if (
+mips64be/struct_calls.O2.elf 0x20210:
+mips64be/struct_calls.O2.elf 0x20238: 4if ( 4while ( 8if (
+mips64be/struct_calls.O2.elf 0x202b8: 4if ( 4if (
+mips64be/struct_calls.O2.elf 0x20368: 4if (
+mips64be/struct_calls.O2.nodebug.elf 0x20210:
+mips64be/struct_calls.O2.nodebug.elf 0x20238: 4if ( 4while ( 8if (
+mips64be/struct_calls.O2.nodebug.elf 0x202b8: 4if ( 4if (
+mips64be/struct_calls.O2.nodebug.elf 0x20368: 4if (
 mips64be/structs.O0.elf 0x20210:
 mips64be/structs.O0.elf 0x20260: 4while ( 8if (
 mips64be/structs.O0.elf 0x20318:
@@ -30463,6 +30591,18 @@ powerpc/struct_arrays.O2.elf 0x10010154: 4if ( 4do { 8if ( 4while (
 powerpc/struct_arrays.O2.nodebug.elf 0x10010128:
 powerpc/struct_arrays.O2.nodebug.elf 0x10010140:
 powerpc/struct_arrays.O2.nodebug.elf 0x10010154: 4if ( 4do { 8if ( 4while (
+powerpc/struct_calls.O0.elf 0x1001015c:
+powerpc/struct_calls.O0.elf 0x100101a8: 4while ( 8if (
+powerpc/struct_calls.O0.elf 0x1001026c: 4if ( 8if ( 12if (
+powerpc/struct_calls.O0.elf 0x10010354: 4if ( 8if (
+powerpc/struct_calls.O2.elf 0x1001014c:
+powerpc/struct_calls.O2.elf 0x10010170: 4if ( 8while ( 12if (
+powerpc/struct_calls.O2.elf 0x100101e4: 4if ( 4if ( 4if (
+powerpc/struct_calls.O2.elf 0x10010278: 4if ( 4if (
+powerpc/struct_calls.O2.nodebug.elf 0x1001014c:
+powerpc/struct_calls.O2.nodebug.elf 0x10010170: 4if ( 8while ( 12if (
+powerpc/struct_calls.O2.nodebug.elf 0x100101e4: 4if ( 4if ( 4if (
+powerpc/struct_calls.O2.nodebug.elf 0x10010278: 4if ( 4if (
 powerpc/structs.O0.elf 0x100101cc:
 powerpc/structs.O0.elf 0x10010208: 4for (
 powerpc/structs.O0.elf 0x1001028c:
@@ -31000,6 +31140,18 @@ powerpc64/struct_arrays.O2.elf 0x10010210: 4if ( 4if ( 8do { 12if ( 12if ( 12if 
 powerpc64/struct_arrays.O2.nodebug.elf 0x100101c0:
 powerpc64/struct_arrays.O2.nodebug.elf 0x100101f0:
 powerpc64/struct_arrays.O2.nodebug.elf 0x10010210: 4if ( 4if ( 8do { 12if ( 12if ( 12if ( 12if ( 12if ( 12if ( 12if ( 12if ( 8while ( 8if ( 4do { 8if ( 4while (
+powerpc64/struct_calls.O0.elf 0x10010250:
+powerpc64/struct_calls.O0.elf 0x100102b0: 4while ( 8if (
+powerpc64/struct_calls.O0.elf 0x10010380: 4if ( 8if ( 12if (
+powerpc64/struct_calls.O0.elf 0x100104b0: 4if ( 8if (
+powerpc64/struct_calls.O2.elf 0x10010250:
+powerpc64/struct_calls.O2.elf 0x10010280: 4if ( 8while ( 12if (
+powerpc64/struct_calls.O2.elf 0x10010310: 4if ( 4if ( 4if (
+powerpc64/struct_calls.O2.elf 0x100103c0: 4if ( 8if (
+powerpc64/struct_calls.O2.nodebug.elf 0x10010250:
+powerpc64/struct_calls.O2.nodebug.elf 0x10010280: 4if ( 8while ( 12if (
+powerpc64/struct_calls.O2.nodebug.elf 0x10010310: 4if ( 4if ( 4if (
+powerpc64/struct_calls.O2.nodebug.elf 0x100103c0: 4if ( 8if (
 powerpc64/structs.O0.elf 0x10010220:
 powerpc64/structs.O0.elf 0x10010260: 4for (
 powerpc64/structs.O0.elf 0x100102f0:
@@ -32077,6 +32229,18 @@ riscv64/struct_arrays.O2.elf 0x111d0: 4if ( 4do { 8if ( 4while (
 riscv64/struct_arrays.O2.nodebug.elf 0x111ac:
 riscv64/struct_arrays.O2.nodebug.elf 0x111bc:
 riscv64/struct_arrays.O2.nodebug.elf 0x111d0: 4if ( 4do { 8if ( 4while (
+riscv64/struct_calls.O0.elf 0x11214:
+riscv64/struct_calls.O0.elf 0x11248: 4while ( 8if (
+riscv64/struct_calls.O0.elf 0x112ba: 4if ( 8if (
+riscv64/struct_calls.O0.elf 0x1133e: 4if (
+riscv64/struct_calls.O2.elf 0x111dc:
+riscv64/struct_calls.O2.elf 0x111f4: 4if ( 8do { 12if ( 8while (
+riscv64/struct_calls.O2.elf 0x11240: 4if ( 4if (
+riscv64/struct_calls.O2.elf 0x1129c: 4if (
+riscv64/struct_calls.O2.nodebug.elf 0x111dc:
+riscv64/struct_calls.O2.nodebug.elf 0x111f4: 4if ( 8do { 12if ( 8while (
+riscv64/struct_calls.O2.nodebug.elf 0x11240: 4if ( 4if (
+riscv64/struct_calls.O2.nodebug.elf 0x1129c: 4if (
 riscv64/structs.O0.elf 0x112b4:
 riscv64/structs.O0.elf 0x112d8: 4for (
 riscv64/structs.O0.elf 0x11328:

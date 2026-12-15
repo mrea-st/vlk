@@ -27,7 +27,7 @@ fn fixtures() -> Vec<std::path::PathBuf> {
 #[test]
 fn every_powerpc64_fixture_function_has_valid_c_syntax() {
     let fixtures = fixtures();
-    assert_eq!(fixtures.len(), 81);
+    assert_eq!(fixtures.len(), 84);
     let scratch = common::root().join("target/powerpc64-syntax");
     std::fs::create_dir_all(&scratch).unwrap();
     let mut results = String::new();

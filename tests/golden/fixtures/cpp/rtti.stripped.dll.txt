@@ -291,19 +291,19 @@ fn <unnamed> @ 0x180001100 (size 32)
 /* vlk pseudo-C: sub_180001120 @ 0x180001120 */
 /* ref: 0x180002078 .rdata */
 /* ref: 0x180002088 .rdata */
-uint64_t *sub_180001120(uint64_t *a0, int64_t a1, int32_t a2) {
+struct S2 *sub_180001120(struct S2 *a0, int64_t a1, int32_t a2) {
     if (a2 != 0) {
-        *a0 = 0x180002078;
-        sub_180001000(a0 + 0x3, a1);
+        a0->f_0 = 0x180002078;
+        sub_180001000((uint8_t *)a0 + 0x18, a1);
     }
-    *(uint64_t *)((uint8_t *)a0 + *(int32_t *)(*a0 + 0x4)) = (uintptr_t)(&Virtual_vtable_24);
-    int64_t v2 = *(int32_t *)(*a0 + 0x4);
+    *(uint64_t *)((uint8_t *)a0 + *(int32_t *)(a0->f_0 + 0x4)) = (uintptr_t)(&Virtual_vtable_24);
+    int64_t v2 = *(int32_t *)(a0->f_0 + 0x4);
     *(uint32_t *)((uint8_t *)a0 + v2 - 0x4) = (uint64_t)v2 - 24;
-    *(uint32_t *)(a0 + 0x1) = 4;
+    a0->f_8 = 4;
     return a0;
 }
 -- signature
-uint64_t * (uint64_t * a0, int64_t a1, int32_t a2)
+struct S1 * (struct S1 * a0, int64_t a1, int32_t a2)
 -- references
 0x180002078 .rdata
 0x180002088 .rdata
@@ -322,7 +322,7 @@ fn <unnamed> @ 0x180001120 (size 80)
     store32(#0x4, (v1 + #0x8))
     ret v1
 -- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x180001120","approxTokens":228,"blocks":3,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
+{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x180001120","approxTokens":228,"blocks":3,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x180001170 -
 -- decompile

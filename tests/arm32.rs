@@ -15,12 +15,12 @@ const HEADER: &str = "#include <stdint.h>\n#include <stdbool.h>\n#include <stdde
 
 #[test]
 fn every_arm32_fixture_function_has_valid_c_syntax() {
-    fixture_functions_have_valid_c_syntax("arm32", 105);
+    fixture_functions_have_valid_c_syntax("arm32", 109);
 }
 
 #[test]
 fn every_big_endian_arm32_fixture_function_has_valid_c_syntax() {
-    fixture_functions_have_valid_c_syntax("arm32be", 102);
+    fixture_functions_have_valid_c_syntax("arm32be", 106);
 }
 
 #[allow(

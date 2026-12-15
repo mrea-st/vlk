@@ -497,3 +497,205 @@ fn a_scalar_array_stays_one() {
     assert!(ir.structures.is_empty());
     assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
 }
+
+fn frame_slot(offset: u64) -> Expr {
+    Expr::bin(
+        BinOp::Add,
+        Expr::reg(4, 64),
+        Expr::Const(offset.wrapping_neg()),
+    )
+}
+
+fn put(addr: Expr, width: u8) -> Stmt {
+    Stmt::Store {
+        addr,
+        value: Expr::Const(0),
+        width,
+        at: None,
+    }
+}
+
+fn spill(slot: u64, value: Expr) -> Stmt {
+    Stmt::Store {
+        addr: frame_slot(slot),
+        value,
+        width: 8,
+        at: None,
+    }
+}
+
+fn at(base: Expr, offset: u64) -> Expr {
+    Expr::bin(BinOp::Add, base, Expr::Const(offset))
+}
+
+#[test]
+fn a_parameter_kept_on_the_stack_points_at_a_structure_through_its_slot() {
+    // -O0 keeps a0 at [sp-8] and reads each field through a load of the slot.
+    let kept = || load(frame_slot(8), 8, false);
+    let mut ir = pointer_function(vec![
+        spill(8, Expr::reg(7, 64)),
+        put(at(kept(), 0x10), 8),
+        put(at(kept(), 0xb4), 4),
+        put(at(kept(), 0x1730), 2),
+    ]);
+    recover(&mut ir);
+    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![
+            (0x10, CType::U64),
+            (0xb4, CType::U32),
+            (0x1730, CType::int(2, false))
+        ]
+    );
+}
+
+#[test]
+fn a_slot_copy_of_the_parameter_is_the_same_pointer() {
+    // b = a: the second slot holds a load of the first.
+    let mut ir = pointer_function(vec![
+        spill(8, Expr::reg(7, 64)),
+        spill(0x10, load(frame_slot(8), 8, false)),
+        put(at(load(frame_slot(0x10), 8, false), 0), 4),
+        put(at(load(frame_slot(0x10), 8, false), 8), 8),
+    ]);
+    recover(&mut ir);
+    assert_eq!(ir.params[0].ty.to_string(), "struct sub_0_a0 *");
+    assert_eq!(ir.structures[0].fields.len(), 2);
+}
+
+#[test]
+fn a_slot_another_value_reaches_holds_no_parameter() {
+    // A second whole value: the slot is a variable of its own, a0 untyped.
+    let kept = || load(frame_slot(8), 8, false);
+    let mut ir = pointer_function(vec![
+        spill(8, Expr::reg(7, 64)),
+        spill(8, Expr::reg(6, 64)),
+        put(at(kept(), 0), 4),
+        put(at(kept(), 8), 8),
+    ]);
+    recover(&mut ir);
+    assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
+    assert!(ir.slot_types.contains_key(&-8));
+}
+
+#[test]
+fn a_slot_a_narrower_store_reaches_holds_no_pointer() {
+    {
+        let other = Stmt::Store {
+            addr: frame_slot(4),
+            value: Expr::Const(0),
+            width: 4,
+            at: None,
+        };
+        let kept = || load(frame_slot(8), 8, false);
+        let mut ir = pointer_function(vec![
+            spill(8, Expr::reg(7, 64)),
+            other,
+            put(at(kept(), 0), 4),
+            put(at(kept(), 8), 8),
+        ]);
+        recover(&mut ir);
+        assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+    }
+}
+
+#[test]
+fn a_slot_whose_address_escapes_holds_no_parameter() {
+    let kept = || load(frame_slot(8), 8, false);
+    let mut ir = pointer_function(vec![
+        spill(8, Expr::reg(7, 64)),
+        Stmt::Call {
+            abi: None,
+            kind: vlk_types::types::CallKind::Invoke,
+            target: Some(0x1000),
+            through: None,
+            convention: vlk_types::types::Convention::SysV,
+            args: Some(vec![frame_slot(8)]),
+            floats_named: true,
+            outputs: Vec::new(),
+            clobbers: None,
+            via: None,
+            at: None,
+        },
+        put(at(kept(), 0), 4),
+        put(at(kept(), 8), 8),
+    ]);
+    recover(&mut ir);
+    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+}
+
+#[test]
+fn indexed_accesses_inside_a_structure_leave_its_fixed_fields() {
+    // s->count, s->total and s->tree[i].freq, the array placed by an index.
+    let mut ir = pointer_function(vec![
+        put(at(Expr::reg(7, 64), 0x60), 8),
+        put(at(Expr::reg(7, 64), 0xb4), 4),
+        put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0xd4), 2),
+    ]);
+    recover(&mut ir);
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![(0x60, CType::U64), (0xb4, CType::U32)]
+    );
+    assert_eq!(ir.structures[0].size, None);
+}
+
+#[test]
+fn indexed_and_fixed_accesses_of_one_width_stay_an_array_of_scalars() {
+    // a[0], a[1] and a[i]: elements of one array, no members.
+    let mut ir = pointer_function(vec![
+        put(Expr::reg(7, 64), 4),
+        put(at(Expr::reg(7, 64), 4), 4),
+        put(element(Expr::reg(7, 64), Expr::reg(6, 64), 4, 0), 4),
+    ]);
+    recover(&mut ir);
+    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+    assert_eq!(ir.params[0].ty, CType::pointer_to(CType::U32));
+}
+
+#[test]
+fn a_slot_holding_a_loaded_pointer_points_at_a_structure() {
+    // s = a0->state at -O0: the slot holds a loaded pointer, read at fixed offsets.
+    let state = || load(frame_slot(0x10), 8, false);
+    let mut ir = pointer_function(vec![
+        spill(0x10, load(at(Expr::reg(7, 64), 0x38), 8, false)),
+        put(at(state(), 0), 8),
+        put(at(state(), 8), 4),
+    ]);
+    recover(&mut ir);
+    let ty = &ir.slot_types[&-0x10];
+    let name = &ir
+        .structures
+        .iter()
+        .find(|known| CType::pointer_to(CType::Named(format!("struct {}", known.name))) == *ty)
+        .expect("the slot's structure")
+        .fields;
+    assert_eq!(*name, vec![(0, CType::U64), (8, CType::U32)]);
+}
+
+#[test]
+fn a_stepped_slot_pointer_gets_no_structure() {
+    // p += 16 may walk an array: its fields are no members of one structure.
+    let p = || load(frame_slot(0x10), 8, false);
+    let mut ir = pointer_function(vec![
+        spill(0x10, load(at(Expr::reg(7, 64), 0x38), 8, false)),
+        put(at(p(), 0), 8),
+        put(at(p(), 8), 4),
+        spill(0x10, at(p(), 16)),
+    ]);
+    recover(&mut ir);
+    assert!(ir.slot_types.is_empty());
+}
+
+#[test]
+fn an_index_scaled_elsewhere_keeps_an_array_of_scalars() {
+    // a0[0], a0[2] and *(a0 + byte_offset): the offset may be any multiple of 8.
+    let mut ir = pointer_function(vec![
+        put(Expr::reg(7, 64), 8),
+        put(at(Expr::reg(7, 64), 0x10), 8),
+        put(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64)), 8),
+    ]);
+    recover(&mut ir);
+    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
+}

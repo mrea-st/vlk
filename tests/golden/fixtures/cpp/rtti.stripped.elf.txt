@@ -49,7 +49,8 @@
 struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
 struct S2 { uint64_t f_0; uint32_t f_8; };
 struct S3 { uint64_t *f_0; uint64_t f_8; };
-struct S4 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
+struct S4 { uint64_t *f_0; uint32_t f_8; };
+struct S5 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
 
 extern uint32_t g_204160; /* address: 0x204160 */
 extern uint8_t Multiple_vtable_0; /* address: 0x202e80 */
@@ -462,16 +463,16 @@ fn <unnamed> @ 0x201b30 (size 9)
 == 0x201b40 -
 -- decompile
 /* vlk pseudo-C: sub_201b40 @ 0x201b40 */
-int64_t sub_201b40(uint64_t *a0, struct S3 *a1) {
+int64_t sub_201b40(struct S4 *a0, struct S3 *a1) {
     uint64_t *v1 = a1->f_0;
-    *a0 = (uintptr_t)v1;
+    a0->f_0 = v1;
     int64_t v2 = v1[-3];
     *(uint64_t *)((uint8_t *)a0 + v2) = a1->f_8;
-    *(uint32_t *)(a0 + 0x1) = 4;
+    a0->f_8 = 4;
     return v2;
 }
 -- signature
-int64_t (uint64_t * a0, struct S1 * a1)
+int64_t (struct S2 * a0, struct S1 * a1)
 -- references
 
 -- ir
@@ -484,7 +485,7 @@ fn <unnamed> @ 0x201b40 (size 26)
     store32(#0x4, (rdi + #0x8))
     ret v2
 -- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t","a1 +0x0:uint64_t, +0x8:uint64_t"],"addr":"0x201b40","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; };"],"unsupported":0}
+{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t","a1 +0x0:uint64_t, +0x8:uint64_t"],"addr":"0x201b40","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; };","struct S2 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x201b60 -
 -- decompile
@@ -493,7 +494,7 @@ fn <unnamed> @ 0x201b40 (size 26)
 /* vlk pseudo-C: sub_201b60 @ 0x201b60 */
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
-int32_t sub_201b60(struct S4 *a0, int64_t a1) {
+int32_t sub_201b60(struct S5 *a0, int64_t a1) {
     sub_201a30((uint8_t *)a0 + 0x10, a1);
     a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
     a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
@@ -520,11 +521,11 @@ fn <unnamed> @ 0x201b60 (size 43)
 == 0x201b90 -
 -- decompile
 /* vlk pseudo-C: sub_201b90 @ 0x201b90 */
-int32_t sub_201b90(uint64_t *a0) {
-    return *(uint32_t *)(a0 + 0x1) + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18) + 0x8);
+int32_t sub_201b90(struct S2 *a0) {
+    return a0->f_8 + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(a0->f_0 - 0x18) + 0x8);
 }
 -- signature
-int32_t (uint64_t * a0)
+int32_t (struct S1 * a0)
 -- references
 
 -- ir
@@ -532,7 +533,7 @@ fn <unnamed> @ 0x201b90 (size 15)
   blk0 @ 0x201b90:
     ret ((load32((rdi + #0x8)) + load32(((rdi + load64((load64(rdi) + #0xffffffffffffffe8))) + #0x8))) & #0xffffffff)
 -- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201b90","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
+{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201b90","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x201ba0 -
 -- decompile

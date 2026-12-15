@@ -1,4 +1,4 @@
-# 36516 functions, 407974 compared runs
+# 36680 functions, 409942 compared runs
 # runs left unfinished:
 #   cache maintenance requires external memory state (Go): 3
 #   exclusive access requires an external memory monitor (Go): 1299

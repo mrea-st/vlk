@@ -1,84 +1,84 @@
 # metric | config | correct/total
-functions found | aarch64.O0 | 162/162
-functions found | aarch64.O2 | 162/162
+functions found | aarch64.O0 | 166/166
+functions found | aarch64.O2 | 166/166
 functions found | i386.O0 | 10/10
 functions found | i386.O2 | 10/10
 functions found | win32.O0 | 13/13
 functions found | win32.O2 | 13/13
-functions found | win64.O0 | 167/167
-functions found | win64.O2 | 165/167
-functions found | x86_64.O0 | 162/162
-functions found | x86_64.O2 | 162/162
-extra functions | aarch64.O0 | 0/162
-extra functions | aarch64.O2 | 0/162
+functions found | win64.O0 | 171/171
+functions found | win64.O2 | 169/171
+functions found | x86_64.O0 | 166/166
+functions found | x86_64.O2 | 166/166
+extra functions | aarch64.O0 | 0/166
+extra functions | aarch64.O2 | 0/166
 extra functions | i386.O0 | 2/12
 extra functions | i386.O2 | 2/12
 extra functions | win32.O0 | 1/14
 extra functions | win32.O2 | 1/14
-extra functions | win64.O0 | 2/169
-extra functions | win64.O2 | 2/167
-extra functions | x86_64.O0 | 0/162
-extra functions | x86_64.O2 | 0/162
-parameter count | aarch64.O0 | 150/161
-parameter count | aarch64.O2 | 150/161
+extra functions | win64.O0 | 2/173
+extra functions | win64.O2 | 2/171
+extra functions | x86_64.O0 | 0/166
+extra functions | x86_64.O2 | 0/166
+parameter count | aarch64.O0 | 154/165
+parameter count | aarch64.O2 | 154/165
 parameter count | i386.O0 | 10/10
 parameter count | i386.O2 | 10/10
 parameter count | win32.O0 | 13/13
 parameter count | win32.O2 | 13/13
-parameter count | win64.O0 | 162/166
-parameter count | win64.O2 | 156/164
-parameter count | x86_64.O0 | 151/161
-parameter count | x86_64.O2 | 151/161
-parameter pointer | aarch64.O0 | 187/189
-parameter pointer | aarch64.O2 | 186/189
+parameter count | win64.O0 | 166/170
+parameter count | win64.O2 | 160/168
+parameter count | x86_64.O0 | 155/165
+parameter count | x86_64.O2 | 155/165
+parameter pointer | aarch64.O0 | 195/197
+parameter pointer | aarch64.O2 | 194/197
 parameter pointer | i386.O0 | 15/15
 parameter pointer | i386.O2 | 15/15
 parameter pointer | win32.O0 | 23/23
 parameter pointer | win32.O2 | 23/23
-parameter pointer | win64.O0 | 224/228
-parameter pointer | win64.O2 | 219/221
-parameter pointer | x86_64.O0 | 187/189
-parameter pointer | x86_64.O2 | 186/189
-parameter width | aarch64.O0 | 151/157
-parameter width | aarch64.O2 | 149/157
+parameter pointer | win64.O0 | 232/236
+parameter pointer | win64.O2 | 227/229
+parameter pointer | x86_64.O0 | 195/197
+parameter pointer | x86_64.O2 | 194/197
+parameter width | aarch64.O0 | 154/161
+parameter width | aarch64.O2 | 150/161
 parameter width | i386.O0 | 15/15
 parameter width | i386.O2 | 15/15
 parameter width | win32.O0 | 23/23
 parameter width | win32.O2 | 23/23
-parameter width | win64.O0 | 184/196
-parameter width | win64.O2 | 177/190
-parameter width | x86_64.O0 | 152/157
-parameter width | x86_64.O2 | 152/157
-parameter sign | aarch64.O0 | 106/151
-parameter sign | aarch64.O2 | 99/149
+parameter width | win64.O0 | 187/200
+parameter width | win64.O2 | 178/194
+parameter width | x86_64.O0 | 155/161
+parameter width | x86_64.O2 | 153/161
+parameter sign | aarch64.O0 | 109/154
+parameter sign | aarch64.O2 | 100/150
 parameter sign | i386.O0 | 0/15
 parameter sign | i386.O2 | 0/15
 parameter sign | win32.O0 | 0/23
 parameter sign | win32.O2 | 0/23
-parameter sign | win64.O0 | 125/184
-parameter sign | win64.O2 | 121/177
-parameter sign | x86_64.O0 | 109/152
-parameter sign | x86_64.O2 | 103/152
-return void | aarch64.O0 | 155/162
-return void | aarch64.O2 | 155/162
+parameter sign | win64.O0 | 128/187
+parameter sign | win64.O2 | 122/178
+parameter sign | x86_64.O0 | 112/155
+parameter sign | x86_64.O2 | 104/153
+return void | aarch64.O0 | 159/166
+return void | aarch64.O2 | 159/166
 return void | i386.O0 | 10/10
 return void | i386.O2 | 10/10
 return void | win32.O0 | 13/13
 return void | win32.O2 | 13/13
-return void | win64.O0 | 160/167
-return void | win64.O2 | 161/165
-return void | x86_64.O0 | 155/162
-return void | x86_64.O2 | 157/162
-return width | aarch64.O0 | 122/126
-return width | aarch64.O2 | 122/126
+return void | win64.O0 | 164/171
+return void | win64.O2 | 165/169
+return void | x86_64.O0 | 159/166
+return void | x86_64.O2 | 161/166
+return width | aarch64.O0 | 125/129
+return width | aarch64.O2 | 125/129
 return width | i386.O0 | 10/10
 return width | i386.O2 | 10/10
 return width | win32.O0 | 13/13
 return width | win32.O2 | 13/13
-return width | win64.O0 | 126/129
-return width | win64.O2 | 123/127
-return width | x86_64.O0 | 122/126
-return width | x86_64.O2 | 123/126
+return width | win64.O0 | 129/132
+return width | win64.O2 | 126/130
+return width | x86_64.O0 | 125/129
+return width | x86_64.O2 | 126/129
 float type | aarch64.O0 | 11/15
 float type | aarch64.O2 | 11/12
 float type | i386.O0 | 0/0
@@ -1024,6 +1024,30 @@ struct_arrays.x86_64.O0 0x201220 item_last_key: ok
 struct_arrays.x86_64.O2 0x201180 item_weight: ok
 struct_arrays.x86_64.O2 0x2011a0 cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns int64_t, expected void
 struct_arrays.x86_64.O2 0x2011b0 item_last_key: ok
+struct_calls.aarch64.O0 0x2101bc state_tally: parameter 1 is 4 bytes, expected 1
+struct_calls.aarch64.O0 0x210200 state_fill: ok
+struct_calls.aarch64.O0 0x2102c0 state_step: ok
+struct_calls.aarch64.O0 0x2103a0 stream_run: ok
+struct_calls.aarch64.O2 0x2101cc state_tally: parameter 1 is 4 bytes, expected 1
+struct_calls.aarch64.O2 0x2101f0 state_fill: ok
+struct_calls.aarch64.O2 0x21025c state_step: parameter 1 is 8 bytes, expected 4
+struct_calls.aarch64.O2 0x2102dc stream_run: parameter 1 is 8 bytes, expected 4
+struct_calls.win64.O0 0x180001000 state_tally: parameter 1 is 4 bytes, expected 1
+struct_calls.win64.O0 0x180001040 state_fill: ok
+struct_calls.win64.O0 0x1800010d0 state_step: ok
+struct_calls.win64.O0 0x1800011a0 stream_run: ok
+struct_calls.win64.O2 0x180001000 state_tally: parameter 1 is 4 bytes, expected 1
+struct_calls.win64.O2 0x180001010 state_fill: ok
+struct_calls.win64.O2 0x180001070 state_step: parameter 1 is 8 bytes, expected 4
+struct_calls.win64.O2 0x1800010e0 stream_run: parameter 1 is 8 bytes, expected 4
+struct_calls.x86_64.O0 0x2011c0 state_tally: parameter 1 is 4 bytes, expected 1
+struct_calls.x86_64.O0 0x201200 state_fill: ok
+struct_calls.x86_64.O0 0x2012a0 state_step: ok
+struct_calls.x86_64.O0 0x201370 stream_run: ok
+struct_calls.x86_64.O2 0x2011c0 state_tally: parameter 1 is 4 bytes, expected 1
+struct_calls.x86_64.O2 0x2011d0 state_fill: ok
+struct_calls.x86_64.O2 0x201230 state_step: parameter 1 is 8 bytes, expected 4
+struct_calls.x86_64.O2 0x2012a0 stream_run: parameter 1 is 8 bytes, expected 4
 structs.aarch64.O0 0x2101fc rect_area: ok
 structs.aarch64.O0 0x210238 record_total: ok
 structs.aarch64.O0 0x2102c0 point_add: ok

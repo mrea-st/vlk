@@ -1,6 +1,6 @@
 # functions left out:
-#   accesses memory: 748
-#   calls: 22578
+#   accesses memory: 751
+#   calls: 22660
 #   computes on floats or vectors: 24
 #   does not lift: 9
 #   jumps indirectly: 2
@@ -8,8 +8,8 @@
 #   refers to data: 1191
 #   requires an external machine-state source: 16
 #   returns no integer: 900
-#   returns nothing: 2072
-#   takes an argument that is no integer: 3118
+#   returns nothing: 2113
+#   takes an argument that is no integer: 3156
 #   takes arguments on the stack: 419
 # runs left out:
 #   step limit: 213

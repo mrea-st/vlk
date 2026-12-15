@@ -355,7 +355,7 @@ fn ??0Virtual@@QEAA@H@Z @ 0x180001120 (size 80)
     store32(#0x4, (v1 + #0x8))
     ret #0x0
 -- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x180001120","approxTokens":228,"blocks":3,"hardReasons":[],"name":"??0Virtual@@QEAA@H@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
+{"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x180001120","approxTokens":228,"blocks":3,"hardReasons":[],"name":"??0Virtual@@QEAA@H@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"__0Virtual__QEAA_H_Z_s1","sourceFields":null,"sourceSize":null}],"structures":["struct __0Virtual__QEAA_H_Z_s1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x180001170 ?value@Virtual@@UEBAHXZ
 -- decompile

@@ -33,7 +33,7 @@ fn fixtures() -> Vec<std::path::PathBuf> {
 #[test]
 fn every_mips64_fixture_function_has_valid_c_syntax() {
     let fixtures = fixtures();
-    assert_eq!(fixtures.len(), 162);
+    assert_eq!(fixtures.len(), 168);
     let scratch = common::root().join("target/mips64-syntax");
     std::fs::create_dir_all(&scratch).unwrap();
     let mut results = String::new();

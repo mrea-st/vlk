@@ -28,11 +28,16 @@ apart from inferred layouts.
 ## How layouts are inferred
 
 Fixed offsets and access widths give the fields. Indexed accesses and pointer steps give a
-stride, which does not prove the source element size. Direct pointer copies, calls, returns
-and shared static addresses connect layouts across functions, and connected functions can
-contribute different fields. Conflicting widths, overlaps, alignments or strides prevent
-sharing, and unknown indirect calls connect nothing. Only pointers held in full 64-bit
-registers are followed.
+stride, which does not prove the source element size. An indexed access next to fixed
+fields of other widths reaches an array inside the structure: it leaves the fixed fields
+in place but adds none. Direct pointer copies, calls, returns and shared static addresses
+connect layouts across functions, and connected functions can contribute different fields.
+A field one function reads signed is signed for all of them. Different widths at one
+offset, overlaps, alignments or strides prevent sharing, and unknown indirect calls
+connect nothing. Pointers are followed in full 64-bit registers and in frame slots whose
+address never leaves the function and which only full 8-byte stores write, as unoptimized
+code keeps its variables. A slot that holds a loaded pointer, such as one read from
+another structure's field, gets a structure of its own unless the code steps it.
 
 Fields are named after their hexadecimal offset, such as `f_c`. A tag describes the whole
 access layout and stride, not a guessed class name; identical declarations are shared in

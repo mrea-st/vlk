@@ -1,0 +1,276 @@
+# powerpc64/struct_calls.O2.elf: elf powerpc64 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x10010250 48 state_tally symtab,dwarf,unwind
+0x10010280 136 state_fill symtab,dwarf,unwind
+0x10010310 176 state_step symtab,dwarf,unwind
+0x100103c0 124 stream_run symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct state_fill_s2 { uint64_t f_0; uint32_t f_8; };
+struct stream_run_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
+
+uint64_t state_fill();
+uint64_t state_step();
+void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
+/* end vlk prelude */
+
+== 0x10010250 state_tally
+-- decompile
+/* vlk pseudo-C: state_tally @ 0x10010250 */
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    struct stream *owner;
+    unsigned char *window;
+    unsigned long pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x66[0x2];
+    int valid;
+    uint8_t gap_0x6c[0x4];
+    long start;
+};
+void state_tally(struct state *s, unsigned char symbol) {
+    uint16_t *v2 = (uint16_t *)((uint8_t *)s + (symbol << 2 & 0x3c));
+    v2[18] = v2[18] + 1;
+    s->pending += 1;
+}
+-- signature
+void (struct state * s, unsigned char symbol)
+-- references
+
+-- ir
+fn state_tally @ 0x10010250 (size 48)
+  blk0 @ 0x10010250:
+    v2 = (r3 + ((r4 << #0x2) & #0x3c))
+    store16(((load16((v2 + #0x24)) & #0xffffffff) + #0x1), (v2 + #0x24))
+    store64((load64((r3 + #0x10)) + #0x1), (r3 + #0x10))
+    ret #0x0
+-- card
+{"accesses":["s +0x10:uint64_t"],"addr":"0x10010250","approxTokens":150,"blocks":1,"hardReasons":[],"name":"state_tally","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
+
+== 0x10010280 state_fill
+-- decompile
+/* vlk pseudo-C: state_fill @ 0x10010280 */
+struct counts { unsigned short freq; unsigned short len; };
+struct stream {
+    unsigned char *next;
+    unsigned int avail;
+    uint8_t gap_0xc[0x4];
+    struct state *state;
+    long total;
+};
+struct state {
+    struct stream *owner;
+    unsigned char *window;
+    unsigned long pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x66[0x2];
+    int valid;
+    uint8_t gap_0x6c[0x4];
+    long start;
+};
+int state_fill(struct state *s, int flush) {
+    uint32_t v1 = s->lookahead;
+    if (v1 <= 3) {
+        struct state_fill_s2 *v3 = (struct state_fill_s2 *)s->owner;
+        uint32_t v4 = v3->f_8;
+        while (v4 != 0) {
+            uint8_t *v5 = (uint8_t *)v3->f_0;
+            v3->f_0 = (uintptr_t)(v5 + 0x1);
+            uint8_t v6 = *v5;
+            uint32_t v7 = s->position + v1;
+            s->window[v7] = v6;
+            v3 = (struct state_fill_s2 *)s->owner;
+            v4 = v3->f_8 - 1;
+            int32_t v8 = s->lookahead;
+            v3->f_8 = v4;
+            v1 = (uint32_t)v8 + 1;
+            s->lookahead = v1;
+            if (v1 >= 4) {
+                return 0;
+            }
+        }
+        return flush;
+    }
+    return 0;
+}
+-- signature
+int (struct state * s, int flush)
+-- references
+
+-- ir
+fn state_fill @ 0x10010280 (size 136)
+  blk0 @ 0x10010280:
+    v1 = load32((r3 + #0x1c))
+    v2 = r3
+    brif eq select hi v1, #0x3 ? #0x1, #0x0, #0x0 -> 0x10010294
+  blk1 @ 0x10010291:
+    ret #0x0
+  blk2 @ 0x10010294:
+    v3 = load64(v2)
+    v4 = load32((v3 + #0x8))
+  blk3 @ 0x100102a0:
+    brif ne select eq v4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102f4
+  blk4 @ 0x100102a8:
+    v5 = load64(v3)
+    store64((v5 + #0x1), v3)
+    v6 = load8(v5)
+    v7 = (load32((v2 + #0x20)) + v1)
+    store8(v6, (load64((v2 + #0x8)) + (v7 & #0xffffffff)))
+    v3 = load64(v2)
+    v4 = (load32((v3 + #0x8)) + #0xffffffffffffffff)
+    v8 = load32((v2 + #0x1c))
+    store32(v4, (v3 + #0x8))
+    v1 = (v8 + #0x1)
+    store32(v1, (v2 + #0x1c))
+    brif ne select cc v1, #0x4 ? #0x1, #0x0, #0x0 -> 0x100102a0
+  blk5 @ 0x100102f0:
+    ret #0x0
+  blk6 @ 0x100102f4:
+    ret r4
+-- card
+{"accesses":["s +0x0:uint64_t, +0x8:uint64_t, +0x1c:uint32_t, +0x20:uint32_t"],"addr":"0x10010280","approxTokens":240,"blocks":7,"hardReasons":[],"name":"state_fill","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x20","size":4,"type":"uint32_t"}],"minimumSize":36,"name":"state_fill_s1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"state_fill_s2","sourceFields":null,"sourceSize":null}],"structures":["struct state_fill_s1 {\n    uint64_t f_0;\n    uint64_t f_8;\n    uint8_t gap_0x10[0xc];\n    uint32_t f_1c;\n    uint32_t f_20;\n};","struct state_fill_s2 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
+
+== 0x10010310 state_step
+-- decompile
+/* vlk pseudo-C: state_step @ 0x10010310 */
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    struct stream *owner;
+    unsigned char *window;
+    unsigned long pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x66[0x2];
+    int valid;
+    uint8_t gap_0x6c[0x4];
+    long start;
+};
+int state_step(struct state *s, int flush) {
+    int32_t v2 = state_fill(s, flush);
+    int32_t v4 = -1;
+    if (v2 != 0) {
+        return v4;
+    }
+    uint8_t v5 = s->lookahead == 0;
+    if (v5 != 0) {
+        return v4;
+    }
+    uint8_t v6 = s->window[s->position];
+    state_tally((void *)s, v6);
+    uint16_t v7 = s->level;
+    uint32_t v13 = s->position + 1;
+    s->lookahead += -1;
+    uint16_t v14 = s->bits;
+    s->position = v13;
+    int64_t v15 = s->start;
+    s->bits = v14 << 1 | v7 & 0xffffffff00000001;
+    if (v15 < 0) {
+        s->start = v13;
+    }
+    int32_t v16 = s->valid;
+    return v16;
+}
+-- signature
+int (struct state * s, int flush)
+-- references
+
+-- ir
+fn state_step @ 0x10010310 (size 176)
+  blk0 @ 0x10010310:
+    v1 = r3
+    v2:r3 = call 0x10010280(r3, r4)
+    v4 = #0xffffffffffffffff
+    brif eq select eq v2, #0x0 ? #0x1, #0x0, #0x0 -> 0x1001039c
+  blk1 @ 0x1001033c:
+    v5 = select eq load32((v1 + #0x1c)), #0x0 ? #0x1, #0x0
+    brif ne v5, #0x0 -> 0x1001039c
+  blk2 @ 0x10010348:
+    v6 = load8((load64((v1 + #0x8)) + load32((v1 + #0x20))))
+    r4 = call 0x10010250(v1, v6)
+    v7 = load32((v1 + #0x18))
+    v2 = (load32((v1 + #0x20)) + #0x1)
+    store32((load32((v1 + #0x1c)) + #0xffffffffffffffff), (v1 + #0x1c))
+    v6 = load16((v1 + #0x64))
+    store32(v2, (v1 + #0x20))
+    v4 = load64((v1 + #0x70))
+    store16(((v6 << #0x1) | (v7 & #0xffffffff00000001)), (v1 + #0x64))
+    brif eq select lt v4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010398
+  blk3 @ 0x10010390:
+    store64((v2 & #0xffffffff), (v1 + #0x70))
+  blk4 @ 0x10010398:
+    v4 = load32((v1 + #0x68))
+  blk5 @ 0x1001039c:
+    ret sext32(v4)
+-- card
+{"accesses":["s +0x8:uint64_t, +0x18:uint32_t, +0x1c:uint32_t, +0x20:uint32_t, +0x64:uint16_t, +0x68:uint32_t, +0x70:uint64_t"],"addr":"0x10010310","approxTokens":240,"blocks":6,"hardReasons":[],"name":"state_step","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":176,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x18","size":4,"type":"uint32_t"},{"offset":"0x1c","size":4,"type":"uint32_t"},{"offset":"0x20","size":4,"type":"uint32_t"},{"offset":"0x64","size":2,"type":"uint16_t"},{"offset":"0x68","size":4,"type":"uint32_t"},{"offset":"0x70","size":8,"type":"uint64_t"}],"minimumSize":120,"name":"state_step_s1","sourceFields":null,"sourceSize":null}],"structures":["struct state_step_s1 {\n    uint8_t gap_0x0[0x8];\n    uint64_t f_8;\n    uint8_t gap_0x10[0x8];\n    uint32_t f_18;\n    uint32_t f_1c;\n    uint32_t f_20;\n    uint8_t gap_0x24[0x40];\n    uint16_t f_64;\n    uint8_t gap_0x66[0x2];\n    uint32_t f_68;\n    uint8_t gap_0x6c[0x4];\n    uint64_t f_70;\n};"],"unsupported":0}
+
+== 0x100103c0 stream_run
+-- decompile
+/* vlk pseudo-C: stream_run @ 0x100103c0 */
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    struct stream *owner;
+    unsigned char *window;
+    unsigned long pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x66[0x2];
+    int valid;
+    uint8_t gap_0x6c[0x4];
+    long start;
+};
+struct stream {
+    unsigned char *next;
+    unsigned int avail;
+    uint8_t gap_0xc[0x4];
+    struct state *state;
+    long total;
+};
+int stream_run(struct stream *strm, int flush) {
+    struct stream_run_s1 *v1 = (struct stream_run_s1 *)strm->state;
+    if (v1 != 0) {
+        uint8_t v3 = v1->f_0 == (uintptr_t)strm;
+        if (v3 != 0) {
+            int32_t v4 = state_step(v1, flush);
+            strm->total += v1->f_10;
+            return v4;
+        }
+    }
+    return -2;
+}
+-- signature
+int (struct stream * strm, int flush)
+-- references
+
+-- ir
+fn stream_run @ 0x100103c0 (size 124)
+  blk0 @ 0x100103c0:
+    v1 = load64((r3 + #0x10))
+    brif ne select eq v1, #0x0 ? #0x1, #0x0, #0x0 -> 0x100103f4
+  blk1 @ 0x100103e8:
+    v3 = select eq load64(v1), r3 ? #0x1, #0x0
+    brif ne v3, #0x0 -> 0x100103fc
+  blk2 @ 0x100103f4:
+    v4 = #0xfffffffffffffffe
+    br 0x10010418
+  blk3 @ 0x100103fc:
+    v4:r3, r4 = call 0x10010310(v1, r4)
+    store64((load64((r3 + #0x18)) + load64((v1 + #0x10))), (r3 + #0x18))
+  blk4 @ 0x10010418:
+    ret v4
+-- card
+{"accesses":["strm +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x100103c0","approxTokens":186,"blocks":5,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"stream_run_s1","sourceFields":null,"sourceSize":null}],"structures":["struct stream_run_s1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}

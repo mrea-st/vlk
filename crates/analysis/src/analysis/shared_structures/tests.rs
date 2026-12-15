@@ -910,3 +910,197 @@ fn distinct_recovered_layouts_with_the_same_tag_compile_together() {
         );
     }
 }
+
+fn frame_slot(offset: u64) -> Expr {
+    Expr::bin(
+        BinOp::Add,
+        Expr::reg(4, 64),
+        Expr::Const(offset.wrapping_neg()),
+    )
+}
+
+fn kept(offset: u64) -> Expr {
+    Expr::Load {
+        addr: Box::new(frame_slot(offset)),
+        width: 8,
+        signed: false,
+    }
+}
+
+fn spill(offset: u64, value: Expr) -> Stmt {
+    Stmt::Store {
+        addr: frame_slot(offset),
+        value,
+        width: 8,
+        at: None,
+    }
+}
+
+/// A function as -O0 code has it: a0 kept in a frame slot and every field reached
+/// through a load of the slot.
+fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr {
+    let mut stmts = vec![spill(8, Expr::reg(7, 64))];
+    for (offset, width) in fields {
+        let field = Expr::bin(BinOp::Add, kept(8), Expr::Const(*offset));
+        let value = Expr::Load {
+            addr: Box::new(field.clone()),
+            width: *width,
+            signed: false,
+        };
+        let value = if signed {
+            Expr::SignExtend {
+                value: Box::new(value),
+                width: *width,
+            }
+        } else {
+            value
+        };
+        stmts.push(Stmt::Store {
+            addr: field,
+            value,
+            width: *width,
+            at: None,
+        });
+    }
+    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+    ir.addr = addr;
+    ir.name = Some(format!("f{addr}"));
+    ir.ret_type = CType::Void;
+    ir.params.push(Param {
+        index: 7,
+        name: "a0".into(),
+        ty: CType::pointer_to(CType::U32),
+    });
+    super::super::structures::recover(&mut ir);
+    ir
+}
+
+#[test]
+fn a_pointer_passed_from_its_frame_slot_unifies_the_callees_fields() {
+    let mut first = spilled_function(1, &[(0, 8), (0xb4, 4)], false);
+    let mut second = spilled_function(2, &[(0x10, 8), (0x1730, 2)], false);
+    first.blocks[0].stmts.push(call(2, kept(8)));
+    share(&mut [&mut first, &mut second], &[]);
+    assert_eq!(first.params[0].ty, second.params[0].ty);
+    assert_eq!(
+        first.structures[0].fields,
+        vec![
+            (0, CType::U64),
+            (0x10, CType::U64),
+            (0xb4, CType::U32),
+            (0x1730, CType::int(2, false))
+        ]
+    );
+    for ir in [&first, &second] {
+        let code = render(ir);
+        assert!(!code.contains("(uint8_t *)"), "{code}");
+    }
+}
+
+#[test]
+fn a_sign_one_function_extends_makes_the_shared_field_signed() {
+    let mut first = spilled_function(1, &[(0, 4), (8, 4)], true);
+    let mut second = spilled_function(2, &[(0, 4), (16, 8)], false);
+    first.blocks[0].stmts.push(call(2, kept(8)));
+    share(&mut [&mut first, &mut second], &[]);
+    assert_eq!(
+        second.structures[0].fields,
+        vec![(0, CType::I32), (8, CType::I32), (16, CType::U64)]
+    );
+}
+
+#[test]
+fn a_different_width_through_frame_slots_prevents_the_merge() {
+    let mut first = spilled_function(1, &[(0, 4), (8, 4)], false);
+    let mut second = spilled_function(2, &[(0, 8), (16, 8)], false);
+    first.blocks[0].stmts.push(call(2, kept(8)));
+    share(&mut [&mut first, &mut second], &[]);
+    assert_ne!(first.params[0].ty, second.params[0].ty);
+    assert_eq!(
+        first.structures[0].fields,
+        vec![(0, CType::U32), (8, CType::U32)]
+    );
+}
+
+#[test]
+fn a_loaded_pointer_kept_in_a_slot_joins_the_callees_layout() {
+    // s = strm->state; f(s): the slot holds no register, yet passes the pointer on.
+    let state = Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x38))),
+        width: 8,
+        signed: false,
+    };
+    let field = |offset: u64| Stmt::Store {
+        addr: Expr::bin(BinOp::Add, kept(0x10), Expr::Const(offset)),
+        value: Expr::Const(0),
+        width: 4,
+        at: None,
+    };
+    let mut first = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![spill(0x10, state), field(0), field(8), call(2, kept(0x10))],
+    );
+    first.addr = 1;
+    first.ret_type = CType::Void;
+    first.params.push(Param {
+        index: 7,
+        name: "a0".into(),
+        ty: CType::pointer_to(CType::U32),
+    });
+    super::super::structures::recover(&mut first);
+    assert!(first.slot_types.contains_key(&-0x10));
+    let mut second = spilled_function(2, &[(0x10, 8), (0x18, 4)], false);
+    share(&mut [&mut first, &mut second], &[]);
+    assert_eq!(first.slot_types[&-0x10], second.params[0].ty);
+    assert_eq!(second.structures[0].fields.len(), 4);
+}
+
+#[test]
+fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
+    // v = a0; v[i] and a0->f_10: the copy's indexed reads are no array of its own.
+    let copy = VARIABLE_BASE;
+    let mut second = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: copy,
+                    width: 64,
+                },
+                value: Expr::reg(7, 64),
+                at: None,
+            },
+            Stmt::Store {
+                addr: Expr::bin(
+                    BinOp::Add,
+                    Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(copy, 64),
+                        Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(4)),
+                    ),
+                    Expr::Const(0x24),
+                ),
+                value: Expr::Const(0),
+                width: 2,
+                at: None,
+            },
+            put(7, 0x10, 8),
+        ],
+    );
+    second.addr = 2;
+    second.ret_type = CType::Void;
+    second.params.push(Param {
+        index: 7,
+        name: "a0".into(),
+        ty: CType::pointer_to(CType::int(2, false)),
+    });
+    super::super::structures::recover(&mut second);
+    let mut first = function(1, &[(0, 8), (8, 8)]);
+    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+    share(&mut [&mut first, &mut second], &[]);
+    assert_eq!(first.params[0].ty, second.params[0].ty);
+    assert_eq!(
+        second.structures[0].fields,
+        vec![(0, CType::U64), (8, CType::U64), (0x10, CType::U64)]
+    );
+}

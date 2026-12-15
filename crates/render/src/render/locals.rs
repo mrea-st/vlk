@@ -1087,6 +1087,11 @@ fn slot_types(
             }
         }
     }
+    // A slot whose loads the code dereferences as one structure is a pointer to it,
+    // whatever else the loaded value takes part in.
+    for (slot, ty) in &ir.slot_types {
+        types.insert(*slot, ty.clone());
+    }
     constant_slots.retain(|slot| walk.offsets.contains(slot));
     types.retain(|slot, ty| !constant_slots.contains(slot) || !ty.is_pointer());
     let mut signs: FxHashMap<i64, bool> = FxHashMap::default();

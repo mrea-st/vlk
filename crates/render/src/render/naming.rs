@@ -233,6 +233,22 @@ fn member_address(addr: &Expr) -> Option<(u16, i64)> {
     }
 }
 
+/// A pointer a frame slot holds, loaded whole, plus a constant.
+fn held_member_address(addr: &Expr) -> Option<(&Expr, i64)> {
+    let (base, offset) = match addr {
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => match (lhs.as_ref(), rhs.as_ref()) {
+            (base, Expr::Const(delta)) | (Expr::Const(delta), base) => (base, *delta as i64),
+            _ => return None,
+        },
+        base => (base, 0),
+    };
+    matches!(base, Expr::Load { width: 8, .. }).then_some((base, offset))
+}
+
 pub struct Layout {
     pub(crate) size: u64,
 }
@@ -397,6 +413,19 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     {
         return Place {
             text: format!("{}->{}", ctx.register(base, 64), member.name),
+            ty: member.ty.clone(),
+        }
+        .scalar(u64::from(width));
+    }
+    if let Some((base, offset)) = held_member_address(addr)
+        && let Expr::Load { addr: slot, .. } = base
+        && let Some(name) = ctx.slots.get(&render_expr(slot, ctx))
+        && let Some(pointee) = pointee_of(base, ctx)
+        && !ctx.arrays.contains_key(&pointee)
+        && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
+    {
+        return Place {
+            text: format!("{name}->{}", member.name),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));

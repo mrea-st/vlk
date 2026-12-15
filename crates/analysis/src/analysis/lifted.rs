@@ -641,6 +641,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         pointer_values: Vec::new(),
         addresses: Default::default(),
         saved_slots: Vec::new(),
+        slot_types: Default::default(),
         frame_bottom: 0,
         entry_alignment: entry_alignment(image, function.addr),
         entry_extensions: Default::default(),

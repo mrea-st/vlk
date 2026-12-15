@@ -1199,6 +1199,9 @@ pub struct FunctionIr {
     /// prologue saves registers that each return restores: no local of the
     /// function reaches into them.
     pub saved_slots: Vec<i64>,
+    /// The types of frame slots, by offset from the stack pointer on entry,
+    /// that only ever hold a pointer to a recovered structure.
+    pub slot_types: std::collections::BTreeMap<i64, CType>,
     /// The lowest offset from the stack pointer on entry that the stack
     /// pointer reaches once its adjustments are gone; 0 while they remain.
     pub frame_bottom: i64,
@@ -1273,6 +1276,7 @@ impl FunctionIr {
             pointer_values: Vec::new(),
             addresses: Default::default(),
             saved_slots: Vec::new(),
+            slot_types: Default::default(),
             frame_bottom: 0,
             entry_alignment: None,
             entry_extensions: Default::default(),

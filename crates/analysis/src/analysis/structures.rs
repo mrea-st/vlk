@@ -18,6 +18,7 @@ pub(crate) fn recover(ir: &mut FunctionIr) {
     let function = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
     let mut structures = parameter_structures(ir, &function);
     variable_structures(ir, &function, &mut structures);
+    slot_structures(ir, &function, &mut structures);
     ir.structures.extend(structures);
 }
 
@@ -100,6 +101,16 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
     structures
 }
 
+/// The registers the slots `expr` loads from hold.
+fn slot_loads(expr: &Expr, frame: &FrameSlots, out: &mut Vec<u16>) {
+    if let Some(register) = frame.loaded(expr).and_then(|slot| frame.held.get(&slot)) {
+        out.push(*register);
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        slot_loads(child, frame, out);
+    }
+}
+
 fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
     ir.blocks
         .iter()
@@ -117,13 +128,18 @@ fn stepped_variables(ir: &FunctionIr) -> FxHashSet<u16> {
 }
 
 fn pointer_variables(ir: &FunctionIr, touches: &[MemoryAccess]) -> Vec<u16> {
+    // A variable a frame slot holds is read through the slot.
+    let frame = FrameSlots::of(ir);
     let mut variables: Vec<u16> = touches
         .iter()
         .flat_map(|touch| {
             let mut reads = FxHashSet::default();
             vlk_ir::ir::visit::collect_reads(&touch.addr, &mut reads);
+            let mut held = Vec::new();
+            slot_loads(&touch.addr, &frame, &mut held);
             reads
                 .into_iter()
+                .chain(held)
                 .filter(|base| *base >= vlk_ir::ir::VARIABLE_BASE)
         })
         .collect();
@@ -237,6 +253,62 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
     }
 }
 
+/// A frame slot that only ever holds a pointer loaded or computed, rather than a
+/// register's value, gets a structure as a variable does when the code reads through
+/// it at several fixed offsets. One stepped by a constant may point into an array, and
+/// is left alone.
+fn slot_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec<Structure>) {
+    let found: Vec<(i64, Vec<(u64, CType)>)> = {
+        let frame = FrameSlots::of(ir);
+        let touches = memory_accesses(ir);
+        frame
+            .stored
+            .iter()
+            .filter(|(slot, values)| {
+                !frame.held.contains_key(slot)
+                    && !ir.slot_types.contains_key(slot)
+                    && !values.iter().any(|value| {
+                        let mut terms = Vec::new();
+                        vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
+                        terms.len() > 1
+                            && terms
+                                .iter()
+                                .any(|(term, _)| frame.loaded(term) == Some(**slot))
+                    })
+            })
+            .filter_map(|(slot, _)| {
+                layout_aliases(&[], &frame.addresses(*slot), &touches, 2)
+                    .map(|fields| (*slot, fields))
+            })
+            .collect()
+    };
+    for (slot, fields) in found {
+        let name = match structures
+            .iter()
+            .find(|known| known.fields == fields && known.size.is_none())
+        {
+            Some(known) => known.name.clone(),
+            None => {
+                let name = (1..)
+                    .map(|number| format!("{function}_s{number}"))
+                    .find(|name| !structures.iter().any(|known| known.name == *name))
+                    .expect("an unused name");
+                structures.push(Structure {
+                    name: name.clone(),
+                    fields,
+                    size: None,
+                    elements: Vec::new(),
+                });
+                name
+            }
+        };
+        ir.slot_types.insert(
+            slot,
+            CType::pointer_to(CType::Named(format!("struct {name}"))),
+        );
+    }
+}
+
 struct FixedLayout {
     fields: Vec<(u64, CType)>,
     aliases: Vec<u16>,
@@ -247,7 +319,7 @@ fn fixed_layout(ir: &mut FunctionIr, base: u16, touches: &[MemoryAccess]) -> Opt
         return Some(layout);
     }
     let aliases = copies(ir, base);
-    layout(&aliases, touches).map(|fields| FixedLayout { fields, aliases })
+    layout(ir, &aliases, touches).map(|fields| FixedLayout { fields, aliases })
 }
 
 fn adjusted_layout(
@@ -301,7 +373,7 @@ fn adjusted_layout(
     }
     if phases.is_empty() {
         let aliases = copies(ir, base);
-        return layout(&aliases, touches).map(|fields| FixedLayout { fields, aliases });
+        return layout(ir, &aliases, touches).map(|fields| FixedLayout { fields, aliases });
     }
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
@@ -321,7 +393,7 @@ fn adjusted_layout(
         return None;
     }
     let aliases = copies(&candidate, base);
-    let Some(fields) = layout(&aliases, &memory_accesses(&candidate)) else {
+    let Some(fields) = layout(&candidate, &aliases, &memory_accesses(&candidate)) else {
         return None;
     };
     let mut end = 0;
@@ -349,6 +421,12 @@ fn adjusted_layout(
 }
 
 fn copies(ir: &FunctionIr, base: u16) -> Vec<u16> {
+    copies_among(&copy_sources(ir), base)
+}
+
+/// Each register the function writes, with the register each definition copies whole,
+/// if it is such a copy.
+fn copy_sources(ir: &FunctionIr) -> BTreeMap<u16, Vec<Option<u16>>> {
     let mut definitions: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let source = match stmt {
@@ -359,14 +437,18 @@ fn copies(ir: &FunctionIr, base: u16) -> Vec<u16> {
             } if dest.width == 64 => Some(*index),
             _ => None,
         };
-        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
             definitions.entry(register).or_default().push(source);
-        }
+        });
     }
+    definitions
+}
+
+fn copies_among(definitions: &BTreeMap<u16, Vec<Option<u16>>>, base: u16) -> Vec<u16> {
     let mut aliases = vec![base];
     loop {
         let mut changed = false;
-        for (dest, sources) in &definitions {
+        for (dest, sources) in definitions {
             if !aliases.contains(dest)
                 && sources
                     .iter()
@@ -434,16 +516,239 @@ pub(super) fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
     touches
 }
 
-fn layout(aliases: &[u16], touches: &[MemoryAccess]) -> Option<Vec<(u64, CType)>> {
-    layout_aliases(aliases, touches, 2)
+fn layout(ir: &FunctionIr, aliases: &[u16], touches: &[MemoryAccess]) -> Option<Vec<(u64, CType)>> {
+    // Only a slot some alias is stored to can hold one.
+    let spilled = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(
+            stmt,
+            Stmt::Store {
+                value: Expr::Reg { index, width: 64 },
+                width: 8,
+                ..
+            } if aliases.contains(index)
+        )
+    });
+    if !spilled {
+        return layout_aliases(aliases, &FxHashSet::default(), touches, 2);
+    }
+    let frame = FrameSlots::of(ir);
+    layout_aliases(aliases, &frame.holding(aliases), touches, 2)
 }
 
-pub(super) fn layout_at_least(
-    base: u16,
-    touches: &[MemoryAccess],
-    minimum: usize,
-) -> Option<Vec<(u64, CType)>> {
-    layout_aliases(&[base], touches, minimum)
+/// What the layouts of a function's pointers are read from, gathered once for the many
+/// pointers asked about.
+pub(super) struct Facts {
+    pub(super) touches: Vec<MemoryAccess>,
+    frame: FrameSlots,
+    copies: BTreeMap<u16, Vec<Option<u16>>>,
+}
+
+impl Facts {
+    pub(super) fn of(ir: &FunctionIr, frame: FrameSlots) -> Self {
+        Facts {
+            touches: memory_accesses(ir),
+            frame,
+            copies: copy_sources(ir),
+        }
+    }
+
+    /// The fields read through `base` and the registers and slots holding what it
+    /// copies, or the copies of it.
+    pub(super) fn layout_at_least(&self, base: u16, minimum: usize) -> Option<Vec<(u64, CType)>> {
+        let aliases = copies_among(&self.copies, self.copied_from(base));
+        layout_aliases(
+            &aliases,
+            &self.frame.holding(&aliases),
+            &self.touches,
+            minimum,
+        )
+    }
+
+    /// The register `base` copies, through copies every definition of which is one.
+    fn copied_from(&self, base: u16) -> u16 {
+        let mut root = base;
+        let mut seen = vec![root];
+        loop {
+            let Some([Some(source), rest @ ..]) = self.copies.get(&root).map(Vec::as_slice) else {
+                return root;
+            };
+            if rest.iter().any(|other| other != &Some(*source)) || seen.contains(source) {
+                return root;
+            }
+            root = *source;
+            seen.push(root);
+        }
+    }
+
+    /// The fields read through the pointers a frame slot holds.
+    pub(super) fn slot_layout(&self, slot: i64) -> Option<Vec<(u64, CType)>> {
+        layout_aliases(&[], &self.frame.addresses(slot), &self.touches, 0)
+    }
+}
+
+/// The frame slots -O0 code keeps whole values in between their uses: every store
+/// that reaches such a slot writes all of its eight bytes, and no frame address leaves
+/// the function's view. A callee writes no slot the caller reads after the call: below
+/// the stack pointer is its own frame, and the stack arguments above it are its own
+/// as well.
+pub(super) struct FrameSlots {
+    /// Each address of such a slot with its offset from the stack pointer on entry,
+    /// where the address names that slot wherever it is used.
+    pub(super) places: FxHashMap<Expr, i64>,
+    /// The values stored to each slot.
+    pub(super) stored: BTreeMap<i64, Vec<Expr>>,
+    /// The register each slot that only ever holds the value of one holds: every
+    /// store writes it, or a whole load of a slot holding it. Stores of a register
+    /// the function writes only count when there is one, as later ones could store
+    /// another value of it.
+    pub(super) held: BTreeMap<i64, u16>,
+}
+
+impl FrameSlots {
+    pub(super) fn of(ir: &FunctionIr) -> Self {
+        use vlk_ir::ir::memory::{frame_offset, statement_frame_bases};
+        fn loads<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
+            if let Expr::Load { addr, .. } = expr {
+                out.push(addr);
+            }
+            for child in vlk_ir::ir::visit::children(expr) {
+                loads(child, out);
+            }
+        }
+        let mut slots = FrameSlots {
+            places: FxHashMap::default(),
+            stored: BTreeMap::new(),
+            held: BTreeMap::new(),
+        };
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let Some(bases) = statement_frame_bases(&ir.blocks, sp) else {
+            return slots;
+        };
+        // The writes to the frame as the bytes they cover, with the value of
+        // each whole 64-bit store.
+        let mut places: FxHashMap<&Expr, Option<i64>> = FxHashMap::default();
+        let mut writes: Vec<(i64, i64, Option<&Expr>)> = Vec::new();
+        for (block, before) in ir.blocks.iter().zip(&bases) {
+            for (stmt, bases) in block.stmts.iter().zip(before) {
+                let mut addresses = Vec::new();
+                for operand in stmt.operands() {
+                    loads(operand, &mut addresses);
+                }
+                if let Stmt::Store {
+                    addr, value, width, ..
+                } = stmt
+                {
+                    addresses.push(addr);
+                    if let Some(start) = frame_offset(addr, bases) {
+                        writes.push((
+                            start,
+                            start.saturating_add(i64::from(*width)),
+                            (*width == 8).then_some(value),
+                        ));
+                    }
+                }
+                for addr in addresses {
+                    let offset = frame_offset(addr, bases);
+                    let place = places.entry(addr).or_insert(offset);
+                    if *place != offset {
+                        *place = None;
+                    }
+                }
+            }
+        }
+        for (start, end, value) in &writes {
+            if let Some(value) = value
+                && *end == start + 8
+            {
+                slots
+                    .stored
+                    .entry(*start)
+                    .or_default()
+                    .push((*value).clone());
+            }
+        }
+        slots.stored.retain(|slot, _| {
+            writes.iter().all(|(start, end, value)| {
+                *end <= *slot
+                    || *start >= slot + 8
+                    || (value.is_some() && start == slot && *end == slot + 8)
+            })
+        });
+        slots.places = places
+            .into_iter()
+            .filter_map(|(addr, place)| {
+                place
+                    .filter(|slot| slots.stored.contains_key(slot))
+                    .map(|slot| (addr.clone(), slot))
+            })
+            .collect();
+        let mut written = FxHashSet::default();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                written.insert(register);
+            });
+        }
+        loop {
+            let mut changed = false;
+            for (slot, values) in &slots.stored {
+                if slots.held.contains_key(slot) {
+                    continue;
+                }
+                let mut registers = values.iter().map(|value| match value {
+                    Expr::Reg { index, width: 64 }
+                        if values.len() == 1 || !written.contains(index) =>
+                    {
+                        Some(*index)
+                    }
+                    Expr::Load { addr, width: 8, .. } => slots
+                        .places
+                        .get(&**addr)
+                        .and_then(|from| slots.held.get(from).copied()),
+                    _ => None,
+                });
+                let Some(Some(register)) = registers.next() else {
+                    continue;
+                };
+                if registers.all(|other| other == Some(register)) {
+                    slots.held.insert(*slot, register);
+                    changed = true;
+                }
+            }
+            if !changed {
+                return slots;
+            }
+        }
+    }
+
+    /// The slot `value` loads whole.
+    pub(super) fn loaded(&self, value: &Expr) -> Option<i64> {
+        match value {
+            Expr::Load { addr, width: 8, .. } => self.places.get(&**addr).copied(),
+            _ => None,
+        }
+    }
+
+    /// The addresses naming `slot`.
+    pub(super) fn addresses(&self, slot: i64) -> FxHashSet<&Expr> {
+        self.places
+            .iter()
+            .filter(|(_, place)| **place == slot)
+            .map(|(addr, _)| addr)
+            .collect()
+    }
+
+    /// The addresses of the slots that only ever hold one of `aliases`.
+    fn holding(&self, aliases: &[u16]) -> FxHashSet<&Expr> {
+        self.places
+            .iter()
+            .filter(|(_, slot)| {
+                self.held
+                    .get(slot)
+                    .is_some_and(|register| aliases.contains(register))
+            })
+            .map(|(addr, _)| addr)
+            .collect()
+    }
 }
 
 pub(super) fn layout_with_size(
@@ -478,50 +783,138 @@ pub(super) fn array_size(ir: &FunctionIr, base: u16, touches: &[MemoryAccess]) -
     array(ir, base, true, touches, 1).map(|array| array.size)
 }
 
-fn layout_aliases(
-    aliases: &[u16],
-    touches: &[MemoryAccess],
-    minimum: usize,
-) -> Option<Vec<(u64, CType)>> {
-    fn uses_address(expr: &Expr, aliases: &[u16]) -> bool {
+/// Where a pointer the aliases or the frame slots hold is read: in a whole register, or
+/// loaded whole from a slot that only ever holds it.
+struct Holder<'a> {
+    aliases: &'a [u16],
+    slots: &'a FxHashSet<&'a Expr>,
+}
+
+impl Holder<'_> {
+    fn is(&self, term: &Expr) -> bool {
+        match term {
+            Expr::Reg { index, width: 64 } => self.aliases.contains(index),
+            Expr::Load { addr, width: 8, .. } => self.slots.contains(&**addr),
+            _ => false,
+        }
+    }
+
+    fn loaded_in(&self, expr: &Expr) -> bool {
+        self.is(expr)
+            || vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(|child| self.loaded_in(child))
+    }
+
+    fn used_in(&self, expr: &Expr) -> bool {
         match expr {
-            Expr::Reg { index, .. } => aliases.contains(index),
+            Expr::Reg { index, .. } => self.aliases.contains(index),
+            Expr::Load { .. } if self.is(expr) => true,
             Expr::Load { .. } => false,
             other => vlk_ir::ir::visit::children(other)
                 .into_iter()
-                .any(|child| uses_address(child, aliases)),
+                .any(|child| self.used_in(child)),
         }
     }
-    let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
-    let mut indirect = false;
-    for touch in touches {
-        if !uses_address(&touch.addr, aliases) {
-            let mut reads = FxHashSet::default();
-            vlk_ir::ir::visit::collect_reads(&touch.addr, &mut reads);
-            indirect |= aliases.iter().any(|base| reads.contains(base));
+}
+
+/// How an address uses the pointer: at a fixed offset, at an offset an index chooses, or
+/// in some other way. The stride of an index is 0 when a term of it may have been scaled
+/// elsewhere, as one added unscaled may.
+enum Placement {
+    Fixed(u64),
+    Indexed { stride: u64 },
+    Other,
+}
+
+fn placement(addr: &Expr, holder: &Holder<'_>) -> Placement {
+    let mut terms = Vec::new();
+    vlk_ir::ir::visit::sum_terms(addr, false, &mut terms);
+    let mut bases = 0;
+    let mut constant = 0u64;
+    let mut stride = 0;
+    let mut indexed = false;
+    let mut unscaled = false;
+    for (term, negative) in terms {
+        if holder.is(term) {
+            if negative {
+                return Placement::Other;
+            }
+            bases += 1;
             continue;
         }
-        let offset = match &touch.addr {
-            Expr::Reg { index, width: 64 } if aliases.contains(index) => 0,
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-            } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, width: 64 }, Expr::Const(offset))
-                | (Expr::Const(offset), Expr::Reg { index, width: 64 })
-                    if aliases.contains(index) && *offset < 1 << 31 =>
-                {
-                    *offset
-                }
-                _ => return None,
-            },
-            _ => return None,
-        };
+        if let Expr::Const(value) = term {
+            constant = if negative {
+                constant.wrapping_sub(*value)
+            } else {
+                constant.wrapping_add(*value)
+            };
+            continue;
+        }
+        if negative || holder.used_in(term) {
+            return Placement::Other;
+        }
+        indexed = true;
+        match scaled(term) {
+            Some((_, scale)) => stride = gcd(stride, scale),
+            None => unscaled = true,
+        }
+    }
+    match (bases, indexed) {
+        (1, false) if constant < 1 << 31 => Placement::Fixed(constant),
+        (1, true) => Placement::Indexed {
+            stride: if unscaled { 0 } else { stride },
+        },
+        _ => Placement::Other,
+    }
+}
+
+fn layout_aliases(
+    aliases: &[u16],
+    slots: &FxHashSet<&Expr>,
+    touches: &[MemoryAccess],
+    minimum: usize,
+) -> Option<Vec<(u64, CType)>> {
+    let holder = Holder { aliases, slots };
+    let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
+    let mut indirect = false;
+    // The widths and strides of accesses at indexed offsets.
+    let mut indexed: Vec<(u8, u64)> = Vec::new();
+    for touch in touches {
+        if !holder.used_in(&touch.addr) {
+            let mut reads = FxHashSet::default();
+            vlk_ir::ir::visit::collect_reads(&touch.addr, &mut reads);
+            indirect |=
+                aliases.iter().any(|base| reads.contains(base)) || holder.loaded_in(&touch.addr);
+            continue;
+        }
         if !matches!(touch.width, 1 | 2 | 4 | 8) {
             return None;
         }
+        let offset = match placement(&touch.addr, &holder) {
+            Placement::Fixed(offset) => offset,
+            Placement::Indexed { stride } => {
+                indexed.push((touch.width, stride));
+                continue;
+            }
+            Placement::Other => return None,
+        };
         *fields.entry((offset, touch.width)).or_default() |= touch.signed.unwrap_or(false);
+    }
+    // Indexed accesses of one width, which every fixed one shares, may be
+    // the elements of an array of scalars rather than members.
+    if let Some(&(width, _)) = indexed.first() {
+        let element = u64::from(width);
+        if indexed
+            .iter()
+            .all(|(other, stride)| *other == width && stride.is_multiple_of(element))
+            && fields
+                .keys()
+                .all(|(offset, other)| *other == width && offset.is_multiple_of(element))
+        {
+            return None;
+        }
+        indirect = true;
     }
     if indirect {
         let mut end = 0;

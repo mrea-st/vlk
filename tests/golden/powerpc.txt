@@ -64,6 +64,9 @@ powerpc/strings.O2.nodebug.elf: functions 1, complete lifts 1, syntax 1/1, does 
 powerpc/struct_arrays.O0.elf: functions 3, complete lifts 3, syntax 3/3, does not lift 0
 powerpc/struct_arrays.O2.elf: functions 3, complete lifts 3, syntax 3/3, does not lift 0
 powerpc/struct_arrays.O2.nodebug.elf: functions 3, complete lifts 3, syntax 3/3, does not lift 0
+powerpc/struct_calls.O0.elf: functions 4, complete lifts 4, syntax 4/4, does not lift 0
+powerpc/struct_calls.O2.elf: functions 4, complete lifts 4, syntax 4/4, does not lift 0
+powerpc/struct_calls.O2.nodebug.elf: functions 4, complete lifts 4, syntax 4/4, does not lift 0
 powerpc/structs.O0.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
 powerpc/structs.O2.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0
 powerpc/structs.O2.nodebug.elf: functions 8, complete lifts 8, syntax 8/8, does not lift 0

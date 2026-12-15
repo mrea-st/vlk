@@ -1,6 +1,6 @@
 # group: variables with unrelated webs before -> after splitting; live phi joins; fixed register bindings; variables with unknown successors
-C/C++ debug: 1723 -> 0; 5435; 0; 0
-C/C++ stripped: 484 -> 0; 2349; 0; 0
+C/C++ debug: 1765 -> 0; 5474; 0; 0
+C/C++ stripped: 502 -> 0; 2376; 0; 0
 Go: 21295 -> 0; 95191; 771; 2
 Rust: 14399 -> 0; 94545; 1091; 189
 # alt.o | C/C++ stripped: 1 -> 0; 0; 0; 0
@@ -87,6 +87,10 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # arm32/struct_arrays.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # arm32/struct_arrays.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/struct_arrays.thumb.O2.elf | C/C++ debug: 0 -> 0; 11; 0; 0
+# arm32/struct_calls.arm.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
+# arm32/struct_calls.arm.O2.elf | C/C++ debug: 3 -> 0; 3; 0; 0
+# arm32/struct_calls.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# arm32/struct_calls.thumb.O2.elf | C/C++ debug: 2 -> 0; 3; 0; 0
 # arm32/structs.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32/structs.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # arm32/structs.thumb.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
@@ -189,6 +193,10 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # arm32be/struct_arrays.arm.O2.elf | C/C++ debug: 0 -> 0; 5; 0; 0
 # arm32be/struct_arrays.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/struct_arrays.thumb.O2.elf | C/C++ debug: 0 -> 0; 11; 0; 0
+# arm32be/struct_calls.arm.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
+# arm32be/struct_calls.arm.O2.elf | C/C++ debug: 3 -> 0; 3; 0; 0
+# arm32be/struct_calls.thumb.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# arm32be/struct_calls.thumb.O2.elf | C/C++ debug: 2 -> 0; 3; 0; 0
 # arm32be/structs.arm.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # arm32be/structs.arm.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # arm32be/structs.thumb.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
@@ -290,7 +298,7 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # compilers/float.gcc14.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # compilers/float.gcc15.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # compilers/float.gcc16.elf | C/C++ debug: 0 -> 0; 4; 0; 0
-# compilers/go_probe.go1.19 | Go: 1207 -> 0; 6084; 37; 0
+# compilers/go_probe.go1.19 | Go: 1206 -> 0; 6084; 37; 0
 # compilers/go_probe.go1.20 | Go: 1183 -> 0; 5709; 35; 0
 # compilers/go_probe.go1.21 | Go: 1198 -> 0; 5546; 50; 0
 # compilers/go_probe.go1.22 | Go: 1300 -> 0; 5826; 49; 0
@@ -401,7 +409,7 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # frame_bounds_x64.o | C/C++ stripped: 0 -> 0; 4; 0; 0
 # go_probe | Go: 1434 -> 0; 6388; 52; 0
 # go_probe_arm64 | Go: 1536 -> 0; 7068; 83; 1
-# go_probe_arm64_1_27 | Go: 2174 -> 0; 8766; 58; 0
+# go_probe_arm64_1_27 | Go: 2175 -> 0; 8766; 58; 0
 # go_stripped | Go: 1433 -> 0; 6386; 52; 0
 # go_stripped_arm64 | Go: 1535 -> 0; 7066; 83; 1
 # i386_switch.elf | C/C++ stripped: 0 -> 0; 0; 0; 0
@@ -675,6 +683,18 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # metrics/struct_arrays.x86_64.O0.stripped.elf | C/C++ stripped: 0 -> 0; 0; 0; 0
 # metrics/struct_arrays.x86_64.O2.debug.elf | C/C++ debug: 0 -> 0; 7; 0; 0
 # metrics/struct_arrays.x86_64.O2.stripped.elf | C/C++ stripped: 0 -> 0; 7; 0; 0
+# metrics/struct_calls.aarch64.O0.debug.elf | C/C++ debug: 2 -> 0; 0; 0; 0
+# metrics/struct_calls.aarch64.O0.stripped.elf | C/C++ stripped: 2 -> 0; 0; 0; 0
+# metrics/struct_calls.aarch64.O2.debug.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# metrics/struct_calls.aarch64.O2.stripped.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
+# metrics/struct_calls.win64.O0.debug.dll | C/C++ debug: 2 -> 0; 0; 0; 0
+# metrics/struct_calls.win64.O0.stripped.dll | C/C++ stripped: 2 -> 0; 0; 0; 0
+# metrics/struct_calls.win64.O2.debug.dll | C/C++ debug: 0 -> 0; 0; 0; 0
+# metrics/struct_calls.win64.O2.stripped.dll | C/C++ stripped: 0 -> 0; 0; 0; 0
+# metrics/struct_calls.x86_64.O0.debug.elf | C/C++ debug: 3 -> 0; 0; 0; 0
+# metrics/struct_calls.x86_64.O0.stripped.elf | C/C++ stripped: 3 -> 0; 0; 0; 0
+# metrics/struct_calls.x86_64.O2.debug.elf | C/C++ debug: 0 -> 0; 3; 0; 0
+# metrics/struct_calls.x86_64.O2.stripped.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
 # metrics/structs.aarch64.O0.debug.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # metrics/structs.aarch64.O0.stripped.elf | C/C++ stripped: 0 -> 0; 0; 0; 0
 # metrics/structs.aarch64.O2.debug.elf | C/C++ debug: 0 -> 0; 9; 0; 0
@@ -805,6 +825,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # mips32/struct_arrays.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips32/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips32/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
+# mips32/struct_calls.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# mips32/struct_calls.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# mips32/struct_calls.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 3; 0; 0
 # mips32/structs.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips32/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips32/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -886,6 +909,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # mips32be/struct_arrays.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips32be/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips32be/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
+# mips32be/struct_calls.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
+# mips32be/struct_calls.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# mips32be/struct_calls.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 3; 0; 0
 # mips32be/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # mips32be/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips32be/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -1129,6 +1155,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # mips64/struct_arrays.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips64/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips64/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
+# mips64/struct_calls.O0.elf | C/C++ debug: 3 -> 0; 0; 0; 0
+# mips64/struct_calls.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# mips64/struct_calls.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 3; 0; 0
 # mips64/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # mips64/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips64/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -1210,6 +1239,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # mips64be/struct_arrays.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # mips64be/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # mips64be/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
+# mips64be/struct_calls.O0.elf | C/C++ debug: 3 -> 0; 0; 0; 0
+# mips64be/struct_calls.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# mips64be/struct_calls.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 3; 0; 0
 # mips64be/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # mips64be/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # mips64be/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
@@ -1463,6 +1495,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # powerpc/struct_arrays.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # powerpc/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 4; 0; 0
 # powerpc/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 4; 0; 0
+# powerpc/struct_calls.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
+# powerpc/struct_calls.O2.elf | C/C++ debug: 3 -> 0; 3; 0; 0
+# powerpc/struct_calls.O2.nodebug.elf | C/C++ stripped: 3 -> 0; 3; 0; 0
 # powerpc/structs.O0.elf | C/C++ debug: 2 -> 0; 0; 0; 0
 # powerpc/structs.O2.elf | C/C++ debug: 1 -> 0; 9; 0; 0
 # powerpc/structs.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 9; 0; 0
@@ -1544,6 +1579,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # powerpc64/struct_arrays.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # powerpc64/struct_arrays.O2.elf | C/C++ debug: 1 -> 0; 19; 0; 0
 # powerpc64/struct_arrays.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 19; 0; 0
+# powerpc64/struct_calls.O0.elf | C/C++ debug: 4 -> 0; 0; 0; 0
+# powerpc64/struct_calls.O2.elf | C/C++ debug: 3 -> 0; 3; 0; 0
+# powerpc64/struct_calls.O2.nodebug.elf | C/C++ stripped: 3 -> 0; 3; 0; 0
 # powerpc64/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # powerpc64/structs.O2.elf | C/C++ debug: 8 -> 0; 20; 0; 0
 # powerpc64/structs.O2.nodebug.elf | C/C++ stripped: 8 -> 0; 20; 0; 0
@@ -1708,6 +1746,9 @@ Rust: 14399 -> 0; 94545; 1091; 189
 # riscv64/struct_arrays.O0.elf | C/C++ debug: 0 -> 0; 0; 0; 0
 # riscv64/struct_arrays.O2.elf | C/C++ debug: 0 -> 0; 3; 0; 0
 # riscv64/struct_arrays.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 3; 0; 0
+# riscv64/struct_calls.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
+# riscv64/struct_calls.O2.elf | C/C++ debug: 1 -> 0; 3; 0; 0
+# riscv64/struct_calls.O2.nodebug.elf | C/C++ stripped: 1 -> 0; 3; 0; 0
 # riscv64/structs.O0.elf | C/C++ debug: 1 -> 0; 0; 0; 0
 # riscv64/structs.O2.elf | C/C++ debug: 0 -> 0; 2; 0; 0
 # riscv64/structs.O2.nodebug.elf | C/C++ stripped: 0 -> 0; 2; 0; 0
