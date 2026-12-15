@@ -62,11 +62,14 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
             .filter(|(_, seen)| !**seen)
             .map(|(index, _)| index),
     );
-    let mut blocks: Vec<vlk_ir::ir::Block> = Vec::with_capacity(ir.blocks.len());
-    for index in order {
-        blocks.push(ir.blocks[index].clone());
-    }
-    ir.blocks = blocks;
+    let mut old: Vec<Option<vlk_ir::ir::Block>> = std::mem::take(&mut ir.blocks)
+        .into_iter()
+        .map(Some)
+        .collect();
+    ir.blocks = order
+        .into_iter()
+        .map(|index| old[index].take().expect("each block once"))
+        .collect();
 
     for index in 0..ir.blocks.len() {
         let next = ir.blocks.get(index + 1).map(|block| block.start);
@@ -80,7 +83,12 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
                 ir.blocks[index].stmts.remove(statement_count - 1);
             }
             Some(Stmt::Br { .. }) => {}
-            Some(Stmt::Ret { .. }) | Some(Stmt::BrIndirect { .. }) | Some(Stmt::Trap { .. }) => {}
+            Some(
+                Stmt::Ret { .. }
+                | Stmt::BrIndirect { .. }
+                | Stmt::Trap { .. }
+                | Stmt::Switch { .. },
+            ) => {}
             // A block that fell through keeps going where it went before.
             _ => {
                 let original = fallthrough.get(&ir.blocks[index].start).copied().flatten();
@@ -145,5 +153,45 @@ mod tests {
                 ir.render()
             );
         }
+    }
+
+    #[test]
+    fn a_switch_stays_its_block_s_last_statement() {
+        // 0: goto 0x20; 0x10: switch to 0x30 or 0x40; 0x20: goto 0x10; 0x30, 0x40: return.
+        // Depth-first order puts 0x20 before 0x10, so the switch's old next block moves.
+        let ret = || Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        };
+        let br = |target| Stmt::Br {
+            target: Some(target),
+            at: None,
+        };
+        let mut ir = FunctionIr::single_block(Isa::AArch64, vec![br(0x20)]);
+        for (start, stmts) in [
+            (
+                0x10,
+                vec![Stmt::Switch {
+                    index: Expr::reg(0, 64),
+                    cases: vec![(0, 0x30)],
+                    default: Some(0x40),
+                    at: None,
+                }],
+            ),
+            (0x20, vec![br(0x10)]),
+            (0x30, vec![ret()]),
+            (0x40, vec![ret()]),
+        ] {
+            ir.blocks.push(Block { start, stmts });
+        }
+
+        normalize_layout(&mut ir);
+
+        let switch = ir.blocks.iter().find(|block| block.start == 0x10).unwrap();
+        assert!(
+            matches!(switch.stmts.as_slice(), [Stmt::Switch { .. }]),
+            "{}",
+            ir.render()
+        );
     }
 }
