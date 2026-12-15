@@ -60,14 +60,13 @@ int64_t item_last_key(struct S3 *a0, int64_t a1) {
         return 0;
     }
     int64_t v2 = 0;
-    struct S3 *v3 = a0;
-    uint64_t v5 = (uintptr_t)(v3 + a1);
+    uint64_t i = 0;
     do {
-        if (0 < v3->f_8) {
-            v2 = v3->f_0;
+        if (0 < a0[i].f_8) {
+            v2 = a0[i].f_0;
         }
-        ++v3;
-    } while ((uintptr_t)((uint8_t *)v3 + 0x8) != v5 + 8);
+        ++i;
+    } while (i != ((int64_t)((uint64_t)a1 - 1) & 0xfffffffffffffff) + 1);
     return v2;
 }
 -- signature
@@ -80,16 +79,15 @@ fn item_last_key @ 0x111d0 (size 38)
     brif ge #0x0, a1 -> 0x111f2
   blk1 @ 0x111d4:
     v2 = #0x0
-    v3 = a0
-    v5 = (((a1 << #0x4) + (v3 + #0x8)) - #0x8)
+    v6 = #0x0
     br 0x111e6
   blk2 @ 0x111e0:
-    v3 = (v3 + #0x10)
-    brif eq (v3 + #0x8), (v5 + #0x8) -> 0x111f4
+    v6 = (v6 + #0x1)
+    brif eq v6, (((a1 - #0x1) & #0xfffffffffffffff) + #0x1) -> 0x111f4
   blk3 @ 0x111e6:
-    brif ge #0x0, load32((v3 + #0x8))s -> 0x111e0
+    brif ge #0x0, load32(((a0 + (v6 << #0x4)) + #0x8))s -> 0x111e0
   blk4 @ 0x111ec:
-    v2 = load64(v3)
+    v2 = load64((a0 + (v6 << #0x4)))
     br 0x111e0
   blk5 @ 0x111f2:
     v2 = #0x0

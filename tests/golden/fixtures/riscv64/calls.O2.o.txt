@@ -263,23 +263,22 @@ fn call_sum9 @ 0xba (size 36)
 /* vlk pseudo-C: sum_varargs @ 0xde */
 int32_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; int64_t f_20; int64_t f_28; int64_t f_30; } local_0; /* [sp-38] */
-    int64_t *local_1; /* [sp-48] */
+    int32_t *local_1; /* [sp-48] */
 
     local_0 = (__typeof__(local_0)){ a1, a2, a3, a4, a5, a6, a7 };
-    local_1 = &local_0.f_0;
+    local_1 = (int32_t *)(&local_0.f_0);
     int32_t result = 0;
     if (0 >= a0) {
         return result;
     }
-    int64_t v3 = (uintptr_t)local_1;
-    int32_t *v6 = (int32_t *)(int64_t)((uint64_t)v3 + 8);
-    uint64_t v5 = (((uint64_t)a0 - 0x1) << 32 >> 29) + v3 + 16;
+    int32_t *v3 = local_1;
+    uint64_t v9 = 0;
     do {
-        local_1 = (int64_t *)v6;
-        uint32_t v8 = v6[-2];
-        v6 += 0x2;
+        local_1 = v3 + (v9 * 0x2 + 0x2);
+        uint32_t v8 = v3[v9 * 2];
+        ++v9;
         result += v8;
-    } while ((uintptr_t)v6 != v5);
+    } while (v9 != ((int64_t)((uint64_t)a0 - 1) & 0xffffffff) + 1);
     return result;
 }
 -- signature
@@ -289,7 +288,6 @@ int32_t (int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5,
 -- ir
 fn sum_varargs @ 0xde (size 62)
   blk0 @ 0xde:
-    v1 = a0
     store64(a5, (sp + #0xffffffffffffffe8))
     store64(a6, (sp + #0xfffffffffffffff0))
     store64(a7, (sp + #0xfffffffffffffff8))
@@ -299,17 +297,16 @@ fn sum_varargs @ 0xde (size 62)
     store64(a4, (sp + #0xffffffffffffffe0))
     store64((sp + #0xffffffffffffffc8), (sp + #0xffffffffffffffb8))
     v2 = #0x0
-    brif ge #0x0, v1 -> 0x118
+    brif ge #0x0, a0 -> 0x118
   blk1 @ 0xfa:
     v3 = load64((sp + #0xffffffffffffffb8))
-    v6 = (v3 + #0x8)
-    v5 = (((((v1 + #0xffffffffffffffff) << #0x20) >> #0x1d) + v3) + #0x10)
+    v9 = #0x0
   blk2 @ 0x10a:
-    store64(v6, (sp + #0xffffffffffffffb8))
-    v8 = load32((v6 + #0xfffffffffffffff8))s
-    v6 = (v6 + #0x8)
+    store64(((v3 + (v9 << #0x3)) + #0x8), (sp + #0xffffffffffffffb8))
+    v8 = load32((v3 + (v9 << #0x3)))s
+    v9 = (v9 + #0x1)
     v2 = (v2 + v8)
-    brif ne v6, v5 -> 0x10a
+    brif ne v9, (((a0 + #0xffffffffffffffff) & #0xffffffff) + #0x1) -> 0x10a
   blk3 @ 0x118:
     ret sext32(v2)
 -- card

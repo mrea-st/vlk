@@ -11,6 +11,7 @@
 0x11306 32 call_sum9 symtab,dwarf,unwind
 0x11326 62 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 uint64_t is_even();
@@ -263,24 +264,20 @@ fn call_sum9 @ 0x11306 (size 32)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x11326 */
 int sum_varargs(int count, ...) {
-    uint8_t *local_0; /* [sp-48] */
-    _Alignas(16) uint8_t local_1[0x38]; /* [sp-38] */
+    va_list varargs;
+    va_start(varargs, count);
 
-    local_0 = local_1;
     int32_t result = 0;
     if (0 >= count) {
-        return result;
+        { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
     }
-    int64_t v3 = (uintptr_t)local_0;
-    int32_t *v6 = (int32_t *)(int64_t)((uint64_t)v3 + 8);
-    uint64_t v5 = ((uint64_t)((uint32_t)count - 0x1) << 32 >> 29) + v3 + 16;
+    uint64_t v9 = 0;
     do {
-        local_0 = (uint8_t *)v6;
-        uint32_t v8 = v6[-2];
-        v6 += 0x2;
+        uint32_t v8 = va_arg(varargs, int);
+        ++v9;
         result += v8;
-    } while ((uintptr_t)v6 != v5);
-    return result;
+    } while (v9 != (uint64_t)((uint32_t)count - 1) + 1);
+    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
 -- signature
 int (int count)
@@ -289,7 +286,6 @@ int (int count)
 -- ir
 fn sum_varargs @ 0x11326 (size 62)
   blk0 @ 0x11326:
-    v1 = a0
     store64(a5, (sp + #0xffffffffffffffe8))
     store64(a6, (sp + #0xfffffffffffffff0))
     store64(a7, (sp + #0xfffffffffffffff8))
@@ -299,17 +295,16 @@ fn sum_varargs @ 0x11326 (size 62)
     store64(a4, (sp + #0xffffffffffffffe0))
     store64((sp + #0xffffffffffffffc8), (sp + #0xffffffffffffffb8))
     v2 = #0x0
-    brif ge #0x0, v1 -> 0x11360
+    brif ge #0x0, a0 -> 0x11360
   blk1 @ 0x11342:
     v3 = load64((sp + #0xffffffffffffffb8))
-    v6 = (v3 + #0x8)
-    v5 = (((((v1 + #0xffffffffffffffff) << #0x20) >> #0x1d) + v3) + #0x10)
+    v9 = #0x0
   blk2 @ 0x11352:
-    store64(v6, (sp + #0xffffffffffffffb8))
-    v8 = load32((v6 + #0xfffffffffffffff8))s
-    v6 = (v6 + #0x8)
+    store64(((v3 + (v9 << #0x3)) + #0x8), (sp + #0xffffffffffffffb8))
+    v8 = load32((v3 + (v9 << #0x3)))s
+    v9 = (v9 + #0x1)
     v2 = (v2 + v8)
-    brif ne v6, v5 -> 0x11352
+    brif ne v9, (((a0 + #0xffffffffffffffff) & #0xffffffff) + #0x1) -> 0x11352
   blk3 @ 0x11360:
     ret sext32(v2)
 -- card

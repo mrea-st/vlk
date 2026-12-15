@@ -77,6 +77,8 @@ dfe1bcec5b55aa4581f665b238fe2d3ebbbf5f044806a16cf433999ce11c1570  crates/analysi
 2a87e2c3a85de5002f2d156b206f80be7da7ec47ae58a73d498b2916e58592c1  crates/analysis/src/passes/frame_slots.rs	fn substitute_frame_pointer(
 07bde1eea7c27a698b8cfbf1bc01163d8b57afdb839c3b0212cf444fd475eba0  crates/analysis/src/passes/frame_slots.rs	pub fn frame_slot(
 00445adcb0981ba88a634200ba5d1ad1f5383975eca3826594fb3136cd401bcc  crates/analysis/src/passes/frame_slots/i386.rs	fn settle_unchecked(
+0baf3286160de82a3e0534215034883a63946290282742a6e2ad06e4c0146fa0  crates/analysis/src/passes/induction.rs	fn candidate(
+6dfe7d05b2d9cacea2e26cacbd3ea706f7133bb5e777b7a99dd16557f4fea0f9  crates/analysis/src/passes/induction.rs	fn replace(&self
 352ad9b3fda729b3ddb7079562bb7a7b39abba5f3fa3b92fb76dfda8a366c867  crates/analysis/src/passes/mba.rs	fn expression(
 554f5a54b54d617ca6c001e2a6d3b09f6981b94a233b62716df73880bb074069  crates/analysis/src/passes/mba.rs	fn normalize(
 62efeda39c5fe278e4ac317ba766392c452967394d1808f3fbc6845648c41bb7  crates/analysis/src/passes/mba.rs	fn replacement(

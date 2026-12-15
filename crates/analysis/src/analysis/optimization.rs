@@ -767,6 +767,10 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
+    passes::induction::count_stepped_loops(ir);
+    if let Err(error) = passed(deadline) {
+        return Err(error);
+    }
     passes::simplify::simplify(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);

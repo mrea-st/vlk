@@ -11,6 +11,7 @@
 0x11276 30 call_sum9 symtab,dwarf,unwind
 0x11294 56 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 uint64_t is_even();
@@ -266,23 +267,20 @@ fn call_sum9 @ 0x11276 (size 30)
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x11294 */
 int sum_varargs(int count, ...) {
-    uintptr_t v3;
-    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0xc]; uint32_t f_c; uint8_t gap_10[0x20]; } local_0; /* [sp-30] */
+    va_list varargs;
+    va_start(varargs, count);
 
-    local_0.f_c = (uintptr_t)(local_0.gap_10 + 0x4);
     int32_t v2 = 0;
     if (0 >= count) {
-        return 0;
+        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
     }
-    v3 = (uint64_t)local_0.f_c + 4;
-    uint32_t v4 = ((uint64_t)count << 2) + v3;
+    uint32_t v6 = 0;
     do {
-        local_0.f_c = v3;
-        uint32_t v5 = *(uint32_t *)((v3 - 4) & 0xffffffff);
-        v3 = (uint64_t)(uint32_t)v3 + 4;
+        uint32_t v5 = va_arg(varargs, int);
+        ++v6;
         v2 += v5;
-    } while ((uint32_t)v3 != v4);
-    return v2;
+    } while (v6 != ((uint32_t)count - 1 & 0x3fffffff) + 1);
+    { uint64_t variadic_result = v2; va_end(varargs); return variadic_result; }
 }
 -- signature
 int (int count)
@@ -291,7 +289,6 @@ int (int count)
 -- ir
 fn sum_varargs @ 0x11294 (size 56)
   blk0 @ 0x11294:
-    v1 = a0
     store32(a5, (sp + #0xfffffffffffffff4))
     store32(a6, (sp + #0xfffffffffffffff8))
     store32(a7, (sp + #0xfffffffffffffffc))
@@ -301,16 +298,16 @@ fn sum_varargs @ 0x11294 (size 56)
     store32(a4, (sp + #0xfffffffffffffff0))
     store32((sp + #0xffffffffffffffe4), (sp + #0xffffffffffffffdc))
     v2 = #0x0
-    brif ge #0x0, v1 -> 0x112c8
+    brif ge #0x0, a0 -> 0x112c8
   blk1 @ 0x112b0:
     v3 = (load32((sp + #0xffffffffffffffdc)) + #0x4)
-    v4 = (((v1 << #0x2) & #0xffffffff) + v3)
+    v6 = #0x0
   blk2 @ 0x112ba:
-    store32(v3, (sp + #0xffffffffffffffdc))
-    v5 = load32(((v3 - #0x4) & #0xffffffff))
-    v3 = (v3 + #0x4)
+    store32((v3 + (v6 << #0x2)), (sp + #0xffffffffffffffdc))
+    v5 = load32((((v3 + (v6 << #0x2)) - #0x4) & #0xffffffff))
+    v6 = (v6 + #0x1)
     v2 = ((v2 + v5) & #0xffffffff)
-    brif ne v3, v4 -> 0x112ba
+    brif ne v6, (((a0 - #0x1) & #0x3fffffff) + #0x1) -> 0x112ba
   blk3 @ 0x112c8:
     ret v2
 -- card

@@ -58,20 +58,17 @@ fn cell_set @ 0x20170 (size 32)
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x20190 */
 int32_t item_last_key(uint32_t a0, int32_t a1) {
-    uintptr_t v1;
-
     if (a1 <= 0) {
         return 0;
     }
-    v1 = (uint64_t)a0 + 4;
-    uint32_t v2 = v1 + (uint32_t)a1 * 12;
     int32_t v3 = 0;
+    int32_t i = 0;
     do {
-        if (*(int32_t *)((uint32_t)v1) > 0) {
-            v3 = *(uint32_t *)((v1 - 4) & 0xffffffff);
+        if (*(int32_t *)(a0 + (uint32_t)i * 12 + 4) > 0) {
+            v3 = *(uint32_t *)(a0 + (uint32_t)i * 12);
         }
-        v1 = (uint64_t)(uint32_t)v1 + 12;
-    } while ((uint32_t)v1 != v2);
+        i = (uint32_t)i + 1;
+    } while (i != ((uint32_t)a1 - 1 & 0x3fffffff) + 1);
     return v3;
 }
 -- signature
@@ -83,17 +80,16 @@ fn item_last_key @ 0x20190 (size 64)
   blk0 @ 0x20190:
     brif le a1, #0x0 -> 0x201c8
   blk1 @ 0x20194:
-    v1 = (a0 + #0x4)
-    v2 = (v1 + ((a1 * #0xc) & #0xffffffff))
     v3 = #0x0
+    v4 = #0x0
     br 0x201b8
   blk2 @ 0x201b0:
-    v1 = (v1 + #0xc)
-    brif eq v1, v2 -> 0x201cc
+    v4 = (v4 + #0x1)
+    brif eq v4, (((a1 - #0x1) & #0x3fffffff) + #0x1) -> 0x201cc
   blk3 @ 0x201b8:
-    brif le load32(v1), #0x0 -> 0x201b0
+    brif le load32((((a0 + (v4 * #0xc)) + #0x4) & #0xffffffff)), #0x0 -> 0x201b0
   blk4 @ 0x201c0:
-    v3 = load32(((v1 - #0x4) & #0xffffffff))
+    v3 = load32(((a0 + (v4 * #0xc)) & #0xffffffff))
     br 0x201b0
   blk5 @ 0x201c8:
     v3 = #0x0

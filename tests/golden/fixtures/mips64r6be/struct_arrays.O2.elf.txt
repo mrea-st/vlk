@@ -57,15 +57,14 @@ long item_last_key(struct item *items, int n) {
     if (n <= 0) {
         return 0;
     }
-    uint8_t *v1 = (uint8_t *)items + 0x8;
-    uint64_t v2 = (uintptr_t)(v1 + (int64_t)n * 0x10);
     int64_t v3 = 0;
+    uint64_t i = 0;
     do {
-        if (*(int32_t *)(v1) > 0) {
-            v3 = *(uint64_t *)(v1 - 0x8);
+        if (*(int32_t *)((uint8_t *)items + (i << 4) + 0x8) > 0) {
+            v3 = *(uint64_t *)((uint8_t *)items + (i << 4));
         }
-        v1 += 0x10;
-    } while ((uintptr_t)v1 != v2);
+        ++i;
+    } while (i != ((int64_t)n - 1 & 0xfffffffffffffff) + 1);
     return v3;
 }
 -- signature
@@ -77,17 +76,16 @@ fn item_last_key @ 0x20248 (size 60)
   blk0 @ 0x20248:
     brif le a1, #0x0 -> 0x2027c
   blk1 @ 0x2024c:
-    v1 = (a0 + #0x8)
-    v2 = (v1 + (sext32(a1) << #0x4))
     v3 = #0x0
+    v4 = #0x0
     br 0x2026c
   blk2 @ 0x20264:
-    v1 = (v1 + #0x10)
-    brif eq v1, v2 -> 0x20280
+    v4 = (v4 + #0x1)
+    brif eq v4, (((sext32(a1) - #0x1) & #0xfffffffffffffff) + #0x1) -> 0x20280
   blk3 @ 0x2026c:
-    brif le load32(v1)s, #0x0 -> 0x20264
+    brif le load32(((a0 + (v4 << #0x4)) + #0x8))s, #0x0 -> 0x20264
   blk4 @ 0x20274:
-    v3 = load64((v1 - #0x8))
+    v3 = load64((a0 + (v4 << #0x4)))
     br 0x20264
   blk5 @ 0x2027c:
     v3 = #0x0

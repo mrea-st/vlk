@@ -339,7 +339,7 @@ compilers/memory.gcc15.elf: 0
 compilers/memory.gcc16.elf: 0
 compilers/rust_probe.rust1.100: 396
 compilers/rust_probe.rust1.66: 320
-compilers/rust_probe.rust1.75: 360
+compilers/rust_probe.rust1.75: 361
 compilers/rust_probe.rust1.83: 382
 compilers/rust_probe.rust1.92: 404
 compilers/structs.clang15.elf: 5
@@ -1127,7 +1127,7 @@ mips64/struct_arrays.O2.elf: 2
 mips64/struct_arrays.O2.nodebug.elf: 3
 mips64/structs.O0.elf: 4
 mips64/structs.O2.elf: 3
-mips64/structs.O2.nodebug.elf: 2
+mips64/structs.O2.nodebug.elf: 3
 mips64/switch_jumptable.O0.elf: 0
 mips64/switch_jumptable.O2.elf: 0
 mips64/switch_jumptable.O2.nodebug.elf: 0
@@ -1208,7 +1208,7 @@ mips64be/struct_arrays.O2.elf: 2
 mips64be/struct_arrays.O2.nodebug.elf: 3
 mips64be/structs.O0.elf: 4
 mips64be/structs.O2.elf: 3
-mips64be/structs.O2.nodebug.elf: 2
+mips64be/structs.O2.nodebug.elf: 3
 mips64be/switch_jumptable.O0.elf: 0
 mips64be/switch_jumptable.O2.elf: 0
 mips64be/switch_jumptable.O2.nodebug.elf: 0
@@ -1289,7 +1289,7 @@ mips64r6/struct_arrays.O2.elf: 2
 mips64r6/struct_arrays.O2.nodebug.elf: 3
 mips64r6/structs.O0.elf: 4
 mips64r6/structs.O2.elf: 3
-mips64r6/structs.O2.nodebug.elf: 2
+mips64r6/structs.O2.nodebug.elf: 3
 mips64r6/switch_jumptable.O0.elf: 0
 mips64r6/switch_jumptable.O2.elf: 0
 mips64r6/switch_jumptable.O2.nodebug.elf: 0
@@ -1370,7 +1370,7 @@ mips64r6be/struct_arrays.O2.elf: 2
 mips64r6be/struct_arrays.O2.nodebug.elf: 3
 mips64r6be/structs.O0.elf: 4
 mips64r6be/structs.O2.elf: 3
-mips64r6be/structs.O2.nodebug.elf: 2
+mips64r6be/structs.O2.nodebug.elf: 3
 mips64r6be/switch_jumptable.O0.elf: 0
 mips64r6be/switch_jumptable.O2.elf: 0
 mips64r6be/switch_jumptable.O2.nodebug.elf: 0
@@ -1720,10 +1720,10 @@ riscv64/tail_indirect.O0.elf: 0
 riscv64/tail_indirect.O2.elf: 0
 riscv64/tail_indirect.O2.nodebug.elf: 0
 rust_demo: 407
-rust_demo_arm64: 419
+rust_demo_arm64: 420
 rust_probe: 407
-rust_probe_arm64: 419
-rust_probe_arm64_stripped: 432
+rust_probe_arm64: 420
+rust_probe_arm64_stripped: 433
 rust_probe_stripped: 411
 seh.O0.dll: 0
 seh.O2.dll: 0

@@ -386,10 +386,11 @@ fn eight_byte_integer_arguments_keep_their_width_and_stack_alignment() {
             ("aapcs", "aarch64-unknown-linux-gnu"),
             ("apple", "arm64-apple-macos11"),
         ],
+        "-O0",
     );
 }
 
-fn wide_lists_recompile(directory: &str, compiler: &Path, targets: &[(&str, &str)]) {
+fn wide_lists_recompile(directory: &str, compiler: &Path, targets: &[(&str, &str)], level: &str) {
     let dir = common::root().join("target").join(directory);
     fs::create_dir_all(&dir).expect("the test output directory must be creatable");
     let source = dir.join("input.c");
@@ -401,7 +402,7 @@ fn wide_lists_recompile(directory: &str, compiler: &Path, targets: &[(&str, &str
     for &(name, target) in targets {
         let object = dir.join(format!("{name}.o"));
         let output = Command::new(compiler)
-            .args(["-target", target, "-O0", "-g", "-c"])
+            .args(["-target", target, level, "-g", "-c"])
             .arg(&source)
             .arg("-o")
             .arg(&object)
@@ -486,6 +487,7 @@ fn promoted_floating_arguments_use_the_floating_register_state() {
             ("aapcs", "aarch64-unknown-linux-gnu"),
             ("apple", "arm64-apple-macos11"),
         ],
+        "-O0",
     );
 }
 
@@ -497,6 +499,7 @@ fn floating_lists_recompile(
     result: &str,
     initial: &str,
     targets: &[(&str, &str)],
+    level: &str,
 ) {
     let dir = common::root().join("target").join(directory);
     fs::create_dir_all(&dir).expect("the test output directory must be creatable");
@@ -516,7 +519,7 @@ fn floating_lists_recompile(
             &[]
         };
         let output = Command::new(compiler)
-            .args(["-target", target, "-O0", "-g", "-c"])
+            .args(["-target", target, level, "-g", "-c"])
             .args(fpu)
             .arg(&source)
             .arg("-o")
@@ -738,11 +741,13 @@ fn powerpc_lists_recompile() {
         "double",
         "count - count",
         &POWERPC_TARGETS,
+        "-O0",
     );
     wide_lists_recompile(
         "variadic-powerpc-wide-tests",
         &compiler,
         &POWERPC_TARGETS[1..],
+        "-O0",
     );
     wide_pairs_keep_their_accesses(
         "variadic-powerpc-pair-tests",
@@ -967,12 +972,20 @@ fn pointer_lists_recompile() {
     let (arm, others): (Vec<_>, Vec<_>) = targets
         .iter()
         .partition(|(_, target)| target.starts_with("arm") || target.starts_with("thumb"));
+    // Optimized, the list is walked with a pointer the loop keeps, which
+    // becomes a count of the arguments taken.
+    let optimized: Vec<_> = others
+        .iter()
+        .map(|(name, target)| (*name, *target, "-O2"))
+        .collect();
+    integer_lists_recompile("variadic-pointer-optimized-tests", &compiler, &optimized);
     floating_lists_recompile(
         "variadic-pointer-float-tests",
         &compiler,
         "double",
         "count - count",
         &others,
+        "-O0",
     );
     floating_lists_recompile(
         "variadic-pointer-arm-float-tests",
@@ -980,11 +993,28 @@ fn pointer_lists_recompile() {
         "int",
         "count - count",
         &arm,
+        "-O0",
     );
     let (wide, narrow): (Vec<_>, Vec<_>) = targets
         .iter()
         .partition(|(_, target)| target.contains("64"));
-    wide_lists_recompile("variadic-pointer-wide-tests", &compiler, &wide);
+    wide_lists_recompile("variadic-pointer-wide-tests", &compiler, &wide, "-O0");
+    // A 64-bit machine takes each double and long long from one slot, also
+    // in an optimized loop.
+    floating_lists_recompile(
+        "variadic-pointer-optimized-float-tests",
+        &compiler,
+        "double",
+        "count - count",
+        &wide,
+        "-O2",
+    );
+    wide_lists_recompile(
+        "variadic-pointer-optimized-wide-tests",
+        &compiler,
+        &wide,
+        "-O2",
+    );
     for (_, target) in narrow {
         wide_pairs_keep_their_accesses("variadic-pointer-pair-tests", &compiler, target);
     }

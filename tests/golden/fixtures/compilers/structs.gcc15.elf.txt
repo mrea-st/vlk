@@ -44,14 +44,13 @@ long int record_total(struct record *items, int n) {
     if (n <= 0) {
         return 0;
     }
-    uint8_t *v2 = (uint8_t *)&items->value;
     int64_t v3 = 0;
-    uint64_t v4 = (uintptr_t)(v2 + (int64_t)n * 0x18);
+    int64_t v6 = 0;
     do {
-        uint64_t v5 = *(int16_t *)(v2 + 0x8) * *(uint64_t *)(v2);
-        v2 += 0x18;
+        uint64_t v5 = (uint64_t)items[v6].count * items[v6].value;
+        v6 = (uint64_t)v6 + 1;
         v3 += v5;
-    } while (v4 != (uintptr_t)v2);
+    } while (v6 != ((int64_t)n - 1 & 0x1fffffffffffffff) + 1);
     return v3;
 }
 -- signature
@@ -63,14 +62,13 @@ fn record_total @ 0x201230 (size 86)
   blk0 @ 0x201230:
     brif le (rsi & #0xffffffff), #0x0 -> 0x201280
   blk1 @ 0x201234:
-    v2 = (rdi + #0x8)
     v3 = #0x0
-    v4 = (v2 + (sext32(rsi) * #0x18))
+    v6 = #0x0
   blk2 @ 0x201260:
-    v5 = (sext16(load16((v2 + #0x8))) * load64(v2))
-    v2 = (v2 + #0x18)
+    v5 = (sext16(load16(((rdi + (v6 * #0x18)) + #0x10))) * load64(((rdi + (v6 * #0x18)) + #0x8)))
+    v6 = (v6 + #0x1)
     v3 = (v3 + v5)
-    brif ne v4, v2 -> 0x201260
+    brif ne v6, (((sext32(rsi) - #0x1) & #0x1fffffffffffffff) + #0x1) -> 0x201260
   blk3 @ 0x201275:
     ret v3
   blk4 @ 0x201280:
