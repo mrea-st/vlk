@@ -141,22 +141,21 @@ fn state_fill @ 0x20238 (size 124)
 /* vlk pseudo-C: state_step @ 0x202b8 */
 int32_t state_step(struct S3 *a0, int64_t a1) {
     int64_t v2 = state_fill(a0, a1);
-    int32_t v3 = -1;
-    if (v2 != 0 || a0->f_1c == 0) {
-        return v3;
+    int32_t result = -1;
+    if (v2 == 0 && a0->f_1c != 0) {
+        uint8_t *v4 = (uint8_t *)(a0->f_8 + (uint32_t)a0->f_20);
+        state_tally(a0, *v4);
+        int32_t v7 = (uint32_t)a0->f_20 + 1;
+        a0->f_20 = v7;
+        a0->f_1c -= 1;
+        uint16_t v10 = a0->f_64;
+        a0->f_64 = a0->f_18 & 0x1 | v10 << 1;
+        if (a0->f_70 < 0) {
+            a0->f_70 = v7 & 0xffffffff;
+        }
+        result = a0->f_68;
     }
-    uint8_t *v4 = (uint8_t *)(a0->f_8 + (uint32_t)a0->f_20);
-    state_tally(a0, *v4);
-    int32_t v7 = (uint32_t)a0->f_20 + 1;
-    a0->f_20 = v7;
-    a0->f_1c -= 1;
-    uint16_t v10 = a0->f_64;
-    a0->f_64 = a0->f_18 & 0x1 | v10 << 1;
-    if (a0->f_70 < 0) {
-        a0->f_70 = v7 & 0xffffffff;
-    }
-    int32_t v11 = a0->f_68;
-    return v11;
+    return result;
 }
 -- signature
 int32_t (struct S1 * a0, int64_t a1)
@@ -195,12 +194,11 @@ fn state_step @ 0x202b8 (size 176)
 int32_t stream_run(struct S4 *a0, int32_t a1) {
     struct S3 *v1 = a0->f_10;
     int32_t v2 = -2;
-    if (v1 == 0 || v1->f_0 != (uintptr_t)a0) {
-        return v2;
+    if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
+        v2 = state_step(v1, a1);
+        a0->f_18 += v1->f_10;
     }
-    int32_t v7 = state_step(v1, a1);
-    a0->f_18 += v1->f_10;
-    return v7;
+    return v2;
 }
 -- signature
 int32_t (struct S2 * a0, int32_t a1)

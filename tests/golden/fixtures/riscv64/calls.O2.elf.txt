@@ -268,15 +268,14 @@ int sum_varargs(int count, ...) {
     va_start(varargs, count);
 
     int32_t result = 0;
-    if (0 >= count) {
-        { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
+    if (0 < count) {
+        uint64_t v9 = 0;
+        do {
+            uint32_t v8 = va_arg(varargs, int);
+            ++v9;
+            result += v8;
+        } while (v9 != count);
     }
-    uint64_t v9 = 0;
-    do {
-        uint32_t v8 = va_arg(varargs, int);
-        ++v9;
-        result += v8;
-    } while (v9 != count);
     { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
 -- signature
