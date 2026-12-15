@@ -314,3 +314,28 @@ fn functions_start_after_returns_and_at_frames_opened_after_calls() {
     let starts = function_starts(&code(&[0x4d80_0020, 0x3860_0001, RETURN]), 0x1000, BIG);
     assert!(!starts.contains(&0x1004), "{starts:x?}");
 }
+
+#[test]
+fn an_unsupported_conditional_call_names_its_whole_64_bit_target() {
+    // bcl 4, 2, +0x10 above 4 GiB; blr
+    let bytes: Vec<u8> = [0x4082_0011, RETURN]
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let size = bytes.len() as u64;
+    let base = 0x1_0000_1000;
+    let program = vlk_program::program::Program::new(Image::from_code(Isa::PowerPc64, base, bytes));
+    let blocks = crate::lift::lift(&program, base, size, &FxHashSet::default()).unwrap();
+    let texts: Vec<&str> = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            Stmt::Unsupported { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|text| text.contains("0x100001010")),
+        "{texts:?}"
+    );
+}

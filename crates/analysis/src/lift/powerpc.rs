@@ -420,7 +420,7 @@ impl<'a> Lifter<'a> {
     fn unsupported(&mut self, instruction: &Instruction, pc: u64, writes: Vec<u16>) {
         self.out.stmts.push(Stmt::Unsupported {
             at: None,
-            text: format!("{} at 0x{pc:x}", text::text(instruction, pc, false)),
+            text: format!("{} at 0x{pc:x}", text::text(instruction, pc, self.wide)),
             writes: Some(writes),
         });
     }
