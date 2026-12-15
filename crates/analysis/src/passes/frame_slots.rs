@@ -782,9 +782,10 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                         frames[successor] = Some(exit);
                         changed = true;
                     }
-                    Some(existing) if existing != exit => {
+                    Some(existing) if existing != exit && existing != i64::MIN => {
                         // Paths disagree; `i64::MIN` marks the frame unknown.
                         frames[successor] = Some(i64::MIN);
+                        changed = true;
                     }
                     Some(_) => {}
                 }

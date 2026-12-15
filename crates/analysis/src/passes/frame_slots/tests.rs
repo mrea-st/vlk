@@ -487,3 +487,58 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
         vec![Some(0), Some(-0x60)]
     );
 }
+
+#[test]
+fn a_conflict_found_in_the_last_sweep_reaches_the_blocks_after_it() {
+    // The block at 0x30 is entered only from 0x40, laid out after it, and branches back
+    // to 0x10 with the stack pointer 8 lower; 0x10 and everything it reaches is unknown.
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let br = |target| Stmt::Br {
+        target: Some(target),
+        at: None,
+    };
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = [
+        (0x00, vec![]),
+        (0x10, vec![]),
+        (0x20, vec![br(0x40)]),
+        (
+            0x30,
+            vec![
+                Stmt::Assign {
+                    dest: RegRef {
+                        index: sp,
+                        width: 64,
+                    },
+                    value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-8_i64 as u64)),
+                    at: None,
+                },
+                br(0x10),
+            ],
+        ),
+        (
+            0x40,
+            vec![Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Ne,
+                lhs: Expr::reg(0, 64),
+                rhs: Expr::Const(0),
+                target: 0x30,
+                at: None,
+            }],
+        ),
+        (
+            0x50,
+            vec![Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            }],
+        ),
+    ]
+    .into_iter()
+    .map(|(start, stmts)| vlk_ir::ir::Block { start, stmts })
+    .collect();
+    assert_eq!(
+        super::block_entry_frame_offsets(&ir, sp),
+        vec![Some(0), None, None, None, None, None]
+    );
+}
