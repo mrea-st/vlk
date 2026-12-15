@@ -171,7 +171,7 @@ pub fn fold_stack_locals(ir: &mut FunctionIr) -> bool {
 }
 
 fn invalidates(stmt: &Stmt, register: u16, load: &Expr) -> bool {
-    vlk_ir::ir::visit::statement_writes(stmt).contains(&register)
+    vlk_ir::ir::visit::statement_writes_register(stmt, register)
         || match stmt {
             Stmt::Store { addr, width, .. } => {
                 crate::passes::memory::split_offset(addr)

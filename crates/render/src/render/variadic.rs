@@ -836,7 +836,7 @@ fn propagate_frame_addresses(ir: &FunctionIr, candidate: &mut FunctionIr, layout
                     .blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
-                    .filter(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&dest.index))
+                    .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest.index))
                     .count()
                     == 1
             {

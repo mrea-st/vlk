@@ -10,7 +10,7 @@ pub(super) fn frame_after(stmt: &Stmt, frame: Option<i64>, sp: u16) -> Option<i6
         frame
             .filter(|_| dest.width == 64)
             .and_then(|frame| stack_offset(value, frame, sp))
-    } else if vlk_ir::ir::visit::statement_writes(stmt).contains(&sp) {
+    } else if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
         None
     } else {
         frame

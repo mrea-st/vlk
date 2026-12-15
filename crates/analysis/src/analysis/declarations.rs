@@ -199,7 +199,7 @@ pub fn import_argument_type(
                 .flat_map(|block| &block.stmts)
                 .any(|stmt| {
                     !call.is_some_and(|call| std::ptr::eq(call, stmt))
-                        && vlk_ir::ir::visit::statement_writes(stmt).contains(index)
+                        && vlk_ir::ir::visit::statement_writes_register(stmt, *index)
                 }) =>
         {
             analysis

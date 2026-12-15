@@ -61,7 +61,7 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&sp))
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
     {
         return;
     }

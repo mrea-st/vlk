@@ -431,7 +431,7 @@ pub(crate) fn further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: C
     // there until the stack pointer moves.
     for block in &blocks[1..] {
         for stmt in &block.stmts {
-            if vlk_ir::ir::visit::statement_writes(stmt).contains(&sp) {
+            if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
                 break;
             }
             if let Stmt::Assign { value, .. } = stmt {

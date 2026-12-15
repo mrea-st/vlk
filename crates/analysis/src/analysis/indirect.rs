@@ -1002,14 +1002,13 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
             Some((_, reads)) => !reads.contains(&register),
             None => matches!(stmts.last(), Some(Stmt::Ret { .. } | Stmt::Trap { .. })),
         };
-        if !vlk_ir::ir::visit::statement_writes(&stmts[position]).contains(&register)
-            && !overwritten
+        if !vlk_ir::ir::visit::statement_writes_register(&stmts[position], register) && !overwritten
         {
             continue;
         }
         let Some(at) = stmts[..position]
             .iter()
-            .rposition(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&register))
+            .rposition(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
         else {
             continue;
         };

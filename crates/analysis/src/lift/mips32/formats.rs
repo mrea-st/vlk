@@ -102,7 +102,7 @@ fn left_in(stmts: &[Stmt], register: u16) -> Option<u64> {
             value: Expr::Const(value),
             ..
         } if dest.index == register => Some(*value),
-        other if vlk_ir::ir::visit::statement_writes(other).contains(&register) => None,
+        other if vlk_ir::ir::visit::statement_writes_register(other, register) => None,
         _ => held,
     })
 }
@@ -149,7 +149,7 @@ pub(in crate::lift) fn split_shared_calls(
             ends && shared.stmts.len() <= COPIED
                 && !shared.stmts[..*at]
                     .iter()
-                    .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(register))
+                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
         }) else {
             index += 1;
             continue;

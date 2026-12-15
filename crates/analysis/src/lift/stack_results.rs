@@ -228,7 +228,7 @@ fn stack_moved(stmt: &Stmt, sp: u16, delta: u64) -> Option<u64> {
             _ => None,
         };
     }
-    (!vlk_ir::ir::visit::statement_writes(stmt).contains(&sp)).then_some(delta)
+    (!vlk_ir::ir::visit::statement_writes_register(stmt, sp)).then_some(delta)
 }
 
 fn ends_unknown(blocks: &[Block], index: usize) -> bool {

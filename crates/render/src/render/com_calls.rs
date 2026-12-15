@@ -60,7 +60,7 @@ fn receiver_type<'ir>(ir: &'ir FunctionIr, receiver: &Expr, depth: usize) -> Opt
                 .blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
-                .filter(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(index));
+                .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, *index));
             let Some(Stmt::Assign { value, .. }) = assignments.next() else {
                 return None;
             };

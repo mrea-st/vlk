@@ -48,7 +48,7 @@ cf35a16c1c3337cad69bf1ea36bcb1dbeb617fe5da88686b72a7b2c2a0014c01  crates/analysi
 cf8f06ba6c2bca4af93de017c65d44afb7be61233a0cd076a45a2fd6d2b1da2a  crates/analysis/src/lift/x86_64.rs	if target == ins.next_ip() || return_register.is_some()
 085ecaaa9ee92ccf53b31d4b8725523b29d2cabfcb7b6a4d1b0e89d7f93da62c  crates/analysis/src/lift/x86_64/operands.rs	pub(super) fn write_operand(
 4d05a2fc2272b2c96b2af362aa3ccc02b0b85602f419347f80cd77708b84d010  crates/analysis/src/lift/x86_64/string.rs	fn save_flags(
-7e5befa5b1b00e45b82120d08da85ff8bf637a89298e84f7ec4492117eb855a3  crates/analysis/src/passes/copies.rs	fn copy_propagate_block(
+7d10ef2185c28116886042e5f815e039e493260d662295ae68cc710912a4e369  crates/analysis/src/passes/copies.rs	fn copy_propagate_block(
 36a51bf97269225b5c2d7476060f324932b012574d9928c623747a608b0c6937  crates/analysis/src/passes/copies.rs	fn inline_local_copies_unchecked(
 1f8292ab94c2a40d0784c1804875abfcce987a54f75e8971712f6a72831fa54b  crates/analysis/src/passes/copies.rs	pub(crate) fn comparison_preserved(
 8416b499a08b7d69e26f9dc8b0ef74b4082c03224ccb75d55b0e9a5d23c74d69  crates/analysis/src/passes/copies.rs	pub(crate) fn substitute_register_in_expression(
@@ -74,9 +74,9 @@ e2eaa719f50795f55b05f0dc8f722afe0e91f29d5fedb402820e044a73ee9c12  crates/analysi
 d9158cdf223b0056a9905642675d0a031f8f47cacc6891abf9a748121f20eaf2  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_chain(
 dfe1bcec5b55aa4581f665b238fe2d3ebbbf5f044806a16cf433999ce11c1570  crates/analysis/src/passes/division/select.rs	pub(crate) fn signed_select_mod_chain(
 38ac6d6df41dde41cc392a03410378ccc207c12e15af862fccbf3f9ea84393a1  crates/analysis/src/passes/division/widened.rs	pub(crate) fn widened_signed_site(
-23a222379a98ae5fc8e7b4ed9b02790366ac6caa890dc90fa4646c55a7e16340  crates/analysis/src/passes/frame.rs	fn drop_dead_frame_stores_unchecked(
+b8f6ff4b7226b12e891c7333977107cf23444b34b05af7a2f9e78f7b50464786  crates/analysis/src/passes/frame.rs	fn drop_dead_frame_stores_unchecked(
 3e52b15819b80cbd7560f6c23f178eb5dad489200d2e432e44da628306dafa82  crates/analysis/src/passes/frame_slots.rs	fn rewrite_expr_frame(
-2a87e2c3a85de5002f2d156b206f80be7da7ec47ae58a73d498b2916e58592c1  crates/analysis/src/passes/frame_slots.rs	fn substitute_frame_pointer(
+17d338e130050fb5f0737090dff02a1cd52f13106152928d44a0779285a156d2  crates/analysis/src/passes/frame_slots.rs	fn substitute_frame_pointer(
 07bde1eea7c27a698b8cfbf1bc01163d8b57afdb839c3b0212cf444fd475eba0  crates/analysis/src/passes/frame_slots.rs	pub fn frame_slot(
 00445adcb0981ba88a634200ba5d1ad1f5383975eca3826594fb3136cd401bcc  crates/analysis/src/passes/frame_slots/i386.rs	fn settle_unchecked(
 7667835f855d850531d72ad97680507c1962dd6df12ae06e8aab614880046a7b  crates/analysis/src/passes/induction.rs	fn candidate(

@@ -256,7 +256,7 @@ fn resolve_local_storage(ir: &FunctionIr, storage: &Storage) -> Result<u16> {
                         .enumerate()
                         .map(move |(position, stmt)| (block.start, position, stmt))
                 })
-                .find(|(_, _, stmt)| crate::ir::visit::statement_writes(stmt).contains(index))
+                .find(|(_, _, stmt)| crate::ir::visit::statement_writes_register(stmt, *index))
                 .is_some_and(|(start, position, _)| start == *block && position == *statement),
             _ => true,
         });

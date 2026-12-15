@@ -618,7 +618,7 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
                 rename_reads(stmt, &mut |index| {
                     if index == *register { variable } else { index }
                 });
-                if vlk_ir::ir::visit::statement_writes(stmt).contains(register) {
+                if vlk_ir::ir::visit::statement_writes_register(stmt, *register) {
                     break;
                 }
             }

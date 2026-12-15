@@ -143,7 +143,7 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
                     accesses.push((offset, end, width));
                 }
             }
-            if vlk_ir::ir::visit::statement_writes(stmt).contains(&sp) {
+            if vlk_ir::ir::visit::statement_writes_register(stmt, sp) {
                 let Stmt::Assign { dest, value, .. } = stmt else {
                     return None;
                 };

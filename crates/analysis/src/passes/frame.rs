@@ -20,7 +20,7 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&sp))
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
     {
         None
     } else {
@@ -560,7 +560,7 @@ fn saves_entry_value(ir: &FunctionIr, save: &Access) -> bool {
     let writes = |stmts: &[Stmt]| {
         stmts
             .iter()
-            .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&save.register))
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, save.register))
     };
     if writes(&ir.blocks[save.block].stmts[..save.position]) {
         return false;

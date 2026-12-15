@@ -77,11 +77,11 @@ pub fn address_register_scales(ir: &FunctionIr) -> FxHashMap<u16, u64> {
 fn aligned_registers(ir: &FunctionIr, demanded: &FxHashMap<u16, u64>) -> FxHashMap<u16, u64> {
     let mut zeros = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
             if register >= VARIABLE_BASE {
                 zeros.entry(register).or_insert(64u32);
             }
-        }
+        });
     }
     for (register, bits) in &mut zeros {
         if demanded.get(register).copied().unwrap_or(0) != 0
@@ -106,13 +106,13 @@ fn aligned_registers(ir: &FunctionIr, demanded: &FxHashMap<u16, u64>) -> FxHashM
                 }
                 _ => 0,
             };
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 if let Some(known) = zeros.get_mut(&register) {
                     let next = (*known).min(bits);
                     changed |= next != *known;
                     *known = next;
                 }
-            }
+            });
         }
         if !changed {
             zeros.retain(|_, bits| *bits > 0);

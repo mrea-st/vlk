@@ -515,7 +515,7 @@ pub(crate) fn returns_unset(blocks: &[Block], convention: vlk_types::types::Conv
             if let Stmt::Ret { .. } = stmt {
                 return true;
             }
-            if vlk_ir::ir::visit::statement_writes(stmt).contains(&RETURN) {
+            if vlk_ir::ir::visit::statement_writes_register(stmt, RETURN) {
                 still = false;
                 break;
             }

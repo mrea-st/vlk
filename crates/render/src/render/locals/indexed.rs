@@ -206,7 +206,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&sp))
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
     {
         return extents;
     }

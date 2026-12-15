@@ -295,7 +295,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
     for (index, block) in ir.blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {
             if (index, position) == (setup_block, setup_position)
-                || !vlk_ir::ir::visit::statement_writes(stmt).contains(&fp)
+                || !vlk_ir::ir::visit::statement_writes_register(stmt, fp)
             {
                 continue;
             }

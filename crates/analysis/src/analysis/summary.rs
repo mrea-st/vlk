@@ -1159,18 +1159,19 @@ fn recover_signature(
     typing: Typing,
 ) -> signature::Signature {
     let image = &program.image;
-    let returns_nothing =
-        matches!(
-            crate::lift::convention_of(image, function.addr),
-            vlk_types::types::Convention::Aapcs64
-                | vlk_types::types::Convention::Lp64
-                | vlk_types::types::Convention::Ilp32
-                | vlk_types::types::Convention::PowerPc
-                | vlk_types::types::Convention::Elfv2
-                | vlk_types::types::Convention::GoArm64
-        ) && !blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            vlk_ir::ir::visit::statement_writes(stmt).contains(&vlk_arch::arch::RETURN)
-        }) && super::results::ignored_by_callers(program, function.addr);
+    let returns_nothing = matches!(
+        crate::lift::convention_of(image, function.addr),
+        vlk_types::types::Convention::Aapcs64
+            | vlk_types::types::Convention::Lp64
+            | vlk_types::types::Convention::Ilp32
+            | vlk_types::types::Convention::PowerPc
+            | vlk_types::types::Convention::Elfv2
+            | vlk_types::types::Convention::GoArm64
+    ) && !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, vlk_arch::arch::RETURN))
+        && super::results::ignored_by_callers(program, function.addr);
     if !returns_nothing {
         return signature::recover_for(image, function, blocks, landing_pads, typing);
     }

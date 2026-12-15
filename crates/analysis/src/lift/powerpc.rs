@@ -2280,7 +2280,7 @@ impl Machine for Lifter<'_> {
             && (ends
                 || self.out.stmts[from.min(self.out.stmts.len())..]
                     .iter()
-                    .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&slot(link))))
+                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, slot(link))))
         {
             self.link = None;
         }

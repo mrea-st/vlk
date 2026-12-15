@@ -339,7 +339,7 @@ fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&index));
+        .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, index));
     let Some(Stmt::Assign { dest, value, .. }) = assignments.next() else {
         return None;
     };

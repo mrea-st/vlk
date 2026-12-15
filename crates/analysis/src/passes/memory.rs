@@ -265,7 +265,7 @@ pub(crate) fn fixed_private_frame_blocks(blocks: &[vlk_ir::ir::Block], sp: u16) 
         && !blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&sp))
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
 }
 
 pub fn private_address(addr: &Expr, width: u8, sp: u16) -> bool {

@@ -364,7 +364,7 @@ pub fn left_by_call(stmts: &[Stmt], register: u16) -> bool {
     stmts
         .iter()
         .rev()
-        .find(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&register))
+        .find(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
         .is_some_and(|stmt| matches!(stmt, Stmt::Call { .. }))
 }
 
@@ -445,7 +445,7 @@ fn copy_propagate_block(
             .stmts
             .iter()
             .skip(index + 1)
-            .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&dest));
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest));
         if outer_reads.contains(&dest) && !redefined {
             index += 1;
             continue;

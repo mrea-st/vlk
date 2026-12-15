@@ -154,7 +154,7 @@ pub(super) fn recover_i386(
     if candidate.blocks[0]
         .stmts
         .iter()
-        .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&sp))
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp))
     {
         return;
     }
