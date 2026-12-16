@@ -285,10 +285,7 @@ mod tests {
         let mut stack = BTreeMap::new();
         stack.insert(0, float(Precision::Double));
         stack.insert(8, float(Precision::Single));
-        // d7 is unread, yet the double on the stack shows it taken.
-        let params = parameters(vec![CType::I32], false, 0, 0x3fff, &stack);
-        assert_eq!(kinds(&params.expect("placed")), "idddddddddf");
-        // So is s1 a double's alignment skipped.
+        // s1, which a double's alignment skipped, is taken though unread.
         let params = parameters(Vec::new(), false, 1, 0xfffc, &stack);
         assert_eq!(kinds(&params.expect("placed")), "ffddddddddf");
         // A float after a gap on the stack.

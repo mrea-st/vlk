@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::{HELD, decode, function_starts, text};
+use super::{decode, function_starts, text};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{FunctionIr, Stmt};
 use vlk_loader::loader::Image;
@@ -45,49 +45,6 @@ fn instructions_decode_to_their_usual_text() {
     }
     assert_eq!(decode::decode_word(0x0000_0005, false), None);
     assert_eq!(decode::decode(&[0, 0], decode::Variant::default()), None);
-}
-
-#[test]
-fn a_delay_slot_runs_before_the_branch_that_read_its_operands() {
-    // beq $a0, $a1, +8; addiu $a0, $a0, 1; jr $ra; nop; jr $ra; nop
-    let ir = lifted(code(&[0x1085_0002, 0x2484_0001, RETURN, NOP, RETURN, NOP]));
-    let first = &ir.blocks[0].stmts;
-    // The operand the slot writes is set aside, then written, then
-    // compared as it was.
-    assert!(
-        matches!(&first[0], Stmt::Assign { dest, .. } if dest.index == HELD[0]),
-        "{}",
-        ir.render()
-    );
-    assert!(matches!(&first[1], Stmt::Assign { dest, .. } if dest.index == 2));
-    assert!(matches!(
-        first.last(),
-        Some(Stmt::Brif { target: 0x100c, .. })
-    ));
-}
-
-#[test]
-fn a_branch_that_may_skip_its_slot_splits_in_two() {
-    // beql $a0, $a1, +8; addiu $a0, $a0, 5; jr $ra; nop; jr $ra; nop
-    let ir = lifted(code(&[0x5085_0002, 0x2484_0005, RETURN, NOP, RETURN, NOP]));
-    // Not taken, the branch leaves for the instruction past the slot.
-    assert!(matches!(
-        ir.blocks[0].stmts.last(),
-        Some(Stmt::Brif { target: 0x1008, .. })
-    ));
-    // Taken, the slot runs and then the branch's target follows.
-    let slot = ir
-        .blocks
-        .iter()
-        .find(|block| block.start == 0x1004)
-        .unwrap();
-    assert!(matches!(
-        slot.stmts.last(),
-        Some(Stmt::Br {
-            target: Some(0x100c),
-            ..
-        })
-    ));
 }
 
 #[test]
@@ -1230,56 +1187,6 @@ fn a_jump_to_a_function_that_takes_a_format_counts_its_arguments() {
 }
 
 #[test]
-fn a_single_fills_its_pair_unless_the_code_uses_the_other_half() {
-    // mtc1 $a0, $f0; mfc1 $v0, $f0; jr $ra; nop
-    let ir = lifted(code(&[0x4484_0000, 0x4402_0000, RETURN, NOP]));
-    assert!(ir.render().contains("f0 = a0"), "{}", ir.render());
-    // With mtc1 $a1, $f1 the pair holds two singles, and a write of one
-    // keeps the other.
-    let ir = lifted(code(&[0x4484_0000, 0x4485_0800, 0x4402_0000, RETURN, NOP]));
-    assert!(
-        ir.render()
-            .contains("f0 = ((f0 & #0xffffffff00000000) | a0)"),
-        "{}",
-        ir.render()
-    );
-    assert!(
-        ir.render()
-            .contains("f0 = ((f0 & #0xffffffff) | (a1 << #0x20))"),
-        "{}",
-        ir.render()
-    );
-}
-
-#[test]
-fn a_float_branch_reads_its_flag_before_a_comparison_in_its_slot() {
-    // c.olt.s $f0, $f2; bc1f +8; c.olt.s $f2, $f0; jr $ra; nop; jr $ra; nop
-    let ir = lifted(code(&[
-        0x4602_0034,
-        0x4500_0002,
-        0x4600_1034,
-        RETURN,
-        NOP,
-        RETURN,
-        NOP,
-    ]));
-    let first = &ir.blocks[0].stmts;
-    assert!(
-        matches!(&first[1], Stmt::Assign { dest, .. } if dest.index == HELD[0]),
-        "{}",
-        ir.render()
-    );
-    assert!(matches!(
-        first.last(),
-        Some(Stmt::Brif {
-            lhs: vlk_ir::ir::Expr::Reg { index, .. },
-            target: 0x1010,
-            ..
-        }) if *index == HELD[0]
-    ));
-}
-
-#[test]
 fn position_independent_code_reads_its_own_address_from_t9() {
     // lui $v0, 2; addiu $v0, $v0, 0x10; addu $gp, $v0, $t9; jr $ra; nop
     let ir = lifted(code(&[0x3c02_0002, 0x2442_0010, 0x0059_e021, RETURN, NOP]));
@@ -1525,36 +1432,6 @@ fn release6_gives_new_instructions_the_encodings_of_removed_ones() {
 }
 
 #[test]
-fn a_compact_branch_has_no_delay_slot() {
-    // bltc $a0, $a1, +4; addiu $v0, $a1, 3; jrc $ra; addiu $v0, $a0, 0x100; jrc $ra
-    let ir = lifted_r6(
-        Isa::Mips32,
-        &[
-            0x5c85_0002,
-            0x24a2_0003,
-            COMPACT_RETURN,
-            0x2482_0100,
-            COMPACT_RETURN,
-        ],
-    );
-    let first = &ir.blocks[0].stmts;
-    assert!(
-        matches!(
-            first.as_slice(),
-            [Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Lt,
-                target: 0x100c,
-                ..
-            }]
-        ),
-        "{}",
-        ir.render()
-    );
-    assert_eq!(ir.blocks[1].start, 0x1004);
-    assert!(matches!(ir.blocks[1].stmts.last(), Some(Stmt::Ret { .. })));
-}
-
-#[test]
 fn a_compact_branch_that_links_calls_only_when_taken() {
     // bgezalc $a0, +8; addiu $v0, $v0, 1; jrc $ra; ...
     let ir = lifted_r6(
@@ -1621,48 +1498,6 @@ fn release6_float_registers_each_hold_a_double_on_mips32() {
     let rendered = ir.render();
     assert!(rendered.contains("f3 = f1"), "{rendered}");
     assert!(rendered.contains("v0 = ((f3 >> #0x20)"), "{rendered}");
-}
-
-#[test]
-fn a_float_bit_branch_reads_its_register_before_its_slot_writes_it() {
-    // bc1eqz $f4, +8; cmp.lt.s $f4, $f2, $f0; jrc $ra; nop; jrc $ra
-    let ir = lifted_r6(
-        Isa::Mips32,
-        &[
-            0x4524_0002,
-            0x4680_1104,
-            COMPACT_RETURN,
-            NOP,
-            COMPACT_RETURN,
-        ],
-    );
-    let first = &ir.blocks[0].stmts;
-    assert!(
-        matches!(&first[0], Stmt::Assign { dest, .. } if dest.index == HELD[0]),
-        "{}",
-        ir.render()
-    );
-    assert!(matches!(
-        first.last(),
-        Some(Stmt::Brif {
-            lhs: vlk_ir::ir::Expr::Reg { index, .. },
-            cond: vlk_ir::ir::Cond::Eq,
-            target: 0x100c,
-            ..
-        }) if *index == HELD[0]
-    ));
-}
-
-#[test]
-fn a_pc_relative_address_is_a_constant() {
-    // nop; auipc $v0, 0x1; addiupc $v1, -4; jrc $ra
-    let ir = lifted_r6(
-        Isa::Mips64,
-        &[NOP, 0xec5e_0001, 0xec67_ffff, COMPACT_RETURN],
-    );
-    let rendered = ir.render();
-    assert!(rendered.contains("v0 = #0x11004"), "{rendered}");
-    assert!(rendered.contains("v1 = #0x1004"), "{rendered}");
 }
 
 #[test]

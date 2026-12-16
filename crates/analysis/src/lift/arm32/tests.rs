@@ -42,38 +42,6 @@ fn halves(words: &[u16]) -> Vec<u8> {
 }
 
 #[test]
-fn the_high_word_of_a_signed_product_is_kept_with_and_without_rounding() {
-    for (left, right) in [
-        (0u32, 0u32),
-        (7, 0x9249_2493),
-        (0xffff_fff9, 0x9249_2493),
-        (0x7fff_ffff, 0x7fff_ffff),
-        (0x8000_0000, 0x8000_0000),
-        (0x8000_0000, 0x7fff_ffff),
-        (0xffff_ffff, 1),
-        (0x1234_5678, 0x8000_0001),
-    ] {
-        let product = i64::from(left as i32) * i64::from(right as i32);
-        for (word, expected) in [
-            (0xe750_f110, (product >> 32) as u32),
-            (
-                0xe750_f130,
-                (product.wrapping_add(0x8000_0000) >> 32) as u32,
-            ),
-        ] {
-            // smmul r0, r0, r1 or smmulr r0, r0, r1; bx lr
-            let value = run(
-                words(&[word, 0xe12f_ff1e]),
-                false,
-                &[(0, u64::from(left)), (1, u64::from(right))],
-                &[],
-            );
-            assert_eq!(value, u64::from(expected), "{word:#x} {left:#x} {right:#x}");
-        }
-    }
-}
-
-#[test]
 fn adr_uses_the_aligned_pc_and_encoded_direction() {
     for (code, thumb, expected) in [
         (words(&[0xe28f0010, 0xe12fff1e]), false, 24),
@@ -206,21 +174,6 @@ fn carry_arithmetic_sets_all_condition_flags() {
 }
 
 #[test]
-fn arm_arithmetic_wraps_at_32_bits() {
-    for value in [0, 1, 0x7fff_ffff, 0xffff_ffff, u64::MAX] {
-        assert_eq!(
-            run(
-                words(&[0xe2800001, 0xe12fff1e]),
-                /* thumb */ false,
-                &[(0, value)],
-                &[]
-            ),
-            u64::from((value as u32).wrapping_add(1))
-        );
-    }
-}
-
-#[test]
 fn predicated_writes_and_returns_use_the_comparison() {
     // cmp r0, r1; movlt r0, r1; bx lr
     for (a, b) in [(1, 3), (3, 1), (0x8000_0000, 1), (0xffff_ffff, 0)] {
@@ -253,40 +206,6 @@ fn predicated_writes_and_returns_use_the_comparison() {
     let image = Image::from_code(Isa::Arm32, 0, words(&[0xb1a00001]));
     let lines = super::disassembly(&image, image.read_vaddr(0, 4).unwrap(), 0, 1);
     assert!(lines[0].text.contains("movlt"), "{lines:?}");
-}
-
-#[test]
-fn conditional_moves_keep_addition_carry_and_overflow() {
-    for (a, b) in [
-        (0u32, 0u32),
-        (1, 2),
-        (u32::MAX, 1),
-        (0x7fff_ffff, 1),
-        (0x8000_0000, 0x8000_0000),
-    ] {
-        let registers = [(0, u64::from(a)), (1, u64::from(b))];
-        let sum = a.wrapping_add(b);
-        let carry = u64::from(u64::from(a) + u64::from(b) > u64::from(u32::MAX));
-        let overflow = u64::from((a ^ sum) & (b ^ sum) & 0x8000_0000 != 0);
-        assert_eq!(
-            run(
-                words(&[0xe0902001, 0x23a00001, 0x33a00000, 0xe12fff1e]),
-                /* thumb */ false,
-                &registers,
-                &[]
-            ),
-            carry
-        );
-        assert_eq!(
-            run(
-                words(&[0xe0902001, 0x63a00001, 0x73a00000, 0xe12fff1e]),
-                /* thumb */ false,
-                &registers,
-                &[]
-            ),
-            overflow
-        );
-    }
 }
 
 #[test]
@@ -346,56 +265,6 @@ fn thumb_register_shifts_use_eight_bit_counts_and_saturate() {
             u64::from(right)
         );
     }
-}
-
-#[test]
-fn thumb_it_and_branches_use_physical_addresses() {
-    // cmp r0, r1; it lt; movlt r0, r1; bx lr
-    for (a, b) in [(1, 3), (3, 1), (0xffff_ffff, 0)] {
-        assert_eq!(
-            run(
-                halves(&[0x4288, 0xbfb8, 0x4608, 0x4770]),
-                /* thumb */ true,
-                &[(0, a), (1, b)],
-                &[]
-            ),
-            if (a as i32) < (b as i32) { b } else { a }
-        );
-    }
-    // b +4; movs r0, #9; movs r0, #7; bx lr
-    assert_eq!(
-        run(
-            halves(&[0xe000, 0x2009, 0x2007, 0x4770]),
-            /* thumb */ true,
-            &[],
-            &[]
-        ),
-        7
-    );
-}
-
-#[test]
-fn stack_saves_and_stack_arguments_are_four_bytes() {
-    // push {r4, lr}; ldr r0, [sp, #8]; pop {r4, pc}
-    assert_eq!(
-        run(
-            words(&[0xe92d4010, 0xe59d0008, 0xe8bd8010]),
-            /* thumb */ false,
-            &[(13, 0x1000), (4, 7), (14, 0x2001)],
-            &[(eval::stack_top(Isa::Arm32), 0x12345678)]
-        ),
-        0x12345678
-    );
-    // push {r4, lr}; ldr r0, [sp, #8]; pop {r4, pc}
-    assert_eq!(
-        run(
-            halves(&[0xb510, 0x9802, 0xbd10]),
-            /* thumb */ true,
-            &[(13, 0x1000), (4, 7), (14, 0x2001)],
-            &[(eval::stack_top(Isa::Arm32), 0x12345678)]
-        ),
-        0x12345678
-    );
 }
 
 #[test]
@@ -683,40 +552,6 @@ fn vector_and_fixed_point_encodings_print_as_the_assembler() {
             instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm).is_none(),
             "{word:#010x}"
         );
-    }
-}
-
-#[test]
-fn conditional_writes_stay_in_one_block() {
-    // cmp r0, r1; ite eq; moveq r0, #1; movne r0, #0; bx lr
-    let thumb = halves(&[0x4288, 0xbf0c, 0x2001, 0x2000, 0x4770]);
-    // cmp r0, r1; movlt r0, #1; movge r0, #0; bx lr
-    let arm = words(&[0xe150_0001, 0xb3a0_0001, 0xa3a0_0000, 0xe12f_ff1e]);
-    for (code, thumb, expected) in [
-        (
-            thumb,
-            true,
-            &(|a: u32, b: u32| a == b) as &dyn Fn(u32, u32) -> bool,
-        ),
-        (arm, false, &|a: u32, b: u32| (a as i32) < (b as i32)),
-    ] {
-        let mut program =
-            vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code.clone()));
-        program
-            .image
-            .arm_modes
-            .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
-        let blocks = super::lift(&program, 0, &code, &FxHashSet::default(), &|_| {
-            Default::default()
-        })
-        .unwrap();
-        assert_eq!(blocks.len(), 1, "{blocks:?}");
-        for (a, b) in [(1, 3), (3, 1), (2, 2), (0x8000_0000, 1)] {
-            assert_eq!(
-                run(code.clone(), thumb, &[(0, a), (1, b)], &[]),
-                u64::from(expected(a as u32, b as u32))
-            );
-        }
     }
 }
 

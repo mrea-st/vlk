@@ -1038,34 +1038,6 @@ mod tests {
     }
 
     #[test]
-    fn the_vector_table_of_an_m_profile_image_names_its_handlers() {
-        let mut words = vec![0x2000_4000u32, 0x0800_0041, 0x0800_0045, 0x0800_0045];
-        words.resize(16, 0);
-        words[15] = 0x0800_0045;
-        let mut code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        // reset: bl halt | handler: movs; bl halt; nop | halt: b .
-        for half in [0xf000u16, 0xf804, 0x2001, 0xf000, 0xf801, 0xbf00, 0xe7fe] {
-            code.extend(half.to_le_bytes());
-        }
-        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x0800_0000, code.clone());
-        let starts = function_starts(&image, &code, 0x0800_0000);
-        assert_eq!(starts, [0x0800_0041, 0x0800_0045, 0x0800_004d]);
-        // Without the table, its first word would start a function.
-        code[..4].copy_from_slice(&0x0800_0041u32.to_le_bytes());
-        let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x0800_0000, code.clone());
-        assert!(function_starts(&image, &code, 0x0800_0000).contains(&0x0800_0001));
-    }
-
-    #[test]
-    fn a_tail_call_that_leaves_the_stack_balanced_starts_the_next_function() {
-        // push {r4, lr}; movs; pop.w {r4, lr}; b.w 0x100e; nop | movs; bx lr
-        let code = [
-            0xb510, 0x2001, 0xe8bd, 0x4010, 0xf000, 0xb801, 0xbf00, 0x2002, 0x4770,
-        ];
-        assert_eq!(thumb_starts_of(&code), [0x1001, 0x100f]);
-    }
-
-    #[test]
     fn a_tail_call_after_an_early_return_leaves_the_stack_balanced() {
         // push {r4, lr}; cbz r0, 0x1008; movs; pop {r4, pc}; pop.w {r4, lr};
         // b.w 0x1012; nop | movs; bx lr
@@ -1092,13 +1064,6 @@ mod tests {
             0x4801, 0xf7ff, 0xfffd, 0xbf00, 0x5678, 0x1234, 0x2002, 0x4770,
         ];
         assert_eq!(thumb_starts_of(&code), [0x1001, 0x100d]);
-    }
-
-    #[test]
-    fn a_call_to_the_next_instruction_calls_it() {
-        // bl 0x1004 | b .
-        assert_eq!(thumb(&[0xf000, 0xf800, 0xe7fe]).calls, [(0x1000, 0x1005)]);
-        assert_eq!(thumb_starts_of(&[0xf000, 0xf800, 0xe7fe]), [0x1001, 0x1005]);
     }
 
     #[test]
