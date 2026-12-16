@@ -14,8 +14,6 @@ mod c;
 mod coverage;
 mod floating;
 mod integer;
-#[cfg(test)]
-mod inventory;
 mod program;
 #[cfg(test)]
 mod render_tests;

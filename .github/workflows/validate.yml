@@ -91,6 +91,33 @@ jobs:
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL vlk-reference
           cargo test --release --test single_request -- --ignored
 
+  # Which functions each rule check reaches, measured on a coverage build; see
+  # docs/SMT_RULES.md. Coverage moves slowly, so only the weekly and manual runs.
+  rule-coverage:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/reference
+      - run: >
+          docker run --rm -v "$PWD:/work" -v "$HOME/.cargo/registry:/root/.cargo/registry"
+          -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL vlk-reference
+          uv run --no-project python -I tests/scripts/rule_coverage.py
+      - if: always()
+        run: cat target/rule-coverage/summary.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rule-coverage
+          path: |
+            target/rule-coverage/coverage.tsv
+            target/rule-coverage/summary.md
+          retention-days: 30
+
   shard:
     needs: build
     runs-on: ubuntu-24.04

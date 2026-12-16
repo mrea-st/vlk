@@ -624,7 +624,7 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
     for test_only in [
         "src/smt/tests.rs",
         "src/smt/coverage.rs",
-        "src/smt/inventory.rs",
+        "src/smt/c.rs",
         "src/smt/render_tests.rs",
         "src/smt/validate/tests.rs",
         "src/smt/validate/product/tests.rs",

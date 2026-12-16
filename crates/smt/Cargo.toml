@@ -25,7 +25,6 @@ vlk-render = { version = "0.3.0", path = "../render" }
 vlk-types = { version = "0.3.0", path = "../types" }
 
 [dev-dependencies]
-proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "3.0.9", features = ["full", "visit"] }
 vlk-eval = { path = "../eval" }
 

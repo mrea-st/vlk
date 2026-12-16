@@ -946,7 +946,6 @@ dependencies = [
 name = "vlk-smt"
 version = "0.3.0"
 dependencies = [
- "proc-macro2",
  "rustc-hash",
  "serde_json",
  "sha2",

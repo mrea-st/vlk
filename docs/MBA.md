@@ -40,5 +40,5 @@ The fixture source is `tests/cases/mba/expressions.c`.
 at `-O0` and `-O2`. `cargo test --release --test mba -- --test-threads 3`
 compiles printed C at both optimization levels and compares it with native source
 and independent unsigned formulas, including boundary inputs. The same test checks
-the CLI, JavaScript and MCP data. The [SMT inventory](SMT_RULES.md) records the
+the CLI, JavaScript and MCP data. The [SMT checks](SMT_RULES.md) describe the
 normalizer's symbolic checks and their limits.

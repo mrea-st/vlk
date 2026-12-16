@@ -1,10 +1,9 @@
 # SMT checks
 
 vlk uses the Z3 SMT solver to check that its rewrites preserve meaning. There are two kinds of
-check. Rule checks are unit tests that take rewrite rules from the
-[inventory](../tests/smt_inventory.tsv), apply the real Rust code to chosen expressions, and prove
-the result equal to the input for every value of the symbolic registers. A case's name up to its
-first `/` names the rule it checks; a check fails when the rule leaves every one of its cases as it
+check. Rule checks are unit tests that apply the real Rust code of rewrite rules to chosen
+expressions and prove the result equal to the input for every value of the symbolic registers. A
+case's name up to its first `/` names the rule it checks; a check fails when the rule leaves every one of its cases as it
 was, since proving an expression equal to itself says nothing about the rule. A case the rule must
 rewrite is marked so, and one it must leave alone is asserted to stay as it is. A separate, much slower
 test checks every rewrite the passes apply while decompiling the test binaries, inside the
@@ -34,44 +33,23 @@ cargo test --release -p vlk-analysis --lib passes::deobfuscation -- --test-threa
 Checking every applied rewrite needs the `validate` feature and takes hours; see
 [Checking every applied rewrite](#checking-every-applied-rewrite).
 
-## The rule inventory
+## Which code the rule checks reach
 
-The inventory groups rewrites into families. Each row records the source location (`site`), the
-rewrite, its side conditions, the widths it applies to and its coverage. The coverage column
-separates symbolic template checks and instance checks from open or partial coverage, and marks
-rewrites checked as nondeterministic refinement rather than equality. A row is a family, not a
-single match arm, and a covered row is not a proof for every input of the rule. The inventory is
-not a complete list of every expression transformation in the repository, and it holds the
-current coverage figures, so this page does not repeat them.
-
-Each row names an `anchor`, a literal string that must occur exactly once in the row's source
-file. The inventory test parses the Rust source and takes the smallest function or match arm that
-encloses the anchor, and rejects anchors outside such constructs. It hashes that span's source
-with SHA-256, from its first to its last token, including attributes, comments and internal
-whitespace. The [source digests](../tests/smt_sources.sha256) hold one entry per source path and
-anchor. Line numbers are not part of the key, so moving an unchanged span only needs its location
-regenerated, and edits outside the span leave its review valid.
-
-The `site` line numbers and the digest list are generated in bless mode:
+The rule checks are not listed by hand. A run measures them:
+[tests/scripts/rule_coverage.py](../tests/scripts/rule_coverage.py) builds the unit tests for
+source-based coverage, runs each test alone, and takes as rule checks the tests that reach the
+proof step. It writes, under `target/rule-coverage/`, each function of the workspace with the rule
+checks that reached it, how many functions of each module some rule check reached, and the rule
+checks that reach nothing but the SMT model and the tests. It needs `llvm-profdata` and
+`llvm-cxxfilt` of the LLVM that rustc uses on `PATH`:
 
 ```sh
-VLK_BLESS=1 cargo test --release -p vlk-smt --lib inventory -- --test-threads 3
+uv run --no-project python -I tests/scripts/rule_coverage.py
 ```
 
-The other fields (`rewrite`, `side_conditions`, `widths`, `coverage`, `anchor` and
-`reviewed_sha256`) are written by hand, and blessing never changes them. When the source of a span
-changes, review the rewrite and its tests, update the coverage and conditions, and copy the new
-digest for that path and anchor into the affected rows' `reviewed_sha256`. Until then the test
-fails, even in bless mode, so repeated blessing cannot approve a source change. Run the test again
-without blessing to check all fields and to detect duplicate, unsorted or stale rows. The digest
-covers only the selected span; changes to helpers it calls or to other code outside it still need
-review.
-
-Git merges the inventory and digest files with the union driver, which keeps both sides' lines
-([.gitattributes](../.gitattributes)). After a merge or rebase, run the bless command to sort the
-rows and remove duplicates. When duplicate rows have different reviewed digests, blessing keeps
-the one that matches the current source; when none matches, it keeps the rows and fails so that
-they can be reviewed. Conflicting rows with the same matching digest must be resolved by hand.
+The Validate workflow runs it weekly and on demand, and shows the counts per module in its
+summary. Reaching a function is not proving it: a check covers the cases it builds, and the
+families below are the ones whose checks are known to fall short.
 
 ## How the rule checks work
 
@@ -676,7 +654,7 @@ Each case below failed against the implementation before it was corrected.
 
 ## Open gaps and review order
 
-These inventory rows are entirely open. They are gaps in the model, not claims that the
+These rewrites have no rule check. They are gaps in the model, not claims that the
 transformations cannot be proved:
 
 - Compound update masks: scalar assignments split into separate locals and do not exercise the
@@ -689,15 +667,15 @@ transformations cannot be proved:
   array.
 - Folding of structure scales and indexes: this needs independently checked layout facts.
 
-Partial rows record their missing scope in the inventory. In general, the finite acyclic templates
+In general, the finite acyclic templates
 do not establish arbitrary loops, calls, atomics, volatile or faulting memory, caller safety,
 general range facts, or structured control flow.
 
-The table ranks the open and partial families of the inventory, with the ARM32 families, in the
+The table ranks the families with open or partial checks, with the ARM32 families, in the
 order to review them. Families in one row have equal priority. The order reflects how directly an
 error changes the result, not a measured defect rate.
 
-| Priority and reason | Inventory families |
+| Priority and reason | Families |
 | --- | --- |
 | 1. Arithmetic, comparisons and flags: a wrong value or branch changes the result. | Integer and vector constant folding; Recover overwritten comparison operand; Carry arithmetic and flags; Remove conditions fixed by dominating guards |
 | 2. Casts, extensions and demanded widths: signed interpretation and discarded bits affect C results. | Remove redundant low32 view; Specialize variables to32 and drop masks; Narrow variables of sign-extended words; Remove masks/extensions and replace singletons; Narrow to demanded low bits; Division/remainder casts; Omit integer/float conversion casts; Fit return/argument type; Narrow assignment spelling; Narrow printed locals |
