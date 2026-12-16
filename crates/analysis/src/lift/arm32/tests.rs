@@ -599,6 +599,124 @@ fn register_exchange_reaches_thumb_code_in_the_same_function() {
 }
 
 #[test]
+fn a_literal_load_into_the_pc_changes_mode_by_bit_zero() {
+    // A literal word at 4, then `movs r0, #7; bx lr` in Thumb or
+    // `mov r0, #7; bx lr` in ARM at 8.
+    let thumb_target = [0x4770_2007u32];
+    let arm_target = [0xe3a0_0007, 0xe12f_ff1e];
+    for (name, source, literal, target_thumb) in [
+        // ldr pc, [pc, #-4]
+        ("arm to thumb", words(&[0xe51f_f004]), 9u32, true),
+        ("arm to arm", words(&[0xe51f_f004]), 8, false),
+        // ldr.w pc, [pc, #0]
+        ("thumb to thumb", halves(&[0xf8df, 0xf000]), 9, true),
+        ("thumb to arm", halves(&[0xf8df, 0xf000]), 8, false),
+    ] {
+        let mut code = source.clone();
+        code.extend(literal.to_le_bytes());
+        code.extend(words(if target_thumb {
+            &thumb_target
+        } else {
+            &arm_target
+        }));
+        let size = code.len() as u64;
+        let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
+        let source_thumb = name.starts_with("thumb");
+        program.image.arm_modes.extend([
+            (
+                0,
+                if source_thumb {
+                    ArmMode::Thumb
+                } else {
+                    ArmMode::Arm
+                },
+            ),
+            (4, ArmMode::Data),
+            (
+                8,
+                if target_thumb {
+                    ArmMode::Thumb
+                } else {
+                    ArmMode::Arm
+                },
+            ),
+        ]);
+        program.image.literal_sections.push(4..8);
+        let bytes = program.image.read_vaddr(0, size).unwrap();
+        let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
+        ir.blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
+            Default::default()
+        })
+        .unwrap();
+        let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+        assert!(
+            !statements()
+                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. } | Stmt::BrIndirect { .. })),
+            "{name}: {}",
+            ir.render()
+        );
+        let setup = eval::Setup {
+            seed: 0,
+            convention: eval::Convention {
+                arguments: &[],
+                clobbered: &[],
+            },
+            registers: &[],
+            memory: &[],
+            step_limit: 20,
+        };
+        assert!(
+            matches!(
+                eval::run(&ir, &setup),
+                eval::Outcome::Return { value: 7, .. }
+            ),
+            "{name}: {}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
+fn a_load_into_the_pc_jumps_through_the_loaded_word() {
+    // ldr pc, [r1, #8]; ldr pc, [r1], #4; ldr pc, [pc, #-4] with a word
+    // naming Thumb code outside the function.
+    for (name, code, literal) in [
+        ("offset", words(&[0xe591_f008]), None),
+        ("post-indexed", words(&[0xe491_f004]), None),
+        ("literal", words(&[0xe51f_f004, 0x0000_1001]), Some(4..8)),
+    ] {
+        let size = code.len() as u64;
+        let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
+        program.image.arm_modes.insert(0, ArmMode::Arm);
+        program.image.literal_sections.extend(literal.clone());
+        let bytes = program.image.read_vaddr(0, size.min(4)).unwrap();
+        let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
+            Default::default()
+        })
+        .unwrap();
+        let statements: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
+        assert!(
+            !statements
+                .iter()
+                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+            "{name}: {statements:?}"
+        );
+        let Some(Stmt::BrIndirect { target, .. }) = statements.last() else {
+            panic!("{name}: {statements:?}");
+        };
+        assert_eq!(*target, Expr::reg(vlk_ir::ir::EXCHANGE, 64), "{name}");
+        if literal.is_some() {
+            assert!(
+                statements.iter().any(|stmt| matches!(stmt,
+                    Stmt::Assign { dest, value: Expr::Const(0x1001), .. }
+                        if dest.index == vlk_ir::ir::EXCHANGE)),
+                "{name}: {statements:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn mapping_symbols_skip_data_and_switch_instruction_sets() {
     let mut image = Image::from_code(Isa::Arm32, 0, words(&[0xea000000, 0xffff_ffff, 0x47702007]));
     image

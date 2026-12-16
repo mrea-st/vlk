@@ -104,7 +104,8 @@ pub(super) fn lift_in_mode(
             // A tail call cannot convey a changed non-argument register.
             if mode == super::execution::Mode::Analysis
                 && matches!(block.stmts.iter().rev().nth(1),
-                    Some(Stmt::Assign { dest, .. }) if dest.index > 3)
+                    Some(Stmt::Assign { dest, .. })
+                        if dest.index > 3 && dest.index != vlk_ir::ir::EXCHANGE)
             {
                 *block.stmts.last_mut().expect("indirect branch") = Stmt::unsupported(
                     "ARM PC load with writeback requires a proven internal target",
@@ -1161,8 +1162,8 @@ impl Lifter<'_> {
     }
 
     /// A load into the program counter: a return where it pops the stack, as
-    /// `ldr pc, [sp], #imm` does, and a jump through the loaded word where a
-    /// pre-indexed `ldr` writes its base back.
+    /// `ldr pc, [sp], #imm` does, and otherwise a jump through the loaded
+    /// word, which `LoadWritePC` takes to Thumb code when its bit 0 is set.
     fn load_program_counter(
         &mut self,
         instruction: &Instruction,
@@ -1184,28 +1185,23 @@ impl Lifter<'_> {
             });
             return Some(true);
         }
-        if matches!(
-            instruction.operands[1],
-            Operand::RegDerefPreindexOffset(..)
-                | Operand::RegDerefPreindexReg(..)
-                | Operand::RegDerefPreindexRegShift(..)
-        ) && let Some((base, value)) = back
-            && base != 15
-        {
-            let target = literal(self.image, &addr, 4, false).unwrap_or_else(|| Expr::Load {
-                addr: Box::new(addr),
-                width: 4,
-                signed: false,
-            });
-            self.assign_temp(target);
-            self.assign(base, value);
-            self.out.stmts.push(Stmt::BrIndirect {
-                target: Expr::reg(vlk_ir::ir::EXCHANGE, 64),
-                at: None,
-            });
-            return Some(true);
+        if matches!(back, Some((15, _))) {
+            return None;
         }
-        None
+        let target = literal(self.image, &addr, 4, false).unwrap_or_else(|| Expr::Load {
+            addr: Box::new(addr),
+            width: 4,
+            signed: false,
+        });
+        self.assign_temp(target);
+        if let Some((base, value)) = back {
+            self.assign(base, value);
+        }
+        self.out.stmts.push(Stmt::BrIndirect {
+            target: Expr::reg(vlk_ir::ir::EXCHANGE, 64),
+            at: None,
+        });
+        Some(true)
     }
 
     fn transfer_multiple(&mut self, instruction: &Instruction, pc: u64, next: u64) -> Option<bool> {
