@@ -583,7 +583,9 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
     for (block, entry) in ir.blocks.iter_mut().zip(changed_on_entry) {
         let mut changed = entry;
         for stmt in &mut block.stmts {
-            if !changed && holder != param {
+            // The entry variable's own assignment keeps reading the register.
+            let defines_holder = matches!(stmt, Stmt::Assign { dest, .. } if dest.index == holder && holder != param);
+            if !changed && holder != param && !defines_holder {
                 for expr in stmt.operands_mut() {
                     vlk_ir::ir::visit::rename_registers(expr, &entry_value);
                 }

@@ -284,9 +284,9 @@ compilers/float.gcc13.elf: 43 lines, 13 prelude lines, 5 variables, 3 casts, 0 r
 compilers/float.gcc14.elf: 43 lines, 13 prelude lines, 5 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/float.gcc15.elf: 43 lines, 13 prelude lines, 5 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/float.gcc16.elf: 43 lines, 13 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
-compilers/go_probe.go1.19: 49614 lines, 6271 prelude lines, 10281 variables, 9539 casts, 124 registers, 0 unsigned, 17 traps, 63 gotos, 79 indirect calls, 157 unknowns, 1718 nesting
-compilers/go_probe.go1.20: 48439 lines, 5955 prelude lines, 9900 variables, 7527 casts, 122 registers, 0 unsigned, 17 traps, 56 gotos, 82 indirect calls, 123 unknowns, 1748 nesting
-compilers/go_probe.go1.21: 50243 lines, 6234 prelude lines, 10477 variables, 8432 casts, 144 registers, 0 unsigned, 18 traps, 60 gotos, 89 indirect calls, 121 unknowns, 1810 nesting
+compilers/go_probe.go1.19: 49613 lines, 6271 prelude lines, 10280 variables, 9539 casts, 124 registers, 0 unsigned, 17 traps, 63 gotos, 79 indirect calls, 157 unknowns, 1718 nesting
+compilers/go_probe.go1.20: 48438 lines, 5955 prelude lines, 9899 variables, 7527 casts, 122 registers, 0 unsigned, 17 traps, 56 gotos, 82 indirect calls, 123 unknowns, 1748 nesting
+compilers/go_probe.go1.21: 50242 lines, 6234 prelude lines, 10476 variables, 8432 casts, 144 registers, 0 unsigned, 18 traps, 60 gotos, 89 indirect calls, 121 unknowns, 1810 nesting
 compilers/go_probe.go1.22: 53493 lines, 6606 prelude lines, 11286 variables, 8988 casts, 145 registers, 0 unsigned, 18 traps, 58 gotos, 87 indirect calls, 118 unknowns, 1880 nesting
 compilers/go_probe.go1.23: 59268 lines, 7241 prelude lines, 12713 variables, 10365 casts, 149 registers, 0 unsigned, 18 traps, 53 gotos, 121 indirect calls, 183 unknowns, 2140 nesting
 compilers/go_probe.go1.24: 60481 lines, 7603 prelude lines, 12979 variables, 10426 casts, 159 registers, 0 unsigned, 20 traps, 56 gotos, 127 indirect calls, 180 unknowns, 2182 nesting

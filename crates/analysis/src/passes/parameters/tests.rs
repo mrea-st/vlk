@@ -473,3 +473,72 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
         ir.render()
     );
 }
+
+#[test]
+fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
+    let isa = Isa::Arm32;
+    let sp = stack_pointer(isa);
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+    let copy = VARIABLE_BASE + 4;
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Store {
+                addr: slot.clone(),
+                value: Expr::reg(0, 32),
+                width: 4,
+                at: None,
+            },
+            Stmt::Assign {
+                dest: RegRef {
+                    index: copy,
+                    width: 32,
+                },
+                value: Expr::reg(0, 32),
+                at: None,
+            },
+            Stmt::Call {
+                at: None,
+                kind: vlk_types::types::CallKind::Invoke,
+                target: Some(0x100),
+                through: None,
+                convention: Convention::Aapcs32,
+                args: Some(Vec::new()),
+                floats_named: true,
+                outputs: Vec::new(),
+                clobbers: None,
+                via: None,
+            },
+            Stmt::Ret {
+                value: Expr::bin(
+                    BinOp::Add,
+                    Expr::Load {
+                        addr: Box::new(slot),
+                        width: 4,
+                        signed: false,
+                    },
+                    Expr::reg(copy, 32),
+                ),
+                at: None,
+            },
+        ],
+    );
+    ir.params.push(Param {
+        index: 0,
+        name: "value".into(),
+        ty: CType::int(4, false),
+    });
+    ir.value_types.insert(copy, CType::int(4, true));
+    fold_saved_parameters(&mut ir);
+    let candidate = integer_copy_candidate(&ir).unwrap_or(ir);
+    let Some(Stmt::Assign { dest, value, .. }) = candidate.blocks[0].stmts.first() else {
+        panic!("{}", candidate.render());
+    };
+    assert_eq!(value, &Expr::reg(0, 64), "{}", candidate.render());
+    assert_eq!(
+        parameter_variables(&candidate).get(&dest.index),
+        Some(&0),
+        "{}",
+        candidate.render()
+    );
+}
