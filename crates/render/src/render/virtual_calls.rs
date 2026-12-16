@@ -111,118 +111,20 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     })
 }
 
-/// Writes a table pointer loaded only for the indirect call right after it into the
-/// call's target, as `((uint64_t (*)())*(uint64_t *)(*p + 0x8))(p)`.
+/// Leaves the target of a call named by an API hash comment as it was found, and of
+/// a call printed as a method view, which needs the arguments.
 pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) {
-    // A call named by an API hash comment keeps the target it was found with, and a
-    // method view needs the arguments.
-    let mut indirect = FxHashSet::default();
-    for (block_index, block) in ir.blocks.iter().enumerate() {
-        for (position, call) in block.stmts.iter().enumerate() {
-            if let Stmt::Call {
-                target: None,
-                through: Some(through),
-                args,
-                ..
-            } = call
-                && (args.is_some() || method(call, symbols, ir).is_none())
-                && !symbols
+    vlk_analysis::passes::call_targets::inline_target_loads(ir, |ir, call| {
+        let Stmt::Call { through, args, .. } = call else {
+            return false;
+        };
+        (args.is_none() && method(call, symbols, ir).is_some())
+            || through.as_ref().is_some_and(|through| {
+                symbols
                     .api_hash_comments
                     .contains_key(&(ir.addr, through.clone()))
-            {
-                indirect.insert((block_index, position));
-            }
-        }
-    }
-    if indirect.is_empty() {
-        return;
-    }
-    let live_out = vlk_ir::ir::cfg::live_outs(ir, &vlk_ir::ir::cfg::live_in(ir));
-    for (block_index, block) in ir.blocks.iter_mut().enumerate() {
-        for position in (1..block.stmts.len()).rev() {
-            if !indirect.contains(&(block_index, position)) {
-                continue;
-            }
-            let Stmt::Assign { dest, value, .. } = &block.stmts[position - 1] else {
-                continue;
-            };
-            let overwritten = block.stmts[position]
-                .call_outputs()
-                .iter()
-                .any(|output| output.dest.index == dest.index && output.dest.width == 64);
-            if dest.width != 64
-                || !(overwritten
-                    || dead_after(
-                        &block.stmts[position + 1..],
-                        dest.index,
-                        &live_out[block_index],
-                    ))
-                || !matches!(value, Expr::Load { width: 8, .. })
-            {
-                continue;
-            }
-            let Stmt::Call {
-                through: Some(through),
-                ..
-            } = &block.stmts[position]
-            else {
-                continue;
-            };
-            let mut without_target = block.stmts[position].clone();
-            if let Stmt::Call { through, .. } = &mut without_target {
-                *through = None;
-            }
-            let arguments = vlk_ir::ir::visit::statement_reads(&without_target);
-            let register = Expr::reg(dest.index, 64);
-            let adjacent = match through {
-                value if *value == register => true,
-                Expr::Load { addr, width: 8, .. } => match addr.as_ref() {
-                    value if *value == register => true,
-                    Expr::Bin {
-                        op: BinOp::Add,
-                        lhs,
-                        rhs,
-                    } => **lhs == register && matches!(rhs.as_ref(), Expr::Const(_)),
-                    _ => false,
-                },
-                _ => false,
-            };
-            if !adjacent || arguments.contains(&dest.index) {
-                continue;
-            }
-            let replacement = vlk_ir::ir::visit::substitute_values(
-                through.clone(),
-                &[(dest.index, value.clone())],
-            );
-            if let Stmt::Call { through, .. } = &mut block.stmts[position] {
-                *through = Some(replacement);
-            }
-            block.stmts.remove(position - 1);
-        }
-    }
-}
-
-/// Whether no statement after the call reads `register` before one writes all of it,
-/// nor a later block when the block leaves it as it is.
-fn dead_after(stmts: &[Stmt], register: u16, live_out: &FxHashSet<u16>) -> bool {
-    let whole = |stmt: &Stmt| match stmt {
-        Stmt::Assign { dest, .. } => dest.index == register && dest.width == 64,
-        Stmt::Call { .. } => stmt
-            .call_outputs()
-            .iter()
-            .any(|output| output.dest.index == register && output.dest.width == 64),
-        _ => false,
-    };
-    for stmt in stmts {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        if reads.contains(&register) {
-            return false;
-        }
-        if writes.contains(&register) {
-            return whole(stmt);
-        }
-    }
-    !live_out.contains(&register)
+            })
+    });
 }
 
 #[derive(Default)]
@@ -448,119 +350,4 @@ fn signature<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use vlk_smt::smt::Proofs;
-
-    #[test]
-    fn virtual_target_substitution_smt() {
-        if !Proofs::available() {
-            return;
-        }
-        let mut proofs = Proofs::default();
-        for arch in ["x64", "a64"] {
-            let (program, before) = crate::render::tests::fixture_function(
-                &format!("cpp_virtual_{arch}.elf"),
-                "any_area",
-            );
-            let mut after = before.clone();
-            prepare(&mut after, &super::super::callee_names(&program));
-            assert_eq!(
-                after.blocks[0].stmts.len() + 1,
-                before.blocks[0].stmts.len()
-            );
-            let observe = |ir: &FunctionIr| {
-                let mut statements = Vec::new();
-                for stmt in &ir.blocks[0].stmts {
-                    match stmt {
-                        Stmt::Call {
-                            through: Some(through),
-                            ..
-                        } => {
-                            statements.push(Stmt::Ret {
-                                value: through.clone(),
-                                at: None,
-                            });
-                            break;
-                        }
-                        other => statements.push(other.clone()),
-                    }
-                }
-                statements
-            };
-            proofs.program(
-                format!("C++ vtable target {arch}"),
-                &observe(&before),
-                &observe(&after),
-            );
-        }
-        proofs.check();
-    }
-
-    #[test]
-    fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
-        use vlk_ir::ir::{RegRef, VARIABLE_BASE};
-        use vlk_types::types::{CallKind, Convention};
-
-        let slot = VARIABLE_BASE;
-        let object = Expr::reg(VARIABLE_BASE + 1, 64);
-        let table_entry = |offset| Expr::Load {
-            addr: Box::new(Expr::bin(
-                BinOp::Add,
-                Expr::Load {
-                    addr: Box::new(object.clone()),
-                    width: 8,
-                    signed: false,
-                },
-                Expr::Const(offset),
-            )),
-            width: 8,
-            signed: false,
-        };
-        let load = |offset| Stmt::Assign {
-            at: None,
-            dest: RegRef {
-                index: slot,
-                width: 64,
-            },
-            value: table_entry(offset),
-        };
-        let call = |args: Option<Vec<Expr>>| Stmt::Call {
-            at: None,
-            kind: CallKind::Invoke,
-            target: None,
-            through: Some(Expr::reg(slot, 64)),
-            convention: Convention::Aapcs64,
-            args,
-            floats_named: false,
-            outputs: Vec::new(),
-            clobbers: None,
-            via: None,
-        };
-        let ret = |value| Stmt::Ret { at: None, value };
-        // The slot register is loaded again for a second call, and the last
-        // value is returned, so only the first load moves.
-        let mut ir = FunctionIr::single_block(
-            vlk_base::target::Isa::AArch64,
-            vec![
-                load(8),
-                call(None),
-                load(0x10),
-                call(Some(vec![object.clone()])),
-                ret(Expr::reg(slot, 64)),
-            ],
-        );
-        prepare(&mut ir, &Symbols::default());
-        let stmts = &ir.blocks[0].stmts;
-        assert_eq!(stmts.len(), 4, "{stmts:?}");
-        assert!(
-            matches!(&stmts[0], Stmt::Call { through: Some(through), .. }
-            if *through == table_entry(8))
-        );
-        assert!(matches!(&stmts[1], Stmt::Assign { .. }));
-        assert!(
-            matches!(&stmts[2], Stmt::Call { through: Some(through), .. }
-            if *through == Expr::reg(slot, 64))
-        );
-    }
-}
+mod tests;

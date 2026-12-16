@@ -1,3 +1,4 @@
+pub mod call_targets;
 pub mod coalesce;
 pub mod copies;
 pub mod cse;

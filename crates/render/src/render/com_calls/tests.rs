@@ -1,0 +1,48 @@
+use vlk_ir::ir::{FunctionIr, Stmt};
+use vlk_smt::smt::Proofs;
+
+#[test]
+fn com_vtable_target_substitution_smt() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for arch in ["x86_64", "i686"] {
+        let (program, before) =
+            crate::render::tests::fixture_function(&format!("com_{arch}.dll"), "com_release");
+        let mut after = before.clone();
+        vlk_analysis::passes::call_targets::inline_com_tables(
+            &mut after,
+            super::super::callee_names(&program).target_format,
+        );
+        assert_eq!(
+            after.blocks[0].stmts.len() + 1,
+            before.blocks[0].stmts.len()
+        );
+        let observe = |ir: &FunctionIr| {
+            let mut statements = Vec::new();
+            for stmt in &ir.blocks[0].stmts {
+                match stmt {
+                    Stmt::Call {
+                        through: Some(through),
+                        ..
+                    } => {
+                        statements.push(Stmt::Ret {
+                            value: through.clone(),
+                            at: None,
+                        });
+                        break;
+                    }
+                    other => statements.push(other.clone()),
+                }
+            }
+            statements
+        };
+        proofs.program(
+            format!("COM vtable target {arch}"),
+            &observe(&before),
+            &observe(&after),
+        );
+    }
+    proofs.check();
+}
