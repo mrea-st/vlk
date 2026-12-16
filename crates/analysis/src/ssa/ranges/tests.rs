@@ -671,3 +671,59 @@ fn a_test_of_a_sign_extension_bounds_its_low_bits() {
     assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
     assert_eq!(ir.blocks[1].stmts[0], ret(Expr::reg(RDI, 32)));
 }
+
+/// A byte mask in a 64-bit sum compared with a 64-bit value goes where the
+/// value masked is a byte, and stays where it may be wider, as the sum may
+/// wrap: with `rsi` and `rdx` at 2^63, the mask of 256 decides the outcome.
+#[test]
+fn a_mask_in_a_compared_sum_goes_only_where_it_keeps_every_bit() {
+    const RSI: u16 = 6;
+    const RDX: u16 = 2;
+    const RCX: u16 = 1;
+    let sum = |operand: Expr| {
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(BinOp::Add, Expr::reg(RSI, 64), operand),
+            Expr::reg(RDX, 64),
+        )
+    };
+    let masked = || Expr::bin(BinOp::And, Expr::reg(RCX, 64), Expr::Const(0xff));
+    // if (rcx < limit) { if (rdi <= rsi + (rcx & 0xff) + rdx) return 1; } return 0;
+    let make = |limit: u64| {
+        function(vec![
+            vec![brif(Cond::Cc, Expr::reg(RCX, 64), Expr::Const(limit), 0x20)],
+            vec![ret(Expr::Const(0))],
+            vec![brif(Cond::Ls, Expr::reg(RDI, 64), sum(masked()), 0x40)],
+            vec![ret(Expr::Const(0))],
+            vec![ret(Expr::Const(1))],
+        ])
+    };
+    let mut ir = make(0x100);
+    assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
+    let Stmt::Brif { rhs, .. } = &ir.blocks[2].stmts[0] else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(*rhs, sum(Expr::reg(RCX, 64)), "{}", ir.render());
+    let mut ir = make(0x101);
+    assert_eq!(simplify(&mut ir).masks, 0, "{}", ir.render());
+
+    // At the wrap, the two sums differ only for a value the mask changes.
+    let half = 1u64 << 63;
+    let outcome = |operand: &Expr, rcx: u64| {
+        let registers = |index: u16| match index {
+            RSI | RDX => Some(half),
+            RCX => Some(rcx),
+            RDI => Some(1),
+            _ => None,
+        };
+        let value = evaluate(&sum(operand.clone()), &registers).expect("a value");
+        holds(Cond::Ls, 1, value, 64)
+    };
+    for rcx in [0, 1, 0xff] {
+        assert_eq!(outcome(&masked(), rcx), outcome(&Expr::reg(RCX, 64), rcx));
+    }
+    assert_ne!(
+        outcome(&masked(), 0x100),
+        outcome(&Expr::reg(RCX, 64), 0x100)
+    );
+}

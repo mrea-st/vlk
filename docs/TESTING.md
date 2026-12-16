@@ -275,6 +275,7 @@ Jump tables, PLT slots and value ranges:
 | `*_refines_soundly` (eleven harnesses) | Refining a fact by a condition keeps every member that satisfies it. |
 | `swapped_and_inverted_comparisons_agree` | Swapping operands or inverting a condition keeps the outcome. |
 | `constrained_reads_keep_every_member` | A constrained read keeps every value that meets the constraint. |
+| `a_mask_of_every_possible_bit_keeps_a_compared_sum` | A mask keeping every bit a fact allows is the value, and a 64-bit comparison of a sum, wrapping or not, holds without it as with it. |
 
 Products, quotients and high products have no harness, because the solver did not finish on
 64-bit multipliers and dividers. The test `every_operation_keeps_the_values_it_can_produce`

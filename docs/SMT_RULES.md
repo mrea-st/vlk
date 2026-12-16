@@ -269,7 +269,9 @@ a time, the application is checked as a whole:
   two sides that every edge preserves. Candidates come from where paired statements differ, from
   registers joined by copies, masks or renaming, from values kept within a mask, from the bits a
   partial write `r = (r & m) | x` keeps, which may agree where the written bits do not, and from
-  bounds that branches place on compared registers. On an edge with many candidates, a few states
+  bounds that branches place on compared registers. A masked value keeps within the low bits it
+  can set: a narrow load sets those it reads, and a register every write of which sets only some
+  low bits sets no others, so a byte masked to 32 bits keeps within a byte. On an edge with many candidates, a few states
   of the edge's premises are found first, with the first side's inputs guessed, and the candidates
   false in them are dropped; the solver keeps the premises between these states and is sent only
   the guesses. The rest are tested together and then in halves, and those not proved are dropped;

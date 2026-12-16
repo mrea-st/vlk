@@ -405,7 +405,10 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
     }
     // A register assigned under a mask, or from a narrow load, may keep
     // within the mask, as a range the equations can say: a register equal
-    // to one on the other side is equal to its masked value too.
+    // to one on the other side is equal to its masked value too. The mask
+    // is that of the bits the value can set, so a 32-bit mask of a register
+    // that holds a byte keeps it within a byte.
+    let bounds = bounds(application);
     let mut masks: BTreeMap<u16, u64> = BTreeMap::new();
     let texts = |blocks: &[Block]| -> BTreeSet<String> {
         blocks
@@ -425,22 +428,23 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             let Stmt::Assign { dest, value, .. } = stmt else {
                 return None;
             };
-            let mask = match value {
+            let masked = match value {
                 Expr::Bin {
                     op: vlk_ir::ir::BinOp::And,
                     rhs,
                     ..
-                } => match rhs.as_ref() {
-                    Expr::Const(mask) => *mask,
-                    _ => return None,
-                },
+                } => matches!(rhs.as_ref(), Expr::Const(_)),
                 Expr::Load {
                     width,
                     signed: false,
                     ..
-                } if *width < 8 => (1u64 << (8 * u32::from(*width))) - 1,
-                _ => return None,
+                } => *width < 8,
+                _ => false,
             };
+            if !masked {
+                return None;
+            }
+            let mask = settable(value, &bounds);
             // A 32-bit mask is on nearly every value of a 32-bit architecture: candidates for
             // it made whole-function queries too slow. Where addresses are 64-bit, a 32-bit
             // load gives one, and so does a mask only one side applies, as when a rewrite
@@ -663,6 +667,77 @@ pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u
     }
     for child in vlk_ir::ir::visit::children(expr) {
         register_widths(child, widths);
+    }
+}
+
+/// The low bits `expr` can set, given the low bits each register in
+/// `bounds` can hold.
+fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
+    use vlk_ir::ir::semantics::mask;
+    match expr {
+        Expr::Const(value) => mask(64 - value.leading_zeros()),
+        Expr::Reg { index, width } => {
+            mask(u32::from(*width)) & bounds.get(index).copied().unwrap_or(u64::MAX)
+        }
+        Expr::Load {
+            width,
+            signed: false,
+            ..
+        } => mask(8 * u32::from(*width)),
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::And,
+            lhs,
+            rhs,
+        } => settable(lhs, bounds) & settable(rhs, bounds),
+        _ => u64::MAX,
+    }
+}
+
+/// The low bits each register can hold, of those every write of which, on
+/// either side, sets only some of the low bits.
+pub(super) fn bounds(application: &Application) -> BTreeMap<u16, u64> {
+    let mut writes: Vec<(u16, Option<&Expr>)> = Vec::new();
+    for stmt in application
+        .before
+        .iter()
+        .chain(&application.after)
+        .flat_map(|block| &block.stmts)
+    {
+        match stmt {
+            Stmt::Assign { dest, value, .. } => {
+                writes.push((dest.index, (dest.width == 64).then_some(value)));
+            }
+            Stmt::Call { .. } => writes.extend(
+                stmt.call_clobbers()
+                    .into_iter()
+                    .chain(stmt.call_outputs().iter().map(|output| output.dest.index))
+                    .map(|register| (register, None)),
+            ),
+            Stmt::Machine { outputs, .. } => {
+                writes.extend(outputs.iter().map(|output| (output.index, None)));
+            }
+            _ => {}
+        }
+    }
+    // Each pass bounds a register by the bounds of the last, which only
+    // narrow, so the passes end.
+    let mut bounds = BTreeMap::new();
+    loop {
+        let mut next: BTreeMap<u16, u64> = BTreeMap::new();
+        let mut unbounded = BTreeSet::new();
+        for &(register, value) in &writes {
+            match value.map(|value| settable(value, &bounds)) {
+                Some(bits) if bits != u64::MAX => *next.entry(register).or_default() |= bits,
+                _ => {
+                    unbounded.insert(register);
+                }
+            }
+        }
+        next.retain(|register, _| !unbounded.contains(register));
+        if next == bounds {
+            return bounds;
+        }
+        bounds = next;
     }
 }
 

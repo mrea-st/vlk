@@ -331,3 +331,23 @@ fn constrained_reads_keep_every_member() {
         );
     }
 }
+
+/// A mask that keeps every bit a fact allows is the value it masks, so a
+/// comparison of a 64-bit sum holds without it as with it, also where the
+/// sum wraps.
+#[kani::proof]
+#[kani::unwind(3)]
+fn a_mask_of_every_possible_bit_keeps_a_compared_sum() {
+    let fact = any_fact();
+    let value = member(fact);
+    let kept: u64 = kani::any();
+    kani::assume(fact.possible() & !kept == 0);
+    assert_eq!(value & kept, value);
+    let (other, compared): (u64, u64) = kani::any();
+    let cond: Cond = kani::any();
+    assert_eq!(
+        holds(cond, compared, other.wrapping_add(value & kept), 64),
+        holds(cond, compared, other.wrapping_add(value), 64)
+    );
+    kani::cover!(other.checked_add(value).is_none(), "the sum wraps");
+}

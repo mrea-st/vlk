@@ -5664,3 +5664,107 @@ fn arguments_one_side_names_are_compared_with_the_registers_the_other_reads() {
     )];
     assert!(not_proved(&verdict(before, dropped)));
 }
+
+#[test]
+fn a_register_masked_wider_than_what_it_holds_keeps_within_what_it_holds() {
+    // A byte loaded and masked to 32 bits before a loop, in which it is
+    // masked to 32 bits again on one path and zero on the other: where the
+    // paths join, the rewrite drops a byte mask of it in a 64-bit sum
+    // compared with a 64-bit value. The sum may wrap, so the two agree only
+    // knowing the register holds a byte at the loop's head, which the 32-bit
+    // masks alone do not say.
+    let dropped = |loaded: u8| {
+        let load = |addr: u64, width: u8| Expr::Load {
+            addr: Box::new(Expr::Const(addr)),
+            width,
+            signed: false,
+        };
+        let word = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+        let blocks = |operand: Expr| {
+            vec![
+                block(0, vec![assign(1, word(load(0x4000, loaded)))]),
+                block(
+                    5,
+                    vec![Stmt::Brif {
+                        at: None,
+                        cond: Cond::Eq,
+                        lhs: load(0x5000, 8),
+                        rhs: Expr::Const(0),
+                        target: 20,
+                    }],
+                ),
+                block(10, vec![assign(2, word(r(1))), br(30)]),
+                block(20, vec![assign(2, Expr::Const(0)), br(30)]),
+                block(
+                    30,
+                    vec![
+                        Stmt::Brif {
+                            at: None,
+                            cond: Cond::Ls,
+                            lhs: r(5),
+                            rhs: raw_bin(BinOp::Add, operand, r(6)),
+                            target: 5,
+                        },
+                        ret(Expr::Const(0)),
+                    ],
+                ),
+            ]
+        };
+        let application = application(
+            blocks(raw_bin(BinOp::And, r(2), Expr::Const(0xff))),
+            blocks(r(2)),
+        );
+        let product = Product::new(&application).expect("a product");
+        let mut solver = Solver::start().expect("z3");
+        product
+            .equations(
+                &application,
+                &mut solver,
+                &[(Strategy::WordLevel, 50_000_000)],
+                false,
+            )
+            .failed
+            .is_none()
+    };
+    assert!(dropped(1));
+    assert!(!dropped(2));
+}
+
+#[test]
+fn bounds_hold_only_where_every_write_sets_low_bits() {
+    let load = |width: u8| Expr::Load {
+        addr: Box::new(Expr::Const(0x4000)),
+        width,
+        signed: false,
+    };
+    let before = vec![
+        block(
+            0,
+            vec![
+                assign(0, load(1)),
+                assign(201, load(1)),
+                assign(202, raw_bin(BinOp::And, r(201), Expr::Const(0xffff_ffff))),
+                assign(203, raw_bin(BinOp::And, r(209), Expr::Const(0x1f0))),
+                assign(204, Expr::Const(5)),
+                assign(204, load(2)),
+                assign(205, load(1)),
+                assign(205, r(209)),
+                assign(206, raw_bin(BinOp::And, r(205), Expr::Const(0xffff))),
+                assign(207, load(8)),
+                call(),
+            ],
+        ),
+        block(10, vec![ret(Expr::Const(0))]),
+    ];
+    let application = application(before.clone(), before);
+    let bounds = super::candidates::bounds(&application);
+    assert_eq!(bounds.get(&201), Some(&0xff));
+    assert_eq!(bounds.get(&202), Some(&0xff));
+    assert_eq!(bounds.get(&203), Some(&0x1ff));
+    assert_eq!(bounds.get(&204), Some(&0xffff));
+    assert_eq!(bounds.get(&205), None);
+    assert_eq!(bounds.get(&206), Some(&0xffff));
+    assert_eq!(bounds.get(&207), None);
+    // A register a call writes is bounded by no assignment elsewhere.
+    assert_eq!(bounds.get(&0), None);
+}
