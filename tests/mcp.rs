@@ -6,6 +6,11 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 fn exchange(requests: &[Value]) -> Vec<Value> {
+    let lines: Vec<String> = requests.iter().map(Value::to_string).collect();
+    exchange_lines(&lines)
+}
+
+fn exchange_lines(requests: &[impl AsRef<str>]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .arg("--mcp")
         .stdin(Stdio::piped())
@@ -15,7 +20,7 @@ fn exchange(requests: &[Value]) -> Vec<Value> {
         .expect("the MCP server starts");
     let mut stdin = child.stdin.take().expect("piped input");
     for request in requests {
-        writeln!(stdin, "{request}").expect("the request is written");
+        writeln!(stdin, "{}", request.as_ref()).expect("the request is written");
     }
     drop(stdin);
     let output = child.wait_with_output().expect("the MCP server exits");
@@ -41,6 +46,34 @@ fn text(response: &Value) -> &str {
     response["result"]["content"][0]["text"]
         .as_str()
         .expect("a text tool result")
+}
+
+/// JSON-RPC 2.0, sections 4.1 and 5.1: a notification gets no response,
+/// and an error response echoes the id, or is null when none was read.
+#[test]
+fn protocol_errors_have_their_json_rpc_codes_and_notifications_no_reply() {
+    let responses = exchange_lines(&[
+        "{\"jsonrpc\":\"2.0\",\"id\":",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"no/such/method"}"#,
+        r#"{"jsonrpc":"2.0","id":"two"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+    ]);
+    let expected = [
+        (Value::Null, Some(-32700)),
+        (json!(1), Some(-32601)),
+        (json!("two"), Some(-32600)),
+        (json!(3), None),
+    ];
+    assert_eq!(responses.len(), expected.len(), "{responses:?}");
+    for (response, (id, code)) in responses.iter().zip(expected) {
+        assert_eq!(response["jsonrpc"], "2.0", "{response}");
+        assert_eq!(response["id"], id, "{response}");
+        match code {
+            Some(code) => assert_eq!(response["error"]["code"], code, "{response}"),
+            None => assert_eq!(response["result"], json!({}), "{response}"),
+        }
+    }
 }
 
 #[test]
