@@ -677,3 +677,157 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
         assert_eq!(*value, expected.unwrap_or(read), "{}", ir.render());
     }
 }
+
+/// An atomic add of x6 at x2, or an atomic store there.
+fn atomic(op: vlk_ir::ir::AtomicOp) -> Stmt {
+    let observed = op != vlk_ir::ir::AtomicOp::Store;
+    Stmt::Machine {
+        at: None,
+        instruction: vlk_ir::ir::MachineInstruction::Atomic {
+            op,
+            width: 8,
+            ordering: vlk_ir::ir::Ordering::SeqCst,
+        },
+        inputs: vec![Expr::reg(2, 64), Expr::reg(6, 64)],
+        outputs: if observed {
+            vec![RegRef {
+                index: 8,
+                width: 64,
+            }]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn shared(width: u8) -> Expr {
+    Expr::Load {
+        addr: Box::new(Expr::reg(7, 64)),
+        width,
+        signed: false,
+    }
+}
+
+/// Another thread may change shared memory at an atomic, whatever address
+/// the atomic names; only the unescaped frame stays the function's own.
+#[test]
+fn a_stored_value_is_forwarded_past_an_atomic_only_in_the_private_frame() {
+    use vlk_ir::ir::AtomicOp::Add;
+    let frame = |barrier: Option<Stmt>| {
+        let mut stmts = vec![store(-8, Expr::reg(6, 64), 8)];
+        stmts.extend(barrier);
+        stmts.push(Stmt::Ret {
+            value: load(-8, 8),
+            at: None,
+        });
+        stmts
+    };
+    let pointer = |barrier: Option<Stmt>| {
+        let mut stmts = vec![Stmt::Store {
+            addr: Expr::reg(7, 64),
+            value: Expr::reg(6, 64),
+            width: 8,
+            at: None,
+        }];
+        stmts.extend(barrier);
+        stmts.push(Stmt::Ret {
+            value: shared(8),
+            at: None,
+        });
+        stmts
+    };
+    for (name, stmts, forwarded) in [
+        ("a pointer with no atomic between", pointer(None), true),
+        (
+            "a pointer across an atomic",
+            pointer(Some(atomic(Add))),
+            false,
+        ),
+        (
+            "a frame slot across an atomic",
+            frame(Some(atomic(Add))),
+            true,
+        ),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        forward_stored_values(&mut ir);
+        let returned = match ir.blocks[0].stmts.last() {
+            Some(Stmt::Ret { value, .. }) => value,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(
+            *returned == Expr::reg(6, 64),
+            forwarded,
+            "{name}: {}",
+            ir.render()
+        );
+    }
+}
+
+#[test]
+fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
+    use vlk_ir::ir::AtomicOp::{Add, Store};
+    let temporary = |value| Stmt::Assign {
+        dest: RegRef {
+            index: 0,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    // t = *p; [atomic;] t = t + 1; *p = t; return 0;
+    let update = |addr: Expr, barrier: Option<Stmt>| {
+        let mut stmts = vec![temporary(Expr::Load {
+            addr: Box::new(addr.clone()),
+            width: 8,
+            signed: false,
+        })];
+        stmts.extend(barrier);
+        stmts.extend([
+            temporary(Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
+            Stmt::Store {
+                addr,
+                value: Expr::reg(0, 64),
+                width: 8,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ]);
+        stmts
+    };
+    let pointer = || Expr::reg(7, 64);
+    let frame = || slot(-8);
+    for (name, stmts, fused) in [
+        (
+            "a pointer with no atomic between",
+            update(pointer(), None),
+            true,
+        ),
+        (
+            "a pointer across an atomic store",
+            update(pointer(), Some(atomic(Store))),
+            false,
+        ),
+        (
+            "a frame slot across an atomic store",
+            update(frame(), Some(atomic(Store))),
+            true,
+        ),
+        (
+            "a frame slot across an atomic that writes a register",
+            update(frame(), Some(atomic(Add))),
+            false,
+        ),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        fuse_load_op_store(&mut ir);
+        let left = ir.blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == 0));
+        assert_eq!(!left, fused, "{name}: {}", ir.render());
+    }
+}
