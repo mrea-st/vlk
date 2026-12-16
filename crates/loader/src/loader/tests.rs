@@ -77,3 +77,32 @@ fn a_branch_relocation_to_a_thumb_function_targets_its_first_instruction() {
     assert_eq!(callee % 2, 0);
     assert_eq!(image.relocations.get(&caller), Some(&callee));
 }
+
+#[test]
+fn fixed_data_holds_the_table_entries_fixed_before_the_image_runs() {
+    let mut table = vec![0; 4];
+    table.extend([
+        0x00, 0x40, 0x10, 0x00, 0x00, 0x40, 0x20, 0x00, 0x00, 0x40, 0x30, 0x00,
+    ]);
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, table);
+    image.sections[0].name = ".got".to_owned();
+    image.sections[0].executable = false;
+    image.imports.insert(0x1008, "imported".to_owned());
+    // The zero entry the loader may fill and the import slot are left out.
+    let fixed: Vec<(u64, Vec<u8>)> = image
+        .fixed_data()
+        .into_iter()
+        .map(|(start, bytes)| (start, bytes.to_vec()))
+        .collect();
+    assert_eq!(
+        fixed,
+        [
+            (0x1004, vec![0x00, 0x40, 0x10, 0x00]),
+            (0x100c, vec![0x00, 0x40, 0x30, 0x00])
+        ]
+    );
+    assert_eq!(image.fixed_table_entry(0x1004), Some(0x0010_4000));
+    // Elsewhere, a section of another name holds no such table.
+    image.sections[0].name = ".data".to_owned();
+    assert!(image.fixed_data().is_empty());
+}

@@ -337,18 +337,12 @@ fn applied(
 ) {
     let changed = format!("{:?}", before.blocks) != format!("{:?}", ir.blocks)
         || Meaning::of(&before) != Meaning::of(ir);
-    // This pass replaces loads from the image's table of addresses by
-    // what the image holds there, which the statements do not say.
-    if site == "lift::mips32::fold_fixed_entries" {
-        if changed {
-            STATE.lock().expect("validation state").applied += 1;
-            skip(site, "reads what the image's table holds".to_owned());
-        }
-        return;
-    }
     // Only a pass that replaces loads by the bytes they read needs them;
     // other checks stay as fast without.
-    let reads = if matches!(site, "analysis::fold_constant_data" | "lift::fold_literals") {
+    let reads = if matches!(
+        site,
+        "analysis::fold_constant_data" | "lift::fold_literals" | "lift::mips32::fold_fixed_entries"
+    ) {
         constant_reads(before.blocks.iter().chain(&ir.blocks))
     } else {
         BTreeMap::new()

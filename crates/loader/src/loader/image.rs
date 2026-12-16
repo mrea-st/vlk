@@ -347,12 +347,11 @@ impl Image {
     /// offset from a word its code holds, and 64-bit PowerPC code reads
     /// addresses from its TOC.
     pub fn fixed_table_entry(&self, address: u64) -> Option<u64> {
-        let table = |section: &Section| match self.isa {
-            Isa::PowerPc => matches!(section.name.as_str(), ".got" | ".got2") || section.executable,
-            Isa::PowerPc64 => matches!(section.name.as_str(), ".got" | ".toc"),
-            _ => self.isa.mips() && section.name == ".got",
-        };
-        if self.imports.contains_key(&address) || !self.section_at(address).is_some_and(table) {
+        if self.imports.contains_key(&address)
+            || !self
+                .section_at(address)
+                .is_some_and(|section| self.fixed_table(section))
+        {
             return None;
         }
         let bytes = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
@@ -360,6 +359,15 @@ impl Image {
             return None;
         };
         Some(self.value(bytes)).filter(|value| *value != 0)
+    }
+
+    /// Whether `section` holds a table whose entries [`Self::fixed_table_entry`] reads.
+    fn fixed_table(&self, section: &Section) -> bool {
+        match self.isa {
+            Isa::PowerPc => matches!(section.name.as_str(), ".got" | ".got2") || section.executable,
+            Isa::PowerPc64 => matches!(section.name.as_str(), ".got" | ".toc"),
+            _ => self.isa.mips() && section.name == ".got",
+        }
     }
 
     /// An image holding only little-endian `code`, mapped executable at
@@ -588,11 +596,29 @@ impl Image {
     }
 
     /// The bytes that hold the same values on every run, by start address:
-    /// the constant data less the import slots the loader fills, and the
-    /// literal sections less the words their dynamic relocations write.
+    /// the constant data less the import slots the loader fills, the
+    /// literal sections less the words their dynamic relocations write, and
+    /// the tables of fixed addresses less their import slots and the entries
+    /// that hold zero, as [`Self::fixed_table_entry`] reads them.
     pub fn fixed_data(&self) -> Vec<(u64, &[u8])> {
         let pointer = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
         let imports: std::collections::BTreeSet<u64> = self.imports.keys().copied().collect();
+        let tables: Vec<std::ops::Range<u64>> = self
+            .sections
+            .iter()
+            .filter(|section| self.fixed_table(section))
+            .map(|section| section.vaddr..section.vaddr + section.file_size.min(section.size))
+            .collect();
+        let unfixed: std::collections::BTreeSet<u64> = tables
+            .iter()
+            .flat_map(|table| table.clone().step_by(pointer as usize))
+            .filter(|&entry| {
+                imports.contains(&entry)
+                    || self
+                        .read_vaddr(entry, pointer)
+                        .is_some_and(|bytes| self.value(bytes) == 0)
+            })
+            .collect();
         let sections = self
             .constant_sections
             .iter()
@@ -601,7 +627,8 @@ impl Image {
                 self.literal_sections
                     .iter()
                     .map(|section| (section, &self.literal_relocations)),
-            );
+            )
+            .chain(tables.iter().map(|table| (table, &unfixed)));
         let mut ranges = Vec::new();
         for (section, written) in sections {
             let mut start = section.start;

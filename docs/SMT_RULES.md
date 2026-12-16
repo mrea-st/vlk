@@ -444,7 +444,10 @@ The whole-function check assumes the following:
   them as they are, so a load of a constant address among them reads them. Constant data is the
   file-backed read-only data no relocation, fixup or import binding writes, and, in a fixed-address
   32-bit ARM executable, the read-only code sections that hold literal pools, less the words their
-  dynamic relocations write: both hold the same bytes on every run. The concrete runs that rule out
+  dynamic relocations write: both hold the same bytes on every run. It is also the MIPS and PowerPC
+  tables of addresses fixed before the image runs, less their import slots and the entries that
+  hold zero, which the loader may fill: the passes that replace loads of their entries take them
+  as fixed, and the check takes the same bytes. The concrete runs that rule out
   invariant candidates before the solver is asked read memory the same way.
 - The stack pointer starts aligned as the function's calling convention promises, or to 16 bytes
   at an x86-64 ELF executable's entry point. Go's conventions and the system-call conventions
