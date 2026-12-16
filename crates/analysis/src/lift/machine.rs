@@ -183,6 +183,3 @@ pub(super) fn recover_operand(operand: &Expr, value: &Expr, index: u16, width: u
     (**lhs == *operand && !reads.contains(&index))
         .then(|| Expr::bin(inverse, Expr::reg(index, width), rhs.as_ref().clone()))
 }
-
-#[cfg(test)]
-mod tests;

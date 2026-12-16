@@ -36,16 +36,24 @@ fn setup(registers: &[(u16, u64)]) -> eval::Setup<'_> {
 
 #[test]
 fn direction_is_clear_at_entry_and_after_a_returning_call() {
-    for code in [
-        vec![0x48, 0xa5, 0xc3],
-        vec![0xfd, 0xe8, 0, 0, 0, 0, 0x48, 0xa5, 0xc3],
+    // movsq; ret, and std; call next; mov edi, 0x1000; movsq; ret: the
+    // callee clears the direction again, so both copies move rdi up.
+    for (name, code) in [
+        ("at entry", vec![0x48, 0xa5, 0xc3]),
+        (
+            "after a call",
+            vec![
+                0xfd, 0xe8, 0, 0, 0, 0, 0xbf, 0x00, 0x10, 0, 0, 0x48, 0xa5, 0xc3,
+            ],
+        ),
     ] {
-        let mut ir = lift(&code, Expr::reg(7, 64));
-        crate::passes::optimize(&mut ir, false);
-        let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-        assert!(!code.contains(" ? "), "{code}");
-        assert!(!code.contains("-0x8"), "{code}");
-        assert!(code.contains("+ 8") || code.contains("+ 0x8"), "{code}");
+        let ir = lift(&code, Expr::reg(7, 64));
+        let outcome = eval::run(&ir, &setup(&[(7, 0x1000), (6, 0x2000)]));
+        assert!(
+            matches!(outcome, Outcome::Return { value: 0x1008, .. }),
+            "{name}: {outcome:?}\n{}",
+            ir.render()
+        );
     }
 }
 

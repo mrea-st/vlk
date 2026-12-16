@@ -325,6 +325,18 @@ fn a_condition_tests_what_the_last_flag_writer_computed() {
             1,
         ),
         (
+            // cmp qword [rdi], 1; mov qword [rdi], 5; je: the compare read
+            // the word the store then replaced.
+            "cmp of memory, a store to it, then je",
+            Isa::X86_64,
+            x86(&[
+                0x48, 0x83, 0x3f, 0x01, 0x48, 0xc7, 0x07, 5, 0, 0, 0, 0x74, 0x06,
+            ]),
+            vec![(7, 0x100)],
+            vec![(0x100, 1)],
+            1,
+        ),
+        (
             // mov ecx, 9; cmp edi, esi; cmovl eax, ecx; cmovl eax, edx; ret:
             // both moves test the one compare.
             "two cmovl after one cmp",
@@ -424,18 +436,41 @@ fn address_override_uses_ecx_and_preserves_registers_for_zero_count() {
 
 #[test]
 fn flags_of_different_kinds_do_not_carry_into_a_join() {
-    // test edi, edi; je +2; cmp edi, esi; setl al; ret
+    // test edi, edi; je +2; cmp edi, esi; setl al; ret: setl reads the flags
+    // of test on one path and of cmp on the other.
     let code = vec![0x85, 0xff, 0x74, 0x02, 0x39, 0xf7, 0x0f, 0x9c, 0xc0, 0xc3];
     let len = code.len() as u64;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
-    let blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
-    assert!(
-        blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
-        "{blocks:?}"
-    );
+    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+    ir.blocks = lift(&program, 0, len, &FxHashSet::default()).expect("lifts");
+    for (edi, esi) in [
+        (0u64, 5u64),
+        (0, 0xffff_fffb),
+        (1, 2),
+        (2, 1),
+        (0xffff_ffff, 1),
+    ] {
+        let less = edi != 0 && (edi as u32 as i32) < (esi as u32 as i32);
+        let registers = [(0, 0), (7, edi), (6, esi)];
+        let setup = eval::Setup {
+            seed: 0,
+            convention: eval::Convention {
+                arguments: &[],
+                clobbered: &[],
+            },
+            registers: &registers,
+            memory: &[],
+            step_limit: 100,
+        };
+        // A lift that cannot tell which flags reach setl gives up on it.
+        match eval::run(&ir, &setup) {
+            eval::Outcome::Unknown(_) => {}
+            eval::Outcome::Return { value, .. } => {
+                assert_eq!(value & 0xff, u64::from(less), "{edi:#x}, {esi:#x}");
+            }
+            other => panic!("{other:?}\n{}", ir.render()),
+        }
+    }
 }
 
 /// Every SBFM, BFM and UBFM encoding at both sizes, against the Arm
@@ -677,20 +712,28 @@ fn a_32_bit_cmpxchg_loads_the_accumulator_only_on_a_mismatch() {
 #[test]
 fn a_store_of_the_zero_register_is_kept() {
     // str wzr, [sp, #8]; ret
-    let code = words(&[0xb9000bff, 0xd65f03c0]);
+    let code = words(&[0xb900_0bff, 0xd65f_03c0]);
     let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
-    let blocks = lift(&program, 0, 8, &FxHashSet::default()).expect("lifts");
-    assert!(
-        matches!(
-            blocks[0].stmts.first(),
-            Some(Stmt::Store {
-                value: Expr::Const(0),
-                width: 4,
-                ..
-            })
-        ),
-        "{:?}",
-        blocks[0]
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = lift(&program, 0, 8, &FxHashSet::default()).expect("lifts");
+    let slot = eval::stack_top(Isa::AArch64) + 8;
+    let setup = eval::Setup {
+        seed: 0,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers: &[],
+        memory: &[(slot, u64::MAX)],
+        step_limit: 100,
+    };
+    let (_, memory) = eval::state_after(&ir, &setup).expect("runs");
+    let bytes: Vec<u8> = (slot..slot + 8).map(|addr| memory[&addr]).collect();
+    assert_eq!(
+        bytes,
+        [0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff],
+        "{}",
+        ir.render()
     );
 }
 

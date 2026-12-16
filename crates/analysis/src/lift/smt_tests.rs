@@ -265,6 +265,14 @@ fn rotations_and_byte_reversals_are_equivalent() {
 #[test]
 fn recovered_operands_and_partial_register_writes_are_equivalent() {
     use vlk_ir::ir::{BinOp, FunctionIr, RegRef};
+    // `r0 = r0 + r0` does not give r0 back, nor does a product.
+    let a = Expr::reg(0, 64);
+    for written in [
+        Expr::bin(BinOp::Add, a.clone(), a.clone()),
+        Expr::bin(BinOp::Mul, a.clone(), Expr::Const(3)),
+    ] {
+        assert_eq!(recover_operand(&a, &written, 0, 64), None, "{written:?}");
+    }
     if !Proofs::available() {
         return;
     }
