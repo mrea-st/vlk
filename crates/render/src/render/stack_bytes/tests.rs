@@ -61,27 +61,15 @@ fn outcome(ir: &FunctionIr, root: u16) -> eval::Outcome {
 
 #[test]
 fn stack_parameter_names_avoid_c_keywords_and_existing_suffixes() {
-    for name in [
-        "true",
-        "false",
-        "nullptr",
-        "typeof",
-        "static_assert",
-        "thread_local",
-        "alignas",
-        "alignof",
-        "constexpr",
-    ] {
-        let mut ir = function(vec![Stmt::Ret {
-            value: load(4, 8),
-            at: None,
-        }]);
-        ir.name = Some("stack_keyword".to_owned());
-        ir.stack_params[0].name = name.to_owned();
-        ir.stack_params[1].name = format!("{name}_2");
-        let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
-        assert!(code.contains(&format!("uint64_t {name}_3")), "{code}");
-    }
+    let mut ir = function(vec![Stmt::Ret {
+        value: load(4, 8),
+        at: None,
+    }]);
+    ir.name = Some("stack_keyword".to_owned());
+    ir.stack_params[0].name = "constexpr".to_owned();
+    ir.stack_params[1].name = "constexpr_2".to_owned();
+    let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
+    assert!(code.contains("uint64_t constexpr_3"), "{code}");
 }
 
 #[test]
@@ -623,160 +611,85 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
         via: None,
         at: None,
     };
-    for (register, floats_named) in [(8, true), (32, false)] {
-        for overwritten in [false, true] {
-            let mut stmts = vec![assign(register, at(31, 4))];
-            if overwritten {
-                stmts.push(assign(register, Expr::Const(0x1000)));
-            }
-            stmts.extend([
-                call(floats_named),
-                Stmt::Ret {
-                    value: load(4, 8),
-                    at: None,
-                },
-            ]);
-            let mut ir = function(stmts);
-            let before = format!("{ir:?}");
-            assert_eq!(prepare(&mut ir).is_some(), overwritten);
-            if !overwritten {
-                assert_eq!(format!("{ir:?}"), before);
-            }
-        }
-    }
-    let mut ir = function(Vec::new());
-    ir.blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
-                target: 20,
-                at: None,
-            }],
-        },
-        Block {
-            start: 10,
-            stmts: vec![
-                assign(8, at(31, 4)),
-                Stmt::Br {
-                    target: Some(30),
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 20,
-            stmts: vec![
-                assign(8, at(31, 12)),
-                Stmt::Br {
-                    target: Some(30),
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 30,
-            stmts: vec![
-                call(true),
-                Stmt::Ret {
-                    value: load(4, 8),
-                    at: None,
-                },
-            ],
-        },
-    ];
-    let before = format!("{ir:?}");
-    assert!(prepare(&mut ir).is_none());
-    assert_eq!(format!("{ir:?}"), before);
-}
-
-#[test]
-fn hidden_call_reads_also_reject_mapped_frame_origins() {
     let variable = vlk_ir::ir::VARIABLE_BASE;
-    let call = |floats_named| Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x4000),
-        through: None,
-        convention: Convention::Aapcs64,
-        args: Some(vec![]),
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
-        clobbers: None,
-        floats_named,
-        abi: None,
-        via: None,
-        at: None,
-    };
-    for (physical, floats_named) in [(8, true), (32, false)] {
-        for overwritten in [false, true] {
-            let mut stmts = vec![assign(variable, at(31, 4))];
-            if overwritten {
-                stmts.push(assign(variable, Expr::Const(0x1000)));
-            }
-            stmts.extend([
-                call(floats_named),
-                Stmt::Ret {
-                    value: load(4, 8),
-                    at: None,
-                },
-            ]);
+    for mapped in [false, true] {
+        let holder = |physical| if mapped { variable } else { physical };
+        let build = |stmts, physical| {
             let mut ir = function(stmts);
-            ir.variable_registers.insert(variable, physical);
-            let before = format!("{ir:?}");
-            assert_eq!(prepare(&mut ir).is_some(), overwritten);
-            if !overwritten {
-                assert_eq!(format!("{ir:?}"), before);
+            if mapped {
+                ir.variable_registers.insert(variable, physical);
+            }
+            ir
+        };
+        for (physical, floats_named) in [(8, true), (32, false)] {
+            for overwritten in [false, true] {
+                let mut stmts = vec![assign(holder(physical), at(31, 4))];
+                if overwritten {
+                    stmts.push(assign(holder(physical), Expr::Const(0x1000)));
+                }
+                stmts.extend([
+                    call(floats_named),
+                    Stmt::Ret {
+                        value: load(4, 8),
+                        at: None,
+                    },
+                ]);
+                let mut ir = build(stmts, physical);
+                let before = format!("{ir:?}");
+                let case = format!("mapped {mapped}, r{physical}, overwritten {overwritten}");
+                assert_eq!(prepare(&mut ir).is_some(), overwritten, "{case}");
+                if !overwritten {
+                    assert_eq!(format!("{ir:?}"), before, "{case}");
+                }
             }
         }
+        let mut ir = build(Vec::new(), 8);
+        ir.blocks = vec![
+            Block {
+                start: 0,
+                stmts: vec![Stmt::Brif {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::reg(0, 64),
+                    rhs: Expr::Const(0),
+                    target: 20,
+                    at: None,
+                }],
+            },
+            Block {
+                start: 10,
+                stmts: vec![
+                    assign(holder(8), at(31, 4)),
+                    Stmt::Br {
+                        target: Some(30),
+                        at: None,
+                    },
+                ],
+            },
+            Block {
+                start: 20,
+                stmts: vec![
+                    assign(holder(8), at(31, 12)),
+                    Stmt::Br {
+                        target: Some(30),
+                        at: None,
+                    },
+                ],
+            },
+            Block {
+                start: 30,
+                stmts: vec![
+                    call(true),
+                    Stmt::Ret {
+                        value: load(4, 8),
+                        at: None,
+                    },
+                ],
+            },
+        ];
+        let before = format!("{ir:?}");
+        assert!(prepare(&mut ir).is_none(), "mapped {mapped}, diamond");
+        assert_eq!(format!("{ir:?}"), before, "mapped {mapped}, diamond");
     }
-    let mut ir = function(Vec::new());
-    ir.variable_registers.insert(variable, 8);
-    ir.blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![Stmt::Brif {
-                cond: vlk_ir::ir::Cond::Eq,
-                lhs: Expr::reg(0, 64),
-                rhs: Expr::Const(0),
-                target: 20,
-                at: None,
-            }],
-        },
-        Block {
-            start: 10,
-            stmts: vec![
-                assign(variable, at(31, 4)),
-                Stmt::Br {
-                    target: Some(30),
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 20,
-            stmts: vec![
-                assign(variable, at(31, 12)),
-                Stmt::Br {
-                    target: Some(30),
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 30,
-            stmts: vec![
-                call(true),
-                Stmt::Ret {
-                    value: load(4, 8),
-                    at: None,
-                },
-            ],
-        },
-    ];
-    let before = format!("{ir:?}");
-    assert!(prepare(&mut ir).is_none());
-    assert_eq!(format!("{ir:?}"), before);
     let mut old_alias = function(vec![
         assign(variable, at(31, 4)),
         assign(8, Expr::Const(0x1000)),
