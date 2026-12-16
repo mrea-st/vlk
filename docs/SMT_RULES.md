@@ -13,9 +13,9 @@ function where it happens.
 ## Running the checks
 
 Z3 must be on `PATH`; without it, the tests print a skip message and pass. The checks of printed C
-also need Clang and uv; their script, [tests/scripts/smt_c.py](../tests/scripts/smt_c.py), runs as
-`uv run --no-project tests/scripts/smt_c.py` and uses only the Python standard library. None of
-this is needed to run vlk.
+also need Clang, whose typed syntax tree [the C model](../crates/smt/src/smt/c.rs) reads. The
+model is written from the C standard and shares no code with the renderer. None of this is needed
+to run vlk.
 
 The rule checks are unit tests in the workspace crates, mostly `vlk-smt`, `vlk-analysis`,
 `vlk-render` and `vlk-eval`, so the unit suite runs them:
@@ -683,7 +683,7 @@ transformations cannot be proved:
   compound-update helper.
 - Frame-pointer replacement: the balanced-frame tests do not save and restore the frame pointer.
 - Floating mask removal and implicit integer and floating-point conversions in the renderer: the C
-  AST translator handles integer C only.
+  model handles integer C only.
 - Byte-pointer folding, named memory access, promotion of saved parameters, stack-array offsets and
   ABI object access: these need a model of C objects, bounds, aliasing and the ABI beyond the byte
   array.

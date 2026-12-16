@@ -181,11 +181,9 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
     if !Proofs::available() {
         return;
     }
-    for executable in ["uv", "clang"] {
-        if Command::new(executable).arg("--version").output().is_err() {
-            vlk_base::skip_test(format!("rendered C SMT proofs: {executable} unavailable"));
-            return;
-        }
+    if Command::new("clang").arg("--version").output().is_err() {
+        vlk_base::skip_test("rendered C SMT proofs: clang unavailable");
+        return;
     }
     let mut source = String::from("#include <stdint.h>\n");
     let mut originals = BTreeMap::new();
@@ -341,11 +339,9 @@ fn rendered_c_with_undefined_or_different_results_is_refuted() {
     if !Proofs::available() {
         return;
     }
-    for executable in ["uv", "clang"] {
-        if Command::new(executable).arg("--version").output().is_err() {
-            vlk_base::skip_test(format!("rendered C SMT proofs: {executable} unavailable"));
-            return;
-        }
+    if Command::new("clang").arg("--version").output().is_err() {
+        vlk_base::skip_test("rendered C SMT proofs: clang unavailable");
+        return;
     }
     let sum = Expr::SignExtend {
         value: Box::new(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64))),
@@ -383,8 +379,7 @@ fn prove_rendered(source: String, originals: BTreeMap<String, Value>) {
 }
 
 fn rendered_proofs(source: String, originals: BTreeMap<String, Value>) -> Proofs {
-    use std::io::Write;
-    let names: Vec<&String> = originals.keys().collect();
+    let names: Vec<&str> = originals.keys().map(String::as_str).collect();
     let first = names.first().expect("rendered corpus is nonempty");
     std::fs::write(
         format!(
@@ -394,44 +389,16 @@ fn rendered_proofs(source: String, originals: BTreeMap<String, Value>) -> Proofs
         &source,
     )
     .expect("save rendered C corpus");
-    let request = serde_json::json!({ "source": source, "names": names });
-    let mut child = Command::new("uv")
-        .args([
-            "run",
-            "--no-project",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/scripts/smt_c.py"),
-        ])
-        .env(
-            "UV_CACHE_DIR",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/uv-cache"),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start C AST translator");
-    let mut stdin = child.stdin.take().expect("piped translator stdin");
-    stdin
-        .write_all(request.to_string().as_bytes())
-        .expect("write C translation request");
-    drop(stdin);
-    let output = child.wait_with_output().expect("wait for C translator");
-    assert!(
-        output.status.success(),
-        "C AST translation failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let results: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("C translation JSON");
+    let meanings = super::c::meanings(&source, &names)
+        .unwrap_or_else(|error| panic!("the C model of the rendered C: {error}"));
     let mut proofs = Proofs::default();
-    for result in results.as_array().expect("C translation array") {
-        let name = result["name"].as_str().expect("function name");
-        let value = originals.get(name).expect("requested function");
+    for meaning in meanings {
+        let value = originals.get(&meaning.name).expect("requested function");
         proofs.rendered(
-            format!("rendered/{name}"),
+            format!("rendered/{}", meaning.name),
             value,
-            result["term"].as_str().expect("C SMT term"),
-            result["defined"].as_str().expect("C validity condition"),
+            &meaning.term,
+            &meaning.defined,
         );
     }
     proofs

@@ -9,6 +9,8 @@ use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation};
 #[cfg(test)]
 mod agreement_tests;
 #[cfg(test)]
+mod c;
+#[cfg(test)]
 mod coverage;
 mod floating;
 mod integer;
