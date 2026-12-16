@@ -2811,7 +2811,7 @@ fn readonly_floating_views_reject_written_and_call_clobbered_formals() {
             .collect();
         ir.ret_type = CType::Named("double".to_owned());
         let code = rendered(&ir);
-        assert!(code.contains("uint64_t v2 ="), "{code}");
+        assert!(code.contains("{ .value = a }).bits;"), "{code}");
         assert!(!code.contains(".value = a + b"), "{code}");
         assert!(!code.contains("v1 = a + b"), "{code}");
     }

@@ -237,6 +237,7 @@ pub(super) fn stack_locals_with_roles(
         local_floats: FxHashMap::default(),
         signed_locals: rustc_hash::FxHashSet::default(),
         wide_parameters: rustc_hash::FxHashSet::default(),
+        parameter_variables: FxHashMap::default(),
         symbols: &empty_symbols,
         globals: Default::default(),
         scaled_offsets: Default::default(),

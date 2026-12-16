@@ -351,16 +351,126 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
         ty: CType::int(4, false),
     });
     fold_saved_parameters(&mut ir);
+    // The call may change r0, so the reload reads a variable set from r0 on
+    // entry, and the call keeps the registers its convention lets it change.
     let [
-        Stmt::Call {
-            clobbers: Some(clobbers),
-            ..
+        Stmt::Assign {
+            dest, value: entry, ..
         },
+        Stmt::Call { clobbers: None, .. },
         Stmt::Ret { value, .. },
     ] = ir.blocks[0].stmts.as_slice()
     else {
         panic!("{}", ir.render());
     };
-    assert_eq!(value, &Expr::reg(0, 32), "{}", ir.render());
-    assert!(!clobbers.contains(0) && clobbers.contains(1));
+    assert!(
+        dest.index >= VARIABLE_BASE && dest.width == 64,
+        "{}",
+        ir.render()
+    );
+    assert_eq!(entry, &Expr::reg(0, 64), "{}", ir.render());
+    assert_eq!(value, &Expr::reg(dest.index, 32), "{}", ir.render());
+}
+
+#[test]
+fn a_parameter_no_call_changes_is_read_in_its_register() {
+    let isa = Isa::Arm32;
+    let sp = stack_pointer(isa);
+    let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const((-8i64) as u64));
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Store {
+                addr: slot.clone(),
+                value: Expr::reg(0, 32),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(slot),
+                    width: 4,
+                    signed: false,
+                },
+                at: None,
+            },
+        ],
+    );
+    ir.params.push(Param {
+        index: 0,
+        name: "value".into(),
+        ty: CType::int(4, false),
+    });
+    fold_saved_parameters(&mut ir);
+    assert_eq!(
+        ir.blocks[0].stmts,
+        [Stmt::Ret {
+            value: Expr::reg(0, 32),
+            at: None,
+        }]
+    );
+}
+
+#[test]
+fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
+    let isa = Isa::Arm32;
+    let copy = VARIABLE_BASE + 4;
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: copy,
+                    width: 32,
+                },
+                value: Expr::reg(0, 32),
+                at: None,
+            },
+            Stmt::Call {
+                at: None,
+                kind: vlk_types::types::CallKind::Invoke,
+                target: Some(0x100),
+                through: None,
+                convention: Convention::Aapcs32,
+                args: Some(Vec::new()),
+                floats_named: true,
+                outputs: Vec::new(),
+                clobbers: None,
+                via: None,
+            },
+            Stmt::Ret {
+                value: Expr::reg(copy, 32),
+                at: None,
+            },
+        ],
+    );
+    ir.params.push(Param {
+        index: 0,
+        name: "value".into(),
+        ty: CType::int(4, false),
+    });
+    // A copy of another type stays a variable of its own.
+    ir.value_types.insert(copy, CType::int(4, true));
+    fold_saved_parameters(&mut ir);
+    // The copy is taken before the call changes r0, from a variable that
+    // the call cannot change.
+    let [
+        Stmt::Assign {
+            dest, value: entry, ..
+        },
+        Stmt::Assign { value: copied, .. },
+        Stmt::Call { .. },
+        Stmt::Ret { .. },
+    ] = ir.blocks[0].stmts.as_slice()
+    else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(entry, &Expr::reg(0, 64), "{}", ir.render());
+    assert_eq!(copied, &Expr::reg(dest.index, 32), "{}", ir.render());
+    assert_eq!(
+        parameter_variables(&ir).get(&dest.index),
+        Some(&0),
+        "{}",
+        ir.render()
+    );
 }

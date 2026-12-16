@@ -445,6 +445,12 @@ fn render_with(
         float_entries,
     } = entry;
     let mut names = entry_names(ir, incoming, logical);
+    let parameter_variables = vlk_analysis::passes::parameters::parameter_variables(ir);
+    for (variable, parameter) in &parameter_variables {
+        if let Some(name) = names.get(parameter).copied() {
+            names.insert(*variable, name);
+        }
+    }
     let wide_parameters: rustc_hash::FxHashSet<u16> = ir
         .params
         .iter()
@@ -524,6 +530,23 @@ fn render_with(
     for group in &go_groups {
         for (index, name, _) in &group.fields {
             names.insert(*index, name);
+        }
+    }
+    // A field of a group is named as that field.
+    let fields: rustc_hash::FxHashSet<u16> = vector_groups
+        .iter()
+        .flat_map(|group| group.fields.iter().map(|(index, _)| *index))
+        .chain(
+            go_groups
+                .iter()
+                .flat_map(|group| group.fields.iter().map(|(index, _, _)| *index)),
+        )
+        .collect();
+    for (variable, parameter) in &parameter_variables {
+        if !fields.contains(variable)
+            && let Some(name) = names.get(parameter).copied()
+        {
+            names.insert(*variable, name);
         }
     }
     let mut declared_registers =
@@ -664,6 +687,7 @@ fn render_with(
         local_element_types: local_element_types(&locals.declarations),
         local_scaled: scaled_locals(&locals.declarations),
         wide_parameters,
+        parameter_variables,
         symbols,
         globals: {
             let mut globals = globals::Globals::new(symbols, shared_code, reserved);

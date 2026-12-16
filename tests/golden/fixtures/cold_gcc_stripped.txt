@@ -150,7 +150,7 @@ int32_t sub_1290(struct S1 *a0, int a1, int a2) {
         fputs((const char *)(local_1), stderr);
         abort();
     }
-    int64_t v16 = (uintptr_t)a0;
+    int64_t v18 = (uintptr_t)a0;
     struct S1 *v3 = a0;
     uint64_t v4 = (uint64_t)((int64_t)a1 * 0x3) << 3;
     const char *v5 = (const char *)((uint8_t *)a0 + v4);
@@ -161,16 +161,16 @@ int32_t sub_1290(struct S1 *a0, int a1, int a2) {
         ++v3;
     } while (v3 != v5);
     local_0 = a1;
-    uint32_t *v8 = (uint32_t *)((uint64_t)v16 + 8);
-    uint64_t v17 = (uintptr_t)(v8 + (int64_t)v4 / 4);
+    uint32_t *v8 = (uint32_t *)((uint64_t)v18 + 8);
+    uint64_t v19 = (uintptr_t)(v8 + (int64_t)v4 / 4);
     __snprintf_chk((char *)(local_1), 64, 2, 64, "missing key %d among %d", a2 & 0xffffffff, a1);
     fputs((const char *)(local_1), stderr);
     do {
         uint32_t v11 = v8[-1];
-        int64_t v18 = (uintptr_t)v8;
+        int64_t v20 = (uintptr_t)v8;
         v8 += 0x6;
-        __fprintf_chk(stderr, 2, "  %s=%d\n", v18, v11);
-    } while ((uintptr_t)v8 != v17);
+        __fprintf_chk(stderr, 2, "  %s=%d\n", v20, v11);
+    } while ((uintptr_t)v8 != v19);
     abort();
 }
 -- references

@@ -106,9 +106,9 @@ int state_step(struct state *s, int flush) {
     if (v2 == 0) {
         uint8_t v7 = (int32_t)s->lookahead == 0;
         if (v7 == 0) {
-            int64_t v16 = (uintptr_t)s;
+            int64_t v17 = (uintptr_t)s;
             uint8_t *v9 = (uint8_t *)(s->window + s->position);
-            state_tally((void *)v16, *v9);
+            state_tally((void *)v17, *v9);
             s->position += 1;
             s->lookahead += -1;
             s->bits = s->bits << 1 | s->level & 0x1;
@@ -137,10 +137,10 @@ int stream_run(struct stream *strm, int flush) {
     if (v3 != 0) {
         uint8_t v5 = local_1->f_0 == (uintptr_t)local_0;
         if (v5 != 0) {
-            int64_t v9 = (uintptr_t)local_1;
-            result = state_step(v9, flush);
-            uint64_t *v11 = (uint64_t *)local_0;
-            v11[3] += local_1->f_10;
+            int64_t v10 = (uintptr_t)local_1;
+            result = state_step(v10, flush);
+            uint64_t *v12 = (uint64_t *)local_0;
+            v12[3] += local_1->f_10;
             return result;
         }
     }

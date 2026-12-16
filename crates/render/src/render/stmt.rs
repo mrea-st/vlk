@@ -422,6 +422,11 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
         );
     }
     match stmt {
+        Stmt::Assign {
+            dest,
+            value: Expr::Reg { index, .. },
+            ..
+        } if ctx.parameter_variables.get(&dest.index) == Some(index) => String::new(),
         Stmt::Assign { dest, value, .. } => {
             // A destination whose readers only use the low 32 bits takes its
             // 32-bit register name.

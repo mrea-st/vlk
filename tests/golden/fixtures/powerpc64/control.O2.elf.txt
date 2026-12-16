@@ -201,7 +201,7 @@ int cleanup_on_error(int a, int b, int *out) {
 /* vlk pseudo-C: fallthrough @ 0x10010670 */
 /* ref: 0x100001c8 .rodata */
 int fallthrough(int x) {
-    if ((uint64_t)x <= 3) {
+    if ((uint32_t)x <= 3) {
         return g_100001c8[x & 0xffffffff];
     }
     return -1;

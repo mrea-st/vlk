@@ -501,9 +501,16 @@ pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols)
         infer_with_nodes(ir, symbols, &[])
     };
     let mut reserved = reserved(ir, symbols);
+    // A parameter's variable plays the parameter's role.
+    let variables = vlk_analysis::passes::parameters::parameter_variables(ir);
     for (position, param) in ir.params.iter_mut().enumerate() {
         if param.name == format!("a{position}")
-            && let Some(role) = roles.register(param.index)
+            && let Some(role) = roles.register(param.index).or_else(|| {
+                variables
+                    .iter()
+                    .find(|(_, parameter)| **parameter == param.index)
+                    .and_then(|(variable, _)| roles.register(*variable))
+            })
         {
             param.name = crate::render::vacant_name(role, &mut reserved);
         }

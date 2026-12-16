@@ -169,6 +169,7 @@ pub(super) fn groups(
             stack_group = Some(group);
         }
     }
+    let parameter_variables = vlk_analysis::passes::parameters::parameter_variables(ir);
     let mut used = FxHashSet::default();
     let mut groups = Vec::new();
     for (ty, args) in candidates {
@@ -209,7 +210,8 @@ pub(super) fn groups(
             stack_fields: Vec::new(),
         };
         for (index, (field, field_ty, _)) in indices.into_iter().zip(fields) {
-            if let Some(param) = ir.params.iter().find(|param| param.index == index) {
+            let parameter = parameter_variables.get(&index).copied().unwrap_or(index);
+            if let Some(param) = ir.params.iter().find(|param| param.index == parameter) {
                 group
                     .initial
                     .push(initializer(field, &field_ty, &param.name, &param.ty));

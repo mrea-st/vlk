@@ -70,6 +70,9 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) signed_locals: rustc_hash::FxHashSet<String>,
     /// Parameters wider than 32 bits: masking one is a real truncation.
     pub(in crate::render) wide_parameters: rustc_hash::FxHashSet<u16>,
+    /// The variables that are a parameter for its whole life, by variable:
+    /// their setting from the parameter's register is the parameter itself.
+    pub(in crate::render) parameter_variables: FxHashMap<u16, u16>,
     pub(in crate::render) symbols: &'a super::super::FunctionSymbols<'a>,
     pub(in crate::render) globals: crate::render::globals::Globals<'a>,
     /// Non-executable `(start, size)` ranges: a constant address inside one is a global.

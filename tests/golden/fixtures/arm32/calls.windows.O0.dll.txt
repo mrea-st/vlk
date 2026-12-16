@@ -51,8 +51,8 @@ int32_t apply_table(int32_t a0, int32_t a1) {
     uint64_t v2 = (uint64_t)(uint32_t)v1 * 0xaaaaaaab;
     uint32_t v4 = v2 >> 32;
     uint32_t v7 = v1 - (v4 >> 1) * 3;
-    int32_t v12 = *(uint32_t *)(0x10002000 + (v7 << 2));
-    return ((uint32_t (*)())(uint32_t)v12)((uint32_t)a1, (uint32_t)v12, v2 & 0xffffffff);
+    int32_t v13 = *(uint32_t *)(0x10002000 + (v7 << 2));
+    return ((uint32_t (*)())(uint32_t)v13)((uint32_t)a1, (uint32_t)v13, v2 & 0xffffffff);
 }
 -- references
 0x10002000 .rdata
@@ -75,8 +75,8 @@ int32_t factorial(int32_t a0) {
     }
     uint32_t v1 = a0;
     local_1 = v1;
-    uint32_t v4 = (uint32_t)(factorial(v1 - 1));
-    return v4 * local_1;
+    uint32_t v5 = (uint32_t)(factorial(v1 - 1));
+    return v5 * local_1;
 }
 
 == 0x100010d6 is_odd

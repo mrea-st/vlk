@@ -116,12 +116,12 @@ int state_step(struct state *s, int flush) {
         state_tally((void *)s, *v5);
         int64_t v8 = s->start;
         uint16_t v9 = s->level & 0x1 | (uint64_t)(int16_t)s->bits << 1;
-        uint64_t v12 = (int64_t)(int32_t)s->position + 1;
+        uint64_t v13 = (int64_t)(int32_t)s->position + 1;
         s->lookahead += -1;
-        s->position = v12;
+        s->position = v13;
         s->bits = v9;
         if (v8 < 0) {
-            s->start = v12 << 32 >> 32;
+            s->start = v13 << 32 >> 32;
         }
         result = s->valid;
     }

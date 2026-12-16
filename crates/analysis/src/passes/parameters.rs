@@ -20,6 +20,12 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
             fold_parameter_copies(ir, param, IntegerTypes::Exact);
         }
     });
+    super::checked("passes::parameters::keep_entry_values", ir, |ir| {
+        let params: Vec<u16> = ir.params.iter().map(|param| param.index).collect();
+        for param in params {
+            keep_entry_value(ir, param);
+        }
+    });
 }
 
 fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
@@ -516,37 +522,48 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
         }),
         _ => source_of(value).is_some_and(|source| aliases.contains(&source)),
     };
-    let renames: Vec<(u16, Expr)> = aliases
+    // A call may change the parameter's register, while the C parameter keeps
+    // its value. A copy read where that may have happened reads a variable set
+    // from the register on entry, which nothing else writes.
+    let changed_on_entry = changed_on_entry(ir, param);
+    let copy_read_after_change = ir
+        .blocks
+        .iter()
+        .zip(&changed_on_entry)
+        .any(|(block, entry)| {
+            let mut changed = *entry;
+            block.stmts.iter().any(|stmt| {
+                let read = changed
+                    && (vlk_ir::ir::visit::statement_reads(stmt)
+                        .iter()
+                        .any(|index| aliases.contains(&Source::Register(*index)))
+                        || stmt.operands().into_iter().any(|expr| holds(expr, &held)));
+                changed |= changes_register(stmt, param);
+                read
+            })
+        });
+    let holder = if copy_read_after_change {
+        let Some(holder) = entry_variable(ir, param) else {
+            return;
+        };
+        holder
+    } else {
+        param
+    };
+    // Each alias read reads the parameter at the read's width, and one that
+    // holds only a narrow parameter's 32 bits reads no more than them.
+    let renames: FxHashMap<u16, u8> = aliases
         .iter()
         .filter_map(|alias| match alias {
-            // One that holds only a narrow parameter's 32 bits reads them.
-            Source::Register(index) if narrow && !given_wide.contains(index) => {
-                Some((*index, Expr::reg(param, 32)))
-            }
-            Source::Register(index) => Some((*index, Expr::reg(param, 64))),
+            Source::Register(index) if narrow && !given_wide.contains(index) => Some((*index, 32)),
+            Source::Register(index) => Some((*index, 64)),
             Source::Slot(_) => None,
         })
         .collect();
-    for block in &mut ir.blocks {
-        // The parameter is one variable: a call only clobbering its register
-        // leaves it as it is, as a C call leaves a variable it is not given.
-        for stmt in &mut block.stmts {
-            if let Stmt::Call {
-                outputs,
-                clobbers,
-                convention,
-                ..
-            } = stmt
-                && !outputs.iter().any(|output| output.register == param)
-            {
-                let mut kept: vlk_types::types::Registers =
-                    convention.clobbered_by(*clobbers).into_iter().collect();
-                if kept.contains(param) {
-                    kept.remove(param);
-                    *clobbers = Some(kept);
-                }
-            }
-        }
+    // Where the register still holds the parameter, its reads read the
+    // variable too, so that the parameter has one name.
+    let entry_value = FxHashMap::from_iter([(param, holder)]);
+    for (block, entry) in ir.blocks.iter_mut().zip(changed_on_entry) {
         block.stmts.retain(|stmt| match stmt {
             Stmt::Assign { dest, .. } => {
                 dest.index != param && !aliases.contains(&Source::Register(dest.index))
@@ -556,10 +573,237 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             }
             _ => true,
         });
+        let mut changed = entry;
         for stmt in &mut block.stmts {
-            vlk_ir::ir::visit::replace_reads(stmt, &renames);
-            replace_loads(stmt, &held, param);
+            let changes = changes_register(stmt, param);
+            if !changed && holder != param {
+                for expr in stmt.operands_mut() {
+                    vlk_ir::ir::visit::rename_registers(expr, &entry_value);
+                }
+            }
+            changed |= changes;
+            for expr in stmt.operands_mut() {
+                read_as(expr, &renames, holder);
+            }
+            replace_loads(stmt, &held, holder);
         }
+    }
+    if holder != param {
+        set_on_entry(ir, holder, param);
+    }
+}
+
+/// A call or a write may change a parameter's register, while the C
+/// parameter keeps its value. A variable set from the register before any
+/// change and read where it may have happened reads it through a variable
+/// set from the register on entry, which nothing else writes.
+fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
+    if parameter_variables(ir).values().any(|held| *held == param) {
+        return;
+    }
+    let changed_on_entry = changed_on_entry(ir, param);
+    let mut copies: FxHashSet<u16> = FxHashSet::default();
+    for (block, entry) in ir.blocks.iter().zip(&changed_on_entry) {
+        let mut changed = *entry;
+        for stmt in &block.stmts {
+            if let Stmt::Assign { dest, value, .. } = stmt
+                && !changed
+                && dest.index >= VARIABLE_BASE
+                && holds(
+                    value,
+                    &|expr| matches!(expr, Expr::Reg { index, .. } if *index == param),
+                )
+            {
+                copies.insert(dest.index);
+            }
+            changed |= changes_register(stmt, param);
+        }
+    }
+    let copy_read_after_change = ir
+        .blocks
+        .iter()
+        .zip(&changed_on_entry)
+        .any(|(block, entry)| {
+            let mut changed = *entry;
+            block.stmts.iter().any(|stmt| {
+                let read = changed
+                    && vlk_ir::ir::visit::statement_reads(stmt)
+                        .iter()
+                        .any(|index| copies.contains(index));
+                changed |= changes_register(stmt, param);
+                read
+            })
+        });
+    if !copy_read_after_change {
+        return;
+    }
+    let Some(holder) = entry_variable(ir, param) else {
+        return;
+    };
+    let entry_value = FxHashMap::from_iter([(param, holder)]);
+    for (block, entry) in ir.blocks.iter_mut().zip(changed_on_entry) {
+        let mut changed = entry;
+        for stmt in &mut block.stmts {
+            if !changed {
+                for expr in stmt.operands_mut() {
+                    vlk_ir::ir::visit::rename_registers(expr, &entry_value);
+                }
+            }
+            changed |= changes_register(stmt, param);
+        }
+    }
+    set_on_entry(ir, holder, param);
+}
+
+fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
+    ir.variable_registers.insert(holder, param);
+    if let Some(ty) = ir
+        .params
+        .iter()
+        .find(|held| held.index == param)
+        .map(|held| held.ty.clone())
+    {
+        ir.value_types.insert(holder, ty);
+    }
+    ir.blocks[0].stmts.insert(
+        0,
+        Stmt::Assign {
+            dest: vlk_ir::ir::RegRef {
+                index: holder,
+                width: 64,
+            },
+            value: Expr::reg(param, 64),
+            at: None,
+        },
+    );
+}
+
+/// The variables that hold a parameter's value for its whole life, each with
+/// the parameter's register: one of the register, set from it in the entry
+/// block before any call or write of a parameter register, and written
+/// nowhere else. The C parameter is that variable.
+pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
+    let mut variables = FxHashMap::default();
+    let Some(entry) = ir.blocks.first() else {
+        return variables;
+    };
+    for stmt in &entry.stmts {
+        if let Stmt::Assign {
+            dest,
+            value: Expr::Reg { index, width: 64 },
+            ..
+        } = stmt
+            && dest.width == 64
+            && ir.variable_registers.get(&dest.index) == Some(index)
+            && ir.params.iter().any(|param| param.index == *index)
+            && ir
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest.index))
+                .count()
+                == 1
+        {
+            variables.insert(dest.index, *index);
+        } else if matches!(stmt, Stmt::Call { .. })
+            || ir
+                .params
+                .iter()
+                .any(|param| vlk_ir::ir::visit::statement_writes_register(stmt, param.index))
+        {
+            break;
+        }
+    }
+    variables
+}
+
+fn holds(expr: &Expr, held: &impl Fn(&Expr) -> bool) -> bool {
+    held(expr)
+        || vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| holds(child, held))
+}
+
+fn changes_register(stmt: &Stmt, register: u16) -> bool {
+    matches!(stmt, Stmt::Call { convention, clobbers, .. }
+        if convention.clobbered_by(*clobbers).contains(&register))
+        || stmt
+            .call_outputs()
+            .iter()
+            .any(|output| output.register == register)
+}
+
+/// For each block, whether a call before it on some path may have changed
+/// `register`.
+fn changed_on_entry(ir: &FunctionIr, register: u16) -> Vec<bool> {
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let mut changed_on_entry = vec![false; ir.blocks.len()];
+    let mut pending: Vec<usize> = (0..ir.blocks.len()).collect();
+    while let Some(block) = pending.pop() {
+        let changed = changed_on_entry[block]
+            || ir.blocks[block]
+                .stmts
+                .iter()
+                .any(|stmt| changes_register(stmt, register));
+        for &next in &successors[block] {
+            if changed && !changed_on_entry[next] {
+                changed_on_entry[next] = true;
+                pending.push(next);
+            }
+        }
+    }
+    changed_on_entry
+}
+
+/// A variable for an integer or pointer parameter's entry value, when the
+/// entry block runs once.
+fn entry_variable(ir: &FunctionIr, param: u16) -> Option<u16> {
+    let scalar = ir
+        .params
+        .iter()
+        .find(|held| held.index == param)
+        .is_some_and(|held| held.ty.is_pointer() || held.ty.integer().is_some());
+    let entered_once = ir
+        .blocks
+        .first()
+        .is_some_and(|entry| !vlk_ir::ir::cfg::predecessor_counts(ir).contains_key(&entry.start));
+    unused_variable(ir).filter(|_| scalar && entered_once)
+}
+
+/// A variable register above every register the function uses, or `None`
+/// when no index is left below the value registers.
+fn unused_variable(ir: &FunctionIr) -> Option<u16> {
+    let below_values = |register: &u16| *register < vlk_ir::ir::VALUE_BASE;
+    let mut used = ir
+        .params
+        .iter()
+        .map(|param| param.index)
+        .chain(ir.variable_registers.keys().copied())
+        .chain(ir.value_types.keys().copied())
+        .filter(below_values)
+        .max()
+        .unwrap_or(0);
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+        used = writes
+            .into_iter()
+            .chain(reads)
+            .filter(below_values)
+            .fold(used, u16::max);
+    }
+    let register = used.max(VARIABLE_BASE).checked_add(1)?;
+    (register < vlk_ir::ir::VALUE_BASE).then_some(register)
+}
+
+fn read_as(expr: &mut Expr, renames: &FxHashMap<u16, u8>, holder: u16) {
+    if let Expr::Reg { index, width } = expr
+        && let Some(widest) = renames.get(index)
+    {
+        *index = holder;
+        *width = (*width).min(*widest);
+    }
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        read_as(child, renames, holder);
     }
 }
 

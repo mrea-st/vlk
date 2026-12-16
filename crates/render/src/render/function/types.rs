@@ -63,6 +63,12 @@ pub(super) fn body_variable_types(
             .filter(|((addr, _), _)| *addr == ir.addr)
             .map(|((_, index), ty)| (*index, ty.clone())),
     );
+    // A parameter's variable is the parameter, of the parameter's type.
+    for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {
+        if let Some(param) = ir.params.iter().find(|param| param.index == parameter) {
+            variable_types.insert(variable, param.ty.clone());
+        }
+    }
     if let Some(incoming) = incoming {
         variable_types.remove(&incoming.register);
     }
@@ -460,6 +466,11 @@ pub(super) fn declared_types(
     }
     for param in &ir.params {
         types.extend(declared(&param.ty, true).map(|declared| (param.index, declared)));
+    }
+    for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {
+        if let Some(declared) = types.get(&parameter).copied() {
+            types.insert(variable, declared);
+        }
     }
     types
 }

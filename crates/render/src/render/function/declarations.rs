@@ -226,7 +226,9 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
         ..
     } = input;
     for (index, ty) in variable_types {
-        if ir.params.iter().any(|param| param.index == *index) {
+        if ir.params.iter().any(|param| param.index == *index)
+            || ctx.parameter_variables.contains_key(index)
+        {
             continue;
         }
         if vector_groups

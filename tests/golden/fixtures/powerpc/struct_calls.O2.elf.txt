@@ -74,17 +74,17 @@ int state_step(struct state *s, int flush) {
     int32_t v6 = *(uint8_t *)(*(uint32_t *)((v1 + 4) & 0xffffffff) + *(uint32_t *)((v1 + 20) & 0xffffffff));
     state_tally((void *)v1, v6);
     uint32_t v7 = *(uint32_t *)((v1 + 20) & 0xffffffff);
-    uint16_t v11 = *(uint16_t *)((v1 + 88) & 0xffffffff) << 1 | *(uint32_t *)((v1 + 12) & 0xffffffff) & 0x1;
+    uint16_t v12 = *(uint16_t *)((v1 + 88) & 0xffffffff) << 1 | *(uint32_t *)((v1 + 12) & 0xffffffff) & 0x1;
     int32_t v9 = *(uint32_t *)((v1 + 96) & 0xffffffff);
     *(uint32_t *)((v1 + 16) & 0xffffffff) = *(uint32_t *)((v1 + 16) & 0xffffffff) - 1;
-    int32_t v12 = v7 + 1;
-    *(uint32_t *)((v1 + 20) & 0xffffffff) = v12;
-    *(uint16_t *)((v1 + 88) & 0xffffffff) = v11;
+    int32_t v13 = v7 + 1;
+    *(uint32_t *)((v1 + 20) & 0xffffffff) = v13;
+    *(uint16_t *)((v1 + 88) & 0xffffffff) = v12;
     if (v9 < 0) {
-        *(uint32_t *)((v1 + 96) & 0xffffffff) = v12;
+        *(uint32_t *)((v1 + 96) & 0xffffffff) = v13;
     }
-    int32_t v13 = *(uint32_t *)((v1 + 92) & 0xffffffff);
-    return v13;
+    int32_t v14 = *(uint32_t *)((v1 + 92) & 0xffffffff);
+    return v14;
 }
 
 == 0x10010278 stream_run
@@ -103,7 +103,7 @@ int stream_run(struct stream *strm, int flush) {
     if (v5 == 0) {
         return -2;
     }
-    int32_t v7 = (uint32_t)(state_step(v2, (uint32_t)flush));
+    int32_t v8 = (uint32_t)(state_step(v2, (uint32_t)flush));
     *(uint32_t *)((v1 + 12) & 0xffffffff) = *(uint32_t *)((v1 + 12) & 0xffffffff) + *(uint32_t *)((v2 + 8) & 0xffffffff);
-    return v7;
+    return v8;
 }
