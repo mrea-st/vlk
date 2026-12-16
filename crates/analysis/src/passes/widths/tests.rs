@@ -4,8 +4,11 @@ use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, Stmt, VARIABLE_BASE};
 use vlk_types::types::Convention;
 
 fn two_outputs() -> Stmt {
-    let mut outputs =
-        vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, Some([0, 1].into_iter().collect()));
+    let mut outputs = vlk_ir::ir::fallback_call_outputs(
+        Convention::Aapcs64,
+        vlk_base::target::Isa::AArch64,
+        Some([0, 1].into_iter().collect()),
+    );
     for (index, output) in outputs.iter_mut().enumerate() {
         output.dest.index = VARIABLE_BASE + index as u16;
     }

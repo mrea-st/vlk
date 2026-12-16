@@ -156,7 +156,7 @@ pub(super) fn tail_calls_through_pointers(
             args: None,
             floats_named: false,
             clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
+            outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
             via: None,
             at,
         });

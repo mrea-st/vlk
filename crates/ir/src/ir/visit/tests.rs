@@ -12,7 +12,15 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         convention,
         args: Some(Vec::new()),
         floats_named: false,
-        outputs: crate::ir::fallback_call_outputs(convention, None),
+        outputs: crate::ir::fallback_call_outputs(
+            convention,
+            if convention == vlk_types::types::Convention::Aapcs64 {
+                vlk_base::target::Isa::AArch64
+            } else {
+                vlk_base::target::Isa::X86_64
+            },
+            None,
+        ),
         clobbers,
         via: None,
         at: None,

@@ -981,7 +981,11 @@ impl<'a> Lifter<'a> {
                     // The kernel reads no floating-point register.
                     floats_named: true,
                     clobbers: None,
-                    outputs: vlk_ir::ir::fallback_call_outputs(Convention::SyscallRiscv, None),
+                    outputs: vlk_ir::ir::fallback_call_outputs(
+                        Convention::SyscallRiscv,
+                        self.image.isa,
+                        None,
+                    ),
                     via: None,
                     at: None,
                 });

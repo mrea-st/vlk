@@ -294,7 +294,11 @@ fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
         convention: Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, clobbers),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            clobbers,
+        ),
         clobbers,
         via: None,
         at: None,

@@ -475,6 +475,17 @@ pub fn word_registers(isa: Isa) -> std::ops::RangeInclusive<u16> {
     }
 }
 
+/// The bits of `register` that the IR holds: 32 for the general registers
+/// of a 32-bit instruction set, 64 for the rest, float registers included.
+#[must_use]
+pub fn register_bits(isa: Isa, register: u16) -> u8 {
+    if narrow_registers(isa).contains(&register) || word_registers(isa).contains(&register) {
+        32
+    } else {
+        64
+    }
+}
+
 /// The stack pointer and the register a compiler sets up as the frame
 /// pointer, which the stack analysis follows at full width where the other
 /// registers are word registers.

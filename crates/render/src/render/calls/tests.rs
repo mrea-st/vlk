@@ -81,7 +81,11 @@ fn call(target: u64, args: Vec<Expr>) -> Stmt {
         convention: Convention::SysV,
         args: Some(args),
         floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,

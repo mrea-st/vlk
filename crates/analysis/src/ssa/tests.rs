@@ -475,7 +475,11 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         convention: vlk_types::types::Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,
@@ -1009,6 +1013,7 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
                 floats_named: false,
                 outputs: vlk_ir::ir::fallback_call_outputs(
                     vlk_types::types::Convention::SysV,
+                    vlk_base::target::Isa::X86_64,
                     clobbers,
                 ),
                 clobbers,
@@ -1153,7 +1158,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
         args: Some(Vec::new()),
         floats_named: false,
         clobbers: None,
-        outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
         via: None,
         at: None,
     };
@@ -1457,6 +1462,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
                     clobbers: None,
                     outputs: vlk_ir::ir::fallback_call_outputs(
                         vlk_types::types::Convention::SysV,
+                        vlk_base::target::Isa::X86_64,
                         None,
                     ),
                     via: None,

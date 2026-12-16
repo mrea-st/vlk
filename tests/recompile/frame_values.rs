@@ -153,7 +153,7 @@ fn call() -> Stmt {
         convention: Convention::SysV,
         args: None,
         floats_named: false,
-        outputs: vlk::ir::fallback_call_outputs(Convention::SysV, None),
+        outputs: vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
         clobbers: None,
         via: None,
         at: None,

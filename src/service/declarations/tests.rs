@@ -32,7 +32,7 @@ fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
         convention,
         args: Some(args),
         floats_named: false,
-        outputs: crate::ir::fallback_call_outputs(convention, None),
+        outputs: crate::ir::fallback_call_outputs(convention, isa, None),
         clobbers: None,
         via: None,
         at: None,
@@ -819,7 +819,7 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
     } = &mut call
     {
         *convention = crate::types::Convention::Win64;
-        *outputs = crate::ir::fallback_call_outputs(*convention, None);
+        *outputs = crate::ir::fallback_call_outputs(*convention, Isa::X86_64, None);
     }
     let mut caller = analysis(
         Isa::X86_64,

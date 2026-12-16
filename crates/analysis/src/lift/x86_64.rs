@@ -852,6 +852,7 @@ fn lift_instruction(
                     } else {
                         vlk_types::types::Convention::SyscallX86
                     },
+                    vlk_base::target::Isa::X86_64,
                     None,
                 ),
                 via: None,

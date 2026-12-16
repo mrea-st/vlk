@@ -320,7 +320,11 @@ fn protected_call() -> Stmt {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,

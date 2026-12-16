@@ -911,7 +911,7 @@ impl<'a> Lifter<'a> {
                     args: None,
                     floats_named: true,
                     clobbers: None,
-                    outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
+                    outputs: vlk_ir::ir::fallback_call_outputs(convention, self.image.isa, None),
                     via: None,
                     at: None,
                 });

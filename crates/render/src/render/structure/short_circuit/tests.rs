@@ -64,6 +64,7 @@ fn call(target: u64) -> Node {
         floats_named: true,
         outputs: vlk_ir::ir::fallback_call_outputs(
             vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
             Some(Registers::default()),
         ),
         clobbers: Some(Registers::default()),

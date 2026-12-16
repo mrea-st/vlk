@@ -257,6 +257,7 @@ fn sparse_dispatch_preserves_all_head_effects() {
             floats_named: false,
             outputs: vlk_ir::ir::fallback_call_outputs(
                 vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
                 Some(vlk_types::types::Registers::default()),
             ),
             clobbers: Some(vlk_types::types::Registers::default()),
@@ -375,7 +376,11 @@ fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
             convention: vlk_types::types::Convention::Aapcs64,
             args: Some(Vec::new()),
             floats_named: false,
-            outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                vlk_types::types::Convention::Aapcs64,
+                vlk_base::target::Isa::AArch64,
+                None,
+            ),
             clobbers: None,
             via: None,
             at: None,

@@ -706,7 +706,11 @@ mod tests {
             convention: Convention::SysV,
             args: Some(args),
             floats_named: false,
-            outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
             clobbers: None,
             via: None,
             at: None,

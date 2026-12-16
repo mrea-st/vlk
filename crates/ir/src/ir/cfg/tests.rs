@@ -195,7 +195,11 @@ fn call() -> Stmt {
         convention: Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: crate::ir::fallback_call_outputs(Convention::Aapcs64, None),
+        outputs: crate::ir::fallback_call_outputs(
+            Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,

@@ -357,7 +357,7 @@ cpp_virtual_a64.elf: 101 lines, 15 prelude lines, 6 variables, 3 casts, 0 regist
 cpp_virtual_a64_stripped.elf: 95 lines, 15 prelude lines, 6 variables, 3 casts, 0 registers, 0 unsigned, 2 traps, 0 gotos, 3 indirect calls, 0 unknowns, 0 nesting
 cpp_virtual_x64.elf: 100 lines, 15 prelude lines, 8 variables, 5 casts, 0 registers, 0 unsigned, 2 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 cpp_virtual_x64_stripped.elf: 94 lines, 15 prelude lines, 8 variables, 5 casts, 0 registers, 0 unsigned, 2 traps, 0 gotos, 3 indirect calls, 0 unknowns, 0 nesting
-crt_windows.i686.exe: 149 lines, 26 prelude lines, 4 variables, 33 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+crt_windows.i686.exe: 157 lines, 26 prelude lines, 6 variables, 35 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 crt_windows.x86_64.exe: 73 lines, 19 prelude lines, 1 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 flattened_aarch64_O0.o: 57 lines, 3 prelude lines, 11 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 flattened_aarch64_O2.o: 86 lines, 3 prelude lines, 14 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
@@ -451,10 +451,10 @@ metrics/control.x86_64.O0.debug.elf: 122 lines, 3 prelude lines, 16 variables, 1
 metrics/control.x86_64.O0.stripped.elf: 122 lines, 3 prelude lines, 16 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 15 nesting
 metrics/control.x86_64.O2.debug.elf: 173 lines, 36 prelude lines, 31 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 15 nesting
 metrics/control.x86_64.O2.stripped.elf: 173 lines, 36 prelude lines, 31 variables, 31 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 15 nesting
-metrics/conventions.win32.O0.debug.dll: 29 lines, 8 prelude lines, 6 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-metrics/conventions.win32.O0.stripped.dll: 29 lines, 8 prelude lines, 6 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-metrics/conventions.win32.O2.debug.dll: 24 lines, 8 prelude lines, 4 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-metrics/conventions.win32.O2.stripped.dll: 24 lines, 8 prelude lines, 4 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+metrics/conventions.win32.O0.debug.dll: 29 lines, 8 prelude lines, 6 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+metrics/conventions.win32.O0.stripped.dll: 29 lines, 8 prelude lines, 6 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+metrics/conventions.win32.O2.debug.dll: 24 lines, 8 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+metrics/conventions.win32.O2.stripped.dll: 24 lines, 8 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 metrics/divmod_a64.aarch64.O0.debug.elf: 100 lines, 3 prelude lines, 0 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 metrics/divmod_a64.aarch64.O0.stripped.elf: 100 lines, 3 prelude lines, 0 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 metrics/divmod_a64.aarch64.O2.debug.elf: 100 lines, 3 prelude lines, 0 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

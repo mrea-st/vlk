@@ -51,7 +51,11 @@ fn call() -> Stmt {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,
@@ -96,7 +100,11 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
         // the object there and what lies above it.
         args: Some(vec![slot(0x8)]),
         floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::O32,
+            vlk_base::target::Isa::Mips32,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,
@@ -633,6 +641,7 @@ fn a_call_changes_what_its_callee_does_and_a_save_survives_it() {
         floats_named: false,
         outputs: vlk_ir::ir::fallback_call_outputs(
             Convention::SysV,
+            vlk_base::target::Isa::X86_64,
             Some([RBX].into_iter().collect()),
         ),
         clobbers: Some([RBX].into_iter().collect()),

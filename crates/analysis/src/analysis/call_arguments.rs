@@ -202,6 +202,7 @@ pub(super) fn set_up_arguments(
     consumed: &FxHashSet<(u64, u16)>,
 ) {
     let incoming = incoming_arguments(ir, types);
+    let isa = ir.isa;
     // Only the operation of a system call is looked up in the blocks
     // before its own.
     let left = constants_left(&ir.blocks);
@@ -298,24 +299,13 @@ pub(super) fn set_up_arguments(
                     }),
                 )
             {
-                let width = if matches!(
-                    convention,
-                    Convention::Aapcs32
-                        | Convention::O32
-                        | Convention::Ilp32
-                        | Convention::SyscallMips
-                        | Convention::PowerPc
-                        | Convention::SyscallPowerPc
-                ) {
-                    32
-                } else {
-                    64
-                };
                 *args = Some(
                     registers[..1]
                         .iter()
                         .chain(read)
-                        .map(|register| Expr::reg(*register, width))
+                        .map(|register| {
+                            Expr::reg(*register, vlk_arch::arch::register_bits(isa, *register))
+                        })
                         .collect(),
                 );
             }

@@ -293,8 +293,11 @@ fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
 #[test]
 fn coalesces_every_call_output_without_renaming_physical_sources() {
     let output_registers = [32, 34, 36, 38];
-    let mut outputs =
-        vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None);
+    let mut outputs = vlk_ir::ir::fallback_call_outputs(
+        vlk_types::types::Convention::Aapcs64,
+        vlk_base::target::Isa::AArch64,
+        None,
+    );
     outputs.retain(|output| matches!(output.register, 32 | 34));
     outputs.extend([36, 38].into_iter().map(|register| vlk_ir::ir::CallOutput {
         register,

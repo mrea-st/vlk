@@ -711,6 +711,7 @@ pub struct CallOutput {
 #[must_use]
 pub fn fallback_call_outputs(
     convention: Convention,
+    isa: vlk_base::target::Isa,
     clobbers: Option<Registers>,
 ) -> Vec<CallOutput> {
     convention
@@ -722,18 +723,7 @@ pub fn fallback_call_outputs(
             register,
             dest: RegRef {
                 index: register,
-                // A general register of a 32-bit target; a float register
-                // is 64 bits wide there too.
-                width: if convention == Convention::Aapcs32
-                    || (convention == Convention::O32 && register < vlk_arch::arch::mips32::F0)
-                    || (convention == Convention::Ilp32 && register < vlk_arch::arch::riscv64::F0)
-                    || (matches!(convention, Convention::PowerPc | Convention::SyscallPowerPc)
-                        && register < vlk_arch::arch::powerpc::F0)
-                {
-                    32
-                } else {
-                    64
-                },
+                width: vlk_arch::arch::register_bits(isa, register),
             },
         })
         .collect()

@@ -737,6 +737,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(
                     vlk_types::types::Convention::SyscallArm,
+                    vlk_base::target::Isa::AArch64,
                     None,
                 ),
                 via: None,

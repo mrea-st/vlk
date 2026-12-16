@@ -6,8 +6,11 @@ use vlk_types::types::CType;
 /// `x0 = f(x1 & 0xffffffff); return x0 & 0xffffffff;` with `x1` the
 /// parameter, changed by `change`.
 fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
-    let mut outputs =
-        vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None);
+    let mut outputs = vlk_ir::ir::fallback_call_outputs(
+        vlk_types::types::Convention::Aapcs64,
+        vlk_base::target::Isa::AArch64,
+        None,
+    );
     outputs[0].dest.index = vlk_ir::ir::VARIABLE_BASE;
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
@@ -990,7 +993,7 @@ fn scalar_float_prototypes_type_only_the_matching_fp_output() {
             for present in [false, true] {
                 let mut image = vlk_loader::loader::Image::from_code(isa, 0, Vec::new());
                 image.imports.insert(0x1000, name.to_owned());
-                let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, None);
+                let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, isa, None);
                 outputs.retain(|output| present || output.register != output_register);
                 outputs.reverse();
                 for output in &mut outputs {
@@ -1041,6 +1044,7 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
                 floats_named: true,
                 outputs: vlk_ir::ir::fallback_call_outputs(
                     vlk_types::types::Convention::SysV,
+                    vlk_base::target::Isa::X86_64,
                     Some([0].into_iter().collect()),
                 ),
                 clobbers: Some([0].into_iter().collect()),

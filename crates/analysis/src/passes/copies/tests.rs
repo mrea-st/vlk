@@ -434,7 +434,11 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
                 args: Some(vec![Expr::reg(3, 64)]),
                 floats_named: false,
                 clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(Convention::GoAmd64, None),
+                outputs: vlk_ir::ir::fallback_call_outputs(
+                    Convention::GoAmd64,
+                    vlk_base::target::Isa::X86_64,
+                    None,
+                ),
                 via: None,
                 at: None,
             },

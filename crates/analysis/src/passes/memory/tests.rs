@@ -328,7 +328,11 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,
@@ -416,6 +420,7 @@ fn call_forwarding_uses_all_semantic_outputs_not_renamed_physical_output_registe
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let mut outputs = vlk_ir::ir::fallback_call_outputs(
         vlk_types::types::Convention::Aapcs64,
+        vlk_base::target::Isa::AArch64,
         Some([1].into_iter().collect()),
     );
     outputs[0].dest.index = variable;

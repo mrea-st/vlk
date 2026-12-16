@@ -110,7 +110,11 @@ mod tests {
             convention: Convention::O32,
             args: Some(args),
             floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, None),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::O32,
+                vlk_base::target::Isa::Mips32,
+                None,
+            ),
             clobbers: None,
             via: None,
             at: None,

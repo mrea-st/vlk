@@ -449,7 +449,11 @@ pub(crate) fn call(
             args: Some(Vec::new()),
             floats_named: false,
             clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(Convention::GoWriteBarrier, None),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::GoWriteBarrier,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
             via: None,
             at: None,
         };
@@ -572,7 +576,7 @@ pub(crate) fn call(
         convention,
         args,
         floats_named,
-        outputs: vlk_ir::ir::fallback_call_outputs(convention, clobbers),
+        outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers),
         clobbers,
         via: None,
         at: None,
@@ -674,7 +678,7 @@ pub(crate) fn call_through_as(
         args,
         floats_named,
         clobbers: None,
-        outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
         via: None,
         at: None,
     }

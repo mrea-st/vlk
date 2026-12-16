@@ -148,7 +148,11 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::Aapcs64,
+            vlk_base::target::Isa::AArch64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,
@@ -189,6 +193,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
         floats_named: true,
         outputs: vlk_ir::ir::fallback_call_outputs(
             vlk_types::types::Convention::SysV,
+            vlk_base::target::Isa::X86_64,
             Some(Default::default()),
         ),
         clobbers: Some(Default::default()),
@@ -243,7 +248,11 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,

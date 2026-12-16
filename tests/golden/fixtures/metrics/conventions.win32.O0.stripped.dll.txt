@@ -48,11 +48,11 @@ int32_t call_conventions(uint32_t a0) {
     uint32_t local_0; /* [sp-c] */
     uint32_t local_1; /* [sp-8] */
 
-    uint32_t v1 = cdecl_add(a0, 1);
-    uint32_t v2 = _stdcall_add_8(a0, 2);
+    uint32_t v1 = (uint32_t)(cdecl_add(a0, 1));
+    uint32_t v2 = (uint32_t)(_stdcall_add_8(a0, 2));
     local_0 = v1 + v2;
-    uint32_t v7 = _fastcall_add_12(a0, 3, 4);
+    uint32_t v7 = (uint32_t)(_fastcall_add_12(a0, 3, 4));
     local_1 = local_0 + v7;
-    uint32_t v8 = thiscall_add(a0, 5);
+    uint32_t v8 = (uint32_t)(thiscall_add(a0, 5));
     return local_1 + v8;
 }

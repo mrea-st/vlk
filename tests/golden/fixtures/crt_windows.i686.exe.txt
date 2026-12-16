@@ -106,11 +106,19 @@ int32_t crt_time(uint32_t a0) {
 /* vlk pseudo-C: crt_math @ 0x40109b */
 /* ref: 0x402220 .rdata */
 int32_t crt_math(void) {
+    uint64_t v2;
     uint64_t v3;
+    int32_t v1;
 
     /* unsupported (2 steps): Fld at 0x40109e, Fstp at 0x4010a2 */
-    /* unresolved call signature */ ((double (*)())sin)();
-    int32_t v1 = v3; /* also returned by the call */
+    {
+        uint64_t call_values[2];
+        /* unresolved call signature */ ((double (*)())sin)();
+        call_values[0] = v3; /* also returned by the call */
+        call_values[1] = v2; /* also returned by the call */
+        v1 = (uint32_t)(call_values[0]);
+        v2 = (uint32_t)(call_values[1]);
+    }
     return v1;
 }
 -- references

@@ -4986,7 +4986,11 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
                         Expr::Const(0xffff_ffff),
                     )]),
                     floats_named: true,
-                    outputs: vlk::ir::fallback_call_outputs(Convention::SysV, None),
+                    outputs: vlk::ir::fallback_call_outputs(
+                        Convention::SysV,
+                        vlk::target::Isa::X86_64,
+                        None,
+                    ),
                     clobbers: None,
                     via: None,
                     at: None,

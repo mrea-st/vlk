@@ -121,7 +121,11 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
         convention: Convention::O32,
         args,
         floats_named: false,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::O32,
+            vlk_base::target::Isa::Mips32,
+            None,
+        ),
         clobbers: None,
         via: None,
         at: None,
@@ -235,7 +239,11 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                         args: None,
                         floats_named: true,
                         clobbers: None,
-                        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SyscallMips, None),
+                        outputs: vlk_ir::ir::fallback_call_outputs(
+                            Convention::SyscallMips,
+                            vlk_base::target::Isa::Mips32,
+                            None,
+                        ),
                         via: None,
                         at: None,
                     },
@@ -260,6 +268,66 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
     assert_eq!(arguments(129), 4);
     // One way in sets another operation: all four argument registers.
     assert_eq!(arguments(7), 5);
+}
+
+#[test]
+fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
+    use vlk_ir::ir::{Expr, FunctionIr, RegRef};
+    use vlk_types::types::{CallKind, Convention};
+    for (isa, convention, number, bits) in [
+        // write
+        (Isa::RiscV32, Convention::SyscallRiscv, 64, 32),
+        (Isa::RiscV64, Convention::SyscallRiscv, 64, 64),
+        (Isa::Mips32, Convention::SyscallMips, 4004, 32),
+        (Isa::AArch64, Convention::SyscallArm, 64, 64),
+        (Isa::X86_64, Convention::SyscallX86, 1, 64),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                Stmt::Assign {
+                    dest: RegRef {
+                        index: convention.arguments()[0],
+                        width: bits,
+                    },
+                    value: Expr::Const(number),
+                    at: None,
+                },
+                Stmt::Call {
+                    kind: CallKind::Syscall,
+                    target: None,
+                    through: None,
+                    convention,
+                    args: None,
+                    floats_named: true,
+                    clobbers: None,
+                    outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
+                    via: None,
+                    at: None,
+                },
+            ],
+        );
+        super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
+        let Stmt::Call {
+            args: Some(args),
+            outputs,
+            ..
+        } = &ir.blocks[0].stmts[1]
+        else {
+            panic!("{isa:?}: arguments");
+        };
+        // The number, the descriptor, the buffer and the count.
+        assert_eq!(args.len(), 4, "{isa:?}");
+        assert!(
+            args.iter()
+                .all(|arg| matches!(arg, Expr::Reg { width, .. } if *width == bits)),
+            "{isa:?}: {args:?}"
+        );
+        assert!(
+            outputs.iter().all(|output| output.dest.width == bits),
+            "{isa:?}: {outputs:?}"
+        );
+    }
 }
 
 #[test]
@@ -405,7 +473,8 @@ fn scalar_void_return_preserves_output_register_definitions() {
     let mut program =
         vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
     program.image.imports.insert(0x1000, "free".to_owned());
-    let mut outputs = vlk_ir::ir::fallback_call_outputs(Convention::SysV, None);
+    let mut outputs =
+        vlk_ir::ir::fallback_call_outputs(Convention::SysV, vlk_base::target::Isa::X86_64, None);
     outputs.swap(0, 1);
     let expected = outputs.clone();
     let mut ir = FunctionIr::single_block(
@@ -486,7 +555,7 @@ fn floating_return_evidence_survives_only_preserving_calls() {
                         convention,
                         args: Some(Vec::new()),
                         floats_named: true,
-                        outputs: vlk_ir::ir::fallback_call_outputs(convention, clobbers),
+                        outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, clobbers),
                         clobbers,
                         via: None,
                         at: None,
@@ -592,7 +661,11 @@ fn known_float_forwarding_requires_the_fp_output_register() {
         let mut program =
             vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
         program.image.imports.insert(0x1000, "strtod".to_owned());
-        let mut outputs = vlk_ir::ir::fallback_call_outputs(Convention::SysV, None);
+        let mut outputs = vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        );
         outputs.retain(|output| present || output.register != vlk_arch::arch::x86::XMM0);
         outputs.reverse();
         for output in &mut outputs {
@@ -662,7 +735,11 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
         args: None,
         floats_named: false,
         clobbers: None,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
         via: None,
         at: Some(0x100c),
     };
@@ -763,7 +840,11 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             args: None,
             floats_named: false,
             clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+            outputs: vlk_ir::ir::fallback_call_outputs(
+                Convention::SysV,
+                vlk_base::target::Isa::X86_64,
+                None,
+            ),
             via: None,
             at: None,
         });

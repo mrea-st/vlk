@@ -1149,7 +1149,11 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, changed),
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            changed,
+        ),
         clobbers: changed,
         via: None,
         at: None,

@@ -38,7 +38,11 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        outputs: fallback_call_outputs(Convention::SysV, Some([2].into_iter().collect())),
+        outputs: fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            Some([2].into_iter().collect()),
+        ),
         clobbers: Some([2].into_iter().collect()),
         via: None,
         at: None,
@@ -51,8 +55,15 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
         [2]
     );
     assert!(call.primary_call_output().is_none());
-    assert!(fallback_call_outputs(Convention::SysV, Some(Registers::default())).is_empty());
-    let outputs = fallback_call_outputs(Convention::Aapcs64, None);
+    assert!(
+        fallback_call_outputs(
+            Convention::SysV,
+            vlk_base::target::Isa::X86_64,
+            Some(Registers::default())
+        )
+        .is_empty()
+    );
+    let outputs = fallback_call_outputs(Convention::Aapcs64, vlk_base::target::Isa::AArch64, None);
     assert_eq!(
         outputs
             .iter()
@@ -71,6 +82,43 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
     assert_eq!(call.call_outputs()[0].register, 2);
     let written = super::visit::statement_writes(&call);
     assert_eq!(written, [super::VARIABLE_BASE]);
+}
+
+#[test]
+fn call_outputs_are_as_wide_as_the_registers_of_the_instruction_set() {
+    use super::{Convention, fallback_call_outputs};
+    use vlk_base::target::Isa;
+    let widths = |convention, isa| {
+        fallback_call_outputs(convention, isa, None)
+            .iter()
+            .map(|output| (output.register, output.dest.width))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(widths(Convention::SyscallI386, Isa::I386), [(0, 32)]);
+    assert_eq!(widths(Convention::Cdecl, Isa::I386), [(0, 32), (2, 32)]);
+    assert_eq!(widths(Convention::SyscallX86, Isa::X86_64), [(0, 64)]);
+    assert_eq!(widths(Convention::SyscallArm, Isa::AArch64), [(0, 64)]);
+    assert_eq!(widths(Convention::Aapcs32, Isa::Arm32), [(0, 32), (1, 32)]);
+    assert_eq!(
+        widths(Convention::SyscallMips, Isa::Mips32),
+        [(0, 32), (1, 32), (5, 32)]
+    );
+    assert_eq!(
+        widths(Convention::SyscallMips64, Isa::Mips64),
+        [(0, 64), (1, 64), (5, 64)]
+    );
+    // RISC-V's system calls take one convention at either width.
+    assert_eq!(widths(Convention::SyscallRiscv, Isa::RiscV32), [(0, 32)]);
+    assert_eq!(widths(Convention::SyscallRiscv, Isa::RiscV64), [(0, 64)]);
+    // A float register holds a double on a 32-bit target too.
+    assert_eq!(
+        widths(Convention::O32, Isa::Mips32),
+        [(0, 32), (1, 32), (34, 64), (35, 64)]
+    );
+    assert_eq!(
+        widths(Convention::Ilp32, Isa::RiscV32),
+        [(0, 32), (1, 32), (42, 64), (43, 64)]
+    );
 }
 
 #[test]
