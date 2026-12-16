@@ -194,7 +194,10 @@ mod tests {
                 .is_ok()
         );
         assert!(matches!(state.random, Random::Symbolic { .. }));
-        for value in [0, 1, 42, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+        // Zero stands for one, and the other two seed the generator through
+        // its signed value; random_sequence_matches_native compares the
+        // concrete generator with glibc on more seeds.
+        for value in [0, 0x8000_0000, u32::MAX] {
             let mut fork = state.clone();
             fork.constrain(Cond::Eq, &seed, &Term::constant(u64::from(value)), 32)
                 .expect("seed constraint");
