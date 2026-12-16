@@ -224,6 +224,85 @@ fn edges(
     edges
 }
 
+/// The blocks a path from the entry reaches over normal edges and landing
+/// pads, or none when a block it reaches may go somewhere unknown.
+pub fn reachable(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> Option<Vec<bool>> {
+    let index = index(blocks);
+    let mut seen = vec![false; blocks.len()];
+    let mut pending = vec![0];
+    while let Some(at) = pending.pop() {
+        if at >= blocks.len() || std::mem::replace(&mut seen[at], true) {
+            continue;
+        }
+        let edges = edges(blocks, at, landing_pads, &index);
+        if edges.unknown_normal || edges.unknown_exceptional {
+            return None;
+        }
+        pending.extend(edges.normal);
+        pending.extend(edges.exceptional);
+    }
+    Some(seen)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Closure {
+    /// Every branch names one of the blocks, and no call has a landing pad.
+    Branches,
+    /// Every branch names one of the blocks, no call unwinds to a landing
+    /// pad, and the last block does not run on past the end.
+    Function,
+}
+
+/// Whether the blocks hold all of their control flow: no statement with
+/// unmodeled effects, no jump to an unknown target or on raw flags.
+pub fn closed(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], closure: Closure) -> bool {
+    let ends = match closure {
+        Closure::Branches => landing_pads.is_empty(),
+        Closure::Function => blocks.last().is_none_or(|block| {
+            matches!(
+                block.stmts.last(),
+                Some(
+                    Stmt::Ret { .. }
+                        | Stmt::Trap { .. }
+                        | Stmt::Br {
+                            target: Some(_),
+                            ..
+                        }
+                        | Stmt::Switch { .. }
+                )
+            )
+        }),
+    };
+    if !ends {
+        return false;
+    }
+    let index = index(blocks);
+    let known = |target: &u64| index.contains_key(target);
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| match stmt {
+            Stmt::Unsupported { .. }
+            | Stmt::BrIndirect { .. }
+            | Stmt::BrifFlags { .. }
+            | Stmt::Br { target: None, .. } => false,
+            Stmt::Br {
+                target: Some(target),
+                ..
+            }
+            | Stmt::Brif { target, .. } => known(target),
+            Stmt::Switch { cases, default, .. } => {
+                default.as_ref().is_some_and(known) && cases.iter().all(|(_, target)| known(target))
+            }
+            _ => true,
+        })
+        && (landing_pads.is_empty()
+            || (0..blocks.len()).all(|block| {
+                let edges = edges(blocks, block, landing_pads, &index);
+                edges.exceptional.is_empty() && !edges.unknown_exceptional
+            }))
+}
+
 /// The starts of the blocks a path from the entry reaches.
 pub fn reached(ir: &FunctionIr) -> FxHashSet<u64> {
     ir.blocks

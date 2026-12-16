@@ -530,8 +530,8 @@ fn call_output_entry_demands(
 
 fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     use rustc_hash::FxHashSet;
+    use vlk_ir::ir::cfg;
     use vlk_ir::ir::visit::statement_registers;
-    use vlk_ir::ir::{Stmt, cfg};
     let mut outputs = FxHashSet::default();
     if !ir
         .blocks
@@ -541,54 +541,8 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     {
         return Some(outputs);
     }
-    let starts: FxHashSet<_> = ir.blocks.iter().map(|block| block.start).collect();
-    let edges = cfg::all_edges(&ir.blocks, &ir.landing_pads);
-    for ((at, block), edges) in ir.blocks.iter().enumerate().zip(edges) {
-        if cfg::opaque(block)
-            || edges.unknown_normal
-            || edges.unknown_exceptional
-            || !edges.exceptional.is_empty()
-        {
-            return None;
-        }
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::BrifFlags { .. } => return None,
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. }
-                    if !starts.contains(target) =>
-                {
-                    return None;
-                }
-                Stmt::Switch { cases, default, .. }
-                    if default.is_none()
-                        || cases.iter().any(|(_, target)| !starts.contains(target))
-                        || default.is_some_and(|target| !starts.contains(&target)) =>
-                {
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        if at + 1 == ir.blocks.len()
-            && !matches!(
-                block.stmts.last(),
-                Some(
-                    Stmt::Ret { .. }
-                        | Stmt::Trap { .. }
-                        | Stmt::Br {
-                            target: Some(_),
-                            ..
-                        }
-                        | Stmt::Switch { .. }
-                )
-            )
-        {
-            return None;
-        }
+    if !cfg::closed(&ir.blocks, &ir.landing_pads, cfg::Closure::Function) {
+        return None;
     }
     let outgoing = cfg::live_outs(ir, &cfg::live_in(ir));
     for ((block, body), mut live) in ir.blocks.iter().enumerate().zip(outgoing) {
@@ -885,7 +839,7 @@ pub(crate) fn apply_pointer_return_with(
     ir: &mut FunctionIr,
     callees: super::signature::CalleePrototypeLookup<'_>,
 ) {
-    use rustc_hash::{FxHashMap, FxHashSet};
+    use rustc_hash::FxHashMap;
     use vlk_ir::ir::{Expr, Stmt};
 
     fn known(value: &Expr, types: &FxHashMap<u16, CType>, bits: u8) -> Option<CType> {
@@ -912,53 +866,12 @@ pub(crate) fn apply_pointer_return_with(
     {
         return;
     }
-    let starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
-    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
-    for ((at, block), edges) in ir.blocks.iter().enumerate().zip(edges) {
-        if edges.unknown_normal || edges.unknown_exceptional || !edges.exceptional.is_empty() {
-            return;
-        }
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Unsupported { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::BrifFlags { .. }
-                | Stmt::Br { target: None, .. } => return,
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. }
-                    if !starts.contains(target) =>
-                {
-                    return;
-                }
-                Stmt::Switch { cases, default, .. }
-                    if default.is_none()
-                        || cases.iter().any(|(_, target)| !starts.contains(target))
-                        || default.is_some_and(|target| !starts.contains(&target)) =>
-                {
-                    return;
-                }
-                _ => {}
-            }
-        }
-        if at + 1 == ir.blocks.len()
-            && !matches!(
-                block.stmts.last(),
-                Some(
-                    Stmt::Ret { .. }
-                        | Stmt::Trap { .. }
-                        | Stmt::Br {
-                            target: Some(_),
-                            ..
-                        }
-                        | Stmt::Switch { .. }
-                )
-            )
-        {
-            return;
-        }
+    if !vlk_ir::ir::cfg::closed(
+        &ir.blocks,
+        &ir.landing_pads,
+        vlk_ir::ir::cfg::Closure::Function,
+    ) {
+        return;
     }
     if !vlk_ir::ir::cfg::cyclic_blocks(ir).is_empty() {
         return;

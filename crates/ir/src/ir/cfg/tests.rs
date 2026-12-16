@@ -315,3 +315,81 @@ fn a_repeated_start_names_its_first_block() {
     assert_eq!((index[&8], index[&0]), (0, 1));
     assert_eq!(super::block_successors(&blocks), vec![vec![0]; 3]);
 }
+
+fn ret() -> Stmt {
+    Stmt::Ret {
+        value: Expr::Const(0),
+        at: None,
+    }
+}
+
+fn jump(target: Option<u64>) -> Stmt {
+    Stmt::Br { target, at: None }
+}
+
+#[test]
+fn reachable_follows_landing_pads_and_stops_at_unknown_edges() {
+    let mut blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![call(), jump(Some(16))],
+        },
+        Block {
+            start: 8,
+            stmts: vec![ret()],
+        },
+        Block {
+            start: 16,
+            stmts: vec![ret()],
+        },
+        Block {
+            start: 24,
+            stmts: vec![ret()],
+        },
+    ];
+    let pads = [(24, vec![(0, 8)])];
+    assert_eq!(
+        super::reachable(&blocks, &pads),
+        Some(vec![true, false, true, true])
+    );
+    assert_eq!(
+        super::reachable(&blocks, &[]),
+        Some(vec![true, false, true, false])
+    );
+    assert_eq!(super::reachable(&blocks, &[(40, vec![(0, 8)])]), None);
+    blocks[1].stmts = vec![jump(None)];
+    assert!(super::reachable(&blocks, &[]).is_some());
+    blocks[2].stmts = vec![jump(None)];
+    assert_eq!(super::reachable(&blocks, &[]), None);
+}
+
+#[test]
+fn closed_blocks_name_every_target() {
+    use super::Closure::{Branches, Function};
+    let mut blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![call(), jump(Some(8))],
+        },
+        Block {
+            start: 8,
+            stmts: vec![ret()],
+        },
+    ];
+    let pads = [(8, vec![(0, 8)])];
+    assert!(super::closed(&blocks, &[], Branches));
+    assert!(super::closed(&blocks, &[], Function));
+    assert!(!super::closed(&blocks, &pads, Branches));
+    assert!(!super::closed(&blocks, &pads, Function));
+    // A pad no call in the blocks unwinds to leaves the function closed.
+    assert!(super::closed(&blocks, &[(8, vec![(64, 72)])], Function));
+    blocks[1].stmts = vec![call()];
+    assert!(super::closed(&blocks, &[], Branches));
+    assert!(!super::closed(&blocks, &[], Function));
+    blocks[1].stmts = vec![ret()];
+    blocks[0].stmts = vec![jump(Some(4))];
+    assert!(!super::closed(&blocks, &[], Branches));
+    assert!(!super::closed(&blocks, &[], Function));
+    blocks[0].stmts = vec![jump(None)];
+    assert!(!super::closed(&blocks, &[], Branches));
+}

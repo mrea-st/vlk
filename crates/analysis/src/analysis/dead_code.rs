@@ -13,20 +13,9 @@ pub(super) fn drop_unreached(blocks: &mut Vec<vlk_ir::ir::Block>) {
     }) {
         return;
     }
-    let index = vlk_ir::ir::cfg::index(blocks);
-    let mut seen = vec![false; blocks.len()];
-    let mut pending = vec![0];
-    while let Some(at) = pending.pop() {
-        if at >= blocks.len() || std::mem::replace(&mut seen[at], true) {
-            continue;
-        }
-        pending.extend(vlk_ir::ir::cfg::normal_successors(
-            blocks[at].stmts.last(),
-            (at + 1 < blocks.len()).then_some(at + 1),
-            |address| index.get(&address).copied(),
-            vlk_ir::ir::cfg::UnknownBranch::Fallthrough,
-        ));
-    }
+    let Some(seen) = vlk_ir::ir::cfg::reachable(blocks, &[]) else {
+        return;
+    };
     let mut position = 0;
     blocks.retain(|_| {
         position += 1;

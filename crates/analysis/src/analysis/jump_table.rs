@@ -312,20 +312,9 @@ pub(super) fn drop_data(
     if recovered.is_empty() {
         return;
     }
-    let edges = vlk_ir::ir::cfg::all_edges(blocks, landing_pads);
-    let mut seen = vec![false; blocks.len()];
-    let mut pending = vec![0];
-    while let Some(index) = pending.pop() {
-        if index >= blocks.len() || std::mem::replace(&mut seen[index], true) {
-            continue;
-        }
-        let edges = &edges[index];
-        if edges.unknown_normal || edges.unknown_exceptional {
-            return;
-        }
-        pending.extend(&edges.normal);
-        pending.extend(&edges.exceptional);
-    }
+    let Some(seen) = vlk_ir::ir::cfg::reachable(blocks, landing_pads) else {
+        return;
+    };
     let mut index = 0;
     blocks.retain(|block| {
         let reached = seen[index];

@@ -193,30 +193,6 @@ const GO_CLOSURE_REGISTER: u16 = 2;
 
 pub type CalleePrototypeLookup<'a> = &'a dyn Fn(&Stmt) -> Option<&'static Prototype>;
 
-fn inputs_known(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> bool {
-    let starts: FxHashSet<_> = blocks.iter().map(|block| block.start).collect();
-    landing_pads.is_empty()
-        && blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .all(|stmt| match stmt {
-                Stmt::Unsupported { .. }
-                | Stmt::BrIndirect { .. }
-                | Stmt::BrifFlags { .. }
-                | Stmt::Br { target: None, .. } => false,
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. } => starts.contains(target),
-                Stmt::Switch { cases, default, .. } => {
-                    default.is_some_and(|target| starts.contains(&target))
-                        && cases.iter().all(|(_, target)| starts.contains(target))
-                }
-                _ => true,
-            })
-}
-
 /// Assignments whose values can reach an observable use. Unresolved control
 /// flow, exception entries and vector values stay conservative: undeclared
 /// aggregate results can use further vector registers.
@@ -1155,7 +1131,8 @@ fn register_inputs(
     let mut incoming = vlk_types::types::Registers::default();
     let mut wide_inputs: FxHashSet<u16> = FxHashSet::default();
     // Go runtime entry points can use registers beyond the source ABI.
-    let known_inputs = !go && inputs_known(blocks, landing_pads);
+    let known_inputs =
+        !go && vlk_ir::ir::cfg::closed(blocks, landing_pads, vlk_ir::ir::cfg::Closure::Branches);
     let registers: Vec<Vec<_>> = if known_inputs {
         blocks
             .iter()
