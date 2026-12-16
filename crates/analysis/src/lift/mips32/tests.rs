@@ -1,10 +1,12 @@
 use rustc_hash::FxHashSet;
 
 use super::{decode, function_starts, text};
-use vlk_arch::arch::mips32::{FP, SP};
+use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
+use vlk_eval::eval;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt};
 use vlk_loader::loader::Image;
+use vlk_types::types::CallKind;
 
 const NOP: u32 = 0;
 /// jr $ra
@@ -49,173 +51,225 @@ fn instructions_decode_to_their_usual_text() {
 }
 
 #[test]
-fn the_two_halves_of_an_unaligned_word_are_one_access() {
-    // lwr $v0, 0($a0); lwl $v0, 3($a0); jr $ra; nop
+fn the_halves_of_an_unaligned_word_are_one_access_unless_something_comes_between() {
+    for (name, words, whole) in [
+        // lwr $v0, 0($a0); lwl $v0, 3($a0); jr $ra; nop
+        (
+            "lwr and lwl",
+            &[0x9882_0000, 0x8882_0003, RETURN, NOP][..],
+            true,
+        ),
+        // A half without its other half reads the aligned word and keeps
+        // part of the register.
+        ("lwr alone", &[0x9882_0000, RETURN, NOP], false),
+        // lwl $v0, 3($a0); lw $t1, 0($sp); lwr $v0, 0($a0); jr $ra; nop
+        (
+            "a load from elsewhere between",
+            &[0x8882_0003, 0x8fa9_0000, 0x9882_0000, RETURN, NOP],
+            true,
+        ),
+        // sw $t1, 0($a1) could change the word.
+        (
+            "a store between",
+            &[0x8882_0003, 0xaca9_0000, 0x9882_0000, RETURN, NOP],
+            false,
+        ),
+        // addiu $a0, $a0, 4
+        (
+            "a change of the address between",
+            &[0x8882_0003, 0x2484_0004, 0x9882_0000, RETURN, NOP],
+            false,
+        ),
+        // addu $t1, $v0, $v0
+        (
+            "a use of the half-loaded value between",
+            &[0x8882_0003, 0x0042_4821, 0x9882_0000, RETURN, NOP],
+            false,
+        ),
+        // swl $v0, 3($a0); sw $t1, 8($a0); swr $v0, 0($a0)
+        (
+            "a store to other bytes from the same base",
+            &[0xa882_0003, 0xac89_0008, 0xb882_0000, RETURN, NOP],
+            true,
+        ),
+        // sw $t1, 2($a0)
+        (
+            "an overlapping store",
+            &[0xa882_0003, 0xac89_0002, 0xb882_0000, RETURN, NOP],
+            false,
+        ),
+        // lw $t1, 0($sp), which may read one half
+        (
+            "a load between the store halves",
+            &[0xa882_0003, 0x8fa9_0000, 0xb882_0000, RETURN, NOP],
+            false,
+        ),
+        // beqz $a1, <lwr>; nop; lwl; nop; lwr
+        (
+            "a branch to the second half",
+            &[0x10a0_0003, NOP, 0x8882_0003, NOP, 0x9882_0000, RETURN, NOP],
+            false,
+        ),
+        // beqz $a1, <lwr>; nop; lwl; lwr
+        (
+            "a branch to the second half next to the first",
+            &[0x10a0_0002, NOP, 0x8882_0003, 0x9882_0000, RETURN, NOP],
+            false,
+        ),
+    ] {
+        let ir = lifted(code(words));
+        let exprs = expressions(&ir.blocks);
+        assert!(
+            !ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+            "{name}\n{}",
+            ir.render()
+        );
+        let aligned = exprs.iter().any(|expr| **expr == Expr::Const(0xffff_fffc));
+        assert_eq!(!aligned, whole, "{name}\n{}", ir.render());
+    }
+    // The word at 0x101 of the bytes 0x11, 0x22, ... at 0x100.
     let ir = lifted(code(&[0x9882_0000, 0x8882_0003, RETURN, NOP]));
+    let registers = [(2, 0x101)];
+    let unaligned = eval::Setup {
+        memory: &[(0x100, 0x8877_6655_4433_2211)],
+        ..setup(&registers)
+    };
     assert!(
-        !ir.blocks[0]
-            .stmts
-            .iter()
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
+        matches!(eval::run(&ir, &unaligned), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 0x5544_3322),
         "{}",
         ir.render()
     );
-    assert!(ir.render().contains("load32"), "{}", ir.render());
-    // A half without its other half reads the aligned word and keeps
-    // part of the register.
-    let ir = lifted(code(&[0x9882_0000, RETURN, NOP]));
-    assert!(
-        !ir.blocks[0]
-            .stmts
-            .iter()
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
-    );
-    assert!(ir.render().contains("#0xfffffffc"), "{}", ir.render());
+}
+
+/// t9, which holds the address of the function it calls.
+const T9: u16 = 15;
+
+fn setup<'a>(registers: &'a [(u16, u64)]) -> eval::Setup<'a> {
+    eval::Setup {
+        seed: 0,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers,
+        memory: &[],
+        step_limit: 100,
+    }
+}
+
+/// The constant the last assignment to `register` in `ir` writes.
+fn constant_assigned(ir: &FunctionIr, register: u16) -> Option<u64> {
+    let last = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            Stmt::Assign { dest, value, .. } if dest.index == register => Some(value),
+            _ => None,
+        })
+        .next_back();
+    match last {
+        Some(Expr::Const(value)) => Some(*value),
+        _ => None,
+    }
 }
 
 #[test]
-fn halves_a_few_instructions_apart_are_one_access() {
-    let whole = |words: &[u32]| !lifted(code(words)).render().contains("#0xfffffffc");
-    // lwl $v0, 3($a0); lw $t1, 0($sp); lwr $v0, 0($a0); jr $ra; nop
-    assert!(whole(&[0x8882_0003, 0x8fa9_0000, 0x9882_0000, RETURN, NOP]));
-    // A store between could change the word: sw $t1, 0($a1)
-    assert!(!whole(&[
-        0x8882_0003,
-        0xaca9_0000,
-        0x9882_0000,
-        RETURN,
-        NOP
-    ]));
-    // So could a change of the address: addiu $a0, $a0, 4
-    assert!(!whole(&[
-        0x8882_0003,
-        0x2484_0004,
-        0x9882_0000,
-        RETURN,
-        NOP
-    ]));
-    // Or a use of the half-loaded value: addu $t1, $v0, $v0
-    assert!(!whole(&[
-        0x8882_0003,
-        0x0042_4821,
-        0x9882_0000,
-        RETURN,
-        NOP
-    ]));
-    // swl $v0, 3($a0); sw $t1, 8($a0); swr $v0, 0($a0): the store
-    // between is at other bytes from the same base.
-    assert!(whole(&[0xa882_0003, 0xac89_0008, 0xb882_0000, RETURN, NOP]));
-    // sw $t1, 2($a0) overlaps, and a load between would see one half.
-    assert!(!whole(&[
-        0xa882_0003,
-        0xac89_0002,
-        0xb882_0000,
-        RETURN,
-        NOP
-    ]));
-    assert!(!whole(&[
-        0xa882_0003,
-        0x8fa9_0000,
-        0xb882_0000,
-        RETURN,
-        NOP
-    ]));
-    // A branch to the second half keeps the two apart:
-    // beqz $a1, <lwr>; nop; lwl; nop; lwr
-    assert!(!whole(&[
-        0x10a0_0003,
-        NOP,
-        0x8882_0003,
-        NOP,
-        0x9882_0000,
-        RETURN,
-        NOP
-    ]));
-    // So does one when the halves are next to each other:
-    // beqz $a1, <lwr>; nop; lwl; lwr
-    assert!(!whole(&[
-        0x10a0_0002,
-        NOP,
-        0x8882_0003,
-        0x9882_0000,
-        RETURN,
-        NOP
-    ]));
-}
-
-#[test]
-fn gp_set_from_a_constant_stays_known_when_read_back_from_the_frame() {
-    // lui $gp, 0x5a; addiu $gp, $gp, 0x4c90; addiu $sp, $sp, -32;
-    // sw $gp, 16($sp); lw $gp, 16($sp); addiu $v0, $gp, 4; jr $ra; nop
-    let ir = lifted(code(&[
-        0x3c1c_005a,
-        0x279c_4c90,
-        0x27bd_ffe0,
-        0xafbc_0010,
-        0x8fbc_0010,
-        0x2782_0004,
-        RETURN,
-        NOP,
-    ]));
-    assert!(ir.render().contains("v0 = #0x5a4c94"), "{}", ir.render());
-}
-
-#[test]
-fn gp_set_from_a_constant_and_t9_is_their_sum() {
-    // lui $gp, 0x1a; addiu $gp, $gp, 0x2a60; addu $gp, $gp, $t9;
-    // addiu $v0, $gp, 4; jr $ra; nop
-    let ir = lifted(code(&[
-        0x3c1c_001a,
-        0x279c_2a60,
-        0x0399_e021,
-        0x2782_0004,
-        RETURN,
-        NOP,
-    ]));
-    assert!(ir.render().contains("v0 = #0x1a3a64"), "{}", ir.render());
+fn a_global_pointer_set_from_constants_is_known_where_it_is_read() {
+    for (name, words, register, value) in [
+        (
+            // lui $gp, 0x5a; addiu $gp, $gp, 0x4c90; addiu $sp, $sp, -32;
+            // sw $gp, 16($sp); lw $gp, 16($sp); addiu $v0, $gp, 4; jr $ra; nop
+            "read back from the frame",
+            &[
+                0x3c1c_005a,
+                0x279c_4c90,
+                0x27bd_ffe0,
+                0xafbc_0010,
+                0x8fbc_0010,
+                0x2782_0004,
+                RETURN,
+                NOP,
+            ][..],
+            0,
+            0x5a_4c94,
+        ),
+        (
+            // lui $gp, 0x1a; addiu $gp, $gp, 0x2a60; addu $gp, $gp, $t9;
+            // addiu $v0, $gp, 4; jr $ra; nop
+            "the sum of a constant and t9",
+            &[
+                0x3c1c_001a,
+                0x279c_2a60,
+                0x0399_e021,
+                0x2782_0004,
+                RETURN,
+                NOP,
+            ],
+            0,
+            0x1a_3a64,
+        ),
+        (
+            // lui $v0, 2; addiu $v0, $v0, 0x10; addu $gp, $v0, $t9; jr $ra; nop
+            "the sum of t9 and another register",
+            &[0x3c02_0002, 0x2442_0010, 0x0059_e021, RETURN, NOP],
+            GP,
+            0x2_1010,
+        ),
+    ] {
+        let ir = lifted(code(words));
+        assert_eq!(
+            constant_assigned(&ir, register),
+            Some(value),
+            "{name}\n{}",
+            ir.render()
+        );
+        let (registers, _) = eval::state_after(&ir, &setup(&[(T9, 0x1000)])).unwrap();
+        assert_eq!(
+            registers.get(&register).map(|value| value & 0xffff_ffff),
+            Some(value),
+            "{name}"
+        );
+    }
 }
 
 #[test]
 fn a_jump_through_t9_is_a_call_that_does_not_return() {
+    let tail_call = |ir: &FunctionIr| {
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match stmt {
+                Stmt::Call {
+                    kind: CallKind::Tail,
+                    target,
+                    ..
+                } => Some(*target),
+                _ => None,
+            })
+    };
     // lw $t9, 12($a0); jr $t9; nop
     let ir = lifted(code(&[0x8c99_000c, 0x0320_0008, NOP]));
-    let stmts = &ir.blocks[0].stmts;
-    assert!(
-        matches!(
-            stmts[stmts.len() - 2],
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Tail,
-                ..
-            }
-        ),
-        "{}",
-        ir.render()
-    );
-    assert!(matches!(stmts.last(), Some(Stmt::Ret { .. })));
+    assert_eq!(tail_call(&ir), Some(None), "{}", ir.render());
     // So is one to an address the code sets:
     // lui $t9, 0x40; addiu $t9, $t9, 0x46a4; jr $t9; nop
     let ir = lifted(code(&[0x3c19_0040, 0x2739_46a4, 0x0320_0008, NOP]));
-    let stmts = &ir.blocks[0].stmts;
-    assert!(
-        matches!(
-            stmts[stmts.len() - 2],
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Tail,
-                target: Some(0x4046a4),
-                ..
-            }
-        ),
-        "{}",
-        ir.render()
-    );
-    assert!(matches!(stmts.last(), Some(Stmt::Ret { .. })));
+    assert_eq!(tail_call(&ir), Some(Some(0x40_46a4)), "{}", ir.render());
     // Through another register it may follow the table of a switch:
     // lw $v0, 12($a0); jr $v0; nop
     let ir = lifted(code(&[0x8c82_000c, 0x0040_0008, NOP]));
-    assert!(matches!(
-        ir.blocks[0].stmts.last(),
-        Some(Stmt::BrIndirect { .. })
-    ));
+    assert_eq!(tail_call(&ir), None, "{}", ir.render());
+    assert!(
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(stmt, Stmt::BrIndirect { .. })),
+        "{}",
+        ir.render()
+    );
 }
 
 #[test]
@@ -525,6 +579,45 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
     );
 }
 
+/// The kind and argument count of the call to 0x1040, a function that
+/// takes a format as its first of four arguments, in the first `size`
+/// bytes of `words` at 0x1000.
+fn format_call(words: &[u32], size: u64) -> Option<(CallKind, usize)> {
+    let mut program =
+        vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(words)));
+    program.image.functions.insert(
+        0x1040,
+        vlk_loader::loader::Function {
+            addr: 0x1040,
+            size: None,
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        },
+    );
+    let blocks =
+        crate::lift::lift_shared(&program, 0x1000, size, &|_| vlk_loader::loader::Summary {
+            arity: Some(4),
+            further_from: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .find_map(|stmt| match stmt {
+            Stmt::Call {
+                kind,
+                target: Some(0x1040),
+                args: Some(args),
+                ..
+            } => Some((*kind, args.len())),
+            _ => None,
+        })
+}
+
 #[test]
 fn a_format_set_across_a_block_start_counts_the_arguments() {
     // beqz $a1, <add>; lui $a0, 0; nop; lui $a0, 0; add: addiu $a0, $a0, 0x1030;
@@ -538,44 +631,10 @@ fn a_format_set_across_a_block_start_counts_the_arguments() {
     words[7] = RETURN;
     words[12] = u32::from_le_bytes(*b"none");
     words[16] = RETURN;
-    let arguments = |words: &[u32]| {
-        let mut program =
-            vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(words)));
-        program.image.functions.insert(
-            0x1040,
-            vlk_loader::loader::Function {
-                addr: 0x1040,
-                size: None,
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: Vec::new(),
-            },
-        );
-        let blocks =
-            crate::lift::lift_shared(&program, 0x1000, 0x24, &|_| vlk_loader::loader::Summary {
-                arity: Some(4),
-                further_from: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Call {
-                    target: Some(0x1040),
-                    args: Some(args),
-                    ..
-                } => Some(args.len()),
-                _ => None,
-            })
-    };
-    assert_eq!(arguments(&words), Some(1));
+    assert_eq!(format_call(&words, 0x24), Some((CallKind::Invoke, 1)));
     // The branch's slot leaves another address in a0: every register.
     words[1] = 0x3c04_0001;
-    assert_eq!(arguments(&words), Some(4));
+    assert_eq!(format_call(&words, 0x24), Some((CallKind::Invoke, 4)));
 }
 
 #[test]
@@ -1008,7 +1067,7 @@ fn float_instructions_decode_to_their_usual_text() {
 fn a_conversion_rounds_as_the_control_register_was_just_told_to() {
     // cfc1 $v0, $31; ori $at, $v0, 3; xori $at, $at, 2; ctc1 $at, $31;
     // cvt.w.d $f0, $f0; ctc1 $v0, $31; mfc1 $v0, $f0; jr $ra; nop
-    let mut words = [
+    let words = [
         0x4442_f800,
         0x3441_0003,
         0x3821_0002,
@@ -1019,28 +1078,41 @@ fn a_conversion_rounds_as_the_control_register_was_just_told_to() {
         RETURN,
         NOP,
     ];
-    let shown = |words: &[u32]| format!("{:?}", lifted(code(words)).blocks);
-    // The low two bits written are 01: toward zero. The reads and the
-    // writes of the register stay as they are.
-    let text = shown(&words);
-    assert!(text.contains("TowardZero"), "{text}");
-    assert!(!text.contains("Unsupported"), "{text}");
-    assert_eq!(text.matches("MipsFloatControl").count(), 3, "{text}");
+    // The control register reads as zero, and takes writes.
+    let control = |_, inputs: &[u64]| Ok(if inputs.is_empty() { vec![0] } else { vec![] });
+    let converted = |words: &[u32], value: f64| {
+        let ir = lifted(code(words));
+        let registers = [(vlk_arch::arch::mips32::F0, value.to_bits())];
+        match eval::run_with_machine(&ir, &setup(&registers), &control) {
+            eval::Outcome::Return { value, .. } => Some(value as u32 as i32),
+            eval::Outcome::Unknown(_) => None,
+            other => panic!("{other:?}\n{}", ir.render()),
+        }
+    };
+    let mut up = words;
     // xori $at, $at, 1 leaves 10: up.
-    words[2] = 0x3821_0001;
-    let text = shown(&words);
-    assert!(text.contains("rounding: Up"), "{text}");
-    words[3] = 0x44c4_f800;
-    let text = shown(&words);
-    assert!(text.contains("Unsupported"), "{text}");
-    words[3] = 0x44c1_e000;
-    let text = shown(&words);
-    assert!(text.contains("Unsupported"), "{text}");
-    words[3] = NOP;
-    words[5] = NOP;
-    let text = shown(&words);
-    assert!(text.contains("NearestEven"), "{text}");
-    assert!(!text.contains("Unsupported"), "{text}");
+    up[2] = 0x3821_0001;
+    let mut unwritten = words;
+    unwritten[3] = NOP;
+    unwritten[5] = NOP;
+    // The low two bits written are 01: toward zero. Unwritten, the
+    // register keeps its nearest rounding.
+    for (name, words, expected) in [
+        ("toward zero", words, [2, 3, -2]),
+        ("up", up, [3, 4, -2]),
+        ("nearest", unwritten, [2, 4, -2]),
+    ] {
+        for (value, expected) in [2.5, 3.5, -2.5].into_iter().zip(expected) {
+            assert_eq!(converted(&words, value), Some(expected), "{name} {value}");
+        }
+    }
+    // Written from a register whose bits the code does not know, or to
+    // another control register, the rounding is unknown.
+    for (name, ctc1) in [("from a0", 0x44c4_f800), ("to register 28", 0x44c1_e000)] {
+        let mut words = words;
+        words[3] = ctc1;
+        assert_eq!(converted(&words, 2.5), None, "{name}");
+    }
 }
 
 #[test]
@@ -1053,55 +1125,13 @@ fn a_jump_to_a_function_that_takes_a_format_counts_its_arguments() {
     words[2] = 0x0800_0410;
     words[12] = u32::from_le_bytes(*b"none");
     words[16] = RETURN;
-    let arguments = |words: &[u32]| {
-        let mut program =
-            vlk_program::program::Program::new(Image::from_code(Isa::Mips32, 0x1000, code(words)));
-        program.image.functions.insert(
-            0x1040,
-            vlk_loader::loader::Function {
-                addr: 0x1040,
-                size: None,
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: Vec::new(),
-            },
-        );
-        let blocks =
-            crate::lift::lift_shared(&program, 0x1000, 0x10, &|_| vlk_loader::loader::Summary {
-                arity: Some(4),
-                further_from: 1,
-                ..Default::default()
-            })
-            .unwrap();
-        blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .find_map(|stmt| match stmt {
-                Stmt::Call {
-                    kind: vlk_types::types::CallKind::Tail,
-                    target: Some(0x1040),
-                    args: Some(args),
-                    ..
-                } => Some(args.len()),
-                _ => None,
-            })
-    };
-    assert_eq!(arguments(&words), Some(1));
+    assert_eq!(format_call(&words, 0x10), Some((CallKind::Tail, 1)));
     // "%d%s": two more.
     words[12] = u32::from_le_bytes(*b"%d%s");
-    assert_eq!(arguments(&words), Some(3));
+    assert_eq!(format_call(&words, 0x10), Some((CallKind::Tail, 3)));
     // An address that is not a string: every register.
     words[1] = 0x2484_2000;
-    assert_eq!(arguments(&words), Some(4));
-}
-
-#[test]
-fn position_independent_code_reads_its_own_address_from_t9() {
-    // lui $v0, 2; addiu $v0, $v0, 0x10; addu $gp, $v0, $t9; jr $ra; nop
-    let ir = lifted(code(&[0x3c02_0002, 0x2442_0010, 0x0059_e021, RETURN, NOP]));
-    assert!(ir.render().contains("gp = #0x21010"), "{}", ir.render());
+    assert_eq!(format_call(&words, 0x10), Some((CallKind::Tail, 4)));
 }
 
 fn lifted_r6(isa: Isa, words: &[u32]) -> FunctionIr {
@@ -1259,70 +1289,39 @@ fn release6_gives_new_instructions_the_encodings_of_removed_ones() {
 }
 
 #[test]
-fn a_compact_branch_that_links_calls_only_when_taken() {
-    // bgezalc $a0, +8; addiu $v0, $v0, 1; jrc $ra; ...
-    let ir = lifted_r6(
-        Isa::Mips32,
-        &[0x1884_0002, 0x2442_0001, COMPACT_RETURN, NOP, NOP],
-    );
-    let rendered = ir.render();
-    let first = &ir.blocks[0].stmts;
-    // The link is set whether or not the branch is taken.
-    assert!(
-        matches!(
-            first.as_slice(),
-            [
-                Stmt::Assign { .. },
-                Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Lt,
-                    target: 0x1004,
-                    ..
-                }
-            ]
-        ),
-        "{rendered}"
-    );
-    assert!(rendered.contains("ra = #0x1004"), "{rendered}");
-    assert!(
-        ir.blocks[1].stmts.iter().any(|stmt| matches!(
-            stmt,
-            Stmt::Call {
-                target: Some(0x100c),
-                ..
-            }
-        )),
-        "{rendered}"
-    );
-    assert_eq!(ir.blocks[2].start, 0x1004);
-}
-
-#[test]
-fn a_compact_call_returns_to_the_next_instruction() {
-    // balc +4; addiu $v0, $v0, 1; jrc $ra; jrc $ra
-    let ir = lifted_r6(
-        Isa::Mips32,
-        &[0xe800_0002, 0x2442_0001, COMPACT_RETURN, COMPACT_RETURN],
-    );
-    let stmts: Vec<_> = ir.blocks.iter().flat_map(|block| &block.stmts).collect();
-    assert!(
-        stmts.iter().any(|stmt| matches!(
-            stmt,
-            Stmt::Call {
-                target: Some(0x100c),
-                ..
-            }
-        )),
-        "{}",
-        ir.render()
-    );
-    assert!(ir.render().contains("v0 = ((v0 + #0x1)"), "{}", ir.render());
+fn compact_calls_link_to_the_next_instruction() {
+    // bgezalc $a0, +8; addiu $v0, $s0, 1; jrc $ra; ...: a call when a0 is
+    // not negative, then s0 + 1 on return either way.
+    let conditional = [0x1884_0002, 0x2602_0001, COMPACT_RETURN, NOP, NOP];
+    // balc +8; addiu $v0, $s0, 1; jrc $ra; jrc $ra
+    let always = [0xe800_0002, 0x2602_0001, COMPACT_RETURN, COMPACT_RETURN];
+    for (name, words, a0, called) in [
+        ("bgezalc taken", &conditional[..], 0, true),
+        ("bgezalc not taken", &conditional[..], 0xffff_ffff, false),
+        ("balc", &always[..], 0, true),
+    ] {
+        let ir = lifted_r6(Isa::Mips32, words);
+        let registers = [(16, 5), (2, a0), (vlk_arch::arch::mips32::RA, 0x2000)];
+        let outcome = eval::run(&ir, &setup(&registers));
+        let eval::Outcome::Return { value, calls, .. } = &outcome else {
+            panic!("{name}: {outcome:?}\n{}", ir.render());
+        };
+        assert_eq!(*value & 0xffff_ffff, 6, "{name}");
+        let targets: Vec<_> = calls.iter().map(|call| call.target).collect();
+        let expected = if called { vec![Some(0x100c)] } else { vec![] };
+        assert_eq!(targets, expected, "{name}");
+    }
 }
 
 #[test]
 fn release6_float_registers_each_hold_a_double_on_mips32() {
     // mov.d $f3, $f1; mfhc1 $v0, $f3; jrc $ra
     let ir = lifted_r6(Isa::Mips32, &[0x4620_08c6, 0x4462_1800, COMPACT_RETURN]);
-    let rendered = ir.render();
-    assert!(rendered.contains("f3 = f1"), "{rendered}");
-    assert!(rendered.contains("v0 = ((f3 >> #0x20)"), "{rendered}");
+    let f1 = vlk_arch::arch::mips32::F1;
+    let outcome = eval::run(&ir, &setup(&[(f1, 0x1234_5678_9abc_def0)]));
+    assert!(
+        matches!(outcome, eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 0x1234_5678),
+        "{outcome:?}\n{}",
+        ir.render()
+    );
 }
