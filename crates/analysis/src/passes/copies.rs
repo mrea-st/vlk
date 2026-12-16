@@ -301,37 +301,12 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     (remaining < statements).then_some(folded)
 }
 
-fn block_reads(ir: &FunctionIr) -> Vec<rustc_hash::FxHashSet<u16>> {
-    ir.blocks
-        .iter()
-        .map(|block| {
-            block
-                .stmts
-                .iter()
-                .flat_map(vlk_ir::ir::visit::statement_reads)
-                .collect()
-        })
-        .collect()
-}
-
-fn reads_elsewhere(
-    reads: &[rustc_hash::FxHashSet<u16>],
-    index: usize,
-) -> rustc_hash::FxHashSet<u16> {
-    reads
-        .iter()
-        .enumerate()
-        .filter(|(other, _)| *other != index)
-        .flat_map(|(_, set)| set.iter().copied())
-        .collect()
-}
-
 fn copy_propagate_with(
     ir: &mut FunctionIr,
     duplication: Duplication,
     eligible: &impl Fn(u16, &Expr) -> bool,
 ) {
-    let reads = block_reads(ir);
+    let reads = vlk_ir::ir::def_use::Reads::new(&ir.blocks);
     // A register live on leaving the block, such as one a tail call through
     // an indirect jump reads or the block itself reads again on the next
     // pass of a loop, is kept too.
@@ -344,8 +319,8 @@ fn copy_propagate_with(
         if opaque(block) {
             continue;
         }
-        let mut outer = reads_elsewhere(&reads, index);
-        outer.extend(live_out[index].iter().copied());
+        let outer =
+            |register: u16| reads.elsewhere(index, register) || live_out[index].contains(&register);
         copy_propagate_block(
             block,
             &outer,
@@ -407,7 +382,7 @@ enum Duplication {
 
 fn copy_propagate_block(
     block: &mut vlk_ir::ir::Block,
-    outer_reads: &rustc_hash::FxHashSet<u16>,
+    outer_reads: &impl Fn(u16) -> bool,
     params: &rustc_hash::FxHashSet<u16>,
     duplication: Duplication,
     sp: u16,
@@ -444,7 +419,7 @@ fn copy_propagate_block(
             .iter()
             .skip(index + 1)
             .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest));
-        if outer_reads.contains(&dest) && !redefined {
+        if outer_reads(dest) && !redefined {
             index += 1;
             continue;
         }
