@@ -20,13 +20,7 @@ pub fn fold_stack_locals(ir: &mut FunctionIr) -> bool {
     }
     let normal: Vec<_> = edges.into_iter().map(|edges| edges.normal).collect();
     let predecessors = vlk_ir::ir::cfg::predecessors(&normal);
-    let mut definitions = rustc_hash::FxHashMap::<u16, usize>::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for register in vlk_ir::ir::visit::statement_writes(stmt) {
-            let count = definitions.entry(register).or_default();
-            *count = count.saturating_add(1);
-        }
-    }
+    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
     let mut changed = false;
     for block in 0..ir.blocks.len() {
         let mut index = 0;
@@ -79,7 +73,7 @@ pub fn fold_stack_locals(ir: &mut FunctionIr) -> bool {
                     > vlk_ir::ir::semantics::mask(u32::from(width) * 8)
                 || !matches!(stored, Expr::Reg { index, width: read } if *index == dest.index && u32::from(*read) >= u32::from(width) * 8)
                 || sources.contains(&dest.index)
-                || definitions.get(&dest.index) != Some(&1)
+                || definitions.of(dest.index).len() != 1
                 || !crate::passes::memory::private_address(&addr, width, sp)
             {
                 index += 1;
