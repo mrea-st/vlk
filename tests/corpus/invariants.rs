@@ -1,8 +1,7 @@
-//! Properties every decompiled function should have. Current violations are
-//! listed in tests/golden/invariants.txt: a new one fails the test, and a fixed
-//! one must be removed from the list with `VLK_BLESS=1 cargo test --test invariants`.
-
-mod common;
+//! Properties every decompiled function should have, checked in the corpus
+//! pass of tests/golden.rs. Current violations are listed in
+//! tests/golden/invariants.txt: a new one fails the test, and a fixed one must
+//! be removed from the list with `VLK_BLESS=1 cargo test --test golden`.
 
 use rustc_hash::FxHashSet;
 use std::path::Path;
@@ -17,27 +16,38 @@ use vlk::types::CType;
 
 const BUDGETS: [usize; 4] = [0, 96, 240, 2000];
 
-#[test]
-fn decompiled_functions_keep_their_invariants() {
-    let fixtures = common::fixtures();
-    let found: Vec<Vec<String>> = common::in_parallel(&fixtures, |fixture| {
-        violations(&common::fixtures_dir().join(fixture), fixture)
-    });
-    let mut actual = String::new();
-    for line in found.into_iter().flatten() {
-        actual.push_str(&line);
-        actual.push('\n');
-    }
-    let expected = common::root().join("tests/golden/invariants.txt");
-    if let Some(difference) = common::check_expected(&expected, &actual) {
-        panic!("the invariant violations changed; fix the new ones, or bless a fix:\n{difference}");
-    }
-}
-
-fn violations(path: &Path, fixture: &Path) -> Vec<String> {
-    let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
-    let functions: Vec<Function> = binary.image().functions.values().cloned().collect();
+/// The violations of `function`, whose printed C is `text` when it
+/// decompiles: cards over their budget, effects the structured body drops,
+/// a body that runs off its end, undefined values printed, and registers read
+/// without a value.
+pub(crate) fn violations(
+    binary: &mut Binary,
+    fixture: &Path,
+    function: &Function,
+    text: Option<&str>,
+) -> Vec<String> {
     let isa = binary.image().isa;
+    let mut found = Vec::new();
+    let label = format!(
+        "{} {} {}",
+        fixture.display(),
+        vlk::addr::format(function.addr),
+        function.name.as_deref().unwrap_or("-")
+    );
+    for budget in BUDGETS {
+        let card = binary
+            .card(function.addr, budget, None, None)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        if card.approx_tokens > budget.max(96) {
+            found.push(format!(
+                "{label}: card of {} tokens over a budget of {budget}",
+                card.approx_tokens
+            ));
+        }
+    }
+    let Some(text) = text else {
+        return found;
+    };
     let name = fixture
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -45,56 +55,33 @@ fn violations(path: &Path, fixture: &Path) -> Vec<String> {
     // The runtimes of Go and Rust use registers and conventions printed C
     // does not model.
     let runtime = name.starts_with("go_") || name.starts_with("rust_");
-    let mut found = Vec::new();
-    for function in &functions {
-        let label = format!(
-            "{} {} {}",
-            fixture.display(),
-            vlk::addr::format(function.addr),
-            function.name.as_deref().unwrap_or("-")
-        );
-        for budget in BUDGETS {
-            let card = binary
-                .card(function.addr, budget, None, None)
-                .unwrap_or_else(|error| panic!("{label}: {error}"));
-            if card.approx_tokens > budget.max(96) {
-                found.push(format!(
-                    "{label}: card of {} tokens over a budget of {budget}",
-                    card.approx_tokens
-                ));
-            }
-        }
-        let Ok(text) = binary.decompile(function.addr, None, None) else {
-            continue;
-        };
-        if !runtime && without_strings(&text).contains("/* undefined */") {
-            found.push(format!("{label}: prints an undefined value"));
-        }
-        let analysis = binary
-            .analysis(function.addr, None)
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-        let nodes = structure_best(&analysis.ir);
-        let reachable = reachable(&analysis.ir);
-        for effect in dropped_effects(&analysis.ir, &nodes, &reachable) {
-            found.push(format!("{label}: the pseudo-C drops `{effect}`"));
-        }
-        if !ir_runs_off_the_end(&analysis.ir, &reachable) && falls_through(&nodes) {
-            found.push(format!(
-                "{label}: the pseudo-C runs off the end without a return"
-            ));
-        }
-        // Go's internal calling convention and runtime registers are not modeled.
-        if name.starts_with("go_") {
-            continue;
-        }
-        let mut unassigned: Vec<u16> = unassigned_reads(&analysis.ir, isa).into_iter().collect();
-        unassigned.sort_unstable();
-        for register in unassigned {
-            found.push(format!(
-                "{label}: reads {} without assigning it",
-                vlk::ir::reg_name(isa, register, 64)
-            ));
-        }
+    if !runtime && without_strings(text).contains("/* undefined */") {
+        found.push(format!("{label}: prints an undefined value"));
+    }
+    let analysis = binary
+        .analysis(function.addr, None)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    let nodes = structure_best(&analysis.ir);
+    let reachable = reachable(&analysis.ir);
+    for effect in dropped_effects(&analysis.ir, &nodes, &reachable) {
+        found.push(format!("{label}: the pseudo-C drops `{effect}`"));
+    }
+    if !ir_runs_off_the_end(&analysis.ir, &reachable) && falls_through(&nodes) {
+        found.push(format!(
+            "{label}: the pseudo-C runs off the end without a return"
+        ));
+    }
+    // Go's internal calling convention and runtime registers are not modeled.
+    if name.starts_with("go_") {
+        return found;
+    }
+    let mut unassigned: Vec<u16> = unassigned_reads(&analysis.ir, isa).into_iter().collect();
+    unassigned.sort_unstable();
+    for register in unassigned {
+        found.push(format!(
+            "{label}: reads {} without assigning it",
+            vlk::ir::reg_name(isa, register, 64)
+        ));
     }
     found
 }

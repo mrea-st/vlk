@@ -549,44 +549,6 @@ fn pe_string_recovery_and_decoded_iocs() {
 }
 
 #[test]
-fn existing_fixture_findings_are_reviewable() {
-    let mut paths = Vec::new();
-    fn collect(directory: &Path, paths: &mut Vec<PathBuf>) {
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                collect(&path, paths);
-            } else {
-                paths.push(path);
-            }
-        }
-    }
-    collect(&common::fixtures_dir(), &mut paths);
-    paths.sort();
-    let mut findings = Vec::new();
-    for path in paths {
-        let Ok(mut binary) = Binary::open(&path) else {
-            continue;
-        };
-        for string in binary.decoded_strings(None).unwrap() {
-            findings.push(format!(
-                "{} {:#x} {:#x} {:?}",
-                path.strip_prefix(common::fixtures_dir()).unwrap().display(),
-                string.function,
-                string.site,
-                string.text
-            ));
-        }
-    }
-    let actual = findings.join("\n");
-    eprintln!("Existing fixture findings:\n{actual}");
-    assert!(
-        findings.is_empty(),
-        "Review each recovered string against the fixture source:\n{actual}"
-    );
-}
-
-#[test]
 fn whole_binary_scan_reaches_functions_after_first_thousand() {
     let directory = fixtures();
     let source = directory.join("many-functions.c");

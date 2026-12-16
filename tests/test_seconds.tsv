@@ -11,10 +11,8 @@ vlk::api_hashes *	11
 vlk::arm32 *	17
 vlk::crackmes *	50
 vlk::emulation *	165
-vlk::golden analysis_output_matches_golden_files	177
-vlk::invariants decompiled_functions_keep_their_invariants	195
+vlk::golden analysis_output_matches_golden_files	300
 vlk::mcp *	13
-vlk::memory fixture_corpus_constant_matches_are_recorded	20
 vlk::mips32 *	14
 vlk::mips32be *	16
 vlk::raw_linux raw_assembly_discovers_call_only_helper_and_explores_stdin	42

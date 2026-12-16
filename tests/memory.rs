@@ -281,37 +281,6 @@ fn detected_names_compile_and_preserve_every_table_element() {
 }
 
 #[test]
-fn fixture_corpus_constant_matches_are_recorded() {
-    let mut output = String::new();
-    for fixture in common::fixtures() {
-        let path = common::fixtures_dir().join(&fixture);
-        let Ok(mut binary) = Binary::open(&path) else {
-            continue;
-        };
-        let result =
-            vlk::xrefs::query::run(&mut binary, vlk::xrefs::query::Query::DetectConstants, None)
-                .unwrap();
-        for matched in result["matches"].as_array().unwrap() {
-            use std::fmt::Write as _;
-            writeln!(
-                output,
-                "{}: {} {} {} {}",
-                fixture.display(),
-                matched["name"].as_str().unwrap(),
-                matched["addr"].as_str().unwrap(),
-                matched["kind"].as_str().unwrap(),
-                matched["functions"]
-            )
-            .unwrap();
-        }
-    }
-    let expected = common::root().join("tests/data/byte_search/corpus_matches.txt");
-    if let Some(difference) = common::check_expected(&expected, &output) {
-        panic!("{difference}");
-    }
-}
-
-#[test]
 fn architecture_selection_is_available_to_memory_queries() {
     let path = common::root().join("tests/universal/universal.o");
     for arch in ["arm64", "x86_64"] {

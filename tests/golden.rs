@@ -8,6 +8,8 @@ mod common;
 mod cost;
 #[path = "golden/goto_causes.rs"]
 mod goto_causes;
+#[path = "corpus/invariants.rs"]
+mod invariants;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -39,7 +41,28 @@ fn analysis_output_matches_golden_files() {
     let mut structure_types =
         String::from("# fixture: distinct printed structure types across all functions\n");
     let mut groups: BTreeMap<String, (usize, usize, usize, usize, usize)> = BTreeMap::new();
-    for (fixture, (actual, counts)) in fixtures.iter().zip(rendered) {
+    let mut violations = String::new();
+    let mut constants = String::new();
+    let mut strings = Vec::new();
+    let mut uncached = Vec::new();
+    for (fixture, pass) in fixtures.iter().zip(rendered) {
+        uncached.extend(pass.uncached.iter().cloned());
+        let Pass {
+            golden: actual,
+            counts,
+            ..
+        } = pass;
+        for line in pass.violations {
+            writeln!(violations, "{line}").expect("writing to a String");
+        }
+        for line in pass.constants {
+            writeln!(constants, "{}: {line}", fixture.display()).expect("writing to a String");
+        }
+        strings.extend(
+            pass.strings
+                .into_iter()
+                .map(|line| format!("{} {line}", fixture.display())),
+        );
         let total = groups.entry(counts.group.clone()).or_default();
         total.0 += counts.variables;
         total.1 += counts.casts;
@@ -89,6 +112,22 @@ fn analysis_output_matches_golden_files() {
         &common::root().join("tests/golden/readability.txt"),
         &readability,
     ));
+    failures.extend(common::check_expected(
+        &common::root().join("tests/golden/invariants.txt"),
+        &violations,
+    ));
+    failures.extend(common::check_expected(
+        &common::root().join("tests/data/byte_search/corpus_matches.txt"),
+        &constants,
+    ));
+    // A decoded string in a fixture that does not hide one is a false
+    // positive; review each against the fixture source.
+    assert!(
+        strings.is_empty(),
+        "decoded strings:\n{}",
+        strings.join("\n")
+    );
+    assert!(uncached.is_empty(), "{}", uncached.join("\n"));
     common::report("variable_groups", &grouped);
     common::report("structure_types", &structure_types);
     common::report("casts", &cast_counts);
@@ -125,7 +164,19 @@ fn stale_files(dir: &Path, expected: &[std::path::PathBuf]) -> Vec<String> {
     stale
 }
 
-fn render_fixture(path: &Path, fixture: &Path) -> (String, Readability) {
+/// What one pass over a fixture finds: its golden text, readability counts,
+/// invariant violations, detected constants and decoded strings.
+struct Pass {
+    golden: String,
+    counts: Readability,
+    violations: Vec<String>,
+    constants: Vec<String>,
+    strings: Vec<String>,
+    /// Functions that print differently from a saved analysis.
+    uncached: Vec<String>,
+}
+
+fn render_fixture(path: &Path, fixture: &Path) -> Pass {
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let functions: Vec<Function> = binary.image().functions.values().cloned().collect();
     let mut out = String::new();
@@ -139,8 +190,18 @@ fn render_fixture(path: &Path, fixture: &Path) -> (String, Readability) {
     let mut details = String::new();
     let mut prelude = vlk::render::Prelude::default();
     let mut details_prelude = vlk::render::Prelude::default();
+    let mut violations = Vec::new();
+    let mut printed = Vec::new();
     for function in &functions {
-        let decompiled = match binary.decompile(function.addr, None, None) {
+        let decompiled = binary.decompile(function.addr, None, None);
+        printed.push(decompiled.as_ref().map_err(ToString::to_string).cloned());
+        violations.extend(invariants::violations(
+            &mut binary,
+            fixture,
+            function,
+            decompiled.as_deref().ok(),
+        ));
+        let decompiled = match decompiled {
             Ok(text) => text,
             Err(error) => {
                 lift_failures += 1;
@@ -194,7 +255,102 @@ fn render_fixture(path: &Path, fixture: &Path) -> (String, Readability) {
     readability.prelude_lines = prelude.lines().count();
     out.push_str(&details_prelude.render());
     out.push_str(&details);
-    (out, readability)
+    let detected =
+        vlk::xrefs::query::run(&mut binary, vlk::xrefs::query::Query::DetectConstants, None)
+            .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
+    let constants = detected["matches"]
+        .as_array()
+        .expect("constant matches")
+        .iter()
+        .map(|matched| {
+            format!(
+                "{} {} {} {}",
+                matched["name"].as_str().expect("a constant name"),
+                matched["addr"].as_str().expect("a constant address"),
+                matched["kind"].as_str().expect("a constant kind"),
+                matched["functions"]
+            )
+        })
+        .collect();
+    let strings = binary
+        .decoded_strings(None)
+        .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
+        .into_iter()
+        .map(|string| {
+            format!(
+                "{:#x} {:#x} {:?}",
+                string.function, string.site, string.text
+            )
+        })
+        .collect();
+    let uncached = if cache_sampled(fixture) {
+        from_cache(path, fixture, &functions, &printed)
+    } else {
+        Vec::new()
+    };
+    Pass {
+        golden: out,
+        counts: readability,
+        violations,
+        constants,
+        strings,
+        uncached,
+    }
+}
+
+/// One fixture in sixteen, chosen by its name, is printed again from a saved
+/// analysis: every other test runs with the cache off.
+fn cache_sampled(fixture: &Path) -> bool {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = std::hash::DefaultHasher::new();
+    fixture.hash(&mut hasher);
+    hasher.finish().is_multiple_of(16)
+}
+
+/// The functions that print other than `printed` when the binary is opened
+/// with a cache that holds only its functions, and again once it also holds
+/// what analysing them saved.
+fn from_cache(
+    path: &Path,
+    fixture: &Path,
+    functions: &[Function],
+    printed: &[Result<String, String>],
+) -> Vec<String> {
+    use vlk::service::{CacheLocation, OpenOptions};
+
+    let cache = common::root()
+        .join("target/golden-cache")
+        .join(format!("{}.json", fixture.display()));
+    std::fs::create_dir_all(cache.parent().expect("a cache directory"))
+        .unwrap_or_else(|error| panic!("{}: {error}", cache.display()));
+    std::fs::remove_file(&cache).ok();
+    let options = OpenOptions {
+        cache: Some(CacheLocation::Path(cache)),
+        ..OpenOptions::default()
+    };
+    let open = || {
+        Binary::open_input(path, None, &options)
+            .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
+    };
+    drop(open());
+    let mut differing = Vec::new();
+    for round in ["before any analysis", "after it"] {
+        let mut binary = open();
+        for (function, expected) in functions.iter().zip(printed) {
+            let actual = binary
+                .decompile(function.addr, None, None)
+                .map_err(|error| error.to_string());
+            if actual != *expected {
+                differing.push(format!(
+                    "{} {}: prints differently with the cache read {round}",
+                    fixture.display(),
+                    vlk::addr::format(function.addr)
+                ));
+            }
+        }
+    }
+    differing
 }
 
 #[derive(Default)]
