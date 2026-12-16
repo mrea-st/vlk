@@ -955,3 +955,297 @@ fn shift_flags_read_the_shifted_bits_and_keep_the_overflow() {
     }
     proofs.check();
 }
+
+#[test]
+fn shifted_carry_by_a_register_matches_the_last_bit_out() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let value = "((_ extract 31 0) r0)";
+    let amount = "((_ zero_extend 256) ((_ extract 7 0) r2))";
+    let old = Expr::bin(BinOp::And, Expr::reg(1, 32), Expr::constant(1));
+    for style in [
+        ShiftStyle::LSL,
+        ShiftStyle::LSR,
+        ShiftStyle::ASR,
+        ShiftStyle::ROR,
+    ] {
+        let actual = shifted_carry(
+            Expr::reg(0, 32),
+            style,
+            &Expr::bin(BinOp::And, Expr::reg(2, 32), Expr::constant(255)),
+            Some(old.clone()),
+        )
+        .unwrap();
+        // The bit `Shift_C` leaves in the carry, from a 264-bit extension
+        // that no count of up to 255 shifts out of.
+        let wide = |extend: &str| format!("((_ {extend} 231) (concat {value} #b0))");
+        let out = match style {
+            ShiftStyle::LSL => {
+                format!("((_ extract 32 32) (bvshl ((_ zero_extend 232) {value}) {amount}))")
+            }
+            ShiftStyle::LSR => format!(
+                "((_ extract 0 0) (bvlshr {} {amount}))",
+                wide("zero_extend")
+            ),
+            ShiftStyle::ASR => format!(
+                "((_ extract 0 0) (bvashr {} {amount}))",
+                wide("sign_extend")
+            ),
+            _ => {
+                let turn = "((_ zero_extend 24) (bvand ((_ extract 7 0) r2) #x1f))";
+                format!(
+                    "((_ extract 31 31) (bvor (bvlshr {value} {turn}) (bvshl {value} (bvsub #x00000020 {turn}))))"
+                )
+            }
+        };
+        let expected = format!(
+            "(ite (= ((_ extract 7 0) r2) #x00) {} ((_ zero_extend 63) {out}))",
+            smt::term(&old)
+        );
+        proofs.predicate(
+            format!("register shift carry/{style:?}"),
+            &expected,
+            &smt::term(&actual),
+        );
+    }
+    proofs.check();
+}
+
+#[test]
+fn logical_flags_take_the_carry_from_the_shifter() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let arm = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let thumb =
+        |halves: &[u16]| -> Vec<u8> { halves.iter().flat_map(|h| h.to_le_bytes()).collect() };
+    let first = "((_ extract 31 0) r1)";
+    let second = "((_ extract 31 0) r5)";
+    let carry_in = smt::condition(Cond::Cs, "r2", "r3", 32);
+    let overflow = smt::condition(Cond::Vs, "r2", "r3", 32);
+    let bit = |value: &str, index: u32| format!("(= ((_ extract {index} {index}) {value}) #b1)");
+    let count = "((_ zero_extend 24) ((_ extract 7 0) r4))";
+    let wide = |extend: &str| format!("((_ {extend} 231) (concat {second} #b0))");
+    let wide_count = "((_ zero_extend 256) ((_ extract 7 0) r4))";
+    let by_register = |style: ShiftStyle| -> (String, String) {
+        let (value, out) = match style {
+            ShiftStyle::LSL => (
+                format!("(bvshl {second} {count})"),
+                format!(
+                    "(= ((_ extract 32 32) (bvshl ((_ zero_extend 232) {second}) {wide_count})) #b1)"
+                ),
+            ),
+            ShiftStyle::LSR => (
+                format!("(bvlshr {second} {count})"),
+                format!(
+                    "(= ((_ extract 0 0) (bvlshr {} {wide_count})) #b1)",
+                    wide("zero_extend")
+                ),
+            ),
+            ShiftStyle::ASR => (
+                format!("(bvashr {second} {count})"),
+                format!(
+                    "(= ((_ extract 0 0) (bvashr {} {wide_count})) #b1)",
+                    wide("sign_extend")
+                ),
+            ),
+            _ => {
+                let turn = "((_ zero_extend 24) (bvand ((_ extract 7 0) r4) #x1f))";
+                let rotated = format!(
+                    "(bvor (bvlshr {second} {turn}) (bvshl {second} (bvsub #x00000020 {turn})))"
+                );
+                let out = bit(&rotated, 31);
+                (rotated, out)
+            }
+        };
+        (
+            value,
+            format!("(ite (= ((_ extract 7 0) r4) #x00) {carry_in} {out})"),
+        )
+    };
+    let by_constant = |style: ShiftStyle, amount: u32| -> (String, String) {
+        match style {
+            ShiftStyle::LSL => (
+                format!("(bvshl {second} (_ bv{amount} 32))"),
+                bit(second, 32 - amount),
+            ),
+            ShiftStyle::LSR => (
+                format!("(bvlshr {second} (_ bv{amount} 32))"),
+                bit(second, amount - 1),
+            ),
+            ShiftStyle::ASR => (
+                format!("(bvashr {second} (_ bv{amount} 32))"),
+                bit(second, amount.min(32) - 1),
+            ),
+            ShiftStyle::ROR => (
+                format!("((_ rotate_right {amount}) {second})"),
+                bit(second, amount - 1),
+            ),
+            ShiftStyle::RRX => (
+                format!(
+                    "(bvor (bvlshr {second} #x00000001) (ite {carry_in} #x80000000 #x00000000))"
+                ),
+                bit(second, 0),
+            ),
+        }
+    };
+    let immediate = |value: u32, rotated: bool| -> (String, String) {
+        (
+            format!("(_ bv{value} 32)"),
+            if rotated {
+                (value >> 31 == 1).to_string()
+            } else {
+                carry_in.clone()
+            },
+        )
+    };
+    let mut cases: Vec<(String, ArmMode, Vec<u8>, String, String)> = Vec::new();
+    // ands r0, r1, <operand>; tst r1, <operand>; movs r0, <operand>, and the
+    // other logical forms, each with the operand and the carry the manual gives.
+    type Combine = fn(&str, &str) -> String;
+    let operations: [(&str, u32, Combine); 8] = [
+        ("and", 0x0, |a, b| format!("(bvand {a} {b})")),
+        ("eor", 0x1, |a, b| format!("(bvxor {a} {b})")),
+        ("tst", 0x8, |a, b| format!("(bvand {a} {b})")),
+        ("teq", 0x9, |a, b| format!("(bvxor {a} {b})")),
+        ("orr", 0xc, |a, b| format!("(bvor {a} {b})")),
+        ("mov", 0xd, |_, b| b.to_owned()),
+        ("bic", 0xe, |a, b| format!("(bvand {a} (bvnot {b}))")),
+        ("mvn", 0xf, |_, b| format!("(bvnot {b})")),
+    ];
+    for (name, opcode, combine) in operations {
+        let result = |operand: &str| combine(first, operand);
+        let base = 0xe010_0000 | opcode << 21;
+        let base = if matches!(name, "mov" | "mvn") {
+            base
+        } else {
+            base | 1 << 16
+        };
+        for (rotation, imm8) in [(0u32, 0xffu32), (1, 2), (1, 4), (4, 0x81), (15, 0xff)] {
+            let value = imm8.rotate_right(2 * rotation);
+            let (operand, carry) = immediate(value, rotation != 0);
+            cases.push((
+                format!("{name} #{value:#x} rotated by {rotation}"),
+                ArmMode::Arm,
+                arm(&[base | 1 << 25 | rotation << 8 | imm8]),
+                result(&operand),
+                carry,
+            ));
+        }
+        for (style, code, amounts) in [
+            (ShiftStyle::LSL, 0u32, &[0u32, 1, 5, 31][..]),
+            (ShiftStyle::LSR, 1, &[1, 17, 31, 32][..]),
+            (ShiftStyle::ASR, 2, &[1, 9, 31, 32][..]),
+            (ShiftStyle::ROR, 3, &[1, 8, 31][..]),
+            (ShiftStyle::RRX, 3, &[0][..]),
+        ] {
+            for &amount in amounts {
+                let (operand, carry) = if amount == 0 && style == ShiftStyle::LSL {
+                    (second.to_owned(), carry_in.clone())
+                } else {
+                    by_constant(style, amount)
+                };
+                cases.push((
+                    format!("{name} r5, {style:?} #{amount}"),
+                    ArmMode::Arm,
+                    arm(&[base | (amount & 31) << 7 | code << 5 | 5]),
+                    result(&operand),
+                    carry,
+                ));
+            }
+            if style != ShiftStyle::RRX {
+                let (operand, carry) = by_register(style);
+                cases.push((
+                    format!("{name} r5, {style:?} r4"),
+                    ArmMode::Arm,
+                    arm(&[base | 4 << 8 | code << 5 | 1 << 4 | 5]),
+                    result(&operand),
+                    carry,
+                ));
+            }
+        }
+    }
+    // Thumb: ands.w r0, r1, #imm with and without a rotation, and the
+    // 16-bit ands r1, r5, which shifts nothing.
+    for (i, imm3, imm8, value, rotated) in [
+        (0u16, 0u16, 0xffu16, 0xffu32, false),
+        (0, 3, 0x81, 0x8181_8181, false),
+        (0, 4, 0x00, 0x8000_0000, true),
+        (1, 7, 0x7f, 0x0000_03fc, true),
+    ] {
+        let (operand, carry) = immediate(value, rotated);
+        cases.push((
+            format!("thumb ands.w #{value:#x}"),
+            ArmMode::Thumb,
+            thumb(&[0xf011 | i << 10, imm3 << 12 | imm8]),
+            format!("(bvand {first} {operand})"),
+            carry,
+        ));
+    }
+    cases.push((
+        "thumb ands r1, r5".to_owned(),
+        ArmMode::Thumb,
+        thumb(&[0x4029]),
+        format!("(bvand {first} {second})"),
+        carry_in.clone(),
+    ));
+    for (name, mode, instruction, result, carry) in cases {
+        let negative = bit(&result, 31);
+        let zero = format!("(= {result} #x00000000)");
+        for code in 0..14u8 {
+            let cond = Cond::from_code(code).expect("condition");
+            let holds = flags_reference(cond, &negative, &zero, &carry, &overflow);
+            let truth = format!("((_ zero_extend 32) (ite {holds} #x00000001 #x00000000))");
+            let code = u32::from(code);
+            // cmp r2, r3; <instruction>; mov<c> r2, #1; mov<!c> r2, #0
+            let mut bytes = arm(&[0xe152_0003]);
+            if mode == ArmMode::Thumb {
+                bytes = thumb(&[0x429a]);
+            }
+            let mut tail = if mode == ArmMode::Thumb {
+                thumb(&[
+                    0xbf04 | (code as u16) << 4 | (1 - (code as u16 & 1)) << 3,
+                    0x2201,
+                    0x2200,
+                ])
+            } else {
+                arm(&[code << 28 | 0x03a0_2001, (code ^ 1) << 28 | 0x03a0_2000])
+            };
+            bytes.extend(instruction.iter().copied());
+            bytes.append(&mut tail);
+            let mut stmts = lifted_line(bytes, mode);
+            stmts.push(Stmt::Ret {
+                value: Expr::reg(2, 32),
+                at: None,
+            });
+            proofs.predicate(
+                format!("{name}/{cond:?}"),
+                &truth,
+                &smt::returned(&stmts).term,
+            );
+        }
+    }
+    proofs.check();
+}
+
+fn flags_reference(cond: Cond, n: &str, z: &str, c: &str, v: &str) -> String {
+    match cond {
+        Cond::Eq => z.to_owned(),
+        Cond::Ne => format!("(not {z})"),
+        Cond::Cs => c.to_owned(),
+        Cond::Cc => format!("(not {c})"),
+        Cond::Hi => format!("(and {c} (not {z}))"),
+        Cond::Ls => format!("(not (and {c} (not {z})))"),
+        Cond::Mi => n.to_owned(),
+        Cond::Pl => format!("(not {n})"),
+        Cond::Vs => v.to_owned(),
+        Cond::Vc => format!("(not {v})"),
+        Cond::Ge => format!("(= {n} {v})"),
+        Cond::Lt => format!("(not (= {n} {v}))"),
+        Cond::Gt => format!("(and (not {z}) (= {n} {v}))"),
+        Cond::Le => format!("(not (and (not {z}) (= {n} {v})))"),
+    }
+}

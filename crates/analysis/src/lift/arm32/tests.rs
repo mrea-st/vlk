@@ -213,7 +213,6 @@ fn a_conditional_return_returns_only_when_its_condition_holds() {
 }
 
 #[test]
-#[ignore = "flag-setting logical instructions leave the carry unknown instead of the shifter carry-out"]
 fn flag_setting_logical_instructions_take_the_carry_from_the_shifter() {
     // mov r1, #0; cmp r1, #1 (C clear) or cmp r1, #0 (C set); then the
     // instruction; movcs r0, #1; movcc r0, #0; bx lr

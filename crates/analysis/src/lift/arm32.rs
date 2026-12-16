@@ -535,20 +535,8 @@ impl Lifter<'_> {
                     );
                 }
                 if instruction.s {
-                    let shifted_carry = match source {
-                        Operand::RegShift(shift) => match shift.into_shift() {
-                            RegShiftStyle::RegImm(shift) => shifted_carry(
-                                Self::read(shift.shiftee().number(), pc, instruction.thumb),
-                                shift.stype(),
-                                &Expr::constant(u64::from(shift.imm())),
-                                carry.clone(),
-                            ),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    let flags = match shifted_carry {
-                        Some(shifted_carry) => shift_flags(value.clone(), shifted_carry, overflow),
+                    let flags = match self.shifter_carry(instruction, source, pc, carry) {
+                        Some(out) => shift_flags(value.clone(), out, overflow),
                         None => Flags::result(low(value.clone())),
                     };
                     self.set_flags(flags);
@@ -996,18 +984,26 @@ impl Lifter<'_> {
                 BinOp::Sub => Flags::difference(lhs.clone(), rhs.clone()),
                 _ => Flags::result(low(value.clone())),
             };
-            let shifted = match instruction.opcode {
-                Opcode::LSL | Opcode::LSR | Opcode::ASR => {
+            let out = match instruction.opcode {
+                Opcode::LSL | Opcode::LSR | Opcode::ASR | Opcode::ROR => {
                     let style = match instruction.opcode {
                         Opcode::LSL => ShiftStyle::LSL,
                         Opcode::LSR => ShiftStyle::LSR,
-                        _ => ShiftStyle::ASR,
+                        Opcode::ASR => ShiftStyle::ASR,
+                        _ => ShiftStyle::ROR,
                     };
                     shifted_carry(lhs, style, &rhs, carry.clone())
-                        .map(|out| shift_flags(value.clone(), out, overflow.clone()))
                 }
+                Opcode::AND
+                | Opcode::BIC
+                | Opcode::ORR
+                | Opcode::ORN
+                | Opcode::EOR
+                | Opcode::TST
+                | Opcode::TEQ => self.shifter_carry(instruction, right, pc, carry.clone()),
                 _ => None,
             };
+            let shifted = out.map(|out| shift_flags(value.clone(), out, overflow.clone()));
             self.set_flags(shifted.unwrap_or(flags));
         }
         if !compare {
@@ -1044,6 +1040,63 @@ impl Lifter<'_> {
             self.assign(reg.number(), value);
         }
         Some(false)
+    }
+
+    /// The carry out of the shifter that produced the second operand of a
+    /// logical instruction, as `Shift_C`, `ARMExpandImm_C` and
+    /// `ThumbExpandImm_C` give it: the bit shifted out last, bit 31 of a
+    /// rotated immediate, and `carry` where nothing was shifted.
+    fn shifter_carry(
+        &self,
+        instruction: &Instruction,
+        op: Operand,
+        pc: u64,
+        carry: Option<Expr>,
+    ) -> Option<Expr> {
+        let thumb = instruction.thumb;
+        match op {
+            Operand::Reg(_) => carry,
+            Operand::RegShift(shift) => match shift.into_shift() {
+                RegShiftStyle::RegImm(shift) => shifted_carry(
+                    Self::read(shift.shiftee().number(), pc, thumb),
+                    shift.stype(),
+                    &Expr::constant(u64::from(shift.imm())),
+                    carry,
+                ),
+                RegShiftStyle::RegReg(shift) => shifted_carry(
+                    Self::read(shift.shiftee().number(), pc, thumb),
+                    shift.stype(),
+                    &Expr::bin(
+                        BinOp::And,
+                        Self::read(shift.shifter().number(), pc, thumb),
+                        Expr::constant(255),
+                    ),
+                    carry,
+                ),
+            },
+            Operand::Imm32(value) => {
+                let rotated = if thumb && !instruction.wide {
+                    false
+                } else {
+                    let [a, b, c, d] = *self.image.read_vaddr(pc, 4)? else {
+                        return None;
+                    };
+                    if thumb {
+                        // i:imm3<2>, the top two bits of the twelve that encode it.
+                        u16::from_le_bytes([a, b]) & 0x400 != 0
+                            || u16::from_le_bytes([c, d]) & 0x4000 != 0
+                    } else {
+                        u32::from_le_bytes([a, b, c, d]) & 0xf00 != 0
+                    }
+                };
+                if rotated {
+                    Some(Expr::constant(u64::from(value >> 31)))
+                } else {
+                    carry
+                }
+            }
+            _ => None,
+        }
     }
 
     fn carry_arithmetic(
@@ -1303,7 +1356,38 @@ fn shifted_carry(value: Expr, style: ShiftStyle, amount: &Expr, old: Option<Expr
         return Some(Expr::bin(BinOp::And, value, Expr::constant(1)));
     }
     let Expr::Const(amount) = amount else {
-        return None;
+        let old = old?;
+        let bit = |index: Expr| {
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Shr, value.clone(), index),
+                Expr::constant(1),
+            )
+        };
+        let last = Expr::bin(BinOp::Sub, amount.clone(), Expr::constant(1));
+        let within = |then: Expr, beyond: Expr| Expr::Select {
+            cond: Cond::Ls,
+            lhs: Box::new(amount.clone()),
+            rhs: Box::new(Expr::constant(32)),
+            then: Box::new(then),
+            els: Box::new(beyond),
+        };
+        let out = match style {
+            ShiftStyle::LSL => within(
+                bit(Expr::bin(BinOp::Sub, Expr::constant(32), amount.clone())),
+                Expr::constant(0),
+            ),
+            ShiftStyle::LSR => within(bit(last), Expr::constant(0)),
+            ShiftStyle::ASR => within(bit(last), bit(Expr::constant(31))),
+            _ => bit(Expr::bin(BinOp::And, last, Expr::constant(31))),
+        };
+        return Some(Expr::Select {
+            cond: Cond::Eq,
+            lhs: Box::new(amount.clone()),
+            rhs: Box::new(Expr::constant(0)),
+            then: Box::new(old),
+            els: Box::new(out),
+        });
     };
     let shift = match (style, *amount) {
         (_, 0) => return old,
