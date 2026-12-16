@@ -350,7 +350,8 @@ a time, the application is checked as a whole:
   register a call reads, the rewritten value may differ in those bits; branches, addresses, stored
   values and switch indexes are still compared whole.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
-  sides.
+  sides, in an assignment and in what a store, branch, switch, return or call takes alike. A
+  statement other than an assignment that applies the undefined value itself is not checked.
 - Where a side sets its stack pointer only to itself or to a register it set from it, plus or
   minus constants, the check computes its distance from the entry value at the start of each
   block, which must be the same on every path. Such a register holds its distance until it is

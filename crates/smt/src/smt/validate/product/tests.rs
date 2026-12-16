@@ -5768,3 +5768,46 @@ fn bounds_hold_only_where_every_write_sets_low_bits() {
     // A register a call writes is bounded by no assignment elsewhere.
     assert_eq!(bounds.get(&0), None);
 }
+
+#[test]
+fn an_unmodeled_operation_in_a_store_or_branch_is_one_function_on_both_sides() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let crc = |value: Expr| {
+        Expr::apply(
+            vlk_ir::ir::Operation::Crc32 {
+                castagnoli: true,
+                bits: 32,
+            },
+            vec![r(1), value],
+        )
+    };
+    let branch = |value: Expr| Stmt::Brif {
+        at: None,
+        cond: Cond::Eq,
+        lhs: crc(value),
+        rhs: Expr::Const(0),
+        target: 2,
+    };
+    let function = |copy: Expr, value: Expr| {
+        vec![
+            block(
+                0,
+                vec![
+                    assign(3, copy),
+                    store(r(5), crc(value.clone())),
+                    branch(value),
+                ],
+            ),
+            block(1, vec![ret(Expr::Const(0))]),
+            block(2, vec![ret(Expr::Const(1))]),
+        ]
+    };
+    let before = function(r(2), r(2));
+    let copied = function(r(2), r(3));
+    assert_eq!(verdict(before.clone(), copied), Verdict::Proved);
+    // Applied to another value, it may give another result.
+    let other = function(r(2), r(4));
+    assert!(not_proved(&verdict(before, other)));
+}

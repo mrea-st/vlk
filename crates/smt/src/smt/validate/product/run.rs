@@ -4,7 +4,7 @@ use std::rc::Rc;
 use super::poison;
 use super::side::{Kept, Layer, Side, Writes, undefined_count};
 use super::{Application, Candidate, NARROW_STACK, Shared};
-use crate::smt::validate::{BITS, MEMORY, Script, expressions, registers_read, shape, unmodeled};
+use crate::smt::validate::{BITS, MEMORY, Script, expressions, registers_read, shape};
 use crate::smt::{Value, condition, constant, low};
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::{Cond, Expr, RegRef, Stmt};
@@ -416,12 +416,14 @@ pub(super) fn run(
         if !same_kind(old_stmt, new_stmt) {
             return Err("a statement other than an assignment changed kind");
         }
+        // An operation the solver does not model is one function of its arguments on
+        // both sides; an undefined value, any value on each, is not one.
         if expressions(old_stmt)
             .into_iter()
             .chain(expressions(new_stmt))
-            .any(|expr| unmodeled(expr).is_some())
+            .any(|expr| undefined_count(expr) > 0)
         {
-            return Err("a statement other than an assignment applies an unmodeled operation");
+            return Err("a statement other than an assignment hands on an undefined value");
         }
         let what = format!("{old_stmt:?} became {new_stmt:?}");
         let compare = |script: &mut Script,
@@ -436,8 +438,8 @@ pub(super) fn run(
             let undefined = handed_on
                 .then(|| poison::mask(script, before, old, masked))
                 .flatten();
-            let old = before.read(script, old);
-            let new = after.read(script, new);
+            let old = before.evaluate(script, old, &[]);
+            let new = after.evaluate(script, new, &[]);
             if !same(before, after, &old, &new) {
                 obligations.push((
                     what.clone(),
@@ -1346,8 +1348,8 @@ pub(super) fn truth(
     lhs: &Expr,
     rhs: &Expr,
 ) -> Value {
-    let a = side.read(script, lhs);
-    let b = side.read(script, rhs);
+    let a = side.evaluate(script, lhs, &[]);
+    let b = side.evaluate(script, rhs, &[]);
     let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
     Value {
         term: condition(cond, &a.term, &b.term, bits),
