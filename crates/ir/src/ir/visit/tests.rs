@@ -12,7 +12,6 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         convention,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: crate::ir::fallback_call_outputs(convention, None),
         clobbers,
         via: None,

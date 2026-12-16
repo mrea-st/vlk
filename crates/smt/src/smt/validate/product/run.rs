@@ -637,11 +637,7 @@ pub(super) fn run(
                     after.assume(&mut script, &b.defined);
                 }
                 let mut read: BTreeSet<u16> = old_stmt.unnamed_call_reads().into_iter().collect();
-                read.extend(old_stmt.declared_call_reads());
-                let mut new_read: BTreeSet<u16> =
-                    new_stmt.unnamed_call_reads().into_iter().collect();
-                new_read.extend(new_stmt.declared_call_reads());
-                read.extend(new_read);
+                read.extend(new_stmt.unnamed_call_reads());
                 // An argument one side names is compared with the register the other
                 // side's call reads it from, above.
                 read.retain(|register| !paired.contains(register));
@@ -650,7 +646,6 @@ pub(super) fn run(
                 if let Stmt::Call {
                     target: Some(target),
                     args: Some(_),
-                    abi: None,
                     convention: vlk_types::types::Convention::Aapcs64,
                     ..
                 } = old_stmt
@@ -702,7 +697,6 @@ pub(super) fn run(
                     ..
                 } = old_stmt
                     && application.narrow_results.contains(target)
-                    && !old_stmt.has_declared_call()
                     && let Some(primary) = old_stmt.primary_call_output()
                     && let Some(value) = fresh.get_mut(&primary.register)
                 {

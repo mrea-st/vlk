@@ -18,7 +18,6 @@ fn thunk(isa: Isa, target: &str) -> (FunctionIr, vlk::render::Symbols) {
                 convention,
                 args: None,
                 floats_named: false,
-                abi: None,
                 outputs: vec![],
                 clobbers: None,
                 via: None,

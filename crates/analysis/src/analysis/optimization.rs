@@ -531,9 +531,6 @@ fn settle_frame(
 fn pointer_arguments(ir: &FunctionIr, program: &Program) -> Vec<u16> {
     let mut pointer_values = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if stmt.has_declared_call() {
-            continue;
-        }
         if let Stmt::Call {
             target: Some(target),
             args: Some(args),

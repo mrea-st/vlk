@@ -95,15 +95,6 @@ fn settle_unchecked(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         settle_i386(ir);
     }
-    // A declared call reads the stack pointer as it stands at the call.
-    if ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(Stmt::has_declared_call)
-    {
-        return;
-    }
     let frames = block_entry_frame_offsets(ir, stack_pointer(ir.isa));
     if substitute_frame_pointer(ir, &frames) {
         crate::passes::simplify::simplify(ir);

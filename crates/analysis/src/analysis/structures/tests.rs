@@ -606,7 +606,6 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
     let mut ir = pointer_function(vec![
         spill(8, Expr::reg(7, 64)),
         Stmt::Call {
-            abi: None,
             kind: vlk_types::types::CallKind::Invoke,
             target: Some(0x1000),
             through: None,

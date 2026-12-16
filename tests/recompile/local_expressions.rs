@@ -129,7 +129,6 @@ fn adjacent_call_arguments_keep_output_dependencies() {
                     convention: Convention::SysV,
                     args: Some(vec![Expr::reg(temporary, 64)]),
                     floats_named: false,
-                    abi: None,
                     clobbers: None,
                     outputs: vec![
                         CallOutput {

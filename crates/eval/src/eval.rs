@@ -932,7 +932,6 @@ mod tests {
             convention: CallingConvention::Lp64,
             args: Some(Vec::new()),
             floats_named: false,
-            abi: None,
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 0,
                 dest: RegRef {

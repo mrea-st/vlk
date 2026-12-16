@@ -67,7 +67,6 @@ fn parameter_result_bindings_stay_when_a_successor_reads_them() {
             convention: Convention::GoAmd64,
             args: Some(Vec::new()),
             floats_named: false,
-            abi: None,
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 3,
                 dest: RegRef {
@@ -332,7 +331,6 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
                 convention: Convention::Aapcs32,
                 args: Some(Vec::new()),
                 floats_named: true,
-                abi: None,
                 outputs: Vec::new(),
                 clobbers: None,
                 via: None,

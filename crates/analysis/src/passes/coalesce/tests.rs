@@ -355,7 +355,6 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         clobbers: None,
         outputs,
         via: None,

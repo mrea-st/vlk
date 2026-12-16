@@ -40,7 +40,6 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
                 excluded.insert(written);
             }
         }
-        excluded.extend(stmt.declared_call_reads());
         excluded.extend(stmt.unnamed_call_reads());
         if matches!(stmt, Stmt::Call { .. }) {
             excluded.extend(reads);

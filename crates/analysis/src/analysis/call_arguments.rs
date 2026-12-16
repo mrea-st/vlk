@@ -252,12 +252,6 @@ pub(super) fn set_up_arguments(
                 }
                 constants.extend(assigned);
             }
-            // A declared call names what it reads; it keeps no argument
-            // guessed from the writes before it.
-            if stmt.has_declared_call() {
-                written.clear();
-                continue;
-            }
             let fixed = variadic_fixed_arguments(
                 image.and_then(|image| vlk_prototypes::prototypes::called(image, stmt)),
             );

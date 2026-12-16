@@ -64,11 +64,9 @@ fn ends(stmt: &Stmt) -> bool {
     )
 }
 
-/// The registers a call reads besides its operands, as its convention and declaration
-/// name them.
+/// The registers a call reads besides its operands, as its convention names them.
 fn implicit_reads(stmt: &Stmt) -> Vec<u16> {
     let mut reads = stmt.unnamed_call_reads();
-    reads.extend(stmt.declared_call_reads());
     reads.extend(
         stmt.preserved_output_sources()
             .into_iter()
@@ -134,11 +132,10 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                 }
                 Stmt::Store { value, .. } | Stmt::Ret { value, .. } => computes_with(value, &held),
                 Stmt::Call { .. } | Stmt::Machine { .. } => {
-                    let escapes = stmt.has_deferred_call_memory()
-                        || stmt
-                            .operands()
-                            .into_iter()
-                            .any(|operand| computes_with(operand, &held))
+                    let escapes = stmt
+                        .operands()
+                        .into_iter()
+                        .any(|operand| computes_with(operand, &held))
                         || implicit_reads(stmt)
                             .into_iter()
                             .any(|register| register != sp && held.contains(&register));
@@ -251,14 +248,9 @@ pub fn scratch_reads(blocks: &[Block]) -> BTreeMap<(u64, usize), BTreeSet<u16>> 
                 continue;
             };
             let named: BTreeSet<u16> = stmt
-                .declared_call_reads()
-                .iter()
-                .copied()
-                .chain(
-                    stmt.preserved_output_sources()
-                        .into_iter()
-                        .map(|(_, register)| register),
-                )
+                .preserved_output_sources()
+                .into_iter()
+                .map(|(_, register)| register)
                 .collect();
             for register in stmt.unnamed_call_reads() {
                 let float = !floats_named && convention.float_arguments().contains(&register);

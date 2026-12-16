@@ -38,7 +38,6 @@ fn call(args: Option<Vec<Expr>>) -> Stmt {
         convention: Convention::SysV,
         args,
         floats_named: false,
-        abi: None,
         outputs: Vec::new(),
         clobbers: None,
         via: None,

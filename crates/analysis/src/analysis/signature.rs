@@ -1306,12 +1306,6 @@ fn register_inputs(
                             &mut used,
                         );
                     }
-                    for &source in stmt.declared_call_reads() {
-                        used.insert(source);
-                        if !written.contains(source) {
-                            wide_inputs.insert(source);
-                        }
-                    }
                     for (output, source) in stmt.preserved_output_sources() {
                         let dest = stmt.call_outputs()[output].dest;
                         if dest.index == source && dest.width == 64 {
@@ -1708,9 +1702,6 @@ fn handed_on(
         origins.slots = slots;
     }
     origins.walk(blocks, &mut |stmt, origin| {
-        if stmt.has_declared_call() {
-            return;
-        }
         let Stmt::Call {
             target: Some(target),
             args,
@@ -1756,11 +1747,6 @@ fn prototype_types(
 ) -> FxHashMap<u16, CType> {
     let mut offered: FxHashMap<u16, CType> = FxHashMap::default();
     origins.walk(blocks, &mut |stmt, origin| {
-        // A declared call's parameters are typed by its declaration, not
-        // by their position.
-        if stmt.has_declared_call() {
-            return;
-        }
         let Stmt::Call {
             args, convention, ..
         } = stmt

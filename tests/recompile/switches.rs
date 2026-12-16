@@ -175,7 +175,6 @@ fn printed_switch_default_traps() {
             start: 30,
             stmts: vec![
                 Stmt::Call {
-                    abi: None,
                     kind: vlk::types::CallKind::Invoke,
                     target: Some(0x200),
                     through: None,
@@ -883,7 +882,6 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
                         convention: Convention::SysV,
                         args: Some(vec![Expr::Const(17 + u64::from(different && start == 40))]),
                         floats_named: true,
-                        abi: None,
                         outputs: Vec::new(),
                         clobbers: Some(Default::default()),
                         via: None,

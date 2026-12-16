@@ -866,8 +866,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
     let image = &program.image;
     let indirect = |stmt: &Stmt| {
         matches!(stmt, Stmt::Call { target: None, through: Some(through), convention, .. }
-            if !stmt.has_declared_call()
-                && !matches!(convention, Convention::SyscallI386 | Convention::SyscallX86 | Convention::SyscallArm | Convention::SyscallRiscv | Convention::SyscallMips | Convention::SyscallMips64 | Convention::SyscallPowerPc | Convention::SyscallPowerPc64)
+            if !matches!(convention, Convention::SyscallI386 | Convention::SyscallX86 | Convention::SyscallArm | Convention::SyscallRiscv | Convention::SyscallMips | Convention::SyscallMips64 | Convention::SyscallPowerPc | Convention::SyscallPowerPc64)
                 && vlk_prototypes::prototypes::import_name(image, through).is_none())
     };
     if !blocks.iter().flat_map(|block| &block.stmts).any(indirect) {

@@ -1,4 +1,4 @@
-//! Binding a declaration to a call's registers runs in the tests only and lives there.
+//! The declarations debug information gives the callees of calls.
 
 use rustc_hash::FxHashSet;
 use std::collections::BTreeSet;

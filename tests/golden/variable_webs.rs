@@ -451,7 +451,6 @@ fn implicit_call_operands_keep_their_register_binding() {
         convention: Convention::Aapcs64,
         args: None,
         floats_named: false,
-        abi: None,
         clobbers: None,
         outputs: vlk::ir::fallback_call_outputs(Convention::Aapcs64, None),
         via: None,

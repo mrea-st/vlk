@@ -21,7 +21,6 @@ fn call_width_case() -> FunctionIr {
                     Expr::Const(0xffff_ffff),
                 )]),
                 floats_named: true,
-                abi: None,
                 outputs,
                 clobbers: None,
                 via: None,
@@ -106,7 +105,6 @@ fn call_output_width_keeps_a_live_wide_store_and_unnamed_argument() {
             convention: vlk_types::types::Convention::Aapcs64,
             args: None,
             floats_named: true,
-            abi: None,
             outputs: Vec::new(),
             clobbers: Some(Default::default()),
             via: None,
@@ -346,7 +344,6 @@ fn call_output_width_entry_proof_includes_unnamed_bare_and_preserved_call_reads(
                 convention: vlk_types::types::Convention::Aapcs64,
                 args,
                 floats_named: true,
-                abi: None,
                 outputs: Vec::new(),
                 clobbers: Some(Default::default()),
                 via: None,
@@ -382,7 +379,6 @@ fn call_output_width_entry_proof_includes_unnamed_bare_and_preserved_call_reads(
             convention: vlk_types::types::Convention::Aapcs64,
             args: Some(Vec::new()),
             floats_named: true,
-            abi: None,
             outputs: vec![vlk_ir::ir::CallOutput {
                 register: 1,
                 dest: vlk_ir::ir::RegRef {
@@ -659,7 +655,6 @@ fn pointer_import(dest: u16) -> Stmt {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(vec![Expr::reg(0, 64), Expr::reg(1, 64), Expr::reg(2, 64)]),
         floats_named: true,
-        abi: None,
         outputs: vec![vlk_ir::ir::CallOutput {
             register: 0,
             dest: vlk_ir::ir::RegRef {
@@ -1270,7 +1265,6 @@ fn scalar_float_prototypes_type_only_the_matching_fp_output() {
                         convention,
                         args: Some(Vec::new()),
                         floats_named: true,
-                        abi: None,
                         outputs,
                         clobbers: None,
                         via: None,
@@ -1301,7 +1295,6 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
                 convention: vlk_types::types::Convention::SysV,
                 args: Some(Vec::new()),
                 floats_named: true,
-                abi: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(
                     vlk_types::types::Convention::SysV,
                     Some([0].into_iter().collect()),
@@ -1472,36 +1465,33 @@ fn unsigned_parameter_arithmetic_matches_machine_bits_smt() {
 }
 
 #[test]
-fn declared_calls_do_not_offer_positional_library_argument_types() {
+fn library_prototypes_type_the_arguments_at_their_positions() {
     use vlk_ir::ir::VARIABLE_BASE;
     use vlk_types::types::Convention;
     let mut image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
     image.imports.insert(0x1000, "free".to_owned());
-    for attached in [false, true] {
-        let mut call = crate::lift::call_through(
-            vlk_types::types::CallKind::Invoke,
-            &image,
-            Expr::Load {
-                addr: Box::new(Expr::Const(0x1000)),
-                width: 8,
-                signed: false,
-            },
-        );
-        let Stmt::Call { args, abi, .. } = &mut call else {
-            unreachable!()
-        };
-        *args = Some(vec![Expr::reg(VARIABLE_BASE, 64)]);
-        *abi = attached.then(|| crate::passes::test_call_abi(vec![0], false));
-        let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call]);
-        ir.convention = Convention::Aapcs64;
-        let before = format!("{:?}", ir.blocks);
-        super::apply_prototypes(&mut ir, &image);
-        assert_eq!(
-            ir.value_types.get(&VARIABLE_BASE),
-            (!attached).then(|| CType::pointer_to(CType::Void)).as_ref()
-        );
-        assert_eq!(format!("{:?}", ir.blocks), before);
-    }
+    let mut call = crate::lift::call_through(
+        vlk_types::types::CallKind::Invoke,
+        &image,
+        Expr::Load {
+            addr: Box::new(Expr::Const(0x1000)),
+            width: 8,
+            signed: false,
+        },
+    );
+    let Stmt::Call { args, .. } = &mut call else {
+        unreachable!()
+    };
+    *args = Some(vec![Expr::reg(VARIABLE_BASE, 64)]);
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call]);
+    ir.convention = Convention::Aapcs64;
+    let before = format!("{:?}", ir.blocks);
+    super::apply_prototypes(&mut ir, &image);
+    assert_eq!(
+        ir.value_types.get(&VARIABLE_BASE),
+        Some(&CType::pointer_to(CType::Void))
+    );
+    assert_eq!(format!("{:?}", ir.blocks), before);
 }
 
 #[test]

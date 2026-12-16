@@ -32,7 +32,6 @@ fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
         convention,
         args: Some(args),
         floats_named: false,
-        abi: None,
         outputs: crate::ir::fallback_call_outputs(convention, None),
         clobbers: None,
         via: None,

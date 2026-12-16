@@ -406,7 +406,6 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
                 convention: ir.convention,
                 args: Some(args),
                 floats_named: true,
-                abi: None,
                 outputs: Vec::new(),
                 clobbers: Some(Default::default()),
                 via: None,

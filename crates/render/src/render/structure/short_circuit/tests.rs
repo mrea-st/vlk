@@ -62,7 +62,6 @@ fn call(target: u64) -> Node {
         convention: vlk_types::types::Convention::SysV,
         args: Some(vec![reg(0), reg(1)]),
         floats_named: true,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(
             vlk_types::types::Convention::SysV,
             Some(Registers::default()),

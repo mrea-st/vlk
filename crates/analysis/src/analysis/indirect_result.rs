@@ -58,15 +58,9 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
     };
     let before = |stmt: &Stmt, after: bool| match stmt {
         _ if stmt.operands().into_iter().any(reads) => true,
-        // A declared call reads x8 only for the result its declaration
-        // returns through memory.
-        Stmt::Call { abi: Some(_), .. } if !stmt.declared_call_reads().contains(&INDIRECT) => {
-            after && !stmt.call_clobbers().contains(&INDIRECT)
-        }
         Stmt::Call {
             target: Some(target),
             args: Some(_),
-            abi: None,
             ..
         } if !summary::summary(program, *target).indirect_result => {
             after && !stmt.call_clobbers().contains(&INDIRECT)

@@ -225,7 +225,6 @@ mod tests {
                 convention: Convention::Aapcs64,
                 args: None,
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
                 via: None,

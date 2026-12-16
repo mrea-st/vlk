@@ -152,7 +152,6 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                     convention: Convention::GoAmd64,
                     args: Some(words),
                     floats_named: true,
-                    abi: None,
                     outputs: Vec::new(),
                     clobbers: Some(Default::default()),
                     via: None,

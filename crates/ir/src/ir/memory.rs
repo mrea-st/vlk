@@ -43,7 +43,7 @@ pub fn call_reach(
     else {
         return None;
     };
-    if call.has_deferred_call_memory() || convention.go_assembly() {
+    if convention.go_assembly() {
         return None;
     }
     let Some(args) = args else {
@@ -202,15 +202,13 @@ pub fn step_frame_bases(bases: &mut FrameBases, stmt: &Stmt, sp: u16) -> Option<
     }
     let escapes = match stmt {
         Stmt::Unsupported { .. } => true,
-        // A callee reads the registers its convention or declaration names
-        // besides the arguments, and may be handed an object by address.
+        // A callee reads the registers its convention names besides the
+        // arguments.
         Stmt::Call { .. }
-            if stmt.has_deferred_call_memory()
-                || stmt
-                    .unnamed_call_reads()
-                    .into_iter()
-                    .chain(stmt.declared_call_reads().iter().copied())
-                    .any(|register| bases.contains_key(&register)) =>
+            if stmt
+                .unnamed_call_reads()
+                .into_iter()
+                .any(|register| bases.contains_key(&register)) =>
         {
             true
         }
@@ -416,20 +414,18 @@ impl FrameAddresses {
             Stmt::Assign { dest, value, .. } => self.assign(*dest, value),
             Stmt::Store { value, .. } => self.escaped |= !self.outside(value),
             Stmt::Call { .. } | Stmt::Machine { .. } => {
-                // A callee reads the registers its convention or declaration names
-                // besides the arguments, and may be handed an object by address.
+                // A callee reads the registers its convention names besides
+                // the arguments.
                 let mut implicit = stmt.unnamed_call_reads();
-                implicit.extend(stmt.declared_call_reads());
                 implicit.extend(
                     stmt.preserved_output_sources()
                         .into_iter()
                         .map(|(_, register)| register),
                 );
-                self.escaped |= stmt.has_deferred_call_memory()
-                    || !stmt
-                        .operands()
-                        .into_iter()
-                        .all(|operand| self.outside(operand))
+                self.escaped |= !stmt
+                    .operands()
+                    .into_iter()
+                    .all(|operand| self.outside(operand))
                     || implicit.into_iter().any(|register| {
                         self.bases.contains_key(&register) || self.others.contains(&register)
                     });

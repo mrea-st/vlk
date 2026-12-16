@@ -359,7 +359,6 @@ mod tests {
                         convention: Convention::GoAmd64,
                         args: Some(args),
                         floats_named: true,
-                        abi: None,
                         outputs: Vec::new(),
                         clobbers: Some(Default::default()),
                         via: None,

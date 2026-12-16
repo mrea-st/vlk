@@ -129,7 +129,6 @@ fn incoming_go_parameter_spills_reuse_parameters() {
                 convention: Convention::GoAmd64,
                 args: Some(vec![Expr::reg(0, 64)]),
                 floats_named: false,
-                abi: None,
                 outputs: vec![
                     CallOutput {
                         register: 0,

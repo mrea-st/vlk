@@ -1,8 +1,7 @@
 //! Checks a pass application as a whole, for rewrites a statement-by-statement
 //! comparison cannot justify. Both sides run block by block from entry states related
 //! by inferred invariants (Houdini); the rest goes to z3's Horn engine. Taken as given:
-//! - A callee changes registers and memory as a function of what the IR says it reads;
-//!   the stack pointer only when its declaration names it.
+//! - A callee changes registers and memory as a function of what the IR says it reads.
 //! - Callee summaries are right, and so is a narrower return type a pass gives the
 //!   function; [`Application::assumptions`] names those an application's check takes.
 //! - A call reads no argument in a register holding scratch it passes by, as

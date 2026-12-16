@@ -61,7 +61,6 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
                 }
                 Stmt::Call { .. } => {
                     registers.extend(stmt.unnamed_call_reads());
-                    registers.extend(stmt.declared_call_reads());
                 }
                 _ => {}
             }
@@ -990,7 +989,6 @@ pub(super) fn unread(
                     }
                     if matches!(stmt, Stmt::Call { .. }) {
                         reads.extend(stmt.unnamed_call_reads());
-                        reads.extend(stmt.declared_call_reads());
                     }
                 }
                 (reads, writes)

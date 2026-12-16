@@ -716,7 +716,6 @@ mod tests {
             convention: Convention::SysV,
             args: Some(args),
             floats_named: false,
-            abi: None,
             outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
             clobbers: None,
             via: None,

@@ -135,7 +135,6 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
     ])));
     assert!(!super::returns_value(&block(vec![ret.clone()])));
     let call = Stmt::Call {
-        abi: None,
         kind: vlk_types::types::CallKind::Invoke,
         target: Some(0x1000),
         through: None,
@@ -181,7 +180,6 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
         convention: vlk_types::types::Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(
             vlk_types::types::Convention::SysV,
             Some(Default::default()),

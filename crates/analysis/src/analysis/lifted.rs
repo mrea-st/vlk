@@ -155,7 +155,6 @@ pub(super) fn tail_calls_through_pointers(
             convention,
             args: None,
             floats_named: false,
-            abi: None,
             clobbers: None,
             outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
             via: None,

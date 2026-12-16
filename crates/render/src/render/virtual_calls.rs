@@ -23,7 +23,7 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     else {
         return None;
     };
-    if via.table != Table::Vtable || call.has_declared_call() {
+    if via.table != Table::Vtable {
         return None;
     }
     let mut owner = None;
@@ -533,7 +533,6 @@ mod tests {
             convention: Convention::Aapcs64,
             args,
             floats_named: false,
-            abi: None,
             outputs: Vec::new(),
             clobbers: None,
             via: None,

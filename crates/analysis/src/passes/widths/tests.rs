@@ -17,7 +17,6 @@ fn two_outputs() -> Stmt {
         convention: Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         clobbers: Some([0, 1].into_iter().collect()),
         outputs,
         via: None,
@@ -90,40 +89,6 @@ fn specializing_a_primary_keeps_secondary_bits_and_provenance() {
             .collect::<Vec<_>>(),
         [(1, VARIABLE_BASE + 1, 64), (0, VARIABLE_BASE, 32),]
     );
-}
-#[test]
-fn pending_call_boundary_keeps_full_physical_output_width() {
-    let mut call = two_outputs();
-    if let Stmt::Call { abi, .. } = &mut call {
-        *abi = Some(crate::passes::test_call_abi(Vec::new(), false));
-    }
-    let register = call.primary_call_output().unwrap().dest.index;
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(register, 64),
-                at: None,
-            },
-        ],
-    );
-    specialize_widths(&mut ir, &|_| true);
-    assert_eq!(
-        ir.blocks[0].stmts[0]
-            .primary_call_output()
-            .unwrap()
-            .dest
-            .width,
-        64
-    );
-    assert!(matches!(
-        ir.blocks[0].stmts[1],
-        Stmt::Ret {
-            value: Expr::Reg { width: 64, .. },
-            ..
-        }
-    ));
 }
 fn assign(index: u16, value: Expr) -> Stmt {
     Stmt::Assign {

@@ -13,7 +13,6 @@ fn assign(index: u16, value: Expr) -> Stmt {
 
 fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: u16) -> Stmt {
     Stmt::Call {
-        abi: None,
         kind: CallKind::Invoke,
         target: Some(target),
         through: None,

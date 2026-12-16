@@ -364,8 +364,7 @@ fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, Scratch
             _ => (&[][..], &[][..]),
         };
         for (register, value) in reads {
-            if stmt.declared_call_reads().contains(register)
-                || preserved.iter().any(|(_, source)| source == register)
+            if preserved.iter().any(|(_, source)| source == register)
                 || (!(floats.contains(register) && vectors.contains(value))
                     && !(extra.contains(register) && needed.contains(value)))
             {

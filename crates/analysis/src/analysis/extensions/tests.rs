@@ -47,7 +47,6 @@ fn call(target: u64, through: Option<Expr>) -> Stmt {
         convention: Convention::N64,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vec![CallOutput {
             register: 0,
             dest: RegRef {
@@ -378,7 +377,6 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
         convention: Convention::N64,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vec![CallOutput {
             register: 0,
             dest: RegRef {

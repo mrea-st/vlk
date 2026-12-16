@@ -329,7 +329,6 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                     convention: Convention::SysV,
                     args: None,
                     floats_named: false,
-                    abi: None,
                     outputs: Vec::new(),
                     clobbers: None,
                     via: None,

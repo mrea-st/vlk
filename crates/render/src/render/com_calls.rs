@@ -181,8 +181,7 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &super::Symbols) {
             for arg in args {
                 vlk_ir::ir::visit::collect_reads(arg, &mut argument_reads);
             }
-            if stmts[position].has_declared_call()
-                || argument_reads.contains(&dest.index)
+            if argument_reads.contains(&dest.index)
                 || *loaded != width
                 || dest.width != 64
                 || *base != Expr::reg(dest.index, 64)
@@ -207,9 +206,6 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &super::Symbols) {
 }
 
 pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
-    if call.has_declared_call() {
-        return None;
-    }
     if !matches!(ctx.symbols.target_format, Some(Format::Pe | Format::Coff)) {
         return None;
     }

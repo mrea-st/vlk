@@ -212,12 +212,7 @@ impl<'a> Collector<'a> {
                         .map(|register| origin.get(register).copied())
                         .collect(),
                 };
-                let prototype = if stmt.has_declared_call() {
-                    None
-                } else {
-                    (self.callees)(stmt)
-                };
-                let mut types = prototype
+                let mut types = (self.callees)(stmt)
                     .into_iter()
                     .flat_map(|prototype| prototype.integer_params());
                 for handed in handed {

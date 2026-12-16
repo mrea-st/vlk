@@ -10,7 +10,6 @@ fn instruction_origins_do_not_change_exception_site_matching() {
         convention: vlk_types::types::Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         outputs: Vec::new(),
         clobbers: None,
         via: None,

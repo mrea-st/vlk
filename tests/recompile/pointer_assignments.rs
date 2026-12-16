@@ -72,7 +72,6 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
                 CType::U64,
                 vec![
                     Stmt::Call {
-                        abi: None,
                         kind: vlk::types::CallKind::Invoke,
                         target: Some(0x1000),
                         through: None,
@@ -184,7 +183,6 @@ fn compatible_pointer_arguments_keep_their_types() {
                 CType::U64,
                 vec![
                     Stmt::Call {
-                        abi: None,
                         kind: vlk::types::CallKind::Invoke,
                         target: Some(0x1000),
                         through: None,
@@ -255,7 +253,6 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
             CType::U64,
             vec![
                 Stmt::Call {
-                    abi: None,
                     kind: vlk::types::CallKind::Invoke,
                     target: Some(0x1000),
                     through: None,
@@ -310,7 +307,6 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
             CType::U64,
             vec![
                 Stmt::Call {
-                    abi: None,
                     kind: vlk::types::CallKind::Invoke,
                     target: Some(0x1000),
                     through: None,

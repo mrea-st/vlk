@@ -780,7 +780,6 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
         convention: Convention::SysV,
         args: Some(vec![Expr::reg(temporary_register(9), 64)]),
         floats_named: true,
-        abi: None,
         outputs: vec![CallOutput {
             register: temporary_register(10),
             dest: RegRef {

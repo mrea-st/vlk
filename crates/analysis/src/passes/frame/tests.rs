@@ -295,7 +295,6 @@ fn elides_a_callee_saved_register_the_body_uses() {
                 convention: Convention::SysV,
                 args: None,
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
                 via: None,
@@ -381,7 +380,6 @@ fn keeps_a_spill_a_later_path_clobbers() {
                 convention: Convention::SysV,
                 args: None,
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
                 via: None,
@@ -422,7 +420,6 @@ fn keeps_a_frame_pointer_another_path_reads() {
             convention: Convention::SysV,
             args: None,
             floats_named: false,
-            abi: None,
             clobbers: None,
             outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
             via: None,
@@ -533,7 +530,6 @@ fn keeps_a_store_a_callee_may_read() {
                 convention: Convention::Aapcs64,
                 args: None,
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
                 via: None,
@@ -547,103 +543,6 @@ fn keeps_a_store_a_callee_may_read() {
     );
     drop_dead_frame_stores(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 3, "{}", ir.render());
-}
-#[test]
-fn declared_register_calls_preserve_stack_height_after_save_elimination() {
-    for declared in [false, true] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                adjust(-16),
-                Stmt::Store {
-                    addr: Expr::reg(RSP, 64),
-                    value: Expr::reg(3, 64),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Call {
-                    kind: vlk_types::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: Convention::SysV,
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    clobbers: Some(Default::default()),
-                    outputs: Vec::new(),
-                    abi: declared.then(|| crate::passes::test_call_abi(vec![RSP], false)),
-                    via: None,
-                    at: None,
-                },
-                assign(
-                    3,
-                    Expr::Load {
-                        addr: Box::new(Expr::reg(RSP, 64)),
-                        width: 8,
-                        signed: false,
-                    },
-                ),
-                adjust(16),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
-        );
-        elide_callee_saves(&mut ir);
-        assert!(!ir.blocks[0].stmts.iter().any(|stmt| matches!(
-            stmt,
-            Stmt::Store { .. }
-                | Stmt::Assign {
-                    dest: RegRef { index: 3, .. },
-                    ..
-                }
-        )));
-        assert_eq!(
-            ir.blocks[0]
-                .stmts
-                .iter()
-                .filter(|stmt| matches!(stmt,
-            Stmt::Assign { dest, .. } if dest.index == RSP))
-                .count(),
-            if declared { 2 } else { 0 }
-        );
-    }
-}
-
-#[test]
-fn deferred_call_memory_keeps_an_otherwise_dead_frame_store() {
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            store(-8, Expr::Const(9), 8),
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: Convention::Aapcs64,
-                args: Some(Vec::new()),
-                floats_named: true,
-                clobbers: Some(Default::default()),
-                outputs: Vec::new(),
-                abi: Some(crate::passes::test_call_abi(vec![31], true)),
-                via: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
-    );
-    let original = ir.blocks[0].stmts.clone();
-    drop_dead_frame_stores(&mut ir);
-    assert_eq!(format!("{:?}", ir.blocks[0].stmts), format!("{original:?}"));
-    if let Stmt::Call { abi, .. } = &mut ir.blocks[0].stmts[1] {
-        *abi = None;
-    }
-    drop_dead_frame_stores(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
-    assert!(matches!(ir.blocks[0].stmts[0], Stmt::Call { .. }));
 }
 
 #[test]
@@ -660,7 +559,6 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
         floats_named: true,
         clobbers: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
-        abi: None,
         via: None,
         at: None,
     };

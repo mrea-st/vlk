@@ -65,12 +65,6 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
         let mut pending: Vec<(u8, Expr, Expr)> = Vec::new();
         for (position, stmt) in block.stmts.iter_mut().enumerate() {
             let frame = bases.as_ref().map(|bases| &bases[index][position]);
-            // A declared call reads memory its declaration names, which
-            // no earlier store can be forwarded past.
-            if stmt.has_deferred_call_memory() {
-                pending.clear();
-                continue;
-            }
             let call_writes = matches!(stmt, Stmt::Call { .. })
                 .then(|| vlk_ir::ir::visit::statement_writes(stmt));
             let reach = call_reach(stmt, convention, |addr| sp_offset(addr, sp));
@@ -528,10 +522,9 @@ fn fuse_block(
             continue;
         }
         for probe in index + 1..block.stmts.len().min(index + 8) {
-            if block.stmts[probe].has_deferred_call_memory()
-                || memory_ordering_barrier(&block.stmts[probe])
-                    && (!crosses_atomic(&load, sp, private_frame)
-                        || !vlk_ir::ir::visit::statement_writes(&block.stmts[probe]).is_empty())
+            if memory_ordering_barrier(&block.stmts[probe])
+                && (!crosses_atomic(&load, sp, private_frame)
+                    || !vlk_ir::ir::visit::statement_writes(&block.stmts[probe]).is_empty())
             {
                 clean = false;
                 break;
@@ -582,11 +575,10 @@ fn fuse_block(
         let mut store_at = None;
         let mut blocked = false;
         for probe in op_at + 1..block.stmts.len().min(op_at + 8) {
-            if block.stmts[probe].has_deferred_call_memory()
-                || memory_ordering_barrier(&block.stmts[probe])
-                    && (!crosses_atomic(&load, sp, private_frame)
-                        || !crosses_atomic(&rhs, sp, private_frame)
-                        || !vlk_ir::ir::visit::statement_writes(&block.stmts[probe]).is_empty())
+            if memory_ordering_barrier(&block.stmts[probe])
+                && (!crosses_atomic(&load, sp, private_frame)
+                    || !crosses_atomic(&rhs, sp, private_frame)
+                    || !vlk_ir::ir::visit::statement_writes(&block.stmts[probe]).is_empty())
             {
                 blocked = true;
                 break;
@@ -715,9 +707,8 @@ fn store_back(
     }
     let probe_statements = stmts.iter().enumerate().take(index + 8).skip(index + 1);
     for (probe, stmt) in probe_statements {
-        if stmt.has_deferred_call_memory()
-            || memory_ordering_barrier(stmt)
-                && (!crosses || !vlk_ir::ir::visit::statement_writes(stmt).is_empty())
+        if memory_ordering_barrier(stmt)
+            && (!crosses || !vlk_ir::ir::visit::statement_writes(stmt).is_empty())
         {
             return None;
         }
@@ -804,7 +795,7 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }) || stmt.has_deferred_call_memory())
+            .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
         || ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
             stmt.operands()
                 .into_iter()

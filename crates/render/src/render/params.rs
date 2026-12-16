@@ -120,11 +120,8 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
         for stmt in block.stmts.iter_mut().rev() {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
             // An unused result in an argument register does not overwrite the
-            // C parameter. Keep declared result bindings unchanged.
-            if let Stmt::Call {
-                outputs, abi: None, ..
-            } = stmt
-            {
+            // C parameter.
+            if let Stmt::Call { outputs, .. } = stmt {
                 outputs.retain(|output| {
                     output.dest.width != 64
                         || output.dest.index != output.register

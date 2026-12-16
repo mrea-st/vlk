@@ -119,7 +119,6 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
                 at: None,
             },
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,

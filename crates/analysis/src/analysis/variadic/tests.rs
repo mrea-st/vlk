@@ -201,35 +201,29 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     assert_eq!(ir.params.len(), 8);
 }
 #[test]
-fn declared_input_reads_keep_saved_registers_as_parameters() {
+fn a_call_that_reads_only_the_named_argument_keeps_the_saves_variadic() {
     let image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
-    for attached in [false, true] {
-        let mut ir = saves_from_register(1);
-        let mut call = crate::lift::call(
-            vlk_types::types::CallKind::Invoke,
-            &image,
-            &|_| Default::default(),
-            Some(0x1000),
-            0,
-        );
-        let Stmt::Call {
-            args,
-            floats_named,
-            abi,
-            ..
-        } = &mut call
-        else {
-            unreachable!()
-        };
-        *args = Some(vec![Expr::reg(0, 64)]);
-        *floats_named = true;
-        *abi = attached.then(|| crate::passes::test_call_abi(vec![3], false));
-        let position = ir.blocks[0].stmts.len() - 1;
-        ir.blocks[0].stmts.insert(position, call);
-        super::mark_variadic(&mut ir);
-        assert_eq!(ir.variadic, !attached);
-        assert_eq!(ir.params.len(), if attached { 8 } else { 1 });
-    }
+    let mut ir = saves_from_register(1);
+    let mut call = crate::lift::call(
+        vlk_types::types::CallKind::Invoke,
+        &image,
+        &|_| Default::default(),
+        Some(0x1000),
+        0,
+    );
+    let Stmt::Call {
+        args, floats_named, ..
+    } = &mut call
+    else {
+        unreachable!()
+    };
+    *args = Some(vec![Expr::reg(0, 64)]);
+    *floats_named = true;
+    let position = ir.blocks[0].stmts.len() - 1;
+    ir.blocks[0].stmts.insert(position, call);
+    super::mark_variadic(&mut ir);
+    assert!(ir.variadic);
+    assert_eq!(ir.params.len(), 1);
 }
 
 /// The entry of a 32-bit `PowerPC` `f(int named, ...)`: r3 to r10 as words

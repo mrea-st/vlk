@@ -45,7 +45,6 @@ fn call(outputs: Option<Registers>) -> Node {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, outputs),
         clobbers: Some(Registers::default()),
         via: None,

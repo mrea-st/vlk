@@ -1227,7 +1227,6 @@ impl State {
                     convention: vlk_analysis::lift::convention_of(binary.image(), target),
                     args: None,
                     floats_named: false,
-                    abi: None,
                     outputs: Vec::new(),
                     clobbers: None,
                     via: None,

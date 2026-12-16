@@ -154,11 +154,10 @@ pub(crate) fn comparison_preserved(cond: Cond, before: u32, lhs: &Expr, rhs: &Ex
 /// Replaces every read of `dest` in one statement with the value; clears `ok`
 /// when a read's width does not fit the value's.
 fn substitute_in_statement(stmt: &mut Stmt, dest: u16, value: &Expr, ok: &mut bool) {
-    if stmt.declared_call_reads().contains(&dest)
-        || stmt
-            .preserved_output_sources()
-            .iter()
-            .any(|(_, source)| *source == dest)
+    if stmt
+        .preserved_output_sources()
+        .iter()
+        .any(|(_, source)| *source == dest)
     {
         *ok = false;
         return;
@@ -538,7 +537,6 @@ fn count_register_reads(stmt: &Stmt, reg: u16) -> usize {
         .iter()
         .filter(|(_, source)| *source == reg)
         .count();
-    total += usize::from(stmt.declared_call_reads().contains(&reg));
     match stmt {
         Stmt::Machine { inputs, .. } => {
             total += inputs
@@ -593,11 +591,10 @@ pub fn expr_size(expr: &Expr) -> usize {
 }
 
 fn substitute_statement(stmt: &mut Stmt, dest: u16, width: u8, template: &Expr) -> bool {
-    if stmt.declared_call_reads().contains(&dest)
-        || stmt
-            .preserved_output_sources()
-            .iter()
-            .any(|(_, source)| *source == dest)
+    if stmt
+        .preserved_output_sources()
+        .iter()
+        .any(|(_, source)| *source == dest)
     {
         return false;
     }

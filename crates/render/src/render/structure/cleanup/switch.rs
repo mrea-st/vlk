@@ -217,7 +217,6 @@ fn same_call(left: &Stmt, right: &Stmt) -> bool {
                 convention,
                 args,
                 floats_named,
-                abi: None,
                 outputs,
                 clobbers,
                 via,
@@ -230,7 +229,6 @@ fn same_call(left: &Stmt, right: &Stmt) -> bool {
                 convention: other_convention,
                 args: other_args,
                 floats_named: other_floats_named,
-                abi: None,
                 outputs: other_outputs,
                 clobbers: other_clobbers,
                 via: other_via,
@@ -271,10 +269,11 @@ fn same_body(left: &[Node], right: &[Node], merge_calls: bool) -> bool {
             .iter()
             .zip(right)
             .all(|(left, right)| match (left, right) {
-                (
-                    Node::Stmt(left @ Stmt::Call { abi: None, .. }),
-                    Node::Stmt(right @ Stmt::Call { abi: None, .. }),
-                ) if merge_calls => same_call(left, right),
+                (Node::Stmt(left @ Stmt::Call { .. }), Node::Stmt(right @ Stmt::Call { .. }))
+                    if merge_calls =>
+                {
+                    same_call(left, right)
+                }
                 (Node::Stmt(left), Node::Stmt(right)) => same_statement(left, right),
                 (Node::Break { .. }, Node::Break { .. }) => true,
                 (

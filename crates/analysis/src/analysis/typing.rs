@@ -1570,9 +1570,6 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut values = std::collections::BTreeMap::new();
     let mut variadic = std::collections::BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if stmt.has_declared_call() {
-            continue;
-        }
         let Stmt::Call {
             args: Some(args),
             convention,

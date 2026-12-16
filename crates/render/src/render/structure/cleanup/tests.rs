@@ -254,7 +254,6 @@ fn call() -> Node {
         convention: vlk_types::types::Convention::SysV,
         args: None,
         floats_named: false,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
         clobbers: None,
         via: None,
@@ -500,7 +499,6 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
                 convention: vlk_types::types::Convention::Aapcs64,
                 args: Some(vec![Expr::Const(value)]),
                 floats_named: false,
-                abi: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(
                     vlk_types::types::Convention::Aapcs64,
                     Some(Registers::default()),
@@ -674,7 +672,6 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(
             vlk_types::types::Convention::Aapcs64,
             Some(vlk_types::types::Registers::default()),

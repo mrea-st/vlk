@@ -708,7 +708,6 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
         convention: Convention::SysV,
         args: Some(vec![Expr::reg(7, 64)]),
         floats_named: true,
-        abi: None,
         outputs: vec![
             CallOutput {
                 register: 2,
@@ -1116,7 +1115,6 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, changed),
         clobbers: changed,
         via: None,
@@ -1208,50 +1206,6 @@ fn code_after_a_resolved_call_that_does_not_return_is_dropped() {
             .flat_map(|block| &block.stmts)
             .any(|stmt| matches!(stmt, Stmt::Trap { .. }))
     );
-}
-
-#[test]
-fn declared_calls_are_not_replaced_by_indirect_resolution() {
-    for attached in [false, true] {
-        let (program, mut blocks) =
-            pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-        let call = blocks
-            .iter_mut()
-            .flat_map(|block| &mut block.stmts)
-            .find(|stmt| {
-                matches!(
-                    stmt,
-                    Stmt::Call {
-                        target: None,
-                        through: Some(_),
-                        ..
-                    }
-                )
-            })
-            .expect("indirect call");
-        if let Stmt::Call { abi, .. } = call {
-            *abi = attached.then(|| crate::passes::test_call_abi(vec![7], false));
-        }
-        let before = format!("{blocks:?}");
-        resolve(&mut blocks, &[], &program);
-        if attached {
-            assert_eq!(format!("{blocks:?}"), before);
-        } else {
-            assert!(
-                blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(
-                        stmt,
-                        Stmt::Call {
-                            target: Some(0x80),
-                            through: None,
-                            ..
-                        }
-                    ))
-            );
-        }
-    }
 }
 
 #[test]

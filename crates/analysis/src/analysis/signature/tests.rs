@@ -25,7 +25,6 @@ fn argument_reads_after_internal_calls_follow_the_callee_clobbers() {
                         convention,
                         args: Some(Vec::new()),
                         floats_named: true,
-                        abi: None,
                         clobbers,
                         outputs: vlk_ir::ir::fallback_call_outputs(convention, clobbers),
                         via: None,
@@ -356,7 +355,6 @@ fn go_assembly_results_follow_the_arguments_read() {
                 convention: Convention::GoAmd64,
                 args: Some(vec![Expr::reg(3, 64), Expr::reg(8, 64)]),
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::GoAmd64, None),
                 via: None,
@@ -538,7 +536,6 @@ fn preserved_tail_call_outputs_are_inputs_only_when_read() {
     for read in [None, Some(3)] {
         let mut stmts = vec![
             Stmt::Call {
-                abi: None,
                 kind: if read.is_some() {
                     CallKind::Invoke
                 } else {
@@ -933,7 +930,6 @@ fn only_surviving_stack_address_aliases_are_followed_across_calls() {
                 convention: Convention::Aapcs64,
                 args: Some(vec![]),
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
                 via: None,
@@ -1086,7 +1082,6 @@ fn test_call() -> Stmt {
         convention: Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
         clobbers: None,
         via: None,
@@ -1659,48 +1654,6 @@ fn opaque_exception_effects_remove_the_call_prefix_origin() {
         );
     }
 }
-#[test]
-fn declared_calls_do_not_offer_positional_parameter_types() {
-    let image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
-    for attached in [false, true] {
-        let mut call = crate::lift::call(
-            vlk_types::types::CallKind::Invoke,
-            &image,
-            &|_| Default::default(),
-            Some(0x1000),
-            0,
-        );
-        let Stmt::Call {
-            args,
-            floats_named,
-            abi,
-            ..
-        } = &mut call
-        else {
-            unreachable!()
-        };
-        *args = Some(vec![Expr::reg(0, 64)]);
-        *floats_named = true;
-        *abi = attached.then(|| crate::passes::test_call_abi(vec![0], false));
-        let signature = super::recover_with(
-            &[Block {
-                start: 0,
-                stmts: vec![call],
-            }],
-            &[],
-            Isa::AArch64,
-            Convention::Aapcs64,
-            false,
-            &|_| vlk_prototypes::prototypes::of("free", false),
-        );
-        let param = signature
-            .params
-            .iter()
-            .find(|param| param.index == 0)
-            .expect("forwarded parameter");
-        assert_eq!(param.ty.is_pointer(), !attached);
-    }
-}
 
 #[test]
 fn a_bit_scan_does_not_read_the_register_it_leaves_unchanged() {
@@ -1747,7 +1700,6 @@ fn a_system_call_reads_the_arguments_its_number_takes() {
         convention: Convention::SyscallX86,
         args: None,
         floats_named: true,
-        abi: None,
         clobbers: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::SyscallX86, None),
         via: None,
@@ -1814,7 +1766,6 @@ fn registers_passed_on_to_a_call_of_unknown_arguments_are_parameters() {
         convention: Convention::SysV,
         args: None,
         floats_named: true,
-        abi: None,
         clobbers: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
         via: None,
@@ -1976,7 +1927,6 @@ fn a_parameter_handed_on_where_a_callee_takes_a_pointer_is_one() {
                     Expr::reg(2, 64),
                 ]),
                 floats_named: false,
-                abi: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
                 clobbers: None,
                 via: None,
@@ -2165,7 +2115,6 @@ fn a_spill_slot_holds_no_argument_past_an_instruction_that_writes_memory_unseen(
                     signed: false,
                 }]),
                 floats_named: false,
-                abi: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
                 clobbers: None,
                 via: None,

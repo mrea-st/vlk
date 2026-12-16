@@ -176,15 +176,11 @@ fn read_elsewhere(ir: &FunctionIr, stores: &[(usize, usize)], registers: &[u16])
     ir.blocks.iter().enumerate().any(|(block, contents)| {
         contents.stmts.iter().enumerate().any(|(position, stmt)| {
             !stores.contains(&(block, position))
-                && (stmt
-                    .declared_call_reads()
-                    .iter()
-                    .any(|register| registers.contains(register))
-                    || stmt.operands().into_iter().any(|operand| {
-                        let mut read = FxHashSet::default();
-                        vlk_ir::ir::visit::collect_reads(operand, &mut read);
-                        registers.iter().any(|register| read.contains(register))
-                    }))
+                && stmt.operands().into_iter().any(|operand| {
+                    let mut read = FxHashSet::default();
+                    vlk_ir::ir::visit::collect_reads(operand, &mut read);
+                    registers.iter().any(|register| read.contains(register))
+                })
         })
     })
 }

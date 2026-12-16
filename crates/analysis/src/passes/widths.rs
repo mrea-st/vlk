@@ -58,8 +58,7 @@ fn register_writes(
                     writes.entry(dest.index).or_default().push(width);
                 }
                 Stmt::Call { target, .. } => {
-                    let narrow_call =
-                        !stmt.has_declared_call() && target.is_some_and(narrow_return);
+                    let narrow_call = target.is_some_and(narrow_return);
                     let returned = stmt.primary_call_output().map(|output| output.dest.index);
                     for written in written_by(stmt) {
                         narrow.remove(&written);

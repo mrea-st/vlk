@@ -552,7 +552,6 @@ fn known_value_only_calls_survive_but_frame_arguments_do_not() {
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
         clobbers: None,
         floats_named: false,
-        abi: None,
         via: None,
         at: None,
     };
@@ -607,7 +606,6 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
         clobbers: None,
         floats_named,
-        abi: None,
         via: None,
         at: None,
     };

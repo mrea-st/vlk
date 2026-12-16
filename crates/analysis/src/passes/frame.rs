@@ -31,10 +31,6 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
     let mut stores: Vec<(usize, usize, u64, u8)> = Vec::new();
     for (position, block) in ir.blocks.iter().enumerate() {
         for (index, stmt) in block.stmts.iter().enumerate() {
-            // A declared call may read any frame slot through memory.
-            if stmt.has_deferred_call_memory() {
-                return;
-            }
             match stmt {
                 Stmt::Store {
                     addr, value, width, ..
@@ -298,14 +294,6 @@ pub fn elide_callee_saves(ir: &mut FunctionIr) {
 }
 
 fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
-    if ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(Stmt::has_deferred_call_memory)
-    {
-        return;
-    }
     let sp = stack_pointer(ir.isa);
     let mut accesses: Vec<Access> = Vec::new();
     let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
@@ -500,14 +488,6 @@ pub fn drop_alignment_pushes(ir: &mut FunctionIr) {
 
 fn drop_alignment_pushes_unchecked(ir: &mut FunctionIr) {
     use vlk_types::types::Convention;
-    if ir
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(Stmt::has_deferred_call_memory)
-    {
-        return;
-    }
     if !matches!(ir.convention, Convention::SysV | Convention::Win64) {
         return;
     }

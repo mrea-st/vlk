@@ -45,14 +45,10 @@ fn store(addr: Expr, value: Expr) -> Stmt {
 }
 
 fn call() -> Stmt {
-    call_of(Convention::SysV, Some(Vec::new()), None)
+    call_of(Convention::SysV, Some(Vec::new()))
 }
 
-fn call_of(
-    convention: Convention,
-    args: Option<Vec<Expr>>,
-    abi: Option<std::sync::Arc<vlk_types::types::calls::CallAbi>>,
-) -> Stmt {
+fn call_of(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
     Stmt::Call {
         kind: vlk_types::types::CallKind::Invoke,
         target: Some(0x2000),
@@ -60,7 +56,6 @@ fn call_of(
         convention,
         args,
         floats_named: false,
-        abi,
         outputs: Vec::new(),
         clobbers: None,
         via: None,
@@ -2962,7 +2957,7 @@ fn a_frame_handed_to_a_callee_stays_apart_from_addresses_that_cannot_hold_it() {
                 0x1000,
                 vec![
                     assign(4, plus(4, -32)),
-                    call_of(Convention::SysV, Some(vec![plus(4, 8)]), None),
+                    call_of(Convention::SysV, Some(vec![plus(4, 8)])),
                     assign(6, pointer.clone()),
                     first,
                     second,
@@ -3048,45 +3043,14 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
     assert!(matches!(checked(vec![unknown]), Verdict::Unchecked(_)));
 }
 
-/// A call of the `AArch64` procedure call standard, declared when `abi` is
-/// given, that changes no register: the tests' stack pointer is x4 here.
-fn aapcs_call(abi: Option<std::sync::Arc<vlk_types::types::calls::CallAbi>>) -> Stmt {
-    let mut call = call_of(Convention::Aapcs64, Some(Vec::new()), abi);
+/// A call of the `AArch64` procedure call standard that changes no
+/// register: the tests' stack pointer is x4 here.
+fn aapcs_call() -> Stmt {
+    let mut call = call_of(Convention::Aapcs64, Some(Vec::new()));
     if let Stmt::Call { clobbers, .. } = &mut call {
         *clobbers = Some(Default::default());
     }
     call
-}
-
-fn declared(
-    dependencies: Vec<u16>,
-    deferred_memory: bool,
-) -> std::sync::Arc<vlk_types::types::calls::CallAbi> {
-    use std::sync::Arc;
-    use vlk_types::types::calls::{CallAbi, CallDeclaration, CallFallback};
-    use vlk_types::types::{AbiIssue, CType, DeclaredSignature};
-    Arc::new(CallAbi {
-        kind: vlk_types::types::CallKind::Invoke,
-        declaration: Arc::new(CallDeclaration {
-            signature: DeclaredSignature {
-                params: Vec::new(),
-                ret: CType::Void,
-                variadic: false,
-                abi: Err(AbiIssue::UnknownLayout),
-            },
-            sources: Vec::new(),
-        }),
-        target: 0x2000,
-        convention: Convention::Aapcs64,
-        arguments: Vec::new(),
-        hidden_result: None,
-        dependencies,
-        deferred_memory,
-        fallback: CallFallback::Named {
-            count: 0,
-            floats_named: true,
-        },
-    })
 }
 
 #[test]
@@ -3096,42 +3060,13 @@ fn a_frame_store_a_callee_may_reach_stays() {
         other => panic!("{other:?}"),
     };
     let reached = "a store was removed from a frame whose addresses are not followed";
-    let deferred = aapcs_call(Some(declared(Vec::new(), true)));
     assert_eq!(
         unchecked(
-            vec![store(plus(4, 8), r(1)), deferred.clone()],
-            vec![deferred]
+            vec![assign(8, plus(4, 8)), store(plus(4, 8), r(1)), aapcs_call()],
+            vec![assign(8, plus(4, 8)), aapcs_call()]
         ),
         reached
     );
-    assert_eq!(
-        unchecked(
-            vec![
-                assign(8, plus(4, 8)),
-                store(plus(4, 8), r(1)),
-                aapcs_call(None)
-            ],
-            vec![assign(8, plus(4, 8)), aapcs_call(None)]
-        ),
-        reached
-    );
-}
-
-#[test]
-fn a_callee_passing_memory_keeps_no_frame_bytes() {
-    // The callee may write its stack arguments' slots, so the slot at the
-    // stack pointer may hold another value after the call.
-    let deferred = aapcs_call(Some(declared(Vec::new(), true)));
-    let before = in_frame(vec![
-        store(plus(4, 0), r(1)),
-        deferred.clone(),
-        assign(0, frame_load(0)),
-    ]);
-    let after = in_frame(vec![store(plus(4, 0), r(1)), deferred, assign(0, r(1))]);
-    assert!(matches!(
-        check(&framed(before, after), 50_000_000, 1_000_000_000),
-        Verdict::NotProved { .. }
-    ));
 }
 
 #[test]
@@ -3152,7 +3087,7 @@ fn an_ilp32_callee_writes_only_the_stack_arguments_in_a_32_bit_frame() {
             width: 4,
             signed: false,
         };
-        let calling = call_of(convention, Some(vec![Expr::Const(0); count]), None);
+        let calling = call_of(convention, Some(vec![Expr::Const(0); count]));
         let mut application = application(
             vec![block(
                 0,
@@ -3381,7 +3316,7 @@ fn undefined_bits_handed_on_may_be_anything() {
     assert_eq!(returned(Expr::Const(1), ret), Verdict::Proved);
     assert_eq!(returned(Expr::Const(0x1201), ret), Verdict::Proved);
     assert!(not_proved(&returned(Expr::Const(7), ret)));
-    let called = |value: Expr| call_of(Convention::SysV, Some(vec![value]), None);
+    let called = |value: Expr| call_of(Convention::SysV, Some(vec![value]));
     assert_eq!(returned(Expr::Const(1), called), Verdict::Proved);
     assert!(not_proved(&returned(Expr::Const(7), called)));
     let branched = |value: Expr| Stmt::Brif {
@@ -4649,7 +4584,6 @@ fn a_frame_reached_only_through_its_bases_stays_apart_from_callees() {
             stmts.push(call_of(
                 Convention::SysV,
                 Some(argument.clone().into_iter().collect()),
-                None,
             ));
             stmts.push(ret(returned));
             vec![block(0x1000, stmts)]
@@ -5402,7 +5336,6 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
         convention: Convention::Lp64,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vec![vlk_ir::ir::CallOutput {
             register: 0,
             dest: RegRef {
@@ -5449,7 +5382,6 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
         convention: Convention::Lp64,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vec![vlk_ir::ir::CallOutput {
             register: 0,
             dest: RegRef {
@@ -5606,7 +5538,7 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
 
 /// A call of the `SysV` convention leaving its result, in rax, in `dest`.
 fn call_into(dest: u16, args: Option<Vec<Expr>>) -> Stmt {
-    let mut call = call_of(Convention::SysV, args, None);
+    let mut call = call_of(Convention::SysV, args);
     if let Stmt::Call { outputs, .. } = &mut call {
         outputs.push(vlk_ir::ir::CallOutput {
             register: 0,

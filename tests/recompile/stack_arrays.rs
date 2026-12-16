@@ -224,7 +224,6 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
             });
         }
         statements.push(Stmt::Call {
-            abi: None,
             kind: vlk::types::CallKind::Invoke,
             target: Some(0x1000),
             through: None,
@@ -392,7 +391,6 @@ fn printed_stack_struct_shares_overlapping_accesses_in_a_union() {
         CType::U32,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,
@@ -455,7 +453,6 @@ fn printed_register_save_top_keeps_the_adjacent_scalar_separate() {
     let prefix = saves.len();
     saves.extend([
         Stmt::Call {
-            abi: None,
             kind: vlk::types::CallKind::Invoke,
             target: Some(0x1000),
             through: None,
@@ -574,7 +571,6 @@ fn printed_stack_unions_read_each_width_as_the_machine_does() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,
@@ -644,7 +640,6 @@ fn printed_stack_index_held_in_a_pointer_variable_adds_as_an_integer() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,
@@ -783,7 +778,6 @@ fn printed_stack_fields_of_a_region_read_at_an_index_see_its_writes() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,

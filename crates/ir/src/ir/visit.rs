@@ -403,7 +403,6 @@ pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<u1
                 expr_reads(arg, reads);
             }
             reads.extend(stmt.unnamed_call_reads());
-            reads.extend(stmt.declared_call_reads());
             reads.extend(
                 stmt.preserved_output_sources()
                     .into_iter()

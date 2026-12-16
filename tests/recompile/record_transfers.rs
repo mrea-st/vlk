@@ -665,7 +665,6 @@ fn raw_memory_calls_preserve_bytes_past_a_string_terminator() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,

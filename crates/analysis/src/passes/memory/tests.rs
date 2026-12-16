@@ -328,7 +328,6 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None),
         clobbers: None,
         via: None,
@@ -432,7 +431,6 @@ fn call_forwarding_uses_all_semantic_outputs_not_renamed_physical_output_registe
                 convention: vlk_types::types::Convention::Aapcs64,
                 args: Some(Vec::new()),
                 floats_named: true,
-                abi: None,
                 clobbers: Some([1].into_iter().collect()),
                 outputs,
                 via: None,
@@ -460,7 +458,6 @@ fn a_stored_load_is_not_forwarded_past_a_call_that_may_change_what_it_loads() {
         convention: vlk_types::types::Convention::Aapcs64,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         clobbers: Some(Default::default()),
         outputs: Vec::new(),
         via: None,
@@ -494,7 +491,6 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_its_results_there() {
         convention: vlk_types::types::Convention::GoAbi0,
         args: Some(vec![Expr::Const(2)]),
         floats_named: true,
-        abi: None,
         clobbers: Some(Default::default()),
         outputs: Vec::new(),
         via: None,
@@ -518,122 +514,6 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_its_results_there() {
         "{}",
         ir.render()
     );
-}
-
-fn deferred_call(args: Vec<Expr>) -> Stmt {
-    Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: vlk_types::types::Convention::Aapcs64,
-        args: Some(args),
-        floats_named: true,
-        clobbers: Some(Default::default()),
-        outputs: Vec::new(),
-        abi: Some(crate::passes::test_call_abi(vec![31], true)),
-        via: None,
-        at: None,
-    }
-}
-
-#[test]
-fn deferred_call_memory_blocks_forwarding_and_keeps_fallback_loads() {
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            store(16, Expr::Const(9), 8),
-            deferred_call(vec![load(16, 8)]),
-            Stmt::Ret {
-                value: load(16, 8),
-                at: None,
-            },
-        ],
-    );
-    let original = ir.blocks[0].stmts.clone();
-    forward_stored_values(&mut ir);
-    assert_eq!(format!("{:?}", ir.blocks[0].stmts), format!("{original:?}"));
-
-    if let Stmt::Call { abi, .. } = &mut ir.blocks[0].stmts[1] {
-        *abi = None;
-    }
-    forward_stored_values(&mut ir);
-    assert!(
-        matches!(&ir.blocks[0].stmts[1], Stmt::Call { args: Some(args), .. } if args == &[Expr::Const(9)])
-    );
-    assert!(matches!(
-        ir.blocks[0].stmts[2],
-        Stmt::Ret {
-            value: Expr::Const(9),
-            ..
-        }
-    ));
-}
-
-#[test]
-fn deferred_call_memory_keeps_a_spilled_variable_store() {
-    let variable = vlk_ir::ir::VARIABLE_BASE;
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            Stmt::Assign {
-                dest: RegRef {
-                    index: variable,
-                    width: 64,
-                },
-                value: Expr::Const(9),
-                at: None,
-            },
-            store(16, Expr::reg(variable, 64), 8),
-            deferred_call(Vec::new()),
-            Stmt::Ret {
-                value: load(16, 8),
-                at: None,
-            },
-        ],
-    );
-    let original = ir.blocks[0].stmts.clone();
-    super::forward_spilled_variables(&mut ir);
-    assert_eq!(format!("{:?}", ir.blocks[0].stmts), format!("{original:?}"));
-}
-
-#[test]
-fn deferred_call_memory_blocks_a_load_update_store_fusion() {
-    let temporary = vlk_ir::ir::VARIABLE_BASE;
-    let assign = |value| Stmt::Assign {
-        dest: RegRef {
-            index: temporary,
-            width: 64,
-        },
-        value,
-        at: None,
-    };
-    let update = || {
-        assign(Expr::bin(
-            BinOp::Add,
-            Expr::reg(temporary, 64),
-            Expr::Const(1),
-        ))
-    };
-    let write = || store(16, Expr::reg(temporary, 64), 8);
-    let call = || deferred_call(Vec::new());
-    for mut stmts in [
-        vec![assign(load(16, 8)), call(), update(), write()],
-        vec![assign(load(16, 8)), update(), call(), write()],
-        vec![
-            assign(Expr::bin(BinOp::Add, load(16, 8), Expr::Const(1))),
-            call(),
-            write(),
-        ],
-    ] {
-        stmts.push(Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        });
-        let original = format!("{stmts:?}");
-        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        fuse_load_op_store(&mut ir);
-        assert_eq!(format!("{:?}", ir.blocks[0].stmts), original);
-    }
 }
 
 #[test]
@@ -671,7 +551,6 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_it_as_a_stack_argument() {
             convention: vlk_types::types::Convention::PowerPc,
             args: Some(args),
             floats_named: true,
-            abi: None,
             clobbers: Some(Default::default()),
             outputs: Vec::new(),
             via: None,
@@ -716,7 +595,6 @@ fn a_slot_is_forwarded_past_a_call_beyond_its_stack_arguments() {
             convention: vlk_types::types::Convention::SysV,
             args: Some(vec![Expr::Const(0); args]),
             floats_named: true,
-            abi: None,
             clobbers: Some(Default::default()),
             outputs: Vec::new(),
             via: None,

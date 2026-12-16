@@ -15,7 +15,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
                 convention: Convention::O32 | Convention::N64,
                 ..
             }
-        ) && !stmt.has_declared_call()
+        )
     };
     if !blocks.iter().flat_map(|block| &block.stmts).any(unknown) {
         return;

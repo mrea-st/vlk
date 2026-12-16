@@ -61,7 +61,6 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                 CType::U64,
                 vec![
                     Stmt::Call {
-                        abi: None,
                         kind: vlk::types::CallKind::Invoke,
                         target: Some(0x1000),
                         through: None,

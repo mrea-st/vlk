@@ -38,7 +38,6 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
         convention: Convention::SysV,
         args: Some(Vec::new()),
         floats_named: true,
-        abi: None,
         outputs: fallback_call_outputs(Convention::SysV, Some([2].into_iter().collect())),
         clobbers: Some([2].into_iter().collect()),
         via: None,

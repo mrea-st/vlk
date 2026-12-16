@@ -31,7 +31,6 @@ fn call(args: Vec<Expr>) -> Stmt {
         convention: Convention::SysV,
         args: Some(args),
         floats_named: false,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
         clobbers: None,
         via: None,
@@ -554,20 +553,11 @@ fn a_tested_byte_moves_into_its_branch_in_the_block_after() {
     );
 }
 #[test]
-fn declared_reads_cannot_receive_an_inlined_load() {
-    let mut attached = call(vec![Expr::reg(7, 64)]);
-    if let Stmt::Call { abi, .. } = &mut attached {
-        *abi = Some(crate::passes::test_call_abi(vec![7], false));
-    }
-    let original = attached.clone();
+fn a_load_moves_into_call_arguments_but_not_into_the_call_address() {
     let register = RegRef {
         index: 7,
         width: 64,
     };
-    assert_eq!(super::count_operands(&attached, 7), 0);
-    assert!(!super::substitute(&mut attached, register, &field(6, 8)));
-    assert_eq!(format!("{attached:?}"), format!("{original:?}"));
-
     let mut unattached = call(vec![Expr::reg(7, 64)]);
     assert_eq!(super::count_operands(&unattached, 7), 1);
     if let Stmt::Call { through, .. } = &mut unattached {

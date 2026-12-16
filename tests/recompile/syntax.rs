@@ -633,7 +633,6 @@ fn pointer_values_used_as_stack_indices_are_integer_offsets() {
         })
         .collect();
     statements.push(Stmt::Call {
-        abi: None,
         kind: vlk::types::CallKind::Invoke,
         target: Some(0x1000),
         through: None,
@@ -778,7 +777,6 @@ fn syscall_numbers_do_not_depend_on_host_macros() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Syscall,
                 target: None,
                 through: None,
@@ -868,7 +866,6 @@ fn taken_callees_accept_arguments_and_return_values() {
                 at: None,
             },
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1234_5678_9abc_def0),
                 through: None,
@@ -913,7 +910,6 @@ fn unknown_call_targets_have_explicit_bindings() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: None,
                 through: None,
@@ -1044,7 +1040,6 @@ fn library_pointer_arguments_preserve_address_bits() {
         CType::U64,
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,
@@ -1481,7 +1476,6 @@ fn declared_calls_convert_arguments_and_zero_extend_integer_results() {
             CType::U64,
             vec![
                 Stmt::Call {
-                    abi: None,
                     kind: vlk::types::CallKind::Invoke,
                     target: Some(0x1000),
                     through: None,
@@ -1646,7 +1640,6 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                 convention,
                 args: Some(vec![at(-16), Expr::reg(argument, 64)]),
                 floats_named: false,
-                abi: None,
                 outputs: vlk::ir::fallback_call_outputs(convention, None),
                 clobbers: None,
                 via: None,
@@ -1734,7 +1727,6 @@ fn standalone_loops_declare_imports_and_boolean_types() {
     let mut ir = synthetic_ir("import_loop", vec![], CType::Named("bool".into()), vec![]);
     for target in [0x1000, 0x2000] {
         ir.blocks[0].stmts.push(Stmt::Call {
-            abi: None,
             kind: vlk::types::CallKind::Invoke,
             target: Some(target),
             through: None,
@@ -1814,7 +1806,6 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
                 at: None,
             },
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0),
                 through: None,
@@ -1902,7 +1893,6 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
         start: 16,
         stmts: vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0),
                 through: None,
@@ -1974,7 +1964,6 @@ fn unnamed_callees_keep_recorded_floating_returns() {
         CType::Named("double".into()),
         vec![
             Stmt::Call {
-                abi: None,
                 kind: vlk::types::CallKind::Invoke,
                 target: Some(0x1000),
                 through: None,

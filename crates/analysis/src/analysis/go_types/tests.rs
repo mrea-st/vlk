@@ -84,7 +84,6 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
                 convention: Convention::GoAmd64,
                 args: Some(vec![Expr::Const(descriptor)]),
                 floats_named: true,
-                abi: None,
                 outputs: vec![CallOutput {
                     register: 0,
                     dest: RegRef {

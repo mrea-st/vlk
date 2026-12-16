@@ -280,7 +280,6 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                                     .filter(|register| addressing.contains(register)),
                             );
                         }
-                        sources.extend_from_slice(stmt.declared_call_reads());
                         sources.extend(
                             stmt.preserved_output_sources()
                                 .into_iter()
@@ -499,8 +498,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
         Some(prototype)
     };
     let pending = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        !stmt.has_declared_call()
-            && matches!(stmt, Stmt::Call { target: Some(target), args: None, .. } if variadic(*target).is_some())
+        matches!(stmt, Stmt::Call { target: Some(target), args: None, .. } if variadic(*target).is_some())
     });
     if !pending {
         return;
@@ -511,9 +509,6 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
     let constants = sccp::constants(&ssa);
     for (block, contents) in ir.blocks.iter_mut().enumerate() {
         for (position, stmt) in contents.stmts.iter_mut().enumerate() {
-            if stmt.has_declared_call() {
-                continue;
-            }
             let Stmt::Call {
                 kind,
                 target: Some(target),

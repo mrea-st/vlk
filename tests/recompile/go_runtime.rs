@@ -11,7 +11,6 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
         convention: Convention::SysV,
         args: Some(args),
         floats_named: false,
-        abi: None,
         outputs: output
             .map(|dest| {
                 vec![CallOutput {
@@ -86,7 +85,6 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
                 convention,
                 args: Some(vec![]),
                 floats_named: false,
-                abi: None,
                 outputs: vec![CallOutput {
                     register: 0,
                     dest: RegRef {
@@ -177,7 +175,6 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
                     },
                     args: Some(vec![load.clone(), Expr::Const(count)]),
                     floats_named: false,
-                    abi: None,
                     outputs: Vec::new(),
                     clobbers: Some(Default::default()),
                     via: None,

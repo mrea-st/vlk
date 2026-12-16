@@ -503,7 +503,6 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
                 convention: Convention::GoAmd64,
                 args: Some(vec![Expr::reg(3, 64)]),
                 floats_named: false,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(Convention::GoAmd64, None),
                 via: None,
@@ -703,7 +702,6 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
                 convention: Convention::Aapcs64,
                 args: Some(Vec::new()),
                 floats_named: true,
-                abi: None,
                 clobbers: Some(Default::default()),
                 outputs: vec![vlk_ir::ir::CallOutput {
                     register: 1,
@@ -745,101 +743,6 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
         assert_eq!(eval::run(&ir, &setup), expected);
     }
 }
-#[test]
-fn declared_inputs_keep_their_load_producer_and_fallback_arguments() {
-    for arguments in [Vec::new(), vec![Expr::reg(7, 64)]] {
-        let call = Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x1000),
-            through: None,
-            convention: Convention::SysV,
-            args: Some(arguments),
-            floats_named: true,
-            clobbers: Some(Default::default()),
-            outputs: Vec::new(),
-            abi: Some(crate::passes::test_call_abi(vec![7], false)),
-            via: None,
-            at: None,
-        };
-        let load = Expr::Load {
-            addr: Box::new(Expr::reg(2, 64)),
-            width: 8,
-            signed: false,
-        };
-        let producer = Stmt::Assign {
-            dest: RegRef {
-                index: 7,
-                width: 64,
-            },
-            value: load.clone(),
-            at: None,
-        };
-        let before = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                producer.clone(),
-                call.clone(),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
-        );
-        for pass in copy_passes() {
-            let mut ir = before.clone();
-            pass(&mut ir);
-            assert!(
-                matches!(&ir.blocks[0].stmts[0], Stmt::Assign { dest, value, .. }
-                if dest.index == 7 && *value == load)
-            );
-            assert_eq!(format!("{:?}", ir.blocks[0].stmts[1]), format!("{call:?}"));
-        }
-    }
-}
-
-#[test]
-fn declared_reads_refuse_substitution_but_unattached_calls_allow_it() {
-    let mut call = Stmt::Call {
-        kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
-        through: None,
-        convention: Convention::SysV,
-        args: Some(vec![Expr::reg(7, 64)]),
-        floats_named: true,
-        clobbers: Some(Default::default()),
-        outputs: Vec::new(),
-        abi: Some(crate::passes::test_call_abi(vec![7], false)),
-        via: None,
-        at: None,
-    };
-    assert_eq!(super::count_register_reads(&call, 7), 2);
-    let original = call.clone();
-    assert!(!super::substitute_statement(
-        &mut call,
-        7,
-        64,
-        &Expr::Const(9)
-    ));
-    assert_eq!(format!("{call:?}"), format!("{original:?}"));
-    if let Stmt::Call { abi, .. } = &mut call {
-        *abi = None;
-    }
-    assert_eq!(super::count_register_reads(&call, 7), 1);
-    if let Stmt::Call { through, .. } = &mut call {
-        *through = Some(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(7, 64)));
-    }
-    assert_eq!(super::count_register_reads(&call, 7), 3);
-    if let Stmt::Call { through, .. } = &mut call {
-        *through = None;
-    }
-    assert!(super::substitute_statement(
-        &mut call,
-        7,
-        64,
-        &Expr::Const(9)
-    ));
-    assert!(matches!(call, Stmt::Call { args: Some(args), .. } if args == [Expr::Const(9)]));
-}
 
 #[test]
 fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
@@ -852,7 +755,6 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
         convention: Convention::SysV,
         args: Some(vec![Expr::reg(v, 64)]),
         floats_named: true,
-        abi: None,
         clobbers: None,
         outputs: vec![vlk_ir::ir::CallOutput {
             register: 0,

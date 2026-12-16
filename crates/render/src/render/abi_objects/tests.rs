@@ -273,7 +273,6 @@ fn unknown_call() -> Stmt {
         convention: vlk_types::types::Convention::Aapcs32,
         args: None,
         floats_named: false,
-        abi: None,
         outputs: Vec::new(),
         clobbers: None,
         via: None,

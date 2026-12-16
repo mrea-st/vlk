@@ -173,7 +173,6 @@ fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
         convention: vlk_types::types::Convention::SysV,
         args: None,
         floats_named: false,
-        abi: None,
         clobbers: None,
         outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
         via: None,

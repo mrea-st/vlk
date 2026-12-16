@@ -59,7 +59,6 @@ pub(crate) fn call(
         convention: Convention::Wasm,
         args: Some(args),
         floats_named: true,
-        abi: None,
         outputs,
         clobbers,
         via: None,

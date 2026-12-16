@@ -16,8 +16,8 @@ pub mod semantics;
 pub mod visit;
 
 use vlk_types::types::{
-    Access, CType, CallAbi, CallKind, Convention, DebugLocal, DeclaredSignature, Definition,
-    EntryAlignment, Extension, Member, Param, Precision, Registers, StackParam, Structure,
+    Access, CType, CallKind, Convention, DebugLocal, DeclaredSignature, Definition, EntryAlignment,
+    Extension, Member, Param, Precision, Registers, StackParam, Structure,
 };
 
 /// How calls leave the narrow integers their callees are declared to
@@ -960,10 +960,6 @@ pub enum Stmt {
         /// `args` lists the floating-point arguments too, after the integer
         /// ones, so the call reads no other floating-point register.
         floats_named: bool,
-        /// How the callee's debug-information declaration says this call
-        /// passes its parameters and result, when there is one. The
-        /// registers it names are read by the call besides `args`.
-        abi: Option<std::sync::Arc<CallAbi>>,
         outputs: Vec<CallOutput>,
         /// The registers the callee may leave changed, when its summary
         /// knows them; else the call changes those its convention lets it.
@@ -1031,28 +1027,6 @@ impl Stmt {
             | Self::Unsupported { at, .. }
             | Self::Trap { at } => *at = address,
         }
-    }
-
-    /// The registers a call's declaration reads besides its arguments: its
-    /// parameters' registers and the stack pointer.
-    #[must_use]
-    pub fn declared_call_reads(&self) -> &[u16] {
-        match self {
-            Stmt::Call { abi: Some(abi), .. } => &abi.dependencies,
-            _ => &[],
-        }
-    }
-
-    #[must_use]
-    pub fn has_declared_call(&self) -> bool {
-        matches!(self, Stmt::Call { abi: Some(_), .. })
-    }
-
-    /// Whether a declared call passes something through memory: a stack
-    /// argument, or an object or result by address.
-    #[must_use]
-    pub fn has_deferred_call_memory(&self) -> bool {
-        matches!(self, Stmt::Call { abi: Some(abi), .. } if abi.deferred_memory)
     }
 
     #[must_use]

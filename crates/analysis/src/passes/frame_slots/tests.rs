@@ -201,7 +201,6 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
         convention: vlk_types::types::Convention::SysV,
         args: Some(Vec::new()),
         floats_named: false,
-        abi: None,
         outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
         clobbers: None,
         via: None,
@@ -265,96 +264,6 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
         .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&RBP));
     assert!(!reads_rbp, "{}", ir.render());
 }
-#[test]
-fn deferred_call_memory_keeps_the_current_stack_frame() {
-    let adjustment = |delta: i64| Stmt::Assign {
-        dest: RegRef {
-            index: 4,
-            width: 64,
-        },
-        value: Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(delta as u64)),
-        at: None,
-    };
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            adjustment(-16),
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: vlk_types::types::Convention::SysV,
-                args: Some(Vec::new()),
-                floats_named: true,
-                clobbers: Some(Default::default()),
-                outputs: Vec::new(),
-                abi: Some(crate::passes::test_call_abi(vec![4], true)),
-                via: None,
-                at: None,
-            },
-            adjustment(16),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
-    );
-    let original = ir.blocks[0].stmts.clone();
-    settle(&mut ir);
-    assert_eq!(format!("{:?}", ir.blocks[0].stmts), format!("{original:?}"));
-}
-
-#[test]
-fn direct_register_calls_keep_the_current_stack_frame() {
-    for declared in [false, true] {
-        let adjustment = |delta: i64| Stmt::Assign {
-            dest: RegRef {
-                index: 31,
-                width: 64,
-            },
-            value: Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(delta as u64)),
-            at: None,
-        };
-        let mut ir = FunctionIr::single_block(
-            Isa::AArch64,
-            vec![
-                adjustment(-16),
-                Stmt::Store {
-                    addr: Expr::reg(31, 64),
-                    value: Expr::Const(42),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Call {
-                    kind: vlk_types::types::CallKind::Invoke,
-                    target: Some(0x1000),
-                    through: None,
-                    convention: vlk_types::types::Convention::Aapcs64,
-                    args: Some(Vec::new()),
-                    floats_named: true,
-                    clobbers: Some(Default::default()),
-                    outputs: Vec::new(),
-                    abi: declared.then(|| crate::passes::test_call_abi(Vec::new(), false)),
-                    via: None,
-                    at: None,
-                },
-                adjustment(16),
-                Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                },
-            ],
-        );
-        let before = format!("{ir:?}");
-        settle(&mut ir);
-        if declared {
-            assert_eq!(format!("{ir:?}"), before);
-        } else {
-            assert!(!ir.blocks[0].stmts.iter().any(|stmt| matches!(stmt,
-                Stmt::Assign { dest, .. } if dest.index == 31)));
-        }
-    }
-}
 
 #[test]
 fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
@@ -377,7 +286,6 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
         floats_named: false,
         outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
         clobbers: None,
-        abi: None,
         via: None,
         at: None,
     };

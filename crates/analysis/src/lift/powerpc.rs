@@ -1974,7 +1974,6 @@ impl<'a> Lifter<'a> {
                     convention,
                     args: None,
                     floats_named: true,
-                    abi: None,
                     clobbers: None,
                     outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
                     via: None,

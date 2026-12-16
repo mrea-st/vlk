@@ -736,7 +736,6 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                 args: None,
                 // The kernel reads no floating-point register.
                 floats_named: true,
-                abi: None,
                 clobbers: None,
                 outputs: vlk_ir::ir::fallback_call_outputs(
                     vlk_types::types::Convention::SyscallArm,

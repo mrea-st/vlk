@@ -64,40 +64,6 @@ pub struct Validation {
 #[cfg(feature = "validate")]
 pub static VALIDATION: std::sync::OnceLock<Validation> = std::sync::OnceLock::new();
 
-#[cfg(test)]
-pub(crate) fn test_call_abi(
-    dependencies: Vec<u16>,
-    deferred_memory: bool,
-) -> std::sync::Arc<vlk_types::types::calls::CallAbi> {
-    use std::sync::Arc;
-
-    use vlk_types::types::calls::{CallAbi, CallDeclaration, CallFallback};
-    use vlk_types::types::{AbiIssue, CType, Convention, DeclaredSignature};
-
-    Arc::new(CallAbi {
-        kind: vlk_types::types::CallKind::Invoke,
-        declaration: Arc::new(CallDeclaration {
-            signature: DeclaredSignature {
-                params: Vec::new(),
-                ret: CType::Void,
-                variadic: false,
-                abi: Err(AbiIssue::UnknownLayout),
-            },
-            sources: Vec::new(),
-        }),
-        target: 0,
-        convention: Convention::Aapcs64,
-        arguments: Vec::new(),
-        hidden_result: None,
-        dependencies,
-        deferred_memory,
-        fallback: CallFallback::Named {
-            count: 0,
-            floats_named: true,
-        },
-    })
-}
-
 /// Functions with recovered jump tables skip the flow-sensitive cleanups.
 pub fn optimize(ir: &mut FunctionIr, has_jump_tables: bool) -> deobfuscation::Simplification {
     cse::cse(ir);

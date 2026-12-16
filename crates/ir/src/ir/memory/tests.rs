@@ -16,7 +16,6 @@ fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         convention,
         args,
         floats_named: false,
-        abi: None,
         outputs: fallback_call_outputs(convention, None),
         clobbers: None,
         via: None,
