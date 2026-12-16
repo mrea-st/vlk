@@ -8,7 +8,7 @@ use crate::ir::{Block, Expr, FunctionIr, Stmt};
 mod dominators;
 mod flow;
 pub use dominators::Dominators;
-pub use flow::{forward_meet, visit_forward};
+pub use flow::{backward, forward_meet, visit_forward};
 
 /// The block at each start. Where blocks repeat a start, the first one is
 /// the block every branch to that address enters.
@@ -486,27 +486,23 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
             uses[index].fill(u64::MAX);
         }
     }
-    let successors = all_successors(ir);
-    let mut live = vec![vec![0u64; words]; count];
     // The sets only grow, so this reaches a fixpoint.
-    loop {
-        let mut changed = false;
-        for index in (0..count).rev() {
-            let mut next = uses[index].clone();
-            for successor in &successors[index] {
-                for word in 0..words {
-                    next[word] |= live[*successor][word] & !defs[index][word];
-                }
+    let live = backward(
+        &all_successors(ir),
+        &vec![0u64; words],
+        |leaving, entry| {
+            for (word, bits) in leaving.iter_mut().zip(entry) {
+                *word |= bits;
             }
-            if next != live[index] {
-                live[index] = next;
-                changed = true;
+        },
+        |index, leaving| {
+            let mut entry = uses[index].clone();
+            for ((word, out), defined) in entry.iter_mut().zip(leaving).zip(&defs[index]) {
+                *word |= out & !defined;
             }
-        }
-        if !changed {
-            break;
-        }
-    }
+            entry
+        },
+    );
     live.iter()
         .map(|bits| {
             registers

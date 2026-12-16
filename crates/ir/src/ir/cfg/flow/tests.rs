@@ -66,3 +66,18 @@ fn a_join_keeps_what_every_path_agrees_on() {
         ]
     );
 }
+
+#[test]
+fn backward_reaches_the_least_fixed_point_around_a_loop() {
+    // 0 -> 1, 1 -> 1, 1 -> 2: block 2 reads bit 0, block 1 writes bit 1 and reads bit 2.
+    let successors = vec![vec![1], vec![1, 2], vec![]];
+    let reads = [0b000u8, 0b100, 0b001];
+    let writes = [0b001u8, 0b010, 0b000];
+    let entry = super::backward(
+        &successors,
+        &0u8,
+        |leaving, entry| *leaving |= *entry,
+        |index, leaving| reads[index] | (leaving & !writes[index]),
+    );
+    assert_eq!(entry, vec![0b100, 0b101, 0b001]);
+}

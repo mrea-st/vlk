@@ -70,31 +70,23 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
             read.contains(&INDIRECT) || (after && !writes.contains(&INDIRECT))
         }
     };
-    let count = ir.blocks.len();
     let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let out = |live: &[bool], index: usize| {
-        vlk_ir::ir::cfg::opaque(&ir.blocks[index])
-            || successors[index].iter().any(|next| live[*next])
-    };
-    let mut live = vec![false; count];
-    loop {
-        let mut changed = false;
-        for index in (0..count).rev() {
-            let entry = ir.blocks[index]
+    let out = |index: usize, leaving: bool| leaving || vlk_ir::ir::cfg::opaque(&ir.blocks[index]);
+    let live = vlk_ir::ir::cfg::backward(
+        &successors,
+        &false,
+        |leaving, entry| *leaving |= *entry,
+        |index, leaving| {
+            ir.blocks[index]
                 .stmts
                 .iter()
                 .rev()
-                .fold(out(&live, index), |after, stmt| before(stmt, after));
-            if entry && !live[index] {
-                live[index] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let outs: Vec<bool> = (0..count).map(|index| out(&live, index)).collect();
+                .fold(out(index, *leaving), |after, stmt| before(stmt, after))
+        },
+    );
+    let outs: Vec<bool> = (0..ir.blocks.len())
+        .map(|index| out(index, successors[index].iter().any(|next| live[*next])))
+        .collect();
     for (block, mut after) in ir.blocks.iter_mut().zip(outs) {
         let mut dead = Vec::new();
         for (position, stmt) in block.stmts.iter().enumerate().rev() {

@@ -38,60 +38,55 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
             .filter(|register| candidates.contains(*register))
             .collect()
     };
-    let live_from = |block: &vlk_ir::ir::Block, position: usize, after: Registers| {
-        let mut live = after;
-        for stmt in block.stmts[position..].iter().rev() {
-            live = live.difference(writes(stmt)).union(reads(stmt));
-        }
-        live
-    };
     let successors = vlk_ir::ir::cfg::block_successors(blocks);
     // A call that keeps a register lets a read after it reach the calls
     // before it: once more for each call found to keep one.
     while {
-        let mut entering = vec![Registers::default(); blocks.len()];
-        loop {
-            let mut changed = false;
-            for index in (0..blocks.len()).rev() {
-                let after = successors[index]
-                    .iter()
-                    .fold(Registers::default(), |all, next| all.union(entering[*next]));
-                let live = live_from(&blocks[index], 0, after);
-                if live != entering[index] {
-                    entering[index] = live;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        // What each block reads before writing it, and what it writes.
+        let (reading, writing): (Vec<Registers>, Vec<Registers>) = blocks
+            .iter()
+            .map(|block| {
+                block.stmts.iter().rev().fold(
+                    (Registers::default(), Registers::default()),
+                    |(read, written), stmt| {
+                        (
+                            read.difference(writes(stmt)).union(reads(stmt)),
+                            written.union(writes(stmt)),
+                        )
+                    },
+                )
+            })
+            .collect();
+        let entering = vlk_ir::ir::cfg::backward(
+            &successors,
+            &Registers::default(),
+            |leaving, entry| *leaving = leaving.union(*entry),
+            |index, leaving| reading[index].union(leaving.difference(writing[index])),
+        );
         let mut found = false;
-        for index in 0..blocks.len() {
-            let after = successors[index]
+        for (index, block) in blocks.iter_mut().enumerate() {
+            let mut live = successors[index]
                 .iter()
                 .fold(Registers::default(), |all, next| all.union(entering[*next]));
-            for position in 0..blocks[index].stmts.len() {
-                if !unknown(&blocks[index].stmts[position]) {
-                    continue;
-                }
-                let kept = live_from(&blocks[index], position + 1, after);
-                if kept.is_empty() {
-                    continue;
-                }
-                if let Stmt::Call {
-                    convention,
-                    clobbers,
-                    ..
-                } = &mut blocks[index].stmts[position]
+            for stmt in block.stmts.iter_mut().rev() {
+                // What the statement does as it was, before a change here.
+                let (written, read) = (writes(stmt), reads(stmt));
+                if unknown(stmt)
+                    && !live.is_empty()
+                    && let Stmt::Call {
+                        convention,
+                        clobbers,
+                        ..
+                    } = stmt
                 {
                     let changed: Registers =
                         convention.clobbered_by(*clobbers).into_iter().collect();
-                    if !changed.intersection(kept).is_empty() {
-                        *clobbers = Some(changed.difference(kept));
+                    if !changed.intersection(live).is_empty() {
+                        *clobbers = Some(changed.difference(live));
                         found = true;
                     }
                 }
+                live = live.difference(written).union(read);
             }
         }
         found
