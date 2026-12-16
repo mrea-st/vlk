@@ -482,7 +482,8 @@ fn record(
             let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
             let frame_addresses = [before, &ir.blocks]
                 .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, sp, narrow));
-            let scratch_reads = product::scratch_reads(before);
+            let scratch_reads =
+                product::scratch_reads(before, &original.landing_pads, original.isa);
             let frame_disputed = private_frame.is_none()
                 && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
                     || vlk_ir::ir::memory::frame_kept(before, sp, narrow));

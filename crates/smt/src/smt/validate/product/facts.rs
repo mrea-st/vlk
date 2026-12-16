@@ -222,19 +222,169 @@ fn vector_data(expr: &Expr) -> bool {
     lanes && !scalar
 }
 
+/// The blocks each block is entered from, by the branches its statements take and by
+/// falling through; none when control may go where the blocks do not say.
+fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
+    let index = vlk_ir::ir::cfg::index(blocks);
+    let mut from = vec![Vec::new(); blocks.len()];
+    for (current, block) in blocks.iter().enumerate() {
+        let mut falls = true;
+        for stmt in &block.stmts {
+            if matches!(
+                stmt,
+                Stmt::Unsupported { .. }
+                    | Stmt::BrIndirect { .. }
+                    | Stmt::BrifFlags { .. }
+                    | Stmt::Br { target: None, .. }
+            ) {
+                return None;
+            }
+            for target in targets(stmt) {
+                if let Some(&target) = index.get(&target) {
+                    from[target].push(current);
+                }
+            }
+            if ends(stmt) {
+                falls = false;
+                break;
+            }
+        }
+        if falls && current + 1 < blocks.len() {
+            from[current + 1].push(current);
+        }
+    }
+    Some(from)
+}
+
+/// Whether `stmt` is a call that changes `register` without an output taking it, leaving a
+/// value no code may rely on.
+fn left_by_call(stmt: &Stmt, register: u16) -> bool {
+    matches!(stmt, Stmt::Call { .. })
+        && stmt.call_clobbers().contains(&register)
+        && !stmt
+            .call_outputs()
+            .iter()
+            .any(|output| output.register == register || output.dest.index == register)
+}
+
+/// The assignments, by block and position, that may last write `register` before
+/// `position` in block `block`, past those of calls that leave it without a value; none
+/// where the value the function or a landing pad enters with may reach there instead, or
+/// another statement writes it.
+fn reaching(
+    blocks: &[Block],
+    from: Option<&[Vec<usize>]>,
+    pads: &BTreeSet<u64>,
+    (block, position): (usize, usize),
+    register: u16,
+) -> Option<Vec<(usize, usize)>> {
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![(block, position)];
+    while let Some((current, end)) = pending.pop() {
+        let stmts = &blocks[current].stmts[..end];
+        match stmts
+            .iter()
+            .rposition(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
+        {
+            Some(at) if matches!(stmts[at], Stmt::Assign { .. }) => found.push((current, at)),
+            Some(at) if left_by_call(&stmts[at], register) => {}
+            Some(_) => return None,
+            None => {
+                let from = from?;
+                if current == 0 || pads.contains(&blocks[current].start) || from[current].is_empty()
+                {
+                    return None;
+                }
+                for &previous in &from[current] {
+                    if seen.insert(previous) {
+                        pending.push((previous, blocks[previous].stmts.len()));
+                    }
+                }
+            }
+        }
+    }
+    Some(found)
+}
+
+/// The base and constant an address adds.
+fn split_address(addr: &Expr) -> (Option<&Expr>, i64) {
+    match addr {
+        Expr::Const(offset) => (None, *offset as i64),
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::Add,
+            lhs,
+            rhs,
+        } => match rhs.as_ref() {
+            Expr::Const(offset) => (Some(lhs), *offset as i64),
+            _ => (Some(addr), 0),
+        },
+        _ => (Some(addr), 0),
+    }
+}
+
+/// Whether the assignment at `position` of `stmts` loads one half of a vector register
+/// next to the assignment that loads its other half from the adjacent eight bytes: the
+/// two move sixteen bytes of vector data, where a scalar float fills the low half alone.
+fn half_of_a_vector_load(stmts: &[Stmt], position: usize, isa: vlk_base::target::Isa) -> bool {
+    let Stmt::Assign {
+        dest,
+        value: Expr::Load { addr, width: 8, .. },
+        ..
+    } = &stmts[position]
+    else {
+        return false;
+    };
+    let Some(high) = vlk_arch::arch::vector_half(isa, dest.index) else {
+        return false;
+    };
+    let other = if high { dest.index - 1 } else { dest.index + 1 };
+    if vlk_arch::arch::vector_half(isa, other) != Some(!high) {
+        return false;
+    }
+    let (base, offset) = split_address(addr);
+    let expected = if high { -8 } else { 8 };
+    [position.checked_sub(1), Some(position + 1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|at| stmts.get(at))
+        .any(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Assign {
+                    dest: next,
+                    value: Expr::Load { addr: next_addr, width: 8, .. },
+                    ..
+                } if next.index == other && {
+                    let (next_base, next_offset) = split_address(next_addr);
+                    next_base == base && next_offset.wrapping_sub(offset) == expected
+                }
+            )
+        })
+}
+
 /// Registers each call of `blocks`, by block start and position, reads unnamed that
 /// hold no argument of it, as the convention tables allow: a floating-point argument
 /// register of a call whose floating-point arguments are not named, holding vector data
-/// the block computes into it; and a register the convention lets a call read besides
-/// its arguments (`AArch64`'s indirect result, `SysV`'s vector count), holding a value
-/// the block computes with before the call or the call goes through or names as an
-/// argument. Each is found from the assignment in the call's block that last writes the
-/// register before it; a register the block does not assign before the call is taken to
-/// be read.
+/// on every way to the call that leaves it a value: each assignment that may last write it
+/// computes lanes of vector data or loads a half of a vector register with the other, as
+/// no code may rely on what a call leaves in a register without an output; and a register the
+/// convention lets a call read besides its arguments (`AArch64`'s indirect result,
+/// `SysV`'s vector count), holding a value the function computes with: each assignment that
+/// may last write it is read past it in its block, or the call's block reads it up to the
+/// call, which it may go through or name as an argument. A register the function or a
+/// landing pad may enter with, or another statement may write, is taken to be read; so is
+/// one past a block's start where control may go where the blocks do not say.
 #[must_use]
-pub fn scratch_reads(blocks: &[Block]) -> BTreeMap<(u64, usize), BTreeSet<u16>> {
+pub fn scratch_reads(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    isa: vlk_base::target::Isa,
+) -> BTreeMap<(u64, usize), BTreeSet<u16>> {
     let mut scratch: BTreeMap<(u64, usize), BTreeSet<u16>> = BTreeMap::new();
-    for block in blocks {
+    let from = entered_from(blocks);
+    let pads: BTreeSet<u64> = landing_pads.iter().map(|(pad, _)| *pad).collect();
+    for (index, block) in blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {
             let Stmt::Call {
                 convention,
@@ -255,21 +405,35 @@ pub fn scratch_reads(blocks: &[Block]) -> BTreeMap<(u64, usize), BTreeSet<u16>> 
                 if named.contains(&register) || !(float || extra) {
                     continue;
                 }
-                let earlier = &block.stmts[..position];
-                let Some(at) = earlier.iter().rposition(|earlier| {
-                    vlk_ir::ir::visit::statement_writes_register(earlier, register)
-                }) else {
+                let Some(assigned) =
+                    reaching(blocks, from.as_deref(), &pads, (index, position), register)
+                else {
                     continue;
                 };
-                let Stmt::Assign { value, .. } = &earlier[at] else {
-                    continue;
+                let vector = float
+                    && assigned.iter().all(|&(at_block, at)| {
+                        let stmts = &blocks[at_block].stmts;
+                        matches!(&stmts[at], Stmt::Assign { value, .. } if vector_data(value))
+                            || half_of_a_vector_load(stmts, at, isa)
+                    });
+                let reading = |stmts: &[Stmt]| {
+                    stmts.iter().any(|stmt| {
+                        stmt.operands()
+                            .into_iter()
+                            .any(|operand| reads(operand, register))
+                    })
                 };
-                let computed_with = block.stmts[at + 1..=position].iter().any(|stmt| {
-                    stmt.operands()
-                        .into_iter()
-                        .any(|operand| reads(operand, register))
-                });
-                if (float && vector_data(value)) || (extra && computed_with) {
+                let computed_with = extra
+                    && assigned.iter().all(|&(at_block, at)| {
+                        let end = if at_block == index && at < position {
+                            position + 1
+                        } else {
+                            blocks[at_block].stmts.len()
+                        };
+                        reading(&blocks[at_block].stmts[at + 1..end])
+                            || reading(&block.stmts[..=position])
+                    });
+                if vector || computed_with {
                     scratch
                         .entry((block.start, position))
                         .or_default()

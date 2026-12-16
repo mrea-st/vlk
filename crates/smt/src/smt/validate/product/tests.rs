@@ -5862,6 +5862,55 @@ fn stores_one_side_adds_or_removes_in_its_private_frame_are_its_own() {
 }
 
 #[test]
+fn vector_data_loaded_before_a_branch_is_no_float_argument_of_a_call_past_it() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // Sixteen bytes loaded into xmm0 and stored elsewhere, then a call that names no
+    // floating-point argument past a branch; splitting variables renames xmm0.
+    let checked = |high: i64, low: u16, high_register: u16| {
+        let side = |low_register: u16, high_half: u16| {
+            vec![
+                block(
+                    0,
+                    vec![
+                        assign(low_register, load_of(plus(5, -48), 8)),
+                        assign(high_half, load_of(plus(5, high), 8)),
+                        store(Expr::Const(0x9000), r(low_register)),
+                        store(Expr::Const(0x9008), r(high_half)),
+                        Stmt::Brif {
+                            at: None,
+                            cond: Cond::Eq,
+                            lhs: r(1),
+                            rhs: Expr::Const(0),
+                            target: 0x20,
+                        },
+                    ],
+                ),
+                block(0x10, vec![ret(r(0))]),
+                block(
+                    0x20,
+                    vec![call_of(Convention::SysV, Some(Vec::new())), ret(r(0))],
+                ),
+            ]
+        };
+        let before = side(18, 19);
+        let after = side(low, high_register);
+        check(
+            &Application {
+                scratch_reads: scratch_reads(&before, &[], vlk_base::target::Isa::X86_64),
+                ..application(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked(-40, 4352, 4353), Verdict::Proved);
+    // Halves from bytes that do not adjoin may be a scalar the callee reads.
+    assert!(not_proved(&checked(-32, 4352, 4353)));
+}
+
+#[test]
 fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read() {
     if !crate::smt::z3_available("product validation") {
         return;
@@ -5900,7 +5949,7 @@ fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read()
         )];
         check(
             &Application {
-                scratch_reads: scratch_reads(&before),
+                scratch_reads: scratch_reads(&before, &[], vlk_base::target::Isa::AArch64),
                 ..application(before, after)
             },
             50_000_000,
@@ -5920,7 +5969,7 @@ fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read()
     )];
     let verdict = check(
         &Application {
-            scratch_reads: scratch_reads(&before),
+            scratch_reads: scratch_reads(&before, &[], vlk_base::target::Isa::AArch64),
             ..application(before, after)
         },
         50_000_000,

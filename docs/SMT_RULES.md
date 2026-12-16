@@ -386,9 +386,18 @@ The whole-function check assumes the following:
   reads besides its arguments, AArch64's x8 or SysV's al, does not hold a value the function also
   computes with, goes through to the callee or names as an argument, as the result address passed
   last to a callee that takes one. The check finds these registers itself, from the convention
-  tables and the call's block alone: the assignment that last writes the register before the call
-  computes lanes of vector data, or the block, the call included, computes with what it assigned
-  before the call; a register the block does not assign before the call is compared.
+  tables and the original's blocks alone, from the assignments that may last write the register
+  on a way to the call. The ways are followed back through the branches and fall-throughs the
+  blocks name. A call that changes the register without an output taking it leaves a value no
+  code may rely on, so a way it lies on needs no assignment; a value the function or a landing
+  pad enters with, or one another statement writes, is compared, as is a register no assignment
+  in the call's block writes where control may go where the blocks do not say. A floating-point
+  argument register holds vector data when each such assignment computes lanes of vector data or
+  loads one half of a vector register next to the load of the other half from the adjoining
+  eight bytes: sixteen bytes moved together, where a scalar float fills the low half alone. The
+  register a call reads besides its arguments holds a value the function computes with when
+  each such assignment is read past it in its block, or the call's block reads the register up
+  to the call, the call included.
 - On a 32-bit architecture, the general registers enter the function with 32-bit values, and the
   stack pointer starts at least 2^20 bytes, more than any frame, from address zero and from the
   top of the address space. A parameter passed in two registers is one variable holding both, the
