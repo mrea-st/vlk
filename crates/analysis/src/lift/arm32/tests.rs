@@ -180,12 +180,27 @@ fn carry_arithmetic_sets_all_condition_flags() {
 
 #[test]
 fn a_conditional_return_returns_only_when_its_condition_holds() {
-    // cmp r0, #0; bxeq lr; add r0, r0, #1; bx lr
-    let rows = [(
-        "arm bxeq",
-        words(&[0xe350_0000, 0x012f_ff1e, 0xe280_0001, 0xe12f_ff1e]),
-        false,
-    )];
+    // cmp r0, #0; bxeq lr; add r0, r0, #1; bx lr, and the same in Thumb.
+    let rows = [
+        (
+            "arm bxeq",
+            words(&[0xe350_0000, 0x012f_ff1e, 0xe280_0001, 0xe12f_ff1e]),
+            false,
+        ),
+        // cmp r0, #0; it eq; bxeq lr; adds r0, #1; bx lr
+        (
+            "thumb bxeq in an it block",
+            halves(&[0x2800, 0xbf08, 0x4770, 0x3001, 0x4770]),
+            true,
+        ),
+        // push {r4, lr}; cmp r0, #0; it eq; popeq {r4, pc}; adds r0, #1;
+        // pop {r4, pc}
+        (
+            "thumb popeq of the pc in an it block",
+            halves(&[0xb510, 0x2800, 0xbf08, 0xbd10, 0x3001, 0xbd10]),
+            true,
+        ),
+    ];
     for (name, code, thumb) in rows {
         for a in [0u32, 1, 0xffff_ffff] {
             assert_eq!(
@@ -194,6 +209,125 @@ fn a_conditional_return_returns_only_when_its_condition_holds() {
                 "{name}({a:#x})"
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "flag-setting logical instructions leave the carry unknown instead of the shifter carry-out"]
+fn flag_setting_logical_instructions_take_the_carry_from_the_shifter() {
+    // mov r1, #0; cmp r1, #1 (C clear) or cmp r1, #0 (C set); then the
+    // instruction; movcs r0, #1; movcc r0, #0; bx lr
+    for (name, instruction, carry_before, registers, expected) in [
+        (
+            "movs #0x80000000 sets C from bit 31",
+            0xe3b0_0102u32,
+            false,
+            &[][..],
+            1,
+        ),
+        ("movs #0x40000000 clears C", 0xe3b0_0101, true, &[][..], 0),
+        ("movs #0x7f keeps a clear C", 0xe3b0_007f, false, &[][..], 0),
+        ("movs #0x7f keeps a set C", 0xe3b0_007f, true, &[][..], 1),
+        (
+            "ands #0x80000000 sets C",
+            0xe212_0102,
+            false,
+            &[(2, 0)][..],
+            1,
+        ),
+        (
+            "tst lsl #1 takes bit 31",
+            0xe112_0083,
+            false,
+            &[(2, 1), (3, 0x8000_0000)][..],
+            1,
+        ),
+        (
+            "tst lsl #1 takes a clear bit 31",
+            0xe112_0083,
+            true,
+            &[(2, 1), (3, 0x4000_0000)][..],
+            0,
+        ),
+        (
+            "tst lsr r4 takes the last bit out",
+            0xe112_0433,
+            false,
+            &[(2, 1), (3, 2), (4, 2)][..],
+            1,
+        ),
+        (
+            "tst lsr r4 by 0 keeps C",
+            0xe112_0433,
+            true,
+            &[(2, 1), (3, 2), (4, 0x100)][..],
+            1,
+        ),
+        ("movs r0, r3 keeps C", 0xe1b0_0003, true, &[(3, 5)][..], 1),
+    ] {
+        let code = words(&[
+            0xe3a0_1000,
+            if carry_before {
+                0xe351_0000
+            } else {
+                0xe351_0001
+            },
+            instruction,
+            0x23a0_0001,
+            0x33a0_0000,
+            0xe12f_ff1e,
+        ]);
+        assert_eq!(run(code, false, registers, &[]), expected, "{name}");
+    }
+}
+
+#[test]
+fn multiple_transfers_write_the_base_back_unless_it_is_loaded() {
+    // r1 = 0x100 or 0x108, r2 = 5, r3 = 7, and the words 5 and 7 at 0x100.
+    for (name, code, thumb, base, expected) in [
+        // ldmia r1!, {r2, r3}; add r0, r2, r3; add r0, r0, r1; bx lr
+        (
+            "arm ldmia with writeback",
+            words(&[0xe8b1_000c, 0xe082_0003, 0xe080_0001, 0xe12f_ff1e]),
+            false,
+            0x100,
+            12 + 0x108,
+        ),
+        // stmdb r1!, {r2, r3}; ldr r0, [r1, #4]; add r0, r0, r1; bx lr
+        (
+            "arm stmdb with writeback",
+            words(&[0xe921_000c, 0xe591_0004, 0xe080_0001, 0xe12f_ff1e]),
+            false,
+            0x108,
+            7 + 0x100,
+        ),
+        // ldmia r1!, {r2, r3}; adds r0, r2, r3; add r0, r1; bx lr
+        (
+            "thumb ldmia with writeback",
+            halves(&[0xc90c, 0x18d0, 0x4408, 0x4770]),
+            true,
+            0x100,
+            12 + 0x108,
+        ),
+        // ldmia r1, {r1, r2}; adds r0, r1, r2; bx lr: the loaded r1 stays.
+        (
+            "thumb ldmia that loads its base",
+            halves(&[0xc906, 0x1888, 0x4770]),
+            true,
+            0x100,
+            12,
+        ),
+    ] {
+        assert_eq!(
+            run(
+                code,
+                thumb,
+                &[(1, base), (2, 5), (3, 7)],
+                &[(0x100, 0x0000_0007_0000_0005)]
+            ),
+            expected,
+            "{name}"
+        );
     }
 }
 
