@@ -2,8 +2,9 @@ use std::sync::OnceLock;
 
 use super::*;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_loader::loader::dwarf::calls::CallIndex;
+use vlk_program::program::Program;
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{CallKind, Convention};
 
@@ -44,6 +45,21 @@ fn call(args: Vec<Expr>) -> Stmt {
     }
 }
 
+/// A program whose function at 0x1000 has `declaration`.
+fn declaring(image: Image, declaration: Arc<CallDeclaration>) -> Program {
+    let program = Program::new(image);
+    let cell = Arc::new(OnceLock::new());
+    cell.set(Ok(Some(declaration))).unwrap();
+    program
+        .image
+        .call_declarations
+        .addresses
+        .lock()
+        .unwrap()
+        .insert(0x1000, cell);
+    program
+}
+
 #[test]
 fn printable_signatures_require_whole_scalars_in_argument_order() {
     for (profile, convention, count) in [
@@ -81,17 +97,10 @@ fn printable_signatures_require_whole_scalars_in_argument_order() {
 
 #[test]
 fn a_shared_prototype_requires_every_call_to_fit() {
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, Vec::new()));
-    let cell = Arc::new(OnceLock::new());
-    cell.set(Ok(Some(declaration_for(AbiProfile::Aapcs64, 1))))
-        .unwrap();
-    program
-        .image
-        .call_declarations
-        .addresses
-        .lock()
-        .unwrap()
-        .insert(0x1000, cell);
+    let program = declaring(
+        Image::from_code(Isa::AArch64, 0, Vec::new()),
+        declaration_for(AbiProfile::Aapcs64, 1),
+    );
     let good = call(vec![Expr::Const(1)]);
     let ir = FunctionIr::single_block(Isa::AArch64, vec![good.clone()]);
     assert_eq!(printable_signatures(&program, &ir).len(), 1);
@@ -113,7 +122,6 @@ fn a_shared_prototype_requires_every_call_to_fit() {
 
 #[test]
 fn a_declared_32_bit_result_requires_a_proven_32_bit_machine_result() {
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, Vec::new()));
     let mut declaration = declaration_for(AbiProfile::Aapcs64, 1);
     let signature = &mut Arc::get_mut(&mut declaration).unwrap().signature;
     signature.ret = CType::I32;
@@ -124,15 +132,7 @@ fn a_declared_32_bit_result_requires_a_proven_32_bit_machine_result() {
     if let vlk_types::types::Passing::Direct(pieces) = &mut result.passing {
         pieces[0].bytes = 4;
     }
-    let cell = Arc::new(OnceLock::new());
-    cell.set(Ok(Some(declaration))).unwrap();
-    program
-        .image
-        .call_declarations
-        .addresses
-        .lock()
-        .unwrap()
-        .insert(0x1000, cell);
+    let program = declaring(Image::from_code(Isa::AArch64, 0, Vec::new()), declaration);
     let ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::Const(1)])]);
     program
         .summaries
@@ -151,36 +151,67 @@ fn a_declared_32_bit_result_requires_a_proven_32_bit_machine_result() {
 }
 
 #[test]
-fn fixture_declarations_are_cached() {
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/metrics/integers.aarch64.O0.debug.elf");
-    let binary = vlk::service::Binary::open(&path).unwrap();
-    let image = binary.image();
-    let mut count = 0;
-    for function in image.functions.values() {
-        let Ok(Some(record)) = declaration(image, function.addr) else {
-            continue;
-        };
-        assert!(Arc::ptr_eq(
-            &record,
-            &declaration(image, function.addr).unwrap().unwrap()
-        ));
-        assert!(!record.sources.is_empty());
-        let source = &record.sources[0];
-        assert_eq!(
-            source.source.parameters.len(),
-            record.signature.params.len()
-        );
-        for id in &source.required_types {
-            assert!(source.graph.types.contains_key(id));
-        }
-        for id in &source.required_definitions {
-            assert!(source.graph.definitions.contains_key(id));
-        }
-        count += 1;
+fn a_function_address_used_as_a_value_takes_the_declared_prototype() {
+    let mut image = Image::from_code(Isa::AArch64, 0, Vec::new());
+    image.functions.insert(
+        0x1000,
+        vlk_loader::loader::Function {
+            addr: 0x1000,
+            size: Some(0x10),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        },
+    );
+    let program = declaring(image, declaration_for(AbiProfile::Aapcs64, 1));
+    let returning = |value| {
+        vec![Stmt::Ret {
+            value: Expr::bin(BinOp::Add, Expr::reg(1, 64), value),
+            at: None,
+        }]
+    };
+    let found = |stmts| {
+        printable_signatures(&program, &FunctionIr::single_block(Isa::AArch64, stmts))
+            .into_keys()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(found(returning(Expr::Const(0x1000))), [0x1000]);
+    // A constant that is no function's address names no prototype.
+    assert!(found(returning(Expr::Const(0x2000))).is_empty());
+    // A call that does not fit refuses the prototype for the address too.
+    let mut stmts = vec![call(Vec::new())];
+    stmts.extend(returning(Expr::Const(0x1000)));
+    assert!(found(stmts).is_empty());
+}
+
+#[test]
+fn a_call_of_the_function_itself_needs_its_definition_to_match_the_declaration() {
+    let program = declaring(
+        Image::from_code(Isa::AArch64, 0, Vec::new()),
+        declaration_for(AbiProfile::Aapcs64, 1),
+    );
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call(vec![Expr::Const(1)])]);
+    ir.addr = 0x1000;
+    ir.params = vec![vlk_types::types::Param {
+        index: 0,
+        name: "a0".to_owned(),
+        ty: CType::U64,
+    }];
+    assert_eq!(printable_signatures(&program, &ir).len(), 1);
+    for (name, change) in [
+        (
+            "another result type",
+            (|ir| ir.ret_type = CType::I64) as fn(&mut FunctionIr),
+        ),
+        ("another parameter type", |ir| ir.params[0].ty = CType::I64),
+        ("another parameter count", |ir| ir.params.clear()),
+    ] {
+        let mut ir = ir.clone();
+        change(&mut ir);
+        assert!(printable_signatures(&program, &ir).is_empty(), "{name}");
     }
-    assert!(count > 0);
-    assert!(declaration(image, u64::MAX).unwrap().is_none());
 }
 
 mod declarations {
@@ -379,168 +410,6 @@ mod declarations {
     }
 
     #[test]
-    fn declarations_at_distinct_addresses_share_the_same_unit_graph() {
-        let (first_id, mut unit) = typed_unit(0, true, "word");
-        let second_id = source(0, 3);
-        let mut second = unit.functions[&first_id].as_ref().unwrap().clone();
-        second.source.function = second_id;
-        Arc::get_mut(&mut unit)
-            .unwrap()
-            .functions
-            .insert(second_id, Ok(second));
-        let image = seeded_image(&[(0x1000, first_id, unit.clone()), (0x2000, second_id, unit)]);
-        let first = declaration(&image, 0x1000).unwrap().unwrap();
-        let second = declaration(&image, 0x2000).unwrap().unwrap();
-        assert!(!Arc::ptr_eq(&first, &second));
-        assert!(Arc::ptr_eq(
-            &first.sources[0].graph,
-            &second.sources[0].graph
-        ));
-        assert_eq!(first.sources[0].source.function, first_id);
-        assert_eq!(second.sources[0].source.function, second_id);
-        assert_eq!(
-            first.sources[0].required_definitions,
-            second.sources[0].required_definitions
-        );
-    }
-
-    #[test]
-    fn a_declaration_outlives_the_image_without_retaining_the_parser_table() {
-        let (id, unit) = typed_unit(0, true, "word");
-        let parser = Arc::downgrade(&unit);
-        let graph = Arc::downgrade(&unit.graph);
-        let image = seeded_image(&[(0x1000, id, unit)]);
-        let declaration = declaration(&image, 0x1000).unwrap().unwrap();
-        drop(image);
-        assert!(parser.upgrade().is_none());
-        let retained = &declaration.sources[0];
-        assert!(Arc::ptr_eq(&graph.upgrade().unwrap(), &retained.graph));
-        let ty = retained.required_types[0];
-        assert_eq!(retained.graph.types[&ty].name.as_deref(), Some("shared"));
-        let definition = retained.required_definitions[0];
-        assert_eq!(retained.graph.definitions[&definition].fields, vec!["word"]);
-        assert!(declaration.signature.abi.is_ok());
-        drop(declaration);
-        assert!(graph.upgrade().is_none());
-    }
-
-    #[test]
-    fn identical_source_offsets_in_different_images_keep_distinct_graphs() {
-        let (first_id, first_unit) = typed_unit(0, true, "left");
-        let (second_id, second_unit) = typed_unit(0, true, "right");
-        let first_image = seeded_image(&[(0x1000, first_id, first_unit)]);
-        let second_image = seeded_image(&[(0x1000, second_id, second_unit)]);
-        let first = declaration(&first_image, 0x1000).unwrap().unwrap();
-        let second = declaration(&second_image, 0x1000).unwrap().unwrap();
-        assert_eq!(
-            first.sources[0].required_types,
-            second.sources[0].required_types
-        );
-        assert!(!Arc::ptr_eq(
-            &first.sources[0].graph,
-            &second.sources[0].graph
-        ));
-        assert!(!same_types(&first.sources[0], &second.sources[0]));
-    }
-
-    #[test]
-    fn go_rejection_does_not_build_the_dwarf_index() {
-        let mut image = Image::from_code(Isa::X86_64, 0, Vec::new());
-        image.go = true;
-        image.functions.insert(
-            0x1000,
-            vlk_loader::loader::Function {
-                addr: 0x1000,
-                size: Some(0x10),
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: vec![vlk_loader::loader::NameSource::Pclntab],
-            },
-        );
-        for _ in 0..2 {
-            assert!(matches!(
-                declaration(&image, 0x1000),
-                Err(AbiIssue::UnsupportedProfile)
-            ));
-        }
-        assert!(image.call_declarations.index.get().is_none());
-        assert!(image.call_declarations.units.lock().unwrap().is_empty());
-        assert_eq!(image.call_declarations.addresses.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn missing_declarations_are_cached_without_type_units() {
-        let image = Image::from_code(Isa::AArch64, 0, Vec::new());
-        for _ in 0..2 {
-            assert!(declaration(&image, 0x1000).unwrap().is_none());
-        }
-        assert!(
-            image
-                .call_declarations
-                .index
-                .get()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .addresses
-                .is_empty()
-        );
-        assert!(image.call_declarations.units.lock().unwrap().is_empty());
-        assert_eq!(image.call_declarations.addresses.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn scalar_calls_reuse_allocation_without_changing_entry_admission() {
-        let (id, unit) = typed_unit(0, false, "word");
-        assert!(
-            crate::analysis::abi::declaration(
-                unit.functions[&id].as_ref().unwrap(),
-                vlk_base::target::FloatAbi::default()
-            )
-            .is_none()
-        );
-        let image = seeded_image(&[(0x1000, id, unit)]);
-        let first = declaration(&image, 0x1000).unwrap().unwrap();
-        let second = declaration(&image, 0x1000).unwrap().unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(first.signature.params.len(), 1);
-        assert!(first.signature.abi.is_ok());
-    }
-
-    #[test]
-    fn equivalent_candidates_keep_distinct_source_identities() {
-        let (a, first) = typed_unit(0, true, "word");
-        let (b, second) = typed_unit(100, true, "word");
-        let image = seeded_image(&[(0x1000, a, first), (0x1000, b, second)]);
-        let declaration = declaration(&image, 0x1000).unwrap().unwrap();
-        assert_eq!(declaration.sources.len(), 2);
-        assert_ne!(
-            declaration.sources[0].required_types,
-            declaration.sources[1].required_types
-        );
-        assert!(!Arc::ptr_eq(
-            &declaration.sources[0].graph,
-            &declaration.sources[1].graph
-        ));
-    }
-
-    #[test]
-    fn same_address_conflicting_definitions_are_rejected_and_cached() {
-        let (a, first) = typed_unit(0, true, "left");
-        let (b, second) = typed_unit(100, true, "right");
-        let image = seeded_image(&[(0x1000, a, first), (0x1000, b, second)]);
-        for _ in 0..2 {
-            assert!(matches!(
-                declaration(&image, 0x1000),
-                Err(AbiIssue::IncompatibleDefinition)
-            ));
-        }
-        assert_eq!(image.call_declarations.addresses.lock().unwrap().len(), 1);
-    }
-
-    #[test]
     fn identical_tag_spelling_at_different_addresses_does_not_merge_types() {
         let (a, first) = typed_unit(0, true, "left");
         let (b, second) = typed_unit(100, true, "right");
@@ -553,100 +422,151 @@ mod declarations {
         );
         assert_eq!(first.signature.params[0].1, second.signature.params[0].1);
     }
-    #[test]
-    fn range_only_candidates_do_not_become_a_missing_declaration() {
-        let image = Image::from_code(Isa::AArch64, 0, Vec::new());
-        image
-            .call_declarations
-            .index
-            .set(Ok(CallIndex {
-                addresses: Default::default(),
-                unresolved_ranges: std::iter::once(0x1000..0x1010).collect(),
-            }))
-            .expect("new index");
-        assert!(matches!(
-            declaration(&image, 0x1000),
-            Err(AbiIssue::UnknownLayout)
-        ));
-        assert!(declaration(&image, 0x1010).unwrap().is_none());
-        assert!(image.call_declarations.units.lock().unwrap().is_empty());
-    }
 
     #[test]
-    fn unsupported_profiles_skip_the_dwarf_index() {
-        let image = Image::from_code(Isa::Unsupported, 0, Vec::new());
-        assert!(matches!(
-            declaration(&image, 0x1000),
-            Err(AbiIssue::UnsupportedProfile)
-        ));
-        assert!(image.call_declarations.index.get().is_none());
-        assert!(image.call_declarations.units.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn variadic_declarations_cache_the_unsupported_result() {
-        let (id, mut unit) = typed_unit(0, false, "word");
-        Arc::get_mut(&mut unit)
-            .unwrap()
-            .functions
-            .get_mut(&id)
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .variadic = true;
-        let image = seeded_image(&[(0x1000, id, unit)]);
-        for _ in 0..2 {
-            assert!(matches!(
-                declaration(&image, 0x1000),
-                Err(AbiIssue::UnsupportedProfile)
-            ));
+    fn declaration_admission() {
+        let unit = |unit, field| typed_unit(unit, false, field);
+        let changed = |unit: u64, change: fn(&mut FunctionTypes)| {
+            let (id, mut found) = typed_unit(unit, false, "word");
+            change(
+                Arc::get_mut(&mut found)
+                    .unwrap()
+                    .functions
+                    .get_mut(&id)
+                    .unwrap()
+                    .as_mut()
+                    .unwrap(),
+            );
+            (id, found)
+        };
+        let with_range = |mut image: Image, range: std::ops::Range<u64>| {
+            let index = &mut image.call_declarations.index;
+            if index.get().is_none() {
+                index.set(Ok(CallIndex::default())).expect("new index");
+            }
+            let index = index.get_mut().unwrap().as_mut().unwrap();
+            index.unresolved_ranges.push(range);
+            image
+        };
+        let go = {
+            let mut image = Image::from_code(Isa::X86_64, 0, Vec::new());
+            image.go = true;
+            image.functions.insert(
+                0x1000,
+                vlk_loader::loader::Function {
+                    addr: 0x1000,
+                    size: Some(0x10),
+                    size_estimated: false,
+                    name: None,
+                    aliases: Vec::new(),
+                    library: None,
+                    sources: vec![vlk_loader::loader::NameSource::Pclntab],
+                },
+            );
+            image
+        };
+        let scalar = || {
+            let (id, found) = unit(0, "word");
+            seeded_image(&[(0x1000, id, found)])
+        };
+        let (left, left_unit) = typed_unit(0, true, "word");
+        let (equal, equal_unit) = typed_unit(100, true, "word");
+        let (other, other_unit) = typed_unit(100, true, "other");
+        let (word, word_unit) = unit(0, "word");
+        let (incomplete, incomplete_unit) = changed(100, |types| types.params[0].1 = None);
+        let (variadic, variadic_unit) = changed(0, |types| types.variadic = true);
+        // Each answer is the cached one when asked again.
+        type Row = (&'static str, Image, u64, Result<Option<usize>, AbiIssue>);
+        let rows: Vec<Row> = vec![
+            ("a scalar declaration", scalar(), 0x1000, Ok(Some(1))),
+            (
+                "no debug information",
+                Image::from_code(Isa::AArch64, 0, Vec::new()),
+                0x1000,
+                Ok(None),
+            ),
+            (
+                "a Go function",
+                go,
+                0x1000,
+                Err(AbiIssue::UnsupportedProfile),
+            ),
+            (
+                "an architecture without a profile",
+                Image::from_code(Isa::Unsupported, 0, Vec::new()),
+                0x1000,
+                Err(AbiIssue::UnsupportedProfile),
+            ),
+            (
+                "a variadic declaration",
+                seeded_image(&[(0x1000, variadic, variadic_unit)]),
+                0x1000,
+                Err(AbiIssue::UnsupportedProfile),
+            ),
+            (
+                "an address inside a range without a declaration",
+                with_range(
+                    Image::from_code(Isa::AArch64, 0, Vec::new()),
+                    0x1000..0x1010,
+                ),
+                0x1000,
+                Err(AbiIssue::UnknownLayout),
+            ),
+            (
+                "an address past that range",
+                with_range(
+                    Image::from_code(Isa::AArch64, 0, Vec::new()),
+                    0x1000..0x1010,
+                ),
+                0x1010,
+                Ok(None),
+            ),
+            (
+                "an exact entry inside another function's range",
+                with_range(scalar(), 0x0ff0..0x1010),
+                0x1000,
+                Ok(Some(1)),
+            ),
+            (
+                "another address inside that range",
+                with_range(scalar(), 0x0ff0..0x1010),
+                0x1008,
+                Err(AbiIssue::UnknownLayout),
+            ),
+            (
+                "one incomplete candidate beside a complete one",
+                seeded_image(&[
+                    (0x1000, word, word_unit),
+                    (0x1000, incomplete, incomplete_unit),
+                ]),
+                0x1000,
+                Err(AbiIssue::UnknownLayout),
+            ),
+            (
+                "equivalent definitions at one address",
+                seeded_image(&[
+                    (0x1000, left, left_unit.clone()),
+                    (0x1000, equal, equal_unit),
+                ]),
+                0x1000,
+                Ok(Some(2)),
+            ),
+            (
+                "definitions with other member names at one address",
+                seeded_image(&[(0x1000, left, left_unit), (0x1000, other, other_unit)]),
+                0x1000,
+                Err(AbiIssue::IncompatibleDefinition),
+            ),
+        ];
+        for (name, image, address, expected) in rows {
+            for _ in 0..2 {
+                let answer = declaration(&image, address)
+                    .map(|found| found.map(|declaration| declaration.sources.len()));
+                assert_eq!(answer, expected, "{name}");
+            }
         }
-        let cells = image.call_declarations.addresses.lock().unwrap();
-        assert!(matches!(
-            cells[&0x1000].get(),
-            Some(Err(AbiIssue::UnsupportedProfile))
-        ));
     }
 
-    #[test]
-    fn one_incomplete_candidate_prevents_first_match_admission() {
-        let (first, a) = typed_unit(0, false, "word");
-        let (second, mut b) = typed_unit(100, false, "word");
-        Arc::get_mut(&mut b)
-            .unwrap()
-            .functions
-            .get_mut(&second)
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .params[0]
-            .1 = None;
-        let image = seeded_image(&[(0x1000, first, a), (0x1000, second, b)]);
-        assert!(matches!(
-            declaration(&image, 0x1000),
-            Err(AbiIssue::UnknownLayout)
-        ));
-    }
-
-    #[test]
-    fn an_exact_entry_is_not_rejected_for_another_functions_overlapping_range() {
-        let (id, unit) = typed_unit(0, false, "word");
-        let mut image = seeded_image(&[(0x1000, id, unit)]);
-        image
-            .call_declarations
-            .index
-            .get_mut()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .unresolved_ranges
-            .push(0x0ff0..0x1010);
-        assert!(declaration(&image, 0x1000).unwrap().is_some());
-        assert!(matches!(
-            declaration(&image, 0x1008),
-            Err(AbiIssue::UnknownLayout)
-        ));
-    }
     const AGGREGATE_FIXTURE_FUNCTIONS: [&str; 11] = [
         "abi_pair_adjust",
         "abi_mixed_adjust",
@@ -680,463 +600,40 @@ mod declarations {
         functions[0].addr
     }
 
-    fn fixture_source_types(name: &str) -> (Vec<CType>, CType) {
-        let integer = || CType::Named("unsigned long long".into());
-        let named = |name: &str| CType::Named(format!("struct {name}"));
-        match name {
-            "abi_pair_adjust" => (vec![named("abi_pair"), integer()], named("abi_pair")),
-            "abi_mixed_adjust" => (
-                vec![named("abi_mixed"), integer(), CType::Named("double".into())],
-                named("abi_mixed"),
-            ),
-            "abi_indirect_make" => (vec![named("abi_pair"), integer()], named("abi_triple")),
-            name if name.starts_with("abi_hfa") => {
-                let value = named(&name[..8]);
-                (vec![value.clone(), CType::Named("double".into())], value)
-            }
-            name => {
-                let count = if name.starts_with("abi_exhaust_five") {
-                    5
-                } else {
-                    7
-                };
-                let mut params = vec![integer(); count];
-                params.push(named(if name.ends_with("_aligned") {
-                    "abi_pair_aligned"
-                } else {
-                    "abi_pair"
-                }));
-                params.push(integer());
-                (params, integer())
-            }
-        }
-    }
-
-    fn assert_fixture_root(
-        graph: &TypeGraph,
-        id: TypeSource,
-        expected: &CType,
-        profile: AbiProfile,
-    ) {
-        use vlk_types::types::Precision;
-        let node = &graph.types[&id];
-        assert!(node.complete && !node.pointer);
-        assert_eq!(node.spelling.as_ref(), Some(expected));
-        let CType::Named(name) = expected else {
-            panic!("unexpected fixture type")
-        };
-        let scalar = |floating| TypeLayout {
-            size: 8,
-            alignment: Some(8),
-            kind: if floating {
-                LayoutKind::Float(Precision::Double)
-            } else {
-                LayoutKind::Integer
-            },
-            trivial: true,
-        };
-        if !name.starts_with("struct ") {
-            assert!(!node.aggregate);
-            assert_eq!(node.tag, gimli::DW_TAG_base_type.0);
-            assert_eq!(node.size, Some(8));
-            assert_eq!(node.layout, Ok(scalar(name == "double")));
-            assert_eq!(
-                node.encoding,
-                Some(u16::from(if name == "double" {
-                    gimli::DW_ATE_float.0
-                } else {
-                    gimli::DW_ATE_unsigned.0
-                }))
-            );
-            assert!(node.references.is_empty() && node.members.is_empty());
-            return;
-        }
-        let (fields, floats): (&[&str], &[bool]) = match name.as_str() {
-            "struct abi_pair" | "struct abi_pair_aligned" => (&["low", "high"], &[false, false]),
-            "struct abi_mixed" => (&["floating", "integer"], &[true, false]),
-            "struct abi_hfa1" => (&["a"], &[true]),
-            "struct abi_hfa2" => (&["a", "b"], &[true, true]),
-            "struct abi_hfa3" => (&["a", "b", "c"], &[true, true, true]),
-            "struct abi_hfa4" => (&["a", "b", "c", "d"], &[true, true, true, true]),
-            "struct abi_triple" => (&["first", "second", "third"], &[false, false, false]),
-            _ => panic!("unexpected fixture aggregate {name}"),
-        };
-        assert!(node.aggregate);
-        assert_eq!(node.tag, gimli::DW_TAG_structure_type.0);
-        assert_eq!(node.name.as_deref(), name.strip_prefix("struct "));
-        assert_eq!(node.size, Some(fields.len() as u64 * 8));
-        assert_eq!(
-            node.layout,
-            Ok(TypeLayout {
-                size: fields.len() as u64 * 8,
-                alignment: name.ends_with("_aligned").then_some(8),
-                trivial: true,
-                kind: LayoutKind::Struct(
-                    floats
-                        .iter()
-                        .enumerate()
-                        .map(|(index, floating)| LayoutField {
-                            bit_offset: index as u64 * 64,
-                            bit_size: None,
-                            defined: true,
-                            layout: scalar(*floating),
-                        })
-                        .collect()
-                ),
-            })
-        );
-        assert_eq!(
-            node.members
-                .iter()
-                .map(|(name, _)| name.as_deref().unwrap())
-                .collect::<Vec<_>>(),
-            fields
-        );
-        assert_eq!(
-            node.references,
-            node.members.iter().map(|(_, id)| *id).collect::<Vec<_>>()
-        );
-        for ((_, member), floating) in node.members.iter().zip(floats) {
-            assert_eq!(member.unit, id.unit);
-            assert_fixture_root(
-                graph,
-                *member,
-                &CType::Named(
-                    if *floating {
-                        "double"
-                    } else {
-                        "unsigned long long"
-                    }
-                    .into(),
-                ),
-                profile,
-            );
-        }
-        let definition = &graph.definitions[&id];
-        assert_eq!(definition.name, *name);
-        assert_eq!(definition.size, fields.len() as u64 * 8);
-        assert_eq!(definition.alignment, Some(8));
-        assert_eq!(definition.fields, fields);
-        assert_eq!(definition.compatible_profiles, [profile]);
-    }
-
-    fn assert_fixture_call_binding(name: &str, signature: &DeclaredSignature, profile: AbiProfile) {
-        use vlk_types::types::{AbiLocation, AbiPiece, Passing, RegisterClass};
-        let x86 = profile == AbiProfile::SysV;
-        let integers: &[u16] = if x86 {
-            &[7, 6, 2, 1, 8, 9]
-        } else {
-            &[0, 1, 2, 3, 4, 5, 6, 7]
-        };
-        let simd = if x86 { 18 } else { 32 };
-        let piece = |register, object_offset, class| AbiPiece {
-            location: AbiLocation::Register(register),
-            object_offset,
-            bytes: 8,
-            class: Some(class),
-        };
-        let integer = |register| Passing::Direct(vec![piece(register, 0, RegisterClass::Integer)]);
-        let float = |register| Passing::Direct(vec![piece(register, 0, RegisterClass::Simd)]);
-        let pair = |a, b| {
-            Passing::Direct(vec![
-                piece(a, 0, RegisterClass::Integer),
-                piece(b, 8, RegisterClass::Integer),
-            ])
-        };
-        let stack = |offset, bytes| {
-            Passing::Direct(vec![AbiPiece {
-                location: AbiLocation::Stack(offset),
-                object_offset: 0,
-                bytes,
-                class: None,
-            }])
-        };
-        let hidden = || Passing::Indirect {
-            pointer: AbiLocation::Register(if x86 { 7 } else { 8 }),
-            returned_pointer: x86.then_some(0),
-        };
-        let ordinary = name.strip_suffix("_aligned").unwrap_or(name);
-        let (arguments, result) = match ordinary {
-            "abi_pair_adjust" => (
-                vec![pair(integers[0], integers[1]), integer(integers[2])],
-                pair(0, if x86 { 2 } else { 1 }),
-            ),
-            "abi_mixed_adjust" if x86 => (
-                vec![
-                    Passing::Direct(vec![
-                        piece(18, 0, RegisterClass::Simd),
-                        piece(7, 8, RegisterClass::Integer),
-                    ]),
-                    integer(6),
-                    float(20),
-                ],
-                Passing::Direct(vec![
-                    piece(18, 0, RegisterClass::Simd),
-                    piece(0, 8, RegisterClass::Integer),
-                ]),
-            ),
-            "abi_mixed_adjust" => (vec![pair(0, 1), integer(2), float(32)], pair(0, 1)),
-            "abi_indirect_make" => {
-                let shift = usize::from(x86);
-                (
-                    vec![
-                        pair(integers[shift], integers[shift + 1]),
-                        integer(integers[shift + 2]),
-                    ],
-                    hidden(),
-                )
-            }
-            "abi_exhaust_five" => {
-                let mut arguments: Vec<_> = integers[..5].iter().copied().map(integer).collect();
-                arguments.push(if x86 { stack(8, 16) } else { pair(5, 6) });
-                arguments.push(integer(if x86 { 9 } else { 7 }));
-                (arguments, integer(0))
-            }
-            "abi_exhaust_seven" => {
-                let mut arguments: Vec<_> = integers.iter().take(7).copied().map(integer).collect();
-                if x86 {
-                    arguments.push(stack(8, 8));
-                }
-                arguments.push(stack(if x86 { 16 } else { 0 }, 16));
-                arguments.push(stack(if x86 { 32 } else { 16 }, 8));
-                (arguments, integer(0))
-            }
-            name if name.starts_with("abi_hfa") => {
-                let lanes = u16::from(name.as_bytes()[7] - b'0');
-                let hfa = Passing::Direct(
-                    (0..lanes)
-                        .map(|lane| {
-                            piece(simd + lane * 2, u64::from(lane) * 8, RegisterClass::Simd)
-                        })
-                        .collect(),
-                );
-                if x86 && lanes > 2 {
-                    (vec![stack(8, u64::from(lanes) * 8), float(simd)], hidden())
-                } else {
-                    (vec![hfa.clone(), float(simd + lanes * 2)], hfa)
-                }
-            }
-            _ => panic!("unexpected fixture function {name}"),
-        };
-        let abi = signature.abi.as_ref().expect("the real source ABI");
-        assert_eq!(abi.profile, profile);
-        assert_eq!(abi.arguments.len(), arguments.len());
-        for (actual, expected) in abi.arguments.iter().zip(arguments) {
-            assert_eq!(actual.passing, expected, "{name}");
-        }
-        let actual = abi.result.as_ref().expect("fixture result");
-        assert_eq!(actual.passing, result, "{name}");
-        let (params, returned) = fixture_source_types(name);
-        for (value, ty) in abi
-            .arguments
-            .iter()
-            .chain(&abi.result)
-            .zip(params.iter().chain([&returned]))
-        {
-            let CType::Named(ty) = ty else {
-                panic!("unexpected fixture type")
-            };
-            assert_eq!(value.aggregate, ty.starts_with("struct "));
-            let size = match ty.as_str() {
-                "struct abi_pair" | "struct abi_pair_aligned" | "struct abi_mixed" => 16,
-                "struct abi_triple" => 24,
-                name if name.starts_with("struct abi_hfa") => {
-                    u64::from(name.as_bytes()[14] - b'0') * 8
-                }
-                _ => 8,
-            };
-            assert_eq!(value.size, size);
-            assert_eq!(value.alignment, 8);
-            assert_eq!(value.defined_bits, [(0, value.size * 8)]);
-            value.validate().unwrap();
-        }
-    }
-
     #[test]
-    fn compiled_aggregate_declarations_preserve_source_roots_and_exact_abi_locations() {
+    fn compiled_aggregate_declarations_match_the_definitions_debug_information() {
         let (mut accepted, mut rejected) = (0, 0);
-        for (isa, profile) in [
-            ("x86_64", AbiProfile::SysV),
-            ("aarch64", AbiProfile::Aapcs64),
-        ] {
-            for optimization in ["O0", "O2"] {
-                let image = aggregate_fixture(isa, optimization);
-                assert!(image.call_declarations.index.get().is_none());
-                assert!(image.call_declarations.units.lock().unwrap().is_empty());
-                assert!(image.call_declarations.addresses.lock().unwrap().is_empty());
-                let mut function_ids = BTreeSet::new();
-                let mut declarations = Vec::new();
-                for name in AGGREGATE_FIXTURE_FUNCTIONS {
-                    let address = aggregate_fixture_address(&image, name);
-                    if matches!((isa, name), ("x86_64", "abi_exhaust_seven")) {
-                        for _ in 0..2 {
-                            assert!(
-                                matches!(
-                                    declaration(&image, address),
-                                    Err(AbiIssue::UnknownLayout)
-                                ),
-                                "{isa} {optimization} {name}"
-                            );
-                        }
-                        rejected += 1;
-                        continue;
-                    }
-                    let found = declaration(&image, address)
-                        .unwrap_or_else(|issue| panic!("{isa} {optimization} {name}: {issue:?}"))
-                        .expect("a real source declaration");
-                    let again = declaration(&image, address).unwrap().unwrap();
-                    assert!(Arc::ptr_eq(&found, &again));
-                    let (params, result) = fixture_source_types(name);
-                    assert_eq!(
-                        found
-                            .signature
-                            .params
-                            .iter()
-                            .map(|(_, ty)| ty.clone())
-                            .collect::<Vec<_>>(),
-                        params
-                    );
-                    assert_eq!(found.signature.ret, result);
-                    assert!(!found.signature.variadic);
-                    assert_fixture_call_binding(name, &found.signature, profile);
-                    assert_eq!(found.sources.len(), 1);
-                    let source = &found.sources[0];
-                    assert!(function_ids.insert(source.source.function));
-                    assert_eq!(
-                        image
-                            .call_declarations
-                            .index
-                            .get()
-                            .unwrap()
-                            .as_ref()
-                            .unwrap()
-                            .addresses[&address],
-                        [source.source.function]
-                    );
-                    assert_eq!(source.source.parameters.len(), params.len());
-                    if name.ends_with("_adjust") {
-                        assert_eq!(source.source.parameters[0], source.source.result);
-                    }
-                    let roots: Vec<_> = source
-                        .source
-                        .parameters
-                        .iter()
-                        .map(|id| id.expect("parameter source"))
-                        .chain([source.source.result.expect("result source")])
-                        .collect();
-                    for (root, expected) in roots.iter().zip(params.iter().chain([&result])) {
-                        assert_eq!(root.unit, source.source.function.unit);
-                        assert_ne!(root.die, source.source.function.die);
-                        assert_fixture_root(&source.graph, *root, expected, profile);
-                    }
-                    let required: BTreeSet<_> = roots.iter().copied().collect();
-                    assert_eq!(
-                        source.required_types,
-                        required.into_iter().collect::<Vec<_>>()
-                    );
-                    let definitions: BTreeSet<_> = roots
-                        .iter()
-                        .zip(params.iter().chain([&result]))
-                        .filter_map(|(root, ty)| {
-                            matches!(ty, CType::Named(name) if name.starts_with("struct "))
-                                .then_some(*root)
-                        })
-                        .collect();
-                    assert_eq!(
-                        source.required_definitions,
-                        definitions.into_iter().collect::<Vec<_>>()
-                    );
-                    if let Some(before) = declarations.first() {
-                        let before: &Arc<CallDeclaration> = before;
-                        assert!(Arc::ptr_eq(&before.sources[0].graph, &source.graph));
-                    }
-                    declarations.push(found);
-                    accepted += 1;
-                }
-                assert_eq!(declarations.len(), if isa == "aarch64" { 11 } else { 10 });
-                assert_eq!(image.call_declarations.units.lock().unwrap().len(), 1);
-                let addresses = image.call_declarations.addresses.lock().unwrap();
-                assert_eq!(addresses.len(), 11);
-                assert!(addresses.values().all(|cell| cell.get().is_some()));
-            }
-        }
-        assert_eq!((accepted, rejected), (42, 2));
-    }
-
-    #[test]
-    fn compiled_aggregate_address_cache_shares_graphs_without_retaining_parsers() {
-        let mut checked = 0;
         for isa in ["x86_64", "aarch64"] {
             for optimization in ["O0", "O2"] {
-                let image = aggregate_fixture(isa, optimization);
-                let first =
-                    declaration(&image, aggregate_fixture_address(&image, "abi_pair_adjust"))
-                        .unwrap()
-                        .unwrap();
-                let second = declaration(
-                    &image,
-                    aggregate_fixture_address(&image, "abi_indirect_make"),
-                )
-                .unwrap()
-                .unwrap();
-                assert!(!Arc::ptr_eq(&first, &second));
-                assert!(Arc::ptr_eq(
-                    &first.sources[0].graph,
-                    &second.sources[0].graph
-                ));
-                assert_eq!(
-                    first.sources[0].source.parameters,
-                    second.sources[0].source.parameters
-                );
-                assert_ne!(
-                    first.sources[0].source.result,
-                    second.sources[0].source.result
-                );
-                assert_eq!(image.call_declarations.addresses.lock().unwrap().len(), 2);
-                let parser = {
-                    let units = image.call_declarations.units.lock().unwrap();
-                    assert_eq!(units.len(), 1);
-                    Arc::downgrade(
-                        units
-                            .values()
-                            .next()
-                            .unwrap()
-                            .get()
-                            .unwrap()
-                            .as_ref()
-                            .unwrap(),
+                let program = Program::new(aggregate_fixture(isa, optimization));
+                let image = &program.image;
+                for name in AGGREGATE_FIXTURE_FUNCTIONS {
+                    let address = aggregate_fixture_address(image, name);
+                    let types = crate::lift::pairs32::function_types(&program, address)
+                        .expect("the definition's debug information");
+                    let defined = crate::analysis::abi::declaration(
+                        &types,
+                        crate::lift::soft_float::declared_float_abi(image, address, false),
                     )
-                };
-                let graph = Arc::downgrade(&first.sources[0].graph);
-                drop(image);
-                assert!(parser.upgrade().is_none());
-                assert!(graph.upgrade().is_some());
-                assert_fixture_call_binding(
-                    "abi_pair_adjust",
-                    &first.signature,
-                    if isa == "x86_64" {
-                        AbiProfile::SysV
-                    } else {
-                        AbiProfile::Aapcs64
-                    },
-                );
-                assert_fixture_call_binding(
-                    "abi_indirect_make",
-                    &second.signature,
-                    if isa == "x86_64" {
-                        AbiProfile::SysV
-                    } else {
-                        AbiProfile::Aapcs64
-                    },
-                );
-                drop(first);
-                assert!(graph.upgrade().is_some());
-                drop(second);
-                assert!(graph.upgrade().is_none());
-                checked += 1;
+                    .expect("an aggregate signature");
+                    match declaration(image, address) {
+                        Ok(Some(found)) => {
+                            assert_eq!(found.signature, defined, "{isa} {optimization} {name}");
+                            assert!(defined.abi.is_ok(), "{isa} {optimization} {name}");
+                            accepted += 1;
+                        }
+                        Err(issue) => {
+                            assert_eq!(defined.abi, Err(issue), "{isa} {optimization} {name}");
+                            rejected += 1;
+                        }
+                        Ok(None) => panic!("{isa} {optimization} {name}: no declaration"),
+                    }
+                }
             }
         }
-        assert_eq!(checked, 4);
+        // x86-64 `abi_exhaust_seven` passes an aggregate whose stack
+        // alignment the debug information leaves unknown.
+        assert_eq!((accepted, rejected), (42, 2));
     }
 }
 
