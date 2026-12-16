@@ -176,8 +176,8 @@ fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) ->
 }
 
 /// Vector register halves holding vector data rather than a scalar float: loaded with
-/// the other half, read or given by an integer lane operation, or computed from those
-/// without floating-point arithmetic.
+/// the other half, read or given by an integer lane operation, computed from those
+/// without floating-point arithmetic, or joined from those alone.
 fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
     let isa = ssa.ir.isa;
     let half = |value: u16| {
@@ -251,20 +251,35 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
             }
         }
     }
+    // A φ joins vector data when every value it joins is vector data: one that may join a
+    // scalar float, as a callee returns, may hold that float. Each φ is taken to join
+    // vector data until a value it joins is found not to.
+    let phis: FxHashMap<u16, &Phi> = ssa
+        .phis
+        .iter()
+        .flatten()
+        .filter(|phi| half(phi.value))
+        .map(|phi| (phi.value, phi))
+        .collect();
+    let mut joined: FxHashSet<u16> = phis.keys().copied().collect();
     loop {
-        let before = vectors.len();
-        for (value, reads) in &derived {
-            if reads.iter().any(|read| vectors.contains(read)) {
-                vectors.insert(*value);
+        let mut held = vectors.clone();
+        held.extend(&joined);
+        loop {
+            let before = held.len();
+            for (value, reads) in &derived {
+                if reads.iter().any(|read| held.contains(read)) {
+                    held.insert(*value);
+                }
+            }
+            if held.len() == before {
+                break;
             }
         }
-        for phi in ssa.phis.iter().flatten() {
-            if half(phi.value) && phi.args.iter().any(|arg| vectors.contains(arg)) {
-                vectors.insert(phi.value);
-            }
-        }
-        if vectors.len() == before {
-            return vectors;
+        let before = joined.len();
+        joined.retain(|value| phis[value].args.iter().all(|arg| held.contains(arg)));
+        if joined.len() == before {
+            return held;
         }
     }
 }

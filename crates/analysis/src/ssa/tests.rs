@@ -1540,6 +1540,67 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
 }
 
 #[test]
+fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
+    // xmm0 holds sixteen loaded bytes, or on another way the float a callee returns,
+    // when a call of unknown floating-point arguments is made.
+    let call = |floats_named: bool, outputs: Vec<vlk_ir::ir::CallOutput>| Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x2000),
+        through: None,
+        convention: vlk_types::types::Convention::SysV,
+        args: Some(Vec::new()),
+        floats_named,
+        outputs,
+        clobbers: None,
+        via: None,
+        at: None,
+    };
+    let load = |offset: u64| Expr::Load {
+        addr: Box::new(Expr::Const(0x4000 + offset)),
+        width: 8,
+        signed: false,
+    };
+    let joined = |other: Stmt| {
+        with_blocks(
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    assign(18, load(0)),
+                    assign(19, load(8)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: vlk_ir::ir::Cond::Eq,
+                        lhs: Expr::reg(1, 64),
+                        rhs: Expr::Const(0),
+                        target: 0x30,
+                    },
+                ],
+            ),
+            vec![
+                (0x20, vec![other]),
+                (0x30, vec![call(false, Vec::new()), ret(Expr::Const(0))]),
+            ],
+        )
+    };
+    let returned = joined(call(
+        true,
+        vec![vlk_ir::ir::CallOutput {
+            register: 18,
+            dest: RegRef {
+                index: 18,
+                width: 64,
+            },
+        }],
+    ));
+    assert!(super::split::scratch_call_reads(&returned).is_empty());
+    let kept = joined(assign(1, Expr::Const(0)));
+    assert_eq!(
+        super::split::scratch_call_reads(&kept).get(&(0x30, 0)),
+        Some(&[18].into_iter().collect())
+    );
+}
+
+#[test]
 fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
     // rax = [0x4000]; call rax; ret: the vector count `SysV` reads in al is the
     // address, so splitting the address into a variable leaves al scratch.
