@@ -18,6 +18,12 @@ members = ["."]
 [profile.release]
 debug = 1
 
+# The decoder measures an instruction as the difference of two pointers
+# truncated to 32 bits, which wraps correctly but trips overflow checks when
+# the input crosses a 4 GiB-aligned address.
+[profile.release.package.iced-x86]
+overflow-checks = false
+
 [[bin]]
 name = "elf"
 path = "fuzz_targets/elf.rs"

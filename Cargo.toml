@@ -137,3 +137,9 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [profile.dev]
 opt-level = 2
+
+# The decoder measures an instruction as the difference of two pointers
+# truncated to 32 bits, which wraps correctly but trips overflow checks when
+# the input crosses a 4 GiB-aligned address.
+[profile.dev.package.iced-x86]
+overflow-checks = false
