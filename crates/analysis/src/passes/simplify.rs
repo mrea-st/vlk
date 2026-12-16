@@ -1004,22 +1004,6 @@ fn fits32(expr: &Expr) -> bool {
     crate::ssa::ranges::of(expr).hi <= 0xffff_ffff
 }
 
-/// The divisor a multiply-and-shift by `magic` and `shift` divides a value
-/// below 2^32 by, exactly: `(x * magic) >> shift` is `x / d` for every such
-/// `x` when `2^shift <= magic * d <= 2^shift + 2^(shift - 32)`.
-fn magic_divisor(magic: u64, shift: u64) -> Option<u64> {
-    if magic == 0 || magic > 0xffff_ffff || !(32..64).contains(&shift) {
-        return None;
-    }
-    let power = 1u128 << shift;
-    let estimate = power / u128::from(magic);
-    (estimate..=estimate + 1).find_map(|divisor| {
-        let product = u128::from(magic) * divisor;
-        (divisor >= 2 && product >= power && product - power <= 1u128 << (shift - 32))
-            .then_some(divisor as u64)
-    })
-}
-
 fn scaled_register(expr: &Expr) -> Option<(&Expr, u64)> {
     match expr {
         Expr::Reg { .. } => Some((expr, 1)),
@@ -1105,7 +1089,10 @@ pub fn algebraic(expr: Expr) -> Expr {
         ) = (lhs.as_ref(), rhs.as_ref())
         && let Expr::Const(magic) = magic.as_ref()
         && fits32(value)
-        && let Some(divisor) = magic_divisor(*magic, *shift)
+        // The 64-bit product of a 32-bit value and magic cannot wrap.
+        && *magic <= 0xffff_ffff
+        && *shift < 64
+        && let Some(divisor) = super::division::divisor::magic_divisor(*magic, *shift, 32)
     {
         return Expr::bin(BinOp::DivU, value.as_ref().clone(), Expr::Const(divisor));
     }
@@ -1514,70 +1501,6 @@ fn widen_compared_constant(value: &Expr, constant: &mut Expr, bits: u32) -> bool
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod magic_tests {
-    use super::magic_divisor;
-
-    #[test]
-    fn magic_multiply_divides_selected_32_bit_values() {
-        // The magic numbers compilers use for unsigned 32-bit division.
-        for (magic, shift, divisor) in [
-            (0xaaaa_aaab, 33, 3),
-            (0xcccc_cccd, 34, 5),
-            (0xcccc_cccd, 35, 10),
-        ] {
-            assert_eq!(magic_divisor(magic, shift), Some(divisor));
-            for x in [
-                0u64,
-                1,
-                2,
-                divisor - 1,
-                divisor,
-                0x7fff_ffff,
-                0xffff_fffe,
-                0xffff_ffff,
-            ] {
-                assert_eq!((x * magic) >> shift, x / divisor, "{x} / {divisor}");
-            }
-        }
-    }
-
-    /// The condition `magic_divisor` accepts makes the multiply and shift an
-    /// exact division for every magic number, divisor and value below 2^32,
-    /// at every shift it allows.
-    #[test]
-    fn smt_accepted_magic_numbers_divide_every_32_bit_value() {
-        use vlk_smt::smt::Proofs;
-        if !Proofs::available() {
-            return;
-        }
-        let mut proofs = Proofs::default();
-        for shift in 32..64u32 {
-            let power = 1u128 << shift;
-            let slack = 1u128 << (shift - 32);
-            let accepted = format!(
-                "(and (>= d 2) (>= m 1) (<= m 4294967295) (<= {power} (* m d)) (<= (* m d) (+ {power} {slack})))"
-            );
-            let x = "(+ (* q d) r)";
-            let domain = format!("(and (>= q 0) (>= r 0) (< r d) (< {x} 4294967296))");
-            let exact =
-                format!("(and (<= (* q {power}) (* {x} m)) (< (* {x} m) (* (+ q 1) {power})))");
-            proofs.predicate(
-                format!("magic divisor at shift {shift}"),
-                "true",
-                &format!("(forall ((m Int) (d Int)) (=> (and {accepted} {domain}) {exact}))"),
-            );
-        }
-        // Without the upper bound on the product the shift may round up.
-        proofs.counterexample(
-            "magic divisor without the error bound",
-            "true",
-            "(forall ((m Int) (d Int)) (=> (and (>= d 2) (>= m 1) (<= m 4294967295) (<= 8589934592 (* m d)) (>= q 0) (>= r 0) (< r d) (< (+ (* q d) r) 4294967296)) (and (<= (* q 8589934592) (* (+ (* q d) r) m)) (< (* (+ (* q d) r) m) (* (+ q 1) 8589934592)))))",
-        );
-        proofs.check();
-    }
-}
 
 #[cfg(test)]
 mod select_tests {

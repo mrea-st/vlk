@@ -769,3 +769,48 @@ fn a_select_on_a_shifted_bit_tests_it_in_place() {
         proofs.check();
     }
 }
+
+#[test]
+fn a_multiply_by_a_magic_number_and_a_shift_is_a_division() {
+    // (magic, shift, divisor) as compilers divide an unsigned 32-bit value,
+    // and a multiplier one off the magic number for 3, which divides no value
+    // exactly.
+    let value = Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff));
+    for (magic, shift, divisor) in [
+        (0xaaaa_aaab, 33, Some(3)),
+        (0xcccc_cccd, 35, Some(10)),
+        (6_700_417, 32, Some(641)),
+        (0xaaaa_aaac, 33, None),
+    ] {
+        let before = Expr::bin(
+            BinOp::Shr,
+            Expr::bin(BinOp::Mul, value.clone(), Expr::Const(magic)),
+            Expr::Const(shift),
+        );
+        let after = super::algebraic(before.clone());
+        let divided = Expr::bin(
+            BinOp::DivU,
+            value.clone(),
+            Expr::Const(divisor.unwrap_or(0)),
+        );
+        assert_eq!(
+            after == divided,
+            divisor.is_some(),
+            "{magic:#x} >> {shift}: {after:?}"
+        );
+        for x in [
+            0u64,
+            1,
+            2,
+            640,
+            641,
+            0x7fff_ffff,
+            0xffff_fffe,
+            0xffff_ffff,
+            u64::MAX,
+        ] {
+            let run = |expr: &Expr| vlk_ir::ir::semantics::evaluate(expr, &|_| Some(x));
+            assert_eq!(run(&after), run(&before), "{magic:#x} >> {shift} at {x:#x}");
+        }
+    }
+}

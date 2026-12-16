@@ -66,7 +66,7 @@ pub(crate) fn magic_divisor_signed64(
 pub(crate) fn magic_divisor(magic: u64, total_shift: u64, domain_bits: u64) -> Option<u64> {
     if magic == 0
         || !(1..=64).contains(&domain_bits)
-        || total_shift < domain_bits + 1
+        || total_shift < domain_bits
         || total_shift > 127
     {
         return None;

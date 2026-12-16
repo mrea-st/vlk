@@ -1,5 +1,5 @@
 mod chains;
-mod divisor;
+pub(crate) mod divisor;
 mod proof;
 mod remainder;
 mod select;

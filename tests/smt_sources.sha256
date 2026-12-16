@@ -60,7 +60,7 @@ c0c1521e3ab9d3b2c87188edf094fe9a3732b4f0ba5272bf8bb36d88f4775ac0  crates/analysi
 14467e3edefbf107da8620f9d5d4817aaa0eea6092b9dbdd925288417d8d0ed5  crates/analysis/src/passes/division/chains.rs	pub(crate) fn signed64_chain(
 fe73f4c570fb9779d8ae7f35d6ba172d8ec0551011d517004d45c88635500809  crates/analysis/src/passes/division/chains.rs	pub(crate) fn signed_chain(
 e82b6b9308bae7efd9b1aeff93923680b3657acd4d927113dc5e5857161918f9  crates/analysis/src/passes/division/chains.rs	pub(crate) fn unsigned64_chain(
-5485a81014ced44ff316e182ff20696dcdc84b8b5f5590c8d00e90c20e25934f  crates/analysis/src/passes/division/divisor.rs	pub(crate) fn magic_divisor(
+0496e283ee31312af4ff31a7953aa41fe111bd012c969dfd3e7ddb4c9b59c193  crates/analysis/src/passes/division/divisor.rs	pub(crate) fn magic_divisor(
 3b138ddb52608e7d6162edd161047c7c00dd1db56bd2489d4078c30cc29fde38  crates/analysis/src/passes/division/divisor.rs	pub(crate) fn magic_divisor_signed(
 f28b10fe74f0eab97d6fc42a4582999c261d2510f3c1e1cb9f2811c79dd2ed7e  crates/analysis/src/passes/division/divisor.rs	pub(crate) fn magic_divisor_signed64(
 f2b56ce28e9f595006cef1008f92aa91afce7bb0bdb4e024fe8b3394e2ff7b26  crates/analysis/src/passes/division/proof.rs	fn bin(
@@ -91,7 +91,7 @@ f751ba847e76123011c7a2c0f26c9795cd3c98b9c94327e8779d2210d2db675c  crates/analysi
 534a95756fc30892ed8b0c01421be1f601d26291431ecff12fad1343cabcaeaa  crates/analysis/src/passes/read_once.rs	fn substitute_masked(
 f44c56e849f58fabd1ca2428cc826eda08ce4e18371382d815883daa6944c426  crates/analysis/src/passes/read_once.rs	fn substitute_tested(
 ebe27775fd3154ec8ef7d0d5ceb23f4d0323783685268e53410fb129d4d5e130  crates/analysis/src/passes/read_once.rs	pub fn substitute(
-3f279a9a2274609303e60cadc47ec3cca3af9cd8424926734e8014bf200c823d  crates/analysis/src/passes/simplify.rs	fn algebraic(
+ea3d6c68adc21bb94f29b8f62af086956a4f116578ed38d26336b04d036f8b46  crates/analysis/src/passes/simplify.rs	fn algebraic(
 48dde1ed3e23e9cfddc5aa100db8a2602bb0c674c04123588deea39cef32e1fb  crates/analysis/src/passes/simplify.rs	fn cancel_round_trip(
 58cbb122b62881ae7f95d812278b43c394915d1a5181f59728e8d42aa3e29ac3  crates/analysis/src/passes/simplify.rs	fn counted_bits(
 de561b6b30eb88ea7b1c0b11de1131031febe6d0506d5604857d0928d7bb0285  crates/analysis/src/passes/simplify.rs	fn decided_alternative(
@@ -100,7 +100,6 @@ ff9cfacbd7d97d23a5acb00e869dacf8fb3d40eddc4d276a7d0e68673f2b2508  crates/analysi
 37c416d56a8d62be6e78d35210a0ff1bb68eb485a8eaea61f6614f532c53a06c  crates/analysis/src/passes/simplify.rs	fn join_stores(
 44397586d803cd1b23b6779c60764164adca75b206eb5a4de659ea85deffee6b  crates/analysis/src/passes/simplify.rs	fn joined_words(
 1ac730240514ca620d2262399770256ef6743ad005159d06d5d83f8ac1a315d5  crates/analysis/src/passes/simplify.rs	fn low32(
-25ffe570500d18feb54c134b3381bdb5cc9609a3ba968796de77f0b1cc38c688  crates/analysis/src/passes/simplify.rs	fn magic_divisor(
 f1061889d5af6c10e3d11b0d268cfd3084d6e26c94a9798710b8c8d57ac332c2  crates/analysis/src/passes/simplify.rs	fn move_offset_across(
 4bedf4a045cd2d30785a823fd3a01a23d18aff90997da51d4b734936af97a32a  crates/analysis/src/passes/simplify.rs	fn reassembled(
 2c6473a87826b4a3031ed8e4b3bf8b0dfa8d9eb27d7b7fe965a82dcba3da4201  crates/analysis/src/passes/simplify.rs	fn record_packed(

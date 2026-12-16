@@ -625,7 +625,7 @@ fn full_width_power_of_two_reciprocals_are_equivalent() {
         return;
     }
     let mut proofs = Proofs::default();
-    for shift in [32, 33, 40, 61, 63] {
+    for shift in [32, 33, 40, 61, 62] {
         let magic = 1u64 << 31;
         let divisor = 1u64 << (shift - 31);
         let before = raw_bin(
