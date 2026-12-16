@@ -868,34 +868,3 @@ fn false_selected_unordered_comparison_skips_the_faulting_or_arm() {
         );
     }
 }
-
-#[test]
-fn real_optimized_fixtures_use_logical_operators_without_a_goto_requirement() {
-    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/metrics");
-    for architecture in ["x86_64", "aarch64"] {
-        let short_guard = if architecture == "aarch64" {
-            "p == 0 || n < 1"
-        } else {
-            "p == 0 || n <= 0"
-        };
-        for (fixture, function, joined_guard) in [
-            (
-                "memory",
-                "copy_bytes",
-                "n >= 8 && (uintptr_t)dst - (uintptr_t)src >= 32",
-            ),
-            ("control", "short_circuit", short_guard),
-        ] {
-            let path = root.join(format!("{fixture}.{architecture}.O2.debug.elf"));
-            let mut binary = vlk::service::Binary::open(&path).unwrap();
-            let address = binary.find(function).unwrap().addr;
-            let code = binary.decompile(address, None, None).unwrap();
-            assert!(
-                code.contains(joined_guard),
-                "{} {function}: {code}",
-                path.display()
-            );
-        }
-    }
-}

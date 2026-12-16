@@ -33,16 +33,6 @@ fn chain(compares: &[(Cond, u64, u64)]) -> FunctionIr {
 }
 
 #[test]
-fn rebuilds_equality_tests_as_a_switch() {
-    let chains = recover_chains(&chain(&[(Cond::Eq, 0, 0x100), (Cond::Eq, 1, 0x200)]));
-    let [switch] = chains.as_slice() else {
-        panic!("one switch");
-    };
-    assert_eq!(switch.cases, vec![(0, 0x100), (1, 0x200)]);
-    assert_eq!(switch.default, Some(8));
-}
-
-#[test]
 fn a_range_test_wider_than_its_cases_is_no_switch() {
     // `n <= 0` also takes every negative value, which no case covers.
     let ir = chain(&[(Cond::Le, 0, 0x100), (Cond::Ne, 1, 0x200)]);

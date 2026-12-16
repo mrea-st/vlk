@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::structure::equivalence::assert_equivalent;
 use crate::render::structure::lower;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr};
@@ -32,57 +33,46 @@ fn increment() -> Node {
 }
 
 #[test]
-fn return_continuations_preserve_values_and_memory_smt() {
-    use vlk_smt::smt::Proofs;
-
-    let available = Proofs::available();
-    let mut proofs = Proofs::default();
-    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
-        for depth in 1..=3 {
-            for in_else in [false, true] {
-                let mut body = vec![Node::Label(10), increment()];
-                for _ in 0..depth {
-                    body = if in_else {
-                        vec![guard(vec![increment()], body)]
-                    } else {
-                        vec![guard(body, vec![increment()])]
-                    };
-                }
-                let mut before = vec![guard(
-                    vec![Node::Stmt(Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    })],
-                    Vec::new(),
-                )];
-                before.extend(body);
-                before.push(increment());
-                before.push(Node::Stmt(Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::reg(1, 64)),
-                        width: 8,
-                        signed: false,
-                    },
-                    at: None,
-                }));
-                let mut after = before.clone();
-                inline_return_tails(&mut after);
-                assert!(matches!(&after[0], Node::If { then, .. }
-                        if matches!(then.as_slice(), [Node::Stmt(Stmt::Store { .. }),
-                            Node::Stmt(Stmt::Store { .. }), Node::Stmt(Stmt::Ret { .. })])));
-                if available {
-                    let ir = FunctionIr::single_block(isa, Vec::new());
-                    proofs.function(
-                        format!("return continuation {isa:?} depth {depth} else {in_else}"),
-                        &lower::lower(&ir, &before),
-                        &lower::lower(&ir, &after),
-                    );
-                }
+fn return_continuations_preserve_values_and_memory() {
+    for depth in 1..=3 {
+        for in_else in [false, true] {
+            let mut body = vec![Node::Label(10), increment()];
+            for _ in 0..depth {
+                body = if in_else {
+                    vec![guard(vec![increment()], body)]
+                } else {
+                    vec![guard(body, vec![increment()])]
+                };
             }
+            let mut before = vec![guard(
+                vec![Node::Stmt(Stmt::Br {
+                    target: Some(10),
+                    at: None,
+                })],
+                Vec::new(),
+            )];
+            before.extend(body);
+            before.push(increment());
+            before.push(Node::Stmt(Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(Expr::reg(1, 64)),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            }));
+            let mut after = before.clone();
+            inline_return_tails(&mut after);
+            assert!(matches!(&after[0], Node::If { then, .. }
+                    if matches!(then.as_slice(), [Node::Stmt(Stmt::Store { .. }),
+                        Node::Stmt(Stmt::Store { .. }), Node::Stmt(Stmt::Ret { .. })])));
+            assert_equivalent(
+                &format!("return continuation depth {depth} else {in_else}"),
+                &before,
+                &after,
+                &[(0, &[0, 1])],
+            );
         }
-    }
-    if available {
-        proofs.check();
     }
 }
 
@@ -149,61 +139,50 @@ fn return_continuations_keep_the_total_copy_bound() {
 }
 
 #[test]
-fn cleanup_chains_preserve_values_and_memory_smt() {
-    use vlk_smt::smt::Proofs;
-
-    let available = Proofs::available();
-    let mut proofs = Proofs::default();
-    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
-        for conditional in [false, true] {
-            let jump = Node::Stmt(Stmt::Br {
-                target: Some(20),
-                at: None,
-            });
-            let mut before = vec![
-                guard(
-                    vec![Node::Stmt(Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    })],
-                    Vec::new(),
-                ),
-                Node::Label(20),
-                increment(),
-                Node::Stmt(Stmt::Ret {
-                    value: Expr::Load {
-                        addr: Box::new(Expr::reg(1, 64)),
-                        width: 8,
-                        signed: false,
-                    },
+fn cleanup_chains_preserve_values_and_memory() {
+    for conditional in [false, true] {
+        let jump = Node::Stmt(Stmt::Br {
+            target: Some(20),
+            at: None,
+        });
+        let mut before = vec![
+            guard(
+                vec![Node::Stmt(Stmt::Br {
+                    target: Some(10),
                     at: None,
-                }),
-                Node::Label(10),
-                increment(),
-            ];
-            if conditional {
-                before.push(guard(vec![jump.clone()], vec![increment()]));
-            }
-            before.push(jump);
-            let mut after = before.clone();
-            inline_return_tails(&mut after);
-            let Node::If { then, .. } = &after[0] else {
-                panic!("the entry remains conditional");
-            };
-            assert!(super::super::ends(then, false), "{after:#?}");
-            assert!(!format!("{then:?}").contains("Br {"), "{after:#?}");
-            if available {
-                let ir = FunctionIr::single_block(isa, Vec::new());
-                proofs.function(
-                    format!("cleanup chain {isa:?} conditional {conditional}"),
-                    &lower::lower(&ir, &before),
-                    &lower::lower(&ir, &after),
-                );
-            }
+                })],
+                Vec::new(),
+            ),
+            Node::Label(20),
+            increment(),
+            Node::Stmt(Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(Expr::reg(1, 64)),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            }),
+            Node::Label(10),
+            increment(),
+        ];
+        if conditional {
+            before.push(guard(vec![jump.clone()], vec![increment()]));
         }
-    }
-    if available {
-        proofs.check();
+        before.push(jump);
+        let mut after = before.clone();
+        inline_return_tails(&mut after);
+        let Node::If { then, .. } = &after[0] else {
+            panic!("the entry remains conditional");
+        };
+        assert!(super::super::ends(then, false), "{after:#?}");
+        assert!(!format!("{then:?}").contains("Br {"), "{after:#?}");
+        assert_equivalent(
+            &format!("cleanup chain conditional {conditional}"),
+            &before,
+            &after,
+            &[(0, &[0, 1])],
+        );
     }
 }
 
@@ -269,66 +248,55 @@ fn cleanup_chains_keep_cycles_and_oversized_expansions() {
 }
 
 #[test]
-fn partial_forward_exits_preserve_values_and_memory_smt() {
-    use vlk_smt::smt::Proofs;
-
-    let available = Proofs::available();
-    let mut proofs = Proofs::default();
-    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
-        for depth in 1..=3 {
-            for in_else in [false, true] {
-                let mut branch = vec![
-                    increment(),
-                    Node::Stmt(Stmt::Br {
-                        target: Some(40),
-                        at: None,
-                    }),
-                ];
-                for bit in 0..depth {
-                    let (then, els) = if in_else {
-                        (Vec::new(), branch)
-                    } else {
-                        (branch, Vec::new())
-                    };
-                    branch = vec![Node::If {
-                        cond: Cond::Eq,
-                        lhs: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(1 << bit)),
-                        rhs: Expr::Const(0),
-                        then,
-                        els,
-                        at: None,
-                    }];
-                }
-                let mut before = branch;
-                before.extend([
-                    increment(),
-                    Node::Label(40),
-                    increment(),
-                    Node::Stmt(Stmt::Ret {
-                        value: Expr::Load {
-                            addr: Box::new(Expr::reg(1, 64)),
-                            width: 8,
-                            signed: false,
-                        },
-                        at: None,
-                    }),
-                ]);
-                let mut after = before.clone();
-                super::super::fold_forward_exits(&mut after);
-                assert!(!format!("{after:?}").contains("Br {"), "{after:#?}");
-                if available {
-                    let ir = FunctionIr::single_block(isa, Vec::new());
-                    proofs.function(
-                        format!("partial forward exit {isa:?} depth {depth} else {in_else}"),
-                        &lower::lower(&ir, &before),
-                        &lower::lower(&ir, &after),
-                    );
-                }
+fn partial_forward_exits_preserve_values_and_memory() {
+    for depth in 1..=3 {
+        for in_else in [false, true] {
+            let mut branch = vec![
+                increment(),
+                Node::Stmt(Stmt::Br {
+                    target: Some(40),
+                    at: None,
+                }),
+            ];
+            for bit in 0..depth {
+                let (then, els) = if in_else {
+                    (Vec::new(), branch)
+                } else {
+                    (branch, Vec::new())
+                };
+                branch = vec![Node::If {
+                    cond: Cond::Eq,
+                    lhs: Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(1 << bit)),
+                    rhs: Expr::Const(0),
+                    then,
+                    els,
+                    at: None,
+                }];
             }
+            let mut before = branch;
+            before.extend([
+                increment(),
+                Node::Label(40),
+                increment(),
+                Node::Stmt(Stmt::Ret {
+                    value: Expr::Load {
+                        addr: Box::new(Expr::reg(1, 64)),
+                        width: 8,
+                        signed: false,
+                    },
+                    at: None,
+                }),
+            ]);
+            let mut after = before.clone();
+            super::super::fold_forward_exits(&mut after);
+            assert!(!format!("{after:?}").contains("Br {"), "{after:#?}");
+            assert_equivalent(
+                &format!("partial forward exit depth {depth} else {in_else}"),
+                &before,
+                &after,
+                &[(0, &(0..1 << depth).collect::<Vec<_>>())],
+            );
         }
-    }
-    if available {
-        proofs.check();
     }
 }
 

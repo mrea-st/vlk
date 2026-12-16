@@ -6,6 +6,8 @@ pub(in crate::render) use cleanup::children_mut;
 pub mod compare_chain;
 mod dominance;
 mod duplicate;
+#[cfg(test)]
+mod equivalence;
 pub mod lower;
 pub(super) mod merge_exits;
 mod motion;

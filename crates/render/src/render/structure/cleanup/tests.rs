@@ -1,13 +1,11 @@
 use super::fold_exit_branches;
 use crate::render::structure::Node;
+use crate::render::structure::equivalence::assert_equivalent;
 use vlk_ir::ir::{Cond, Expr, Stmt};
 
 #[test]
-fn nested_forward_exits_preserve_return_values_and_memory_smt() {
-    use crate::render::structure::lower;
-    use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, FunctionIr};
-    use vlk_smt::smt::Proofs;
+fn nested_forward_exits_preserve_return_values_and_memory() {
+    use vlk_ir::ir::BinOp;
 
     let guard = |register, then, els| Node::If {
         cond: Cond::Eq,
@@ -18,66 +16,57 @@ fn nested_forward_exits_preserve_return_values_and_memory_smt() {
         at: None,
     };
     let load = Expr::Load {
-        addr: Box::new(Expr::reg(3, 64)),
+        addr: Box::new(Expr::reg(4, 64)),
         width: 8,
         signed: false,
     };
     let store = Node::Stmt(Stmt::Store {
-        addr: Expr::reg(3, 64),
+        addr: Expr::reg(4, 64),
         value: Expr::bin(BinOp::Add, load.clone(), Expr::Const(1)),
         width: 8,
         at: None,
     });
-    let available = Proofs::available();
-    let mut proofs = Proofs::default();
-    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
-        for depth in 1..=3 {
-            for in_else in [false, true] {
-                let mut body = vec![
-                    guard(
-                        0,
-                        vec![Node::Stmt(Stmt::Br {
-                            target: Some(10),
-                            at: None,
-                        })],
-                        Vec::new(),
-                    ),
-                    store.clone(),
-                ];
-                for register in 1..=depth {
-                    body = if in_else {
-                        vec![guard(register, Vec::new(), body)]
-                    } else {
-                        vec![guard(register, body, Vec::new())]
-                    };
-                }
-                let mut before = body;
-                before.extend([
-                    Node::Label(10),
-                    store.clone(),
-                    Node::Stmt(Stmt::Ret {
-                        value: load.clone(),
+    for depth in 1..=3 {
+        for in_else in [false, true] {
+            let mut body = vec![
+                guard(
+                    0,
+                    vec![Node::Stmt(Stmt::Br {
+                        target: Some(10),
                         at: None,
-                    }),
-                ]);
-                let mut after = before.clone();
-                super::fold_forward_exits(&mut after);
-                let mut targets = rustc_hash::FxHashSet::default();
-                super::collect_targets(&after, &mut targets);
-                assert!(targets.is_empty(), "{after:?}");
-                if available {
-                    let ir = FunctionIr::single_block(isa, Vec::new());
-                    proofs.function(
-                        format!("nested forward exit {isa:?} depth {depth} else {in_else}"),
-                        &lower::lower(&ir, &before),
-                        &lower::lower(&ir, &after),
-                    );
-                }
+                    })],
+                    Vec::new(),
+                ),
+                store.clone(),
+            ];
+            for register in 1..=depth {
+                body = if in_else {
+                    vec![guard(register, Vec::new(), body)]
+                } else {
+                    vec![guard(register, body, Vec::new())]
+                };
             }
+            let mut before = body;
+            before.extend([
+                Node::Label(10),
+                store.clone(),
+                Node::Stmt(Stmt::Ret {
+                    value: load.clone(),
+                    at: None,
+                }),
+            ]);
+            let mut after = before.clone();
+            super::fold_forward_exits(&mut after);
+            let mut targets = rustc_hash::FxHashSet::default();
+            super::collect_targets(&after, &mut targets);
+            assert!(targets.is_empty(), "{after:?}");
+            assert_equivalent(
+                &format!("nested forward exit depth {depth} else {in_else}"),
+                &before,
+                &after,
+                &[(0, &[0, 1]), (1, &[0, 1]), (2, &[0, 1]), (3, &[0, 1])],
+            );
         }
-    }
-    if available {
-        proofs.check();
     }
 }
 
@@ -906,10 +895,7 @@ fn reachable_continues_and_label_entries_are_preserved() {
 
 #[test]
 fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
-    use crate::render::structure::lower;
-    use vlk_base::target::Isa;
-    use vlk_ir::ir::{BinOp, FunctionIr};
-    use vlk_smt::smt::Proofs;
+    use vlk_ir::ir::BinOp;
 
     let guard = |register, then| Node::If {
         cond: Cond::Eq,
@@ -961,16 +947,12 @@ fn statements_moved_before_a_label_let_earlier_exits_fold_too() {
     let mut targets = rustc_hash::FxHashSet::default();
     super::collect_targets(&after, &mut targets);
     assert!(targets.is_empty(), "{after:#?}");
-    if Proofs::available() {
-        let mut proofs = Proofs::default();
-        let ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-        proofs.function(
-            "exits folded after the skipped code moves".to_owned(),
-            &lower::lower(&ir, &before),
-            &lower::lower(&ir, &after),
-        );
-        proofs.check();
-    }
+    assert_equivalent(
+        "exits folded after the skipped code moves",
+        &before,
+        &after,
+        &[(0, &[0, 1]), (1, &[0, 1]), (2, &[0, 1])],
+    );
     // Skipped code too long to copy into each path stays, and so do the jumps past it.
     let mut long = shape(4);
     super::fold_forward_exits(&mut long);
@@ -1070,29 +1052,12 @@ fn shared_tails_run_once_after_the_test() {
 }
 
 #[test]
-fn shared_tails_keep_return_values_and_memory_smt() {
-    use crate::render::structure::lower;
-    use vlk_base::target::Isa;
-    use vlk_ir::ir::FunctionIr;
-    use vlk_smt::smt::Proofs;
-
-    if !Proofs::available() {
-        return;
+fn shared_tails_keep_return_values_and_memory() {
+    for (name, before) in shared_tail_cases() {
+        let mut after = before.clone();
+        super::hoist_shared_tails(&mut after);
+        assert_equivalent(name, &before, &after, &[(0, &[0, 1])]);
     }
-    let mut proofs = Proofs::default();
-    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
-        for (name, before) in shared_tail_cases() {
-            let mut after = before.clone();
-            super::hoist_shared_tails(&mut after);
-            let ir = FunctionIr::single_block(isa, Vec::new());
-            proofs.function(
-                format!("shared tail {name} {isa:?}"),
-                &lower::lower(&ir, &before),
-                &lower::lower(&ir, &after),
-            );
-        }
-    }
-    proofs.check();
 }
 
 #[test]

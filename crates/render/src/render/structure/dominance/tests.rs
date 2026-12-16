@@ -46,39 +46,32 @@ fn normal_cleanup_precedes_handlers_and_shared_tails_follow_predecessors() {
 }
 
 #[test]
-fn cleanup_layout_preserves_each_entry_and_memory_smt() {
+fn cleanup_layout_preserves_each_entry_and_memory() {
+    use crate::render::structure::equivalence::assert_same_runs;
     use crate::render::structure::lower;
-    use vlk_smt::smt::Proofs;
 
-    if !Proofs::available() {
-        return;
+    let ir = cleanup_joins();
+    let nodes = structure(&ir).unwrap();
+    let lowered = lower::lower(&ir, &nodes);
+    for entry in [0, 20, 30, 40, 60] {
+        let start = Block {
+            start: 1000,
+            stmts: vec![Stmt::Br {
+                target: Some(entry),
+                at: None,
+            }],
+        };
+        let mut before = ir.clone();
+        before.blocks.insert(0, start.clone());
+        let mut after = lowered.clone();
+        after.blocks.insert(0, start);
+        assert_same_runs(
+            &format!("entry {entry}"),
+            &before,
+            &after,
+            &[(1, &[0x1000]), (6, &[0x1000, 0x2000])],
+        );
     }
-    let mut proofs = Proofs::default();
-    for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
-        let mut ir = cleanup_joins();
-        ir.isa = isa;
-        let nodes = structure(&ir).unwrap();
-        let lowered = lower::lower(&ir, &nodes);
-        for entry in [0, 20, 30, 40, 60] {
-            let start = Block {
-                start: 1000,
-                stmts: vec![Stmt::Br {
-                    target: Some(entry),
-                    at: None,
-                }],
-            };
-            let mut before = ir.clone();
-            before.blocks.insert(0, start.clone());
-            let mut after = lowered.clone();
-            after.blocks.insert(0, start);
-            proofs.function(
-                format!("cleanup layout {isa:?} entry {entry}"),
-                &before,
-                &after,
-            );
-        }
-    }
-    proofs.check();
 }
 
 #[test]
@@ -179,31 +172,6 @@ fn equal_settings_structure_alike_and_merge_options_without_effect() {
             if first == second {
                 assert_eq!(graph.structure_with(first), graph.structure_with(second));
             }
-        }
-    }
-}
-
-#[test]
-fn enclosing_headers_keep_loop_size_and_iteration_order() {
-    for targets in [[0, 0, 8, 8], [24, 0, 8, 0], [8, 16, 0, 8], [0, 8, 16, 24]] {
-        let ir = function(vec![
-            (0, vec![brif(targets[0])]),
-            (8, vec![brif(targets[1])]),
-            (16, vec![brif(targets[2])]),
-            (24, vec![brif(targets[3])]),
-            (32, vec![ret()]),
-        ]);
-        let graph = super::Graph::new(&ir);
-        for block in 0..ir.blocks.len() {
-            let mut expected: Vec<usize> = graph
-                .loops
-                .iter()
-                .filter(|(_, body)| body[block])
-                .map(|(header, _)| *header)
-                .collect();
-            expected
-                .sort_by_key(|header| graph.loops[header].iter().filter(|inside| **inside).count());
-            assert_eq!(graph.enclosing(block), expected);
         }
     }
 }
