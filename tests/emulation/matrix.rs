@@ -27,17 +27,7 @@ pub(super) const HEAP: u64 = 0x1000_0000;
 
 pub(super) fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory =
-            common::root().join(format!("target/emulation-matrix-{}", std::process::id()));
-        let output = Command::new("sh")
-            .arg(common::root().join("tests/scripts/make_emulation_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("building emulation fixtures");
-        assert!(output.status.success(), "{output:?}");
-        directory
-    })
+    DIRECTORY.get_or_init(|| common::built("make_emulation_fixtures.sh", &[]))
 }
 
 pub(super) struct Interfaces {

@@ -13,22 +13,7 @@ use vlk::symbolic::{self, Options, State, Term};
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory = common::root()
-            .join("target/crackme-fixtures")
-            .join(std::process::id().to_string());
-        let output = Command::new("bash")
-            .arg(common::root().join("tests/scripts/make_crackme_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("run crackme fixture builder");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        directory
-    })
+    DIRECTORY.get_or_init(|| common::built("make_crackme_fixtures.sh", &[]))
 }
 
 fn solver_available() -> bool {

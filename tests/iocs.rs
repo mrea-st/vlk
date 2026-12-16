@@ -5,15 +5,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-fn fixtures() -> std::path::PathBuf {
-    let directory = common::root().join("target/iocs-tests");
-    let output = Command::new("sh")
-        .arg(common::root().join("tests/scripts/make_iocs_fixtures.sh"))
-        .arg(&directory)
-        .output()
-        .expect("build IOC fixtures");
-    assert!(output.status.success(), "{output:?}");
-    directory
+fn fixtures() -> &'static std::path::Path {
+    static DIRECTORY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIRECTORY.get_or_init(|| common::built("make_iocs_fixtures.sh", &[]))
 }
 
 fn names(value: &Value) -> Vec<&str> {

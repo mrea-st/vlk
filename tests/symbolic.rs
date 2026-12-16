@@ -18,22 +18,7 @@ fn solver_available() -> bool {
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let out = common::root()
-            .join("target/symbolic-fixtures")
-            .join(std::process::id().to_string());
-        let result = Command::new("bash")
-            .arg(common::root().join("tests/scripts/make_symbolic_fixtures.sh"))
-            .arg(&out)
-            .output()
-            .expect("symbolic fixture operation succeeds");
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        out
-    })
+    DIRECTORY.get_or_init(|| common::built("make_symbolic_fixtures.sh", &[]))
 }
 
 fn binary(arch: &str, opt: u8) -> Binary {

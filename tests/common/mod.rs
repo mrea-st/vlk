@@ -142,6 +142,108 @@ pub fn check_expected(path: &Path, actual: &str) -> Option<String> {
     }
 }
 
+/// The fixture builders and the directories they read their sources from.
+const BUILDER_SOURCES: [&str; 7] = [
+    "tests/scripts",
+    "tests/data",
+    "tests/cases",
+    "tests/emulation",
+    "tests/string_decoding",
+    "tests/api_hashes",
+    "tests/iocs",
+];
+
+/// The fixtures that tests/scripts/`script` builds with `args`, built once for
+/// their inputs: the build is named by a hash of the script's name, the
+/// arguments, the builders and their sources, and a test process that finds another building it
+/// waits for that build instead of starting its own. Each process gets its own
+/// copy, as tests write their scratch files beside the fixtures.
+pub fn built(script: &str, args: &[&str]) -> PathBuf {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let root = root();
+    let script = root.join("tests/scripts").join(script);
+    let mut hasher = std::hash::DefaultHasher::new();
+    script.hash(&mut hasher);
+    args.hash(&mut hasher);
+    for directory in BUILDER_SOURCES {
+        hash_tree(&root.join(directory), &mut hasher);
+    }
+    let name = script
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_prefix("make_"))
+        .expect("a builder named make_<name>.sh");
+    let built = root.join("target/fixtures");
+    std::fs::create_dir_all(&built).unwrap_or_else(|error| panic!("{}: {error}", built.display()));
+    let directory = built.join(format!("{name}-{:016x}", hasher.finish()));
+    let lock = std::fs::File::create(directory.with_extension("lock"))
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    lock.lock()
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    if !directory.is_dir() {
+        let partial = directory.with_extension("partial");
+        std::fs::remove_dir_all(&partial).ok();
+        let output = std::process::Command::new("bash")
+            .arg(&script)
+            .arg(&partial)
+            .args(args)
+            .output()
+            .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            script.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::rename(&partial, &directory)
+            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+    }
+    drop(lock);
+    let copy = directory.with_extension(std::process::id().to_string());
+    std::fs::remove_dir_all(&copy).ok();
+    copy_tree(&directory, &copy);
+    copy
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap_or_else(|error| panic!("{}: {error}", to.display()));
+    for entry in
+        std::fs::read_dir(from).unwrap_or_else(|error| panic!("{}: {error}", from.display()))
+    {
+        let path = entry.expect("a directory entry").path();
+        let target = to.join(path.file_name().expect("an entry name"));
+        if path.is_dir() {
+            copy_tree(&path, &target);
+        } else {
+            std::fs::copy(&path, &target)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        }
+    }
+}
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn hash_tree(path: &Path, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+
+    if path.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .map(|entry| entry.expect("a directory entry").path())
+            .collect();
+        entries.sort();
+        for entry in entries {
+            entry.file_name().hash(hasher);
+            hash_tree(&entry, hasher);
+        }
+    } else {
+        read(path).hash(hasher);
+    }
+}
+
 /// Writes a measurement that no test checks to target/reports/`name`.txt.
 /// Its first paragraph is the summary CI shows for the run.
 pub fn report(name: &str, text: &str) {

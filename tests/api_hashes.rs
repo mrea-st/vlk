@@ -11,17 +11,7 @@ use vlk::service::Binary;
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory =
-            common::root().join(format!("target/api-hash-tests-{}", std::process::id()));
-        let output = Command::new("sh")
-            .arg(common::root().join("tests/scripts/make_api_hash_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("building API hash fixtures");
-        assert!(output.status.success(), "{output:?}");
-        directory
-    })
+    DIRECTORY.get_or_init(|| common::built("make_api_hash_fixtures.sh", &[]))
 }
 
 fn assert_decompiled_code_compiles(binary: &mut Binary, address: u64, label: &str) {

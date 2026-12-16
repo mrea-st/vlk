@@ -25,18 +25,7 @@ fn protected_debug_crackme_functions_compile() {
 /// compile and behave as the source does.
 fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
     let scratch = scratch_dir(&format!("crackme-syntax-{name}"));
-    let directory = scratch.join("fixtures");
-    let output = Command::new("bash")
-        .arg(common::root().join("tests/scripts/make_crackme_fixtures.sh"))
-        .arg(&directory)
-        .args(flags)
-        .output()
-        .expect("fixture compiler starts");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let directory = common::built("make_crackme_fixtures.sh", flags);
     let mut fixtures = Vec::new();
     for entry in std::fs::read_dir(directory).expect("fixture directory") {
         let path = entry.expect("fixture entry").path();

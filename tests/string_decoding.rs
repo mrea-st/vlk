@@ -10,19 +10,7 @@ use vlk::service::Binary;
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory = common::root().join(format!(
-            "target/string-decoding-tests-{}",
-            std::process::id()
-        ));
-        let output = Command::new("sh")
-            .arg(common::root().join("tests/scripts/make_string_decoding_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("compiling string fixtures");
-        assert!(output.status.success(), "{output:?}");
-        directory
-    })
+    DIRECTORY.get_or_init(|| common::built("make_string_decoding_fixtures.sh", &[]))
 }
 
 const CASES: &[(&str, &[&str])] = &[

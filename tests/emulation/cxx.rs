@@ -14,17 +14,7 @@ use crate::common;
 fn fixtures() -> &'static [PathBuf] {
     static FIXTURES: OnceLock<Vec<PathBuf>> = OnceLock::new();
     FIXTURES.get_or_init(|| {
-        let directory = common::root().join(format!("target/cxx-streams-{}", std::process::id()));
-        if directory.exists() {
-            fs::remove_dir_all(&directory).expect("remove stale C++ fixtures");
-        }
-        let output = Command::new("bash")
-            .arg(common::root().join("tests/scripts/make_cxx_stream_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("C++ fixture builder");
-        assert!(output.status.success(), "{output:?}");
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        let directory = common::built("make_cxx_stream_fixtures.sh", &[]);
         let mut paths = Vec::new();
         for entry in fs::read_dir(directory).expect("C++ fixture directory") {
             let path = entry.expect("C++ fixture entry").path();

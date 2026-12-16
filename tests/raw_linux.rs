@@ -11,22 +11,7 @@ use vlk::symbolic;
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let out = common::root()
-            .join("target/raw-linux-tests")
-            .join(std::process::id().to_string());
-        let result = Command::new("bash")
-            .arg(common::root().join("tests/scripts/make_raw_linux_fixtures.sh"))
-            .arg(&out)
-            .output()
-            .expect("fixture build starts");
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        out
-    })
+    DIRECTORY.get_or_init(|| common::built("make_raw_linux_fixtures.sh", &[]))
 }
 
 #[test]

@@ -13,19 +13,7 @@ use vlk::types::{CType, Param};
 
 fn fixtures() -> &'static std::path::Path {
     static OUT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    OUT.get_or_init(|| {
-        let root = common::root();
-        let out = root.join(format!("target/condition-test-{}", std::process::id()));
-        assert!(
-            Command::new("sh")
-                .arg(root.join("tests/scripts/make_condition_fixtures.sh"))
-                .arg(&out)
-                .status()
-                .expect("fixture build starts")
-                .success()
-        );
-        out
-    })
+    OUT.get_or_init(|| common::built("make_condition_fixtures.sh", &[]))
 }
 
 #[test]

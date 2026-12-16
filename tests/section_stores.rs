@@ -51,22 +51,7 @@ fn interfaces(path: &Path, name: &str, expected: &str) {
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let out = common::root()
-            .join("target/section-store-tests")
-            .join(std::process::id().to_string());
-        let output = Command::new("bash")
-            .arg(common::root().join("tests/scripts/make_section_store_fixtures.sh"))
-            .arg(&out)
-            .output()
-            .expect("fixture builder starts");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        out
-    })
+    DIRECTORY.get_or_init(|| common::built("make_section_store_fixtures.sh", &[]))
 }
 
 #[test]

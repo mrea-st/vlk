@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 out=${1:-target/iocs-fixtures}
 mkdir -p "$out"
-UV_CACHE_DIR="$out/uv-cache" uv run python tests/iocs/generate.py "$out/iocs.c"
+UV_CACHE_DIR=${UV_CACHE_DIR:-target/uv-cache} uv run python tests/iocs/generate.py "$out/iocs.c"
 clang --target=x86_64-linux-gnu -O0 -fno-builtin -fno-stack-protector -fno-pie \
     -nostdlib -static -fuse-ld=lld -Wl,-e,main -Wl,--build-id=none \
     "$out/iocs.c" -o "$out/iocs.elf"

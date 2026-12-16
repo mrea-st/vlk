@@ -9,16 +9,7 @@ use vlk::service::Binary;
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory = common::root().join(format!("target/mba-tests-{}", std::process::id()));
-        let output = Command::new("sh")
-            .arg(common::root().join("tests/scripts/make_mba_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("building the MBA fixtures");
-        assert!(output.status.success(), "{output:?}");
-        directory
-    })
+    DIRECTORY.get_or_init(|| common::built("make_mba_fixtures.sh", &[]))
 }
 
 const CASES: &[(&str, &str)] = &[

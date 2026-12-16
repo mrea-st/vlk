@@ -7,17 +7,7 @@ use super::*;
 
 fn fixtures() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory =
-            common::root().join(format!("target/windows-emulation-{}", std::process::id()));
-        let output = Command::new("sh")
-            .arg(common::root().join("tests/scripts/make_windows_emulation_fixtures.sh"))
-            .arg(&directory)
-            .output()
-            .expect("build Windows fixtures");
-        assert!(output.status.success(), "{output:?}");
-        directory
-    })
+    DIRECTORY.get_or_init(|| common::built("make_windows_emulation_fixtures.sh", &[]))
 }
 
 fn options() -> Value {
