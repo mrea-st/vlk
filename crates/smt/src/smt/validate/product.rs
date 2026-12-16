@@ -474,6 +474,15 @@ fn check_models(
         && let Some(separated) = slots::separated(application)
     {
         let again = check_model(&separated, solver, rlimit, bounded_rlimit, true);
+        // A callee whose arguments are not known may read any slot at or above its stack
+        // pointer as a stack argument, or none: the model cannot tell which.
+        if let Verdict::NotProved { what, .. } = &again
+            && what.ends_with(slots::UNSEEN_STACK_READ)
+        {
+            return Verdict::Unchecked(
+                "a callee of unknown arguments may read the frame as stack arguments",
+            );
+        }
         if !matches!(again, Verdict::Unchecked(_)) || matches!(verdict, Verdict::Unchecked(_)) {
             return again;
         }

@@ -41,6 +41,10 @@ pub struct Separated {
     pub calls_at: BTreeMap<(usize, usize), i64>,
 }
 
+/// What a slot a callee of unknown arguments may read as a stack argument compares: the
+/// slot model does not see which slots such a callee reads.
+pub const UNSEEN_STACK_READ: &str = "a frame slot a callee of unknown arguments may read";
+
 /// Where an access goes.
 enum Place {
     Slot(i64, u8),

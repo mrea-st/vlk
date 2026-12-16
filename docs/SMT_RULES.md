@@ -241,7 +241,9 @@ a time, the application is checked as a whole:
   sides have, entering the function alike. A store to a slot assigns its register and a load
   reads it, so stores one side alone makes are its own, as assignments are. A callee whose
   arguments are not known reads every slot, which must agree on both sides, and writes them all,
-  alike; any other callee writes the slots below the original's stack pointer plus the bytes the
+  alike. Such a callee may read any slot at or above its stack pointer as a stack argument, or
+  none, which the model cannot tell apart: an application that differs only in such a slot is
+  reported as not checked rather than not proved. Any other callee writes the slots below the original's stack pointer plus the bytes the
   convention lets it, alike on both sides: both make one call, and a pass describes the frame
   anew, as settling it does, without moving where the callee runs. A function with landing pads,
   or a call that may write any memory, keeps one memory.

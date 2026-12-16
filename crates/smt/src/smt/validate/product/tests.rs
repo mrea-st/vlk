@@ -5930,6 +5930,73 @@ fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read()
 }
 
 #[test]
+fn a_slot_a_callee_of_unknown_arguments_may_read_leaves_the_application_unchecked() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |before: Vec<Block>, after: Vec<Block>| {
+        let frames = Frames {
+            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+        };
+        check(
+            &Application {
+                private_frame: private_frame(&before, &[], 4),
+                frames: Some(frames),
+                convention: Convention::Aapcs64,
+                ..followed(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let unknown = || {
+        let mut call = aapcs_call();
+        if let Stmt::Call { args, .. } = &mut call {
+            *args = None;
+        }
+        call
+    };
+    // A register saved at the stack pointer, where the callee would find a stack
+    // argument, and restored past the call; the rewritten side saves nothing.
+    let saved = vec![block(
+        0,
+        vec![
+            assign(4, plus(4, -16)),
+            store(r(4), r(19)),
+            unknown(),
+            assign(19, load_of(r(4), 8)),
+            assign(4, plus(4, 16)),
+            ret(r(19)),
+        ],
+    )];
+    let elided = vec![block(
+        0,
+        vec![
+            assign(4, plus(4, -16)),
+            unknown(),
+            assign(4, plus(4, 16)),
+            ret(r(19)),
+        ],
+    )];
+    let verdict = checked(saved.clone(), elided);
+    assert!(matches!(verdict, Verdict::Unchecked(_)), "{verdict:?}");
+    // A difference elsewhere is still not proved.
+    let changed = vec![block(
+        0,
+        vec![
+            assign(4, plus(4, -16)),
+            store(r(4), r(19)),
+            unknown(),
+            assign(19, load_of(r(4), 8)),
+            assign(4, plus(4, 16)),
+            ret(Expr::Const(0)),
+        ],
+    )];
+    assert!(not_proved(&checked(saved, changed)));
+}
+
+#[test]
 fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     if !crate::smt::z3_available("product validation") {
         return;

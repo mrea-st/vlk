@@ -786,7 +786,7 @@ pub(super) fn run(
                             let new = after.term(&mut script, slot.register);
                             if old != new {
                                 obligations.push((
-                                    format!("{what}: a frame slot the callee reads"),
+                                    format!("{what}: {}", super::slots::UNSEEN_STACK_READ),
                                     format!(
                                         "(and {path} {} (not (= {} {})))",
                                         before.defined,
