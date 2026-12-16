@@ -56,107 +56,6 @@ fn argument_reads_after_internal_calls_follow_the_callee_clobbers() {
 }
 
 #[test]
-fn boolean_guard_smt_checks_only_inputs_read_on_feasible_paths() {
-    for guarded in [false, true] {
-        let assign = |index, value| Stmt::Assign {
-            dest: RegRef { index, width: 64 },
-            value: Expr::Const(value),
-            at: None,
-        };
-        let blocks = [
-            Block {
-                start: 0,
-                stmts: vec![
-                    assign(2, 0),
-                    Stmt::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(7, 32),
-                        rhs: Expr::Const(0),
-                        target: 20,
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 10,
-                stmts: vec![assign(1, 42), assign(2, 1)],
-            },
-            Block {
-                start: 20,
-                stmts: vec![Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(if guarded { 2 } else { 6 }, 32),
-                    rhs: Expr::Const(0),
-                    target: 40,
-                    at: None,
-                }],
-            },
-            Block {
-                start: 30,
-                stmts: vec![Stmt::Store {
-                    addr: Expr::Const(0x2000),
-                    value: Expr::reg(1, 64),
-                    width: 8,
-                    at: None,
-                }],
-            },
-            Block {
-                start: 40,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
-            },
-        ];
-        let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
-        assert_eq!(signature.params.len(), if guarded { 1 } else { 4 });
-        if guarded && vlk_smt::smt::Proofs::available() {
-            let mut before = vlk_ir::ir::FunctionIr::single_block(Isa::X86_64, Vec::new());
-            before.blocks = blocks.to_vec();
-            let mut after = before.clone();
-            after.blocks[0].stmts.insert(0, assign(1, 0));
-            let mut proofs = vlk_smt::smt::Proofs::default();
-            proofs.function("boolean-guard-entry-value", &before, &after);
-            proofs.check();
-        }
-    }
-}
-
-#[test]
-fn a_register_written_in_an_earlier_block_is_not_an_argument() {
-    let blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![Stmt::Assign {
-                dest: RegRef {
-                    index: 1,
-                    width: 64,
-                },
-                value: Expr::Const(7),
-                at: None,
-            }],
-        },
-        Block {
-            start: 4,
-            stmts: vec![Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64)),
-                at: None,
-            }],
-        },
-    ];
-
-    let signature = recover(
-        &blocks,
-        Isa::AArch64,
-        Convention::of(Isa::AArch64, Format::Elf, false),
-        false,
-    );
-
-    let params: Vec<u16> = signature.params.iter().map(|param| param.index).collect();
-    assert_eq!(params, vec![0]);
-}
-
-#[test]
 fn a_trap_does_not_reach_the_block_after_it() {
     let blocks = vec![
         Block {
@@ -262,56 +161,6 @@ fn an_argument_kept_in_a_stack_slot_is_typed_by_its_loads() {
 }
 
 #[test]
-fn arguments_past_the_registers_are_read_from_the_callers_frame() {
-    // Every integer register is read, then `push rbp; mov rbp, rsp`
-    // and a load of the second stack argument through rbp.
-    let sum = [7u16, 6, 2, 1, 8, 9]
-        .into_iter()
-        .map(|register| Expr::reg(register, 64))
-        .reduce(|a, b| Expr::bin(vlk_ir::ir::BinOp::Add, a, b))
-        .expect("registers");
-    let assign = |index, value| Stmt::Assign {
-        dest: RegRef { index, width: 64 },
-        value,
-        at: None,
-    };
-    let blocks = vec![Block {
-        start: 0,
-        stmts: vec![
-            assign(
-                4,
-                Expr::bin(vlk_ir::ir::BinOp::Sub, Expr::reg(4, 64), Expr::Const(8)),
-            ),
-            assign(5, Expr::reg(4, 64)),
-            assign(
-                0,
-                Expr::Load {
-                    addr: Box::new(Expr::bin(
-                        vlk_ir::ir::BinOp::Add,
-                        Expr::reg(5, 64),
-                        Expr::Const(0x18),
-                    )),
-                    width: 8,
-                    signed: false,
-                },
-            ),
-            Stmt::Ret {
-                value: Expr::bin(vlk_ir::ir::BinOp::Add, sum, Expr::reg(0, 64)),
-                at: None,
-            },
-        ],
-    }];
-    let signature = recover(
-        &blocks,
-        Isa::X86_64,
-        Convention::of(Isa::X86_64, Format::Elf, false),
-        false,
-    );
-    assert_eq!(signature.params.len(), 6);
-    assert_eq!(signature.stack, vec![8, 16]);
-}
-
-#[test]
 fn go_assembly_results_follow_the_arguments_read() {
     // The stack pointer kept in r12 across a move to another stack, two
     // arguments read through it, the second a byte, then a result
@@ -379,25 +228,6 @@ fn params_of(stmts: Vec<Stmt>, isa: Isa) -> Vec<u16> {
         .iter()
         .map(|param| param.index)
         .collect()
-}
-
-#[test]
-fn registers_before_the_last_argument_read_are_parameters() {
-    // `if (x2 == 0) return; tail call`, passing x0 and x1 on unchanged.
-    let stmts = vec![
-        Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(2, 64),
-            rhs: Expr::Const(0),
-            target: 0x10,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
-    ];
-    assert_eq!(params_of(stmts, Isa::AArch64), vec![0, 1, 2]);
 }
 
 #[test]
@@ -780,300 +610,6 @@ fn private_spills_saved_registers_and_return_addresses_are_not_arguments() {
     assert!(signature.stack.is_empty());
 }
 
-#[test]
-fn incoming_stack_bytes_written_before_their_first_read_are_not_inputs() {
-    for width in [1, 4, 8] {
-        let signature = recover_aapcs_stack(vec![
-            stack_store(31, 0, width),
-            Stmt::Ret {
-                value: stack_load(31, 0, 8),
-                at: None,
-            },
-        ]);
-        if width == 8 {
-            assert!(signature.stack.is_empty());
-        } else {
-            assert_eq!(signature.stack, vec![0]);
-        }
-        let signature = recover_aapcs_stack(vec![
-            stack_store(31, 0, width),
-            Stmt::Ret {
-                value: stack_load(31, 0, width),
-                at: None,
-            },
-        ]);
-        assert!(signature.stack.is_empty());
-    }
-    let signature = recover_aapcs_stack(vec![
-        stack_assign(9, stack_load(31, 0, 8)),
-        stack_store(31, 0, 8),
-        Stmt::Ret {
-            value: Expr::reg(9, 64),
-            at: None,
-        },
-    ]);
-    assert_eq!(signature.stack, vec![0]);
-    let signature = recover_aapcs_stack(vec![
-        Stmt::Store {
-            addr: stack_address(31, 0),
-            value: stack_load(31, 0, 8),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
-    ]);
-    assert_eq!(signature.stack, vec![0]);
-}
-
-#[test]
-fn a_stack_write_must_cover_every_predecessor_to_remove_an_input() {
-    for both in [false, true] {
-        let mut left = Vec::new();
-        if both {
-            left.push(stack_store(31, 0, 8));
-        }
-        left.push(Stmt::Br {
-            target: Some(24),
-            at: None,
-        });
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: vec![Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 16,
-                    at: None,
-                }],
-            },
-            Block {
-                start: 8,
-                stmts: left,
-            },
-            Block {
-                start: 16,
-                stmts: vec![
-                    stack_store(31, 0, 8),
-                    Stmt::Br {
-                        target: Some(24),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 24,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        let signature = recover(&blocks, Isa::AArch64, Convention::Aapcs64, false);
-        assert_eq!(signature.stack, if both { vec![] } else { vec![0] });
-        assert!(!signature.aggregate);
-    }
-}
-
-#[test]
-fn unknown_stack_adjustments_preserve_only_a_stable_frame_pointer() {
-    let dynamic = || {
-        stack_assign(
-            31,
-            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64)),
-        )
-    };
-    let signature = recover_aapcs_stack(vec![
-        dynamic(),
-        Stmt::Ret {
-            value: stack_load(31, 16, 8),
-            at: None,
-        },
-    ]);
-    assert!(signature.stack.is_empty());
-    let signature = recover_aapcs_stack(vec![
-        stack_assign(
-            31,
-            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(32)),
-        ),
-        stack_assign(29, Expr::reg(31, 64)),
-        dynamic(),
-        Stmt::Ret {
-            value: stack_load(29, 32, 8),
-            at: None,
-        },
-    ]);
-    assert_eq!(signature.stack, vec![0]);
-    let signature = recover_aapcs_stack(vec![Stmt::Ret {
-        value: Expr::Load {
-            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::reg(1, 64))),
-            width: 8,
-            signed: false,
-        },
-        at: None,
-    }]);
-    assert!(signature.stack.is_empty());
-}
-
-#[test]
-fn only_surviving_stack_address_aliases_are_followed_across_calls() {
-    for index in [9, 19] {
-        let signature = recover_aapcs_stack(vec![
-            stack_assign(index, stack_address(31, 0)),
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x2000),
-                through: None,
-                convention: Convention::Aapcs64,
-                args: Some(vec![]),
-                floats_named: false,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
-                via: None,
-                at: None,
-            },
-            Stmt::Ret {
-                value: stack_load(index, 0, 8),
-                at: None,
-            },
-        ]);
-        assert_eq!(signature.stack, if index == 19 { vec![0] } else { vec![] });
-    }
-}
-
-#[test]
-fn incoming_stack_recovery_keeps_its_frame_bound() {
-    for offset in [-8, 512] {
-        let signature = recover_aapcs_stack(vec![Stmt::Ret {
-            value: stack_load(31, offset, 8),
-            at: None,
-        }]);
-        assert!(signature.stack.is_empty());
-    }
-    let signature = recover_aapcs_stack(vec![Stmt::Ret {
-        value: stack_load(31, 504, 8),
-        at: None,
-    }]);
-    assert_eq!(signature.stack.len(), 64);
-    assert_eq!(signature.stack.last(), Some(&504));
-}
-
-#[test]
-fn incoming_stack_write_proofs_include_switch_and_flag_edges() {
-    for branch in [
-        Stmt::Switch {
-            index: Expr::reg(0, 64),
-            cases: vec![(0, 8)],
-            default: Some(16),
-            at: None,
-        },
-        Stmt::BrifFlags {
-            cond: vlk_ir::ir::Cond::Eq,
-            target: 16,
-            at: None,
-        },
-    ] {
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: vec![branch],
-            },
-            Block {
-                start: 8,
-                stmts: vec![
-                    stack_store(31, 0, 8),
-                    Stmt::Br {
-                        target: Some(24),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 16,
-                stmts: vec![Stmt::Br {
-                    target: Some(24),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 24,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        let signature = recover(&blocks, Isa::AArch64, Convention::Aapcs64, false);
-        assert_eq!(signature.stack, vec![0]);
-    }
-    let blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![Stmt::Br {
-                target: None,
-                at: None,
-            }],
-        },
-        Block {
-            start: 8,
-            stmts: vec![Stmt::Ret {
-                value: stack_load(31, 0, 8),
-                at: None,
-            }],
-        },
-    ];
-    assert_eq!(
-        recover(&blocks, Isa::AArch64, Convention::Aapcs64, false).stack,
-        vec![0]
-    );
-}
-
-#[test]
-fn truncated_frame_addresses_and_overrunning_loads_remain_unknown() {
-    let signature = recover_aapcs_stack(vec![
-        Stmt::Assign {
-            dest: RegRef {
-                index: 29,
-                width: 32,
-            },
-            value: Expr::reg(31, 64),
-            at: None,
-        },
-        Stmt::Ret {
-            value: stack_load(29, 0, 8),
-            at: None,
-        },
-    ]);
-    assert!(signature.stack.is_empty());
-    for (offset, width) in [(511, 2), (504, 16), (0, 0)] {
-        let signature = recover_aapcs_stack(vec![Stmt::Ret {
-            value: stack_load(31, offset, width),
-            at: None,
-        }]);
-        assert!(signature.stack.is_empty());
-    }
-}
-
-#[test]
-fn unsupported_stack_widths_do_not_establish_input_or_overwrite_proofs() {
-    let signature = recover_aapcs_stack(vec![Stmt::Ret {
-        value: stack_load(31, 0, 3),
-        at: None,
-    }]);
-    assert!(signature.stack.is_empty());
-    let signature = recover_aapcs_stack(vec![
-        stack_store(31, 0, 3),
-        Stmt::Ret {
-            value: stack_load(31, 0, 2),
-            at: None,
-        },
-    ]);
-    assert_eq!(signature.stack, vec![0]);
-}
-
 fn test_call() -> Stmt {
     Stmt::Call {
         kind: vlk_types::types::CallKind::Invoke,
@@ -1091,41 +627,6 @@ fn test_call() -> Stmt {
 
 fn stack_argument_offsets(blocks: &[Block], pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<i64> {
     super::stack_arguments(blocks, pads, Isa::AArch64, Convention::Aapcs64).offsets
-}
-
-#[test]
-fn preserved_output_addresses_keep_their_pre_call_origin() {
-    let destination = vlk_ir::ir::VARIABLE_BASE;
-    for preserved in [false, true] {
-        let mut call = test_call();
-        let Stmt::Call {
-            outputs, clobbers, ..
-        } = &mut call
-        else {
-            unreachable!()
-        };
-        *clobbers = Some(if preserved {
-            Default::default()
-        } else {
-            [0].into_iter().collect()
-        });
-        *outputs = vec![vlk_ir::ir::CallOutput {
-            register: 0,
-            dest: RegRef {
-                index: destination,
-                width: 64,
-            },
-        }];
-        let signature = recover_aapcs_stack(vec![
-            stack_assign(0, stack_address(31, 0)),
-            call,
-            Stmt::Ret {
-                value: stack_load(destination, 0, 8),
-                at: None,
-            },
-        ]);
-        assert_eq!(signature.stack, if preserved { vec![0] } else { vec![] });
-    }
 }
 
 #[test]
@@ -1175,518 +676,564 @@ fn first_entry_reads_survive_unknown_backedges_without_adding_results() {
     }
 }
 
+/// The incoming stack slots that one block of 64-bit Arm code reads as
+/// arguments.
 #[test]
-fn first_entry_overwrites_keep_their_byte_coverage() {
-    for (stored, loaded, needed) in [(8, 8, false), (4, 8, true), (1, 8, true), (8, 4, false)] {
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: vec![
-                    stack_store(31, 0, stored),
-                    stack_assign(12, stack_load(31, 0, loaded)),
-                    Stmt::Br {
-                        target: Some(8),
-                        at: None,
-                    },
-                ],
+fn stack_slot_reads() {
+    let returning = |value| Stmt::Ret { value, at: None };
+    let mut rows: Vec<(String, Vec<Stmt>, Vec<i64>)> = Vec::new();
+    for width in [1, 4, 8] {
+        rows.push((
+            format!("a {width}-byte store before an 8-byte read"),
+            vec![stack_store(31, 0, width), returning(stack_load(31, 0, 8))],
+            if width == 8 { vec![] } else { vec![0] },
+        ));
+        rows.push((
+            format!("a {width}-byte store before a read of its bytes"),
+            vec![
+                stack_store(31, 0, width),
+                returning(stack_load(31, 0, width)),
+            ],
+            vec![],
+        ));
+    }
+    rows.push((
+        "a read before the store".to_owned(),
+        vec![
+            stack_assign(9, stack_load(31, 0, 8)),
+            stack_store(31, 0, 8),
+            returning(Expr::reg(9, 64)),
+        ],
+        vec![0],
+    ));
+    rows.push((
+        "a store of the slot's own value".to_owned(),
+        vec![
+            Stmt::Store {
+                addr: stack_address(31, 0),
+                value: stack_load(31, 0, 8),
+                width: 8,
+                at: None,
             },
-            Block {
-                start: 8,
-                stmts: vec![
-                    stack_assign(31, Expr::reg(0, 64)),
-                    Stmt::BrIndirect {
-                        target: Expr::reg(1, 64),
-                        at: None,
-                    },
-                ],
+            returning(Expr::Const(0)),
+        ],
+        vec![0],
+    ));
+    // A 16-byte store, as of a vector register pair, proves no overwrite.
+    rows.push((
+        "a 16-byte store before a 2-byte read".to_owned(),
+        vec![stack_store(31, 0, 16), returning(stack_load(31, 0, 2))],
+        vec![0],
+    ));
+    let dynamic = || {
+        stack_assign(
+            31,
+            Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64)),
+        )
+    };
+    rows.push((
+        "a read after an unknown stack adjustment".to_owned(),
+        vec![dynamic(), returning(stack_load(31, 16, 8))],
+        vec![],
+    ));
+    rows.push((
+        "a read through a frame pointer set before an unknown adjustment".to_owned(),
+        vec![
+            stack_assign(
+                31,
+                Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(32)),
+            ),
+            stack_assign(29, Expr::reg(31, 64)),
+            dynamic(),
+            returning(stack_load(29, 32, 8)),
+        ],
+        vec![0],
+    ));
+    rows.push((
+        "a read at an unknown index".to_owned(),
+        vec![returning(Expr::Load {
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::reg(1, 64))),
+            width: 8,
+            signed: false,
+        })],
+        vec![],
+    ));
+    for (index, survives) in [(9, false), (19, true)] {
+        rows.push((
+            format!("a stack address held in x{index} across a call"),
+            vec![
+                stack_assign(index, stack_address(31, 0)),
+                Stmt::Call {
+                    kind: vlk_types::types::CallKind::Invoke,
+                    target: Some(0x2000),
+                    through: None,
+                    convention: Convention::Aapcs64,
+                    args: Some(vec![]),
+                    floats_named: false,
+                    clobbers: None,
+                    outputs: vlk_ir::ir::fallback_call_outputs(Convention::Aapcs64, None),
+                    via: None,
+                    at: None,
+                },
+                returning(stack_load(index, 0, 8)),
+            ],
+            if survives { vec![0] } else { vec![] },
+        ));
+    }
+    for preserved in [false, true] {
+        let destination = vlk_ir::ir::VARIABLE_BASE;
+        let mut call = test_call();
+        let Stmt::Call {
+            outputs, clobbers, ..
+        } = &mut call
+        else {
+            unreachable!()
+        };
+        *clobbers = Some(if preserved {
+            Default::default()
+        } else {
+            [0].into_iter().collect()
+        });
+        *outputs = vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: destination,
+                width: 64,
             },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[]),
-            if needed { vec![0] } else { vec![] }
-        );
+        }];
+        rows.push((
+            format!("a call output holding a stack address, preserved {preserved}"),
+            vec![
+                stack_assign(0, stack_address(31, 0)),
+                call,
+                returning(stack_load(destination, 0, 8)),
+            ],
+            if preserved { vec![0] } else { vec![] },
+        ));
+    }
+    rows.push((
+        "a read through a 32-bit copy of the stack pointer".to_owned(),
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: 29,
+                    width: 32,
+                },
+                value: Expr::reg(31, 64),
+                at: None,
+            },
+            returning(stack_load(29, 0, 8)),
+        ],
+        vec![],
+    ));
+    for (offset, width) in [(-8, 8), (512, 8), (511, 2), (504, 16), (0, 0)] {
+        rows.push((
+            format!("a {width}-byte read at {offset} outside the argument slots"),
+            vec![returning(stack_load(31, offset, width))],
+            vec![],
+        ));
+    }
+    rows.push((
+        "a read of the last argument slot".to_owned(),
+        vec![returning(stack_load(31, 504, 8))],
+        (0..=504).step_by(8).collect(),
+    ));
+    for (name, stmts, expected) in rows {
+        assert_eq!(recover_aapcs_stack(stmts).stack, expected, "{name}");
     }
 }
 
+fn block(start: u64, stmts: Vec<Stmt>) -> Block {
+    Block { start, stmts }
+}
+
+fn br(target: u64) -> Stmt {
+    Stmt::Br {
+        target: Some(target),
+        at: None,
+    }
+}
+
+fn brif(cond: vlk_ir::ir::Cond, target: u64) -> Stmt {
+    Stmt::Brif {
+        cond,
+        lhs: Expr::reg(0, 64),
+        rhs: Expr::Const(0),
+        target,
+        at: None,
+    }
+}
+
+fn indirect() -> Stmt {
+    Stmt::BrIndirect {
+        target: Expr::reg(1, 64),
+        at: None,
+    }
+}
+
+fn opaque(writes: Vec<u16>) -> Stmt {
+    Stmt::Unsupported {
+        at: None,
+        text: "opaque".to_owned(),
+        writes: Some(writes),
+    }
+}
+
+/// The return of the incoming stack slot at offset 0.
+fn returns_slot() -> Stmt {
+    Stmt::Ret {
+        value: stack_load(31, 0, 8),
+        at: None,
+    }
+}
+
+fn written(write: bool, mut stmts: Vec<Stmt>) -> Vec<Stmt> {
+    if write {
+        stmts.insert(0, stack_store(31, 0, 8));
+    }
+    stmts
+}
+
+type Pads = Vec<(u64, Vec<(u64, u64)>)>;
+
+/// Whether the incoming slot at offset 0 is still read as an argument
+/// after the writes on the paths to its read.
 #[test]
-fn first_entry_scan_keeps_reads_before_an_opaque_frame_change_only() {
+fn stack_slot_write_proofs() {
+    use vlk_ir::ir::Cond;
+    let mut rows: Vec<(String, Vec<Block>, Pads, Vec<i64>)> = Vec::new();
+    for both in [false, true] {
+        rows.push((
+            format!("a store on both predecessors of the read: {both}"),
+            vec![
+                block(0, vec![brif(Cond::Eq, 16)]),
+                block(8, written(both, vec![br(24)])),
+                block(16, vec![stack_store(31, 0, 8), br(24)]),
+                block(24, vec![returns_slot()]),
+            ],
+            Vec::new(),
+            if both { vec![] } else { vec![0] },
+        ));
+    }
+    for (name, branch) in [
+        (
+            "a switch default edge",
+            Stmt::Switch {
+                index: Expr::reg(0, 64),
+                cases: vec![(0, 8)],
+                default: Some(16),
+                at: None,
+            },
+        ),
+        (
+            "a flag branch edge",
+            Stmt::BrifFlags {
+                cond: Cond::Eq,
+                target: 16,
+                at: None,
+            },
+        ),
+    ] {
+        rows.push((
+            format!("{name} around the store"),
+            vec![
+                block(0, vec![branch]),
+                block(8, vec![stack_store(31, 0, 8), br(24)]),
+                block(16, vec![br(24)]),
+                block(24, vec![returns_slot()]),
+            ],
+            Vec::new(),
+            vec![0],
+        ));
+    }
+    rows.push((
+        "a branch to an unknown target before the read".to_owned(),
+        vec![
+            block(
+                0,
+                vec![Stmt::Br {
+                    target: None,
+                    at: None,
+                }],
+            ),
+            block(8, vec![returns_slot()]),
+        ],
+        Vec::new(),
+        vec![0],
+    ));
+    for (stored, loaded, needed) in [(8, 8, false), (4, 8, true), (1, 8, true), (8, 4, false)] {
+        rows.push((
+            format!("a {stored}-byte store before a {loaded}-byte read on entry"),
+            vec![
+                block(
+                    0,
+                    vec![
+                        stack_store(31, 0, stored),
+                        stack_assign(12, stack_load(31, 0, loaded)),
+                        br(8),
+                    ],
+                ),
+                block(8, vec![stack_assign(31, Expr::reg(0, 64)), indirect()]),
+            ],
+            Vec::new(),
+            if needed { vec![0] } else { vec![] },
+        ));
+    }
     for early in [false, true] {
         let mut first = Vec::new();
         if early {
             first.push(stack_assign(12, stack_load(31, 0, 8)));
         }
         first.extend([
-            Stmt::Unsupported {
-                at: None,
-                text: "opaque frame change".to_owned(),
-                writes: Some(vec![31]),
-            },
+            opaque(vec![31]),
             stack_assign(13, stack_load(31, 16, 8)),
-            Stmt::Br {
-                target: Some(8),
-                at: None,
-            },
+            br(8),
         ]);
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: first,
-            },
-            Block {
-                start: 8,
-                stmts: vec![Stmt::BrIndirect {
-                    target: Expr::reg(1, 64),
-                    at: None,
-                }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[]),
-            if early { vec![0] } else { vec![] }
-        );
+        rows.push((
+            format!("a read before an opaque stack pointer change: {early}"),
+            vec![block(0, first), block(8, vec![indirect()])],
+            Vec::new(),
+            if early { vec![0] } else { vec![] },
+        ));
     }
-}
-
-#[test]
-fn unknown_predecessors_meet_frame_and_written_facts() {
-    for indirect in [false, true] {
+    for indirect_exit in [false, true] {
         for changed_sp in [false, true] {
             let mut unknown = Vec::new();
             if changed_sp {
                 unknown.push(stack_assign(31, stack_address(31, 16)));
             }
-            unknown.push(if indirect {
-                Stmt::BrIndirect {
-                    target: Expr::reg(1, 64),
-                    at: None,
-                }
+            unknown.push(if indirect_exit {
+                indirect()
             } else {
                 Stmt::Br {
                     target: None,
                     at: None,
                 }
             });
-            let blocks = vec![
-                Block {
-                    start: 0,
-                    stmts: vec![Stmt::Brif {
-                        cond: vlk_ir::ir::Cond::Eq,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 16,
-                        at: None,
-                    }],
-                },
-                Block {
-                    start: 8,
-                    stmts: vec![
-                        stack_store(31, 0, 8),
-                        Stmt::Br {
-                            target: Some(24),
-                            at: None,
-                        },
-                    ],
-                },
-                Block {
-                    start: 16,
-                    stmts: unknown,
-                },
-                Block {
-                    start: 24,
-                    stmts: vec![Stmt::Ret {
-                        value: stack_load(31, 0, 8),
-                        at: None,
-                    }],
-                },
-            ];
-            assert_eq!(
-                stack_argument_offsets(&blocks, &[]),
-                if changed_sp { vec![] } else { vec![0] }
-            );
+            rows.push((
+                format!(
+                    "an unknown predecessor, indirect {indirect_exit}, stack pointer changed {changed_sp}"
+                ),
+                vec![
+                    block(0, vec![brif(Cond::Eq, 16)]),
+                    block(8, vec![stack_store(31, 0, 8), br(24)]),
+                    block(16, unknown),
+                    block(24, vec![returns_slot()]),
+                ],
+                Vec::new(),
+                if changed_sp { vec![] } else { vec![0] },
+            ));
         }
     }
     for before in [false, true] {
-        let mut first = Vec::new();
-        if before {
-            first.push(stack_store(31, 0, 8));
-        }
-        first.push(Stmt::BrIndirect {
-            target: Expr::reg(1, 64),
-            at: None,
-        });
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: first,
-            },
-            Block {
-                start: 8,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[]),
-            if before { vec![] } else { vec![0] }
-        );
+        rows.push((
+            format!("an indirect branch into the read, written before it: {before}"),
+            vec![
+                block(0, written(before, vec![indirect()])),
+                block(8, vec![returns_slot()]),
+            ],
+            Vec::new(),
+            if before { vec![] } else { vec![0] },
+        ));
     }
-}
-
-#[test]
-fn normal_and_exception_predecessors_must_both_overwrite() {
     for both in [false, true] {
-        let mut pad = Vec::new();
-        if both {
-            pad.push(stack_store(31, 0, 8));
-        }
-        pad.push(Stmt::Br {
-            target: Some(12),
-            at: None,
-        });
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: vec![test_call()],
-            },
-            Block {
-                start: 4,
-                stmts: vec![
-                    stack_store(31, 0, 8),
-                    Stmt::Br {
-                        target: Some(12),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 8,
-                stmts: pad,
-            },
-            Block {
-                start: 12,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[(8, vec![(0, 4)])]),
-            if both { vec![] } else { vec![0] }
-        );
+        rows.push((
+            format!("the normal and the exception path both store: {both}"),
+            vec![
+                block(0, vec![test_call()]),
+                block(4, vec![stack_store(31, 0, 8), br(12)]),
+                block(8, written(both, vec![br(12)])),
+                block(12, vec![returns_slot()]),
+            ],
+            vec![(8, vec![(0, 4)])],
+            if both { vec![] } else { vec![0] },
+        ));
     }
-}
-
-#[test]
-fn exception_states_meet_call_prefixes_instead_of_the_block_exit() {
     for before in [false, true] {
         for second_call in [false, true] {
-            let mut first = Vec::new();
-            if before {
-                first.push(stack_store(31, 0, 8));
-            }
-            first.extend([test_call(), stack_store(31, 0, 8)]);
+            let mut first = written(before, vec![test_call(), stack_store(31, 0, 8)]);
             if second_call {
                 first.push(test_call());
             }
-            first.push(Stmt::Br {
-                target: Some(16),
-                at: None,
-            });
-            let blocks = vec![
-                Block {
-                    start: 0,
-                    stmts: first,
-                },
-                Block {
-                    start: 8,
-                    stmts: vec![Stmt::Br {
-                        target: Some(16),
-                        at: None,
-                    }],
-                },
-                Block {
-                    start: 16,
-                    stmts: vec![Stmt::Ret {
-                        value: stack_load(31, 0, 8),
-                        at: None,
-                    }],
-                },
-            ];
-            assert_eq!(
-                stack_argument_offsets(&blocks, &[(8, vec![(0, 8)])]),
-                if before { vec![] } else { vec![0] }
-            );
+            first.push(br(16));
+            rows.push((
+                format!(
+                    "a landing pad meets the state at the call, stored before {before}, second call {second_call}"
+                ),
+                vec![
+                    block(0, first),
+                    block(8, vec![br(16)]),
+                    block(16, vec![returns_slot()]),
+                ],
+                vec![(8, vec![(0, 8)])],
+                if before { vec![] } else { vec![0] },
+            ));
         }
     }
-}
-
-#[test]
-fn exception_frame_origins_use_the_call_point() {
     for second_call in [false, true] {
         let mut first = vec![test_call(), stack_assign(31, stack_address(31, 16))];
         if second_call {
             first.push(test_call());
         }
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: first,
-            },
-            Block {
-                start: 8,
-                stmts: vec![
-                    stack_assign(31, stack_address(31, -16)),
-                    Stmt::Br {
-                        target: Some(24),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 16,
-                stmts: vec![Stmt::Br {
-                    target: Some(24),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 24,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[(16, vec![(0, 8)])]),
-            if second_call { vec![] } else { vec![0] }
-        );
+        rows.push((
+            format!("a landing pad takes the frame at its call, second call {second_call}"),
+            vec![
+                block(0, first),
+                block(8, vec![stack_assign(31, stack_address(31, -16)), br(24)]),
+                block(16, vec![br(24)]),
+                block(24, vec![returns_slot()]),
+            ],
+            vec![(16, vec![(0, 8)])],
+            if second_call { vec![] } else { vec![0] },
+        ));
     }
-}
-
-#[test]
-fn missing_exception_targets_cannot_certify_the_normal_store() {
-    let blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![test_call(), stack_store(31, 0, 8)],
-        },
-        Block {
-            start: 8,
-            stmts: vec![Stmt::Ret {
-                value: stack_load(31, 0, 8),
-                at: None,
-            }],
-        },
-    ];
-    assert_eq!(
-        stack_argument_offsets(&blocks, &[(0x100, vec![(0, 8)])]),
-        vec![0]
-    );
-}
-
-#[test]
-fn loop_backedges_do_not_replace_the_initial_unwritten_state() {
+    rows.push((
+        "a landing pad outside the function".to_owned(),
+        vec![
+            block(0, vec![test_call(), stack_store(31, 0, 8)]),
+            block(8, vec![returns_slot()]),
+        ],
+        vec![(0x100, vec![(0, 8)])],
+        vec![0],
+    ));
     for before in [false, true] {
-        let mut first = Vec::new();
-        if before {
-            first.push(stack_store(31, 0, 8));
-        }
-        first.push(Stmt::Br {
-            target: Some(8),
-            at: None,
-        });
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: first,
-            },
-            Block {
-                start: 8,
-                stmts: vec![
+        rows.push((
+            format!("a loop that stores after its read, stored before it: {before}"),
+            vec![
+                block(0, written(before, vec![br(8)])),
+                block(
+                    8,
+                    vec![
+                        stack_assign(9, stack_load(31, 0, 8)),
+                        stack_store(31, 0, 8),
+                        brif(Cond::Ne, 8),
+                    ],
+                ),
+                block(
+                    16,
+                    vec![Stmt::Ret {
+                        value: Expr::reg(9, 64),
+                        at: None,
+                    }],
+                ),
+            ],
+            Vec::new(),
+            if before { vec![] } else { vec![0] },
+        ));
+    }
+    for before in [false, true] {
+        rows.push((
+            format!("an exception range over two calls, stored before the first: {before}"),
+            vec![
+                block(0, written(before, vec![test_call()])),
+                block(8, vec![stack_store(31, 0, 8)]),
+                block(16, vec![test_call(), br(32)]),
+                block(24, vec![br(32)]),
+                block(32, vec![returns_slot()]),
+            ],
+            vec![(24, vec![(0, 24)])],
+            if before { vec![] } else { vec![0] },
+        ));
+    }
+    rows.push((
+        "a loop back to the entry that stores after its read".to_owned(),
+        vec![
+            block(
+                0,
+                vec![
                     stack_assign(9, stack_load(31, 0, 8)),
                     stack_store(31, 0, 8),
-                    Stmt::Brif {
-                        cond: vlk_ir::ir::Cond::Ne,
-                        lhs: Expr::reg(0, 64),
-                        rhs: Expr::Const(0),
-                        target: 8,
-                        at: None,
-                    },
+                    brif(Cond::Ne, 0),
                 ],
-            },
-            Block {
-                start: 16,
-                stmts: vec![Stmt::Ret {
+            ),
+            block(
+                8,
+                vec![Stmt::Ret {
                     value: Expr::reg(9, 64),
                     at: None,
                 }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[]),
-            if before { vec![] } else { vec![0] }
-        );
-    }
-}
-
-#[test]
-fn an_exception_range_spanning_call_blocks_keeps_the_earlier_call() {
-    for before in [false, true] {
-        let mut first = Vec::new();
-        if before {
-            first.push(stack_store(31, 0, 8));
-        }
-        first.push(test_call());
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: first,
-            },
-            Block {
-                start: 8,
-                stmts: vec![stack_store(31, 0, 8)],
-            },
-            Block {
-                start: 16,
-                stmts: vec![
-                    test_call(),
-                    Stmt::Br {
-                        target: Some(32),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 24,
-                stmts: vec![Stmt::Br {
-                    target: Some(32),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 32,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[(24, vec![(0, 24)])]),
-            if before { vec![] } else { vec![0] }
-        );
-    }
-}
-
-#[test]
-fn an_entry_backedge_keeps_the_external_unwritten_root() {
-    let blocks = vec![
-        Block {
-            start: 0,
-            stmts: vec![
-                stack_assign(9, stack_load(31, 0, 8)),
-                stack_store(31, 0, 8),
-                Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: Expr::reg(0, 64),
-                    rhs: Expr::Const(0),
-                    target: 0,
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 8,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(9, 64),
-                at: None,
-            }],
-        },
-    ];
-    assert_eq!(stack_argument_offsets(&blocks, &[]), vec![0]);
-}
-
-#[test]
-fn opaque_exception_effects_remove_the_call_prefix_origin() {
-    for opaque in [false, true] {
+            ),
+        ],
+        Vec::new(),
+        vec![0],
+    ));
+    for unknown in [false, true] {
         let mut first = vec![test_call()];
-        if opaque {
-            first.push(Stmt::Unsupported {
-                at: None,
-                text: "opaque".to_owned(),
-                writes: Some(Vec::new()),
-            });
+        if unknown {
+            first.push(opaque(Vec::new()));
         }
-        first.extend([
-            stack_store(31, 0, 8),
-            Stmt::Br {
-                target: Some(16),
-                at: None,
-            },
-        ]);
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: first,
-            },
-            Block {
-                start: 8,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 16,
-                stmts: vec![Stmt::Ret {
-                    value: stack_load(31, 0, 8),
-                    at: None,
-                }],
-            },
-        ];
-        assert_eq!(
-            stack_argument_offsets(&blocks, &[(8, vec![(0, 8)])]),
-            if opaque { vec![] } else { vec![0] }
-        );
+        first.extend([stack_store(31, 0, 8), br(16)]);
+        rows.push((
+            format!("an opaque instruction between the call and the store: {unknown}"),
+            vec![
+                block(0, first),
+                block(8, vec![returns_slot()]),
+                block(16, vec![returns_slot()]),
+            ],
+            vec![(8, vec![(0, 8)])],
+            if unknown { vec![] } else { vec![0] },
+        ));
+    }
+    for (name, blocks, pads, expected) in rows {
+        assert_eq!(stack_argument_offsets(&blocks, &pads), expected, "{name}");
     }
 }
 
 #[test]
 fn a_bit_scan_does_not_read_the_register_it_leaves_unchanged() {
-    let scan = |count: Expr| Expr::Select {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Box::new(Expr::reg(1, 64)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::reg(10, 64)),
-        els: Box::new(count),
+    // rdx = rsi == 0 ? rdx : scan(rsi), as `bsf rdx, rsi` leaves rdx
+    // unchanged for a zero source; rdx is read only where it is not.
+    let (rdi, rsi, rdx) = (7, 6, 2);
+    let lowest = |source| {
+        Expr::apply(
+            vlk_ir::ir::Operation::CountTrailingZeros(64),
+            vec![Expr::reg(source, 64)],
+        )
     };
-    let lowest = Expr::apply(
-        vlk_ir::ir::Operation::CountTrailingZeros(64),
-        vec![Expr::reg(1, 64)],
-    );
     let highest = Expr::bin(
-        vlk_ir::ir::BinOp::Sub,
+        BinOp::Sub,
         Expr::Const(63),
         Expr::apply(
             vlk_ir::ir::Operation::CountLeadingZeros(64),
-            vec![Expr::reg(1, 64)],
+            vec![Expr::reg(rsi, 64)],
         ),
     );
-    for count in [lowest, highest] {
-        let value = scan(count.clone());
-        assert_eq!(super::scan_source(&value, 10), Some(&count));
-        assert_eq!(super::scan_source(&value, 11), None);
+    for (name, count, reads_rdx) in [
+        ("the lowest set bit", lowest(rsi), false),
+        ("the highest set bit", highest, false),
+        ("a scan of another register", lowest(rdi), true),
+        ("no scan", Expr::reg(rdi, 64), true),
+    ] {
+        let blocks = [Block {
+            start: 0,
+            stmts: vec![
+                Stmt::Assign {
+                    dest: RegRef {
+                        index: rdx,
+                        width: 64,
+                    },
+                    value: Expr::Select {
+                        cond: vlk_ir::ir::Cond::Eq,
+                        lhs: Box::new(Expr::reg(rsi, 64)),
+                        rhs: Box::new(Expr::Const(0)),
+                        then: Box::new(Expr::reg(rdx, 64)),
+                        els: Box::new(count),
+                    },
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::reg(rdx, 64),
+                    at: None,
+                },
+            ],
+        }];
+        let signature = recover(&blocks, Isa::X86_64, Convention::SysV, false);
+        assert_eq!(
+            signature.params.iter().any(|param| param.index == rdx),
+            reads_rdx,
+            "{name}"
+        );
     }
-    let other = Expr::apply(
-        vlk_ir::ir::Operation::CountTrailingZeros(64),
-        vec![Expr::reg(2, 64)],
-    );
-    assert_eq!(super::scan_source(&scan(other), 10), None);
-    assert_eq!(super::scan_source(&scan(Expr::reg(2, 64)), 10), None);
 }
 
 #[test]

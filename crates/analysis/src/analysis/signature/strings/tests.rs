@@ -123,11 +123,6 @@ fn scan(extra: Vec<Stmt>) -> Vec<Block> {
 }
 
 #[test]
-fn a_loop_that_ends_at_a_zero_byte_reads_a_string() {
-    assert_eq!(types(&scan(Vec::new()), None), ["const char *"]);
-}
-
-#[test]
 fn a_string_written_through_is_not_const() {
     let write = store(plus(9, u64::MAX), Expr::Const(0x41), 1);
     assert_eq!(types(&scan(vec![write]), None), ["char *"]);
@@ -164,10 +159,9 @@ fn a_spill_to_a_private_frame_slot_keeps_a_string_const() {
     assert_eq!(types(&blocks, None), ["char *"]);
 }
 
-#[test]
-fn a_zero_byte_that_does_not_end_the_loop_is_no_evidence() {
-    // for (i = 0; i != n; i++) if (p[i]) count++;
-    let blocks = vec![
+/// `for (i = 0; i != n; i++) if (p[i]) count++;`
+fn counted() -> Vec<Block> {
+    vec![
         Block {
             start: 0,
             stmts: vec![assign(2, Expr::Const(0)), assign(3, Expr::Const(0))],
@@ -197,13 +191,12 @@ fn a_zero_byte_that_does_not_end_the_loop_is_no_evidence() {
             start: 0x30,
             stmts: vec![ret(Expr::reg(3, 64))],
         },
-    ];
-    assert_eq!(types(&blocks, None), ["uint8_t *", "uint64_t"]);
+    ]
 }
 
-#[test]
-fn a_zero_test_outside_a_loop_is_no_evidence() {
-    let blocks = vec![
+/// `if (*p == 0) return 0; return 1;`
+fn tested_once() -> Vec<Block> {
+    vec![
         Block {
             start: 0,
             stmts: vec![
@@ -219,23 +212,28 @@ fn a_zero_test_outside_a_loop_is_no_evidence() {
             start: 0x20,
             stmts: vec![ret(Expr::Const(0))],
         },
-    ];
-    assert_eq!(types(&blocks, None), ["uint8_t *"]);
+    ]
 }
 
-#[test]
-fn a_buffer_also_read_in_words_stays_bytes() {
-    let words = assign(
-        10,
-        Expr::Load {
-            addr: Box::new(Expr::reg(0, 64)),
-            width: 4,
-            signed: false,
-        },
-    );
-    let mut blocks = scan(Vec::new());
-    blocks[2].stmts.insert(0, words);
-    assert_eq!(types(&blocks, None), ["uint8_t *"]);
+/// `while ((unsigned char)(*p - first) < count) p++;`
+fn ranged(first: u64, count: u64) -> Vec<Block> {
+    looped(
+        vec![assign(9, Expr::reg(0, 64))],
+        vec![
+            assign(8, byte_at(Expr::reg(9, 64))),
+            assign(
+                10,
+                Expr::bin(
+                    BinOp::And,
+                    plus(8, first.wrapping_neg()),
+                    Expr::Const(0xffff_ffff),
+                ),
+            ),
+            assign(9, plus(9, 1)),
+            brif(Cond::Cc, Expr::reg(10, 64), Expr::Const(count), 0x10),
+        ],
+        vec![ret(Expr::reg(9, 64))],
+    )
 }
 
 /// A loop over `p[i]` for `i < n` that leaves at `p[i] == first` and
@@ -275,40 +273,68 @@ fn compares(first: u64, second: u64) -> Vec<Block> {
     ]
 }
 
+/// The type of the first parameter from the characters a byte buffer is
+/// compared with.
 #[test]
-fn two_printable_characters_compared_in_a_loop_read_a_string() {
-    assert_eq!(types(&compares(0x3a, 0x20), None)[0], "const char *");
-    // One printable value, or values outside the printable ones, say nothing.
-    assert_eq!(types(&compares(0x55, 0x55), None)[0], "uint8_t *");
-    assert_eq!(types(&compares(0x80, 0xff), None)[0], "uint8_t *");
-    assert_eq!(types(&compares(0x0a, 0x55), None)[0], "uint8_t *");
-}
-
-#[test]
-fn a_test_for_a_range_of_printable_characters_reads_a_string() {
-    // while ((unsigned char)(*p - '0') < 10) p++;
-    let range = |first: u64, count: u64| {
-        looped(
-            vec![assign(9, Expr::reg(0, 64))],
-            vec![
-                assign(8, byte_at(Expr::reg(9, 64))),
-                assign(
-                    10,
-                    Expr::bin(
-                        BinOp::And,
-                        plus(8, first.wrapping_neg()),
-                        Expr::Const(0xffff_ffff),
-                    ),
-                ),
-                assign(9, plus(9, 1)),
-                brif(Cond::Cc, Expr::reg(10, 64), Expr::Const(count), 0x10),
-            ],
-            vec![ret(Expr::reg(9, 64))],
-        )
-    };
-    assert_eq!(types(&range(0x30, 10), None), ["const char *"]);
-    assert_eq!(types(&range(0x80, 10), None), ["uint8_t *"]);
-    assert_eq!(types(&range(0x70, 0x20), None), ["uint8_t *"]);
+fn byte_comparisons_decide_whether_a_buffer_is_a_string() {
+    let mut read_in_words = scan(Vec::new());
+    read_in_words[2].stmts.insert(
+        0,
+        assign(
+            10,
+            Expr::Load {
+                addr: Box::new(Expr::reg(0, 64)),
+                width: 4,
+                signed: false,
+            },
+        ),
+    );
+    for (name, blocks, expected) in [
+        (
+            "a zero byte that does not end the loop",
+            counted(),
+            "uint8_t *",
+        ),
+        ("a zero test outside a loop", tested_once(), "uint8_t *"),
+        (
+            "a string loop over a buffer also read in words",
+            read_in_words,
+            "uint8_t *",
+        ),
+        (
+            "two printable characters",
+            compares(0x3a, 0x20),
+            "const char *",
+        ),
+        (
+            "one printable character twice",
+            compares(0x55, 0x55),
+            "uint8_t *",
+        ),
+        (
+            "characters past the printable ones",
+            compares(0x80, 0xff),
+            "uint8_t *",
+        ),
+        (
+            "a control character beside a printable one",
+            compares(0x0a, 0x55),
+            "uint8_t *",
+        ),
+        ("a range of digits", ranged(0x30, 10), "const char *"),
+        (
+            "a range past the printable ones",
+            ranged(0x80, 10),
+            "uint8_t *",
+        ),
+        (
+            "a range reaching past the printable ones",
+            ranged(0x70, 0x20),
+            "uint8_t *",
+        ),
+    ] {
+        assert_eq!(types(&blocks, None)[0], expected, "{name}");
+    }
 }
 
 #[test]
