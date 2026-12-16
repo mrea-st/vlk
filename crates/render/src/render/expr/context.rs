@@ -73,6 +73,9 @@ pub(crate) struct Ctx<'a> {
     /// The variables that are a parameter for its whole life, by variable:
     /// their setting from the parameter's register is the parameter itself.
     pub(in crate::render) parameter_variables: FxHashMap<u16, u16>,
+    /// Variables set as the function's first statements to storage the
+    /// declarations stand for; their assignments are those declarations.
+    pub(in crate::render) declared_bindings: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) symbols: &'a super::super::FunctionSymbols<'a>,
     pub(in crate::render) globals: crate::render::globals::Globals<'a>,
     /// Non-executable `(start, size)` ranges: a constant address inside one is a global.

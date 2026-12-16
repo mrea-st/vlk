@@ -228,6 +228,7 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
     for (index, ty) in variable_types {
         if ir.params.iter().any(|param| param.index == *index)
             || ctx.parameter_variables.contains_key(index)
+            || ctx.declared_bindings.contains(index)
         {
             continue;
         }

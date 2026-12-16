@@ -688,6 +688,10 @@ fn render_with(
         local_scaled: scaled_locals(&locals.declarations),
         wide_parameters,
         parameter_variables,
+        declared_bindings: incoming
+            .iter()
+            .map(|incoming| incoming.register())
+            .collect(),
         symbols,
         globals: {
             let mut globals = globals::Globals::new(symbols, shared_code, reserved);
@@ -950,8 +954,8 @@ fn type_exception_registers(ctx: &mut Ctx<'_>) {
 
 fn bind_incoming_bytes(incoming: &stack_bytes::Plan, ctx: &mut Ctx<'_>) {
     ctx.pointer_types
-        .insert(incoming.register, "unsigned char *".to_owned());
-    for &(offset, width) in &incoming.accesses {
+        .insert(incoming.register(), "unsigned char *".to_owned());
+    for &(offset, width) in &incoming.incoming.accesses {
         let address = render_expr(&incoming.address(offset), ctx);
         ctx.parameter_addresses
             .insert((address.clone(), width), address);

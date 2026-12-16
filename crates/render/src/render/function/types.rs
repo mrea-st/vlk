@@ -70,7 +70,7 @@ pub(super) fn body_variable_types(
         }
     }
     if let Some(incoming) = incoming {
-        variable_types.remove(&incoming.register);
+        variable_types.remove(&incoming.register());
     }
     if let Some(logical) = logical {
         for capture in &logical.captures {

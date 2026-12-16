@@ -234,7 +234,7 @@ pub(super) fn entry_names<'a>(
         .map(|param| (param.index, param.name.as_str()))
         .collect();
     if let Some(incoming) = incoming {
-        names.insert(incoming.register, &incoming.name);
+        names.insert(incoming.register(), &incoming.name);
     }
     if let Some(logical) = logical {
         for capture in &logical.captures {
