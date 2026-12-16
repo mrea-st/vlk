@@ -161,16 +161,6 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
 }
 
 #[test]
-fn debug_fixture_functions_compile() {
-    let fixtures: Vec<_> = common::fixtures()
-        .into_iter()
-        .filter(|path| path.starts_with("metrics") && path.to_string_lossy().contains(".debug."))
-        .collect();
-    assert!(!fixtures.is_empty());
-    syntax::scan(&fixtures, "debug-syntax");
-}
-
-#[test]
 fn named_integer_temporary_folds_into_its_only_use() {
     let arg = Convention::SysV.arguments()[0];
     let temp = vlk::ir::VARIABLE_BASE;

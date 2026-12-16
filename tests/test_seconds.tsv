@@ -19,10 +19,8 @@ vlk::mips32 *	14
 vlk::mips32be *	16
 vlk::raw_linux raw_assembly_discovers_call_only_helper_and_explores_stdin	42
 vlk::recompile *	186
-vlk::recompile go_runtime::go_fixture_functions_compile	49
 vlk::recompile printed_code_computes_what_the_ir_does	100
 vlk::recompile printed_code_reads_and_writes_memory_as_the_ir_does	165
-vlk::recompile syntax::arm64_language_fixture_functions_compile	58
 vlk::recompile syntax::every_fixture_function_compiles_0	107
 vlk::recompile syntax::every_fixture_function_compiles_1	121
 vlk::recompile syntax::every_fixture_function_compiles_2	83

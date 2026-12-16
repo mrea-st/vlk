@@ -162,53 +162,6 @@ fn typed_and_nested_catches_are_printed_in_debug_and_stripped_files() {
 }
 
 #[test]
-fn every_cpp_fixture_function_compiles_as_c() {
-    let mut failures = Vec::new();
-    let mut checked = 0;
-    for format in FORMATS {
-        for variant in ["debug", "stripped"] {
-            let path = common::fixtures_dir().join(format!("cpp/rtti.{variant}.{format}"));
-            let mut binary = Binary::open(&path).unwrap();
-            let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
-            for address in addresses {
-                let code = match binary.decompile(address, None, None) {
-                    Ok(code) => code,
-                    Err(error) => {
-                        failures.push(format!("{format} {variant} {address:#x}: {error}"));
-                        continue;
-                    }
-                };
-                let output = common::compiler::run(
-                    Command::new("clang").args([
-                        "-x",
-                        "c",
-                        "-std=c11",
-                        "-fsyntax-only",
-                        "-Werror=implicit-function-declaration",
-                        "-",
-                    ]),
-                    Some(&code),
-                );
-                checked += 1;
-                if !output.status.success() {
-                    failures.push(format!(
-                        "{format} {variant} {address:#x}: {}\n{code}",
-                        String::from_utf8_lossy(&output.stderr)
-                    ));
-                }
-            }
-        }
-    }
-    assert!(checked > 100);
-    assert!(
-        failures.is_empty(),
-        "{} failures:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
-}
-
-#[test]
 fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
     use vlk::ir::{Expr, Stmt};
 

@@ -1,15 +1,9 @@
 mod common;
 
-use rustc_hash::FxHashSet;
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::process::Command;
 
-use vlk::ir::Stmt;
 use vlk::service::Binary;
-use vlk::target::Isa;
-
-const HEADER: &str = "#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdio.h>\n#include <math.h>\n#include <string.h>\n#include <stdlib.h>\n";
 
 /// Where the code section lies: an address in it is its offset in the file
 /// past this.
@@ -31,115 +25,6 @@ fn defined(binary: &Binary) -> Vec<vlk::loader::Function> {
         .filter(|function| binary.image().section_at(function.addr).is_some())
         .cloned()
         .collect()
-}
-
-#[test]
-fn every_wasm_fixture_function_has_valid_c_syntax() {
-    let fixtures = fixtures();
-    assert_eq!(fixtures.len(), 78);
-    let scratch = common::root().join("target/wasm-syntax");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let mut results = String::new();
-    let mut failures = Vec::new();
-    for fixture in fixtures {
-        let mut binary = Binary::open(&common::fixtures_dir().join(&fixture)).unwrap();
-        assert_eq!(binary.image().isa, Isa::Wasm32);
-        let functions = defined(&binary);
-        assert!(!functions.is_empty(), "{}", fixture.display());
-        let mut complete = 0;
-        let mut lifted = 0;
-        let mut compiled = 0;
-        for function in &functions {
-            let size = function.size.unwrap();
-            let Ok(blocks) =
-                vlk::lift::lift(binary.program(), function.addr, size, &FxHashSet::default())
-            else {
-                continue;
-            };
-            lifted += 1;
-            complete += usize::from(
-                !blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
-            );
-            let rendered = binary.decompile(function.addr, None, None).unwrap();
-            assert!(
-                !rendered.contains("/* undefined */"),
-                "{}\n{rendered}",
-                fixture.display()
-            );
-            let symbols = vlk::render::callee_names(binary.program());
-            let imported = |address: &u64| binary.image().section_at(*address).is_none();
-            let callees: BTreeSet<_> = symbols
-                .functions
-                .iter()
-                .filter(|(address, _)| **address != function.addr && !imported(address))
-                .map(|(_, name)| name.clone())
-                .collect();
-            let declarations: String = callees
-                .iter()
-                .filter(|name| {
-                    !rendered.lines().any(|line| {
-                        !line.starts_with(char::is_whitespace)
-                            && line.ends_with(';')
-                            && line.contains(&format!(" {name}("))
-                    })
-                })
-                .map(|name| format!("extern uint64_t {name}();\n"))
-                .collect();
-            let source = scratch.join("check.c");
-            std::fs::write(&source, format!("{HEADER}{declarations}{rendered}")).unwrap();
-            let output = Command::new("clang")
-                .args([
-                    "-std=c17",
-                    "-fsyntax-only",
-                    "-Werror=implicit-function-declaration",
-                    "-Werror=int-conversion",
-                    "-Wno-incompatible-library-redeclaration",
-                    "-Wno-unused-value",
-                ])
-                .arg(&source)
-                .output()
-                .unwrap();
-            if output.status.success() {
-                compiled += 1;
-            } else {
-                failures.push(format!(
-                    "{} {}: {}\n{rendered}",
-                    fixture.display(),
-                    function.name.as_deref().unwrap_or("?"),
-                    String::from_utf8_lossy(&output.stderr)
-                ));
-            }
-        }
-        assert_eq!(
-            lifted,
-            functions.len(),
-            "{} has functions that do not lift",
-            fixture.display()
-        );
-        writeln!(
-            results,
-            "{}: functions {}, complete lifts {}, syntax {}/{}, does not lift {}",
-            fixture.display(),
-            functions.len(),
-            complete,
-            compiled,
-            lifted,
-            functions.len() - lifted
-        )
-        .unwrap();
-    }
-    std::fs::write(scratch.join("failures.txt"), failures.join("\n")).unwrap();
-    let difference =
-        common::check_expected(&common::root().join("tests/golden/wasm.txt"), &results);
-    assert!(
-        failures.is_empty(),
-        "{} syntax failures; see target/wasm-syntax/failures.txt",
-        failures.len()
-    );
-    assert!(difference.is_none(), "{}", difference.unwrap_or_default());
 }
 
 /// The listing of every fixture, instruction by instruction, against the

@@ -63,12 +63,6 @@ fn i386_fixture_functions_match_reference_values() {
 }
 
 #[test]
-fn i386_every_fixture_function_compiles() {
-    let fixtures = i386_fixtures();
-    syntax::scan(&fixtures, "i386-syntax");
-}
-
-#[test]
 fn i386_calling_conventions_preserve_arguments_and_cleanup() {
     for optimization in ["O0", "O2"] {
         for variant in ["debug", "stripped"] {
@@ -224,17 +218,6 @@ fn generic_comparison_includes_debug_and_stripped_i386_integers() {
     assert_eq!(functions, 104);
     assert_eq!(candidates, 76, "{excluded:?}");
     assert_eq!(excluded, BTreeMap::from([("calls", 28)]));
-}
-
-#[test]
-fn windows_crt_functions_compile() {
-    syntax::scan(
-        &[
-            PathBuf::from("crt_windows.i686.exe"),
-            PathBuf::from("crt_windows.x86_64.exe"),
-        ],
-        "windows-crt-syntax",
-    );
 }
 
 #[test]

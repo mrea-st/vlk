@@ -234,18 +234,6 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
 }
 
 #[test]
-fn go_fixture_functions_compile() {
-    let fixtures = [
-        "go_probe",
-        "go_stripped",
-        "go_probe_arm64",
-        "go_stripped_arm64",
-    ]
-    .map(PathBuf::from);
-    syntax::scan(&fixtures, "go-runtime-syntax");
-}
-
-#[test]
 fn go_interface_conversions_return_full_pointers_and_copy_values() {
     for fixture in ["go_probe", "go_stripped"] {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();

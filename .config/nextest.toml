@@ -35,7 +35,5 @@ threads-required = 3
 filter = '''
 test(=printed_code_reads_and_writes_memory_as_the_ir_does)
 | test(=printed_code_computes_what_the_ir_does)
-| test(=syntax::arm64_language_fixture_functions_compile)
-| test(=go_runtime::go_fixture_functions_compile)
 '''
 threads-required = 2

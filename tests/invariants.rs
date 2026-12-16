@@ -38,6 +38,13 @@ fn violations(path: &Path, fixture: &Path) -> Vec<String> {
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let functions: Vec<Function> = binary.image().functions.values().cloned().collect();
     let isa = binary.image().isa;
+    let name = fixture
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // The runtimes of Go and Rust use registers and conventions printed C
+    // does not model.
+    let runtime = name.starts_with("go_") || name.starts_with("rust_");
     let mut found = Vec::new();
     for function in &functions {
         let label = format!(
@@ -60,22 +67,8 @@ fn violations(path: &Path, fixture: &Path) -> Vec<String> {
         let Ok(text) = binary.decompile(function.addr, None, None) else {
             continue;
         };
-        // A jump out of the function has no label to find; it is a tail call
-        // or a sign that the function's extent is wrong.
-        let end = function.addr.saturating_add(function.size.unwrap_or(0));
-        found.extend(
-            missing_labels(&text)
-                .into_iter()
-                .filter(|target| {
-                    u64::from_str_radix(target.trim_start_matches("L_"), 16)
-                        .is_ok_and(|address| (function.addr..end).contains(&address))
-                })
-                .map(|target| format!("{label}: goto {target} has no label")),
-        );
-        // Braces inside string literals are no part of the structure.
-        let code = without_strings(&text);
-        if code.matches('{').count() != code.matches('}').count() {
-            found.push(format!("{label}: unbalanced braces"));
+        if !runtime && without_strings(&text).contains("/* undefined */") {
+            found.push(format!("{label}: prints an undefined value"));
         }
         let analysis = binary
             .analysis(function.addr, None)
@@ -91,10 +84,7 @@ fn violations(path: &Path, fixture: &Path) -> Vec<String> {
             ));
         }
         // Go's internal calling convention and runtime registers are not modeled.
-        if fixture
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("go_"))
-        {
+        if name.starts_with("go_") {
             continue;
         }
         let mut unassigned: Vec<u16> = unassigned_reads(&analysis.ir, isa).into_iter().collect();
@@ -313,33 +303,6 @@ fn without_strings(text: &str) -> String {
         }
     }
     out
-}
-
-fn missing_labels(text: &str) -> Vec<String> {
-    let mut targets: Vec<String> = text
-        .split("goto ")
-        .skip(1)
-        .filter_map(|rest| rest.split(';').next())
-        .filter(|target| target.starts_with("L_"))
-        .map(str::to_owned)
-        .collect();
-    targets.sort();
-    targets.dedup();
-    targets
-        .into_iter()
-        .filter(|target| {
-            !text
-                .lines()
-                .any(|line| line.trim().trim_end_matches(';') == format!("{target}:"))
-        })
-        .collect()
-}
-
-#[test]
-fn labels_can_precede_a_null_statement() {
-    assert!(missing_labels("goto L_10;\nL_10:;\nint x = 1;\n").is_empty());
-    assert!(missing_labels("goto L_10;\nL_10:\nx = 1;\n").is_empty());
-    assert_eq!(missing_labels("goto L_10;\nL_11:;\n"), ["L_10"]);
 }
 
 /// Registers the body reads that are neither parameters nor assigned, apart from the

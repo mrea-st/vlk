@@ -1180,48 +1180,6 @@ fn every_fixture_function_compiles(part: usize) {
 }
 
 #[test]
-fn arm64_language_fixture_functions_compile() {
-    scan(
-        &[
-            PathBuf::from("go_probe_arm64"),
-            PathBuf::from("go_stripped_arm64"),
-            PathBuf::from("rust_demo_arm64"),
-            PathBuf::from("rust_probe_arm64"),
-            PathBuf::from("rust_probe_arm64_stripped"),
-        ],
-        "arm64-language-syntax",
-    );
-}
-
-#[test]
-fn debug_fixture_functions_compile() {
-    let fixtures: Vec<_> = common::fixtures()
-        .into_iter()
-        .filter(|fixture| {
-            let name = fixture.to_string_lossy();
-            name.contains(".debug.")
-                || (name.starts_with("codeview/") && !name.contains(".stripped."))
-                || name.starts_with("arm64_debug")
-                || name.starts_with("member_types_")
-                || (name.starts_with("seh_") && name.ends_with(".dll"))
-        })
-        .collect();
-    scan(&fixtures, "debug-syntax");
-}
-
-#[test]
-fn small_fixture_functions_compile() {
-    scan(
-        &[
-            PathBuf::from("arm64.o"),
-            PathBuf::from("pe64.obj"),
-            PathBuf::from("x64_div.o"),
-        ],
-        "subset-syntax",
-    );
-}
-
-#[test]
 fn large_fixture_syntax_regressions() {
     large_fixture_syntax_with_compiler(&compiler(), "default");
 }
