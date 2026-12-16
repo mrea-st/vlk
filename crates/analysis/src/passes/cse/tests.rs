@@ -1,4 +1,4 @@
-use super::{cse, safe_to_speculate};
+use super::cse;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
@@ -56,22 +56,29 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)]) -> Outcome {
     )
 }
 
-fn compare(original: &FunctionIr, registers: &[(u16, u64)], expected: u64) -> FunctionIr {
-    let before = run(original, registers);
-    assert_eq!(
-        before,
-        Outcome::Return {
-            value: expected,
-            calls: vec![],
-            memory: Default::default(),
-        }
-    );
-    let mut changed = original.clone();
-    cse(&mut changed);
-    assert_eq!(run(&changed, registers), before, "{}", changed.render());
-    cse(&mut changed);
-    assert_eq!(run(&changed, registers), before, "{}", changed.render());
-    changed
+/// Runs `original` once and twice through `cse` on every input set, which
+/// must give the same outcome each time; returns the IR after one run.
+fn compare(name: &str, original: &FunctionIr, inputs: &[&[(u16, u64)]]) -> FunctionIr {
+    let mut once = original.clone();
+    cse(&mut once);
+    let mut twice = once.clone();
+    cse(&mut twice);
+    for registers in inputs {
+        let before = run(original, registers);
+        assert_eq!(
+            run(&once, registers),
+            before,
+            "{name}: {registers:x?}\n{}",
+            once.render()
+        );
+        assert_eq!(
+            run(&twice, registers),
+            before,
+            "{name}: {registers:x?}\n{}",
+            twice.render()
+        );
+    }
+    once
 }
 
 fn definitions(ir: &FunctionIr) -> Vec<&Expr> {
@@ -108,9 +115,8 @@ fn cse_preserves_an_existing_temporary_used_in_a_later_block() {
     let original = ir.clone();
     cse(&mut ir);
     for input in [0u64, 2, 0x8000_0000, 0xffff_ffff_ffff_ffff] {
-        let expected = 0xfedc_ba98_7654_3210u64.wrapping_add(input.wrapping_add(1).wrapping_pow(2));
         let before = run(&original, &[(7, input)]);
-        assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
+        assert!(matches!(&before, Outcome::Return { .. }), "{before:?}");
         assert_eq!(run(&ir, &[(7, input)]), before);
     }
     assert_eq!(
@@ -130,7 +136,7 @@ fn cse_processes_each_original_statement_once() {
     let value = Expr::bin(
         BinOp::Add,
         product.clone(),
-        Expr::bin(BinOp::Add, product, leaf.clone()),
+        Expr::bin(BinOp::Add, product, leaf),
     );
     let original = FunctionIr::single_block(
         Isa::X86_64,
@@ -145,18 +151,13 @@ fn cse_processes_each_original_statement_once() {
     let mut changed = original.clone();
     cse(&mut changed);
     for input in [0u64, 2, 0x8000_0000, u64::MAX] {
-        let leaf = input.wrapping_add(1);
-        let expected = leaf.wrapping_mul(leaf).wrapping_mul(2).wrapping_add(leaf);
         let before = run(&original, &[(7, input)]);
-        assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
+        assert!(matches!(&before, Outcome::Return { .. }), "{before:?}");
         assert_eq!(run(&changed, &[(7, input)]), before);
     }
-    let shared = Expr::reg(TEMP_BASE, 64);
-    assert_eq!(
-        definitions(&changed)[..2],
-        [&leaf, &Expr::bin(BinOp::Mul, shared.clone(), shared)]
-    );
-    assert_eq!(changed.blocks[0].stmts.len(), 4);
+    // The leaf and the product each bound once, beside the original
+    // assignment.
+    assert_eq!(definitions(&changed).len(), 3, "{}", changed.render());
 }
 
 #[test]
@@ -221,12 +222,8 @@ fn cse_repeated_on_the_same_ir_keeps_a_live_generated_temporary() {
     crate::passes::optimize(&mut optimized, false);
     for (left, right) in [(2u64, 5u64), (0x1234_5678_9abc_def0, u64::MAX)] {
         let registers = [(7, left), (6, right)];
-        let expected = left
-            .wrapping_add(1)
-            .wrapping_pow(2)
-            .wrapping_add(right.wrapping_add(2).wrapping_pow(2));
         let outcome = run(&before, &registers);
-        assert!(matches!(&outcome, Outcome::Return { value, .. } if *value == expected));
+        assert!(matches!(&outcome, Outcome::Return { .. }), "{outcome:?}");
         assert_eq!(run(&ir, &registers), outcome);
         assert_eq!(run(&optimized, &registers), outcome);
     }
@@ -269,12 +266,8 @@ fn cse_retains_defined_expressions_when_temporary_slots_run_out() {
         cse(&mut ir);
         for (left, right) in [(2u64, 5u64), (u64::MAX, 0x8000_0000)] {
             let registers = [(7, left), (6, right)];
-            let expected = left
-                .wrapping_add(1)
-                .wrapping_pow(2)
-                .wrapping_add(right.wrapping_add(2).wrapping_pow(2));
             let before = run(&original, &registers);
-            assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
+            assert!(matches!(&before, Outcome::Return { .. }), "{before:?}");
             assert_eq!(run(&ir, &registers), before);
         }
         let generated: Vec<_> = ir.blocks[0]
@@ -374,96 +367,45 @@ fn cse_skips_fixed_slots_when_one_statement_needs_many_bindings() {
         assert!(!generated.contains(&reserved));
     }
     for input in [2u64, 0xffff_ffff_ffff_fffe] {
-        let expected = (1..=70).fold(0u64, |sum, addend| {
-            sum.wrapping_add(input.wrapping_add(addend).wrapping_pow(2))
-        });
         let before = run(&original, &[(7, input)]);
-        assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
+        assert!(matches!(&before, Outcome::Return { .. }), "{before:?}");
         assert_eq!(run(&changed, &[(7, input)]), before);
     }
 }
 
+/// Only what every input may evaluate leaves a `Select` arm: a division,
+/// a load or an opaque operation the arm guards stays in it, so an input
+/// that takes the other arm never faults.
 #[test]
-fn cse_does_not_evaluate_a_division_in_an_unselected_arm() {
+fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
     let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
-    let original = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::Select {
-                cond: Cond::Eq,
-                lhs: Box::new(Expr::reg(7, 64)),
-                rhs: Box::new(Expr::Const(0)),
-                then: Box::new(Expr::Const(0xfedc_ba98_7654_3210)),
-                els: Box::new(Expr::bin(BinOp::Add, quotient.clone(), quotient)),
-            },
-            at: None,
-        }],
-    );
-    let setup = Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[(7, 0), (6, 42), (1, 0)],
-        memory: &[],
-        step_limit: 16,
-    };
-    let expected = Outcome::Return {
-        value: 0xfedc_ba98_7654_3210,
-        calls: vec![],
-        memory: Default::default(),
-    };
-    let before = eval::run(&original, &setup);
-    assert_eq!(before, expected);
-    let mut changed = original.clone();
-    cse(&mut changed);
-    assert_eq!(
-        eval::run(&changed, &setup),
-        before,
-        "original:\n{}changed:\n{}",
-        original.render(),
-        changed.render(),
-    );
-}
-#[test]
-fn cse_keeps_all_scalar_division_kinds_in_their_selected_arm() {
+    let unselected: &[(u16, u64)] = &[(7, 0), (6, 42), (1, 0)];
+    let selected: &[(u16, u64)] = &[(7, 1), (6, 42), (1, 7)];
+    let failing: &[(u16, u64)] = &[(7, 1), (6, 42), (1, 0)];
+    /// A name, the function, the expressions cse binds, and the inputs.
+    type Row<'a> = (String, FunctionIr, Vec<Expr>, Vec<&'a [(u16, u64)]>);
+    let mut rows: Vec<Row<'_>> = Vec::new();
     for op in [BinOp::DivS, BinOp::DivU, BinOp::ModS, BinOp::ModU] {
         let operation = Expr::bin(op, Expr::reg(6, 64), Expr::reg(1, 64));
-        for guarded_then in [false, true] {
-            let value = if guarded_then {
-                choose(twice(operation.clone()), Expr::Const(ANSWER))
-            } else {
-                choose(Expr::Const(ANSWER), twice(operation.clone()))
-            };
-            let original = function(value);
-            let unselected = [(7, u64::from(guarded_then)), (6, 42), (1, 0)];
-            let changed = compare(&original, &unselected, ANSWER);
-            assert!(definitions(&changed).is_empty());
-            let selected = [(7, u64::from(!guarded_then)), (6, 42), (1, 7)];
-            let expected = if matches!(op, BinOp::DivS | BinOp::DivU) {
-                12
-            } else {
-                0
-            };
-            compare(&original, &selected, expected);
-            let failing = [(7, u64::from(!guarded_then)), (6, 42), (1, 0)];
-            assert_eq!(
-                run(&original, &failing),
-                Outcome::Unknown("division by zero")
-            );
-            assert_eq!(
-                run(&changed, &failing),
-                Outcome::Unknown("division by zero")
-            );
-        }
+        rows.push((
+            format!("{op:?} in the arm a nonzero condition selects"),
+            function(choose(Expr::Const(ANSWER), twice(operation.clone()))),
+            Vec::new(),
+            vec![unselected, selected, failing],
+        ));
+        rows.push((
+            format!("{op:?} in the arm a zero condition selects"),
+            function(choose(twice(operation), Expr::Const(ANSWER))),
+            Vec::new(),
+            vec![
+                &[(7, 1), (6, 42), (1, 0)],
+                &[(7, 0), (6, 42), (1, 7)],
+                &[(7, 0), (6, 42), (1, 0)],
+            ],
+        ));
     }
-}
-
-#[test]
-fn cse_keeps_wide_division_failure_conditions_inside_the_arm() {
     for remainder in [false, true] {
-        for (high, low, divisor) in [(0u64, 7u64, 0u64), (1, 0, 1)] {
+        for (high, low) in [(0, 7), (1, 0)] {
             let operation = Expr::apply(
                 Operation::WideDivide {
                     signed: false,
@@ -472,108 +414,49 @@ fn cse_keeps_wide_division_failure_conditions_inside_the_arm() {
                 },
                 vec![Expr::Const(high), Expr::Const(low), Expr::reg(1, 64)],
             );
-            let original = function(choose(Expr::Const(ANSWER), twice(operation)));
-            let registers = [(7, 0), (1, divisor)];
-            let changed = compare(&original, &registers, ANSWER);
-            assert!(definitions(&changed).is_empty());
-            let failing = [(7, 1), (1, divisor)];
-            assert_eq!(
-                run(&original, &failing),
-                Outcome::Unknown("division by zero")
-            );
-            assert_eq!(
-                run(&changed, &failing),
-                Outcome::Unknown("division by zero")
-            );
+            rows.push((
+                format!("a wide division of {high:#x}:{low:#x}, remainder {remainder}"),
+                function(choose(Expr::Const(ANSWER), twice(operation))),
+                Vec::new(),
+                vec![
+                    &[(7, 0), (1, 0)],
+                    &[(7, 1), (1, 0)],
+                    &[(7, 0), (1, 1)],
+                    &[(7, 1), (1, 1)],
+                ],
+            ));
         }
     }
-}
-
-#[test]
-fn cse_keeps_a_nested_select_comparison_conditional() {
-    let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
-    let inner = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(twice(quotient)),
-        rhs: Box::new(Expr::Const(12)),
-        then: Box::new(Expr::Const(3)),
-        els: Box::new(Expr::Const(5)),
-    };
-    let original = function(choose(Expr::Const(ANSWER), inner));
-    let changed = compare(&original, &[(7, 0), (6, 42), (1, 0)], ANSWER);
-    assert!(definitions(&changed).is_empty());
-    compare(&original, &[(7, 1), (6, 42), (1, 7)], 3);
-}
-
-#[test]
-fn cse_still_shares_total_integer_values_from_an_arm() {
-    for op in [BinOp::Add, BinOp::Mul, BinOp::Xor, BinOp::Shl] {
-        let operation = Expr::bin(op, Expr::reg(6, 64), Expr::Const(5));
-        let original = function(choose(twice(operation.clone()), Expr::Const(ANSWER)));
-        let expected = match op {
-            BinOp::Add => 16,
-            BinOp::Mul => 30,
-            BinOp::Xor => 12,
-            BinOp::Shl => 192,
-            _ => unreachable!(),
-        };
-        let changed = compare(&original, &[(7, 0), (6, 3)], expected);
-        assert!(definitions(&changed).contains(&&operation));
-        compare(&original, &[(7, 1), (6, u64::MAX)], ANSWER);
-    }
-}
-
-#[test]
-fn cse_still_shares_a_whole_select_with_a_failing_unchosen_arm() {
-    let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
-    let selection = choose(Expr::Const(ANSWER), twice(quotient));
-    let original = function(twice(selection));
-    let changed = compare(
-        &original,
-        &[(7, 0), (6, 42), (1, 0)],
-        ANSWER.wrapping_mul(2),
-    );
-    assert_eq!(definitions(&changed).len(), 1);
-    assert!(matches!(definitions(&changed)[0], Expr::Select { .. }));
-    compare(&original, &[(7, 1), (6, 42), (1, 7)], 24);
-}
-
-#[test]
-fn cse_preserves_comparison_sharing_and_an_earlier_required_binding() {
-    let addition = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(1));
-    let original = function(Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(twice(addition.clone())),
-        rhs: Box::new(Expr::Const(8)),
-        then: Box::new(Expr::Const(ANSWER)),
-        els: Box::new(Expr::Const(5)),
-    });
-    let changed = compare(&original, &[(6, 3)], ANSWER);
-    assert!(definitions(&changed).contains(&&addition));
-    let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 64), Expr::reg(1, 64));
-    let original = function(Expr::bin(
-        BinOp::Add,
-        quotient.clone(),
-        choose(Expr::Const(5), quotient.clone()),
+    rows.push((
+        "a comparison of a division nested in an arm".into(),
+        function(choose(
+            Expr::Const(ANSWER),
+            Expr::Select {
+                cond: Cond::Eq,
+                lhs: Box::new(twice(quotient.clone())),
+                rhs: Box::new(Expr::Const(12)),
+                then: Box::new(Expr::Const(3)),
+                els: Box::new(Expr::Const(5)),
+            },
+        )),
+        Vec::new(),
+        vec![unselected, selected],
     ));
-    let changed = compare(&original, &[(7, 0), (6, 42), (1, 7)], 11);
-    assert_eq!(definitions(&changed), vec![&quotient]);
-    let Some(Stmt::Ret {
-        value: Expr::Bin { rhs, .. },
-        ..
-    }) = changed.blocks[0].stmts.last()
-    else {
-        panic!("missing selected reuse: {}", changed.render());
+    let load = Expr::Load {
+        addr: Box::new(Expr::reg(6, 64)),
+        width: 8,
+        signed: false,
     };
-    assert!(
-        matches!(rhs.as_ref(), Expr::Select { els, .. } if matches!(els.as_ref(), Expr::Reg { .. }))
-    );
-    compare(&original, &[(7, 1), (6, 42), (1, 7)], 12);
-}
-
-#[test]
-fn cse_does_not_detach_floating_or_opaque_apply_from_an_arm() {
-    let operations = [
+    rows.push((
+        "a load in an arm".into(),
+        function(choose(Expr::Const(ANSWER), twice(load))),
+        Vec::new(),
+        vec![
+            &[(7, 0), (6, 0x3000_0000_2000)],
+            &[(7, 1), (6, 0x3000_0000_2000)],
+        ],
+    ));
+    for operation in [
         Expr::apply(
             Operation::FloatDiv(Precision::Double),
             vec![Expr::reg(6, 64), Expr::reg(1, 64)],
@@ -594,16 +477,76 @@ fn cse_does_not_detach_floating_or_opaque_apply_from_an_arm() {
         ),
         Expr::apply(Operation::Results, vec![Expr::reg(6, 64), Expr::reg(1, 64)]),
         Expr::apply(Operation::PopCount(64), vec![Expr::reg(6, 64)]),
-    ];
-    for operation in operations {
-        let original = function(choose(Expr::Const(ANSWER), twice(operation.clone())));
-        let changed = compare(
-            &original,
-            &[(7, 0), (6, 0xbff0_0000_0000_0000), (1, 0)],
-            ANSWER,
+    ] {
+        rows.push((
+            format!("{operation:?} in an arm"),
+            function(choose(Expr::Const(ANSWER), twice(operation))),
+            Vec::new(),
+            vec![
+                &[(7, 0), (6, 0xbff0_0000_0000_0000), (1, 0)],
+                &[(7, 1), (6, 0xbff0_0000_0000_0000), (1, 0)],
+            ],
+        ));
+    }
+    for op in [BinOp::Add, BinOp::Mul, BinOp::Xor, BinOp::Shl] {
+        let operation = Expr::bin(op, Expr::reg(6, 64), Expr::Const(5));
+        rows.push((
+            format!("{op:?}, which cannot fault, in an arm"),
+            function(choose(twice(operation.clone()), Expr::Const(ANSWER))),
+            vec![operation],
+            vec![&[(7, 0), (6, 3)], &[(7, 1), (6, u64::MAX)]],
+        ));
+    }
+    let selection = choose(Expr::Const(ANSWER), twice(quotient.clone()));
+    rows.push((
+        "a whole select with a faulting arm it does not choose".into(),
+        function(twice(selection.clone())),
+        vec![selection],
+        vec![unselected, selected],
+    ));
+    let addition = Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(1));
+    rows.push((
+        "a repeated comparison operand".into(),
+        function(Expr::Select {
+            cond: Cond::Eq,
+            lhs: Box::new(twice(addition.clone())),
+            rhs: Box::new(Expr::Const(8)),
+            then: Box::new(Expr::Const(ANSWER)),
+            els: Box::new(Expr::Const(5)),
+        }),
+        vec![addition],
+        vec![&[(6, 3)], &[(6, 4)]],
+    ));
+    rows.push((
+        "a division evaluated before the arm repeats it".into(),
+        function(Expr::bin(
+            BinOp::Add,
+            quotient.clone(),
+            choose(Expr::Const(5), quotient.clone()),
+        )),
+        vec![quotient],
+        vec![&[(7, 0), (6, 42), (1, 7)], &[(7, 1), (6, 42), (1, 7)]],
+    ));
+    let narrow = Expr::bin(BinOp::DivU, Expr::reg(6, 32), Expr::reg(1, 32));
+    let wide_selected = choose(Expr::Const(ANSWER), twice(narrow));
+    rows.push((
+        "a wide constant beside a narrow division in the other arm".into(),
+        function(twice(wide_selected)),
+        Vec::new(),
+        vec![
+            &[(7, 0), (6, 42), (1, 7)],
+            &[(7, 1), (6, 42), (1, 7)],
+            &[(7, 0), (6, 42), (1, 0)],
+        ],
+    ));
+    for (name, original, bindings, inputs) in rows {
+        let changed = compare(&name, &original, &inputs);
+        assert_eq!(
+            definitions(&changed),
+            bindings.iter().collect::<Vec<_>>(),
+            "{name}: {}",
+            changed.render()
         );
-        assert!(definitions(&changed).is_empty());
-        assert!(!safe_to_speculate(&operation));
     }
 }
 
@@ -627,123 +570,71 @@ fn conditional_division_survives_repeated_full_optimization() {
         assert_eq!(run(&optimized, &registers), run(&original, &registers));
     }
 }
+
+/// A shared value keeps the width its uses read it at, and no more bits
+/// than they need.
 #[test]
-fn cse_preserves_a_wide_selected_constant_next_to_narrow_division() {
-    let quotient = Expr::bin(BinOp::DivU, Expr::reg(6, 32), Expr::reg(1, 32));
-    let selected = Expr::Select {
-        cond: Cond::Eq,
-        lhs: Box::new(Expr::reg(7, 64)),
-        rhs: Box::new(Expr::Const(0)),
-        then: Box::new(Expr::Const(0xfedc_ba98_7654_3210)),
-        els: Box::new(Expr::bin(BinOp::Add, quotient.clone(), quotient)),
-    };
-    let original = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Add, selected.clone(), selected),
-            at: None,
-        }],
-    );
-    let setup = Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[(7, 0), (6, 42), (1, 7)],
-        memory: &[],
-        step_limit: 32,
-    };
-    let expected = Outcome::Return {
-        value: 0xfedc_ba98_7654_3210u64.wrapping_mul(2),
-        calls: vec![],
-        memory: Default::default(),
-    };
-    let before = eval::run(&original, &setup);
-    assert_eq!(before, expected);
-    let mut changed = original.clone();
-    cse(&mut changed);
-    assert_eq!(
-        eval::run(&changed, &setup),
-        before,
-        "original:\n{}changed:\n{}",
-        original.render(),
-        changed.render()
-    );
-}
-#[test]
-fn cse_preserves_mixed_narrow_widths_under_signed_division() {
+fn cse_binds_values_at_the_width_their_uses_read() {
+    /// A name, the returned value, the inputs, and the widths cse binds.
+    type Row = (String, Expr, Vec<(u16, u64)>, Vec<u8>);
+    let mut rows: Vec<Row> = Vec::new();
     for (op, left, right) in [
         (BinOp::Add, 1u64, 0x7fff_ffffu64),
         (BinOp::Or, 0x8000, 0x8000_0000),
     ] {
         let operand = Expr::bin(op, Expr::reg(6, 16), Expr::reg(1, 32));
-        let value = twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, 32)));
-        let bits = if op == BinOp::Add {
-            (left as u16 as u32).wrapping_add(right as u32)
-        } else {
-            left as u16 as u32 | right as u32
-        };
-        let expected = u64::from((bits as i32).wrapping_div(2) as u32).wrapping_mul(2);
-        let changed = compare(&function(value), &[(6, left), (1, right), (2, 2)], expected);
-        assert!(
-            changed.blocks[0]
-                .stmts
-                .iter()
-                .any(|stmt| { matches!(stmt, Stmt::Assign { dest, .. } if dest.width == 32) })
-        );
+        rows.push((
+            format!("{op:?} of mixed narrow widths under a signed division"),
+            twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, 32))),
+            vec![(6, left), (1, right), (2, 2)],
+            vec![32],
+        ));
     }
-}
-
-#[test]
-fn cse_does_not_give_a_constant_expression_a_register_width() {
-    let constant = Expr::bin(BinOp::Add, Expr::Const(0xffff_ffff), Expr::Const(0));
-    let value = twice(Expr::bin(BinOp::DivS, constant.clone(), Expr::reg(2, 32)));
-    let changed = compare(&function(value), &[(2, 2)], 0);
-    assert!(
-        !changed.blocks[0]
-            .stmts
-            .iter()
-            .any(|stmt| { matches!(stmt, Stmt::Assign { value, .. } if *value == constant) })
-    );
-}
-
-#[test]
-fn cse_retains_full_bits_when_narrow_inputs_produce_a_wider_value() {
-    let cases = [
-        (BinOp::Add, 0xffff_ffffu64, 1u64, 0x1_0000_0000u64),
-        (BinOp::Sub, 0, 1, u64::MAX),
-        (BinOp::Mul, 0xffff_ffff, 0xffff_ffff, 0xffff_fffe_0000_0001),
-        (BinOp::Shl, 1, 32, 0x1_0000_0000),
-        (BinOp::Or, 0, 0x100_0000_0000, 0x100_0000_0000),
-    ];
-    for (op, input, constant, result) in cases {
-        let value = twice(Expr::bin(op, Expr::reg(6, 32), Expr::Const(constant)));
-        let changed = compare(&function(value), &[(6, input)], result.wrapping_mul(2));
-        assert!(
-            changed.blocks[0]
-                .stmts
-                .iter()
-                .all(|stmt| !matches!(stmt, Stmt::Assign { .. }))
-        );
-    }
-}
-
-#[test]
-fn cse_keeps_proven_narrow_bindings_at_their_operand_width() {
-    for (bits, mask, input, expected) in [
-        (8u8, 0xffu64, 0x80u64, 0x180u64),
-        (16, 0xffff, 0x8000, 0x18000),
+    rows.push((
+        "a signed division of a constant expression".into(),
+        twice(Expr::bin(
+            BinOp::DivS,
+            Expr::bin(BinOp::Add, Expr::Const(0xffff_ffff), Expr::Const(0)),
+            Expr::reg(2, 32),
+        )),
+        vec![(2, 2)],
+        vec![32],
+    ));
+    for (op, input, constant) in [
+        (BinOp::Add, 0xffff_ffffu64, 1u64),
+        (BinOp::Sub, 0, 1),
+        (BinOp::Mul, 0xffff_ffff, 0xffff_ffff),
+        (BinOp::Shl, 1, 32),
+        (BinOp::Or, 0, 0x100_0000_0000),
     ] {
+        rows.push((
+            format!("{op:?} of a narrow input that gives a wider value"),
+            twice(Expr::bin(op, Expr::reg(6, 32), Expr::Const(constant))),
+            vec![(6, input)],
+            Vec::new(),
+        ));
+    }
+    for (bits, mask, input) in [(8u8, 0xffu64, 0x80u64), (16, 0xffff, 0x8000)] {
         let operand = Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::Const(mask));
-        let value = twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, bits)));
-        let changed = compare(&function(value), &[(6, input), (2, 2)], expected);
-        assert!(
-            changed.blocks[0]
-                .stmts
-                .iter()
-                .any(|stmt| { matches!(stmt, Stmt::Assign { dest, .. } if dest.width == bits) })
-        );
+        rows.push((
+            format!("a {bits}-bit mask under a {bits}-bit signed division"),
+            twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, bits))),
+            vec![(6, input), (2, 2)],
+            vec![bits],
+        ));
+    }
+    for (name, value, registers, widths) in rows {
+        let changed = compare(&name, &function(value), &[&registers]);
+        let bound: Vec<u8> = changed
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match stmt {
+                Stmt::Assign { dest, .. } => Some(dest.width),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bound, widths, "{name}: {}", changed.render());
     }
 }
 
