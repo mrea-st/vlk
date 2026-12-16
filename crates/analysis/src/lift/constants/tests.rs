@@ -67,94 +67,104 @@ fn follow(stmts: &[Stmt]) -> Facts {
 }
 
 #[test]
-fn an_assignment_makes_its_register_known_or_unknown() {
-    let known = follow(&[
-        assign(1, Expr::Const(0x40)),
-        assign(2, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8))),
-        assign(1, load(Expr::reg(5, 64))),
-    ]);
-    assert_eq!(known.registers.get(&2), Some(&0x48));
-    assert_eq!(known.registers.get(&1), None);
-    assert_eq!(known.registers.get(&T9), Some(&START));
-}
-
-#[test]
-fn a_word_stored_in_the_frame_is_read_back() {
-    let known = follow(&[
-        assign(1, Expr::Const(0x5a_4c90)),
-        store(slot(16), Expr::reg(1, 64)),
-        assign(2, load(slot(16))),
-        assign(3, load(slot(20))),
-    ]);
-    assert_eq!(known.registers.get(&2), Some(&0x5a_4c90));
-    assert_eq!(known.registers.get(&3), None);
-    let known = follow(&[
-        store(slot(16), Expr::Const(1)),
-        store(slot(16), Expr::reg(9, 64)),
-        assign(2, load(slot(16))),
-    ]);
-    assert_eq!(known.registers.get(&2), None);
-}
-
-#[test]
-fn moving_the_stack_pointer_forgets_its_slots() {
-    let known = follow(&[
-        store(slot(16), Expr::Const(1)),
-        assign(
-            SP,
-            Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(32)),
+fn straight_line_code_keeps_the_values_it_can_prove() {
+    let image = image();
+    let call = || bare(CallKind::Invoke, &image, Some(0x2000));
+    for (name, stmts, expected) in [
+        (
+            "an assignment makes its register known or unknown",
+            vec![
+                assign(1, Expr::Const(0x40)),
+                assign(2, Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8))),
+                assign(1, load(Expr::reg(5, 64))),
+            ],
+            &[(2, Some(0x48)), (1, None), (T9, Some(START))][..],
         ),
-        assign(2, load(slot(16))),
-    ]);
-    assert_eq!(known.registers.get(&2), None);
-}
-
-#[test]
-fn a_call_keeps_what_its_convention_keeps() {
-    let image = image();
-    let known = follow(&[
-        assign(GP, Expr::Const(0x5a_4c90)),
-        assign(S0, Expr::Const(0x40)),
-        assign(2, Expr::Const(0x41)),
-        store(slot(16), Expr::Const(7)),
-        bare(CallKind::Invoke, &image, Some(0x2000)),
-        assign(3, load(slot(16))),
-    ]);
-    // gp keeps its value through the function, s0 is saved by the callee,
-    // an argument register is not, and nothing took the slot's address.
-    assert_eq!(known.registers.get(&GP), Some(&0x5a_4c90));
-    assert_eq!(known.registers.get(&S0), Some(&0x40));
-    assert_eq!(known.registers.get(&2), None);
-    assert_eq!(known.registers.get(&3), Some(&7));
-}
-
-#[test]
-fn a_call_may_write_the_frame_from_an_address_the_code_took() {
-    let image = image();
-    let known = follow(&[
-        store(slot(16), Expr::Const(7)),
-        store(slot(32), Expr::Const(8)),
-        // The address of the slot at 24 goes to a register: the callee may
-        // write from there on.
-        assign(2, slot(24)),
-        bare(CallKind::Invoke, &image, Some(0x2000)),
-        assign(3, load(slot(16))),
-        assign(4, load(slot(32))),
-    ]);
-    assert_eq!(known.registers.get(&3), Some(&7));
-    assert_eq!(known.registers.get(&4), None);
-}
-
-#[test]
-fn a_saved_register_read_back_from_the_frame_keeps_its_value() {
-    let known = follow(&[
-        assign(S0, Expr::Const(0x40)),
-        assign(1, Expr::Const(0x41)),
-        assign(S0, load(slot(20))),
-        assign(1, load(slot(24))),
-    ]);
-    assert_eq!(known.registers.get(&S0), Some(&0x40));
-    assert_eq!(known.registers.get(&1), None);
+        (
+            "a word stored in the frame is read back",
+            vec![
+                assign(1, Expr::Const(0x5a_4c90)),
+                store(slot(16), Expr::reg(1, 64)),
+                assign(2, load(slot(16))),
+                assign(3, load(slot(20))),
+            ],
+            &[(2, Some(0x5a_4c90)), (3, None)],
+        ),
+        (
+            "a word stored over another is not known",
+            vec![
+                store(slot(16), Expr::Const(1)),
+                store(slot(16), Expr::reg(9, 64)),
+                assign(2, load(slot(16))),
+            ],
+            &[(2, None)],
+        ),
+        (
+            "moving the stack pointer forgets its slots",
+            vec![
+                store(slot(16), Expr::Const(1)),
+                assign(
+                    SP,
+                    Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(32)),
+                ),
+                assign(2, load(slot(16))),
+            ],
+            &[(2, None)],
+        ),
+        (
+            // gp keeps its value through the function, s0 is saved by the
+            // callee, an argument register is not, and nothing took the
+            // slot's address.
+            "a call keeps what its convention keeps",
+            vec![
+                assign(GP, Expr::Const(0x5a_4c90)),
+                assign(S0, Expr::Const(0x40)),
+                assign(2, Expr::Const(0x41)),
+                store(slot(16), Expr::Const(7)),
+                call(),
+                assign(3, load(slot(16))),
+            ],
+            &[
+                (GP, Some(0x5a_4c90)),
+                (S0, Some(0x40)),
+                (2, None),
+                (3, Some(7)),
+            ],
+        ),
+        (
+            // The address of the slot at 24 goes to a register: the callee
+            // may write from there on.
+            "a call may write the frame from an address the code took",
+            vec![
+                store(slot(16), Expr::Const(7)),
+                store(slot(32), Expr::Const(8)),
+                assign(2, slot(24)),
+                call(),
+                assign(3, load(slot(16))),
+                assign(4, load(slot(32))),
+            ],
+            &[(3, Some(7)), (4, None)],
+        ),
+        (
+            "a saved register read back from the frame keeps its value",
+            vec![
+                assign(S0, Expr::Const(0x40)),
+                assign(1, Expr::Const(0x41)),
+                assign(S0, load(slot(20))),
+                assign(1, load(slot(24))),
+            ],
+            &[(S0, Some(0x40)), (1, None)],
+        ),
+    ] {
+        let known = follow(&stmts);
+        for (register, value) in expected {
+            assert_eq!(
+                known.registers.get(register).copied(),
+                *value,
+                "{name}: register {register}"
+            );
+        }
+    }
 }
 
 fn block(start: u64, stmts: Vec<Stmt>) -> Block {

@@ -124,32 +124,24 @@ fn a_conditional_branch_with_a_value_still_pushed_continues_in_its_target() {
 
 #[test]
 fn a_jump_into_another_function_s_body_continues_there() {
-    // jmp 0x12; 0x10: xor eax, eax; mov eax, 7; ret
-    let mut code = vec![0xeb, 0x10];
-    code.resize(0x10, 0xcc);
-    code.extend([0x31, 0xc0, 0xb8, 7, 0, 0, 0, 0xc3]);
-    let program =
-        vlk_program::program::Program::new(image(Isa::X86_64, code, &[(0, 2), (0x10, 8)]));
-    let blocks = lifted(&program);
-    assert_eq!(calls(&blocks), []);
-    assert_eq!(returns(Isa::X86_64, blocks, &[]), 7);
-}
-
-#[test]
-fn a_jump_into_another_function_s_body_continues_there_under_estimated_extents() {
-    // jmp 0x12; 0x10: xor eax, eax; mov eax, 7; ret, where the scan only
-    // estimated how far each function reaches.
-    let mut code = vec![0xeb, 0x10];
-    code.resize(0x10, 0xcc);
-    code.extend([0x31, 0xc0, 0xb8, 7, 0, 0, 0, 0xc3]);
-    let mut image = image(Isa::X86_64, code, &[(0, 0x10), (0x10, 8)]);
-    for function in image.functions.values_mut() {
-        function.size_estimated = true;
+    // jmp 0x12; 0x10: xor eax, eax; mov eax, 7; ret, with the extents the
+    // symbols give, and with the scan's estimate of how far each reaches.
+    for (name, extents, estimated) in [
+        ("exact extents", [(0, 2), (0x10, 8)], false),
+        ("estimated extents", [(0, 0x10), (0x10, 8)], true),
+    ] {
+        let mut code = vec![0xeb, 0x10];
+        code.resize(0x10, 0xcc);
+        code.extend([0x31, 0xc0, 0xb8, 7, 0, 0, 0, 0xc3]);
+        let mut image = image(Isa::X86_64, code, &extents);
+        for function in image.functions.values_mut() {
+            function.size_estimated = estimated;
+        }
+        let program = vlk_program::program::Program::new(image);
+        let blocks = lifted(&program);
+        assert_eq!(calls(&blocks), [], "{name}");
+        assert_eq!(returns(Isa::X86_64, blocks, &[]), 7, "{name}");
     }
-    let program = vlk_program::program::Program::new(image);
-    let blocks = lifted(&program);
-    assert_eq!(calls(&blocks), []);
-    assert_eq!(returns(Isa::X86_64, blocks, &[]), 7);
 }
 
 #[test]

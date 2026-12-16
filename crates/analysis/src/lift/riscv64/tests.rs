@@ -98,69 +98,77 @@ fn words_no_extension_defines_do_not_decode() {
 }
 
 #[test]
-fn a_function_starts_after_a_return_unless_its_own_branch_goes_there() {
-    // 0x00 f: beqz a0, +12; ret; nop; [0x0c] addi; ret
-    // 0x14 g: addi; ret
-    let bytes = code(&[
-        beqz(10, 12),
-        RET,
-        NOP,
-        addi(10, 10, 1),
-        RET,
-        addi(10, 10, 2),
-        RET,
-    ]);
-    assert_eq!(function_starts(&bytes, 0x1000, Xlen::Rv64), [0x1014]);
-}
-
-#[test]
-fn a_tail_called_function_starts_where_another_function_jumps() {
-    // 0x00 f: j h
-    // 0x04 g: addi; ret
-    // 0x0c h: addi; ret, reached only by the jump in f
-    // 0x14 k: jal ra, m; ret
-    // 0x1c m: beqz a0, +8; j +8 (to 0x28, in m); [0x24] ret; [0x28] ret
-    let bytes = code(&[
-        jal(0, 0x0c),
-        addi(10, 10, 1),
-        RET,
-        addi(10, 10, 2),
-        RET,
-        jal(1, 0x08),
-        RET,
-        beqz(10, 8),
-        jal(0, 8),
-        RET,
-        RET,
-    ]);
-    assert_eq!(
-        function_starts(&bytes, 0x1000, Xlen::Rv64),
-        [0x1004, 0x100c, 0x1014, 0x101c]
-    );
-}
-
-#[test]
-fn a_frame_opened_after_a_call_starts_a_function() {
-    // f: jal ra, +16 (a call that does not return); g: addi sp, sp, -16;
-    // addi sp, sp, 16; ret; h: ret
-    let bytes = code(&[jal(1, 16), addi(2, 2, -16), addi(2, 2, 16), RET, RET]);
-    assert_eq!(
-        function_starts(&bytes, 0x1000, Xlen::Rv64),
-        [0x1004, 0x1010]
-    );
-    // After a call that returns, the frame is closed, not opened.
-    let bytes = code(&[jal(1, 16), addi(2, 2, 16), RET, NOP, RET]);
-    assert_eq!(function_starts(&bytes, 0x1000, Xlen::Rv64), [0x1010]);
-}
-
-#[test]
-fn a_jump_table_dispatch_does_not_end_its_function() {
-    // add a5, a5, a4; jr a5; the cases follow.
-    let dispatch = code(&[0x00e7_87b3, 0x0007_8067, addi(10, 0, 1), RET]);
-    assert_eq!(function_starts(&dispatch, 0x1000, Xlen::Rv64), [0u64; 0]);
-    // ld a5, 0(a0); jr a5 is a tail call.
-    let tail = code(&[0x0005_3783, 0x0007_8067, addi(10, 0, 1), RET]);
-    assert_eq!(function_starts(&tail, 0x1000, Xlen::Rv64), [0x1008]);
+fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
+    for (name, words, expected) in [
+        (
+            // 0x00 f: beqz a0, +12; ret; nop; [0x0c] addi; ret
+            // 0x14 g: addi; ret
+            "past a return its own branch does not reach",
+            vec![
+                beqz(10, 12),
+                RET,
+                NOP,
+                addi(10, 10, 1),
+                RET,
+                addi(10, 10, 2),
+                RET,
+            ],
+            &[0x1014][..],
+        ),
+        (
+            // 0x00 f: j h
+            // 0x04 g: addi; ret
+            // 0x0c h: addi; ret, reached only by the jump in f
+            // 0x14 k: jal ra, m; ret
+            // 0x1c m: beqz a0, +8; j +8 (to 0x28, in m); [0x24] ret; [0x28] ret
+            "where another function jumps",
+            vec![
+                jal(0, 0x0c),
+                addi(10, 10, 1),
+                RET,
+                addi(10, 10, 2),
+                RET,
+                jal(1, 0x08),
+                RET,
+                beqz(10, 8),
+                jal(0, 8),
+                RET,
+                RET,
+            ],
+            &[0x1004, 0x100c, 0x1014, 0x101c],
+        ),
+        (
+            // f: jal ra, +16 (a call that does not return); g: addi sp, sp,
+            // -16; addi sp, sp, 16; ret; h: ret
+            "a frame opened after a call",
+            vec![jal(1, 16), addi(2, 2, -16), addi(2, 2, 16), RET, RET],
+            &[0x1004, 0x1010],
+        ),
+        (
+            // After a call that returns, the frame is closed, not opened.
+            "a frame closed after a call",
+            vec![jal(1, 16), addi(2, 2, 16), RET, NOP, RET],
+            &[0x1010],
+        ),
+        (
+            // add a5, a5, a4; jr a5; the cases follow.
+            "the cases of a jump table",
+            vec![0x00e7_87b3, 0x0007_8067, addi(10, 0, 1), RET],
+            &[],
+        ),
+        (
+            // ld a5, 0(a0); jr a5 is a tail call.
+            "past a jump through a loaded address",
+            vec![0x0005_3783, 0x0007_8067, addi(10, 0, 1), RET],
+            &[0x1008],
+        ),
+    ] {
+        assert_eq!(
+            function_starts(&code(&words), 0x1000, Xlen::Rv64),
+            expected,
+            "{name}"
+        );
+    }
 }
 
 #[test]

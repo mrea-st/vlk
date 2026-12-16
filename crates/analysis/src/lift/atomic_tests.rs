@@ -361,57 +361,48 @@ fn wide_compare_exchange_compiles_and_updates_both_halves() {
 }
 
 #[test]
-fn exclusive_retry_loop_becomes_one_atomic_update() {
-    let bytes: Vec<u8> = [
-        0xc85ffc02u32,
-        0x8b010043,
-        0xc804fc03,
-        0x35ffffa4,
-        0xd65f03c0,
-    ]
-    .into_iter()
-    .flat_map(u32::to_le_bytes)
-    .collect();
-    let ir = lifted(Isa::AArch64, &bytes, Expr::reg(3, 64));
-    let printed = check_atomic_result(ir, &[0, 1, 2], 5, 3, 8, "exclusive_loop");
-    assert_eq!(
-        printed.matches("__atomic_fetch_add").count(),
-        1,
-        "{printed}"
-    );
-    assert!(printed.contains("__ATOMIC_ACQ_REL"), "{printed}");
-    compile_run(
-        &format!(
-            "#include <stdint.h>\n{printed}\nint main(void) {{ uint64_t v = 5; return exclusive_loop((uint64_t)&v, 3, 5) != 8 || v != 8; }}\n"
+fn exclusive_retry_loops_become_one_atomic_update() {
+    let mut code = String::from("#include <stdint.h>\n");
+    for (name, words, result) in [
+        (
+            // ldaxr x2, [x0]; add x3, x2, x1; stlxr w4, x3, [x0];
+            // cbnz w4, retry; ret
+            "exclusive_loop",
+            [
+                0xc85f_fc02u32,
+                0x8b01_0043,
+                0xc804_fc03,
+                0x35ff_ffa4,
+                0xd65f_03c0,
+            ],
+            3,
         ),
-        "exclusive",
-    );
-}
-
-#[test]
-fn exclusive_retry_can_test_the_zero_extended_status_register() {
-    let bytes: Vec<u8> = [
-        0xc85ffc02u32, // ldaxr x2, [x0]
-        0x8b010042,    // add x2, x2, x1
-        0xc804fc02,    // stlxr w4, x2, [x0]
-        0xb5ffffa4,    // cbnz x4, retry
-        0xd65f03c0,
-    ]
-    .into_iter()
-    .flat_map(u32::to_le_bytes)
-    .collect();
-    let ir = lifted(Isa::AArch64, &bytes, Expr::reg(2, 64));
-    let printed = check_atomic_result(ir, &[0, 1, 2], 5, 3, 8, "wide_status_loop");
-    assert_eq!(
-        printed.matches("__atomic_fetch_add").count(),
-        1,
-        "{printed}"
-    );
-    assert!(printed.contains("__ATOMIC_ACQ_REL"), "{printed}");
-    compile_run(
-        &format!(
-            "#include <stdint.h>\n{printed}\nint main(void) {{ uint64_t v = 5; return wide_status_loop((uint64_t)&v, 3, 5) != 8 || v != 8; }}\n"
+        (
+            // ldaxr x2, [x0]; add x2, x2, x1; stlxr w4, x2, [x0];
+            // cbnz x4, retry; ret: the status register zero-extended.
+            "wide_status_loop",
+            [
+                0xc85f_fc02,
+                0x8b01_0042,
+                0xc804_fc02,
+                0xb5ff_ffa4,
+                0xd65f_03c0,
+            ],
+            2,
         ),
-        "wide_status_exclusive",
-    );
+    ] {
+        let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let ir = lifted(Isa::AArch64, &bytes, Expr::reg(result, 64));
+        let printed = check_atomic_result(ir, &[0, 1, 2], 5, 3, 8, name);
+        assert_eq!(
+            printed.matches("__atomic_fetch_add").count(),
+            1,
+            "{printed}"
+        );
+        assert!(printed.contains("__ATOMIC_ACQ_REL"), "{printed}");
+        code.push_str(&printed);
+        code.push('\n');
+    }
+    code.push_str("int main(void) { uint64_t v = 5; if (exclusive_loop((uint64_t)&v, 3, 5) != 8 || v != 8) return 1; v = 5; return wide_status_loop((uint64_t)&v, 3, 5) != 8 || v != 8; }\n");
+    compile_run(&code, "exclusive");
 }

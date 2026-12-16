@@ -51,29 +51,48 @@ fn run(ir: &FunctionIr, r3: u32, r4: u32) -> u64 {
 
 #[test]
 fn instructions_decode_to_their_usual_text() {
-    for (word, expected) in [
-        (0x7c63_2214u32, "add 3, 3, 4"),
-        (0x9421_fff0, "stwu 1, -16(1)"),
-        (0x7c08_02a6, "mflr 0"),
-        (0x9001_0014, "stw 0, 20(1)"),
-        (0x4e80_0020, "blr"),
-        (0x4d80_0020, "bclr 12, 0"),
-        (0x4e80_0420, "bctr"),
-        (0x4800_0011, "bl 0x1010"),
-        (0x4182_0008, "bt 2, 0x1008"),
-        (0x4200_fff8, "bdnz 0xff8"),
-        (0x5463_103a, "slwi 3, 3, 2"),
-        (0x7c83_2378, "mr 3, 4"),
-        (0x3860_ffff, "li 3, -1"),
-        (0x3c60_1234, "lis 3, 4660"),
-        (0x7c03_2000, "cmpw 3, 4"),
-        (0x7c63_21d6, "mullw 3, 3, 4"),
-        (0xfc21_102a, "fadd 1, 1, 2"),
-        (0x4400_0002, "sc"),
+    for (word, wide, expected) in [
+        (0x7c63_2214u32, false, "add 3, 3, 4"),
+        (0x9421_fff0, false, "stwu 1, -16(1)"),
+        (0x7c08_02a6, false, "mflr 0"),
+        (0x9001_0014, false, "stw 0, 20(1)"),
+        (0x4e80_0020, false, "blr"),
+        (0x4d80_0020, false, "bclr 12, 0"),
+        (0x4e80_0420, false, "bctr"),
+        (0x4800_0011, false, "bl 0x1010"),
+        (0x4182_0008, false, "bt 2, 0x1008"),
+        (0x4200_fff8, false, "bdnz 0xff8"),
+        (0x5463_103a, false, "slwi 3, 3, 2"),
+        (0x7c83_2378, false, "mr 3, 4"),
+        (0x3860_ffff, false, "li 3, -1"),
+        (0x3c60_1234, false, "lis 3, 4660"),
+        (0x7c03_2000, false, "cmpw 3, 4"),
+        (0x7c63_21d6, false, "mullw 3, 3, 4"),
+        (0xfc21_102a, false, "fadd 1, 1, 2"),
+        (0x4400_0002, false, "sc"),
+        (0xe861_0008, true, "ld 3, 8(1)"),
+        (0xfbe1_fff8, true, "std 31, -8(1)"),
+        (0xf821_ffe1, true, "stdu 1, -32(1)"),
+        (0xe885_0011, true, "ldu 4, 16(5)"),
+        (0xe865_0006, true, "lwa 3, 4(5)"),
+        (0x7863_0020, true, "clrldi 3, 3, 32"),
+        (0x7883_1f24, true, "sldi 3, 4, 3"),
+        (0x7883_1724, true, "rldicr 3, 4, 2, 60"),
+        (0x7883_4408, true, "rldic 3, 4, 8, 16"),
+        (0x7883_000e, true, "rldimi 3, 4, 32, 0"),
+        (0x7c63_fe76, true, "sradi 3, 3, 63"),
+        (0x7c83_07b4, true, "extsw 3, 4"),
+        (0x7c23_2000, true, "cmpd 3, 4"),
+        (0x7c63_21d2, true, "mulld 3, 3, 4"),
+        (0x7c63_23d2, true, "divd 3, 3, 4"),
+        (0x7c63_2392, true, "divdu 3, 3, 4"),
+        (0x7c40_1e99, true, "lxvd2x 34, 0, 3"),
+        (0xf001_0a50, true, "xxswapd 0, 1"),
+        (0xf082_1f1f, true, "xvcmpeqdp. 36, 34, 35"),
     ] {
-        let instruction = decode::decode(word, false).unwrap();
+        let instruction = decode::decode(word, wide).unwrap();
         assert_eq!(
-            text::text(&instruction, 0x1000, false),
+            text::text(&instruction, 0x1000, wide),
             expected,
             "{word:#x}"
         );
@@ -81,38 +100,6 @@ fn instructions_decode_to_their_usual_text() {
     // The word zero is the illegal instruction, as a function's padding.
     let illegal = decode::decode(0, false).unwrap();
     assert_eq!(text::text(&illegal, 0x1000, false), ".long 0x0");
-}
-
-#[test]
-fn doubleword_and_vector_instructions_decode_to_their_usual_text() {
-    for (word, expected) in [
-        (0xe861_0008u32, "ld 3, 8(1)"),
-        (0xfbe1_fff8, "std 31, -8(1)"),
-        (0xf821_ffe1, "stdu 1, -32(1)"),
-        (0xe885_0011, "ldu 4, 16(5)"),
-        (0xe865_0006, "lwa 3, 4(5)"),
-        (0x7863_0020, "clrldi 3, 3, 32"),
-        (0x7883_1f24, "sldi 3, 4, 3"),
-        (0x7883_1724, "rldicr 3, 4, 2, 60"),
-        (0x7883_4408, "rldic 3, 4, 8, 16"),
-        (0x7883_000e, "rldimi 3, 4, 32, 0"),
-        (0x7c63_fe76, "sradi 3, 3, 63"),
-        (0x7c83_07b4, "extsw 3, 4"),
-        (0x7c23_2000, "cmpd 3, 4"),
-        (0x7c63_21d2, "mulld 3, 3, 4"),
-        (0x7c63_23d2, "divd 3, 3, 4"),
-        (0x7c63_2392, "divdu 3, 3, 4"),
-        (0x7c40_1e99, "lxvd2x 34, 0, 3"),
-        (0xf001_0a50, "xxswapd 0, 1"),
-        (0xf082_1f1f, "xvcmpeqdp. 36, 34, 35"),
-    ] {
-        let instruction = decode::decode(word, true).unwrap();
-        assert_eq!(
-            text::text(&instruction, 0x1000, true),
-            expected,
-            "{word:#x}"
-        );
-    }
     // The doubleword instructions are not 32-bit code.
     assert_eq!(decode::decode(0xe861_0008, false), None);
 }
@@ -132,40 +119,14 @@ fn update_forms_that_name_their_base_as_target_or_zero_do_not_decode() {
 
 #[test]
 fn a_division_that_records_overflow_sets_it_for_a_zero_or_negated_least_divisor() {
-    for (divide, signed) in [(0x7c6327d7, true), (0x7c632797, false)] {
-        let quotient = lifted(&[divide, RETURN]);
-        // li 5, 0; mtxer 5; then the division; mfcr 3; rlwinm 3, 3, 4, 31, 31:
-        // the summary overflow bit of cr0.
-        let overflow = lifted(&[
-            0x38a0_0000,
-            0x7ca1_03a6,
-            divide,
-            0x7c60_0026,
-            0x546327fe,
-            RETURN,
-        ]);
-        assert_eq!(run(&quotient, 7, 2) & 0xffff_ffff, 3);
-        assert_eq!(run(&overflow, 7, 2), 0);
-        // A zero divisor leaves the quotient undefined, which the evaluator
-        // does not run past.
-        assert!(
-            overflow.render().contains("eq r4, #0x0"),
-            "{}",
-            overflow.render()
-        );
-        assert_eq!(run(&overflow, 0x8000_0000, 0xffff_ffff), u64::from(signed));
-        assert_eq!(run(&overflow, 0x8000_0001, 0xffff_ffff), 0);
-    }
-}
-
-#[test]
-fn a_doubleword_division_that_records_overflow_sets_it_for_a_negated_least_divisor() {
-    let lifted = |words: &[u32]| {
+    let lifted_as = |isa: Isa, words: &[u32]| {
+        if isa == Isa::PowerPc {
+            return lifted(words);
+        }
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let size = bytes.len() as u64;
-        let program =
-            vlk_program::program::Program::new(Image::from_code(Isa::PowerPc64, 0x1000, bytes));
-        let mut ir = FunctionIr::single_block(Isa::PowerPc64, Vec::new());
+        let program = vlk_program::program::Program::new(Image::from_code(isa, 0x1000, bytes));
+        let mut ir = FunctionIr::single_block(isa, Vec::new());
         ir.blocks = crate::lift::lift(&program, 0x1000, size, &FxHashSet::default()).unwrap();
         ir
     };
@@ -186,24 +147,71 @@ fn a_doubleword_division_that_records_overflow_sets_it_for_a_negated_least_divis
             outcome => panic!("{outcome:?}\n{}", ir.render()),
         }
     };
-    for (divide, signed) in [(0x7c6327d3, true), (0x7c632793, false)] {
-        let quotient = lifted(&[divide, RETURN]);
-        // li 5, 0; mtxer 5; the division; mfcr 3; rlwinm 3, 3, 4, 31, 31.
-        let overflow = lifted(&[
-            0x38a0_0000,
-            0x7ca1_03a6,
-            divide,
-            0x7c60_0026,
-            0x546327fe,
-            RETURN,
-        ]);
-        assert_eq!(run(&quotient, 1 << 40, 2), 1 << 39);
-        assert_eq!(run(&overflow, 7, 2), 0);
-        assert_eq!(run(&overflow, 1 << 63, u64::MAX), u64::from(signed));
-        assert_eq!(run(&overflow, 0x8000_0000, 0xffff_ffff), 0);
+    // The big-endian word and the little-endian doubleword forms of
+    // divwo. 3, 3, 4; divwuo. 3, 3, 4; divdo. 3, 3, 4; divduo. 3, 3, 4,
+    // with a dividend whose quotient by 2 is known, and the least value.
+    for (name, isa, divide, signed, (dividend, quotient), least) in [
+        (
+            "divwo.",
+            Isa::PowerPc,
+            0x7c63_27d7,
+            true,
+            (7, 3),
+            0x8000_0000,
+        ),
+        (
+            "divwuo.",
+            Isa::PowerPc,
+            0x7c63_2797,
+            false,
+            (7, 3),
+            0x8000_0000,
+        ),
+        (
+            "divdo.",
+            Isa::PowerPc64,
+            0x7c63_27d3,
+            true,
+            (1 << 40, 1 << 39),
+            1 << 63,
+        ),
+        (
+            "divduo.",
+            Isa::PowerPc64,
+            0x7c63_2793,
+            false,
+            (1 << 40, 1 << 39),
+            1 << 63,
+        ),
+    ] {
+        let divided = lifted_as(isa, &[divide, RETURN]);
+        // li 5, 0; mtxer 5; the division; mfcr 3; rlwinm 3, 3, 4, 31, 31:
+        // the summary overflow bit of cr0.
+        let overflow = lifted_as(
+            isa,
+            &[
+                0x38a0_0000,
+                0x7ca1_03a6,
+                divide,
+                0x7c60_0026,
+                0x5463_27fe,
+                RETURN,
+            ],
+        );
+        let mask = if isa == Isa::PowerPc {
+            0xffff_ffff
+        } else {
+            u64::MAX
+        };
+        assert_eq!(run(&divided, dividend, 2) & mask, quotient, "{name}");
+        assert_eq!(run(&overflow, 7, 2), 0, "{name}");
+        assert_eq!(run(&overflow, least, mask), u64::from(signed), "{name}");
+        assert_eq!(run(&overflow, least + 1, mask), 0, "{name}");
+        // A zero divisor leaves the quotient undefined, which the evaluator
+        // does not run past; the overflow bit tests for it.
         assert!(
             overflow.render().contains("eq r4, #0x0"),
-            "{}",
+            "{name}\n{}",
             overflow.render()
         );
     }
