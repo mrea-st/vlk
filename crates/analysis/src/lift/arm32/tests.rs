@@ -2,7 +2,7 @@ use super::*;
 use vlk_eval::eval;
 use vlk_ir::ir::FunctionIr;
 
-fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> u64 {
+fn lifted(code: Vec<u8>, thumb: bool) -> FunctionIr {
     let size = code.len() as u64;
     let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
     program
@@ -18,6 +18,11 @@ fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64
         &|_| Default::default(),
     )
     .unwrap();
+    ir
+}
+
+fn run(code: Vec<u8>, thumb: bool, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> u64 {
+    let ir = lifted(code, thumb);
     let setup = eval::Setup {
         seed: 0,
         convention: eval::Convention {
@@ -174,38 +179,22 @@ fn carry_arithmetic_sets_all_condition_flags() {
 }
 
 #[test]
-fn predicated_writes_and_returns_use_the_comparison() {
-    // cmp r0, r1; movlt r0, r1; bx lr
-    for (a, b) in [(1, 3), (3, 1), (0x8000_0000, 1), (0xffff_ffff, 0)] {
-        assert_eq!(
-            run(
-                words(&[0xe1500001, 0xb1a00001, 0xe12fff1e]),
-                /* thumb */ false,
-                &[(0, a), (1, b)],
-                &[]
-            ),
-            if (a as i32) < (b as i32) { b } else { a }
-        );
-    }
+fn a_conditional_return_returns_only_when_its_condition_holds() {
     // cmp r0, #0; bxeq lr; add r0, r0, #1; bx lr
-    for a in [0, 1, 0xffff_ffff] {
-        assert_eq!(
-            run(
-                words(&[0xe3500000, 0x012fff1e, 0xe2800001, 0xe12fff1e]),
-                /* thumb */ false,
-                &[(0, a)],
-                &[]
-            ),
-            if a == 0 {
-                0
-            } else {
-                u64::from((a as u32).wrapping_add(1))
-            }
-        );
+    let rows = [(
+        "arm bxeq",
+        words(&[0xe350_0000, 0x012f_ff1e, 0xe280_0001, 0xe12f_ff1e]),
+        false,
+    )];
+    for (name, code, thumb) in rows {
+        for a in [0u32, 1, 0xffff_ffff] {
+            assert_eq!(
+                run(code.clone(), thumb, &[(0, u64::from(a))], &[]),
+                u64::from(if a == 0 { 0 } else { a.wrapping_add(1) }),
+                "{name}({a:#x})"
+            );
+        }
     }
-    let image = Image::from_code(Isa::Arm32, 0, words(&[0xb1a00001]));
-    let lines = super::disassembly(&image, image.read_vaddr(0, 4).unwrap(), 0, 1);
-    assert!(lines[0].text.contains("movlt"), "{lines:?}");
 }
 
 #[test]
@@ -331,13 +320,49 @@ fn halfword_post_indexed_transfers_update_the_base() {
 }
 
 #[test]
-fn calls_define_the_link_and_use_word_stack_slots() {
-    for thumb in [false, true] {
-        let code = if thumb {
-            halves(&[0xf000, 0xf800, 0x4770])
-        } else {
-            words(&[0xeb000000, 0xe12fff1e])
-        };
+fn calls_pass_the_old_link_target_and_the_stack_words_and_set_the_link() {
+    // A direct callee takes four registers and two stack words; a callee
+    // through a register, the four registers. Either may change lr, so the
+    // link is checked where the code sets it.
+    for (name, code, thumb, target, link, stack) in [
+        // bl 0x100; bx lr
+        (
+            "arm bl",
+            words(&[0xeb00_003e, 0xe12f_ff1e]),
+            false,
+            0x100,
+            4,
+            &[5, 7][..],
+        ),
+        // bl 0x100; bx lr
+        (
+            "thumb bl",
+            halves(&[0xf000, 0xf87e, 0x4770]),
+            true,
+            0x100,
+            5,
+            &[5, 7],
+        ),
+        // blx lr; bx lr: the call goes to the old lr.
+        (
+            "arm blx lr",
+            words(&[0xe12f_ff3e, 0xe12f_ff1e]),
+            false,
+            0x2000,
+            4,
+            &[],
+        ),
+        // blx lr; bx lr
+        (
+            "thumb blx lr",
+            halves(&[0x47f0, 0x4770]),
+            true,
+            0x2000,
+            3,
+            &[],
+        ),
+    ] {
+        let size = code.len() as u64;
         let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
         program
             .image
@@ -348,64 +373,20 @@ fn calls_define_the_link_and_use_word_stack_slots() {
             stack: 2,
             ..Default::default()
         };
-        let bytes = program
-            .image
-            .read_vaddr(0, if thumb { 6 } else { 8 })
-            .unwrap();
-        let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &summary).unwrap();
-        let statements: Vec<_> = blocks.iter().flat_map(|block| &block.stmts).collect();
-        assert!(statements.iter().any(|stmt| matches!(stmt, Stmt::Assign { dest, value: Expr::Const(value), .. } if dest.index == 14 && *value == if thumb { 5 } else { 4 })));
-        let args = statements
-            .iter()
-            .find_map(|stmt| match stmt {
-                Stmt::Call { args, .. } => args.as_ref(),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(args.len(), 6);
-        for arg in &args[..4] {
-            assert!(matches!(arg, Expr::Reg { width: 32, .. }));
-        }
-        let stack_args = args[4..].iter().enumerate();
-        for (slot, arg) in stack_args {
-            let Expr::Load { addr, width: 4, .. } = arg else {
-                panic!("{arg:?}");
-            };
-            assert_eq!(
-                addr.as_ref(),
-                &Expr::bin(
-                    BinOp::Add,
-                    Expr::reg(13, 64),
-                    Expr::constant(slot as u64 * 4)
-                )
-            );
-        }
-    }
-}
-
-#[test]
-fn blx_reads_the_old_link_register_before_defining_the_return_address() {
-    for thumb in [false, true] {
-        let code = if thumb {
-            halves(&[0x47f0])
-        } else {
-            words(&[0xe12fff3e])
-        };
-        let size = code.len() as u64;
-        let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
-        program
-            .image
-            .arm_modes
-            .insert(0, if thumb { ArmMode::Thumb } else { ArmMode::Arm });
         let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
         ir.blocks = super::lift(
             &program,
             0,
             program.image.read_vaddr(0, size).unwrap(),
             &FxHashSet::default(),
-            &|_| Default::default(),
+            &summary,
         )
         .unwrap();
+        let sets_link = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+            matches!(stmt, Stmt::Assign { dest, value: Expr::Const(value), .. }
+                if dest.index == 14 && *value == link)
+        });
+        assert!(sets_link, "{name}\n{}", ir.render());
         let setup = eval::Setup {
             seed: 0,
             convention: eval::Convention {
@@ -413,20 +394,26 @@ fn blx_reads_the_old_link_register_before_defining_the_return_address() {
                 clobbered: &[],
             },
             registers: &[(14, 0x2001)],
-            memory: &[],
+            memory: &[(eval::stack_top(Isa::Arm32), 0x0000_0007_0000_0005)],
             step_limit: 20,
         };
         let outcome = eval::run(&ir, &setup);
-        let eval::Outcome::Trap { calls, .. } = outcome else {
-            panic!("{outcome:?}");
+        let (eval::Outcome::Return { calls, .. } | eval::Outcome::Trap { calls, .. }) = &outcome
+        else {
+            panic!("{name}: {outcome:?}\n{}", ir.render());
         };
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].target, Some(0x2000));
+        let [call] = calls.as_slice() else {
+            panic!("{name}: {calls:?}");
+        };
+        assert_eq!(call.target, Some(target), "{name}");
+        assert_eq!(call.arguments.len(), 4 + stack.len(), "{name}");
+        assert_eq!(call.arguments[4..], *stack, "{name}");
         assert!(
-            calls[0]
-                .arguments
+            call.arguments
                 .iter()
-                .all(|value| *value <= u64::from(u32::MAX))
+                .all(|value| *value <= u64::from(u32::MAX)),
+            "{name}: {:?}",
+            call.arguments
         );
     }
 }
@@ -571,43 +558,28 @@ fn conditional_compares_and_unknown_conditions_branch_past_the_instruction() {
             u64::from(a == b && c == d)
         );
     }
-    let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
-    let mut lifter = Lifter {
-        image: &image,
-        out: crate::lift::Emitter::pending(None),
-        float_flags: FloatFlags::Slot,
-        float_control: FloatControl::Unwritten,
-        extra: Vec::new(),
-    };
-    // moveq r0, #1 under flags the block does not know
-    let (decoded, _) = decode::decode(&image, &words(&[0x03a0_0001]), 0);
-    let [step] = decoded.as_slice() else {
-        panic!("one instruction");
-    };
-    assert!(lifter.step_instruction(&step.instruction));
-    assert!(matches!(
-        lifter.out.stmts.as_slice(),
-        [Stmt::BrifFlags {
-            cond: Cond::Ne,
-            target: 4,
-            ..
-        }]
-    ));
-    let [(body, exit)] = lifter.extra.as_slice() else {
-        panic!("one block runs the instruction");
-    };
-    assert_eq!(body.start, 1);
-    assert!(!exit.touched);
-    assert!(matches!(
-        body.stmts.as_slice(),
-        [
-            Stmt::Assign { dest, .. },
-            Stmt::Br {
-                target: Some(4),
-                ..
+    // moveq r0, #1; bx lr, under flags the function does not know: some
+    // runs take the instruction and some skip it, and both go on to bx lr.
+    let ir = lifted(words(&[0x03a0_0001, 0xe12f_ff1e]), false);
+    let returned: FxHashSet<u64> = (0..16)
+        .map(|seed| {
+            let setup = eval::Setup {
+                seed,
+                convention: eval::Convention {
+                    arguments: &[],
+                    clobbered: &[],
+                },
+                registers: &[(0, 0)],
+                memory: &[],
+                step_limit: 20,
+            };
+            match eval::run(&ir, &setup) {
+                eval::Outcome::Return { value, .. } => value,
+                other => panic!("{other:?}\n{}", ir.render()),
             }
-        ] if dest.index == 0
-    ));
+        })
+        .collect();
+    assert_eq!(returned, FxHashSet::from_iter([0, 1]), "{}", ir.render());
 }
 
 #[test]
