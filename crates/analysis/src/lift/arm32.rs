@@ -367,7 +367,13 @@ impl Lifter<'_> {
         next: u64,
         target: Option<u64>,
     ) -> Option<bool> {
-        if matches!(instruction.opcode, Opcode::BL | Opcode::BLX) {
+        // A `bl` to the next instruction where no function starts only writes
+        // the link register, as a linker resolves a call to an undefined weak
+        // function.
+        let links_only = instruction.opcode == Opcode::BL
+            && target == Some(next)
+            && !self.image.functions.contains_key(&next);
+        if matches!(instruction.opcode, Opcode::BL | Opcode::BLX) && !links_only {
             self.float_flags = FloatFlags::Unknown;
         }
         let [a, b, c, d] = instruction.operands;
@@ -463,6 +469,9 @@ impl Lifter<'_> {
                     at: None,
                 });
                 return Some(true);
+            }
+            Opcode::BL if links_only => {
+                self.assign(14, Expr::constant(next | u64::from(instruction.thumb)));
             }
             Opcode::BL | Opcode::BLX => {
                 if target.is_some_and(|target| unsupported_declaration(self.image, target)) {

@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_loader::loader::Image;
+use vlk_loader::loader::{Image, NameSource};
 
 /// Function starts in stripped 32-bit ARM code: the targets of its direct
 /// calls, the first instruction after a return or trap that is neither
@@ -63,6 +63,12 @@ fn sweep(image: &Image, bytes: &[u8], base: u64) -> (Sweep, bool) {
     let big = image.byte_order() == Some(object::Endianness::Big) && always(true) > always(false);
     let mut sweep = Sweep {
         relocated: image.relocated_branches(),
+        symbols: image
+            .functions
+            .values()
+            .filter(|function| function.sources.contains(&NameSource::Symtab))
+            .filter_map(|function| Some((function.addr, function.addr + function.size?)))
+            .collect(),
         ..Sweep::default()
     };
     if always(big) * 8 >= words.len() * 3 {
@@ -163,6 +169,8 @@ struct Sweep {
     handlers: Vec<u64>,
     /// Where the code after each table branch would resume.
     tables: Vec<u64>,
+    /// The start and end of each function a symbol bounds.
+    symbols: BTreeMap<u64, u64>,
 }
 
 /// How an instruction moves the stack pointer.
@@ -177,6 +185,17 @@ enum Stack {
 }
 
 impl Sweep {
+    /// Whether `address` lies past the start of a function whose symbol
+    /// bounds it: a `bl` there from the instruction before goes on with that
+    /// function's own code, as a linker writes a call to an undefined weak
+    /// function, and calls nothing.
+    fn inside_symbol(&self, address: u64) -> bool {
+        self.symbols
+            .range(..address)
+            .next_back()
+            .is_some_and(|(start, end)| address < *end && *start < address)
+    }
+
     /// A call that a relocation will fix has no target yet.
     fn call(&mut self, pc: u64, size: u64, target: u64) {
         self.returns.push(pc + size);
@@ -531,7 +550,9 @@ fn arm_starts(sweep: &mut Sweep, words: &[[u8; 4]], base: u64, big: bool) {
             // `blx imm` switches to Thumb.
             sweep.call(pc, 4, target | u64::from(word >> 23 & 2) | 1);
         } else if word >> 28 != 0xf && word >> 24 & 0xf == 0xb {
-            sweep.call(pc, 4, target);
+            if target != pc + 4 || !sweep.inside_symbol(pc + 4) {
+                sweep.call(pc, 4, target);
+            }
         } else if word >> 28 != 0xf && word >> 24 & 0xf == 0xa {
             sweep.branch(pc, 4, target, !unconditional);
         } else if word & 0x0f7f_0000 == 0x051f_0000 {
@@ -838,7 +859,10 @@ fn thumb_starts(
             };
             let target = pc.wrapping_add_signed(4 + offset);
             match (link, wide) {
-                (true, true) => sweep.call(pc, 4, target | 1),
+                (true, true) if target != pc + 4 || !sweep.inside_symbol(pc + 4) => {
+                    sweep.call(pc, 4, target | 1);
+                }
+                (true, true) => {}
                 // `blx imm` switches to ARM, from the word-aligned pc.
                 (true, false) => sweep.call(pc, 4, aligned.wrapping_add_signed(offset) & !3),
                 (false, true) => sweep.branch(pc, 4, target, inside),
@@ -1134,5 +1158,35 @@ mod tests {
             .collect();
         let image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
         assert_eq!(direct_transfers(&image, &code, 0x1000), [(0x1002, 0x1000)]);
+    }
+
+    #[test]
+    fn a_link_to_the_next_instruction_calls_only_where_a_function_may_start() {
+        // bl to the next instruction, bl 0x1000, bx lr; in ARM, then Thumb.
+        let arm: Vec<u8> = [0xebff_ffffu32, 0xebff_fffd, 0xe12f_ff1e]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        let thumb: Vec<u8> = [0xf000u16, 0xf800, 0xf7ff, 0xfffc, 0x4770]
+            .iter()
+            .flat_map(|half| half.to_le_bytes())
+            .collect();
+        for code in [arm, thumb] {
+            let mut image = Image::from_code(vlk_base::target::Isa::Arm32, 0x1000, code.clone());
+            // Without a symbol the next instruction may start the function
+            // called; inside one it goes on with the caller's code.
+            assert_eq!(
+                direct_transfers(&image, &code, 0x1000),
+                [(0x1000, 0x1004), (0x1004, 0x1000)]
+            );
+            vlk_loader::loader::upsert(
+                &mut image.functions,
+                0x1000,
+                Some("caller".to_owned()),
+                Some(code.len() as u64),
+                NameSource::Symtab,
+            );
+            assert_eq!(direct_transfers(&image, &code, 0x1000), [(0x1004, 0x1000)]);
+        }
     }
 }

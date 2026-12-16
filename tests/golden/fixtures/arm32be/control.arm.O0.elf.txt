@@ -8,8 +8,6 @@
 0x2047c 204 find_pair symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-
-uint64_t sub_20218();
 /* end vlk prelude */
 
 == 0x20114 matrix_trace
@@ -37,14 +35,11 @@ int matrix_trace(int *m, int n) {
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x201cc */
 int cleanup_on_error(int a, int b, int *out) {
-    uint32_t local_0; /* [sp-14] */
     uint32_t result; /* [sp-18] */
 
-    local_0 = (uintptr_t)out;
     result = 0xffffffff;
     if (a >= 0 && b != 0) {
-        int32_t v3 = (uint32_t)(sub_20218((uint32_t)a, (uint32_t)b));
-        *(uint32_t *)(local_0) = v3;
+        *(uint32_t *)((uint32_t)(uintptr_t)out) = a;
         result = 0;
     }
     return result;

@@ -5,201 +5,95 @@
 0x201f8 16 widen symtab,dwarf,unwind
 0x20208 50 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdbool.h>
 #include <stdint.h>
 
 struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-
-uint64_t sub_20156();
-uint64_t sub_2015e();
-uint64_t sub_20168();
-uint64_t sub_20170();
-uint64_t sub_20190();
-uint64_t sub_2019e();
-uint64_t sub_201ac();
-uint64_t sub_201b6();
-uint64_t sub_201c2();
-uint64_t sub_201e2();
-uint64_t sub_201e8();
-uint64_t sub_201ee();
-uint64_t sub_201f6();
-uint64_t sub_201fe();
-uint64_t sub_20206();
-uint64_t sub_20218();
-uint64_t sub_2022c();
 /* end vlk prelude */
 
 == 0x20104 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20104 */
 double average(double *values, int n) {
-    uint64_t call_values[2];
-    uint64_t v2;
-    uintptr_t v3;
-    uint32_t v5;
-    int32_t v6;
-    int32_t v7;
-    uintptr_t v9;
-    uintptr_t v29;
-    int32_t v47;
-    int32_t v48;
-    uint32_t local_0; /* [sp-28] */
+    uintptr_t v2;
+    uint32_t v4;
+    uintptr_t v10;
+    uintptr_t v22;
 
     if (n >= 1) {
-        v3 = (uint32_t)(uintptr_t)values;
-        int32_t v4 = n & 0x3;
+        v2 = (uint32_t)(uintptr_t)values;
+        int32_t v3 = n & 0x3;
         if ((uint32_t)n < 4) {
-            v5 = 0;
-            v47 = 0;
-            v48 = 0;
+            v4 = 0;
         } else {
-            int32_t v8 = n & 0x7ffffffc;
-            v9 = (v3 - 32) & 0xffffffff;
-            v5 = 0;
-            v47 = 0;
-            v48 = 0;
-            local_0 = v3;
-            for (;;) {
-                int32_t v10 = *(uint32_t *)((v9 + 32) & 0xffffffff);
-                v9 = (v9 + 32) & 0xffffffff;
-                struct S1 *v11 = (struct S1 *)((v9 + 4) & 0xffffffff);
-                int32_t v12 = v11->f_0;
-                int32_t v13 = v11->f_4;
-                int32_t v14 = v11->f_8;
-                int32_t v15 = v11->f_c;
-                int32_t v49 = (uint32_t)(sub_20156((uint32_t)v47, (uint32_t)v48, (uint32_t)v10, (uint32_t)v12));
-                int32_t v50 = (uint32_t)(v2); /* also returned by the call */
-                int32_t v51 = (uint32_t)(sub_2015e((uint32_t)v49, (uint32_t)v50, (uint32_t)v13, (uint32_t)v14));
-                int32_t v52 = (uint32_t)(v2); /* also returned by the call */
-                int32_t v53 = (uint32_t)(sub_20168((uint32_t)v51, (uint32_t)v52, (uint32_t)v15, *(uint32_t *)((v9 + 20) & 0xffffffff)));
-                int32_t v54 = (uint32_t)(v2); /* also returned by the call */
-                v47 = (uint32_t)(sub_20170((uint32_t)v53, (uint32_t)v54, *(uint32_t *)((v9 + 24) & 0xffffffff), *(uint32_t *)(((v9 + 24) & 0xffffffff) + 0x4)));
-                v48 = (uint32_t)(v2); /* also returned by the call */
-                v5 += 4;
-                if (v8 == v5) {
-                    break;
-                }
+            int32_t v9 = n & 0x7ffffffc;
+            v10 = (v2 - 32) & 0xffffffff;
+            v4 = 0;
+            while (true) {
+                int32_t v13 = *(uint32_t *)((v10 + 32) & 0xffffffff);
+                v10 = (v10 + 32) & 0xffffffff;
+                struct S1 *v14 = (struct S1 *)((v10 + 4) & 0xffffffff);
+                int32_t v15 = v14->f_0;
+                int32_t v16 = v14->f_8;
+                int32_t v30 = v14->f_4;
+                int32_t v31 = *(uint32_t *)((v10 + 20) & 0xffffffff);
+                int32_t v32 = v14->f_c;
+                int32_t v33 = *(uint32_t *)((v10 + 24) & 0xffffffff);
+                int32_t v34 = *(uint32_t *)(((v10 + 24) & 0xffffffff) + 0x4);
+                v4 += 4;
+                if (v9 == v4) break;
             }
-            v3 = local_0;
-            if (v4 == 0) {
-                int32_t v39 = (uint32_t)(sub_201b6((uint32_t)n));
-                int32_t v40 = (uint32_t)(v2); /* also returned by the call */
-                uint32_t v55 = (uint32_t)(sub_201c2((uint32_t)v47, (uint32_t)v48, (uint32_t)v39, (uint32_t)v40));
-                int32_t v56 = (uint32_t)(v2); /* also returned by the call */
-                return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : (uint32_t)v56) | (uint64_t)(n <= 0 ? 0x0 : v55) << 32 }).value;
+            v2 = v2;
+            if (v3 == 0) {
+                return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
             }
         }
-        v29 = (v3 + (v5 << 3)) & 0xffffffff;
-        v6 = (uint32_t)(sub_20190((uint32_t)v47, (uint32_t)v48, *(uint32_t *)((v3 + (v5 << 3)) & 0xffffffff), *(uint32_t *)((v29 + 4) & 0xffffffff)));
-        v7 = (uint32_t)(v2); /* also returned by the call */
-        if (v4 != 1) {
-            {
-                call_values[0] = sub_2019e((uint32_t)v6, (uint32_t)v7, *(uint32_t *)((v29 + 8) & 0xffffffff), *(uint32_t *)(((v29 + 8) & 0xffffffff) + 0x4));
-                call_values[1] = v2; /* also returned by the call */
-                v6 = (uint32_t)(call_values[0]);
-                v7 = (uint32_t)(call_values[1]);
+        v22 = (v2 + (v4 << 3)) & 0xffffffff;
+        int32_t v35 = *(uint32_t *)((v2 + (v4 << 3)) & 0xffffffff);
+        int32_t v36 = *(uint32_t *)((v22 + 4) & 0xffffffff);
+        if (v3 != 1) {
+            int32_t v37 = *(uint32_t *)((v22 + 8) & 0xffffffff);
+            int32_t v38 = *(uint32_t *)(((v22 + 8) & 0xffffffff) + 0x4);
+            if (v3 != 2) {
+                int32_t v39 = *(uint32_t *)((v22 + 16) & 0xffffffff);
+                int32_t v40 = *(uint32_t *)(((v22 + 16) & 0xffffffff) + 0x4);
+                return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
             }
-            if (v4 != 2) {
-                {
-                    call_values[0] = sub_201ac((uint32_t)v6, (uint32_t)v7, *(uint32_t *)((v29 + 16) & 0xffffffff), *(uint32_t *)(((v29 + 16) & 0xffffffff) + 0x4));
-                    call_values[1] = v2; /* also returned by the call */
-                    v6 = (uint32_t)(call_values[0]);
-                    v7 = (uint32_t)(call_values[1]);
-                }
-            }
+            return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
         }
-    } else {
-        v6 = 0;
-        v7 = 0;
+        return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
     }
-    int32_t v57 = (uint32_t)(sub_201b6((uint32_t)n));
-    int32_t v58 = (uint32_t)(v2); /* also returned by the call */
-    uint32_t v59 = (uint32_t)(sub_201c2((uint32_t)v6, (uint32_t)v7, (uint32_t)v57, (uint32_t)v58));
-    int32_t v60 = (uint32_t)(v2); /* also returned by the call */
-    return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : (uint32_t)v60) | (uint64_t)(n <= 0 ? 0x0 : v59) << 32 }).value;
+    return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
 }
 
 == 0x201d4 lerp
 -- decompile
 /* vlk pseudo-C: lerp @ 0x201d4 */
 float lerp(float a, float b, float t) {
-    int32_t v1 = ((union { float value; uint32_t bits; }){ .value = a }).bits;
-    int32_t v2 = ((union { float value; uint32_t bits; }){ .value = b }).bits;
-    int32_t v4 = ((union { float value; uint32_t bits; }){ .value = t }).bits;
-    int32_t v11 = (uint32_t)(sub_201e8((uint32_t)sub_201e2((uint32_t)v2, (uint32_t)v1), (uint32_t)v4));
-    float v12 = ((union { uint32_t bits; float value; }){ .bits = (uint32_t)(sub_201ee((uint32_t)v11, (uint32_t)v1)) }).value;
-    return v12;
+    return b;
 }
 
 == 0x201f0 truncate_to_int
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201f0 */
 int truncate_to_int(double x) {
-    uint64_t v2;
-    uint64_t v3;
-    uint64_t v4;
-    uint32_t v5;
-    uint32_t local_0; /* [sp-8] */
-    uint32_t local_1; /* [sp-4] */
-
-    v3 = ((union { double value; uint64_t bits; }){ .value = x }).bits & 0xffffffff;
-    v2 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
-    local_0 = v4;
-    local_1 = v5;
-    return sub_201f6();
+    int32_t v1 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
+    return v1;
 }
 
 == 0x201f8 widen
 -- decompile
 /* vlk pseudo-C: widen @ 0x201f8 */
 double widen(float x) {
-    uint64_t v3;
-    uint64_t v6;
-    uint32_t v4;
-    uint32_t local_0; /* [sp-8] */
-    uint32_t local_1; /* [sp-4] */
+    uint64_t v1;
 
-    local_0 = v3;
-    local_1 = v4;
-    int32_t v1 = (uint32_t)(sub_201fe());
-    int32_t v2 = (uint32_t)(v6); /* also returned by the call */
-    uint32_t v7 = (uint32_t)(sub_20206((uint32_t)v1, (uint32_t)v2, (uint32_t)v1, (uint32_t)v2));
-    int32_t v8 = (uint32_t)(v6); /* also returned by the call */
-    return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v8 | (uint64_t)v7 << 32 }).value;
+    return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v1 | (uint64_t)((union { float value; uint32_t bits; }){ .value = x }).bits << 32 }).value;
 }
 
 == 0x20208 compare_doubles
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x20208 */
 int compare_doubles(double a, double b) {
-    uint64_t v4;
-    uint64_t v6;
-    uint64_t v9;
-    uint64_t v10;
-    uint64_t v11;
-    uint64_t v12;
-    uint64_t v14;
-    uint32_t v15;
-    uint32_t local_0; /* [sp-18] */
-    uint32_t local_1; /* [sp-14] */
-    uint32_t local_2; /* [sp-10] */
-    uint32_t local_3; /* [sp-c] */
-    uint32_t local_4; /* [sp-8] */
-    uint32_t local_5; /* [sp-4] */
-
-    v6 = ((union { double value; uint64_t bits; }){ .value = a }).bits & 0xffffffff;
-    v4 = ((union { double value; uint64_t bits; }){ .value = a }).bits >> 32;
-    uint32_t v8 = ((union { double value; uint64_t bits; }){ .value = b }).bits;
-    uint32_t v7 = ((union { double value; uint64_t bits; }){ .value = b }).bits >> 32;
-    local_0 = v9;
-    local_1 = v10;
-    local_2 = v11;
-    local_3 = v12;
-    local_4 = v14;
-    local_5 = v15;
-    int32_t v1 = v8;
-    int32_t v2 = v7;
-    int32_t v3 = v6;
-    int32_t v5 = (uint32_t)(sub_20218());
-    int32_t v13 = (uint32_t)(sub_2022c((uint32_t)v4, (uint32_t)v3, (uint32_t)v2, (uint32_t)v1));
-    return (v13 != 0 ? 0xffffffff : (v5 != 0 ? 1 : v5));
+    int32_t v1 = ((union { double value; uint64_t bits; }){ .value = a }).bits >> 32;
+    return (v1 != 0 ? 0xffffffff : v1);
 }

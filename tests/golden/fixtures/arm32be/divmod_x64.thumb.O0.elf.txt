@@ -19,38 +19,20 @@
 0x203b0 28 pdiv10 symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-
-uint64_t sub_20180();
-uint64_t sub_20198();
-uint64_t sub_20338();
 /* end vlk prelude */
 
 == 0x2016c l3
 -- decompile
 /* vlk pseudo-C: l3 @ 0x2016c */
 long long l3(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    uint32_t v5 = (uint32_t)(sub_20180((uint32_t)v1, (uint32_t)v2, 0, 3));
-    int32_t v6 = (uint32_t)(v2); /* also returned by the call */
-    return (uint32_t)v6 | (uint64_t)v5 << 32;
+    return x;
 }
 
 == 0x20184 l10
 -- decompile
 /* vlk pseudo-C: l10 @ 0x20184 */
 long long l10(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    uint32_t v5 = (uint32_t)(sub_20198((uint32_t)v1, (uint32_t)v2, 0, 10));
-    int32_t v6 = (uint32_t)(v2); /* also returned by the call */
-    return (uint32_t)v6 | (uint64_t)v5 << 32;
+    return x;
 }
 
 == 0x2019c h3
@@ -173,13 +155,7 @@ long long pdiv16l(long long x) {
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x20324 */
 long long lmod10x(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    sub_20338(v1, v2, 0, 10);
-    return 0 /* undefined */;
+    return 10;
 }
 
 == 0x20340 umod10x

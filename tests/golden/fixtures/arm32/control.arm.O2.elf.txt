@@ -40,7 +40,6 @@ static inline uint64_t vlk_max_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-uint64_t sub_20190();
 /* end vlk prelude */
 
 == 0x20118 matrix_trace
@@ -93,7 +92,7 @@ int cleanup_on_error(int a, int b, int *out) {
     int32_t v3 = -1;
     if (a >= 0) {
         if (b != 0) {
-            *(uint32_t *)(v1) = sub_20190((uint32_t)a);
+            *(uint32_t *)(v1) = a;
             return 0;
         }
         return -1;

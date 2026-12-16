@@ -6,125 +6,74 @@
 0x201d4 64 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-
-uint64_t sub_20136();
-uint64_t sub_2015a();
-uint64_t sub_20166();
-uint64_t sub_20194();
-uint64_t sub_2019a();
-uint64_t sub_201a0();
-uint64_t sub_201b4();
-uint64_t sub_201c4();
-uint64_t sub_201d0();
-uint64_t sub_201ec();
-uint64_t sub_20204();
 /* end vlk prelude */
 
 == 0x20104 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20104 */
 double average(double *values, int n) {
-    uint64_t v4;
-    uintptr_t v2;
+    uintptr_t v1;
     uint32_t local_0; /* [sp-c] */
     uint32_t local_1; /* [sp-14] */
     uint32_t local_2; /* [sp-18] */
     int32_t i; /* [sp-1c] */
     uint32_t local_4; /* [sp-2c] */
-    uint32_t local_5; /* [sp-28] */
-    uint32_t local_6; /* [sp-24] */
-    uint32_t local_7; /* [sp-20] */
+    uint32_t local_5; /* [sp-24] */
+    uint32_t local_6; /* [sp-20] */
 
     local_0 = (uintptr_t)values;
     local_1 = 0;
     local_2 = 0;
     for (i = 0; i < n; i++) {
-        v2 = local_0;
-        uint32_t v3 = i;
-        int32_t v9 = (uint32_t)(sub_20136(local_2, local_1, *(uint32_t *)((v2 + (v3 << 3)) & 0xffffffff), *(uint32_t *)((v2 + (v3 << 3) + 4) & 0xffffffff)));
-        int32_t v10 = (uint32_t)(v4); /* also returned by the call */
-        local_1 = v10;
-        local_2 = v9;
+        v1 = local_0;
+        uint32_t v2 = i;
+        int32_t v4 = *(uint32_t *)((v1 + (v2 << 3)) & 0xffffffff);
+        int32_t v5 = *(uint32_t *)((v1 + (v2 << 3) + 4) & 0xffffffff);
+        local_1 = local_1;
+        local_2 = local_2;
     }
     if (n >= 1) {
         local_4 = local_2;
-        local_5 = local_1;
-        int32_t v20 = (uint32_t)(sub_2015a((uint32_t)n));
-        int32_t v21 = (uint32_t)(v4); /* also returned by the call */
-        int32_t v22 = (uint32_t)(sub_20166(local_4, local_5, (uint32_t)v20, (uint32_t)v21));
-        int32_t v23 = (uint32_t)(v4); /* also returned by the call */
-        local_6 = v22;
-        local_7 = v23;
-        return ((union { uint64_t bits; double value; }){ .bits = local_7 | (uint64_t)local_6 << 32 }).value;
+        local_5 = local_4;
+        local_6 = local_1;
+        return ((union { uint64_t bits; double value; }){ .bits = local_6 | (uint64_t)local_5 << 32 }).value;
     }
+    local_5 = 0;
     local_6 = 0;
-    local_7 = 0;
-    return ((union { uint64_t bits; double value; }){ .bits = local_7 | (uint64_t)local_6 << 32 }).value;
+    return ((union { uint64_t bits; double value; }){ .bits = local_6 | (uint64_t)local_5 << 32 }).value;
 }
 
 == 0x20180 lerp
 -- decompile
 /* vlk pseudo-C: lerp @ 0x20180 */
 float lerp(float a, float b, float t) {
-    float local_0; /* [sp-14] */
-    float local_1; /* [sp-18] */
-
-    local_0 = t;
-    local_1 = a;
-    int32_t v3 = (uint32_t)(sub_20194(((union { float value; uint32_t bits; }){ .value = b }).bits));
-    int32_t v8 = (uint32_t)(sub_2019a((uint32_t)v3, *(uint32_t *)&local_0));
-    float v9 = ((union { uint32_t bits; float value; }){ .bits = (uint32_t)(sub_201a0((uint32_t)v8, *(uint32_t *)&local_1)) }).value;
-    return v9;
+    return b;
 }
 
 == 0x201a4 truncate_to_int
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201a4 */
 int truncate_to_int(double x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = ((union { double value; uint64_t bits; }){ .value = x }).bits & 0xffffffff;
-    v1 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
-    return sub_201b4((uint32_t)v1, v2);
+    int32_t v1 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
+    return v1;
 }
 
 == 0x201b8 widen
 -- decompile
 /* vlk pseudo-C: widen @ 0x201b8 */
 double widen(float x) {
-    uint64_t v4;
+    uint64_t v1;
 
-    int32_t v2 = (uint32_t)(sub_201c4(((union { float value; uint32_t bits; }){ .value = x }).bits));
-    int32_t v3 = (uint32_t)(v4); /* also returned by the call */
-    uint32_t v10 = (uint32_t)(sub_201d0((uint32_t)v2, (uint32_t)v3));
-    int32_t v11 = (uint32_t)(v4); /* also returned by the call */
-    return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v11 | (uint64_t)v10 << 32 }).value;
+    return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v1 | (uint64_t)((union { float value; uint32_t bits; }){ .value = x }).bits << 32 }).value;
 }
 
 == 0x201d4 compare_doubles
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x201d4 */
 int compare_doubles(double a, double b) {
-    uint64_t v1;
-    uint64_t v2;
-    uint32_t local_0; /* [sp-c] */
-    uint32_t local_1; /* [sp-10] */
-    uint32_t local_2; /* [sp-14] */
-    uint32_t local_3; /* [sp-18] */
-
-    v2 = ((union { double value; uint64_t bits; }){ .value = a }).bits & 0xffffffff;
-    v1 = ((union { double value; uint64_t bits; }){ .value = a }).bits >> 32;
-    int32_t v11 = ((union { double value; uint64_t bits; }){ .value = b }).bits;
-    int32_t v12 = ((union { double value; uint64_t bits; }){ .value = b }).bits >> 32;
-    local_0 = v2;
-    local_1 = v1;
-    local_2 = v11;
-    local_3 = v12;
-    int32_t v5 = (uint32_t)(sub_201ec((uint32_t)v1, v2, (uint32_t)v12, (uint32_t)v11));
-    if (v5 == 0) {
-        int32_t v13 = (uint32_t)(sub_20204(local_1, local_0, local_3, local_2));
-        return (v13 != 0 ? 1 : v13);
+    int32_t v3 = ((union { double value; uint64_t bits; }){ .value = a }).bits >> 32;
+    if (v3 == 0) {
+        return 0;
     }
     return -1;
 }

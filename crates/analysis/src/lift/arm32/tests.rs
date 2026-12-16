@@ -717,6 +717,55 @@ fn a_load_into_the_pc_jumps_through_the_loaded_word() {
 }
 
 #[test]
+fn a_link_to_the_next_instruction_only_sets_the_link_register() {
+    // bl to the next instruction; mov r0, lr; bx lr.
+    for (code, thumb, link) in [
+        (words(&[0xebff_ffff, 0xe1a0_000e, 0xe12f_ff1e]), false, 4),
+        (halves(&[0xf000, 0xf800, 0x4670, 0x4770]), true, 5),
+    ] {
+        let ir = lifted(code.clone(), thumb);
+        assert!(
+            !ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| matches!(stmt, Stmt::Call { .. })),
+            "{}",
+            ir.render()
+        );
+        assert_eq!(run(code, thumb, &[], &[]), link);
+    }
+    // Where a function starts at the next instruction, the `bl` calls it.
+    let code = words(&[0xebff_ffff, 0xe12f_ff1e]);
+    let mut program = vlk_program::program::Program::new(Image::from_code(Isa::Arm32, 0, code));
+    program.image.arm_modes.insert(0, ArmMode::Arm);
+    vlk_loader::loader::upsert(
+        &mut program.image.functions,
+        4,
+        Some("next".to_owned()),
+        Some(4),
+        vlk_loader::loader::NameSource::Symtab,
+    );
+    let bytes = program.image.read_vaddr(0, 4).unwrap();
+    let blocks = super::lift(&program, 0, bytes, &FxHashSet::default(), &|_| {
+        Default::default()
+    })
+    .unwrap();
+    assert!(
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(
+                stmt,
+                Stmt::Call {
+                    target: Some(4),
+                    ..
+                }
+            )),
+        "{blocks:?}"
+    );
+}
+
+#[test]
 fn mapping_symbols_skip_data_and_switch_instruction_sets() {
     let mut image = Image::from_code(Isa::Arm32, 0, words(&[0xea000000, 0xffff_ffff, 0x47702007]));
     image

@@ -11,8 +11,6 @@
 #include <stdint.h>
 
 extern int grid[]; /* address: 0x3038c */
-
-uint64_t sub_20304();
 /* end vlk prelude */
 
 == 0x2013c copy_bytes
@@ -78,7 +76,7 @@ void grid_set(int row, int col, int value) {
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x202dc */
 int32_t pointer_distance(int *begin, int *end) {
-    return sub_20304((uint32_t)(uintptr_t)end - (uint32_t)(uintptr_t)begin, 4);
+    return (uint32_t)(uintptr_t)end - (uint32_t)(uintptr_t)begin;
 }
 
 == 0x2030c read_volatile

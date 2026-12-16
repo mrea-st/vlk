@@ -26,38 +26,27 @@
 0x20684 48 ldiv10 symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-
-uint64_t sub_201c0();
-uint64_t sub_201e4();
-uint64_t sub_20208();
-uint64_t sub_202f8();
-uint64_t sub_2031c();
-uint64_t sub_20340();
-uint64_t sub_20480();
-uint64_t sub_20644();
-uint64_t sub_2067c();
-uint64_t sub_206ac();
 /* end vlk prelude */
 
 == 0x201a4 udiv3
 -- decompile
 /* vlk pseudo-C: udiv3 @ 0x201a4 */
 unsigned int udiv3(unsigned int x) {
-    return sub_201c0(x, 3);
+    return x;
 }
 
 == 0x201c8 udiv10
 -- decompile
 /* vlk pseudo-C: udiv10 @ 0x201c8 */
 unsigned int udiv10(unsigned int x) {
-    return sub_201e4(x, 10);
+    return x;
 }
 
 == 0x201ec udiv64
 -- decompile
 /* vlk pseudo-C: udiv64 @ 0x201ec */
 unsigned int udiv64(unsigned int x) {
-    return sub_20208(x, 64);
+    return x;
 }
 
 == 0x20210 hdiv3
@@ -97,21 +86,21 @@ unsigned long long hdiv10(unsigned long long x) {
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x202dc */
 int sdiv3(int x) {
-    return sub_202f8((uint32_t)x, 3);
+    return x;
 }
 
 == 0x20300 sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x20300 */
 int sdiv10(int x) {
-    return sub_2031c((uint32_t)x, 10);
+    return x;
 }
 
 == 0x20324 sdiv16
 -- decompile
 /* vlk pseudo-C: sdiv16 @ 0x20324 */
 int sdiv16(int x) {
-    return sub_20340((uint32_t)x, 16);
+    return x;
 }
 
 == 0x20348 ldiv16
@@ -161,13 +150,7 @@ int smod10(int x) {
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x20458 */
 long long lmod10(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    sub_20480(v1, v2, 0, 10);
-    return 0 /* undefined */;
+    return 10;
 }
 
 == 0x20490 umod10b
@@ -244,39 +227,19 @@ int32_t lnegate(int32_t x) {
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x2061c */
 long long lmod3(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    sub_20644(v1, v2, 0, 3);
-    return 0 /* undefined */;
+    return 3;
 }
 
 == 0x20654 ldiv3
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x20654 */
 long long ldiv3(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    uint32_t v5 = (uint32_t)(sub_2067c((uint32_t)v1, (uint32_t)v2, 0, 3));
-    int32_t v6 = (uint32_t)(v2); /* also returned by the call */
-    return (uint32_t)v6 | (uint64_t)v5 << 32;
+    return x;
 }
 
 == 0x20684 ldiv10
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x20684 */
 long long ldiv10(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v2 = x & 0xffffffff;
-    v1 = (uint64_t)x >> 32;
-    uint32_t v5 = (uint32_t)(sub_206ac((uint32_t)v1, (uint32_t)v2, 0, 10));
-    int32_t v6 = (uint32_t)(v2); /* also returned by the call */
-    return (uint32_t)v6 | (uint64_t)v5 << 32;
+    return x;
 }

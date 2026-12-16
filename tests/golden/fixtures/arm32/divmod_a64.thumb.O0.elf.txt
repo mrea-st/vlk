@@ -26,11 +26,6 @@
 0x20470 24 ldiv10 symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-
-uint64_t sub_20378();
-uint64_t sub_20450();
-uint64_t sub_2046c();
-uint64_t sub_20484();
 /* end vlk prelude */
 
 == 0x201a4 udiv3
@@ -157,13 +152,7 @@ int smod10(int x) {
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x20364 */
 long long lmod10(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v1 = x & 0xffffffff;
-    v2 = (uint64_t)x >> 32;
-    sub_20378(v1, v2, 10, 0);
-    return 0 /* undefined */;
+    return 10;
 }
 
 == 0x20380 umod10b
@@ -239,39 +228,19 @@ int32_t lnegate(int32_t x) {
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x2043c */
 long long lmod3(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v1 = x & 0xffffffff;
-    v2 = (uint64_t)x >> 32;
-    sub_20450(v1, v2, 3, 0);
-    return 0 /* undefined */;
+    return 3;
 }
 
 == 0x20458 ldiv3
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x20458 */
 long long ldiv3(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v1 = x & 0xffffffff;
-    v2 = (uint64_t)x >> 32;
-    int32_t v5 = (uint32_t)(sub_2046c((uint32_t)v1, (uint32_t)v2, 3, 0));
-    uint32_t v6 = (uint32_t)(v2); /* also returned by the call */
-    return (uint32_t)v5 | (uint64_t)v6 << 32;
+    return x;
 }
 
 == 0x20470 ldiv10
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x20470 */
 long long ldiv10(long long x) {
-    uint64_t v1;
-    uint64_t v2;
-
-    v1 = x & 0xffffffff;
-    v2 = (uint64_t)x >> 32;
-    int32_t v5 = (uint32_t)(sub_20484((uint32_t)v1, (uint32_t)v2, 10, 0));
-    uint32_t v6 = (uint32_t)(v2); /* also returned by the call */
-    return (uint32_t)v5 | (uint64_t)v6 << 32;
+    return x;
 }

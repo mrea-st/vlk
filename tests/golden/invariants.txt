@@ -1,27 +1,7 @@
-arm32/divmod_a64.arm.O0.elf 0x20458 lmod10: prints an undefined value
-arm32/divmod_a64.arm.O0.elf 0x2061c lmod3: prints an undefined value
-arm32/divmod_a64.arm.O2.elf 0x20334 lmod10: prints an undefined value
-arm32/divmod_a64.arm.O2.elf 0x203f0 lmod3: prints an undefined value
-arm32/divmod_a64.thumb.O0.elf 0x20364 lmod10: prints an undefined value
-arm32/divmod_a64.thumb.O0.elf 0x2043c lmod3: prints an undefined value
-arm32/divmod_a64.thumb.O2.elf 0x202f0 lmod10: prints an undefined value
-arm32/divmod_a64.thumb.O2.elf 0x20374 lmod3: prints an undefined value
-arm32/divmod_x64.arm.O0.elf 0x20448 lmod10x: prints an undefined value
-arm32/divmod_x64.arm.O2.elf 0x202f4 lmod10x: prints an undefined value
-arm32/divmod_x64.thumb.O0.elf 0x20324 lmod10x: prints an undefined value
-arm32/divmod_x64.thumb.O2.elf 0x202a0 lmod10x: prints an undefined value
-arm32be/divmod_a64.arm.O0.elf 0x20458 lmod10: prints an undefined value
-arm32be/divmod_a64.arm.O0.elf 0x2061c lmod3: prints an undefined value
-arm32be/divmod_a64.arm.O2.elf 0x20334 lmod10: prints an undefined value
-arm32be/divmod_a64.arm.O2.elf 0x203f0 lmod3: prints an undefined value
-arm32be/divmod_a64.thumb.O0.elf 0x20364 lmod10: prints an undefined value
-arm32be/divmod_a64.thumb.O0.elf 0x2043c lmod3: prints an undefined value
-arm32be/divmod_a64.thumb.O2.elf 0x202f0 lmod10: prints an undefined value
-arm32be/divmod_a64.thumb.O2.elf 0x20374 lmod3: prints an undefined value
-arm32be/divmod_x64.arm.O0.elf 0x20448 lmod10x: prints an undefined value
-arm32be/divmod_x64.arm.O2.elf 0x202f4 lmod10x: prints an undefined value
-arm32be/divmod_x64.thumb.O0.elf 0x20324 lmod10x: prints an undefined value
-arm32be/divmod_x64.thumb.O2.elf 0x202a0 lmod10x: prints an undefined value
+arm32/float.thumb.O0.elf 0x201b8 widen: reads r1 without assigning it
+arm32/float.thumb.O2.elf 0x201f8 widen: reads r1 without assigning it
+arm32be/float.thumb.O0.elf 0x201b8 widen: reads r1 without assigning it
+arm32be/float.thumb.O2.elf 0x201f8 widen: reads r1 without assigning it
 compilers/rust_probe.rust1.66 0x6060 core::slice::sort::break_patterns: reads rcx without assigning it
 compilers/rust_probe.rust1.75 0x6190 core::slice::sort::break_patterns: reads rcx without assigning it
 seh.O0.dll 0x1800010a0 seh_finally: prints an undefined value
