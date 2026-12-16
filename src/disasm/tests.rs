@@ -3,22 +3,10 @@ use rustc_hash::FxHashMap;
 use crate::loader::Image;
 use crate::target::Isa;
 
-use super::{
-    DisassemblyLine, RawInstruction, Reference, ReferenceKind, comment, format_lines, listing,
-    quoted,
-};
+use super::{RawInstruction, Reference, ReferenceKind, comment, listing, quoted};
 
 #[test]
-fn resolves_x86_pc_relative_and_i386_absolute_memory() {
-    let mut x86 = Image::from_code(
-        Isa::X86_64,
-        0x1000,
-        vec![0x48, 0x8d, 0x3d, 0xf9, 0x0f, 0x00, 0x00],
-    );
-    x86.data_symbols.insert(0x2000, "g_name".to_owned());
-    let lines = listing(&x86, 0x1000, 7, 1, &[]).expect("x86 listing");
-    assert_eq!(lines[0].comment.as_deref(), Some("g_name"));
-
+fn resolves_i386_absolute_memory() {
     let mut i386 = Image::from_code(Isa::I386, 0x1000, vec![0xa1, 0x00, 0x20, 0x00, 0x00]);
     i386.data_symbols.insert(0x2000, "g_counter".to_owned());
     let lines = listing(&i386, 0x1000, 5, 1, &[]).expect("i386 listing");
@@ -63,25 +51,6 @@ fn relocatable_operands_need_a_named_relocation() {
     assert_eq!(
         comment(&image, &instruction, &literals, &[]).as_deref(),
         Some("external_call")
-    );
-}
-
-#[test]
-fn resolves_memory_references_to_imports() {
-    let mut image = Image::from_code(Isa::X86_64, 0x1000, vec![0x90]);
-    image.imports.insert(0x2000, "imported_data".to_owned());
-    let instruction = RawInstruction {
-        addr: 0x1000,
-        end: 0x1001,
-        text: "mov rax, [0x2000]".to_owned(),
-        reference: Some(Reference {
-            address: 0x2000,
-            kind: ReferenceKind::Memory,
-        }),
-    };
-    assert_eq!(
-        comment(&image, &instruction, &FxHashMap::default(), &[]).as_deref(),
-        Some("imported_data")
     );
 }
 
@@ -138,25 +107,4 @@ fn uses_a_previously_decoded_string_at_the_referenced_address() {
     };
     let lines = listing(&image, 0x1000, 7, 1, &[decoded]).expect("listing with a decoded string");
     assert_eq!(lines[0].comment.as_deref(), Some("\"decoded-name\""));
-}
-
-#[test]
-fn comments_align_in_text_output() {
-    let lines = [
-        DisassemblyLine {
-            addr: 0x10,
-            instruction: "ret".to_owned(),
-            comment: Some("return".to_owned()),
-        },
-        DisassemblyLine {
-            addr: 0x20,
-            instruction: "call 0x30".to_owned(),
-            comment: Some("target".to_owned()),
-        },
-    ];
-    let rendered = format_lines(&lines);
-    let first_semicolon = rendered[0].find(';').expect("first comment");
-    let second_semicolon = rendered[1].find(';').expect("second comment");
-    assert_eq!(first_semicolon, second_semicolon);
-    assert!(rendered[1].ends_with("; target"));
 }

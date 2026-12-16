@@ -7,8 +7,6 @@ mod open;
 mod signatures;
 
 pub use cache::Location as CacheLocation;
-#[cfg(test)]
-use indicators::ioc_api_kind;
 
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;

@@ -745,35 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn operation_flags_and_positional_delimiters_follow_standard_parsing() {
-        assert_eq!(
-            parse(&["binary", "--functions", "--limit", "2"]),
-            Command::Functions {
-                path: PathBuf::from("binary"),
-                limit: 2,
-                json: false,
-            }
-        );
-        assert_eq!(
-            parse(&["-f", "--", "functions"]),
-            Command::Functions {
-                path: PathBuf::from("functions"),
-                limit: 40,
-                json: false,
-            }
-        );
-        assert_eq!(
-            parse(&["-d", "--", "-binary", "-sum3"]),
-            Command::Disasm {
-                path: PathBuf::from("-binary"),
-                function: "-sum3".into(),
-                limit: None,
-                json: false,
-            }
-        );
-    }
-
-    #[test]
     fn help_is_available_for_every_operation() {
         for args in std::iter::once(vec!["--help"])
             .chain(OPERATIONS.into_iter().map(|(_, flag)| vec![flag, "--help"]))

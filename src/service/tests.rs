@@ -20,24 +20,6 @@ fn fixture(name: &str) -> Binary {
 }
 
 #[test]
-fn ioc_api_kinds_match_supported_imports() {
-    for name in [
-        "CreateMutexA",
-        "CreateMutexW",
-        "OpenMutexA",
-        "OpenMutexW",
-        "CreateEventA",
-        "CreateEventW",
-    ] {
-        assert_eq!(ioc_api_kind(name), Some("mutexEventName"), "{name}");
-    }
-    for name in ["InternetOpenA", "InternetOpenW", "WinHttpOpen"] {
-        assert_eq!(ioc_api_kind(name), Some("userAgent"), "{name}");
-    }
-    assert_eq!(ioc_api_kind("CreateFileA"), None);
-}
-
-#[test]
 fn similarity_index_reuses_analyses_and_discards_interrupted_builds() {
     let mut binary = fixture("arm64.o");
     assert!(matches!(

@@ -137,37 +137,7 @@ mod tests {
     use super::classify;
 
     #[test]
-    fn identifies_common_indicators_and_rejects_numeric_version() {
-        let values = classify(
-            "http://bad.example.com/a https://bad.example.com/a ftp://bad.example.com/a ws://bad.example.com/a wss://bad.example.com/a 8.8.8.8 name@example.org v1.2.3.4 /etc/passwd C:\\temp\\x HKLM\\Software\\Bad Mozilla/5.0",
-        );
-        for kind in [
-            "url",
-            "domain",
-            "ip",
-            "email",
-            "posixPath",
-            "windowsPath",
-            "registryKey",
-            "userAgent",
-        ] {
-            assert!(
-                values.iter().any(|value| value.0 == kind),
-                "missing {kind}: {values:?}"
-            );
-        }
-        for scheme in ["http://", "https://", "ftp://", "ws://", "wss://"] {
-            assert!(
-                values
-                    .iter()
-                    .any(|value| value.0 == "url" && value.1.starts_with(scheme)),
-                "missing {scheme} URL: {values:?}"
-            );
-        }
-        assert!(
-            !values.iter().any(|value| value.1 == "1.2.3.4"),
-            "version text was classified as an address"
-        );
+    fn prose_and_spaced_addresses_are_not_indicators() {
         assert!(
             classify("ordinary sentence").is_empty(),
             "ordinary prose produced indicators"

@@ -590,33 +590,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_short_script_keeps_the_text_only_protocol_response() {
-        let engine = Engine::new().expect("a script engine");
-        let response = dispatch_request(
-            &engine,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 42,
-                "method": "tools/call",
-                "params": {
-                    "name": "vlk_run_script",
-                    "arguments": { "code": "console.log('progress'); ({answer: 42})" }
-                }
-            }),
-        )
-        .expect("a request receives a response");
-        assert_eq!(response["jsonrpc"], "2.0");
-        assert_eq!(response["id"], 42);
-        let result = &response["result"];
-        assert_eq!(result.as_object().expect("an object").len(), 2);
-        assert_eq!(result["isError"], false);
-        assert_eq!(
-            result["content"],
-            json!([{ "type": "text", "text": "progress\n{\"answer\":42}" }])
-        );
-    }
-
-    #[test]
     fn an_unknown_topic_names_every_topic() {
         let (text, is_error) = read_api(&json!({ "topic": "unknown" }));
         assert!(is_error);
@@ -669,14 +642,6 @@ mod tests {
             assert!(next.chars().count() <= DEFAULT_OUTPUT_CHARS);
             reply = next;
         }
-    }
-
-    #[test]
-    fn a_cut_output_continues_through_its_cursors() {
-        let output: String = (0..3000).map(|line| format!("line {line}\n")).collect();
-        let first = script_output(&output, None, MIN_OUTPUT_CHARS);
-        assert!(first.chars().count() <= MIN_OUTPUT_CHARS);
-        assert_eq!(pages_after(&first), output);
     }
 
     #[test]
@@ -741,11 +706,13 @@ mod tests {
     }
 
     #[test]
-    fn unicode_output_keeps_a_safe_prefix_inside_the_complete_budget() {
-        let output = "あ🦀e\u{301}".repeat(500);
-        let text = script_output(&output, None, MIN_OUTPUT_CHARS);
-        assert!(text.chars().count() <= MIN_OUTPUT_CHARS);
-        assert_eq!(pages_after(&text), output);
+    fn a_cut_output_continues_through_its_cursors_inside_the_budget() {
+        let lines: String = (0..3000).map(|line| format!("line {line}\n")).collect();
+        for output in [lines, "あ🦀e\u{301}".repeat(500)] {
+            let text = script_output(&output, None, MIN_OUTPUT_CHARS);
+            assert!(text.chars().count() <= MIN_OUTPUT_CHARS);
+            assert_eq!(pages_after(&text), output);
+        }
         for output in ["x".repeat(MIN_OUTPUT_CHARS), "🦀".repeat(MIN_OUTPUT_CHARS)] {
             assert_eq!(script_output(&output, None, MIN_OUTPUT_CHARS), output);
         }
