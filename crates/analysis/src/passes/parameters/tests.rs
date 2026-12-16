@@ -452,21 +452,20 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
     // A copy of another type stays a variable of its own.
     ir.value_types.insert(copy, CType::int(4, true));
     fold_saved_parameters(&mut ir);
-    // The copy is taken before the call changes r0, from a variable that
-    // the call cannot change.
+    // The copy reads a variable set from r0 on entry, which the call cannot
+    // change, so it is read where it is used.
     let [
         Stmt::Assign {
             dest, value: entry, ..
         },
-        Stmt::Assign { value: copied, .. },
         Stmt::Call { .. },
-        Stmt::Ret { .. },
+        Stmt::Ret { value, .. },
     ] = ir.blocks[0].stmts.as_slice()
     else {
         panic!("{}", ir.render());
     };
     assert_eq!(entry, &Expr::reg(0, 64), "{}", ir.render());
-    assert_eq!(copied, &Expr::reg(dest.index, 32), "{}", ir.render());
+    assert_eq!(value, &Expr::reg(dest.index, 32), "{}", ir.render());
     assert_eq!(
         parameter_variables(&ir).get(&dest.index),
         Some(&0),

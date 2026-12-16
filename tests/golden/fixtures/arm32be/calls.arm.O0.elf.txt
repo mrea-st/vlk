@@ -52,8 +52,8 @@ int apply_table(unsigned int index, int x) {
     uint64_t v2 = (uint64_t)(uint32_t)v1 * 0xaaaaaaab;
     uint32_t v4 = v2 >> 32;
     uint32_t v7 = v1 - (v4 >> 1) * 3;
-    int32_t v13 = *(uint32_t *)(0x304c4 + (v7 << 2));
-    return ((uint32_t (*)())(uint32_t)v13)((uint32_t)x, (uint32_t)v13, v2 & 0xffffffff);
+    int32_t v12 = *(uint32_t *)(0x304c4 + (v7 << 2));
+    return ((uint32_t (*)())(uint32_t)v12)((uint32_t)x, (uint32_t)v12, v2 & 0xffffffff);
 }
 -- references
 0x304c4 .data.rel.ro

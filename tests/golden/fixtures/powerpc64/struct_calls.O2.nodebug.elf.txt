@@ -122,14 +122,14 @@ int64_t state_step(struct S3 *a0, int64_t a1) {
         uint8_t v6 = a0->f_8[a0->f_20];
         state_tally(a0, v6);
         uint16_t v7 = a0->f_18;
-        uint32_t v14 = a0->f_20 + 1;
+        uint32_t v13 = a0->f_20 + 1;
         a0->f_1c += -1;
-        uint16_t v15 = a0->f_64;
-        a0->f_20 = v14;
-        int64_t v16 = a0->f_70;
-        a0->f_64 = v15 << 1 | v7 & 0xffffffff00000001;
-        if (v16 < 0) {
-            a0->f_70 = v14;
+        uint16_t v14 = a0->f_64;
+        a0->f_20 = v13;
+        int64_t v15 = a0->f_70;
+        a0->f_64 = v14 << 1 | v7 & 0xffffffff00000001;
+        if (v15 < 0) {
+            a0->f_70 = v13;
         }
         result = a0->f_68;
     }

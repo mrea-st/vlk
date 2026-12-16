@@ -71,18 +71,18 @@ int state_step(struct state *s, int flush) {
             int32_t v5 = *(uint8_t *)(*(uint32_t *)((v1 + 4) & 0xffffffff) + *(uint32_t *)((v1 + 20) & 0xffffffff));
             state_tally((void *)v1, v5);
             uint8_t v6 = *(uint32_t *)((v1 + 12) & 0xffffffff);
-            uint16_t v12 = *(uint16_t *)((v1 + 88) & 0xffffffff);
-            uint32_t v13 = *(uint32_t *)((v1 + 20) & 0xffffffff);
+            uint16_t v11 = *(uint16_t *)((v1 + 88) & 0xffffffff);
+            uint32_t v12 = *(uint32_t *)((v1 + 20) & 0xffffffff);
             *(uint32_t *)((v1 + 16) & 0xffffffff) = *(uint32_t *)((v1 + 16) & 0xffffffff) - 1;
             int32_t v9 = *(uint32_t *)((v1 + 96) & 0xffffffff);
-            *(uint16_t *)((v1 + 88) & 0xffffffff) = v6 & 0x1 | v12 << 1;
-            ++v13;
-            int32_t v14 = *(uint32_t *)((v1 + 92) & 0xffffffff);
-            *(uint32_t *)((v1 + 20) & 0xffffffff) = v13;
+            *(uint16_t *)((v1 + 88) & 0xffffffff) = v6 & 0x1 | v11 << 1;
+            ++v12;
+            int32_t v13 = *(uint32_t *)((v1 + 92) & 0xffffffff);
+            *(uint32_t *)((v1 + 20) & 0xffffffff) = v12;
             if (v9 == -1 || (int32_t)((uint32_t)v9 + 1 ^ (v9 ^ (uint32_t)v9 + 1) & (0x1 ^ (uint32_t)v9 + 1)) < 0) {
-                *(uint32_t *)((v1 + 96) & 0xffffffff) = v13;
+                *(uint32_t *)((v1 + 96) & 0xffffffff) = v12;
             }
-            return v14;
+            return v13;
         }
         return v4;
     }

@@ -69,17 +69,17 @@ int32_t state_step(int32_t a0, int32_t a1) {
     int32_t v6 = *(uint8_t *)(*(uint32_t *)((uint32_t)a0 + 4) + *(uint32_t *)((uint32_t)a0 + 20));
     state_tally((uint32_t)a0, v6);
     uint32_t v7 = *(uint32_t *)((uint32_t)a0 + 20);
-    uint16_t v12 = *(uint16_t *)((uint32_t)a0 + 88) << 1 | *(uint32_t *)((uint32_t)a0 + 12) & 0x1;
+    uint16_t v11 = *(uint16_t *)((uint32_t)a0 + 88) << 1 | *(uint32_t *)((uint32_t)a0 + 12) & 0x1;
     int32_t v9 = *(uint32_t *)((uint32_t)a0 + 96);
     *(uint32_t *)((uint32_t)a0 + 16) = *(uint32_t *)((uint32_t)a0 + 16) - 1;
-    int32_t v13 = v7 + 1;
-    *(uint32_t *)((uint32_t)a0 + 20) = v13;
-    *(uint16_t *)((uint32_t)a0 + 88) = v12;
+    int32_t v12 = v7 + 1;
+    *(uint32_t *)((uint32_t)a0 + 20) = v12;
+    *(uint16_t *)((uint32_t)a0 + 88) = v11;
     if (v9 < 0) {
-        *(uint32_t *)((uint32_t)a0 + 96) = v13;
+        *(uint32_t *)((uint32_t)a0 + 96) = v12;
     }
-    int32_t v14 = *(uint32_t *)((uint32_t)a0 + 92);
-    return v14;
+    int32_t v13 = *(uint32_t *)((uint32_t)a0 + 92);
+    return v13;
 }
 
 == 0x10010278 stream_run
@@ -96,7 +96,7 @@ int32_t stream_run(uint32_t a0, int32_t a1) {
     if (v5 == 0) {
         return -2;
     }
-    int32_t v8 = (uint32_t)(state_step(v2, (uint32_t)a1));
+    int32_t v7 = (uint32_t)(state_step(v2, (uint32_t)a1));
     *(uint32_t *)(a0 + 12) = *(uint32_t *)(a0 + 12) + *(uint32_t *)((v2 + 8) & 0xffffffff);
-    return v8;
+    return v7;
 }

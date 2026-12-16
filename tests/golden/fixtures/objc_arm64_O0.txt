@@ -61,10 +61,9 @@ int64_t _Counter_Extra__twice__(int64_t a0, int64_t a1, uint64_t a2) {
 /* ref: 0x100004060 __got */
 /* ref: 0x1000081e0 -> 0x100000a3a "add:with:" */
 int32_t send_value(int64_t a0, int64_t a1, int64_t a2) {
-    int64_t v1 = a0;
     int64_t v4 = g_1000081e0;
     uint32_t v2 = objc_msgSend_100004060;
-    return objc_msgSend(v1, v4 /* @selector(add:with:) */, a1, a2);
+    return objc_msgSend(a0, v4 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100004060 __got

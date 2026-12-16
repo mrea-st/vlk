@@ -89,10 +89,9 @@ int32_t sub_10410(uint32_t a0) {
 /* ref: 0x204c4 .got */
 /* ref: 0x204cc .got */
 int32_t copy(void *a0, const char *a1) {
-    int32_t v1 = (uint32_t)(uintptr_t)a1;
     int32_t v2 = (uint32_t)(uintptr_t)a0;
     uint32_t v4 = (uint32_t)(strlen(a1));
-    memcpy((void *)(uint32_t)v2, (const void *)(uint32_t)v1, v4 + 1);
+    memcpy((void *)(uint32_t)v2, a1, v4 + 1);
     return sub_10364((uint32_t)v2, 1);
 }
 -- references

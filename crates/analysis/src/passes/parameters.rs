@@ -20,12 +20,18 @@ pub fn fold_saved_parameters(ir: &mut FunctionIr) {
             fold_parameter_copies(ir, param, IntegerTypes::Exact);
         }
     });
+    let held = parameter_variables(ir).len();
     super::checked("passes::parameters::keep_entry_values", ir, |ir| {
         let params: Vec<u16> = ir.params.iter().map(|param| param.index).collect();
         for param in params {
             keep_entry_value(ir, param);
         }
     });
+    // A value computed from a parameter before a call may now be read where
+    // it is used after the call.
+    if parameter_variables(ir).len() > held {
+        super::read_once::fold_values_read_once(ir);
+    }
 }
 
 fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
@@ -462,6 +468,14 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
         })
     };
     let origin = Source::Register(param);
+    // A variable that already holds the parameter's entry value is the
+    // parameter too, and the variable a fold reads after a change.
+    let entry_held = parameter_variables(ir)
+        .into_iter()
+        .find_map(|(variable, held)| (held == param).then_some(variable));
+    let is_origin = |source: Source| {
+        source == origin || entry_held.is_some_and(|held| source == Source::Register(held))
+    };
     let parameter_integer = ir
         .params
         .iter()
@@ -474,6 +488,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             let renamable = match place {
                 Source::Register(index) => {
                     *index >= VARIABLE_BASE
+                        && Some(*index) != entry_held
                         && ir.value_types.get(index).is_none_or(|ty| {
                             let integer = ty.integer();
                             integer.is_none()
@@ -490,7 +505,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             if renamable
                 && !aliases.contains(place)
                 && sources.iter().all(|source| {
-                    source.is_some_and(|source| source == origin || aliases.contains(&source))
+                    source.is_some_and(|source| is_origin(source) || aliases.contains(&source))
                 })
             {
                 aliases.insert(*place);
@@ -505,9 +520,9 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
     }
     // The parameter's register may only get one of them back.
     let restored_only = defined.get(&origin).is_none_or(|sources| {
-        sources
-            .iter()
-            .all(|source| source.is_some_and(|source| aliases.contains(&source)))
+        sources.iter().all(|source| {
+            source.is_some_and(|source| is_origin(source) || aliases.contains(&source))
+        })
     });
     if !restored_only {
         return;
@@ -525,7 +540,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
     // A call may change the parameter's register, while the C parameter keeps
     // its value. A copy read where that may have happened reads a variable set
     // from the register on entry, which nothing else writes.
-    let changed_on_entry = changed_on_entry(ir, param);
+    let changed_on_entry = changed_on_entry(ir, param, Restores::FromEntry);
     let copy_read_after_change = ir
         .blocks
         .iter()
@@ -538,17 +553,19 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
                         .iter()
                         .any(|index| aliases.contains(&Source::Register(*index)))
                         || stmt.operands().into_iter().any(|expr| holds(expr, &held)));
-                changed |= changes_register(stmt, param);
+                changed = changed_after(stmt, param, Restores::FromEntry, changed);
                 read
             })
         });
-    let holder = if copy_read_after_change {
-        let Some(holder) = entry_variable(ir, param) else {
-            return;
-        };
-        holder
-    } else {
-        param
+    let holder = match entry_held {
+        Some(held) => held,
+        None if copy_read_after_change => {
+            let Some(holder) = entry_variable(ir, param) else {
+                return;
+            };
+            holder
+        }
+        None => param,
     };
     // Each alias read reads the parameter at the read's width, and one that
     // holds only a narrow parameter's 32 bits reads no more than them.
@@ -564,6 +581,19 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
     // variable too, so that the parameter has one name.
     let entry_value = FxHashMap::from_iter([(param, holder)]);
     for (block, entry) in ir.blocks.iter_mut().zip(changed_on_entry) {
+        let mut changed = entry;
+        for stmt in &mut block.stmts {
+            if !changed && holder != param {
+                for expr in stmt.operands_mut() {
+                    vlk_ir::ir::visit::rename_registers(expr, &entry_value);
+                }
+            }
+            changed = changed_after(stmt, param, Restores::FromEntry, changed);
+            for expr in stmt.operands_mut() {
+                read_as(expr, &renames, holder);
+            }
+            replace_loads(stmt, &held, holder);
+        }
         block.stmts.retain(|stmt| match stmt {
             Stmt::Assign { dest, .. } => {
                 dest.index != param && !aliases.contains(&Source::Register(dest.index))
@@ -573,22 +603,8 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             }
             _ => true,
         });
-        let mut changed = entry;
-        for stmt in &mut block.stmts {
-            let changes = changes_register(stmt, param);
-            if !changed && holder != param {
-                for expr in stmt.operands_mut() {
-                    vlk_ir::ir::visit::rename_registers(expr, &entry_value);
-                }
-            }
-            changed |= changes;
-            for expr in stmt.operands_mut() {
-                read_as(expr, &renames, holder);
-            }
-            replace_loads(stmt, &held, holder);
-        }
     }
-    if holder != param {
+    if holder != param && entry_held.is_none() {
         set_on_entry(ir, holder, param);
     }
 }
@@ -598,10 +614,17 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
 /// change and read where it may have happened reads it through a variable
 /// set from the register on entry, which nothing else writes.
 fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
-    if parameter_variables(ir).values().any(|held| *held == param) {
+    if !ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, param))
+        || assigned(ir, param)
+        || parameter_variables(ir).values().any(|held| *held == param)
+    {
         return;
     }
-    let changed_on_entry = changed_on_entry(ir, param);
+    let changed_on_entry = changed_on_entry(ir, param, Restores::Other);
     let mut copies: FxHashSet<u16> = FxHashSet::default();
     for (block, entry) in ir.blocks.iter().zip(&changed_on_entry) {
         let mut changed = *entry;
@@ -616,7 +639,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
             {
                 copies.insert(dest.index);
             }
-            changed |= changes_register(stmt, param);
+            changed = changed_after(stmt, param, Restores::Other, changed);
         }
     }
     let copy_read_after_change = ir
@@ -630,7 +653,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
                     && vlk_ir::ir::visit::statement_reads(stmt)
                         .iter()
                         .any(|index| copies.contains(index));
-                changed |= changes_register(stmt, param);
+                changed = changed_after(stmt, param, Restores::Other, changed);
                 read
             })
         });
@@ -649,7 +672,7 @@ fn keep_entry_value(ir: &mut FunctionIr, param: u16) {
                     vlk_ir::ir::visit::rename_registers(expr, &entry_value);
                 }
             }
-            changed |= changes_register(stmt, param);
+            changed = changed_after(stmt, param, Restores::Other, changed);
         }
     }
     set_on_entry(ir, holder, param);
@@ -680,13 +703,16 @@ fn set_on_entry(ir: &mut FunctionIr, holder: u16, param: u16) {
 
 /// The variables that hold a parameter's value for its whole life, each with
 /// the parameter's register: one of the register, set from it in the entry
-/// block before any call or write of a parameter register, and written
-/// nowhere else. The C parameter is that variable.
+/// block before any call, write of a parameter register or other read of
+/// that register, and written nowhere else, of a register nothing assigns.
+/// The C parameter is that variable.
 pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
     let mut variables = FxHashMap::default();
     let Some(entry) = ir.blocks.first() else {
         return variables;
     };
+    // A register read before the variable is set is read as itself there.
+    let mut read: FxHashSet<u16> = FxHashSet::default();
     for stmt in &entry.stmts {
         if let Stmt::Assign {
             dest,
@@ -694,8 +720,10 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
             ..
         } = stmt
             && dest.width == 64
+            && !read.contains(index)
             && ir.variable_registers.get(&dest.index) == Some(index)
             && ir.params.iter().any(|param| param.index == *index)
+            && !assigned(ir, *index)
             && ir
                 .blocks
                 .iter()
@@ -713,8 +741,25 @@ pub fn parameter_variables(ir: &FunctionIr) -> FxHashMap<u16, u16> {
         {
             break;
         }
+        read.extend(vlk_ir::ir::visit::statement_reads(stmt));
     }
     variables
+}
+
+/// Whether a statement gives `register` a value, as the C would show it: a
+/// call that only may change it does not.
+fn assigned(ir: &FunctionIr, register: u16) -> bool {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| match stmt {
+            Stmt::Assign { dest, .. } => dest.index == register,
+            Stmt::Machine { outputs, .. } => outputs.iter().any(|dest| dest.index == register),
+            Stmt::Call { outputs, .. } => {
+                outputs.iter().any(|output| output.dest.index == register)
+            }
+            _ => false,
+        })
 }
 
 fn holds(expr: &Expr, held: &impl Fn(&Expr) -> bool) -> bool {
@@ -724,27 +769,50 @@ fn holds(expr: &Expr, held: &impl Fn(&Expr) -> bool) -> bool {
             .any(|child| holds(child, held))
 }
 
-fn changes_register(stmt: &Stmt, register: u16) -> bool {
-    matches!(stmt, Stmt::Call { convention, clobbers, .. }
-        if convention.clobbered_by(*clobbers).contains(&register))
-        || stmt
-            .call_outputs()
-            .iter()
-            .any(|output| output.register == register)
+/// What an assignment to a parameter's register puts there: in a fold, where
+/// every assignment restores a copy, its entry value.
+#[derive(Clone, Copy)]
+enum Restores {
+    FromEntry,
+    Other,
 }
 
-/// For each block, whether a call before it on some path may have changed
-/// `register`.
-fn changed_on_entry(ir: &FunctionIr, register: u16) -> Vec<bool> {
+/// Whether `register` may hold something other than its entry value after
+/// `stmt`, given whether it may before.
+fn changed_after(stmt: &Stmt, register: u16, restores: Restores, changed: bool) -> bool {
+    match stmt {
+        Stmt::Assign { dest, .. } if dest.index == register => {
+            matches!(restores, Restores::Other)
+        }
+        _ => changed || vlk_ir::ir::visit::statement_writes_register(stmt, register),
+    }
+}
+
+/// For each block, whether `register` may hold something other than its
+/// entry value on some path into it.
+fn changed_on_entry(ir: &FunctionIr, register: u16, restores: Restores) -> Vec<bool> {
     let successors = vlk_ir::ir::cfg::all_successors(ir);
+    // What each block leaves, whatever it was given; `None` when it passes
+    // on what it was given.
+    let leaves: Vec<Option<bool>> = ir
+        .blocks
+        .iter()
+        .map(|block| {
+            block.stmts.iter().fold(None, |state, stmt| {
+                let written = matches!(stmt, Stmt::Assign { dest, .. } if dest.index == register)
+                    || vlk_ir::ir::visit::statement_writes_register(stmt, register);
+                if written {
+                    Some(changed_after(stmt, register, restores, false))
+                } else {
+                    state
+                }
+            })
+        })
+        .collect();
     let mut changed_on_entry = vec![false; ir.blocks.len()];
     let mut pending: Vec<usize> = (0..ir.blocks.len()).collect();
     while let Some(block) = pending.pop() {
-        let changed = changed_on_entry[block]
-            || ir.blocks[block]
-                .stmts
-                .iter()
-                .any(|stmt| changes_register(stmt, register));
+        let changed = leaves[block].unwrap_or(changed_on_entry[block]);
         for &next in &successors[block] {
             if changed && !changed_on_entry[next] {
                 changed_on_entry[next] = true;
