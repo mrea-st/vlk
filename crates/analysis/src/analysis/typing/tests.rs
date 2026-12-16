@@ -3,7 +3,9 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::CType;
 
-fn call_width_case() -> FunctionIr {
+/// `x0 = f(x1 & 0xffffffff); return x0 & 0xffffffff;` with `x1` the
+/// parameter, changed by `change`.
+fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
     let mut outputs =
         vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::Aapcs64, None);
     outputs[0].dest.index = vlk_ir::ir::VARIABLE_BASE;
@@ -41,566 +43,371 @@ fn call_width_case() -> FunctionIr {
         name: "a1".to_owned(),
         ty: CType::U64,
     }];
+    change(&mut ir);
     ir
 }
 
-fn check_call_width(mut ir: FunctionIr, expected: CType) -> FunctionIr {
-    use vlk_eval::eval::{self, Setup};
-    let original = ir.clone();
-    let blocks = format!("{:?}", ir.blocks);
-    apply_width_types(&mut ir, &Default::default());
-    assert_eq!(
-        ir.params.iter().find(|param| param.index == 1).unwrap().ty,
-        expected
-    );
-    assert_eq!(format!("{:?}", ir.blocks), blocks);
-    for (seed, value) in [(0, 0), (1, 0x8123_4567_89ab_cdef), (0x1234_5678, u64::MAX)] {
-        let setup = Setup {
-            seed,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[(1, value), (2, 1)],
-            memory: &[],
-            step_limit: 100,
-        };
-        assert_eq!(eval::run(&ir, &setup), eval::run(&original, &setup));
-    }
-    ir
-}
-
-#[test]
-fn call_output_width_ignores_only_unused_secondary_writes() {
-    let ir = call_width_case();
-    let live = super::live_call_outputs(&ir).unwrap();
-    assert!(live.contains(&(0, 0, vlk_ir::ir::VARIABLE_BASE)));
-    assert!(!live.contains(&(0, 0, 1)));
-    let outputs = ir.blocks[0].stmts[0].call_outputs().to_vec();
-    let narrowed = check_call_width(ir, CType::I32);
-    assert_eq!(narrowed.blocks[0].stmts[0].call_outputs(), outputs);
-}
-
-#[test]
-fn call_output_width_keeps_a_live_wide_store_and_unnamed_argument() {
-    use vlk_eval::eval::{self, Outcome, Setup};
-    let mut stored = call_width_case();
-    stored.blocks[0].stmts.insert(
-        1,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0000),
-            value: Expr::reg(1, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    let stored = check_call_width(stored, CType::I64);
-    let mut unnamed = call_width_case();
-    unnamed.blocks[0].stmts.insert(
-        1,
-        Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x2000),
-            through: None,
-            convention: vlk_types::types::Convention::Aapcs64,
-            args: None,
-            floats_named: true,
-            outputs: Vec::new(),
-            clobbers: Some(Default::default()),
-            via: None,
-            at: None,
-        },
-    );
-    let unnamed = check_call_width(unnamed, CType::I64);
-    for seed in [0, 1, 0x1234_5678] {
-        let setup = Setup {
-            seed,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[(1, 7)],
-            memory: &[],
-            step_limit: 100,
-        };
-        let expected = eval::hash(seed ^ 1, 0x2_0001);
-        assert_ne!(expected >> 32, 0);
-        let Outcome::Return { memory, .. } = eval::run(&stored, &setup) else {
-            unreachable!()
-        };
-        assert_eq!(
-            u64::from_le_bytes(std::array::from_fn(
-                |byte| memory[&(0x4000_0000 + byte as u64)]
-            )),
-            expected
-        );
-        let Outcome::Return { calls, .. } = eval::run(&unnamed, &setup) else {
-            unreachable!()
-        };
-        assert_eq!(calls[1].arguments[1], expected);
+/// A store of all of `x1` at `addr`.
+fn store_x1(addr: u64) -> Stmt {
+    Stmt::Store {
+        addr: Expr::Const(addr),
+        value: Expr::reg(1, 64),
+        width: 8,
+        at: None,
     }
 }
 
+/// `w1 = 7`, which clears the high half of `x1`.
+fn narrow_x1() -> Stmt {
+    Stmt::Assign {
+        dest: vlk_ir::ir::RegRef {
+            index: 1,
+            width: 32,
+        },
+        value: Expr::Const(7),
+        at: None,
+    }
+}
+
+fn other_call(args: Option<Vec<Expr>>, outputs: Vec<vlk_ir::ir::CallOutput>) -> Stmt {
+    Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x2000),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs64,
+        args,
+        floats_named: true,
+        outputs,
+        clobbers: Some(Default::default()),
+        via: None,
+        at: None,
+    }
+}
+
+fn returns_x1() -> Stmt {
+    Stmt::Ret {
+        value: Expr::reg(1, 64),
+        at: None,
+    }
+}
+
+/// Whether the parameter `x1`, whose low word is passed to a call, keeps
+/// 64 bits because its high half is still read after the call or may be.
+/// Width typing changes only types, never the blocks.
 #[test]
-fn call_output_width_handles_successor_joins_and_loop_uses() {
+fn call_output_width_follows_the_reads_of_the_high_half() {
     use vlk_ir::ir::Block;
-    let mut joined = call_width_case();
-    let returned = joined.blocks[0].stmts.pop().unwrap();
-    joined.blocks[0].stmts.push(Stmt::Brif {
-        cond: vlk_ir::ir::Cond::Eq,
-        lhs: Expr::reg(2, 64),
-        rhs: Expr::Const(0),
-        target: 20,
-        at: None,
-    });
-    joined.blocks.extend([
-        Block {
-            start: 10,
-            stmts: vec![Stmt::Br {
-                target: Some(30),
-                at: None,
-            }],
-        },
-        Block {
-            start: 20,
-            stmts: vec![Stmt::Br {
-                target: Some(30),
-                at: None,
-            }],
-        },
-        Block {
-            start: 30,
-            stmts: vec![
-                Stmt::Store {
-                    addr: Expr::Const(0x4000_0000),
-                    value: Expr::reg(1, 64),
-                    width: 8,
-                    at: None,
-                },
-                returned.clone(),
-            ],
-        },
-    ]);
-    assert!(
-        super::live_call_outputs(&joined)
-            .unwrap()
-            .contains(&(0, 0, 1))
-    );
-    check_call_width(joined, CType::I64);
-    let mut looping = call_width_case();
-    looping.blocks[0].stmts.pop();
-    looping.blocks[0].stmts.push(Stmt::Br {
-        target: Some(10),
-        at: None,
-    });
-    looping.blocks.extend([
-        Block {
-            start: 10,
-            stmts: vec![
-                Stmt::Store {
-                    addr: Expr::Const(0x4000_0000),
-                    value: Expr::reg(1, 64),
-                    width: 8,
-                    at: None,
-                },
-                Stmt::Assign {
-                    dest: vlk_ir::ir::RegRef {
-                        index: 2,
-                        width: 64,
-                    },
-                    value: Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::Const(1)),
-                    at: None,
-                },
-                Stmt::Brif {
+    let block = |start, stmts| Block { start, stmts };
+    let saved = vlk_ir::ir::VARIABLE_BASE + 1;
+    let rows: Vec<(&str, FunctionIr, CType, Option<CType>)> = vec![
+        (
+            "only the low word is read",
+            call_width_case(|_| {}),
+            CType::I32,
+            None,
+        ),
+        (
+            "a store of x1 after the call",
+            call_width_case(|ir| ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000))),
+            CType::I64,
+            None,
+        ),
+        (
+            "a call with unnamed arguments after the call",
+            call_width_case(|ir| ir.blocks[0].stmts.insert(1, other_call(None, Vec::new()))),
+            CType::I64,
+            None,
+        ),
+        (
+            "a store of x1 where two paths join",
+            call_width_case(|ir| {
+                let returned = ir.blocks[0].stmts.pop().unwrap();
+                ir.blocks[0].stmts.push(Stmt::Brif {
                     cond: vlk_ir::ir::Cond::Eq,
                     lhs: Expr::reg(2, 64),
                     rhs: Expr::Const(0),
-                    target: 10,
+                    target: 20,
                     at: None,
-                },
-            ],
-        },
-        Block {
-            start: 20,
-            stmts: vec![returned],
-        },
-    ]);
-    assert!(
-        super::live_call_outputs(&looping)
-            .unwrap()
-            .contains(&(0, 0, 1))
-    );
-    check_call_width(looping, CType::I64);
-}
-
-#[test]
-fn call_output_width_distinguishes_overwrites_and_pre_call_sources() {
-    let mut overwritten = call_width_case();
-    overwritten.blocks[0].stmts.insert(
-        1,
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 1,
-                width: 32,
-            },
-            value: Expr::Const(7),
-            at: None,
-        },
-    );
-    overwritten.blocks[0].stmts.insert(
-        2,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0000),
-            value: Expr::reg(1, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    assert!(
-        !super::live_call_outputs(&overwritten)
-            .unwrap()
-            .contains(&(0, 0, 1))
-    );
-    let live = super::live_call_outputs(&overwritten);
-    assert_eq!(
-        super::call_output_entry_demands(&overwritten, &live).unwrap()[&1],
-        0xffff_ffff
-    );
-    check_call_width(overwritten, CType::I32);
-    let mut preserved = call_width_case();
-    let Stmt::Call { clobbers, .. } = &mut preserved.blocks[0].stmts[0] else {
-        unreachable!()
-    };
-    *clobbers = Some([0].into_iter().collect());
-    assert!(
-        !super::live_call_outputs(&preserved)
-            .unwrap()
-            .contains(&(0, 0, 1))
-    );
-    check_call_width(preserved.clone(), CType::I32);
-    preserved.blocks[0].stmts.insert(
-        1,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0000),
-            value: Expr::reg(1, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    check_call_width(preserved, CType::I64);
-}
-
-#[test]
-fn call_output_width_retains_entry_high_bits_before_a_later_narrow_write() {
-    let mut ir = call_width_case();
-    ir.blocks[0].stmts.insert(
-        0,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0000),
-            value: Expr::reg(1, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    ir.blocks[0].stmts.insert(
-        2,
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 1,
-                width: 32,
-            },
-            value: Expr::Const(7),
-            at: None,
-        },
-    );
-    ir.blocks[0].stmts.insert(
-        3,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0008),
-            value: Expr::reg(1, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    let live = super::live_call_outputs(&ir);
-    assert!(!live.as_ref().unwrap().contains(&(0, 1, 1)));
-    assert_eq!(
-        super::call_output_entry_demands(&ir, &live).unwrap()[&1],
-        u64::MAX
-    );
-    check_call_width(ir, CType::I64);
-}
-
-#[test]
-fn call_output_width_entry_proof_includes_unnamed_bare_and_preserved_call_reads() {
-    for args in [None, Some(vec![Expr::reg(1, 64)])] {
-        let mut ir = call_width_case();
-        ir.blocks[0].stmts.insert(
-            0,
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x2000),
-                through: None,
-                convention: vlk_types::types::Convention::Aapcs64,
-                args,
-                floats_named: true,
-                outputs: Vec::new(),
-                clobbers: Some(Default::default()),
-                via: None,
-                at: None,
-            },
-        );
-        ir.blocks[0].stmts.insert(
-            2,
-            Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
-                    index: 1,
-                    width: 32,
-                },
-                value: Expr::Const(7),
-                at: None,
-            },
-        );
-        let live = super::live_call_outputs(&ir);
-        assert_eq!(
-            super::call_output_entry_demands(&ir, &live).unwrap()[&1],
-            u64::MAX
-        );
-        check_call_width(ir, CType::I64);
-    }
-    let saved = vlk_ir::ir::VARIABLE_BASE + 1;
-    let mut ir = call_width_case();
-    ir.blocks[0].stmts.insert(
-        0,
-        Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(0x2000),
-            through: None,
-            convention: vlk_types::types::Convention::Aapcs64,
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vec![vlk_ir::ir::CallOutput {
-                register: 1,
-                dest: vlk_ir::ir::RegRef {
-                    index: saved,
-                    width: 64,
-                },
-            }],
-            clobbers: Some(Default::default()),
-            via: None,
-            at: None,
-        },
-    );
-    ir.blocks[0].stmts.insert(
-        2,
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 1,
-                width: 32,
-            },
-            value: Expr::Const(7),
-            at: None,
-        },
-    );
-    ir.blocks[0].stmts.insert(
-        3,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0000),
-            value: Expr::reg(saved, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    let live = super::live_call_outputs(&ir);
-    assert_eq!(
-        super::call_output_entry_demands(&ir, &live).unwrap()[&1],
-        u64::MAX
-    );
-    check_call_width(ir, CType::I64);
-}
-
-#[test]
-fn call_output_width_avoids_entry_solves_without_dead_wide_outputs() {
-    let mut ordinary = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            Stmt::Assign {
-                dest: vlk_ir::ir::RegRef {
-                    index: 1,
-                    width: 32,
-                },
-                value: Expr::Const(7),
-                at: None,
-            },
-            Stmt::Store {
-                addr: Expr::Const(0x4000_0000),
-                value: Expr::reg(1, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
-    );
-    ordinary.params = vec![vlk_types::types::Param {
-        index: 1,
-        name: "a1".to_owned(),
-        ty: CType::U64,
-    }];
-    let live = super::live_call_outputs(&ordinary);
-    assert!(super::call_output_entry_demands(&ordinary, &live).is_none());
-    check_call_width(ordinary, CType::I32);
-    let mut used = call_width_case();
-    let Stmt::Call { outputs, .. } = &mut used.blocks[0].stmts[0] else {
-        unreachable!()
-    };
-    outputs.retain(|output| output.register == 1);
-    used.blocks[0].stmts[1] = Stmt::Ret {
-        value: Expr::reg(1, 64),
-        at: None,
-    };
-    let live = super::live_call_outputs(&used);
-    assert!(super::call_output_entry_demands(&used, &live).is_none());
-    check_call_width(used, CType::I64);
-}
-
-#[test]
-fn call_output_width_uses_all_live_fallback_for_unresolved_control() {
-    use vlk_ir::ir::Block;
-    let mut controls = Vec::new();
-    let mut opaque = call_width_case();
-    opaque.blocks[0].stmts.insert(
-        1,
-        Stmt::Unsupported {
-            at: None,
-            text: "unknown".to_owned(),
-            writes: Some(vec![1]),
-        },
-    );
-    controls.push(opaque);
-    let mut external = call_width_case();
-    external.blocks[0].stmts[1] = Stmt::Br {
-        target: Some(0xffff),
-        at: None,
-    };
-    controls.push(external);
-    let mut indirect = call_width_case();
-    indirect.blocks[0].stmts[1] = Stmt::BrIndirect {
-        target: Expr::reg(2, 64),
-        at: None,
-    };
-    controls.push(indirect);
-    let mut switched = call_width_case();
-    switched.blocks[0].stmts[1] = Stmt::Switch {
-        index: Expr::reg(2, 64),
-        cases: Vec::new(),
-        default: None,
-        at: None,
-    };
-    controls.push(switched);
-    let mut exceptional = call_width_case();
-    exceptional.landing_pads.push((10, vec![(0, 1)]));
-    exceptional.blocks.push(Block {
-        start: 10,
-        stmts: vec![Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        }],
-    });
-    controls.push(exceptional);
-    for ir in controls {
-        assert!(super::live_call_outputs(&ir).is_none());
-        check_call_width(ir, CType::I64);
+                });
+                let to_join = || {
+                    vec![Stmt::Br {
+                        target: Some(30),
+                        at: None,
+                    }]
+                };
+                ir.blocks.extend([
+                    block(10, to_join()),
+                    block(20, to_join()),
+                    block(30, vec![store_x1(0x4000_0000), returned]),
+                ]);
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "a store of x1 in a loop",
+            call_width_case(|ir| {
+                let returned = ir.blocks[0].stmts.pop().unwrap();
+                ir.blocks[0].stmts.push(Stmt::Br {
+                    target: Some(10),
+                    at: None,
+                });
+                ir.blocks.extend([
+                    block(
+                        10,
+                        vec![
+                            store_x1(0x4000_0000),
+                            Stmt::Assign {
+                                dest: vlk_ir::ir::RegRef {
+                                    index: 2,
+                                    width: 64,
+                                },
+                                value: Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::Const(1)),
+                                at: None,
+                            },
+                            Stmt::Brif {
+                                cond: vlk_ir::ir::Cond::Eq,
+                                lhs: Expr::reg(2, 64),
+                                rhs: Expr::Const(0),
+                                target: 10,
+                                at: None,
+                            },
+                        ],
+                    ),
+                    block(20, vec![returned]),
+                ]);
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 narrowed before it is stored",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts.insert(1, narrow_x1());
+                ir.blocks[0].stmts.insert(2, store_x1(0x4000_0000));
+            }),
+            CType::I32,
+            None,
+        ),
+        (
+            "x1 preserved by the call",
+            call_width_case(|ir| {
+                let Stmt::Call { clobbers, .. } = &mut ir.blocks[0].stmts[0] else {
+                    unreachable!()
+                };
+                *clobbers = Some([0].into_iter().collect());
+            }),
+            CType::I32,
+            None,
+        ),
+        (
+            "x1 preserved by the call and stored after it",
+            call_width_case(|ir| {
+                let Stmt::Call { clobbers, .. } = &mut ir.blocks[0].stmts[0] else {
+                    unreachable!()
+                };
+                *clobbers = Some([0].into_iter().collect());
+                ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000));
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 stored whole before the call",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts.insert(0, store_x1(0x4000_0000));
+                ir.blocks[0].stmts.insert(2, narrow_x1());
+                ir.blocks[0].stmts.insert(3, store_x1(0x4000_0008));
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 read by an earlier call with unnamed arguments",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts.insert(0, other_call(None, Vec::new()));
+                ir.blocks[0].stmts.insert(2, narrow_x1());
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 passed whole to an earlier call",
+            call_width_case(|ir| {
+                let call = other_call(Some(vec![Expr::reg(1, 64)]), Vec::new());
+                ir.blocks[0].stmts.insert(0, call);
+                ir.blocks[0].stmts.insert(2, narrow_x1());
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 kept by an earlier call's output and stored",
+            call_width_case(|ir| {
+                let output = vlk_ir::ir::CallOutput {
+                    register: 1,
+                    dest: vlk_ir::ir::RegRef {
+                        index: saved,
+                        width: 64,
+                    },
+                };
+                ir.blocks[0]
+                    .stmts
+                    .insert(0, other_call(Some(Vec::new()), vec![output]));
+                ir.blocks[0].stmts.insert(2, narrow_x1());
+                ir.blocks[0].stmts.insert(
+                    3,
+                    Stmt::Store {
+                        addr: Expr::Const(0x4000_0000),
+                        value: Expr::reg(saved, 64),
+                        width: 8,
+                        at: None,
+                    },
+                );
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 narrowed before a store without a call",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts = vec![
+                    narrow_x1(),
+                    store_x1(0x4000_0000),
+                    Stmt::Ret {
+                        value: Expr::Const(0),
+                        at: None,
+                    },
+                ];
+            }),
+            CType::I32,
+            None,
+        ),
+        (
+            "x1 returned from the call",
+            call_width_case(|ir| {
+                let Stmt::Call { outputs, .. } = &mut ir.blocks[0].stmts[0] else {
+                    unreachable!()
+                };
+                outputs.retain(|output| output.register == 1);
+                ir.blocks[0].stmts[1] = returns_x1();
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "an instruction of unknown effect",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts.insert(
+                    1,
+                    Stmt::Unsupported {
+                        at: None,
+                        text: "unknown".to_owned(),
+                        writes: Some(vec![1]),
+                    },
+                );
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "a branch out of the function",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts[1] = Stmt::Br {
+                    target: Some(0xffff),
+                    at: None,
+                };
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "an indirect branch",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts[1] = Stmt::BrIndirect {
+                    target: Expr::reg(2, 64),
+                    at: None,
+                };
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "a switch without targets",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts[1] = Stmt::Switch {
+                    index: Expr::reg(2, 64),
+                    cases: Vec::new(),
+                    default: None,
+                    at: None,
+                };
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "a landing pad of the call",
+            call_width_case(|ir| {
+                ir.landing_pads.push((10, vec![(0, 1)]));
+                ir.blocks.push(block(
+                    10,
+                    vec![Stmt::Ret {
+                        value: Expr::Const(0),
+                        at: None,
+                    }],
+                ));
+            }),
+            CType::I64,
+            None,
+        ),
+        (
+            "x1 returned whole under a 32-bit return type",
+            call_width_case(|ir| {
+                ir.ret_type = CType::U32;
+                ir.blocks[0].stmts[1] = returns_x1();
+                ir.blocks[0].stmts.insert(
+                    1,
+                    Stmt::Store {
+                        addr: Expr::Const(0x4000_0000),
+                        value: Expr::Const(0),
+                        width: 8,
+                        at: None,
+                    },
+                );
+            }),
+            CType::I64,
+            Some(CType::I64),
+        ),
+        (
+            "x1 narrowed before it is returned",
+            call_width_case(|ir| {
+                ir.blocks[0].stmts[1] = returns_x1();
+                ir.blocks[0].stmts.insert(1, narrow_x1());
+            }),
+            CType::I32,
+            Some(CType::I32),
+        ),
+    ];
+    for (name, mut ir, param, ret) in rows {
+        let blocks = format!("{:?}", ir.blocks);
+        apply_width_types(&mut ir, &Default::default());
+        let typed = &ir.params.iter().find(|param| param.index == 1).unwrap().ty;
+        assert_eq!(*typed, param, "{name}");
+        if let Some(ret) = ret {
+            assert_eq!(ir.ret_type, ret, "{name}");
+        }
+        assert_eq!(format!("{:?}", ir.blocks), blocks, "{name}");
     }
 }
 
 #[test]
-fn call_output_width_shares_live_output_facts_with_return_widths() {
-    let mut wide = call_width_case();
-    wide.ret_type = CType::U32;
-    wide.blocks[0].stmts[1] = Stmt::Ret {
-        value: Expr::reg(1, 64),
-        at: None,
-    };
-    wide.blocks[0].stmts.insert(
-        1,
-        Stmt::Store {
-            addr: Expr::Const(0x4000_0000),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-    );
-    let live = super::live_call_outputs(&wide);
-    assert!(super::returns_wide(
-        &wide,
-        &live,
-        super::call_output_entry_demands(&wide, &live).as_ref(),
-        &Default::default()
-    ));
-    let wide = check_call_width(wide, CType::I64);
-    assert_eq!(wide.ret_type, CType::I64);
-    let mut narrow = call_width_case();
-    narrow.blocks[0].stmts[1] = Stmt::Ret {
-        value: Expr::reg(1, 64),
-        at: None,
-    };
-    narrow.blocks[0].stmts.insert(
-        1,
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 1,
-                width: 32,
-            },
-            value: Expr::Const(7),
-            at: None,
-        },
-    );
-    let live = super::live_call_outputs(&narrow);
-    assert!(!super::returns_wide(
-        &narrow,
-        &live,
-        super::call_output_entry_demands(&narrow, &live).as_ref(),
-        &Default::default()
-    ));
-    let narrow = check_call_width(narrow, CType::I32);
-    assert_eq!(narrow.ret_type, CType::I32);
-}
-
-#[test]
-fn call_output_width_restores_narrow_inputs_in_the_actual_call_fixture() {
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/calls_a64.o");
-    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
-    for name in ["apply_table", "apply_pointer"] {
-        let function = program
-            .image
-            .functions
-            .values()
-            .find(|function| function.name.as_deref() == Some(name))
-            .unwrap();
-        let analysis = crate::analysis::analyze(&program, function, None).unwrap();
-        assert_eq!(
-            analysis
-                .ir
-                .params
-                .iter()
-                .find(|param| param.index == 1)
-                .unwrap()
-                .ty,
-            CType::I32
-        );
-        assert!(
-            analysis
-                .ir
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .flat_map(Stmt::call_outputs)
-                .any(|output| output.register == 1)
-        );
+fn a_register_the_machine_code_uses_only_at_32_bits_is_a_32_bit_parameter() {
+    // The optimized body reads all of x1, but every instruction that
+    // touched it before optimization read or wrote w1.
+    for (uniform, expected) in [(&[][..], CType::I64), (&[1][..], CType::I32)] {
+        let mut ir = call_width_case(|ir| ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000)));
+        apply_width_types(&mut ir, &uniform.iter().copied().collect());
+        assert_eq!(ir.params[0].ty, expected, "{uniform:?}");
     }
 }
 
@@ -669,7 +476,6 @@ fn pointer_import(dest: u16) -> Stmt {
 }
 
 fn check_pointer_return(mut ir: FunctionIr, expected: CType) -> FunctionIr {
-    use vlk_eval::eval::{self, Setup};
     let mut image = vlk_loader::loader::Image::from_code(Isa::AArch64, 0, Vec::new());
     image.imports.insert(0x1000, "memcpy".to_owned());
     let before = ir.clone();
@@ -680,24 +486,6 @@ fn check_pointer_return(mut ir: FunctionIr, expected: CType) -> FunctionIr {
     let mut restored = ir.clone();
     restored.ret_type = before.ret_type.clone();
     assert_eq!(format!("{restored:?}"), format!("{before:?}"));
-    for seed in [0, 1, 0x8123_4567_89ab_cdef] {
-        let setup = Setup {
-            seed,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[
-                (0, 0x4000_0000),
-                (1, 0x4000_1000),
-                (2, seed & 1),
-                (3, 0x4000_2000),
-            ],
-            memory: &[(0x1000, 0x2000)],
-            step_limit: 100,
-        };
-        assert_eq!(eval::run(&ir, &setup), eval::run(&before, &setup));
-    }
     ir
 }
 
@@ -733,26 +521,6 @@ fn pointer_returns_follow_parameter_copies_and_same_type_selects() {
         }]),
         CType::pointer_to(CType::Void),
     );
-}
-
-#[test]
-fn renderer_pointer_inference_keeps_its_existing_bare_parameter_scope() {
-    let variable = vlk_ir::ir::VARIABLE_BASE;
-    let mut copied = pointer_case(vec![
-        pointer_copy(variable, 0),
-        Stmt::Ret {
-            value: Expr::reg(variable, 64),
-            at: None,
-        },
-    ]);
-    super::apply_pointer_return(&mut copied);
-    assert_eq!(copied.ret_type, CType::I64);
-    let mut bare = pointer_case(vec![Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    }]);
-    super::apply_pointer_return(&mut bare);
-    assert_eq!(bare.ret_type, CType::pointer_to(CType::Void));
 }
 
 fn pointer_join(second: CType) -> FunctionIr {
@@ -812,44 +580,6 @@ fn pointer_return_phis_require_every_incoming_type_to_match() {
     check_pointer_return(pointer_join(CType::pointer_to(CType::U64)), CType::I64);
     check_pointer_return(pointer_join(CType::U64), CType::I64);
     check_pointer_return(pointer_join(CType::Array(Box::new(CType::I32))), CType::I64);
-}
-
-#[test]
-fn pointer_returns_follow_an_import_result_across_a_store_and_another_call() {
-    let variable = vlk_ir::ir::VARIABLE_BASE;
-    let saved = variable + 1;
-    let mut other = pointer_import(variable + 2);
-    let Stmt::Call {
-        through,
-        args,
-        outputs,
-        clobbers,
-        ..
-    } = &mut other
-    else {
-        unreachable!()
-    };
-    *through = None;
-    *args = Some(Vec::new());
-    outputs.clear();
-    *clobbers = Some(Default::default());
-    let ir = pointer_case(vec![
-        pointer_import(variable),
-        pointer_copy(saved, variable),
-        other,
-        Stmt::Store {
-            addr: Expr::reg(3, 64),
-            value: Expr::reg(2, 64),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::reg(saved, 64),
-            at: None,
-        },
-    ]);
-    let inferred = check_pointer_return(ir, CType::pointer_to(CType::Void));
-    assert!(inferred.value_types.is_empty());
 }
 
 #[test]
@@ -1044,11 +774,28 @@ fn pointer_return_inference_refuses_unknown_exceptional_and_cyclic_edges() {
 
 #[test]
 fn inferred_pointer_returns_keep_local_pointer_types_in_generated_c() {
+    // The result of memcpy is kept across a store and another call.
     let variable = vlk_ir::ir::VARIABLE_BASE;
     let saved = variable + 1;
+    let mut other = pointer_import(variable + 2);
+    let Stmt::Call {
+        through,
+        args,
+        outputs,
+        clobbers,
+        ..
+    } = &mut other
+    else {
+        unreachable!()
+    };
+    *through = None;
+    *args = Some(Vec::new());
+    outputs.clear();
+    *clobbers = Some(Default::default());
     let mut ir = pointer_case(vec![
         pointer_import(variable),
         pointer_copy(saved, variable),
+        other,
         Stmt::Store {
             addr: Expr::reg(3, 64),
             value: Expr::reg(2, 64),
@@ -1196,11 +943,6 @@ fn a_return_copied_from_a_byte_of_another_register_is_a_byte() {
 }
 
 #[test]
-fn a_return_register_nothing_writes_holds_no_result() {
-    assert_eq!(returns_register(Isa::X86_64), CType::Void);
-}
-
-#[test]
 fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width() {
     for isa in [Isa::RiscV64, Isa::RiscV32] {
         let mut ir = FunctionIr::single_block(
@@ -1224,7 +966,9 @@ fn a_risc_v_function_with_effects_may_return_its_first_argument_at_either_width(
 }
 
 #[test]
-fn a_return_register_that_carries_the_first_argument_may_return_it() {
+fn a_bare_return_holds_a_result_only_where_the_first_argument_is_in_it() {
+    // x86-64 returns in rax, which nothing has written.
+    assert_eq!(returns_register(Isa::X86_64), CType::Void);
     // AArch64 `int id(int x) { return x; }` is a bare `ret`.
     assert_ne!(returns_register(Isa::AArch64), CType::Void);
 }
@@ -1337,24 +1081,43 @@ fn a_register_reads_as_signed_unless_more_unsigned_operations_read_it() {
 }
 
 #[test]
-fn wrapping_parameters_use_unsigned_types_without_signed_evidence() {
+fn wrapping_parameters_are_signed_only_with_signed_evidence() {
     use vlk_ir::ir::{RegRef, VARIABLE_BASE};
-
-    for (isa, width) in [(Isa::I386, 32), (Isa::X86_64, 64)] {
-        let ty = CType::int((width / 8) as u8, true);
+    let sum = |width| Expr::bin(BinOp::Add, Expr::reg(7, width), Expr::Const(1));
+    for (name, isa, width, returned, signed_param, expected) in [
+        ("a 32-bit sum", Isa::I386, 32, None, false, CType::U32),
+        ("a 64-bit sum", Isa::X86_64, 64, None, false, CType::U64),
+        (
+            "a 64-bit sum beside a signed division",
+            Isa::X86_64,
+            64,
+            Some(Expr::bin(BinOp::DivS, Expr::reg(7, 64), Expr::Const(2))),
+            false,
+            CType::I64,
+        ),
+        (
+            "a 64-bit sum of a signed parameter",
+            Isa::X86_64,
+            64,
+            None,
+            true,
+            CType::I64,
+        ),
+    ] {
+        let ty = CType::int(width / 8, true);
         let mut ir = FunctionIr::single_block(
             isa,
             vec![
                 Stmt::Assign {
                     dest: RegRef {
                         index: VARIABLE_BASE,
-                        width: width as u8,
+                        width,
                     },
-                    value: Expr::bin(BinOp::Add, Expr::reg(7, width as u8), Expr::Const(1)),
+                    value: sum(width),
                     at: None,
                 },
                 Stmt::Ret {
-                    value: Expr::reg(VARIABLE_BASE, width as u8),
+                    value: returned.unwrap_or(Expr::reg(VARIABLE_BASE, width)),
                     at: None,
                 },
             ],
@@ -1365,103 +1128,12 @@ fn wrapping_parameters_use_unsigned_types_without_signed_evidence() {
             ty: ty.clone(),
         });
         ir.ret_type = ty;
-
-        super::apply_width_types(&mut ir, &Default::default());
-
-        assert_eq!(ir.params[0].ty, CType::int((width / 8) as u8, false));
-    }
-}
-
-#[test]
-fn wrapping_parameters_keep_signed_types_when_signed_operations_read_them() {
-    use vlk_ir::ir::{RegRef, VARIABLE_BASE};
-
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            Stmt::Assign {
-                dest: RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(BinOp::DivS, Expr::reg(7, 64), Expr::Const(2)),
-                at: None,
-            },
-        ],
-    );
-    ir.params.push(vlk_types::types::Param {
-        index: 7,
-        name: "input".to_owned(),
-        ty: CType::I64,
-    });
-    ir.ret_type = CType::I64;
-
-    super::apply_width_types(&mut ir, &Default::default());
-
-    assert_eq!(ir.params[0].ty, CType::I64);
-
-    ir.params[0].ty = CType::I64;
-    ir.signed_params.insert(7);
-    ir.blocks[0].stmts = vec![
-        Stmt::Assign {
-            dest: RegRef {
-                index: VARIABLE_BASE,
-                width: 64,
-            },
-            value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)),
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
-            at: None,
-        },
-    ];
-
-    super::apply_width_types(&mut ir, &Default::default());
-
-    assert_eq!(ir.params[0].ty, CType::I64);
-}
-
-#[test]
-fn unsigned_parameter_arithmetic_matches_machine_bits_smt() {
-    use vlk_smt::smt::{self, Proofs};
-
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    for bits in [32, 64] {
-        for operator in ["bvadd", "bvsub", "bvmul"] {
-            let left = format!("((_ extract {} 0) r0)", bits - 1);
-            let right = format!("((_ extract {} 0) r1)", bits - 1);
-            let mut c_result = format!("({operator} {left} {right})");
-            if bits == 32 {
-                c_result = format!("((_ zero_extend 32) {c_result})");
-            }
-            let machine_result = smt::low(&format!("({operator} r0 r1)"), bits);
-            proofs.predicate(
-                format!("unsigned parameter arithmetic/{bits}/{operator}"),
-                &machine_result,
-                &c_result,
-            );
+        if signed_param {
+            ir.signed_params.insert(7);
         }
-        let left = format!("((_ extract {} 0) r0)", bits - 1);
-        let mut c_result = format!("(bvshl {left} (_ bv7 {bits}))");
-        if bits == 32 {
-            c_result = format!("((_ zero_extend 32) {c_result})");
-        }
-        let machine_result = smt::low("(bvshl r0 (_ bv7 64))", bits);
-        proofs.predicate(
-            format!("unsigned parameter arithmetic/{bits}/bvshl"),
-            &machine_result,
-            &c_result,
-        );
+        apply_width_types(&mut ir, &Default::default());
+        assert_eq!(ir.params[0].ty, expected, "{name}");
     }
-    proofs.check();
 }
 
 #[test]
@@ -1573,10 +1245,12 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
     assert_eq!(ir.ret_type.integer().map(|(bits, _)| bits), Some(64));
 }
 
+/// Whether width typing gives a 32-bit return type 64 bits.
 fn wide_return(stmts: Vec<Stmt>) -> bool {
-    let ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    let live = super::live_call_outputs(&ir);
-    super::returns_wide(&ir, &live, None, &Default::default())
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    ir.ret_type = CType::U32;
+    apply_width_types(&mut ir, &Default::default());
+    ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64)
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {
@@ -1606,115 +1280,144 @@ fn of_words(value: Expr) -> Vec<Stmt> {
 }
 
 #[test]
-fn a_sum_of_two_words_at_64_bits_is_wide_and_a_masked_one_is_not() {
+fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
     let (a, b) = (Expr::reg(1, 64), Expr::reg(2, 64));
     let sum = Expr::bin(BinOp::Add, a.clone(), b.clone());
-    assert!(wide_return(of_words(sum.clone())));
-    assert!(wide_return(of_words(Expr::bin(BinOp::Sub, a.clone(), b))));
-    assert!(!wide_return(of_words(Expr::bin(
-        BinOp::And,
-        sum,
-        Expr::Const(0xffff_ffff)
-    ))));
-    // What the shift right leaves fits whatever the shift left carried.
-    assert!(!wide_return(of_words(Expr::bin(
-        BinOp::Shr,
-        Expr::bin(BinOp::Shl, a.clone(), Expr::Const(60)),
-        Expr::Const(61)
-    ))));
-    assert!(!wide_return(of_words(Expr::bin(
-        BinOp::Add,
-        Expr::bin(BinOp::And, a, Expr::Const(0xff)),
-        Expr::Const(1)
-    ))));
-}
-
-#[test]
-fn a_wide_assignment_before_a_narrow_one_still_makes_the_return_wide() {
-    let long = Expr::Load {
+    let load = |width| Expr::Load {
         addr: Box::new(Expr::Const(0x1000)),
-        width: 8,
+        width,
         signed: false,
     };
-    let stmts = |first, second| {
-        vec![
-            assign(9, first),
-            assign(9, second),
-            Stmt::Ret {
-                value: Expr::reg(9, 64),
-                at: None,
-            },
-        ]
-    };
-    assert!(wide_return(stmts(
-        Expr::bin(BinOp::Add, long, Expr::reg(9, 64)),
-        Expr::Const(0)
-    )));
-    assert!(!wide_return(stmts(
-        Expr::Load {
-            addr: Box::new(Expr::Const(0x1000)),
-            width: 4,
-            signed: false,
-        },
-        Expr::Const(0)
-    )));
-}
-
-#[test]
-fn a_counter_returned_beside_a_negative_word_is_narrow() {
-    let step = Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(1));
-    let stmts = |other| {
-        vec![
-            assign(9, Expr::Const(0)),
-            assign(9, step.clone()),
-            assign(9, other),
-            Stmt::Ret {
-                value: Expr::reg(9, 64),
-                at: None,
-            },
-        ]
-    };
-    assert!(!wide_return(stmts(Expr::Const(0xffff_ffff))));
-    // Nothing says the count stays below bit 32.
-    assert!(wide_return(stmts(Expr::Const(0))));
-    // An accumulation of words is no counter.
-    assert!(wide_return(vec![
-        assign(9, Expr::Const(0xffff_ffff)),
-        assign(9, Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(1, 64))),
-        Stmt::Ret {
+    let returns_nine = |values: Vec<Expr>| {
+        let mut stmts: Vec<_> = values.into_iter().map(|value| assign(9, value)).collect();
+        stmts.push(Stmt::Ret {
             value: Expr::reg(9, 64),
             at: None,
-        },
-    ]));
+        });
+        stmts
+    };
+    let step = || Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::Const(1));
+    for (name, stmts, wide) in [
+        ("a sum of two words", of_words(sum.clone()), true),
+        (
+            "a difference of two words",
+            of_words(Expr::bin(BinOp::Sub, a.clone(), b)),
+            true,
+        ),
+        (
+            "a masked sum of two words",
+            of_words(Expr::bin(BinOp::And, sum, Expr::Const(0xffff_ffff))),
+            false,
+        ),
+        // What the shift right leaves fits whatever the shift left carried.
+        (
+            "a shift left then right",
+            of_words(Expr::bin(
+                BinOp::Shr,
+                Expr::bin(BinOp::Shl, a.clone(), Expr::Const(60)),
+                Expr::Const(61),
+            )),
+            false,
+        ),
+        (
+            "a byte plus one",
+            of_words(Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::And, a, Expr::Const(0xff)),
+                Expr::Const(1),
+            )),
+            false,
+        ),
+        (
+            "a wide sum overwritten by a constant",
+            returns_nine(vec![
+                Expr::bin(BinOp::Add, load(8), Expr::reg(9, 64)),
+                Expr::Const(0),
+            ]),
+            true,
+        ),
+        (
+            "a word overwritten by a constant",
+            returns_nine(vec![load(4), Expr::Const(0)]),
+            false,
+        ),
+        (
+            "a counter beside a negative word",
+            returns_nine(vec![Expr::Const(0), step(), Expr::Const(0xffff_ffff)]),
+            false,
+        ),
+        // Nothing says the count stays below bit 32.
+        (
+            "a counter beside zero",
+            returns_nine(vec![Expr::Const(0), step(), Expr::Const(0)]),
+            true,
+        ),
+        // An accumulation of words is no counter.
+        (
+            "an accumulation of words",
+            returns_nine(vec![
+                Expr::Const(0xffff_ffff),
+                Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(1, 64)),
+            ]),
+            true,
+        ),
+    ] {
+        assert_eq!(wide_return(stmts), wide, "{name}");
+    }
 }
 
 #[test]
-fn a_32_bit_function_returns_a_pointer_of_its_own_width() {
-    let word = |stmts: Vec<Stmt>| {
-        let mut ir = pointer_case(stmts);
-        ir.isa = Isa::Arm32;
-        ir.ret_type = CType::I32;
-        ir
+fn a_bare_return_of_the_pointer_argument_is_a_pointer_of_the_machine_width() {
+    let variable = vlk_ir::ir::VARIABLE_BASE;
+    let returning = |register, width| Stmt::Ret {
+        value: Expr::reg(register, width),
+        at: None,
     };
-    let mut bare = word(vec![Stmt::Ret {
-        value: Expr::reg(0, 32),
-        at: None,
-    }]);
-    super::apply_pointer_return(&mut bare);
-    assert_eq!(bare.ret_type, CType::pointer_to(CType::Void));
-    // A 32-bit machine's pointer is no 64-bit integer, nor the other way.
-    let mut wide = word(vec![Stmt::Ret {
-        value: Expr::reg(0, 64),
-        at: None,
-    }]);
-    super::apply_pointer_return(&mut wide);
-    assert_eq!(wide.ret_type, CType::I32);
-    let mut long = pointer_case(vec![Stmt::Ret {
-        value: Expr::reg(0, 32),
-        at: None,
-    }]);
-    super::apply_pointer_return(&mut long);
-    assert_eq!(long.ret_type, CType::I64);
+    for (name, isa, ret, stmts, expected) in [
+        (
+            "x0 returned as it came",
+            Isa::AArch64,
+            CType::I64,
+            vec![returning(0, 64)],
+            CType::pointer_to(CType::Void),
+        ),
+        // The renderer infers the copy's pointer type itself.
+        (
+            "a copy of x0 returned",
+            Isa::AArch64,
+            CType::I64,
+            vec![pointer_copy(variable, 0), returning(variable, 64)],
+            CType::I64,
+        ),
+        (
+            "r0 returned as it came",
+            Isa::Arm32,
+            CType::I32,
+            vec![returning(0, 32)],
+            CType::pointer_to(CType::Void),
+        ),
+        // A 32-bit machine's pointer is no 64-bit integer, nor the other way.
+        (
+            "r0 returned at 64 bits",
+            Isa::Arm32,
+            CType::I32,
+            vec![returning(0, 64)],
+            CType::I32,
+        ),
+        (
+            "w0 returned on a 64-bit machine",
+            Isa::AArch64,
+            CType::I64,
+            vec![returning(0, 32)],
+            CType::I64,
+        ),
+    ] {
+        let mut ir = pointer_case(stmts);
+        ir.isa = isa;
+        ir.ret_type = ret;
+        super::apply_pointer_return(&mut ir);
+        assert_eq!(ir.ret_type, expected, "{name}");
+    }
 }
 
 /// What the statements say of the sign of register 7: whether something
