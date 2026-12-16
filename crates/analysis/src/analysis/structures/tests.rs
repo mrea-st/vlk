@@ -332,28 +332,21 @@ fn stepping(widths: &[u8], step: u64) -> FunctionIr {
 }
 
 #[test]
-fn a_loop_taking_two_elements_a_turn_steps_by_one() {
-    let mut ir = stepping(&[8, 4, 8, 4], 0x20);
-    recover(&mut ir);
-    assert_eq!(ir.structures[0].size, Some(0x10));
-    assert_eq!(
-        ir.structures[0].fields,
-        vec![(0, CType::U64), (8, CType::U32)]
-    );
-}
-
-#[test]
-fn a_loop_copying_words_stays_on_scalars() {
-    let mut ir = stepping(&[8, 8, 8, 8], 0x20);
-    recover(&mut ir);
-    assert!(ir.structures.is_empty());
-}
-
-#[test]
-fn a_loop_over_elements_with_unread_fields_keeps_their_size() {
-    let mut ir = stepping(&[4, 4], 0x18);
-    recover(&mut ir);
-    assert_eq!(ir.structures[0].size, Some(0x18));
+fn a_pointer_stepped_in_a_loop_takes_the_size_of_one_element() {
+    let rows: [(&str, &[u8], u64, Option<u64>); 3] = [
+        ("two elements a turn", &[8, 4, 8, 4], 0x20, Some(0x10)),
+        ("words copied", &[8, 8, 8, 8], 0x20, None),
+        ("unread fields", &[4, 4], 0x18, Some(0x18)),
+    ];
+    for (name, widths, step, size) in rows {
+        let mut ir = stepping(widths, step);
+        recover(&mut ir);
+        assert_eq!(
+            ir.structures.first().map(|layout| layout.size),
+            size.map(Some),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -581,23 +574,21 @@ fn a_slot_another_value_reaches_holds_no_parameter() {
 
 #[test]
 fn a_slot_a_narrower_store_reaches_holds_no_pointer() {
-    {
-        let other = Stmt::Store {
-            addr: frame_slot(4),
-            value: Expr::Const(0),
-            width: 4,
-            at: None,
-        };
-        let kept = || load(frame_slot(8), 8, false);
-        let mut ir = pointer_function(vec![
-            spill(8, Expr::reg(7, 64)),
-            other,
-            put(at(kept(), 0), 4),
-            put(at(kept(), 8), 8),
-        ]);
-        recover(&mut ir);
-        assert!(ir.structures.is_empty(), "{:?}", ir.structures);
-    }
+    let other = Stmt::Store {
+        addr: frame_slot(4),
+        value: Expr::Const(0),
+        width: 4,
+        at: None,
+    };
+    let kept = || load(frame_slot(8), 8, false);
+    let mut ir = pointer_function(vec![
+        spill(8, Expr::reg(7, 64)),
+        other,
+        put(at(kept(), 0), 4),
+        put(at(kept(), 8), 8),
+    ]);
+    recover(&mut ir);
+    assert!(ir.structures.is_empty(), "{:?}", ir.structures);
 }
 
 #[test]

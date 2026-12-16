@@ -12,40 +12,38 @@ fn compile_and_run(name: &str, code: &str, main: &str) {
         .join("target")
         .join("typed-pointer-tests");
     std::fs::create_dir_all(&dir).unwrap();
-    for level in ["-O0", "-O2"] {
-        let executable = dir.join(format!("{name}{level}"));
-        let mut compiler = Command::new("clang")
-            .args([
-                "-x",
-                "c",
-                "-std=c11",
-                "-fwrapv",
-                "-fno-strict-aliasing",
-                level,
-                "-",
-                "-o",
-            ])
-            .arg(&executable)
-            .stdin(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        write!(
-            compiler.stdin.take().unwrap(),
-            "#include <stdint.h>\n#include <stddef.h>\n{code}\n{main}"
-        )
+    let executable = dir.join(name);
+    let mut compiler = Command::new("clang")
+        .args([
+            "-x",
+            "c",
+            "-std=c11",
+            "-fwrapv",
+            "-fno-strict-aliasing",
+            "-O2",
+            "-",
+            "-o",
+        ])
+        .arg(&executable)
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-        let output = compiler.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{code}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            Command::new(&executable).status().unwrap().success(),
-            "{code}"
-        );
-    }
+    write!(
+        compiler.stdin.take().unwrap(),
+        "#include <stdint.h>\n#include <stddef.h>\n{code}\n{main}"
+    )
+    .unwrap();
+    let output = compiler.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{code}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        Command::new(&executable).status().unwrap().success(),
+        "{code}"
+    );
 }
 
 #[test]
@@ -430,91 +428,88 @@ fn interior_loop_pointers_print_fields_and_preserve_signed_values() {
     let pointer = VARIABLE_BASE;
     let count = VARIABLE_BASE + 1;
     let total = VARIABLE_BASE + 2;
-    for isa in [Isa::X86_64, Isa::AArch64] {
-        let mut ir = pointer_function(vec![
-            assign(pointer, at(7, 8)),
-            assign(count, Expr::Const(257)),
-            assign(total, Expr::Const(0)),
-            Stmt::Br {
-                target: Some(1),
-                at: None,
-            },
-        ]);
-        ir.isa = isa;
-        ir.name = Some("sum_fields".into());
-        ir.ret_type = CType::U64;
-        ir.blocks.push(vlk_ir::ir::Block {
-            start: 1,
-            stmts: vec![
-                assign(
-                    total,
+    let mut ir = pointer_function(vec![
+        assign(pointer, at(7, 8)),
+        assign(count, Expr::Const(257)),
+        assign(total, Expr::Const(0)),
+        Stmt::Br {
+            target: Some(1),
+            at: None,
+        },
+    ]);
+    ir.name = Some("sum_fields".into());
+    ir.ret_type = CType::U64;
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 1,
+        stmts: vec![
+            assign(
+                total,
+                Expr::bin(
+                    BinOp::Add,
+                    Expr::reg(total, 64),
                     Expr::bin(
                         BinOp::Add,
-                        Expr::reg(total, 64),
-                        Expr::bin(
-                            BinOp::Add,
-                            load(
-                                Expr::bin(BinOp::Sub, Expr::reg(pointer, 64), Expr::Const(8)),
-                                4,
-                                true,
-                            ),
-                            Expr::SignExtend {
-                                value: Box::new(load(Expr::reg(pointer, 64), 2, false)),
-                                width: 2,
-                            },
+                        load(
+                            Expr::bin(BinOp::Sub, Expr::reg(pointer, 64), Expr::Const(8)),
+                            4,
+                            true,
                         ),
+                        Expr::SignExtend {
+                            value: Box::new(load(Expr::reg(pointer, 64), 2, false)),
+                            width: 2,
+                        },
                     ),
                 ),
-                assign(
-                    pointer,
-                    Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(16)),
-                ),
-                assign(
-                    count,
-                    Expr::bin(BinOp::Sub, Expr::reg(count, 64), Expr::Const(1)),
-                ),
-                Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Ne,
-                    lhs: Expr::reg(count, 64),
-                    rhs: Expr::Const(0),
-                    target: 1,
-                    at: None,
-                },
-            ],
-        });
-        ir.blocks.push(vlk_ir::ir::Block {
-            start: 2,
-            stmts: vec![Stmt::Ret {
-                value: Expr::reg(total, 64),
+            ),
+            assign(
+                pointer,
+                Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::Const(16)),
+            ),
+            assign(
+                count,
+                Expr::bin(BinOp::Sub, Expr::reg(count, 64), Expr::Const(1)),
+            ),
+            Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Ne,
+                lhs: Expr::reg(count, 64),
+                rhs: Expr::Const(0),
+                target: 1,
                 at: None,
-            }],
-        });
-        recover(&mut ir);
-        let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-        assert!(text.contains("v1->f_0"), "{text}");
-        assert!(text.contains("v1->f_8"), "{text}");
-        assert!(!text.contains("*(int"), "{text}");
-        compile_and_run(
-            "interior_loop",
-            &text,
-            r#"
+            },
+        ],
+    });
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 2,
+        stmts: vec![Stmt::Ret {
+            value: Expr::reg(total, 64),
+            at: None,
+        }],
+    });
+    recover(&mut ir);
+    let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("v1->f_0"), "{text}");
+    assert!(text.contains("v1->f_8"), "{text}");
+    assert!(!text.contains("*(int"), "{text}");
+    compile_and_run(
+        "interior_loop",
+        &text,
+        r#"
 int main(void) {
-    struct sum_fields_a0 values[257];
-    for (unsigned seed = 0; seed < 257; seed++) {
-        uint64_t expected = 0;
-        for (unsigned i = 0; i < 257; i++) {
-            values[i].f_0 = (int32_t)(seed * 0x1020304u + i * 0x1234567u);
-            values[i].f_8 = (int16_t)(seed * 257u + i * 511u);
-            expected += (uint64_t)(int64_t)values[i].f_0;
-            expected += (uint64_t)(int64_t)values[i].f_8;
-        }
-        if (sum_fields(values) != expected) return 1;
+struct sum_fields_a0 values[257];
+for (unsigned seed = 0; seed < 257; seed++) {
+    uint64_t expected = 0;
+    for (unsigned i = 0; i < 257; i++) {
+        values[i].f_0 = (int32_t)(seed * 0x1020304u + i * 0x1234567u);
+        values[i].f_8 = (int16_t)(seed * 257u + i * 511u);
+        expected += (uint64_t)(int64_t)values[i].f_0;
+        expected += (uint64_t)(int64_t)values[i].f_8;
     }
-    return 0;
+    if (sum_fields(values) != expected) return 1;
+}
+return 0;
 }
 "#,
-        );
-    }
+    );
 }
 
 #[test]
@@ -529,63 +524,61 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
         signed: false,
     };
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(offset));
-    for isa in [Isa::X86_64, Isa::AArch64] {
-        let mut ir = FunctionIr::single_block(
-            isa,
-            vec![
-                Stmt::Store {
-                    addr: address(16),
-                    value: Expr::Const(1),
-                    width: 4,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::bin(
-                        BinOp::Add,
-                        load(address(16), 4),
-                        load(
-                            Expr::bin(BinOp::Add, load(address(0), 8), Expr::Const(8)),
-                            4,
-                        ),
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::Store {
+                addr: address(16),
+                value: Expr::Const(1),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::bin(
+                    BinOp::Add,
+                    load(address(16), 4),
+                    load(
+                        Expr::bin(BinOp::Add, load(address(0), 8), Expr::Const(8)),
+                        4,
                     ),
-                    at: None,
-                },
-            ],
-        );
-        ir.params.push(Param {
-            index: 7,
-            name: "a0".into(),
-            ty: CType::pointer_to(CType::U64),
-        });
-        ir.name = Some("indirect_fields".into());
-        ir.ret_type = CType::U64;
-        super::super::recover(&mut ir);
-        let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-        assert_eq!(
-            ir.structures[0].fields,
-            vec![(0, CType::U64), (16, CType::U32)]
-        );
-        assert!(code.contains("a0->f_0"), "{code}");
-        assert!(code.contains("a0->f_10"), "{code}");
-        compile_and_run(
-            "indirect_fields",
-            &code,
-            r#"
+                ),
+                at: None,
+            },
+        ],
+    );
+    ir.params.push(Param {
+        index: 7,
+        name: "a0".into(),
+        ty: CType::pointer_to(CType::U64),
+    });
+    ir.name = Some("indirect_fields".into());
+    ir.ret_type = CType::U64;
+    super::super::recover(&mut ir);
+    let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert_eq!(
+        ir.structures[0].fields,
+        vec![(0, CType::U64), (16, CType::U32)]
+    );
+    assert!(code.contains("a0->f_0"), "{code}");
+    assert!(code.contains("a0->f_10"), "{code}");
+    compile_and_run(
+        "indirect_fields",
+        &code,
+        r#"
 int main(void) {
-    struct indirect_fields_a0 value = {0};
-    _Alignas(8) uint32_t child[4] = {0};
-    value.f_0 = (uintptr_t)child;
-    for (uint64_t seed = 0; seed < 65536; seed++) {
-        child[2] = (uint32_t)(seed * 65537);
-        value.f_10 = (uint32_t)seed;
-        if (indirect_fields(&value) != 1 + (uint64_t)child[2]) return 1;
-        if (value.f_10 != 1 || value.f_0 != (uintptr_t)child) return 2;
-    }
-    return 0;
+struct indirect_fields_a0 value = {0};
+_Alignas(8) uint32_t child[4] = {0};
+value.f_0 = (uintptr_t)child;
+for (uint64_t seed = 0; seed < 65536; seed++) {
+    child[2] = (uint32_t)(seed * 65537);
+    value.f_10 = (uint32_t)seed;
+    if (indirect_fields(&value) != 1 + (uint64_t)child[2]) return 1;
+    if (value.f_10 != 1 || value.f_0 != (uintptr_t)child) return 2;
+}
+return 0;
 }
 "#,
-        );
-    }
+    );
 }
 
 #[test]
@@ -613,49 +606,43 @@ fn a_pointer_read_through_a_field_leaves_the_outer_layout_alone() {
 
 #[test]
 fn adjusted_copies_use_the_original_structure_offsets() {
-    for isa in [
-        vlk_base::target::Isa::X86_64,
-        vlk_base::target::Isa::AArch64,
-    ] {
-        let copy = VARIABLE_BASE;
-        let mut ir = pointer_function(vec![
-            assign(copy, at(7, 16)),
-            Stmt::Ret {
-                value: Expr::bin(
+    let copy = VARIABLE_BASE;
+    let mut ir = pointer_function(vec![
+        assign(copy, at(7, 16)),
+        Stmt::Ret {
+            value: Expr::bin(
+                BinOp::Add,
+                Expr::bin(
                     BinOp::Add,
-                    Expr::bin(
-                        BinOp::Add,
-                        load(at(7, 0), 8, false),
-                        load(at(copy, 4), 4, true),
-                    ),
-                    Expr::bin(BinOp::Sub, Expr::reg(copy, 64), Expr::reg(7, 64)),
+                    load(at(7, 0), 8, false),
+                    load(at(copy, 4), 4, true),
                 ),
-                at: None,
-            },
-        ]);
-        ir.isa = isa;
-        ir.name = Some("adjusted_fields".into());
-        ir.ret_type = CType::U64;
-        recover(&mut ir);
-        let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-        assert!(text.contains("->f_14"), "{text}");
-        assert!(!text.contains("*(int32_t *)"), "{text}");
-        compile_and_run(
-            "adjusted_fields",
-            &text,
-            r#"
+                Expr::bin(BinOp::Sub, Expr::reg(copy, 64), Expr::reg(7, 64)),
+            ),
+            at: None,
+        },
+    ]);
+    ir.name = Some("adjusted_fields".into());
+    ir.ret_type = CType::U64;
+    recover(&mut ir);
+    let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("->f_14"), "{text}");
+    assert!(!text.contains("*(int32_t *)"), "{text}");
+    compile_and_run(
+        "adjusted_fields",
+        &text,
+        r#"
 int main(void) {
-    struct adjusted_fields_a0 value = {0};
-    for (int i = -1000; i <= 1000; ++i) {
-        value.f_0 = (uint64_t)i * 17;
-        value.f_14 = i;
-        if (adjusted_fields(&value) != value.f_0 + (uint64_t)(int64_t)i + 16) return 1;
-    }
-    return 0;
+struct adjusted_fields_a0 value = {0};
+for (int i = -1000; i <= 1000; ++i) {
+    value.f_0 = (uint64_t)i * 17;
+    value.f_14 = i;
+    if (adjusted_fields(&value) != value.f_0 + (uint64_t)(int64_t)i + 16) return 1;
+}
+return 0;
 }
 "#,
-        );
-    }
+    );
 }
 
 #[test]

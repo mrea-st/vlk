@@ -11,77 +11,73 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
         return;
     }
     let mut proofs = Proofs::default();
-    for isa in [Isa::X86_64, Isa::AArch64] {
-        for size in [8, 12, 16, 24, 32, 65536] {
-            for phase in [1, size / 2, size - 1, u64::MAX, 1 << 63] {
-                for delta in [0, size, size * 2, u64::MAX, 1 << 63] {
-                    let register = VARIABLE_BASE;
-                    let before = raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(delta));
-                    let mut ir = FunctionIr::single_block(isa, vec![]);
-                    ir.blocks = vec![vlk_ir::ir::Block {
-                        start: 0,
-                        stmts: vec![
-                            Stmt::Assign {
-                                dest: RegRef {
-                                    index: register,
-                                    width: 64,
-                                },
-                                value: Expr::reg(7, 64),
-                                at: None,
-                            },
-                            Stmt::Assign {
-                                dest: RegRef {
-                                    index: register,
-                                    width: 64,
-                                },
-                                value: before.clone(),
-                                at: None,
-                            },
-                            Stmt::Store {
-                                addr: before.clone(),
-                                value: Expr::Const(0),
-                                width: 1,
-                                at: None,
-                            },
-                        ],
-                    }];
-                    let original = ir.blocks[0].stmts.clone();
-                    assert_eq!(normalize(&mut ir, &[(register, phase)]), vec![register]);
-                    let substitution = [(
-                        register,
-                        raw_bin(BinOp::Sub, Expr::reg(register, 64), Expr::Const(phase)),
-                    )];
-                    for (original, stmt) in original.iter().zip(&ir.blocks[0].stmts) {
-                        let (value, assigned) = match stmt {
-                            Stmt::Assign { value, .. } => (value, true),
-                            Stmt::Store { addr, .. } => (addr, false),
-                            _ => unreachable!(),
-                        };
-                        let value =
-                            vlk_ir::ir::visit::substitute_values(value.clone(), &substitution);
-                        let mut restored = if assigned {
-                            raw_bin(BinOp::Add, value, Expr::Const(phase))
-                        } else {
-                            value
-                        };
-                        let mut original = match original {
-                            Stmt::Assign { value, .. } => value.clone(),
-                            Stmt::Store { addr, .. } => addr.clone(),
-                            _ => unreachable!(),
-                        };
-                        let renamed = rustc_hash::FxHashMap::from_iter([(register, 0), (7, 1)]);
-                        vlk_ir::ir::visit::rename_registers(&mut original, &renamed);
-                        vlk_ir::ir::visit::rename_registers(&mut restored, &renamed);
-                        proofs.expression(
-                            format!(
-                                "{isa:?} size {size} phase {phase} delta {delta} assign {assigned}"
-                            ),
-                            &original,
-                            &restored,
-                            64,
-                        );
-                    }
-                }
+    // `normalize` reads neither the architecture nor an element size, so
+    // one of each with the phases and steps that wrap is enough.
+    let (isa, size) = (Isa::X86_64, 24u64);
+    for phase in [1, size / 2, size - 1, u64::MAX, 1 << 63] {
+        for delta in [0, size, size * 2, u64::MAX, 1 << 63] {
+            let register = VARIABLE_BASE;
+            let before = raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(delta));
+            let mut ir = FunctionIr::single_block(isa, vec![]);
+            ir.blocks = vec![vlk_ir::ir::Block {
+                start: 0,
+                stmts: vec![
+                    Stmt::Assign {
+                        dest: RegRef {
+                            index: register,
+                            width: 64,
+                        },
+                        value: Expr::reg(7, 64),
+                        at: None,
+                    },
+                    Stmt::Assign {
+                        dest: RegRef {
+                            index: register,
+                            width: 64,
+                        },
+                        value: before.clone(),
+                        at: None,
+                    },
+                    Stmt::Store {
+                        addr: before.clone(),
+                        value: Expr::Const(0),
+                        width: 1,
+                        at: None,
+                    },
+                ],
+            }];
+            let original = ir.blocks[0].stmts.clone();
+            assert_eq!(normalize(&mut ir, &[(register, phase)]), vec![register]);
+            let substitution = [(
+                register,
+                raw_bin(BinOp::Sub, Expr::reg(register, 64), Expr::Const(phase)),
+            )];
+            for (original, stmt) in original.iter().zip(&ir.blocks[0].stmts) {
+                let (value, assigned) = match stmt {
+                    Stmt::Assign { value, .. } => (value, true),
+                    Stmt::Store { addr, .. } => (addr, false),
+                    _ => unreachable!(),
+                };
+                let value = vlk_ir::ir::visit::substitute_values(value.clone(), &substitution);
+                let mut restored = if assigned {
+                    raw_bin(BinOp::Add, value, Expr::Const(phase))
+                } else {
+                    value
+                };
+                let mut original = match original {
+                    Stmt::Assign { value, .. } => value.clone(),
+                    Stmt::Store { addr, .. } => addr.clone(),
+                    _ => unreachable!(),
+                };
+                let renamed = rustc_hash::FxHashMap::from_iter([(register, 0), (7, 1)]);
+                vlk_ir::ir::visit::rename_registers(&mut original, &renamed);
+                vlk_ir::ir::visit::rename_registers(&mut restored, &renamed);
+                proofs.expression(
+                    format!("{isa:?} size {size} phase {phase} delta {delta} assign {assigned}"),
+                    &original,
+                    &restored,
+                    64,
+                );
             }
         }
     }
