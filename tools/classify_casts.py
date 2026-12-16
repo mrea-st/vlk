@@ -160,7 +160,7 @@ def main():
     parser.add_argument("--fixture", action="append", help="Measure only this fixture (repeatable)")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    fixtures = [line.split(": ", 1)[0] for line in pathlib.Path("tests/golden/casts.txt").read_text().splitlines()
+    fixtures = [line.split(": ", 1)[0] for line in pathlib.Path("tests/golden/readability.txt").read_text().splitlines()
                 if not line.startswith("#")]
     if args.fixture:
         unknown = set(args.fixture) - set(fixtures)

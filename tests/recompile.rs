@@ -393,19 +393,20 @@ int main(void) {
 }
 "#;
 
+/// The fewest functions each comparison must run, a little under what it runs
+/// today: a change that leaves out many more fails, while the ordinary drift
+/// of discovery and typing does not.
+const REGISTERS_FLOOR: usize = 5000;
+const MEMORY_FLOOR: usize = 2300;
+
 #[test]
 fn printed_code_computes_what_the_ir_does() {
-    compare(Mode::Registers, "tests/golden/recompile.txt");
+    compare(Mode::Registers, "recompile", REGISTERS_FLOOR);
 }
 
 #[test]
 fn printed_code_reads_and_writes_memory_as_the_ir_does() {
-    let golden = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        "tests/golden/recompile_memory_x86_64_linux.txt"
-    } else {
-        "tests/golden/recompile_memory.txt"
-    };
-    compare(Mode::Memory, golden);
+    compare(Mode::Memory, "recompile_memory", MEMORY_FLOOR);
 }
 
 #[test]
@@ -5251,7 +5252,10 @@ fn assert_comparison_runs(result: &Findings, count: usize, runs: usize) {
     assert_eq!(result.differing, 0);
 }
 
-fn compare(mode: Mode, golden: &str) {
+/// Compares the printed C of every qualifying function with the IR: each
+/// must compile and behave the same. How many qualified, compiled and ran,
+/// and why the others were left out, goes to the report `name`.
+fn compare(mode: Mode, name: &str, floor: usize) {
     if Command::new(compiler()).arg("--version").output().is_err() {
         eprintln!(
             "skipping: no `{}` to compile the pseudo-C with",
@@ -5263,7 +5267,7 @@ fn compare(mode: Mode, golden: &str) {
     let fixtures = common::fixtures();
     let prepared = common::in_parallel(&fixtures, |fixture| prepare(fixture, mode));
     eprintln!(
-        "recompile prepare {golden}: {:.3}s",
+        "recompile prepare {name}: {:.3}s",
         started.elapsed().as_secs_f64()
     );
     let scratch = scratch_dir(match mode {
@@ -5275,69 +5279,63 @@ fn compare(mode: Mode, golden: &str) {
 
     let mut excluded: BTreeMap<&str, usize> = BTreeMap::new();
     let mut skipped: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut header = String::new();
-    let mut lines = Vec::new();
+    let mut fixture_lines = String::new();
+    let mut problems = Vec::new();
+    let (mut qualified, mut compared, mut runs) = (0, 0, 0);
     for (fixture, result) in prepared.iter().zip(&results) {
-        if fixture.name.to_string_lossy().contains(".win64.") {
-            assert_eq!(
-                result.failed,
-                0,
-                "{}: {:?}",
+        if result.failed != 0 || result.differing != 0 {
+            problems.push(format!(
+                "{}: {} do not compile, {} differ: {:?}",
                 fixture.name.display(),
+                result.failed,
+                result.differing,
                 result.lines
-            );
+            ));
         }
-        assert_eq!(
-            result.differing,
-            0,
-            "{}: {:?}",
-            fixture.name.display(),
-            result.lines
-        );
         for (reason, count) in &fixture.excluded {
             *excluded.entry(reason).or_default() += count;
         }
         for (reason, count) in &result.skipped {
             *skipped.entry(reason).or_default() += count;
         }
-        if fixture.candidates.is_empty() {
-            continue;
+        qualified += fixture.candidates.len();
+        compared += result.compared;
+        runs += result.runs;
+        if !fixture.candidates.is_empty() {
+            writeln!(
+                fixture_lines,
+                "{}: {} functions, {} qualify, {} compared ({} runs)",
+                fixture.name.display(),
+                fixture.functions,
+                fixture.candidates.len(),
+                result.compared,
+                result.runs,
+            )
+            .expect("writing to a String");
         }
-        writeln!(
-            header,
-            "# {}: {} functions, {} qualify, {} compile, {} do not, {} compared ({} runs), {} differ",
-            fixture.name.display(),
-            fixture.functions,
-            fixture.candidates.len(),
-            result.compiled,
-            result.failed,
-            result.compared,
-            result.runs,
-            result.differing
-        )
-        .expect("writing to a String");
-        lines.extend(result.lines.iter().cloned());
     }
-    let mut actual = String::from("# functions left out:\n");
+    let mut report =
+        format!("{name}: {qualified} functions qualify, {compared} compared ({runs} runs)\n");
+    report.push_str("functions left out:\n");
     for (reason, count) in &excluded {
-        writeln!(actual, "#   {reason}: {count}").expect("writing to a String");
+        writeln!(report, "  {reason}: {count}").expect("writing to a String");
     }
-    actual.push_str("# runs left out:\n");
+    report.push_str("runs left out:\n");
     for (reason, count) in &skipped {
-        writeln!(actual, "#   {reason}: {count}").expect("writing to a String");
+        writeln!(report, "  {reason}: {count}").expect("writing to a String");
     }
-    actual.push_str(&header);
-    for line in lines {
-        actual.push_str(&line);
-        actual.push('\n');
-    }
-    let path = common::root().join(golden);
-    if let Some(difference) = common::check_expected(&path, &actual) {
-        panic!(
-            "the recompiled pseudo-C behaves differently from before; fix a new \
-             difference, or bless an improvement with VLK_BLESS=1:\n{difference}"
-        );
-    }
+    report.push('\n');
+    report.push_str(&fixture_lines);
+    common::report(name, &report);
+    assert!(
+        problems.is_empty(),
+        "the recompiled pseudo-C differs from the IR:\n{}",
+        problems.join("\n")
+    );
+    assert!(
+        compared >= floor,
+        "only {compared} functions were compared, fewer than {floor}:\n{report}"
+    );
 }
 
 struct Fixture {

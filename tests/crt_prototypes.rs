@@ -59,39 +59,24 @@ fn pe_import_and_call_coverage() {
             .filter(|function| !function.sources.contains(&NameSource::Plt))
             .map(|function| function.addr)
             .collect();
-        let mut calls = Vec::new();
+        let mut calls = 0;
         let mut known_calls = 0;
-        let mut failures = 0;
         for address in addresses {
-            let Ok(analysis) = binary.analysis(address, None) else {
-                failures += 1;
-                continue;
-            };
-            let statements: Vec<_> = analysis
+            let blocks = binary
+                .analysis(address, None)
+                .unwrap_or_else(|error| panic!("{} {address:#x}: {error}", fixture.display()))
                 .ir
                 .blocks
-                .iter()
-                .flat_map(|block| block.stmts.clone())
-                .collect();
-            for (index, statement) in statements.iter().enumerate() {
+                .clone();
+            for statement in blocks.iter().flat_map(|block| &block.stmts) {
                 if matches!(statement, Stmt::Call { .. }) {
-                    let known = prototypes::called(binary.image(), statement).is_some();
-                    known_calls += usize::from(known);
-                    calls.push(format!(
-                        "  {address:#x}:{index}: {}\n",
-                        if known { "known" } else { "unknown" }
-                    ));
+                    calls += 1;
+                    known_calls +=
+                        usize::from(prototypes::called(binary.image(), statement).is_some());
                 }
             }
         }
-        report.push_str(&format!(
-            "  calls {}/{}, lift failures {failures}\n",
-            known_calls,
-            calls.len()
-        ));
-        for call in calls {
-            report.push_str(&call);
-        }
+        report.push_str(&format!("  calls {known_calls}/{calls}\n"));
     }
     if let Some(difference) = common::check_expected(
         &common::root().join("tests/golden/pe_prototypes.txt"),

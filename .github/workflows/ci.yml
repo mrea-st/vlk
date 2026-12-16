@@ -142,6 +142,25 @@ jobs:
             grep -ho 'SKIP [^<&]*' target/nextest/ci/junit.xml | sort | uniq -c || echo 'no test skipped'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # Measurements no test checks, such as how many functions each recompile
+      # comparison ran and why the others were left out: the first paragraph
+      # of each report, and the reports as an artifact.
+      - if: always()
+        run: |
+          for report in target/reports/*.txt; do
+            [ -f "$report" ] || continue
+            echo "### $(basename "$report" .txt)"
+            echo '```'
+            sed '/^$/q' "$report" | head -n 40
+            echo '```'
+          done >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reports-${{ matrix.partition }}
+          path: target/reports
+          retention-days: 7
+          if-no-files-found: ignore
       # The seconds the tests took, for the next run's table.
       - if: always()
         run: >

@@ -44,8 +44,10 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   optimization, and the results must match. [tests/golden/semantics.txt](../tests/golden/semantics.txt)
   records how many runs were compared or left unfinished, and lists no mismatches.
 - **Recompilation.** The printed C of each test function is compiled and run, and its register
-  results and memory effects are compared with the IR interpreter. Every `differ` count in
-  `tests/golden/recompile.txt` and `tests/golden/recompile_memory.txt` must be 0.
+  results and memory effects are compared with the IR interpreter. Every qualifying function must
+  compile and behave as the IR does, and each comparison must run at least a set number of
+  functions. How many qualified and ran, and why the others were left out, is written to
+  `target/reports/recompile.txt` and `target/reports/recompile_memory.txt`.
 - **Running against the source.** The functions of
   [functions.c](../tests/cases/source_functions/functions.c), built for x86-64 and AArch64 with
   and without optimization, are decompiled, compiled again and run beside the source on the same
@@ -56,8 +58,10 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
 - **One function at a time.** [single_request.rs](../tests/single_request.rs) decompiles each
   function of a Go, two Rust, two C++ and a C test binary from a binary opened only for it, and
   compares the C with that of the same function decompiled together with all the others.
-- **Golden output.** `tests/golden/` holds the expected output for each test binary and
-  readability metrics (lines, variables, casts, gotos). Review every change to these files.
+- **Golden output.** `tests/golden/fixtures/` holds the function list and the printed C of each
+  test binary, and `tests/golden/readability.txt` its readability counts (lines, variables, casts,
+  gotos). Review every change to these files. Finer counts go to reports in `target/reports/`,
+  which no test checks and CI shows in the job summary.
 
 `VLK_TEST_CC` chooses the compiler for the C checks (default `clang`). When a newer clang is
 installed, a subset of the checks also runs with it, because newer compilers reject some

@@ -142,6 +142,15 @@ pub fn check_expected(path: &Path, actual: &str) -> Option<String> {
     }
 }
 
+/// Writes a measurement that no test checks to target/reports/`name`.txt.
+/// Its first paragraph is the summary CI shows for the run.
+pub fn report(name: &str, text: &str) {
+    let path = root().join("target/reports").join(format!("{name}.txt"));
+    std::fs::create_dir_all(path.parent().expect("a report directory"))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    std::fs::write(&path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
 /// Fixture language groups, with C/C++ separated by available debug names.
 pub fn fixture_group(fixture: &Path, image: &vlk::loader::Image) -> &'static str {
     use vlk::loader::NameSource;

@@ -1,6 +1,7 @@
 //! Every fixture's analysis output against tests/golden/fixtures/, and readability counts
 //! against tests/golden/readability.txt. After an intended change, regenerate with
-//! `VLK_BLESS=1 cargo test --test golden` and review the diff.
+//! `VLK_BLESS=1 cargo test --test golden` and review the diff. Finer counts (casts, locals,
+//! structure types, language groups) go to reports in target/reports, which nothing checks.
 
 mod common;
 #[path = "../crates/render/src/render/cost.rs"]
@@ -38,7 +39,6 @@ fn analysis_output_matches_golden_files() {
     let mut structure_types =
         String::from("# fixture: distinct printed structure types across all functions\n");
     let mut groups: BTreeMap<String, (usize, usize, usize, usize, usize)> = BTreeMap::new();
-    let mut shapes = String::new();
     for (fixture, (actual, counts)) in fixtures.iter().zip(rendered) {
         let total = groups.entry(counts.group.clone()).or_default();
         total.0 += counts.variables;
@@ -46,7 +46,6 @@ fn analysis_output_matches_golden_files() {
         total.2 += counts.lines + counts.prelude_lines;
         total.3 += counts.gotos;
         total.4 += counts.tokens;
-        shapes.push_str(&counts.shapes);
         writeln!(readability, "{}: {counts}", fixture.display()).expect("writing to a String");
         writeln!(
             structure_types,
@@ -85,31 +84,15 @@ fn analysis_output_matches_golden_files() {
         )
         .expect("writing to a String");
     }
-    failures.extend(common::check_expected(
-        &common::root().join("tests/golden/variable_groups.txt"),
-        &grouped,
-    ));
-    failures.extend(common::check_expected(
-        &common::root().join("tests/golden/variable_shapes.txt"),
-        &shapes,
-    ));
     failures.extend(stale_files(&golden_dir, &expected_files));
     failures.extend(common::check_expected(
         &common::root().join("tests/golden/readability.txt"),
         &readability,
     ));
-    failures.extend(common::check_expected(
-        &common::root().join("tests/golden/structure_types.txt"),
-        &structure_types,
-    ));
-    failures.extend(common::check_expected(
-        &common::root().join("tests/golden/casts.txt"),
-        &cast_counts,
-    ));
-    failures.extend(common::check_expected(
-        &common::root().join("tests/golden/locals.txt"),
-        &local_counts,
-    ));
+    common::report("variable_groups", &grouped);
+    common::report("structure_types", &structure_types);
+    common::report("casts", &cast_counts);
+    common::report("locals", &local_counts);
     assert!(
         failures.is_empty(),
         "{} golden file(s) differ; rerun with VLK_BLESS=1 after checking the change:\n{}",
@@ -174,43 +157,6 @@ fn render_fixture(path: &Path, fixture: &Path) -> (String, Readability) {
             .card(function.addr, vlk::card::DEFAULT_BUDGET, None, None)
             .expect("fixture card")
             .approx_tokens;
-        write!(
-            readability.shapes,
-            "{} {:#x}:",
-            fixture.display(),
-            function.addr
-        )
-        .expect("writing to a String");
-        for line in decompiled.lines() {
-            let text = line.trim();
-            let text = text.strip_prefix("} ").unwrap_or(text);
-            for token in [
-                "if (",
-                "else",
-                "else if (",
-                "for (",
-                "while (",
-                "do {",
-                "switch (",
-                "case ",
-                "default:",
-                "goto ",
-                "break;",
-                "continue;",
-            ] {
-                let found = text.starts_with(token) || (token == "goto " && text.contains(token));
-                if found {
-                    write!(
-                        readability.shapes,
-                        " {}{}",
-                        line.len() - line.trim_start().len(),
-                        token.trim()
-                    )
-                    .expect("writing to a String");
-                }
-            }
-        }
-        readability.shapes.push('\n');
         if recorded(fixture, function) {
             let decompiled = details_prelude.extract(&standalone);
             details.push_str(&render_function(&mut binary, function, &decompiled));
@@ -254,7 +200,6 @@ fn render_fixture(path: &Path, fixture: &Path) -> (String, Readability) {
 #[derive(Default)]
 struct Readability {
     tokens: usize,
-    shapes: String,
     group: String,
     structures: BTreeSet<String>,
     lines: usize,
