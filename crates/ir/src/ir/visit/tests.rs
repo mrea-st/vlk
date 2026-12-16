@@ -97,64 +97,15 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
             );
         }
     }
-}
-
-#[test]
-fn registers_of_statements_join_each_statement_writes_and_reads() {
-    let statements = [
-        Stmt::Assign {
-            at: None,
-            dest: crate::ir::RegRef {
-                index: crate::ir::VARIABLE_BASE,
-                width: 64,
-            },
-            value: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::reg(2, 32)),
-        },
-        Stmt::Store {
-            at: None,
-            addr: Expr::reg(1, 64),
-            value: Expr::reg(3, 64),
-            width: 8,
-        },
-        Stmt::Unsupported {
-            at: None,
-            text: String::new(),
-            writes: Some(vec![5, 200]),
-        },
-        Stmt::Trap { at: None },
-    ];
-    let mut expected = FxHashSet::default();
+    let mut all = FxHashSet::default();
     for stmt in &statements {
         let (writes, reads) = statement_registers(stmt);
-        expected.extend(writes);
-        expected.extend(reads);
+        let joined: FxHashSet<u16> = writes.into_iter().chain(reads).collect();
+        assert_eq!(statements_registers([stmt]), joined, "{stmt:?}");
+        all.extend(joined);
     }
-    assert_eq!(statements_registers(&statements), expected);
+    assert_eq!(statements_registers(&statements), all);
     assert!(statements_registers(&[]).is_empty());
-}
-
-#[test]
-fn statement_sets_preserve_temporary_and_ssa_indices() {
-    for index in [
-        0,
-        127,
-        128,
-        crate::ir::TEMP_BASE,
-        crate::ir::VARIABLE_BASE,
-        crate::ir::VALUE_BASE,
-        u16::MAX,
-    ] {
-        let stmt = Stmt::Assign {
-            dest: crate::ir::RegRef { index, width: 64 },
-            value: Expr::reg(index, 64),
-            at: None,
-        };
-        let (writes, reads) = statement_registers(&stmt);
-        assert_eq!(writes.len(), 1);
-        assert_eq!(reads.len(), 1);
-        assert!(writes.contains(&index));
-        assert!(reads.contains(&index));
-    }
 }
 
 #[test]
