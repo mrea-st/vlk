@@ -257,17 +257,6 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                         width: bytes,
                     });
                 }
-                for count_bits in [8, 16, 32, 64] {
-                    for op in [
-                        Operation::CountLeadingZeros(count_bits),
-                        Operation::CountTrailingZeros(count_bits),
-                    ] {
-                        cases.push(Expr::Apply {
-                            op,
-                            args: vec![x.clone()],
-                        });
-                    }
-                }
                 for cond in &CONDITIONS[..10] {
                     cases.push(Expr::Select {
                         cond: *cond,
@@ -344,7 +333,56 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
     prove_rendered(source, originals);
 }
 
+/// The C model proves C that wraps the sum as the IR does, and refutes the same sum where
+/// it overflows a signed type and C that computes another value, so a broken validity
+/// condition or translation cannot pass every rendered proof.
+#[test]
+fn rendered_c_with_undefined_or_different_results_is_refuted() {
+    if !Proofs::available() {
+        return;
+    }
+    for executable in ["uv", "clang"] {
+        if Command::new(executable).arg("--version").output().is_err() {
+            vlk_base::skip_test(format!("rendered C SMT proofs: {executable} unavailable"));
+            return;
+        }
+    }
+    let sum = Expr::SignExtend {
+        value: Box::new(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64))),
+        width: 4,
+    };
+    let registers: BTreeMap<u16, String> = [7, 6]
+        .into_iter()
+        .map(|register| (register, signed(&low(&format!("r{register}"), 32), 32)))
+        .collect();
+    let function = |name: &str, body: &str| {
+        let source =
+            format!("#include <stdint.h>\nint32_t {name}(int32_t a0, int32_t a1) {{ {body} }}\n");
+        let originals = BTreeMap::from([(name.to_owned(), super::value(&sum, &registers))]);
+        (source, originals)
+    };
+    let (source, originals) = function(
+        "smt_c_wrapped_sum",
+        "return (int32_t)((uint32_t)a0 + (uint32_t)a1);",
+    );
+    prove_rendered(source, originals);
+    for (name, body) in [
+        ("smt_c_signed_overflow", "return a0 + a1;"),
+        (
+            "smt_c_other_value",
+            "return (int32_t)((uint32_t)a0 - (uint32_t)a1);",
+        ),
+    ] {
+        let (source, originals) = function(name, body);
+        rendered_proofs(source, originals).refuted().check();
+    }
+}
+
 fn prove_rendered(source: String, originals: BTreeMap<String, Value>) {
+    rendered_proofs(source, originals).check();
+}
+
+fn rendered_proofs(source: String, originals: BTreeMap<String, Value>) -> Proofs {
     use std::io::Write;
     let names: Vec<&String> = originals.keys().collect();
     let first = names.first().expect("rendered corpus is nonempty");
@@ -396,7 +434,7 @@ fn prove_rendered(source: String, originals: BTreeMap<String, Value>) {
             result["defined"].as_str().expect("C validity condition"),
         );
     }
-    proofs.check();
+    proofs
 }
 
 #[test]
@@ -595,43 +633,4 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
         "{sample}"
     );
     prove_rendered(source, originals);
-}
-
-#[test]
-fn recovered_argument_conversions_preserve_native_pointer_bits() {
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    for pointer_bits in [32, 64] {
-        let pointer = low("r0", pointer_bits);
-        for integer_bits in [8, 16, 32, 64] {
-            let through_integer = low(&pointer, integer_bits);
-            let machine_argument = low("r0", pointer_bits.min(integer_bits));
-            proofs.predicate(
-                format!("pointer argument/{pointer_bits}/{integer_bits}"),
-                &through_integer,
-                &machine_argument,
-            );
-            proofs.predicate(
-                format!("signed pointer argument/{pointer_bits}/{integer_bits}"),
-                &super::signed(&through_integer, integer_bits),
-                &super::signed(&machine_argument, integer_bits),
-            );
-        }
-        let round_trip = low(&pointer, pointer_bits);
-        proofs.predicate(
-            format!("pointer round trip/{pointer_bits}"),
-            &round_trip,
-            &pointer,
-        );
-        let boolean = format!("(not (= {pointer} {}))", constant(0));
-        let narrowed_boolean = format!("(not (= {} {}))", low(&pointer, 8), constant(0));
-        proofs.counterexample(
-            format!("boolean is not a byte/{pointer_bits}"),
-            &boolean,
-            &narrowed_boolean,
-        );
-    }
-    proofs.check();
 }

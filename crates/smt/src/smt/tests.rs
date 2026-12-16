@@ -721,3 +721,84 @@ fn a_case_the_rule_must_keep_fails_when_rewritten() {
     let x = Expr::reg(0, 64);
     Proofs::kept("keep", &x, &raw_bin(BinOp::Or, x.clone(), x.clone()));
 }
+
+#[test]
+fn every_kind_of_obligation_refutes_a_wrong_rewrite() {
+    if !Proofs::available() {
+        return;
+    }
+    let (x, y) = (Expr::reg(0, 64), Expr::reg(1, 64));
+    let ret = |value| Stmt::Ret { value, at: None };
+    let assign = |value| Stmt::Assign {
+        dest: RegRef {
+            index: 3,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    let store = |value| Stmt::Store {
+        addr: y.clone(),
+        value,
+        width: 8,
+        at: None,
+    };
+    let function = |stmts| FunctionIr::single_block(Isa::X86_64, stmts);
+    let sum = raw_bin(BinOp::Add, x.clone(), y.clone());
+    let difference = raw_bin(BinOp::Sub, x.clone(), y.clone());
+    let quotient = raw_bin(BinOp::DivU, x.clone(), y.clone());
+    type Obligation<'a> = Box<dyn Fn(&mut Proofs) + 'a>;
+    let cases: [(&str, Obligation); 6] = [
+        (
+            "expression value",
+            Box::new(|proofs| proofs.expression("wrong", &sum, &difference, 64)),
+        ),
+        (
+            "expression low bits",
+            Box::new(|proofs| {
+                let wrong = raw_bin(BinOp::Xor, sum.clone(), Expr::Const(1 << 31));
+                proofs.expression("wrong", &sum, &wrong, 32);
+            }),
+        ),
+        (
+            "expression defined where the original is not",
+            Box::new(|proofs| proofs.expression("wrong", &quotient, &Expr::Const(0), 64)),
+        ),
+        (
+            "program",
+            Box::new(|proofs| {
+                proofs.program(
+                    "wrong".to_owned(),
+                    &[assign(sum.clone()), ret(Expr::reg(3, 64))],
+                    &[assign(difference.clone()), ret(Expr::reg(3, 64))],
+                );
+            }),
+        ),
+        (
+            "function memory",
+            Box::new(|proofs| {
+                proofs.function(
+                    "wrong",
+                    &function(vec![store(sum.clone()), ret(x.clone())]),
+                    &function(vec![store(difference.clone()), ret(x.clone())]),
+                );
+            }),
+        ),
+        (
+            "function return value",
+            Box::new(|proofs| {
+                proofs.function_return_value(
+                    "wrong",
+                    &function(vec![ret(sum.clone())]),
+                    &function(vec![ret(difference.clone())]),
+                );
+            }),
+        ),
+    ];
+    for (name, add) in cases {
+        let mut proofs = Proofs::default();
+        add(&mut proofs);
+        assert_eq!(proofs.cases.len(), 1, "{name}");
+        proofs.refuted().check();
+    }
+}

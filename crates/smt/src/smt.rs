@@ -682,6 +682,13 @@ impl Proofs {
         z3_available("SMT proofs")
     }
 
+    /// Expects every obligation added so far to have a counterexample.
+    #[cfg(test)]
+    fn refuted(mut self) -> Proofs {
+        self.negative_cases.append(&mut self.cases);
+        self
+    }
+
     pub fn predicate(&mut self, name: impl Into<String>, before: &str, after: &str) {
         if before == after {
             self.unfired.push(name.into());
@@ -792,7 +799,7 @@ impl Proofs {
             );
         }
         assert!(
-            !self.cases.is_empty(),
+            !self.cases.is_empty() || !self.negative_cases.is_empty(),
             "an SMT test must exercise at least one obligation"
         );
 
