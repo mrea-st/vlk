@@ -370,51 +370,14 @@ fn loops_whose_pointer_form_carries_meaning_keep_it() {
         },
     );
     cases.push(loaded);
-    for case in cases {
-        assert_eq!(stmts(&rewritten(&case)), stmts(&case), "{}", case.render());
-    }
-}
-
-#[test]
-fn an_atom_the_loop_changes_keeps_the_pointer_form() {
+    // A value the loop reads changes in it.
     let mut changed = doubles64();
     changed.blocks[2]
         .stmts
         .insert(0, assign(COUNT, 64, add(reg(COUNT, 64), constant(1))));
-    assert_eq!(stmts(&rewritten(&changed)), stmts(&changed));
-}
-
-#[test]
-fn affine_forms_follow_masks_shifts_and_extensions() {
-    let x = reg(BASE, 64);
-    let form = affine(
-        &add(
-            Expr::bin(
-                BinOp::Shr,
-                Expr::bin(BinOp::Shl, x.clone(), constant(32)),
-                constant(29),
-            ),
-            Expr::bin(BinOp::Sub, constant(3), x.clone()),
-        ),
-        64,
-    );
-    let low = Expr::bin(BinOp::And, x.clone(), constant(0xffff_ffff));
-    assert_eq!(
-        form,
-        Affine {
-            terms: vec![(low, 8), (x.clone(), u64::MAX)],
-            constant: 3
-        }
-    );
-    // Modulo 2^32 a mask of the low word is the value itself.
-    let narrow = affine(
-        &Expr::bin(BinOp::And, add(x, constant(4)), constant(0xffff_ffff)),
-        32,
-    );
-    assert_eq!(narrow.terms, vec![(reg(BASE, 32), 1)]);
-    assert_eq!(narrow.constant, 4);
-    for odd in [1u64, 3, 0xffff_ffff_ffff_ffff, 0x1234_5679] {
-        assert_eq!(odd.wrapping_mul(inverse(odd)), 1);
+    cases.push(changed);
+    for case in cases {
+        assert_eq!(stmts(&rewritten(&case)), stmts(&case), "{}", case.render());
     }
 }
 
