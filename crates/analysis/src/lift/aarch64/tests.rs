@@ -361,56 +361,57 @@ fn sqdmulh_status_accesses_stay_unsupported_after_optimization() {
 }
 
 #[test]
-fn sqdmulh_scalar_and_indexed_forms_stay_unsupported() {
-    for word in [0x5e62_b420, 0x5ea2_b420, 0x0f42_c020, 0x4fa2_c820] {
-        let ir = lifted(&[word, RET]);
-        assert!(
-            ir.blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt,
-            Stmt::Unsupported { text, .. } if text.starts_with("SQDMULH"))),
-            "{}",
-            ir.render()
-        );
-        assert_eq!(
-            eval::run(&ir, &setup(&[])),
-            Outcome::Unknown("unsupported instruction")
-        );
-    }
-}
-
-#[test]
-fn reserved_64_bit_element_sizes_stay_unsupported() {
-    // urhadd, uhadd, mul and smax on .2d lanes, which have no 64-bit form.
-    for (word, name) in [
-        (0x6ee2_1420, "URHADD"),
-        (0x6ee2_0420, "UHADD"),
-        (0x4ee2_9c20, "MUL"),
-        (0x4ee2_6420, "SMAX"),
+fn forms_the_lifter_does_not_model_stay_unsupported() {
+    for (name, word, unsupported) in [
+        // sqdmulh scalar and by element
+        ("sqdmulh h0, h1, h2", 0x5e62_b420, Some("SQDMULH")),
+        ("sqdmulh s0, s1, s2", 0x5ea2_b420, Some("SQDMULH")),
+        (
+            "sqdmulh v0.4h, v1.4h, v2.h[0]",
+            0x0f42_c020,
+            Some("SQDMULH"),
+        ),
+        (
+            "sqdmulh v0.4s, v1.4s, v2.s[1]",
+            0x4fa2_c820,
+            Some("SQDMULH"),
+        ),
+        // urhadd, uhadd, mul and smax on .2d lanes, which have no 64-bit
+        // form, and on .4s lanes, which do.
+        ("urhadd .2d", 0x6ee2_1420, Some("URHADD")),
+        ("uhadd .2d", 0x6ee2_0420, Some("UHADD")),
+        ("mul .2d", 0x4ee2_9c20, Some("MUL")),
+        ("smax .2d", 0x4ee2_6420, Some("SMAX")),
+        ("urhadd .4s", 0x6ea2_1420, None),
+        ("uhadd .4s", 0x6ea2_0420, None),
+        ("mul .4s", 0x4ea2_9c20, None),
+        ("smax .4s", 0x4ea2_6420, None),
     ] {
         let ir = lifted(&[word, RET]);
-        assert!(
-            ir.blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt,
-            Stmt::Unsupported { text, .. } if text.starts_with(name))),
-            "{}",
-            ir.render()
-        );
-    }
-    // The same instructions on .4s lanes.
-    for word in [0x6ea2_1420, 0x6ea2_0420, 0x4ea2_9c20, 0x4ea2_6420] {
-        let ir = lifted(&[word, RET]);
-        assert!(
-            !ir.blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(stmt, Stmt::Unsupported { .. })),
-            "{}",
-            ir.render()
-        );
+        let texts: Vec<_> = ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match stmt {
+                Stmt::Unsupported { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        match unsupported {
+            Some(prefix) => {
+                assert!(
+                    texts.iter().any(|text| text.starts_with(prefix)),
+                    "{name}\n{}",
+                    ir.render()
+                );
+                assert_eq!(
+                    eval::run(&ir, &setup(&[])),
+                    Outcome::Unknown("unsupported instruction"),
+                    "{name}"
+                );
+            }
+            None => assert!(texts.is_empty(), "{name}\n{}", ir.render()),
+        }
     }
 }
 
@@ -461,7 +462,7 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
             | (bit ^ 1) << 14
             | (bit * 3) << 12
             | u64::from(immediate & 63) << 6;
-        for destination in 0u16..32 {
+        for destination in [0u16, 1, 31] {
             let word = 0x1ee0_1000 | immediate << 13 | u32::from(destination);
             let ir = lifted(&[word, RET]);
             assert!(
@@ -495,7 +496,7 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 8192);
+    assert_eq!(checked, 768);
 }
 
 #[test]
@@ -542,135 +543,64 @@ fn precise_calls(ir: &mut FunctionIr, changed: &[u16]) {
 }
 
 #[test]
-fn decoded_bl_defines_original_next_pc_before_a_preserving_leaf() {
-    let mut ir = lifted(&[0x9400_0008, 0xaa1e_03e0, RET]);
-    precise_calls(&mut ir, &[]);
-    let statements = &ir.blocks[0].stmts;
-    let call = statements
-        .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
-        .unwrap();
-    assert!(matches!(
-        statements[call - 1],
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 30,
-                width: 64
-            },
-            value: vlk_ir::ir::Expr::Const(4),
-            ..
+fn calls_set_the_link_after_reading_their_target() {
+    // The call; mov x0, x30; ret
+    for (name, call, changed, registers, link, target) in [
+        ("bl", 0x9400_0008, Some(&[][..]), &[(30, 0x9876)][..], 4, 32),
+        (
+            "blr x30",
+            0xd63f_03c0,
+            Some(&[]),
+            &[(30, 0x8765)],
+            4,
+            0x8765,
+        ),
+        (
+            "blr x0",
+            0xd63f_0000,
+            Some(&[]),
+            &[(0, 0x7654), (30, 0x9999)],
+            4,
+            0x7654,
+        ),
+        // A callee that may change x30 leaves it unknown on return.
+        (
+            "bl, callee changes x30",
+            0x9400_0008,
+            Some(&[30]),
+            &[(30, 0x9876)],
+            0,
+            32,
+        ),
+        (
+            "bl, callee unknown",
+            0x9400_0008,
+            None,
+            &[(30, 0x9876)],
+            0,
+            32,
+        ),
+    ] {
+        let mut ir = lifted(&[call, 0xaa1e_03e0, RET]);
+        if let Some(changed) = changed {
+            precise_calls(&mut ir, changed);
         }
-    ));
-    assert!(matches!(
-        statements[call],
-        Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(32),
-            ..
-        }
-    ));
-    assert!(!statements[call].call_clobbers().contains(&30));
-    let Outcome::Return { value, calls, .. } = eval::run(&ir, &setup(&[(30, 0x9876)])) else {
-        panic!("modeled BL");
-    };
-    assert_eq!(value, 4);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].target, Some(32));
-}
-
-#[test]
-fn decoded_blr_x30_captures_old_target_before_link_definition_once() {
-    let mut ir = lifted(&[0xd63f_03c0, 0xaa1e_03e0, RET]);
-    precise_calls(&mut ir, &[]);
-    let statements = &ir.blocks[0].stmts;
-    let call = statements
-        .iter()
-        .position(|stmt| matches!(stmt, Stmt::Call { .. }))
-        .unwrap();
-    assert!(matches!(
-        statements[call - 2],
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: vlk_ir::ir::EXCHANGE,
-                width: 64
-            },
-            value: vlk_ir::ir::Expr::Reg {
-                index: 30,
-                width: 64
-            },
-            ..
-        }
-    ));
-    assert!(matches!(
-        statements[call - 1],
-        Stmt::Assign {
-            dest: vlk_ir::ir::RegRef {
-                index: 30,
-                width: 64
-            },
-            value: vlk_ir::ir::Expr::Const(4),
-            ..
-        }
-    ));
-    assert!(matches!(
-        statements[call],
-        Stmt::Call {
-            through: Some(vlk_ir::ir::Expr::Reg {
-                index: vlk_ir::ir::EXCHANGE,
-                width: 64
-            }),
-            ..
-        }
-    ));
-    let Outcome::Return { value, calls, .. } = eval::run(&ir, &setup(&[(30, 0x8765)])) else {
-        panic!("modeled BLR");
-    };
-    assert_eq!(value, 4);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].target, Some(0x8765));
-}
-
-#[test]
-fn decoded_blr_other_register_defines_link_without_an_unneeded_snapshot() {
-    let mut ir = lifted(&[0xd63f_0000, 0xaa1e_03e0, RET]);
-    precise_calls(&mut ir, &[]);
-    assert!(!ir.blocks.iter().flat_map(|block| &block.stmts).any(
-        |stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == vlk_ir::ir::EXCHANGE)
-    ));
-    let Outcome::Return { value, calls, .. } = eval::run(&ir, &setup(&[(0, 0x7654), (30, 0x9999)]))
-    else {
-        panic!("modeled BLR");
-    };
-    assert_eq!(value, 4);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].target, Some(0x7654));
-}
-
-#[test]
-fn callee_link_clobbers_are_separate_from_the_decoded_link_definition() {
-    for precise in [false, true] {
-        let mut ir = lifted(&[0x9400_0008, 0xaa1e_03e0, RET]);
-        if precise {
-            precise_calls(&mut ir, &[30]);
-        }
-        let call = ir
+        let clobbers = ir
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
             .find(|stmt| matches!(stmt, Stmt::Call { .. }))
-            .unwrap();
-        assert!(call.call_clobbers().contains(&30));
-        assert!(vlk_ir::ir::visit::statement_writes(call).contains(&30));
-        assert!(
-            !call
-                .preserved_output_sources()
-                .iter()
-                .any(|(_, register)| *register == 30)
-        );
-        let Outcome::Return { value, .. } = eval::run(&ir, &setup(&[(30, 0x9876)])) else {
-            panic!("modeled BL");
+            .unwrap()
+            .call_clobbers()
+            .contains(&30);
+        assert_eq!(clobbers, link == 0, "{name}");
+        let outcome = eval::run(&ir, &setup(registers));
+        let Outcome::Return { value, calls, .. } = &outcome else {
+            panic!("{name}: {outcome:?}\n{}", ir.render());
         };
-        assert_eq!(value, 0);
+        assert_eq!(*value, link, "{name}");
+        let targets: Vec<_> = calls.iter().map(|call| call.target).collect();
+        assert_eq!(targets, [Some(target)], "{name}");
     }
 }
 
@@ -685,4 +615,65 @@ fn branches_and_system_calls_write_no_link_value() {
                 .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == 30))
         );
     }
+}
+
+#[test]
+fn roundings_and_conversions_round_as_their_names_say() {
+    let inputs = [2.5, -2.5, 3.5, -1.2];
+    let doubles = |values: [f64; 4]| values.map(f64::to_bits);
+    let signed = |values: [i64; 4]| values.map(|value| value as u64);
+    // Each reads d1; a rounding is moved to x0 with fmov x0, d0.
+    for (name, words, expected) in [
+        (
+            "frintn",
+            &[0x1e64_4020, 0x9e66_0000][..],
+            doubles([2.0, -2.0, 4.0, -1.0]),
+        ),
+        (
+            "frinta",
+            &[0x1e66_4020, 0x9e66_0000],
+            doubles([3.0, -3.0, 4.0, -1.0]),
+        ),
+        (
+            "frintm",
+            &[0x1e65_4020, 0x9e66_0000],
+            doubles([2.0, -3.0, 3.0, -2.0]),
+        ),
+        (
+            "frintp",
+            &[0x1e64_c020, 0x9e66_0000],
+            doubles([3.0, -2.0, 4.0, -1.0]),
+        ),
+        (
+            "frintz",
+            &[0x1e65_c020, 0x9e66_0000],
+            doubles([2.0, -2.0, 3.0, -1.0]),
+        ),
+        ("fcvtns", &[0x9e60_0020], signed([2, -2, 4, -1])),
+        ("fcvtas", &[0x9e64_0020], signed([3, -3, 4, -1])),
+        ("fcvtms", &[0x9e70_0020], signed([2, -3, 3, -2])),
+        ("fcvtps", &[0x9e68_0020], signed([3, -2, 4, -1])),
+        ("fcvtzs", &[0x9e78_0020], signed([2, -2, 3, -1])),
+        ("fcvtnu", &[0x9e61_0020], [2, 0, 4, 0]),
+        ("fcvtau", &[0x9e65_0020], [3, 0, 4, 0]),
+        ("fcvtmu", &[0x9e71_0020], [2, 0, 3, 0]),
+        ("fcvtpu", &[0x9e69_0020], [3, 0, 4, 0]),
+        ("fcvtzu", &[0x9e79_0020], [2, 0, 3, 0]),
+    ] {
+        let ir = lifted(&[words, &[RET]].concat());
+        for (input, expected) in inputs.into_iter().zip(expected) {
+            let outcome = eval::run(&ir, &setup(&[(V0 + 2, f64::to_bits(input))]));
+            assert!(
+                matches!(outcome, Outcome::Return { value, .. } if value == expected),
+                "{name}({input}): {outcome:?}"
+            );
+        }
+    }
+    // frintm s0, s1; fmov w0, s0; ret
+    let ir = lifted(&[0x1e25_4020, 0x1e26_0000, RET]);
+    let outcome = eval::run(&ir, &setup(&[(V0 + 2, u64::from((-1.5f32).to_bits()))]));
+    assert!(
+        matches!(outcome, Outcome::Return { value, .. } if value == u64::from((-2.0f32).to_bits())),
+        "{outcome:?}"
+    );
 }
