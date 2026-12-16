@@ -12,8 +12,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Dominators, all_successors, live_in, opaque};
+use vlk_ir::ir::def_use::{Definitions, Reads};
 use vlk_ir::ir::semantics::{self, mask, operand_width};
-use vlk_ir::ir::visit::{children_mut, for_each_write, reads_memory, statement_reads};
+use vlk_ir::ir::visit::{children_mut, reads_memory};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, VALUE_BASE, VARIABLE_BASE};
 
 pub fn count_stepped_loops(ir: &mut FunctionIr) {
@@ -293,14 +294,7 @@ struct Rewrite {
 
 fn find(ir: &FunctionIr, failed: &FxHashSet<(Point, u16)>) -> Option<Rewrite> {
     let graph = Graph::new(ir);
-    let mut writes: FxHashMap<u16, Vec<Point>> = Default::default();
-    for (block, contents) in ir.blocks.iter().enumerate() {
-        for (position, stmt) in contents.stmts.iter().enumerate() {
-            for_each_write(stmt, |register| {
-                writes.entry(register).or_default().push((block, position));
-            });
-        }
-    }
+    let definitions = Definitions::new(&ir.blocks);
     let mut live = None;
     for found in graph.innermost_loops() {
         if found.body.iter().any(|block| {
@@ -339,7 +333,7 @@ fn find(ir: &FunctionIr, failed: &FxHashSet<(Point, u16)>) -> Option<Rewrite> {
             for (stepped, end) in [(lhs, rhs), (rhs, lhs)] {
                 let live = live.get_or_insert_with(|| live_in(ir));
                 if let Some(rewrite) =
-                    candidate(ir, &graph, &found, &writes, live, exit, stepped, end)
+                    candidate(ir, &graph, &found, &definitions, live, exit, stepped, end)
                     && !failed.contains(&(rewrite.exit, rewrite.stepped))
                 {
                     return Some(rewrite);
@@ -355,7 +349,7 @@ fn candidate(
     ir: &FunctionIr,
     graph: &Graph,
     found: &Loop,
-    writes: &FxHashMap<u16, Vec<Point>>,
+    definitions: &Definitions,
     live: &[FxHashSet<u16>],
     exit: Point,
     compared: &Expr,
@@ -372,7 +366,7 @@ fn candidate(
     }
     let offset = form.constant;
     // Written once in the loop, by a constant step, and once before it.
-    let defined = writes.get(&stepped)?;
+    let defined = definitions.of(stepped);
     let inside: Vec<Point> = defined
         .iter()
         .copied()
@@ -456,20 +450,14 @@ fn candidate(
         ir,
         graph,
         found,
-        writes,
+        definitions,
         stepped,
         start: *start,
     };
-    if let Expr::Reg { index, .. } = end {
-        let reads = ir
-            .blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter(|stmt| statement_reads(stmt).contains(index))
-            .count();
-        if reads != 1 {
-            return None;
-        }
+    if let Expr::Reg { index, .. } = end
+        && Reads::new(&ir.blocks).count(*index) != 1
+    {
+        return None;
     }
     let end_form = context.resolve(end, exit, bits)?;
     let origin = match affine(start_value, 64).terms.as_slice() {
@@ -686,7 +674,7 @@ struct Context<'a> {
     ir: &'a FunctionIr,
     graph: &'a Graph,
     found: &'a Loop,
-    writes: &'a FxHashMap<u16, Vec<Point>>,
+    definitions: &'a Definitions,
     stepped: u16,
     start: Point,
 }
@@ -826,10 +814,10 @@ impl Context<'_> {
                     if !self.unchanged(at, *index) {
                         return None;
                     }
-                    match self.writes.get(index).map(Vec::as_slice) {
-                        None | Some([]) => None,
-                        Some([point]) if self.before(*point, at) => Some(*point),
-                        Some(_) => return None,
+                    match self.definitions.of(*index) {
+                        [] => None,
+                        [point] if self.before(*point, at) => Some(*point),
+                        _ => return None,
                     }
                 };
                 if let Some(point) = definition
@@ -861,7 +849,7 @@ impl Context<'_> {
     /// Whether `register` keeps, from `at` on, the value it has there: up
     /// to the loop and throughout it.
     fn unchanged(&self, at: Point, register: u16) -> bool {
-        let writes = self.writes.get(&register).map_or(&[][..], Vec::as_slice);
+        let writes = self.definitions.of(register);
         !writes
             .iter()
             .any(|(block, _)| self.found.body.contains(block))
@@ -880,7 +868,7 @@ impl Context<'_> {
     /// Whether nothing writes `register` on a path from just after `at`,
     /// outside the loop, to the loop's header that does not run `at` again.
     fn unchanged_to_loop(&self, at: Point, register: u16) -> bool {
-        let writes = self.writes.get(&register).map_or(&[][..], Vec::as_slice);
+        let writes = self.definitions.of(register);
         let written_after = |block: usize, from: usize| {
             writes
                 .iter()

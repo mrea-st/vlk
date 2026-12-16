@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::Block;
+use vlk_ir::ir::visit::statement_reads;
 use vlk_smt::smt::{self, Proofs};
 
 const COUNT: u16 = 8;
