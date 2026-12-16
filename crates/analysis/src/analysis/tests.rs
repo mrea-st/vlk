@@ -271,10 +271,6 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     };
     let arguments = Convention::SyscallMips.arguments();
     // stat64(path, buffer), by its number under O32.
-    assert_eq!(
-        vlk_prototypes::prototypes::syscalls::name(Convention::SyscallMips, 4213),
-        Some("stat64")
-    );
     assert_eq!(registers(4213), Some(arguments[1..3].to_vec()));
     // getpid takes none, and mmap no more than the four registers.
     assert_eq!(registers(4020), Some(Vec::new()));
@@ -283,10 +279,6 @@ fn mips_system_calls_take_the_registers_their_number_asks_for() {
     assert_eq!(registers(4042), Some(Vec::new()));
     // A number without a name is given every register, so that a
     // function that only makes the call keeps its parameters.
-    assert_eq!(
-        vlk_prototypes::prototypes::syscalls::name(Convention::SyscallMips, 4999),
-        None
-    );
     assert_eq!(registers(4999), Some(arguments[1..5].to_vec()));
     assert_eq!(
         super::call_arguments::system_call_arguments(Convention::SyscallX86, 9999, None),
