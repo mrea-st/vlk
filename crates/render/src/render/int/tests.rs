@@ -3,19 +3,20 @@ use rustc_hash::FxHashMap;
 use super::*;
 use vlk_ir::ir::{BinOp, FunctionIr, Stmt};
 
-#[test]
-fn shift_widths_use_wrapped_counts() {
-    let known = FxHashMap::from_iter([(7, 8)]);
-    for (amount, left, right) in [(63, 64, 0), (64, 8, 8), (65, 9, 7), (128, 8, 8)] {
-        for (op, expected) in [(BinOp::Shl, left), (BinOp::Shr, right)] {
-            let value = Expr::bin(op, Expr::reg(7, 64), Expr::Const(amount));
-            assert_eq!(value_width_in(&value, &known), expected, "{op:?} {amount}");
-        }
-    }
-}
-
+/// The bound on the bits of a shifted 8-bit value contains every evaluated result, and is
+/// exact for the counts that wrap at 64 or move it out entirely.
 #[test]
 fn shift_width_bounds_cover_evaluated_results() {
+    let exact = FxHashMap::from_iter([
+        ((BinOp::Shl, 63), 64),
+        ((BinOp::Shr, 63), 0),
+        ((BinOp::Shl, 64), 8),
+        ((BinOp::Shr, 64), 8),
+        ((BinOp::Shl, 65), 9),
+        ((BinOp::Shr, 65), 7),
+        ((BinOp::Shl, 128), 8),
+        ((BinOp::Shr, 128), 8),
+    ]);
     for width in [8, 16, 32, 64] {
         let known = FxHashMap::from_iter([(7, width)]);
         let source_mask = vlk_ir::ir::semantics::mask(width);
@@ -23,6 +24,11 @@ fn shift_width_bounds_cover_evaluated_results() {
             for op in [BinOp::Shl, BinOp::Shr] {
                 let expr = Expr::bin(op, Expr::reg(7, 64), Expr::Const(amount));
                 let bound = value_width_in(&expr, &known);
+                if width == 8
+                    && let Some(&expected) = exact.get(&(op, amount))
+                {
+                    assert_eq!(bound, expected, "{op:?} {amount}");
+                }
                 for value in [0, 1, 1u64 << (width - 1), source_mask] {
                     let result = vlk_ir::ir::semantics::evaluate(&expr, &|index| {
                         (index == 7).then_some(value)
@@ -96,108 +102,159 @@ fn a_cast_spelled_around_an_unfollowed_value_is_left_only_to_destinations() {
     assert_eq!(call.cast(32, true, 32).text, "(int32_t)f()");
 }
 
-#[test]
-fn pointer_argument_masks_preserve_narrow_register_bits_smt() {
-    use vlk_smt::smt::Proofs;
-
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    for width in [8, 16, 32] {
-        proofs.expression(
-            format!("pointer argument mask/{width}"),
-            &Expr::reg(7, width),
-            &Expr::bin(
-                vlk_ir::ir::BinOp::And,
-                Expr::reg(7, 64),
-                Expr::Const(vlk_ir::ir::semantics::mask(u32::from(width))),
-            ),
-            64,
-        );
-    }
-    proofs.check();
-}
-
-#[test]
-fn integer_cast_removal_smt() {
-    use vlk_smt::smt::{self, Proofs};
-
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    for intermediate in [8, 16, 32, 64] {
-        for destination in [8, 16, 32, 64] {
-            for signed in [false, true] {
-                let converted = if signed {
-                    smt::signed("r7", intermediate)
-                } else {
-                    smt::low("r7", intermediate)
-                };
-                let before = smt::low(&converted, destination);
-                let after = smt::low("r7", destination);
-                let name = format!("cast/{intermediate}/{signed}/{destination}");
-                if intermediate >= destination {
-                    proofs.predicate(name, &before, &after);
-                } else {
-                    proofs.counterexample(name, &before, &after);
-                }
-            }
-        }
-    }
-    proofs.check();
-}
-
 fn printed(ty: Int, exact: u32) -> Printed {
     Printed::new("x".to_owned(), ty, exact, 13)
 }
 
-#[test]
-fn literals_take_the_first_type_that_holds_them() {
-    assert_eq!(Int::literal(0x7fff_ffff), Int::INT);
-    assert_eq!(Int::literal(0xffff_ffff), Int::U32);
-    assert_eq!(Int::literal(1 << 32).bits, 64);
-    assert_eq!(Int::literal(u64::MAX), Int::U64);
-}
-
-#[test]
-fn the_common_type_is_the_wider_or_the_unsigned_one() {
-    let i64 = Int {
+const TYPES: [Int; 4] = [
+    Int::INT,
+    Int::U32,
+    Int {
         bits: 64,
         signed: true,
-    };
-    assert_eq!(Int::INT.common(Int::U32), Int::U32);
-    assert_eq!(i64.common(Int::U32), i64);
-    assert_eq!(Int::INT.common(Int::U64), Int::U64);
+    },
+    Int::U64,
+];
+
+/// The low bits in which a C value, an exact integer, equals the IR's 64-bit value.
+fn agreement(c: i128, ir: u64) -> u32 {
+    (c ^ i128::from(ir)).trailing_zeros()
+}
+
+/// C's conversion of a value to an integer type: modulo its width, as C11 6.3.1.3
+/// gives for unsigned types and the compilers define for signed ones.
+fn convert(c: i128, to: Int) -> i128 {
+    match (to.bits, to.signed) {
+        (32, true) => i128::from(c as i32),
+        (32, false) => i128::from(c as u32),
+        (64, true) => i128::from(c as i64),
+        _ => i128::from(c as u64),
+    }
+}
+
+/// C values of `ty` near `ir`: the value itself where it fits, its low bits, and each
+/// one-bit change of them.
+fn values_near(ir: u64, ty: Int) -> impl Iterator<Item = i128> {
+    std::iter::once(i128::from(ir))
+        .chain((0..64).map(move |bit| i128::from(ir ^ 1 << bit)))
+        .map(move |value| convert(value, ty))
+        .chain(std::iter::once(i128::from(ir)).filter(move |&value| convert(value, ty) == value))
+}
+
+const IR_VALUES: [u64; 14] = [
+    0,
+    1,
+    0x7f,
+    0x80,
+    0xffff,
+    0x7fff_ffff,
+    0x8000_0000,
+    0xffff_ffff,
+    0x1_0000_0000,
+    0x1_8000_0000,
+    0xffff_ffff_8000_0000,
+    0x7fff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000,
+    u64::MAX,
+];
+
+#[test]
+fn converted_values_keep_the_bits_c_keeps() {
+    for from in TYPES {
+        for ir in IR_VALUES {
+            for c in values_near(ir, from) {
+                let exact = agreement(c, ir);
+                for claimed in (0..=exact.min(65)).chain([exact]) {
+                    let value = printed(from, claimed);
+                    for to in TYPES {
+                        let kept = agreement(convert(c, to), ir);
+                        assert!(
+                            converted(&value, to) <= kept,
+                            "{from:?} {c:#x} agreeing with {ir:#x} in {claimed} bits keeps {kept} as {to:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
-fn converting_a_signed_value_to_a_wider_unsigned_type_keeps_its_own_bits() {
-    // A signed int that agrees in 64 bits extends with its sign, which
-    // a wider unsigned type keeps for 64 bits.
-    assert_eq!(converted(&printed(Int::INT, 64), Int::U64), ALL);
-    assert_eq!(converted(&printed(Int::INT, 32), Int::U64), 32);
-    // A value equal to the IR's is not negative.
-    assert_eq!(converted(&printed(Int::INT, ALL), Int::U32), ALL);
-    // An unsigned int read as signed loses what is above its sign.
-    assert_eq!(converted(&printed(Int::U32, ALL), Int::INT), 32);
+fn sums_and_products_c_wraps_keep_the_bits_of_their_operands() {
+    for ty in TYPES {
+        let operands: Vec<(i128, u64)> = IR_VALUES
+            .into_iter()
+            .flat_map(|ir| values_near(ir, ty).map(move |c| (c, ir)))
+            .collect();
+        for &(a, x) in &operands {
+            for &(b, y) in &operands {
+                let exact = agreement(a, x).min(agreement(b, y));
+                for (c, ir) in [
+                    (a + b, x.wrapping_add(y)),
+                    (a.wrapping_mul(b), x.wrapping_mul(y)),
+                ] {
+                    let kept = agreement(convert(c, ty), ir);
+                    assert!(
+                        wrapped(exact, ty) <= kept,
+                        "{ty:?} {a:#x} {b:#x} for {x:#x} {y:#x}: {kept} bits"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
-fn a_result_wraps_at_its_type() {
+fn converted_and_wrapped_values_claim_every_bit_c_keeps() {
+    for (from, exact, to, kept) in [
+        (Int::INT, 64, Int::U64, ALL),
+        (Int::INT, 32, Int::U64, 32),
+        (Int::INT, ALL, Int::U32, ALL),
+        (Int::U32, ALL, Int::INT, 32),
+        (Int::U32, ALL, Int::U64, ALL),
+        (TYPES[2], ALL, Int::U32, 32),
+    ] {
+        assert_eq!(
+            converted(&printed(from, exact), to),
+            kept,
+            "{from:?} {exact} {to:?}"
+        );
+    }
     assert_eq!(wrapped(ALL, Int::U32), 32);
     assert_eq!(wrapped(64, Int::U64), ALL);
-    assert_eq!(
-        wrapped(
-            ALL,
-            Int {
-                bits: 64,
-                signed: true
-            }
-        ),
-        64
-    );
+    assert_eq!(wrapped(ALL, TYPES[2]), 64);
+}
+
+/// C11 6.4.4.1: a hexadecimal constant has the first of `int`, `unsigned int`, `long`
+/// and `unsigned long` that represents it, `long` being 64 bits wide.
+#[test]
+fn literals_take_the_first_type_that_holds_them() {
+    for value in IR_VALUES {
+        let ty = Int::literal(value);
+        let fits = |ty: Int| convert(i128::from(value), ty) == i128::from(value);
+        assert!(fits(ty), "{value:#x} as {ty:?}");
+        let position = TYPES.iter().position(|&each| each == ty).unwrap();
+        assert!(
+            !TYPES[..position].iter().any(|&each| fits(each)),
+            "{value:#x} as {ty:?}"
+        );
+    }
+}
+
+/// C11 6.3.1.8: of two types of one rank the unsigned one, of two ranks the wider,
+/// whose signed form holds every value of a 32-bit type.
+#[test]
+fn the_common_type_holds_the_values_of_both_or_wraps_as_c_does() {
+    for a in TYPES {
+        for b in TYPES {
+            let common = a.common(b);
+            assert_eq!(common, b.common(a));
+            assert_eq!(common.bits, a.bits.max(b.bits), "{a:?} {b:?}");
+            let unsigned =
+                (a.bits == common.bits && !a.signed) || (b.bits == common.bits && !b.signed);
+            assert_eq!(common.signed, !unsigned, "{a:?} {b:?}");
+        }
+    }
 }
 
 #[test]

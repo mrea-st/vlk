@@ -839,3 +839,6 @@ fn absorb_equality(nodes: &mut Vec<Node>, index: usize) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+mod tests;
