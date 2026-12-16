@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::stack_bytes::{address, contains_origin};
+use vlk_analysis::passes::stack_origins::{address, contains_origin};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::{CType, Param};
 

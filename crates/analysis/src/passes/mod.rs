@@ -5,6 +5,7 @@ pub mod dce;
 pub mod deobfuscation;
 pub mod division;
 pub mod frame;
+pub mod frame_registers;
 pub mod frame_slots;
 pub mod induction;
 pub mod layout;
@@ -12,6 +13,7 @@ mod mba;
 pub mod memory;
 pub mod read_once;
 pub mod simplify;
+pub mod stack_origins;
 pub mod widths;
 
 use vlk_ir::ir::FunctionIr;

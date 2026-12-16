@@ -124,7 +124,7 @@ pub(super) fn buffer_extents(
     symbols: &super::super::Symbols,
     accesses: &[FrameAccess],
 ) -> FxHashMap<i64, i64> {
-    use super::super::stack_bytes::{origin, origins, transfer};
+    use vlk_analysis::passes::stack_origins::{origin, origins, transfer};
     let mut extents = FxHashMap::default();
     if ir.blocks.is_empty() {
         return extents;

@@ -1,7 +1,7 @@
 use super::*;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{Block, RegRef};
+use vlk_ir::ir::{BinOp, Block, RegRef};
 use vlk_types::types::{Convention, StackParam};
 
 fn at(register: u16, offset: i64) -> Expr {

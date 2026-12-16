@@ -240,7 +240,7 @@ pub(super) fn allocation_is_reallocated(name: &str) -> Option<bool> {
 }
 
 pub(super) fn frame_origins(ir: &vlk_ir::ir::FunctionIr) -> FxHashMap<u16, i64> {
-    use super::stack_bytes::{origins, transfer};
+    use vlk_analysis::passes::stack_origins::{origins, transfer};
     if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(stmt,
         Stmt::Store { addr: Expr::Reg { .. }, value: Expr::Load { addr, .. }, .. }

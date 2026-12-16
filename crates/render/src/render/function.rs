@@ -261,7 +261,7 @@ fn prepare(
     } else {
         None
     };
-    let objects = super::frame_registers::rebase(&mut folded);
+    let objects = vlk_analysis::passes::frame_registers::rebase(&mut folded);
     if !folded.debug_locals.is_empty()
         && vlk_analysis::passes::copies::fold_stack_locals(&mut folded)
     {
