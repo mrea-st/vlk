@@ -12,13 +12,12 @@ pub use demand::narrow_partial_writes;
 pub use split::split_render_variables;
 pub use split::split_variables;
 
-pub mod dom;
 pub mod ranges;
 pub mod sccp;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::live_in;
+use vlk_ir::ir::cfg::{Dominators, live_in};
 use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, VALUE_BASE};
 
@@ -42,6 +41,7 @@ pub struct Ssa {
     /// with `ENTRY`, the call into the function.
     pub predecessors: Vec<Vec<usize>>,
     pub successors: Vec<Vec<usize>>,
+    pub dominators: Dominators,
     pub phis: Vec<Vec<Phi>>,
     /// The register each value stands for, by `value - VALUE_BASE`.
     pub origin: Vec<u16>,
@@ -165,12 +165,12 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     }
     let count = ir.blocks.len();
     let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let mut predecessors = dom::predecessors(&successors);
+    let mut predecessors = vlk_ir::ir::cfg::predecessors(&successors);
+    let dominators = Dominators::new(&successors, &predecessors);
+    let frontier = dominators.frontiers(&predecessors);
     if count > 0 {
         predecessors[0].insert(0, ENTRY);
     }
-    let dominators = dom::dominators(&successors);
-    let frontier = dom::frontiers(&successors, &dominators);
     let live = live_in(ir);
 
     let mut defining: FxHashMap<u16, FxHashSet<usize>> = FxHashMap::default();
@@ -221,12 +221,6 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     let mut renamed = ir.clone();
     let mut implicit_reads = FxHashMap::default();
     let mut implicit_writes = FxHashMap::default();
-    let mut children = vec![Vec::new(); count];
-    for (block, parent) in dominators.idom.iter().enumerate() {
-        if let Some(parent) = parent {
-            children[*parent].push(block);
-        }
-    }
     // Reachable blocks in dominator-tree order, then each unreachable one on
     // its own, starting from the entry values.
     let mut roots = vec![0];
@@ -342,7 +336,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 }
             }
             steps.push(Step::Leave(pushed));
-            for child in children[block].iter().rev() {
+            for child in dominators.children(block).iter().rev() {
                 steps.push(Step::Enter(*child));
             }
         }
@@ -364,6 +358,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         ir: renamed,
         predecessors,
         successors,
+        dominators,
         phis,
         origin: builder.origin,
         entry: builder.entry,
@@ -795,30 +790,20 @@ pub fn verify(ssa: &Ssa) -> Result<(), String> {
             }
         }
     }
-    let dominators = dom::dominators(&ssa.successors);
-    let dominates = |upper: usize, mut lower: usize| loop {
-        if upper == lower {
-            return true;
-        }
-        match dominators.idom[lower] {
-            Some(up) => lower = up,
-            None => return false,
-        }
-    };
-    let reachable = |block: usize| block == 0 || dominators.idom[block].is_some();
+    let dominators = &ssa.dominators;
     let check =
         |value: u16, block: usize, position: isize, inclusive: bool| -> Result<(), String> {
             let Some((at, place)) = defined.get(&value).copied() else {
                 return Err(format!("s{} is read but never defined", value - VALUE_BASE));
             };
             // Entry values hold everywhere, and unreachable code is unordered.
-            if place == -2 || !reachable(block) {
+            if place == -2 || !dominators.reachable(block) {
                 return Ok(());
             }
             let before = if at == block {
                 place < position || (inclusive && place == position)
             } else {
-                dominates(at, block)
+                dominators.dominates(at, block)
             };
             if before {
                 Ok(())

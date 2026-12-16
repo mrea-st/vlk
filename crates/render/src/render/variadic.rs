@@ -1397,13 +1397,8 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     };
     let bits = u32::from(word) * 8;
     let field = list.stack();
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let mut predecessors = vec![Vec::new(); successors.len()];
-    for (block, next) in successors.iter().enumerate() {
-        for successor in next {
-            predecessors[*successor].push(block);
-        }
-    }
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let (successors, predecessors) = (&cfg.successors, &cfg.predecessors);
     let reach = |edges: &[Vec<usize>]| {
         let mut seen = FxHashSet::default();
         let mut pending = edges[header].clone();
@@ -1414,8 +1409,8 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
         }
         seen
     };
-    let forward = reach(&successors);
-    let body: FxHashSet<usize> = reach(&predecessors)
+    let forward = reach(successors);
+    let body: FxHashSet<usize> = reach(predecessors)
         .into_iter()
         .filter(|block| forward.contains(block))
         .collect();
@@ -1432,16 +1427,7 @@ fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
     let ([latch], [entry]) = (latches.as_slice(), entries.as_slice()) else {
         return None;
     };
-    let idom = vlk_analysis::ssa::dom::dominators(&successors).idom;
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
-        match idom[b] {
-            Some(parent) if parent != b => b = parent,
-            _ => return false,
-        }
-    };
+    let dominates = |a: usize, b: usize| cfg.dominators().dominates(a, b);
     let touches_field = |stmt: &Stmt| match stmt {
         Stmt::Store { addr, width, .. } => slot(addr, list.sp).is_none_or(|offset| {
             offset < field + i64::from(word) && offset + i64::from(*width) > field

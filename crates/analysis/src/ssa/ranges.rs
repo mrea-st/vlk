@@ -688,8 +688,6 @@ pub struct Ranges<'a> {
     guards: FxHashMap<u16, Vec<usize>>,
     /// The values the ABI extends from their low bits.
     extensions: FxHashMap<u16, vlk_types::types::Extension>,
-    /// Entry and exit times of each block in a walk of the dominator tree.
-    order: Vec<Option<(usize, usize)>>,
     changes: FxHashMap<u16, u8>,
     /// What each edge tells of each value, from the facts when first asked in this sweep.
     /// The last sweep changes nothing and a narrowing sweep only lowers facts, so a stale
@@ -713,12 +711,8 @@ impl<'a> Ranges<'a> {
     }
 
     fn dominates(&self, a: usize, b: usize) -> bool {
-        match (self.order[a], self.order[b]) {
-            (Some((enter_a, exit_a)), Some((enter_b, exit_b))) => {
-                enter_a <= enter_b && exit_b <= exit_a
-            }
-            _ => false,
-        }
+        let dominators = &self.ssa.dominators;
+        dominators.reachable(b) && dominators.dominates(a, b)
     }
 
     /// What a read of `bits` of `value` may hold in `block`, narrowed by the
@@ -1192,30 +1186,6 @@ impl<'a> Ranges<'a> {
                 facts[index] = Some(Fact::TOP);
             }
         }
-        let dominators = super::dom::dominators(&ssa.successors);
-        let mut children = vec![Vec::new(); count];
-        for (block, idom) in dominators.idom.iter().enumerate() {
-            if let Some(idom) = idom {
-                children[*idom].push(block);
-            }
-        }
-        let mut order = vec![None; count];
-        let mut clock = 0;
-        let mut stack = vec![(0usize, 0usize)];
-        let mut enter = vec![0; count];
-        enter[0] = clock;
-        while let Some((block, next)) = stack.last_mut() {
-            if let Some(child) = children[*block].get(*next).copied() {
-                *next += 1;
-                clock += 1;
-                enter[child] = clock;
-                stack.push((child, 0));
-            } else {
-                clock += 1;
-                order[*block] = Some((enter[*block], clock));
-                stack.pop();
-            }
-        }
         let starts = vlk_ir::ir::cfg::index(&ssa.ir.blocks);
         let pads = ssa
             .ir
@@ -1233,7 +1203,6 @@ impl<'a> Ranges<'a> {
             definitions,
             guards: FxHashMap::default(),
             extensions: super::extended_values(ssa),
-            order,
             changes: FxHashMap::default(),
             told: std::cell::RefCell::new(FxHashMap::default()),
         };

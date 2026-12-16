@@ -228,20 +228,16 @@ fn overlap(left: &Bag, right: &Bag) -> f64 {
 impl Features {
     fn from_ir(ir: &FunctionIr) -> Self {
         let mut bags: [Bag; 6] = Default::default();
-        let successors = crate::ir::cfg::all_successors(ir);
-        let dominators = crate::ssa::dom::dominators(&successors);
+        let cfg = crate::ir::cfg::Cfg::of(ir);
+        let successors = &cfg.successors;
+        let dominators = cfg.dominators();
         let mut incoming = vec![0usize; successors.len()];
         let mut headers = BTreeSet::new();
         for (at, next) in successors.iter().enumerate() {
             for target in next {
                 incoming[*target] = incoming[*target].saturating_add(1);
-                let mut current = Some(at);
-                while let Some(block) = current {
-                    if block == *target {
-                        headers.insert(*target);
-                        break;
-                    }
-                    current = dominators.idom[block];
+                if dominators.dominates(*target, at) {
+                    headers.insert(*target);
                 }
                 increment(&mut bags[0], "edge".to_owned());
             }

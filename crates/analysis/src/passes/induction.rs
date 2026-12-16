@@ -11,7 +11,7 @@
 //! otherwise, and the count is what the source most likely wrote.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::cfg::{all_successors, live_in, opaque};
+use vlk_ir::ir::cfg::{Dominators, all_successors, live_in, opaque};
 use vlk_ir::ir::semantics::{self, mask, operand_width};
 use vlk_ir::ir::visit::{children_mut, for_each_write, reads_memory, statement_reads};
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, VALUE_BASE, VARIABLE_BASE};
@@ -204,43 +204,27 @@ struct Loop {
 struct Graph {
     successors: Vec<Vec<usize>>,
     predecessors: Vec<Vec<usize>>,
-    idom: Vec<Option<usize>>,
+    dominators: Dominators,
 }
 
 impl Graph {
     fn new(ir: &FunctionIr) -> Self {
         let successors = all_successors(ir);
-        let mut predecessors = vec![Vec::new(); successors.len()];
-        for (block, next) in successors.iter().enumerate() {
-            for successor in next {
-                predecessors[*successor].push(block);
-            }
-        }
-        let idom = crate::ssa::dom::dominators(&successors).idom;
+        let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
+        let dominators = Dominators::new(&successors, &predecessors);
         Self {
             successors,
             predecessors,
-            idom,
+            dominators,
         }
     }
 
     fn reachable(&self, block: usize) -> bool {
-        block == 0 || self.idom[block].is_some()
+        self.dominators.reachable(block)
     }
 
-    fn dominates(&self, a: usize, mut b: usize) -> bool {
-        if !self.reachable(b) {
-            return false;
-        }
-        loop {
-            if a == b {
-                return true;
-            }
-            match self.idom[b] {
-                Some(parent) => b = parent,
-                None => return false,
-            }
-        }
+    fn dominates(&self, a: usize, b: usize) -> bool {
+        self.reachable(b) && self.dominators.dominates(a, b)
     }
 
     /// The innermost loops: a header with one back edge, from the latch,
@@ -714,7 +698,7 @@ impl Context<'_> {
     fn guards(&self) -> FxHashMap<u16, (u32, crate::ssa::ranges::Fact)> {
         let mut facts: FxHashMap<u16, (u32, crate::ssa::ranges::Fact)> = FxHashMap::default();
         let mut child = self.found.header;
-        while let Some(block) = self.graph.idom[child] {
+        while let Some(block) = self.graph.dominators.idom[child] {
             if block == child {
                 break;
             }

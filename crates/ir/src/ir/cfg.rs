@@ -1,7 +1,12 @@
+use std::cell::OnceCell;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::visit::{collect_statement_reads, for_each_write};
 use crate::ir::{Block, Expr, FunctionIr, Stmt};
+
+mod dominators;
+pub use dominators::Dominators;
 
 /// The block at each start. Where blocks repeat a start, the first one is
 /// the block every branch to that address enters.
@@ -23,12 +28,14 @@ pub fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
     }
     predecessors
 }
+
 /// The control flow graph of a function's blocks, built once for the passes
 /// that walk it.
 pub struct Cfg {
     pub index: FxHashMap<u64, usize>,
     pub successors: Vec<Vec<usize>>,
     pub predecessors: Vec<Vec<usize>>,
+    dominators: OnceCell<Dominators>,
 }
 
 impl Cfg {
@@ -57,7 +64,14 @@ impl Cfg {
             index,
             successors,
             predecessors,
+            dominators: OnceCell::new(),
         }
+    }
+
+    /// The dominator tree, computed when first asked for.
+    pub fn dominators(&self) -> &Dominators {
+        self.dominators
+            .get_or_init(|| Dominators::new(&self.successors, &self.predecessors))
     }
 }
 

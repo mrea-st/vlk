@@ -101,10 +101,9 @@ pub(crate) fn fold_table_slots(
     let jumps: Vec<usize> = (0..blocks.len())
         .filter(|index| matches!(blocks[*index].stmts.last(), Some(Stmt::BrIndirect { .. })))
         .collect();
-    // Whether the block `upper` comes before the jump through a register
-    // that ends `lower` on every way there. The other such jumps may go to
-    // any landing; where this one goes is past it.
-    let before_jump = |upper: usize, lower: usize| {
+    // The graph with the other jumps through a register going to any
+    // landing; where the jump ending `lower` goes is past it.
+    let extended = |lower: usize| {
         let mut all = successors.clone();
         for jump in jumps.iter().filter(|jump| **jump != lower) {
             match tables
@@ -121,32 +120,26 @@ pub(crate) fn fold_table_slots(
                 None => all[*jump].extend(&landings),
             }
         }
-        let idom = crate::ssa::dom::dominators(&all).idom;
-        let mut at = lower;
-        loop {
-            match idom[at] {
-                Some(next) if next == upper => return true,
-                Some(next) if next != at => at = next,
-                _ => return false,
-            }
-        }
+        vlk_ir::ir::cfg::Dominators::new(&all, &vlk_ir::ir::cfg::predecessors(&all))
     };
-    let idom = crate::ssa::dom::dominators(&successors).idom;
-    let dominates = |upper: usize, mut lower: usize| {
-        loop {
-            match idom[lower] {
-                Some(next) if next == upper => return true,
-                Some(next) if next != lower => lower = next,
-                _ => return false,
-            }
-        }
+    // Whether the block `upper` comes before the jump through a register
+    // that ends `lower` on every way there.
+    let graphs = std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+    let before_jump = |upper: usize, lower: usize| {
+        upper != lower
+            && graphs
+                .borrow_mut()
+                .entry(lower)
+                .or_insert_with(|| extended(lower))
+                .dominates(upper, lower)
     };
+    let dominators =
+        vlk_ir::ir::cfg::Dominators::new(&successors, &vlk_ir::ir::cfg::predecessors(&successors));
     // The blocks that have the frame: those every path to which opens
     // it, and those no path shown reaches, which are the cases of the
     // tables not yet read, entered from blocks that have it.
-    let framed = |index: usize| {
-        index == opening || dominates(opening, index) || (index != 0 && idom[index].is_none())
-    };
+    let framed =
+        |index: usize| dominators.dominates(opening, index) || !dominators.reachable(index);
     let read_only = |address: u64| {
         image
             .section_at(address)

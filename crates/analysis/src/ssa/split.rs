@@ -1,4 +1,4 @@
-use super::{Phi, Ssa, build, dom, explicit_reads, lower_with, named, rename_reads};
+use super::{Phi, Ssa, build, explicit_reads, lower_with, named, rename_reads};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, VALUE_BASE};
@@ -489,9 +489,9 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
         }
     }
     // Code no path reaches keeps its registers.
-    let dominators = dom::dominators(&ssa.successors);
+    let dominators = &ssa.dominators;
     for (block, contents) in ssa.ir.blocks.iter().enumerate() {
-        if block == 0 || dominators.idom[block].is_some() {
+        if dominators.reachable(block) {
             continue;
         }
         for stmt in &contents.stmts {
@@ -606,11 +606,11 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
             .filter(|(root, _)| ssa.origin[**root] == *register)
             .map(|(_, name)| *name)
             .collect();
-        let Some(variable) = held_across_calls(&lowered, &held, &dominators) else {
+        let Some(variable) = held_across_calls(&lowered, &held, dominators) else {
             continue;
         };
         for (block, contents) in lowered.blocks.iter_mut().enumerate() {
-            if block == 0 || dominators.idom[block].is_some() {
+            if dominators.reachable(block) {
                 continue;
             }
             for stmt in &mut contents.stmts {
@@ -633,7 +633,7 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
 fn held_across_calls(
     ir: &FunctionIr,
     held: &FxHashSet<u16>,
-    dominators: &dom::Dominators,
+    dominators: &vlk_ir::ir::cfg::Dominators,
 ) -> Option<u16> {
     if held.is_empty() {
         return None;
@@ -666,7 +666,7 @@ fn held_across_calls(
             }
         }
         for &next in &successors[index] {
-            if dominators.idom[next].is_none() && next != 0 {
+            if !dominators.reachable(next) {
                 continue;
             }
             let merged = merge(entry[next], current);

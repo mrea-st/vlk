@@ -260,20 +260,9 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
             }
         }
     }
-    let idom = crate::ssa::dom::dominators(&successors).idom;
-    let count = ir.blocks.len();
-    let dominated = |mut block: usize| {
-        for _ in 0..=count {
-            if block == setup_block {
-                return true;
-            }
-            match idom[block] {
-                Some(parent) if parent != block => block = parent,
-                _ => return false,
-            }
-        }
-        false
-    };
+    let dominators =
+        vlk_ir::ir::cfg::Dominators::new(&successors, &vlk_ir::ir::cfg::predecessors(&successors));
+    let dominated = |block: usize| dominators.dominates(setup_block, block);
     // Any other write restores the caller's frame pointer before a return.
     for (index, block) in ir.blocks.iter().enumerate() {
         for (position, stmt) in block.stmts.iter().enumerate() {

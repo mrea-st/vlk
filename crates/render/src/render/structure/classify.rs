@@ -146,7 +146,7 @@ struct Flow<'a> {
     index: FxHashMap<u64, usize>,
     successors: Vec<Vec<usize>>,
     predecessors: Vec<Vec<usize>>,
-    idom: Vec<Option<usize>>,
+    dominators: vlk_ir::ir::cfg::Dominators,
     /// The strongly connected component of each block that lies on a cycle.
     component: Vec<Option<usize>>,
     /// Components entered at more than one block.
@@ -161,13 +161,8 @@ impl<'a> Flow<'a> {
         let count = ir.blocks.len();
         let index = vlk_ir::ir::cfg::index(&ir.blocks);
         let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
-        let mut predecessors = vec![Vec::new(); count];
-        for (from, next) in successors.iter().enumerate() {
-            for to in next {
-                predecessors[*to].push(from);
-            }
-        }
-        let idom = vlk_analysis::ssa::dom::dominators(&successors).idom;
+        let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
+        let dominators = vlk_ir::ir::cfg::Dominators::new(&successors, &predecessors);
         let component = vlk_ir::ir::cfg::loop_components(&successors);
         let mut reached = vec![false; count];
         let mut pending = vec![0];
@@ -197,7 +192,7 @@ impl<'a> Flow<'a> {
             index,
             successors,
             predecessors,
-            idom,
+            dominators,
             component,
             irreducible,
             latches: FxHashMap::default(),
@@ -213,17 +208,8 @@ impl<'a> Flow<'a> {
         flow
     }
 
-    fn dominates(&self, upper: usize, mut lower: usize) -> bool {
-        for _ in 0..=self.idom.len() {
-            if upper == lower {
-                return true;
-            }
-            match self.idom[lower] {
-                Some(up) => lower = up,
-                None => return false,
-            }
-        }
-        false
+    fn dominates(&self, upper: usize, lower: usize) -> bool {
+        self.dominators.dominates(upper, lower)
     }
 
     fn through_jumps(&self, mut block: usize) -> usize {
@@ -370,7 +356,7 @@ impl<'a> Flow<'a> {
                 alternate_predecessor != conditional_block
                     && !self.dominates(*conditional_block, *alternate_predecessor)
                     && {
-                        let mut up = self.idom[*alternate_predecessor];
+                        let mut up = self.dominators.idom[*alternate_predecessor];
                         let mut found = false;
                         while let Some(block) = up {
                             if block != *conditional_block
@@ -379,7 +365,7 @@ impl<'a> Flow<'a> {
                                 found = true;
                                 break;
                             }
-                            up = self.idom[block];
+                            up = self.dominators.idom[block];
                         }
                         found
                     }

@@ -906,17 +906,8 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
             }
         }
     }
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    let idom = crate::ssa::dom::dominators(&successors).idom;
-    let dominates = |above: usize, mut block: usize| loop {
-        if block == above {
-            return true;
-        }
-        match idom[block] {
-            Some(parent) if parent != block => block = parent,
-            _ => return false,
-        }
-    };
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let dominates = |above: usize, block: usize| cfg.dominators().dominates(above, block);
     let cyclic = vlk_ir::ir::cfg::cyclic_blocks(ir);
     let mut forwarded: Vec<(i64, u8, u16)> = Vec::new();
     let mut dropped: Vec<(usize, usize)> = Vec::new();

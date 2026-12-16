@@ -5,6 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::Node;
+use vlk_ir::ir::cfg::Dominators;
 use vlk_ir::ir::{Block, FunctionIr, Stmt};
 
 /// Deeper dominator trees fall back to the other structurer.
@@ -99,7 +100,12 @@ impl<'a> Graph<'a> {
                 pending.extend(successors[block].iter().copied());
             }
         }
-        let immediate_dominators = forest_dominators(&successors, &roots);
+        let forest = forest_dominators(&successors, &roots);
+        // None for the blocks only the shared root dominates.
+        let immediate_dominators: Vec<Option<usize>> = forest.idom[1..]
+            .iter()
+            .map(|parent| parent.and_then(|parent| parent.checked_sub(1)))
+            .collect();
         let mut children = vec![Vec::new(); count];
         for (block, parent) in immediate_dominators.iter().enumerate() {
             if let Some(parent) = parent {
@@ -109,15 +115,7 @@ impl<'a> Graph<'a> {
         for list in &mut children {
             list.sort_by_key(|block| order[*block]);
         }
-        let dominates = |upper: usize, mut lower: usize| loop {
-            if upper == lower {
-                return true;
-            }
-            match immediate_dominators[lower] {
-                Some(up) => lower = up,
-                None => return false,
-            }
-        };
+        let dominates = |upper: usize, lower: usize| forest.dominates(upper + 1, lower + 1);
         let mut forward = vec![0usize; count];
         let mut latches: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
         for (block, next) in successors.iter().enumerate() {
@@ -677,9 +675,9 @@ enum Enclosing {
     Switch { follow: Next },
 }
 
-/// The immediate dominator of each block under a root that precedes every
-/// block in `roots`; None for the blocks only that root dominates.
-fn forest_dominators(successors: &[Vec<usize>], roots: &[usize]) -> Vec<Option<usize>> {
+/// The dominators of the graph under a root that precedes every block in
+/// `roots`, where block `b` is `b + 1` and the root is 0.
+fn forest_dominators(successors: &[Vec<usize>], roots: &[usize]) -> Dominators {
     // The shared root comes first, and every block moves up by one.
     let shifted: Vec<Vec<usize>> = std::iter::once(roots.iter().map(|root| root + 1).collect())
         .chain(
@@ -688,10 +686,7 @@ fn forest_dominators(successors: &[Vec<usize>], roots: &[usize]) -> Vec<Option<u
                 .map(|next| next.iter().map(|block| block + 1).collect()),
         )
         .collect();
-    vlk_analysis::ssa::dom::dominators(&shifted).idom[1..]
-        .iter()
-        .map(|parent| parent.and_then(|parent| parent.checked_sub(1)))
-        .collect()
+    Dominators::new(&shifted, &vlk_ir::ir::cfg::predecessors(&shifted))
 }
 
 /// The blocks the entry does not reach, which start code of their own
