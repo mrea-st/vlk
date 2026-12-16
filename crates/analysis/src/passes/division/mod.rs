@@ -882,8 +882,14 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_remainder_whose_multiplier_does_not_match_the_magic() {
-        let ir = signed_mod_three(2);
-        assert!(!ir.contains('%'), "{ir}");
+    fn a_remainder_is_rewritten_only_when_its_multiplier_matches_the_magic() {
+        for (name, shift, rewritten) in [
+            ("the quotient times 3", 1, true),
+            ("the quotient times 5", 2, false),
+        ] {
+            let ir = signed_mod_three(shift);
+            assert_eq!(ir.contains("% #0x3"), rewritten, "{name}: {ir}");
+            assert_eq!(ir.contains('%'), rewritten, "{name}: {ir}");
+        }
     }
 }

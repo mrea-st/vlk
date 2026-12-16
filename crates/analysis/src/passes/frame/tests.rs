@@ -235,9 +235,9 @@ fn frame_pointer_function(other: Vec<Stmt>) -> FunctionIr {
 }
 
 #[test]
-fn keeps_a_save_the_body_reads_through_the_frame_pointer() {
+fn a_frame_pointer_save_goes_unless_the_body_reads_it_back() {
     // The body reads the pushed rbp back through rbp, then uses rbp.
-    let mut ir = frame_pointer_function(vec![
+    let mut reads_back = vec![
         assign(
             3,
             Expr::Load {
@@ -253,11 +253,27 @@ fn keeps_a_save_the_body_reads_through_the_frame_pointer() {
             width: 8,
             at: None,
         },
-    ]);
-    ir.blocks[2].stmts.extend(restore());
-    let before = ir.render();
-    elide_callee_saves(&mut ir);
-    assert_eq!(ir.render(), before);
+    ];
+    reads_back.extend(restore());
+    for (name, body, elided) in [
+        ("a save restored on every return path", restore(), true),
+        ("a save the body reads through rbp", reads_back, false),
+    ] {
+        let mut ir = frame_pointer_function(body);
+        let before = ir.render();
+        elide_callee_saves(&mut ir);
+        if elided {
+            let left = ir.blocks.iter().flat_map(|block| &block.stmts).count();
+            assert_eq!(
+                left,
+                3,
+                "{name}: only the branch and the returns stay:\n{}",
+                ir.render()
+            );
+        } else {
+            assert_eq!(ir.render(), before, "{name}");
+        }
+    }
 }
 
 #[test]
