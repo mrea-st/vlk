@@ -101,6 +101,7 @@ fn whole_verdict(
             result_narrowed: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
+            separated: None,
             narrow_stack: None,
             big_endian,
             stack_entries: Default::default(),

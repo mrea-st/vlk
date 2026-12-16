@@ -79,6 +79,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         result_narrowed: false,
         frame_disputed: false,
         landing_pads: Vec::new(),
+        separated: None,
         narrow_stack: None,
         big_endian: false,
         stack_entries: Default::default(),
@@ -125,6 +126,7 @@ fn assuming(
             result_narrowed: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
+            separated: None,
             narrow_stack: None,
             big_endian: false,
             stack_entries: Default::default(),
@@ -165,6 +167,7 @@ fn aligned(
             result_narrowed: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
+            separated: None,
             narrow_stack: None,
             big_endian: false,
             stack_entries: Default::default(),
@@ -951,6 +954,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 result_narrowed: false,
                 frame_disputed: false,
                 landing_pads: Vec::new(),
+                separated: None,
                 narrow_stack: None,
                 big_endian: false,
                 stack_entries: Default::default(),
@@ -1001,6 +1005,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 result_narrowed: false,
                 frame_disputed: false,
                 landing_pads: Vec::new(),
+                separated: None,
                 narrow_stack: narrow.then_some(13),
                 big_endian: false,
                 stack_entries: Default::default(),
@@ -1724,6 +1729,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             result_narrowed: false,
             frame_disputed: false,
             landing_pads: Vec::new(),
+            separated: None,
             narrow_stack: None,
             big_endian: false,
             stack_entries: Default::default(),
@@ -5855,4 +5861,131 @@ fn a_call_that_throws_goes_on_in_its_landing_pad() {
         check(&outside, 50_000_000, 1_000_000_000),
         Verdict::Unchecked(_)
     ));
+}
+
+#[test]
+fn stores_one_side_adds_or_removes_in_its_private_frame_are_its_own() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |before: Vec<Block>, after: Vec<Block>| {
+        let frames = Frames {
+            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+        };
+        check(
+            &Application {
+                private_frame: private_frame(&before, &[], 4),
+                frames: Some(frames),
+                ..followed(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let entered = || assign(4, plus(4, -32));
+    // A slot written in one block and read back in the next, across a call, kept in a
+    // register instead.
+    let spilled = vec![
+        block(0, vec![entered(), store(plus(4, 8), r(3)), call(), br(1)]),
+        block(1, vec![ret(load_of(plus(4, 8), 8))]),
+    ];
+    let promoted = vec![
+        block(0, vec![entered(), call(), br(1)]),
+        block(1, vec![ret(r(3))]),
+    ];
+    assert_eq!(checked(spilled.clone(), promoted), Verdict::Proved);
+    // A slot read back after its store went reads what the frame held on entry.
+    let unstored = vec![
+        block(0, vec![entered(), call(), br(1)]),
+        block(1, vec![ret(load_of(plus(4, 8), 8))]),
+    ];
+    let verdict = checked(spilled, unstored);
+    assert!(not_proved(&verdict), "{verdict:?}");
+    // A callee writes the bytes below its stack pointer.
+    let below = vec![block(
+        0,
+        vec![
+            entered(),
+            store(plus(4, -8), r(3)),
+            call(),
+            ret(load_of(plus(4, -8), 8)),
+        ],
+    )];
+    let kept = vec![block(0, vec![entered(), call(), ret(r(3))])];
+    assert!(not_proved(&checked(below, kept)));
+    // A frame that escapes is one memory for both sides.
+    let leaked = |stored: bool| {
+        let mut stmts = vec![entered(), store(r(2), r(4))];
+        if stored {
+            stmts.push(store(plus(4, 8), r(3)));
+        }
+        stmts.push(ret(r(3)));
+        vec![block(0, stmts)]
+    };
+    assert!(matches!(
+        checked(leaked(true), leaked(false)),
+        Verdict::Unchecked(_)
+    ));
+}
+
+#[test]
+fn the_private_frame_is_slots_where_every_access_is_one_whole() {
+    let separated = |stmts: Vec<Stmt>, after: Vec<Stmt>| {
+        let (before, after) = (vec![block(0, stmts)], vec![block(0, after)]);
+        slots::separated(&Application {
+            private_frame: private_frame(&before, &[], 4),
+            ..followed(before, after)
+        })
+    };
+    let entered = || assign(4, plus(4, -32));
+    let signed = Expr::Load {
+        addr: Box::new(plus(4, 8)),
+        width: 4,
+        signed: true,
+    };
+    let narrow = Stmt::Store {
+        at: None,
+        addr: plus(4, 8),
+        value: r(3),
+        width: 4,
+    };
+    let function = vec![entered(), narrow.clone(), ret(signed)];
+    let apart = separated(function.clone(), function).expect("slots");
+    let register = apart.separated.as_ref().expect("slots").slots[0].register;
+    assert_eq!(
+        apart.separated.as_ref().expect("slots").slots,
+        [slots::Slot {
+            register,
+            offset: -24,
+            width: 4
+        }]
+    );
+    assert_eq!(
+        apart.before[0].stmts[1..],
+        [
+            Stmt::Assign {
+                at: None,
+                dest: RegRef {
+                    index: register,
+                    width: 32
+                },
+                value: r(3)
+            },
+            ret(Expr::SignExtend {
+                value: Box::new(Expr::reg(register, 32)),
+                width: 4
+            })
+        ]
+    );
+    // Bytes two accesses share but do not both span, or reaching past the entry stack
+    // pointer, stay in memory.
+    let overlapping = vec![entered(), narrow.clone(), ret(load_of(plus(4, 8), 8))];
+    assert!(separated(overlapping.clone(), overlapping).is_none());
+    let straddling = vec![entered(), ret(load_of(plus(4, 28), 8))];
+    assert!(separated(straddling.clone(), straddling).is_none());
+    // As does a frame the rewritten side hands out.
+    let kept = vec![entered(), narrow.clone(), ret(Expr::Const(0))];
+    let leaked = vec![entered(), narrow, store(r(2), r(4)), ret(Expr::Const(0))];
+    assert!(separated(kept, leaked).is_none());
 }

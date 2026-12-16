@@ -472,6 +472,7 @@ fn record(
                 result_narrowed: after_meaning.returned < meaning.returned,
                 frame_disputed,
                 landing_pads: original.landing_pads.clone(),
+                separated: None,
                 narrow_stack: (vlk_arch::arch::pointer_bytes(original.isa) == 4).then_some(sp),
                 big_endian: original.big_endian,
                 stack_entries: (sp, stack_entries),

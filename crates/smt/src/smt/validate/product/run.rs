@@ -772,6 +772,71 @@ pub(super) fn run(
                 for register in written.filter(|register| masked.contains(register)) {
                     poison::set(&mut before, &mut after, register, &constant(0));
                 }
+                // A callee reaches a slot only from its own stack pointer: it reads every
+                // slot where it may read all the frame, and writes those below its stack
+                // pointer plus what the convention lets it.
+                if let Some(separated) = &application.separated {
+                    let reach = |side: usize, at: usize| {
+                        separated.reaches[side]
+                            .get(&(index, at))
+                            .copied()
+                            .ok_or("a callee may write any memory")
+                    };
+                    let reaches = [reach(0, at_old)?, reach(1, at_new)?];
+                    let entire = reaches.contains(&CallReach::Entry);
+                    if entire {
+                        for slot in &separated.slots {
+                            let old = before.term(&mut script, slot.register);
+                            let new = after.term(&mut script, slot.register);
+                            if old != new {
+                                obligations.push((
+                                    format!("{what}: a frame slot the callee reads"),
+                                    format!(
+                                        "(and {path} {} (not (= {} {})))",
+                                        before.defined,
+                                        low(&old, u32::from(slot.width) * 8),
+                                        low(&new, u32::from(slot.width) * 8)
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    let at = application.frames.as_ref().map_or([None, None], |frames| {
+                        [frames.before[index][at_old], frames.after[index][at_new]]
+                    });
+                    // A callee given the same stack pointer on both sides writes the same
+                    // bytes alike.
+                    let paired = reaches == [CallReach::Entry; 2]
+                        || (reaches[0] == reaches[1] && at[0].is_some() && at[0] == at[1]);
+                    let shared: BTreeMap<u16, String> = separated
+                        .slots
+                        .iter()
+                        .map(|slot| (slot.register, script.havoc(BITS)))
+                        .collect();
+                    for ((side, reach), at) in
+                        [&mut before, &mut after].into_iter().zip(reaches).zip(at)
+                    {
+                        for slot in super::slots::written(&separated.slots, reach, at) {
+                            let term = if paired {
+                                shared[&slot.register].clone()
+                            } else {
+                                script.havoc(BITS)
+                            };
+                            side.set(
+                                RegRef {
+                                    index: slot.register,
+                                    width: slot.width * 8,
+                                },
+                                &term,
+                            );
+                        }
+                    }
+                    for slot in &separated.slots {
+                        if masked.contains(&slot.register) {
+                            poison::set(&mut before, &mut after, slot.register, &constant(0));
+                        }
+                    }
+                }
                 let memory = script.havoc(MEMORY);
                 // The stack pointer, how far below where it was on entry
                 // each side has it, and how far past that the frame is kept.

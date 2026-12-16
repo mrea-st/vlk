@@ -27,6 +27,7 @@ mod poison;
 mod run;
 mod samples;
 mod side;
+pub mod slots;
 mod solver;
 #[cfg(test)]
 mod tests;
@@ -120,6 +121,9 @@ pub struct Application {
     pub result_extensions: vlk_ir::ir::ResultExtensions,
     /// Bytes of the binary's constant data that loads of constant addresses read.
     pub constant_reads: BTreeMap<u64, u8>,
+    /// The slots of the private frame the blocks read and write as registers, which
+    /// [`slots::separated`] gives; none in an application as a pass made it.
+    pub separated: Option<slots::Separated>,
 }
 
 impl Application {
@@ -166,6 +170,7 @@ impl Application {
             entry_extensions,
             result_extensions,
             constant_reads,
+            separated,
         } = self;
         let mut hashing = Hashing(sha2::Sha256::new());
         // Debug output escapes line breaks inside values, so each field ends
@@ -185,7 +190,7 @@ impl Application {
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
              entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
-             constant_reads {constant_reads:?}\n"
+             constant_reads {constant_reads:?}\nseparated {separated:?}\n"
         )
         .expect("hashing does not fail");
         hashing.0.finalize().into()
@@ -398,11 +403,24 @@ fn check_reading(
     if let Some(reason) = application.unmodeled {
         return Verdict::Unchecked(reason);
     }
-    match dead_stores::check(application) {
-        Some(Ok(())) => return Verdict::Proved,
-        Some(Err(reason)) => return Verdict::Unchecked(reason),
-        None => {}
+    // What the walk over removed stores does not show is for the solver, which keeps each
+    // side's private frame apart where it can; where it cannot either, the walk says why.
+    let walked = dead_stores::check(application);
+    if let Some(Ok(())) = walked {
+        return Verdict::Proved;
     }
+    match (solved(application, solver, rlimit, bounded_rlimit), walked) {
+        (Verdict::Unchecked(_), Some(Err(reason))) => Verdict::Unchecked(reason),
+        (verdict, _) => verdict,
+    }
+}
+
+fn solved(
+    application: &Application,
+    solver: &mut Solver,
+    rlimit: u64,
+    bounded_rlimit: u64,
+) -> Verdict {
     let verdict = check_models(application, solver, rlimit, bounded_rlimit);
     // Candidates dropped by a model of an abstracted query that is not one
     // of the query may have been needed.
@@ -443,9 +461,19 @@ fn check_models(
         private_frame: None,
         ..application.clone()
     };
-    let verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, !framed);
+    let mut verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, !framed);
     if framed && matches!(verdict, Verdict::NotProved { .. } | Verdict::Unknown { .. }) {
-        return check_model(application, solver, rlimit, bounded_rlimit, true);
+        verdict = check_model(application, solver, rlimit, bounded_rlimit, true);
+    }
+    // Keeping each side's private frame apart from the other's is for what the models
+    // sharing one memory leave.
+    if !matches!(verdict, Verdict::Proved)
+        && let Some(separated) = slots::separated(application)
+    {
+        let again = check_model(&separated, solver, rlimit, bounded_rlimit, true);
+        if !matches!(again, Verdict::Unchecked(_)) || matches!(verdict, Verdict::Unchecked(_)) {
+            return again;
+        }
     }
     verdict
 }

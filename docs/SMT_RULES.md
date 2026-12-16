@@ -239,6 +239,21 @@ a time, the application is checked as a whole:
   before it on its path, and the inferred invariants given those of the edge's block, so a check
   proves an application only when every obligation holds and a store that differs fails at its own
   obligation.
+- Where that does not prove an application, each side's private frame is kept apart from the
+  other's and from the memory they share
+  ([`slots`](../crates/smt/src/smt/validate/product/slots.rs)). An access is private to its side
+  when that side hands out no address in its frame, by the check's own finding, its address is a
+  frame base plus a constant, and every byte it reaches lies below the stack pointer's value on
+  entry: nothing but the function reaches those bytes then, and a callee only from its own stack
+  pointer. When on both sides every access is either private and spans a slot whole, slots being
+  bytes no two accesses share otherwise, or reaches no private byte, each slot is a register both
+  sides have, entering the function alike. A store to a slot assigns its register and a load
+  reads it, so stores one side alone makes are its own, as assignments are. A callee whose
+  arguments are not known reads every slot, which must agree on both sides, and writes them all,
+  alike; any other callee writes the slots below its stack pointer plus the bytes the convention
+  lets it, alike where both sides have the stack pointer at one place and each side's anew
+  otherwise. A function with landing pads, or a call that may write any memory,
+  keeps one memory.
 - A load reads its bytes through the changes of memory before it in its block, newest first,
   rather than from the array all of them leave
   ([`Side::held`](../crates/smt/src/smt/validate/product/side.rs)). A store at the same term as
