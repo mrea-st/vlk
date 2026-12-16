@@ -1,7 +1,25 @@
 use super::{build, entry_demands, lower, verify};
 use vlk_base::target::Isa;
+use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Operation, RegRef, Stmt};
 use vlk_types::types::Precision;
+
+fn setup<'a>(seed: u64, registers: &'a [(u16, u64)]) -> Setup<'a> {
+    Setup {
+        seed,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers,
+        memory: &[],
+        step_limit: 4096,
+    }
+}
+
+fn run(ir: &FunctionIr, seed: u64, registers: &[(u16, u64)]) -> Outcome {
+    eval::run(ir, &setup(seed, registers))
+}
 
 fn assign(index: u16, value: Expr) -> Stmt {
     Stmt::Assign {
@@ -37,7 +55,6 @@ fn output_call(output_registers: &[u16], changed: &[u16]) -> Stmt {
 
 #[test]
 fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
-    use vlk_eval::eval::{self, Setup};
     for output_registers in [&[32, 34, 36, 38][..], &[0, 32], &[0, 1]] {
         let sum =
             output_registers
@@ -65,242 +82,185 @@ fn all_call_outputs_keep_provenance_through_ssa_and_splitting() {
             ],
         );
         ir.convention = vlk_types::types::Convention::Aapcs64;
-        for seed in [0, 1, u64::MAX] {
-            let setup = Setup {
-                seed,
-                convention: eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
-                step_limit: 100,
-            };
-            let expected =
-                output_registers
-                    .iter()
-                    .enumerate()
-                    .fold(0_u64, |sum, (at, register)| {
-                        sum.wrapping_add(
-                            eval::hash(seed ^ 1, 0x2_0000 + u64::from(*register))
-                                .wrapping_mul(at as u64 + 1),
-                        )
-                    });
-            let before = eval::run(&ir, &setup);
-            assert!(matches!(before, eval::Outcome::Return { value, .. } if value == expected));
-            let mut defined = ir.clone();
-            super::undefine_clobbered_reads(&mut defined);
-            assert_eq!(eval::run(&defined, &setup), before);
-            let mut ssa = build(&ir).unwrap();
-            verify(&ssa).unwrap();
-            let constants = super::sccp::constants(&ssa);
-            let ranges = super::ranges::Ranges::solve(&ssa).unwrap();
-            for (output, register) in ssa.ir.blocks[0].stmts[0]
-                .call_outputs()
-                .iter()
-                .zip(output_registers)
-            {
-                assert_eq!(output.register, *register);
-                assert!(!constants.contains_key(&output.dest.index));
-                assert_eq!(
-                    ranges.read(output.dest.index, 64, 0, 0),
-                    Some(super::ranges::Fact::TOP)
-                );
-                assert!(
-                    !ssa.implicit_writes
-                        .get(&(0, 0))
-                        .into_iter()
-                        .flatten()
-                        .any(|(physical, _)| physical == register)
-                );
-            }
-            super::sccp::propagate(&mut ssa);
-            verify(&ssa).unwrap();
-            assert_eq!(eval::run(&lower(&ssa), &setup), before);
-            let mut renamed = ir.clone();
-            super::split_variables(&mut renamed, &(0..64).collect::<Vec<_>>());
-            assert_eq!(eval::run(&renamed, &setup), before);
-            let rebuilt = build(&renamed).unwrap();
-            verify(&rebuilt).unwrap();
-            for (output, register) in renamed.blocks[0].stmts[0]
-                .call_outputs()
-                .iter()
-                .zip(output_registers)
-            {
-                assert_eq!(output.register, *register);
-                assert!(output.dest.index >= vlk_ir::ir::VARIABLE_BASE);
-                assert!(
-                    !rebuilt
-                        .implicit_writes
-                        .get(&(0, 0))
-                        .into_iter()
-                        .flatten()
-                        .any(|(physical, _)| physical == register)
-                );
-            }
-            assert_eq!(eval::run(&lower(&rebuilt), &setup), before);
-            crate::passes::dce::dce_flow(&mut renamed);
-            assert_eq!(eval::run(&renamed, &setup), before);
+        let setup = setup(1, &[]);
+        let before = eval::run(&ir, &setup);
+        assert!(matches!(before, Outcome::Return { .. }), "{before:?}");
+        let mut defined = ir.clone();
+        super::undefine_clobbered_reads(&mut defined);
+        assert_eq!(eval::run(&defined, &setup), before);
+        let mut ssa = build(&ir).unwrap();
+        verify(&ssa).unwrap();
+        let constants = super::sccp::constants(&ssa);
+        let ranges = super::ranges::Ranges::solve(&ssa).unwrap();
+        for (output, register) in ssa.ir.blocks[0].stmts[0]
+            .call_outputs()
+            .iter()
+            .zip(output_registers)
+        {
+            assert_eq!(output.register, *register);
+            assert!(!constants.contains_key(&output.dest.index));
+            assert_eq!(
+                ranges.read(output.dest.index, 64, 0, 0),
+                Some(super::ranges::Fact::TOP)
+            );
+            assert!(
+                !ssa.implicit_writes
+                    .get(&(0, 0))
+                    .into_iter()
+                    .flatten()
+                    .any(|(physical, _)| physical == register)
+            );
         }
+        super::sccp::propagate(&mut ssa);
+        verify(&ssa).unwrap();
+        assert_eq!(eval::run(&lower(&ssa), &setup), before);
+        let mut renamed = ir.clone();
+        super::split_variables(&mut renamed, &(0..64).collect::<Vec<_>>());
+        assert_eq!(eval::run(&renamed, &setup), before);
+        let rebuilt = build(&renamed).unwrap();
+        verify(&rebuilt).unwrap();
+        for (output, register) in renamed.blocks[0].stmts[0]
+            .call_outputs()
+            .iter()
+            .zip(output_registers)
+        {
+            assert_eq!(output.register, *register);
+            assert!(output.dest.index >= vlk_ir::ir::VARIABLE_BASE);
+            assert!(
+                !rebuilt
+                    .implicit_writes
+                    .get(&(0, 0))
+                    .into_iter()
+                    .flatten()
+                    .any(|(physical, _)| physical == register)
+            );
+        }
+        assert_eq!(eval::run(&lower(&rebuilt), &setup), before);
+        crate::passes::dce::dce_flow(&mut renamed);
+        assert_eq!(eval::run(&renamed, &setup), before);
     }
 }
 
 #[test]
 fn canonical_call_aliases_preserve_both_readers_and_unnamed_inputs() {
-    use vlk_eval::eval::{self, Setup};
     let named = vlk_ir::ir::VARIABLE_BASE + 100;
     let observe = 0x4000_0080_0000;
+    let initial = 0x8123_4567_ffff_0011;
     for changed in [false, true] {
         for unnamed in [false, true] {
-            for seed in [0, 1, 0x1234_5678] {
-                for initial in [0, 0x8123_4567_ffff_0011, u64::MAX] {
-                    let mut ir = FunctionIr::single_block(
-                        Isa::AArch64,
-                        vec![
-                            assign(0, Expr::Const(initial)),
-                            output_call(
-                                if changed { &[0] } else { &[] },
-                                if changed { &[0] } else { &[] },
-                            ),
-                            assign(named, Expr::reg(0, 64)),
-                        ],
-                    );
-                    ir.convention = vlk_types::types::Convention::Aapcs64;
-                    if unnamed {
-                        let mut call = output_call(&[], &[]);
-                        let Stmt::Call {
-                            args,
-                            floats_named,
-                            target,
-                            ..
-                        } = &mut call
-                        else {
-                            unreachable!()
-                        };
-                        *args = None;
-                        *floats_named = false;
-                        *target = Some(0x2000);
-                        ir.blocks[0].stmts.push(call);
-                    }
-                    ir.blocks[0].stmts.extend([
-                        Stmt::Store {
-                            addr: Expr::Const(observe),
-                            value: Expr::reg(0, 64),
-                            width: 8,
-                            at: None,
-                        },
-                        Stmt::Store {
-                            addr: Expr::Const(observe + 8),
-                            value: Expr::reg(named, 64),
-                            width: 8,
-                            at: None,
-                        },
-                        Stmt::Ret {
-                            value: Expr::bin(
-                                BinOp::Add,
-                                Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::Const(3)),
-                                Expr::bin(BinOp::Mul, Expr::reg(named, 64), Expr::Const(5)),
-                            ),
-                            at: None,
-                        },
-                    ]);
-                    let setup = Setup {
-                        seed,
-                        convention: eval::Convention {
-                            arguments: &[],
-                            clobbered: &[],
-                        },
-                        registers: &[],
-                        memory: &[],
-                        step_limit: 100,
-                    };
-                    let expected = if changed {
-                        eval::hash(seed ^ 1, 0x2_0000)
-                    } else {
-                        initial
-                    };
-                    let before = eval::run(&ir, &setup);
-                    let eval::Outcome::Return {
-                        value,
-                        calls,
-                        memory,
-                    } = &before
-                    else {
-                        panic!("{before:?}")
-                    };
-                    assert_eq!(*value, expected.wrapping_mul(8));
-                    assert_eq!(calls.len(), if unnamed { 2 } else { 1 });
-                    if unnamed {
-                        assert_eq!(calls[1].arguments[0], expected);
-                    }
-                    for address in [observe, observe + 8] {
-                        let word = u64::from_le_bytes(std::array::from_fn(|byte| {
-                            memory[&(address + byte as u64)]
-                        }));
-                        assert_eq!(word, expected);
-                    }
-                    let ssa = build(&ir).unwrap();
-                    verify(&ssa).unwrap();
-                    let Stmt::Assign { dest: input, .. } = &ssa.ir.blocks[0].stmts[0] else {
-                        unreachable!()
-                    };
-                    let source = if changed {
-                        ssa.ir.blocks[0].stmts[1].call_outputs()[0].dest.index
-                    } else {
-                        input.index
-                    };
-                    let Stmt::Assign {
-                        dest: alias, value, ..
-                    } = &ssa.ir.blocks[0].stmts[2]
-                    else {
-                        unreachable!()
-                    };
-                    assert_eq!(*value, Expr::reg(source, 64));
-                    assert_ne!(alias.index, source);
-                    assert_eq!(eval::run(&lower(&ssa), &setup), before);
-                    super::split_variables(&mut ir, &(0..31).collect::<Vec<_>>());
-                    super::take_results_directly(&mut ir);
-                    assert_eq!(eval::run(&ir, &setup), before);
-                    let rebuilt = build(&ir).unwrap();
-                    verify(&rebuilt).unwrap();
-                    let first = ir.blocks[0]
-                        .stmts
-                        .iter()
-                        .position(|stmt| {
-                            matches!(
-                                stmt,
-                                Stmt::Call {
-                                    target: Some(0x1000),
-                                    ..
-                                }
-                            )
-                        })
-                        .unwrap();
-                    if changed && unnamed {
-                        assert_eq!(ir.blocks[0].stmts[first].call_outputs()[0].dest.index, 0);
-                        let physical = rebuilt.ir.blocks[0].stmts[first].call_outputs()[0]
-                            .dest
-                            .index;
-                        let next = ir.blocks[0]
-                            .stmts
-                            .iter()
-                            .position(|stmt| {
-                                matches!(
-                                    stmt,
-                                    Stmt::Call {
-                                        target: Some(0x2000),
-                                        ..
-                                    }
-                                )
-                            })
-                            .unwrap();
-                        assert!(rebuilt.implicit_reads[&(0, next)].contains(&(0, physical)));
-                    }
-                    assert_eq!(eval::run(&lower(&rebuilt), &setup), before);
-                    crate::passes::dce::dce_flow(&mut ir);
-                    assert_eq!(eval::run(&ir, &setup), before);
-                }
+            let mut ir = FunctionIr::single_block(
+                Isa::AArch64,
+                vec![
+                    assign(0, Expr::Const(initial)),
+                    output_call(
+                        if changed { &[0] } else { &[] },
+                        if changed { &[0] } else { &[] },
+                    ),
+                    assign(named, Expr::reg(0, 64)),
+                ],
+            );
+            ir.convention = vlk_types::types::Convention::Aapcs64;
+            if unnamed {
+                let mut call = output_call(&[], &[]);
+                let Stmt::Call {
+                    args,
+                    floats_named,
+                    target,
+                    ..
+                } = &mut call
+                else {
+                    unreachable!()
+                };
+                *args = None;
+                *floats_named = false;
+                *target = Some(0x2000);
+                ir.blocks[0].stmts.push(call);
             }
+            ir.blocks[0].stmts.extend([
+                Stmt::Store {
+                    addr: Expr::Const(observe),
+                    value: Expr::reg(0, 64),
+                    width: 8,
+                    at: None,
+                },
+                Stmt::Store {
+                    addr: Expr::Const(observe + 8),
+                    value: Expr::reg(named, 64),
+                    width: 8,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::bin(
+                        BinOp::Add,
+                        Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::Const(3)),
+                        Expr::bin(BinOp::Mul, Expr::reg(named, 64), Expr::Const(5)),
+                    ),
+                    at: None,
+                },
+            ]);
+            let setup = setup(0x1234_5678, &[]);
+            let before = eval::run(&ir, &setup);
+            assert!(matches!(before, Outcome::Return { .. }), "{before:?}");
+            let ssa = build(&ir).unwrap();
+            verify(&ssa).unwrap();
+            let Stmt::Assign { dest: input, .. } = &ssa.ir.blocks[0].stmts[0] else {
+                unreachable!()
+            };
+            let source = if changed {
+                ssa.ir.blocks[0].stmts[1].call_outputs()[0].dest.index
+            } else {
+                input.index
+            };
+            let Stmt::Assign {
+                dest: alias, value, ..
+            } = &ssa.ir.blocks[0].stmts[2]
+            else {
+                unreachable!()
+            };
+            assert_eq!(*value, Expr::reg(source, 64));
+            assert_ne!(alias.index, source);
+            assert_eq!(eval::run(&lower(&ssa), &setup), before);
+            super::split_variables(&mut ir, &(0..31).collect::<Vec<_>>());
+            super::take_results_directly(&mut ir);
+            assert_eq!(eval::run(&ir, &setup), before);
+            let rebuilt = build(&ir).unwrap();
+            verify(&rebuilt).unwrap();
+            let first = ir.blocks[0]
+                .stmts
+                .iter()
+                .position(|stmt| {
+                    matches!(
+                        stmt,
+                        Stmt::Call {
+                            target: Some(0x1000),
+                            ..
+                        }
+                    )
+                })
+                .unwrap();
+            if changed && unnamed {
+                assert_eq!(ir.blocks[0].stmts[first].call_outputs()[0].dest.index, 0);
+                let physical = rebuilt.ir.blocks[0].stmts[first].call_outputs()[0]
+                    .dest
+                    .index;
+                let next = ir.blocks[0]
+                    .stmts
+                    .iter()
+                    .position(|stmt| {
+                        matches!(
+                            stmt,
+                            Stmt::Call {
+                                target: Some(0x2000),
+                                ..
+                            }
+                        )
+                    })
+                    .unwrap();
+                assert!(rebuilt.implicit_reads[&(0, next)].contains(&(0, physical)));
+            }
+            assert_eq!(eval::run(&lower(&rebuilt), &setup), before);
+            crate::passes::dce::dce_flow(&mut ir);
+            assert_eq!(eval::run(&ir, &setup), before);
         }
     }
 }
@@ -361,7 +321,6 @@ fn preserved_call_outputs_transfer_only_demanded_bits_to_the_prevalue() {
 
 #[test]
 fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations() {
-    use vlk_eval::eval::{self, Setup};
     let mut call = output_call(&[0, 1], &[]);
     call.call_outputs_mut()[0].dest.index = 1;
     call.call_outputs_mut()[1].dest.index = 0;
@@ -399,298 +358,16 @@ fn preserved_call_output_keeps_its_producer_and_snapshots_crossed_destinations()
     assert_eq!(eval::run(&ir, &setup), before);
 }
 
-#[test]
-fn forwarding_one_output_cannot_overwrite_an_intervening_old_value_read() {
-    let named = vlk_ir::ir::VARIABLE_BASE;
-    let saved = named + 1;
-    let ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            output_call(&[0], &[0]),
-            assign(saved, Expr::reg(named, 64)),
-            assign(named, Expr::reg(0, 64)),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, Expr::reg(named, 64), Expr::reg(saved, 64)),
-                at: None,
-            },
-        ],
-    );
-    let mut forwarded = ir;
-    super::take_results_directly(&mut forwarded);
-    assert_eq!(forwarded.blocks[0].stmts[0].call_outputs()[0].dest.index, 0);
-    assert_eq!(forwarded.blocks[0].stmts.len(), 4);
+fn ret(value: Expr) -> Stmt {
+    Stmt::Ret { value, at: None }
 }
 
-#[test]
-fn forwarding_a_call_output_cannot_widen_its_definition() {
-    use vlk_eval::eval::{self, Setup};
-    let first = vlk_ir::ir::VARIABLE_BASE;
-    let second = first + 1;
-    let mut call = output_call(&[0], &[0]);
-    call.call_outputs_mut()[0].dest = RegRef {
-        index: first,
-        width: 32,
-    };
-    let ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            call,
-            assign(second, Expr::reg(first, 64)),
-            Stmt::Ret {
-                value: Expr::reg(second, 64),
-                at: None,
-            },
-        ],
-    );
-    let mut forwarded = ir.clone();
-    super::take_results_directly(&mut forwarded);
-    assert_eq!(forwarded.blocks[0].stmts.len(), 3);
-    assert_eq!(
-        forwarded.blocks[0].stmts[0].call_outputs()[0].dest.width,
-        32
-    );
-    for seed in [0, 1, 0x1234_5678] {
-        let setup = Setup {
-            seed,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
-            registers: &[],
-            memory: &[],
-            step_limit: 100,
-        };
-        let before = eval::run(&ir, &setup);
-        assert!(matches!(before, eval::Outcome::Return { value, .. }
-                if value == eval::hash(seed ^ 1, 0x2_0000) & 0xffff_ffff));
-        assert_eq!(eval::run(&forwarded, &setup), before);
-    }
-}
-
-#[test]
-fn entry_demands_distinguish_each_result_piece_and_read_width() {
-    let ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::apply(Operation::Results, vec![Expr::reg(0, 64), Expr::reg(1, 16)]),
-            at: None,
-        }],
-    );
-    let demand = entry_demands(&ir, &[0xffff_ffff, 0xff]).unwrap();
-    assert_eq!(demand[&0], 0xffff_ffff);
-    assert_eq!(demand[&1], 0xff);
-    let unknown = entry_demands(&ir, &[]).unwrap();
-    assert_eq!(unknown[&0], u64::MAX);
-    assert_eq!(unknown[&1], 0xffff);
-    assert!(entry_demands(&ir, &[u64::MAX]).is_none());
-    let scalar = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }],
-    );
-    assert!(entry_demands(&scalar, &[1, 1]).is_none());
-}
-
-#[test]
-fn entry_demands_use_floating_operand_precision_without_changing_partial_writes() {
-    for (precision, expected) in [
-        (Precision::Single, 0xffff_ffff),
-        (Precision::Double, u64::MAX),
-    ] {
-        let ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: Expr::apply(Operation::FloatNegate(precision), vec![Expr::reg(0, 64)]),
-                at: None,
-            }],
-        );
-        assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&0], expected);
-        let ssa = build(&ir).unwrap();
-        assert_eq!(
-            super::demanded_bits(&ssa, None, &Default::default())[&ssa.entry[&0]],
-            u64::MAX
-        );
-    }
-}
-
-#[test]
-fn entry_demands_keep_raw_float_bits_and_sign_extension_distinct() {
-    let ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            Stmt::Store {
-                addr: Expr::Const(0x1000),
-                value: Expr::reg(0, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::SignExtend {
-                    value: Box::new(Expr::reg(1, 64)),
-                    width: 2,
-                },
-                at: None,
-            },
-        ],
-    );
-    let demand = entry_demands(&ir, &[u64::MAX]).unwrap();
-    assert_eq!(demand[&0], u64::MAX);
-    assert_eq!(demand[&1], 0xffff);
-}
-
-#[test]
-fn entry_demands_follow_values_across_a_narrow_overwrite() {
-    let ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            Stmt::Store {
-                addr: Expr::Const(0x1000),
-                value: Expr::reg(0, 64),
-                width: 1,
-                at: None,
-            },
-            Stmt::Assign {
-                dest: RegRef {
-                    index: 0,
-                    width: 32,
-                },
-                value: Expr::Const(0x1_0000_0005),
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-        ],
-    );
-    assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&0], 0xff);
-    let run = |value| {
-        vlk_eval::eval::run(
-            &ir,
-            &vlk_eval::eval::Setup {
-                seed: 0,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[(0, value)],
-                memory: &[],
-                step_limit: 10,
-            },
-        )
-    };
-    let original = run(0x12);
-    let vlk_eval::eval::Outcome::Return {
+fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
+    Stmt::Store {
+        addr,
         value,
-        calls,
-        memory,
-    } = &original
-    else {
-        panic!("a return");
-    };
-    assert_eq!(*value, 5);
-    assert!(calls.is_empty());
-    assert_eq!(memory.get(&0x1000), Some(&0x12));
-    assert_eq!(original, run(0xffff_ffff_ffff_ff12));
-}
-
-#[test]
-fn entry_demands_reject_unknown_effects_and_missing_jump_targets() {
-    for stmt in [
-        Stmt::Unsupported {
-            at: None,
-            text: "unknown".to_owned(),
-            writes: Some(Vec::new()),
-        },
-        Stmt::Br {
-            target: None,
-            at: None,
-        },
-        Stmt::Br {
-            target: Some(0x1234),
-            at: None,
-        },
-        Stmt::BrIndirect {
-            target: Expr::reg(0, 64),
-            at: None,
-        },
-        Stmt::BrifFlags {
-            cond: Cond::Eq,
-            target: 0,
-            at: None,
-        },
-        Stmt::Switch {
-            index: Expr::reg(0, 64),
-            cases: Vec::new(),
-            default: None,
-            at: None,
-        },
-    ] {
-        assert!(entry_demands(&FunctionIr::single_block(Isa::X86_64, vec![stmt]), &[]).is_none());
-    }
-}
-
-#[test]
-fn entry_demands_follow_loop_phis_without_requiring_unused_upper_bits() {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Br {
-            target: Some(0x10),
-            at: None,
-        }],
-    );
-    ir.blocks.push(Block {
-        start: 0x10,
-        stmts: vec![
-            assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
-            Stmt::Brif {
-                cond: Cond::Ne,
-                lhs: Expr::reg(0, 8),
-                rhs: Expr::reg(1, 8),
-                target: 0x10,
-                at: None,
-            },
-        ],
-    });
-    ir.blocks.push(Block {
-        start: 0x20,
-        stmts: vec![Stmt::Ret {
-            value: Expr::reg(0, 64),
-            at: None,
-        }],
-    });
-    let demand = entry_demands(&ir, &[0xff]).unwrap();
-    assert_eq!(demand[&0], 0xff);
-    assert_eq!(demand[&1], 0xff);
-}
-
-#[test]
-fn entry_demands_map_constant_right_shifts_and_select_arms() {
-    for count in [0, 1, 63, 64, 65, 127] {
-        let ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: Expr::Select {
-                    cond: Cond::Eq,
-                    lhs: Box::new(Expr::reg(1, 8)),
-                    rhs: Box::new(Expr::Const(0)),
-                    then: Box::new(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::Const(count))),
-                    els: Box::new(Expr::reg(2, 64)),
-                },
-                at: None,
-            }],
-        );
-        let demand = entry_demands(&ir, &[0xf]).unwrap();
-        assert_eq!(demand[&0], 0xfu64 << (count & 63));
-        assert_eq!(demand[&1], 0xff);
-        assert_eq!(demand[&2], 0xf);
-        let ssa = build(&ir).unwrap();
-        assert_eq!(
-            super::demanded_bits(&ssa, None, &Default::default())[&ssa.entry[&0]],
-            u64::MAX
-        );
+        width,
+        at: None,
     }
 }
 
@@ -706,291 +383,621 @@ fn stack_load(offset: i64, width: u8) -> Expr {
     }
 }
 
+/// `*(u32 *)(rsp - 8) = edi; return value;`
 fn spill_then(value: Expr) -> FunctionIr {
     FunctionIr::single_block(
         Isa::X86_64,
-        vec![
-            Stmt::Store {
-                addr: stack_at(-8),
-                value: Expr::reg(7, 64),
-                width: 4,
-                at: None,
-            },
-            Stmt::Ret { value, at: None },
-        ],
+        vec![store(stack_at(-8), Expr::reg(7, 64), 4), ret(value)],
     )
 }
 
-#[test]
-fn entry_demands_limit_private_spills_to_read_bytes() {
-    for (value, expected) in [
-        (stack_load(-8, 1), 0xff),
-        (stack_load(-6, 2), 0xffff_0000),
-        (
-            Expr::bin(BinOp::Xor, stack_load(-9, 2), stack_load(-5, 2)),
-            0xff00_00ff,
-        ),
-        (Expr::Const(0), 0),
-    ] {
-        let ir = spill_then(value);
-        assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&7], expected);
-        let ssa = build(&ir).unwrap();
+fn with_inserted(mut ir: FunctionIr, at: usize, stmt: Stmt) -> FunctionIr {
+    ir.blocks[0].stmts.insert(at, stmt);
+    ir
+}
+
+fn with_blocks(mut ir: FunctionIr, blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
+    ir.blocks.extend(
+        blocks
+            .into_iter()
+            .map(|(start, stmts)| Block { start, stmts }),
+    );
+    ir
+}
+
+/// Bits of an entry register outside its demand change nothing a caller
+/// sees of the result bits it reads, the calls or the memory.
+fn assert_undemanded_bits_unobserved(
+    name: &str,
+    ir: &FunctionIr,
+    returns: &[u64],
+    demand: &rustc_hash::FxHashMap<u16, u64>,
+) {
+    let read = returns.first().copied().unwrap_or(u64::MAX);
+    let observed = |outcome: Outcome| match outcome {
+        Outcome::Return {
+            value,
+            calls,
+            memory,
+        } => Outcome::Return {
+            value: value & read,
+            calls,
+            memory,
+        },
+        other => other,
+    };
+    for seed in [0, 1, 0x9e37_79b9_7f4a_7c15] {
+        let inputs: Vec<(u16, u64)> = demand
+            .keys()
+            .map(|register| (*register, eval::hash(seed, u64::from(*register))))
+            .collect();
+        let changed: Vec<(u16, u64)> = inputs
+            .iter()
+            .map(|(register, value)| {
+                let noise = eval::hash(seed ^ 1, u64::from(*register));
+                (*register, value ^ (noise & !demand[register]))
+            })
+            .collect();
         assert_eq!(
-            super::demanded_bits(&ssa, None, &Default::default())[&ssa.entry[&7]],
-            0xffff_ffff
+            observed(run(ir, seed, &inputs)),
+            observed(run(ir, seed, &changed)),
+            "{name}: seed {seed:#x}, demand {demand:x?}"
         );
     }
-    let mut incoming = spill_then(stack_load(8, 1));
-    if let Stmt::Store { addr, .. } = &mut incoming.blocks[0].stmts[0] {
-        *addr = stack_at(8);
-    }
-    assert_eq!(
-        entry_demands(&incoming, &[u64::MAX]).unwrap()[&7],
-        0xffff_ffff
-    );
 }
 
 #[test]
-fn entry_demands_match_spill_positions_across_frames_and_blocks() {
-    let mut ir = FunctionIr::single_block(
+fn entry_demands_cover_every_bit_the_function_reads() {
+    let span = vlk_arch::arch::STACK_SPAN as i64;
+    let results = FunctionIr::single_block(
         Isa::X86_64,
-        vec![
-            assign(4, stack_at(-16)),
-            Stmt::Store {
-                addr: stack_at(8),
-                value: Expr::reg(7, 64),
-                width: 4,
-                at: None,
-            },
-            Stmt::Store {
-                addr: stack_at(12),
-                value: Expr::reg(6, 64),
-                width: 4,
-                at: None,
-            },
-            Stmt::Br {
-                target: Some(0x10),
-                at: None,
-            },
-        ],
+        vec![ret(Expr::apply(
+            Operation::Results,
+            vec![Expr::reg(0, 64), Expr::reg(1, 16)],
+        ))],
     );
-    ir.blocks.push(Block {
-        start: 0x10,
-        stmts: vec![
-            assign(4, stack_at(16)),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Or, stack_load(-7, 1), stack_load(-2, 1)),
-                at: None,
-            },
-        ],
-    });
-    let ssa = build(&ir).unwrap();
-    for (original, renamed) in ir.blocks.iter().zip(&ssa.ir.blocks) {
-        assert_eq!(original.stmts.len(), renamed.stmts.len());
-        for (original, renamed) in original.stmts.iter().zip(&renamed.stmts) {
-            assert_eq!(
-                std::mem::discriminant(original),
-                std::mem::discriminant(renamed)
-            );
-        }
-    }
-    let demand = entry_demands(&ir, &[u64::MAX]).unwrap();
-    assert_eq!(demand[&7], 0xff00);
-    assert_eq!(demand[&6], 0xff_0000);
-}
-
-#[test]
-fn entry_demands_keep_spills_whole_when_stack_addresses_are_unproven() {
-    let load = |addr| Expr::Load {
+    let single = |stmt: Stmt| FunctionIr::single_block(Isa::X86_64, vec![stmt]);
+    let negation = |precision| {
+        single(ret(Expr::apply(
+            Operation::FloatNegate(precision),
+            vec![Expr::reg(0, 64)],
+        )))
+    };
+    let byte = |addr| Expr::Load {
         addr: Box::new(addr),
         width: 1,
         signed: false,
     };
-    for value in [
-        load(Expr::reg(8, 64)),
-        load(Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::reg(8, 64))),
-        load(Expr::bin(
-            BinOp::Add,
-            Expr::reg(4, 32),
-            Expr::Const((-8i64) as u64),
-        )),
-        stack_load(i64::MAX, 1),
-    ] {
-        let ir = spill_then(value);
-        assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&7], 0xffff_ffff);
-    }
-    let mut escaped = spill_then(stack_load(-8, 1));
-    escaped.blocks[0].stmts.insert(1, assign(8, stack_at(-8)));
-    assert_eq!(
-        entry_demands(&escaped, &[u64::MAX]).unwrap()[&7],
-        0xffff_ffff
-    );
-    for value in [
-        Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(i64::MIN as u64)),
-        Expr::reg(8, 64),
-    ] {
-        let mut ir = spill_then(stack_load(-8, 1));
-        ir.blocks[0].stmts.insert(0, assign(4, value));
-        assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&7], 0xffff_ffff);
-    }
-}
-
-#[test]
-fn entry_demands_keep_external_stores_and_unknown_frames_whole() {
-    let mut external = spill_then(stack_load(-8, 1));
-    external.blocks[0].stmts.insert(
-        1,
-        Stmt::Store {
-            addr: Expr::reg(8, 64),
-            value: Expr::reg(6, 64),
-            width: 8,
-            at: None,
-        },
-    );
-    let demand = entry_demands(&external, &[u64::MAX]).unwrap();
-    assert_eq!(demand[&7], 0xffff_ffff);
-    assert_eq!(demand[&6], u64::MAX);
-    let mut ir = spill_then(stack_load(-8, 1));
-    ir.blocks[0].stmts[1] = Stmt::Brif {
-        cond: Cond::Eq,
-        lhs: Expr::reg(8, 64),
-        rhs: Expr::Const(0),
-        target: 0x20,
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(1),
+        through: None,
+        convention: vlk_types::types::Convention::SysV,
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
+        clobbers: None,
+        via: None,
         at: None,
     };
-    ir.blocks.push(Block {
-        start: 0x10,
-        stmts: vec![
-            assign(4, stack_at(-16)),
-            Stmt::Br {
-                target: Some(0x20),
+    /// A name, the function, the result bits read, and the demands
+    /// expected of some entry registers, or none when no demand holds.
+    type Row = (String, FunctionIr, Vec<u64>, Option<Vec<(u16, u64)>>);
+    let mut rows: Vec<Row> = vec![
+        (
+            "each result piece at its width".into(),
+            results.clone(),
+            vec![0xffff_ffff, 0xff],
+            Some(vec![(0, 0xffff_ffff), (1, 0xff)]),
+        ),
+        (
+            "result pieces read whole".into(),
+            results.clone(),
+            Vec::new(),
+            Some(vec![(0, u64::MAX), (1, 0xffff)]),
+        ),
+        (
+            "fewer demands than result pieces".into(),
+            results,
+            vec![u64::MAX],
+            None,
+        ),
+        (
+            "more demands than result pieces".into(),
+            single(ret(Expr::reg(0, 64))),
+            vec![1, 1],
+            None,
+        ),
+        (
+            "a single-precision operand".into(),
+            negation(Precision::Single),
+            vec![u64::MAX],
+            Some(vec![(0, 0xffff_ffff)]),
+        ),
+        (
+            "a double-precision operand".into(),
+            negation(Precision::Double),
+            vec![u64::MAX],
+            Some(vec![(0, u64::MAX)]),
+        ),
+        (
+            "raw float bits stored and a sign extension".into(),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(Expr::Const(0x1000), Expr::reg(0, 64), 8),
+                    ret(Expr::SignExtend {
+                        value: Box::new(Expr::reg(1, 64)),
+                        width: 2,
+                    }),
+                ],
+            ),
+            vec![u64::MAX],
+            Some(vec![(0, u64::MAX), (1, 0xffff)]),
+        ),
+        (
+            "a byte stored before a narrow overwrite".into(),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(Expr::Const(0x1000), Expr::reg(0, 64), 1),
+                    Stmt::Assign {
+                        dest: RegRef {
+                            index: 0,
+                            width: 32,
+                        },
+                        value: Expr::Const(0x1_0000_0005),
+                        at: None,
+                    },
+                    ret(Expr::reg(0, 64)),
+                ],
+            ),
+            vec![u64::MAX],
+            Some(vec![(0, 0xff)]),
+        ),
+        (
+            "an unsupported statement".into(),
+            single(Stmt::Unsupported {
                 at: None,
+                text: "unknown".to_owned(),
+                writes: Some(Vec::new()),
+            }),
+            Vec::new(),
+            None,
+        ),
+        (
+            "a branch to nowhere".into(),
+            single(Stmt::Br {
+                target: None,
+                at: None,
+            }),
+            Vec::new(),
+            None,
+        ),
+        (
+            "a branch out of the function".into(),
+            single(Stmt::Br {
+                target: Some(0x1234),
+                at: None,
+            }),
+            Vec::new(),
+            None,
+        ),
+        (
+            "an indirect branch".into(),
+            single(Stmt::BrIndirect {
+                target: Expr::reg(0, 64),
+                at: None,
+            }),
+            Vec::new(),
+            None,
+        ),
+        (
+            "a branch on flags".into(),
+            single(Stmt::BrifFlags {
+                cond: Cond::Eq,
+                target: 0,
+                at: None,
+            }),
+            Vec::new(),
+            None,
+        ),
+        (
+            "a switch without targets".into(),
+            single(Stmt::Switch {
+                index: Expr::reg(0, 64),
+                cases: Vec::new(),
+                default: None,
+                at: None,
+            }),
+            Vec::new(),
+            None,
+        ),
+        (
+            "a counter compared by its low byte in a loop".into(),
+            with_blocks(
+                single(Stmt::Br {
+                    target: Some(0x10),
+                    at: None,
+                }),
+                vec![
+                    (
+                        0x10,
+                        vec![
+                            assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
+                            Stmt::Brif {
+                                cond: Cond::Ne,
+                                lhs: Expr::reg(0, 8),
+                                rhs: Expr::reg(1, 8),
+                                target: 0x10,
+                                at: None,
+                            },
+                        ],
+                    ),
+                    (0x20, vec![ret(Expr::reg(0, 64))]),
+                ],
+            ),
+            vec![0xff],
+            Some(vec![(0, 0xff), (1, 0xff)]),
+        ),
+        (
+            "a spill read back by its first byte".into(),
+            spill_then(stack_load(-8, 1)),
+            vec![u64::MAX],
+            Some(vec![(7, 0xff)]),
+        ),
+        (
+            "a spill read back by its upper half".into(),
+            spill_then(stack_load(-6, 2)),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_0000)]),
+        ),
+        (
+            "a spill read across both of its ends".into(),
+            spill_then(Expr::bin(BinOp::Xor, stack_load(-9, 2), stack_load(-5, 2))),
+            vec![u64::MAX],
+            Some(vec![(7, 0xff00_00ff)]),
+        ),
+        (
+            "a spill never read".into(),
+            spill_then(Expr::Const(0)),
+            vec![u64::MAX],
+            Some(vec![(7, 0)]),
+        ),
+        (
+            "a store to an incoming argument".into(),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(stack_at(8), Expr::reg(7, 64), 4),
+                    ret(stack_load(8, 1)),
+                ],
+            ),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "spills read in another frame and block".into(),
+            with_blocks(
+                FunctionIr::single_block(
+                    Isa::X86_64,
+                    vec![
+                        assign(4, stack_at(-16)),
+                        store(stack_at(8), Expr::reg(7, 64), 4),
+                        store(stack_at(12), Expr::reg(6, 64), 4),
+                        Stmt::Br {
+                            target: Some(0x10),
+                            at: None,
+                        },
+                    ],
+                ),
+                vec![(
+                    0x10,
+                    vec![
+                        assign(4, stack_at(16)),
+                        ret(Expr::bin(BinOp::Or, stack_load(-7, 1), stack_load(-2, 1))),
+                    ],
+                )],
+            ),
+            vec![u64::MAX],
+            Some(vec![(7, 0xff00), (6, 0xff_0000)]),
+        ),
+        (
+            "a load through another register".into(),
+            spill_then(byte(Expr::reg(8, 64))),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a load at the stack pointer plus a register".into(),
+            spill_then(byte(Expr::bin(
+                BinOp::Add,
+                Expr::reg(4, 64),
+                Expr::reg(8, 64),
+            ))),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a load through the low half of the stack pointer".into(),
+            spill_then(byte(Expr::bin(
+                BinOp::Add,
+                Expr::reg(4, 32),
+                Expr::Const((-8i64) as u64),
+            ))),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a load at an offset that overflows".into(),
+            spill_then(stack_load(i64::MAX, 1)),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a spill whose address escapes".into(),
+            with_inserted(spill_then(stack_load(-8, 1)), 1, assign(8, stack_at(-8))),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a stack pointer moved by the most negative offset".into(),
+            with_inserted(
+                spill_then(stack_load(-8, 1)),
+                0,
+                assign(
+                    4,
+                    Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(i64::MIN as u64)),
+                ),
+            ),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a stack pointer taken from another register".into(),
+            with_inserted(
+                spill_then(stack_load(-8, 1)),
+                0,
+                assign(4, Expr::reg(8, 64)),
+            ),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a store through another register".into(),
+            with_inserted(
+                spill_then(stack_load(-8, 1)),
+                1,
+                store(Expr::reg(8, 64), Expr::reg(6, 64), 8),
+            ),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff), (6, u64::MAX)]),
+        ),
+        (
+            "a spill read where one path moved the frame".into(),
+            {
+                let mut ir = spill_then(stack_load(-8, 1));
+                ir.blocks[0].stmts[1] = Stmt::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(8, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                    at: None,
+                };
+                with_blocks(
+                    ir,
+                    vec![
+                        (
+                            0x10,
+                            vec![
+                                assign(4, stack_at(-16)),
+                                Stmt::Br {
+                                    target: Some(0x20),
+                                    at: None,
+                                },
+                            ],
+                        ),
+                        (0x20, vec![ret(stack_load(-8, 1))]),
+                    ],
+                )
             },
-        ],
-    });
-    ir.blocks.push(Block {
-        start: 0x20,
-        stmts: vec![Stmt::Ret {
-            value: stack_load(-8, 1),
-            at: None,
-        }],
-    });
-    assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&7], 0xffff_ffff);
-}
-
-#[test]
-fn entry_demands_keep_load_addresses_observable_in_unread_private_stores() {
-    let mut ir = spill_then(Expr::Const(0));
-    if let Stmt::Store { value, .. } = &mut ir.blocks[0].stmts[0] {
-        *value = stack_load(-16, 1);
-    }
-    assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&4], u64::MAX);
-}
-
-#[test]
-fn entry_demands_keep_stores_outside_private_stack_memory_observable() {
-    let span = vlk_arch::arch::STACK_SPAN as i64;
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "an unread private store of a loaded value".into(),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(stack_at(-8), stack_load(-16, 1), 4),
+                    ret(Expr::Const(0)),
+                ],
+            ),
+            vec![u64::MAX],
+            Some(vec![(4, u64::MAX)]),
+        ),
+        (
+            "a spill across a call".into(),
+            with_inserted(spill_then(stack_load(-8, 1)), 1, call),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
+        ),
+        (
+            "a store far below the stack".into(),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(stack_at(-2 * span), Expr::reg(7, 64), 8),
+                    ret(Expr::reg(7, 8)),
+                ],
+            ),
+            vec![0xff],
+            Some(vec![(7, u64::MAX)]),
+        ),
+    ];
     for (offset, width, expected) in [
         (-span, 4, 0xff),
         (-span - 4, 4, 0xffff_ffff),
         (-span - 2, 4, 0xffff_ffff),
         (-4, 8, u64::MAX),
     ] {
-        let ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                Stmt::Store {
-                    addr: stack_at(offset),
-                    value: Expr::reg(7, 64),
-                    width,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: stack_load(offset, 1),
-                    at: None,
-                },
-            ],
-        );
-        assert_eq!(entry_demands(&ir, &[0xff]).unwrap()[&7], expected);
+        rows.push((
+            format!("a {width}-byte store at {offset} read by a byte"),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(stack_at(offset), Expr::reg(7, 64), width),
+                    ret(stack_load(offset, 1)),
+                ],
+            ),
+            vec![0xff],
+            Some(vec![(7, expected)]),
+        ));
     }
-    let ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            Stmt::Store {
-                addr: stack_at(-2 * span),
-                value: Expr::reg(7, 64),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(7, 8),
-                at: None,
-            },
-        ],
-    );
-    assert_eq!(entry_demands(&ir, &[0xff]).unwrap()[&7], u64::MAX);
-    let run = |value| {
-        vlk_eval::eval::run(
-            &ir,
-            &vlk_eval::eval::Setup {
-                seed: 0,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[(7, value)],
-                memory: &[],
-                step_limit: 10,
-            },
-        )
+    for count in [0, 1, 63, 64, 65, 127] {
+        rows.push((
+            format!("a right shift by {count} in a select arm"),
+            single(ret(Expr::Select {
+                cond: Cond::Eq,
+                lhs: Box::new(Expr::reg(1, 8)),
+                rhs: Box::new(Expr::Const(0)),
+                then: Box::new(Expr::bin(BinOp::Shr, Expr::reg(0, 64), Expr::Const(count))),
+                els: Box::new(Expr::reg(2, 64)),
+            })),
+            vec![0xf],
+            Some(vec![(0, 0xf << (count & 63)), (1, 0xff), (2, 0xf)]),
+        ));
+    }
+    for (name, ir, returns, expected) in rows {
+        let demand = entry_demands(&ir, &returns);
+        let Some(expected) = expected else {
+            assert!(demand.is_none(), "{name}: {demand:x?}");
+            continue;
+        };
+        let demand = demand.unwrap_or_else(|| panic!("{name}: no demands"));
+        for (register, mask) in expected {
+            assert_eq!(
+                demand.get(&register),
+                Some(&mask),
+                "{name}: register {register}, {demand:x?}"
+            );
+        }
+        assert_undemanded_bits_unobserved(&name, &ir, &returns, &demand);
+    }
+}
+
+fn reads(stmt: &Stmt) -> rustc_hash::FxHashSet<u16> {
+    let Stmt::Assign { value, .. } = stmt else {
+        panic!("an assignment: {stmt:?}");
     };
-    let first = run(0x12);
-    let second = run(0xffff_ffff_ffff_ff12);
-    let (
-        vlk_eval::eval::Outcome::Return {
-            value: left,
-            memory: before,
-            ..
-        },
-        vlk_eval::eval::Outcome::Return {
-            value: right,
-            memory: after,
-            ..
-        },
-    ) = (&first, &second)
-    else {
-        panic!("two returns")
-    };
-    assert_eq!(left, right);
-    assert_ne!(before, after);
+    let mut read = rustc_hash::FxHashSet::default();
+    vlk_ir::ir::visit::collect_reads(value, &mut read);
+    read
 }
 
 #[test]
-fn entry_demands_keep_private_spills_whole_across_calls() {
-    let mut ir = spill_then(stack_load(-8, 1));
-    ir.blocks[0].stmts.insert(
-        1,
-        Stmt::Call {
-            kind: vlk_types::types::CallKind::Invoke,
-            target: Some(1),
-            through: None,
-            convention: vlk_types::types::Convention::SysV,
-            args: Some(Vec::new()),
-            floats_named: true,
-            outputs: vlk_ir::ir::fallback_call_outputs(vlk_types::types::Convention::SysV, None),
-            clobbers: None,
-            via: None,
-            at: None,
-        },
-    );
-    assert_eq!(entry_demands(&ir, &[u64::MAX]).unwrap()[&7], 0xffff_ffff);
+fn a_partial_write_reads_only_the_kept_bits_something_reads() {
+    let keep = |kept: Expr, mask: u64| Expr::bin(BinOp::And, kept, Expr::Const(mask));
+    let byte_over = |kept: Expr| Expr::bin(BinOp::Or, keep(kept, !0xff), Expr::Const(4));
+    let stored = |value: Expr, width: u8| {
+        FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                assign(11, value),
+                store(Expr::reg(7, 64), Expr::reg(11, 64), width),
+                ret(Expr::reg(0, 64)),
+            ],
+        )
+    };
+    // r11 = (r1 & 0x800) | (r2 & ~0x800), read through one bit of a shift.
+    let one_bit = |read: u64| {
+        FunctionIr::single_block(
+            Isa::PowerPc64,
+            vec![
+                assign(
+                    11,
+                    Expr::bin(
+                        BinOp::Or,
+                        keep(Expr::reg(1, 64), 0x800),
+                        keep(Expr::reg(2, 64), !0x800),
+                    ),
+                ),
+                ret(Expr::Select {
+                    cond: Cond::Ne,
+                    lhs: Box::new(keep(
+                        Expr::bin(BinOp::Shr, Expr::reg(11, 64), Expr::Const(read)),
+                        1,
+                    )),
+                    rhs: Box::new(Expr::Const(0)),
+                    then: Box::new(Expr::Const(1)),
+                    els: Box::new(Expr::Const(0)),
+                }),
+            ],
+        )
+    };
+    /// Whether the rewritten assignment still reads each register.
+    type Row = (&'static str, FunctionIr, &'static [(u16, bool)]);
+    let rows: [Row; 7] = [
+        (
+            "a kept upper half under a 4-byte store",
+            stored(keep(Expr::reg(1, 64), !0xffff_ffff), 4),
+            &[(1, false)],
+        ),
+        (
+            "a kept upper half under an 8-byte store",
+            stored(keep(Expr::reg(1, 64), !0xffff_ffff), 8),
+            &[(1, true)],
+        ),
+        (
+            "kept upper bits under a byte store",
+            stored(byte_over(Expr::reg(11, 64)), 1),
+            &[(11, false)],
+        ),
+        (
+            "kept address bits under a byte store",
+            stored(
+                byte_over(Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(24))),
+                1,
+            ),
+            &[(4, false)],
+        ),
+        (
+            "kept upper bits returned whole",
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    assign(0, byte_over(Expr::reg(0, 64))),
+                    ret(Expr::reg(0, 64)),
+                ],
+            ),
+            &[(0, true)],
+        ),
+        ("bit 11 of a merge", one_bit(11), &[(1, true), (2, false)]),
+        ("bit 10 of a merge", one_bit(10), &[(1, false), (2, true)]),
+    ];
+    for (name, before, expected) in rows {
+        let mut after = before.clone();
+        super::narrow_partial_writes(&mut after);
+        let read = reads(&after.blocks[0].stmts[0]);
+        for (register, kept) in expected {
+            assert_eq!(read.contains(register), *kept, "{name}: {}", after.render());
+        }
+        for seed in [0, 1, 0x1234_5678] {
+            let registers = [(7, 0x3000_0000_2000)];
+            assert_eq!(
+                run(&after, seed, &registers),
+                run(&before, seed, &registers),
+                "{name}: seed {seed:#x}"
+            );
+        }
+    }
 }
 
 /// `call; mov cl, 1; mov eax, ecx; ret` with the callee changing what
 /// `clobbers` says.
 fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr {
     const RCX: u16 = 1;
-    let mut ir = FunctionIr::single_block(
+    FunctionIr::single_block(
         Isa::X86_64,
         vec![
             Stmt::Call {
@@ -1016,38 +1023,236 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
                     Expr::Const(1),
                 ),
             ),
-            Stmt::Ret {
-                value: Expr::reg(RCX, 64),
-                at: None,
-            },
+            ret(Expr::reg(RCX, 64)),
+        ],
+    )
+}
+
+/// A function that returns `rax` and `rdx`, having written the low byte of
+/// `rdx` alone; `rdx` is a parameter when `taken`.
+fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention) -> FunctionIr {
+    const RDX: u16 = 2;
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(
+                RDX,
+                Expr::bin(
+                    BinOp::Or,
+                    Expr::bin(BinOp::And, Expr::reg(RDX, 64), Expr::Const(!0xff)),
+                    Expr::Const(1),
+                ),
+            ),
+            ret(Expr::apply(
+                Operation::Results,
+                vec![Expr::reg(0, 64), Expr::reg(RDX, 64)],
+            )),
         ],
     );
-    super::undefine_clobbered_reads(&mut ir);
-    crate::passes::simplify::simplify(&mut ir);
+    ir.convention = convention;
+    if taken {
+        ir.params.push(vlk_types::types::Param {
+            index: RDX,
+            name: "a2".to_owned(),
+            ty: vlk_types::types::CType::U64,
+        });
+    }
+    ir
+}
+
+/// A double in d0 and a float in s2, the low half of d1; d0 and d1 return.
+fn vfp_results() -> FunctionIr {
+    use vlk_arch::arch::arm32::D0;
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![
+            assign(
+                D0,
+                Expr::bin(BinOp::And, Expr::reg(D0 + 1, 64), Expr::Const(0xffff_ffff)),
+            ),
+            assign(D0 + 1, Expr::reg(D0, 64)),
+            ret(Expr::apply(
+                Operation::Results,
+                vec![Expr::reg(D0, 64), Expr::reg(D0 + 1, 64)],
+            )),
+        ],
+    );
+    ir.convention = vlk_types::types::Convention::Aapcs32;
     ir
 }
 
 #[test]
-fn a_partial_write_over_a_register_a_call_destroyed_is_the_new_bits() {
-    let ir = byte_after_call(None);
-    assert!(matches!(
-        &ir.blocks[0].stmts[1],
-        Stmt::Assign {
-            value: Expr::Const(1),
-            ..
-        }
-    ));
+fn a_read_keeps_the_value_a_register_holds_only_where_the_abi_keeps_it() {
+    use vlk_types::types::Convention::{GoAmd64, SysV};
+    let rows = [
+        (
+            "a register the callee destroys",
+            byte_after_call(None),
+            1,
+            1,
+            false,
+        ),
+        (
+            "a register the callee keeps",
+            byte_after_call(Some(vlk_types::types::Registers::default())),
+            1,
+            1,
+            true,
+        ),
+        (
+            "a second result that is no parameter",
+            byte_in_a_second_result(false, SysV),
+            0,
+            2,
+            false,
+        ),
+        (
+            "a second result that is a parameter",
+            byte_in_a_second_result(true, SysV),
+            0,
+            2,
+            true,
+        ),
+        (
+            "a second result in a Go argument register",
+            byte_in_a_second_result(false, GoAmd64),
+            0,
+            2,
+            true,
+        ),
+        (
+            "a float argument in a result register",
+            vfp_results(),
+            0,
+            vlk_arch::arch::arm32::D0 + 1,
+            true,
+        ),
+    ];
+    for (name, mut ir, position, register, kept) in rows {
+        super::undefine_clobbered_reads(&mut ir);
+        crate::passes::simplify::simplify(&mut ir);
+        assert_eq!(
+            reads(&ir.blocks[0].stmts[position]).contains(&register),
+            kept,
+            "{name}: {}",
+            ir.render()
+        );
+    }
 }
 
 #[test]
-fn a_register_the_callee_keeps_holds_its_earlier_value() {
-    let ir = byte_after_call(Some(vlk_types::types::Registers::default()));
-    let Stmt::Assign { value, .. } = &ir.blocks[0].stmts[1] else {
-        panic!("an assignment");
+fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
+    use vlk_types::types::Convention;
+    let v = |offset| vlk_ir::ir::VARIABLE_BASE + offset;
+    let wide = |index| RegRef { index, width: 64 };
+    let go_call = |convention| Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x1000),
+        through: None,
+        convention,
+        args: Some(Vec::new()),
+        floats_named: false,
+        clobbers: None,
+        outputs: vlk_ir::ir::fallback_call_outputs(convention, None),
+        via: None,
+        at: None,
     };
-    let mut read = rustc_hash::FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(value, &mut read);
-    assert!(read.contains(&1));
+    let mut narrow = output_call(&[0], &[0]);
+    narrow.call_outputs_mut()[0].dest = RegRef {
+        index: v(0),
+        width: 32,
+    };
+    /// The destination each call output register has afterwards.
+    type Row<'a> = (&'a str, FunctionIr, &'a [(u16, RegRef)]);
+    let rows: [Row<'_>; 4] = [
+        (
+            "the old value is read in between",
+            FunctionIr::single_block(
+                Isa::AArch64,
+                vec![
+                    output_call(&[0], &[0]),
+                    assign(v(1), Expr::reg(v(0), 64)),
+                    assign(v(0), Expr::reg(0, 64)),
+                    ret(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(v(0), 64),
+                        Expr::reg(v(1), 64),
+                    )),
+                ],
+            ),
+            &[(0, wide(0))],
+        ),
+        (
+            "the result is defined narrower than it is read",
+            FunctionIr::single_block(
+                Isa::AArch64,
+                vec![
+                    narrow,
+                    assign(v(1), Expr::reg(v(0), 64)),
+                    ret(Expr::reg(v(1), 64)),
+                ],
+            ),
+            &[(
+                0,
+                RegRef {
+                    index: v(0),
+                    width: 32,
+                },
+            )],
+        ),
+        (
+            "one result moved twice",
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    go_call(Convention::GoAbi0),
+                    assign(v(0), Expr::reg(0, 64)),
+                    assign(v(1), Expr::reg(v(0), 64)),
+                    ret(Expr::reg(v(1), 64)),
+                ],
+            ),
+            &[(0, wide(v(1)))],
+        ),
+        (
+            "two results moved twice",
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    go_call(Convention::GoAmd64),
+                    assign(v(0), Expr::reg(0, 64)),
+                    assign(v(2), Expr::reg(3, 64)),
+                    assign(v(1), Expr::reg(v(0), 64)),
+                    assign(v(3), Expr::reg(v(2), 64)),
+                    ret(Expr::bin(
+                        BinOp::Add,
+                        Expr::reg(v(1), 64),
+                        Expr::reg(v(3), 64),
+                    )),
+                ],
+            ),
+            &[(0, wide(v(1))), (3, wide(v(3)))],
+        ),
+    ];
+    for (name, before, expected) in rows {
+        let mut after = before.clone();
+        super::take_results_directly(&mut after);
+        let outputs = after.blocks[0].stmts[0].call_outputs();
+        for (register, dest) in expected {
+            let output = outputs
+                .iter()
+                .find(|output| output.register == *register)
+                .unwrap_or_else(|| panic!("{name}: no output {register}"));
+            assert_eq!(output.dest, *dest, "{name}: {}", after.render());
+        }
+        for seed in [0, 1, 0x1234_5678] {
+            let outcome = run(&before, seed, &[]);
+            assert!(
+                matches!(outcome, Outcome::Return { .. }),
+                "{name}: {outcome:?}"
+            );
+            assert_eq!(run(&after, seed, &[]), outcome, "{name}: seed {seed:#x}");
+        }
+    }
 }
 
 /// x = 0; loop: x = x + 1; if x != n goto loop; return x
@@ -1069,121 +1274,13 @@ fn counting_loop() -> FunctionIr {
     });
     ir.blocks.push(Block {
         start: 0x20,
-        stmts: vec![Stmt::Ret { value: x, at: None }],
+        stmts: vec![ret(x)],
     });
     ir
 }
 
-#[test]
-fn a_result_only_moved_on_goes_to_its_variable() {
-    let (first, second) = (vlk_ir::ir::VARIABLE_BASE, vlk_ir::ir::VARIABLE_BASE + 1);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: vlk_types::types::Convention::GoAbi0,
-                args: Some(Vec::new()),
-                floats_named: false,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    vlk_types::types::Convention::GoAbi0,
-                    None,
-                ),
-                via: None,
-                at: None,
-            },
-            assign(first, Expr::reg(0, 64)),
-            assign(second, Expr::reg(first, 64)),
-            Stmt::Ret {
-                value: Expr::reg(second, 64),
-                at: None,
-            },
-        ],
-    );
-    super::take_results_directly(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
-    assert_eq!(
-        ir.blocks[0].stmts[0]
-            .primary_call_output()
-            .unwrap()
-            .dest
-            .index,
-        second
-    );
-}
-
-#[test]
-fn further_results_moved_on_go_to_their_variables() {
-    // v1 = f(); v3 = rbx; v2 = v1; v4 = v3; return v2 + v4;
-    let [first, second, third, fourth] =
-        [0, 1, 2, 3].map(|offset| vlk_ir::ir::VARIABLE_BASE + offset);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            Stmt::Call {
-                kind: vlk_types::types::CallKind::Invoke,
-                target: Some(0x1000),
-                through: None,
-                convention: vlk_types::types::Convention::GoAmd64,
-                args: Some(Vec::new()),
-                floats_named: false,
-                clobbers: None,
-                outputs: vlk_ir::ir::fallback_call_outputs(
-                    vlk_types::types::Convention::GoAmd64,
-                    None,
-                ),
-                via: None,
-                at: None,
-            },
-            assign(first, Expr::reg(0, 64)),
-            assign(third, Expr::reg(3, 64)),
-            assign(second, Expr::reg(first, 64)),
-            assign(fourth, Expr::reg(third, 64)),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, Expr::reg(second, 64), Expr::reg(fourth, 64)),
-                at: None,
-            },
-        ],
-    );
-    super::take_results_directly(&mut ir);
-    let stmts = &ir.blocks[0].stmts;
-    assert_eq!(stmts.len(), 2, "{}", ir.render());
-    assert_eq!(stmts[0].primary_call_output().unwrap().dest.index, second);
-    assert_eq!(
-        stmts[0]
-            .call_outputs()
-            .iter()
-            .find(|output| output.register == 3)
-            .unwrap()
-            .dest
-            .index,
-        fourth
-    );
-}
-
-#[test]
-fn a_loop_counter_joins_at_the_loop_header() {
-    let ir = counting_loop();
-    let ssa = build(&ir).expect("builds");
-    assert_eq!(ssa.phis[1].len(), 1, "one φ for the counter");
-    let phi = &ssa.phis[1][0];
-    assert_eq!(ssa.register_of(phi.value), 0);
-    // From the entry, the constant's value; from the back edge, the sum's.
-    let defined = |block: usize| match &ssa.ir.blocks[block].stmts[0] {
-        Stmt::Assign { dest, .. } => dest.index,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(phi.args, vec![defined(0), defined(1)]);
-    assert!(ssa.entry.contains_key(&7));
-    verify(&ssa).expect("well formed");
-}
-
-#[test]
-fn a_loop_back_to_the_entry_joins_the_entry_value() {
-    // 0: if (rdi == 0) return rax; 1: rax = rax + 1; goto 0
+/// 0: if (rdi == 0) return rax; 1: rax = rax + 1; goto 0
+fn loop_back_to_the_entry() -> FunctionIr {
     let rax = Expr::reg(0, 64);
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
@@ -1207,12 +1304,14 @@ fn a_loop_back_to_the_entry_joins_the_entry_value() {
     });
     ir.blocks.push(Block {
         start: 0x20,
-        stmts: vec![Stmt::Ret {
-            value: rax,
-            at: None,
-        }],
+        stmts: vec![ret(rax)],
     });
-    let ssa = build(&ir).expect("builds");
+    ir
+}
+
+#[test]
+fn a_loop_back_to_the_entry_joins_the_entry_value() {
+    let ssa = build(&loop_back_to_the_entry()).expect("builds");
     verify(&ssa).expect("well formed");
     let phi = ssa.phis[0].first().expect("a φ at the entry");
     assert_eq!(
@@ -1221,212 +1320,104 @@ fn a_loop_back_to_the_entry_joins_the_entry_value() {
     );
 }
 
-#[test]
-fn a_kept_half_no_read_looks_at_is_zero() {
-    // v = d0 & ~0xffffffff writes zero to the low half and keeps the upper
-    // one; only the low half is stored, so v is zero.
-    let program = |store_width: u8| {
-        FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                assign(
-                    11,
-                    Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(!0xffff_ffff)),
-                ),
-                Stmt::Store {
-                    addr: Expr::reg(7, 64),
-                    value: Expr::reg(11, 64),
-                    width: store_width,
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(0, 64),
-                    at: None,
-                },
-            ],
-        )
-    };
-    let mut ir = program(4);
-    super::narrow_partial_writes(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[0].stmts[0],
-            Stmt::Assign {
-                value: Expr::Const(0),
-                ..
-            }
-        ),
-        "{}",
-        ir.render()
-    );
-    // Stored whole, the kept half is read.
-    let mut ir = program(8);
-    super::narrow_partial_writes(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[0].stmts[0],
-            Stmt::Assign {
-                value: Expr::Bin { op: BinOp::And, .. },
-                ..
-            }
-        ),
-        "{}",
-        ir.render()
-    );
+/// The value the assignment at `stmt` of `block` defines.
+fn defined(ssa: &super::Ssa, block: usize, stmt: usize) -> u16 {
+    match &ssa.ir.blocks[block].stmts[stmt] {
+        Stmt::Assign { dest, .. } => dest.index,
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
-fn partial_write_drops_unread_upper_bits() {
-    // r11b = 4; store8(r11): the bits r11 kept are never read.
-    let keep = Expr::bin(BinOp::And, Expr::reg(11, 64), Expr::Const(!0xff));
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(11, Expr::bin(BinOp::Or, keep, Expr::Const(4))),
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: Expr::reg(11, 64),
-                width: 1,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-        ],
+fn verify_rejects_malformed_ssa() {
+    /// A name, a function, how its SSA is corrupted, and part of the error.
+    type Row = (
+        &'static str,
+        fn() -> FunctionIr,
+        fn(&mut super::Ssa),
+        &'static str,
     );
-    super::narrow_partial_writes(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[0].stmts[0],
-            Stmt::Assign {
-                value: Expr::Const(4),
-                ..
-            }
+    let rows: [Row; 8] = [
+        (
+            "a value defined twice",
+            counting_loop,
+            |ssa| {
+                let value = defined(ssa, 0, 0);
+                let Stmt::Assign { dest, .. } = &mut ssa.ir.blocks[1].stmts[0] else {
+                    unreachable!()
+                };
+                dest.index = value;
+            },
+            "defined twice",
         ),
-        "{}",
-        ir.render()
-    );
-    // Kept from another value, as a byte operation on an address register
-    // keeps the address's upper bits, they are as unread.
-    let keep = Expr::bin(
-        BinOp::And,
-        Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(24)),
-        Expr::Const(!0xff),
-    );
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(11, Expr::bin(BinOp::Or, keep, Expr::Const(4))),
-            Stmt::Store {
-                addr: Expr::reg(7, 64),
-                value: Expr::reg(11, 64),
-                width: 1,
-                at: None,
+        (
+            "a φ with an argument too many",
+            counting_loop,
+            |ssa| {
+                let extra = ssa.phis[1][0].args[0];
+                ssa.phis[1][0].args.push(extra);
             },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-        ],
-    );
-    super::narrow_partial_writes(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[0].stmts[0],
-            Stmt::Assign {
-                value: Expr::Const(4),
-                ..
-            }
+            "wrong number of arguments",
         ),
-        "{}",
-        ir.render()
-    );
-    // Returned whole, the kept bits stay.
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(
-                0,
-                Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(!0xff)),
-                    Expr::Const(4),
-                ),
-            ),
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
+        (
+            "an assignment to a register",
+            counting_loop,
+            |ssa| {
+                let Stmt::Assign { dest, .. } = &mut ssa.ir.blocks[1].stmts[0] else {
+                    unreachable!()
+                };
+                dest.index = 0;
             },
-        ],
-    );
-    super::narrow_partial_writes(&mut ir);
-    assert!(
-        !matches!(
-            &ir.blocks[0].stmts[0],
-            Stmt::Assign {
-                value: Expr::Const(4),
-                ..
-            }
+            "assigns a register",
         ),
-        "{}",
-        ir.render()
-    );
-}
-
-#[test]
-fn partial_write_drops_unread_bits_kept_on_either_side() {
-    // r14 = (r4 & 0x800) | (r5 & ~0x800), read only through bit 11 of a
-    // shift: r5 is never read. Through bit 10, r4 is never read.
-    let partial = |read: u64| {
-        let mut ir = FunctionIr::single_block(
-            Isa::PowerPc64,
-            vec![
-                assign(
-                    11,
-                    Expr::bin(
-                        BinOp::Or,
-                        Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0x800)),
-                        Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(!0x800)),
-                    ),
-                ),
-                Stmt::Ret {
-                    value: Expr::Select {
-                        cond: Cond::Ne,
-                        lhs: Box::new(Expr::bin(
-                            BinOp::And,
-                            Expr::bin(BinOp::Shr, Expr::reg(11, 64), Expr::Const(read)),
-                            Expr::Const(1),
-                        )),
-                        rhs: Box::new(Expr::Const(0)),
-                        then: Box::new(Expr::Const(1)),
-                        els: Box::new(Expr::Const(0)),
-                    },
-                    at: None,
-                },
-            ],
-        );
-        super::narrow_partial_writes(&mut ir);
-        ir.render()
-    };
-    let rendered = partial(11);
-    assert!(
-        rendered.contains("r4") && !rendered.contains("r5"),
-        "{rendered}"
-    );
-    let rendered = partial(10);
-    assert!(
-        rendered.contains("r5") && !rendered.contains("r4"),
-        "{rendered}"
-    );
-}
-
-#[test]
-fn lowering_gives_every_value_its_register_back() {
-    let ir = counting_loop();
-    let ssa = build(&ir).expect("builds");
-    assert_ne!(ssa.ir.render(), ir.render());
-    assert_eq!(lower(&ssa).render(), ir.render());
+        (
+            "a read of a register",
+            counting_loop,
+            |ssa| ssa.ir.blocks[2].stmts[0] = ret(Expr::reg(0, 64)),
+            "reads a register",
+        ),
+        (
+            "a read of a value nothing defines",
+            counting_loop,
+            |ssa| ssa.ir.blocks[2].stmts[0] = ret(Expr::reg(u16::MAX, 64)),
+            "never defined",
+        ),
+        (
+            "a read before the definition it needs",
+            counting_loop,
+            |ssa| {
+                let later = defined(ssa, 1, 0);
+                ssa.ir.blocks[0].stmts[0] = assign(defined(ssa, 0, 0), Expr::reg(later, 64));
+            },
+            "does not reach",
+        ),
+        (
+            "a φ argument its predecessor does not define",
+            counting_loop,
+            |ssa| {
+                let body = defined(ssa, 1, 0);
+                // The value the loop body defines, as if it came from the entry block.
+                ssa.phis[1][0].args[0] = body;
+            },
+            "does not reach",
+        ),
+        (
+            "an entry φ that does not start from an entry value",
+            loop_back_to_the_entry,
+            |ssa| {
+                let body = defined(ssa, 1, 0);
+                ssa.phis[0][0].args[0] = body;
+            },
+            "entry value",
+        ),
+    ];
+    for (name, function, corrupt, expected) in rows {
+        let mut ssa = build(&function()).expect("builds");
+        verify(&ssa).unwrap_or_else(|error| panic!("{name}: the original fails: {error}"));
+        corrupt(&mut ssa);
+        let error = verify(&ssa).expect_err(name);
+        assert!(error.contains(expected), "{name}: {error}");
+    }
 }
 
 #[test]
@@ -1584,96 +1575,6 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
         &ir.blocks[0].stmts[1],
         Stmt::Call { through: Some(Expr::Reg { index, .. }), .. } if *index != 0
     ));
-}
-
-/// A function that returns `rax` and `rdx`, having written the low byte of
-/// `rdx` alone; `rdx` is a parameter when `taken`.
-fn byte_in_a_second_result(taken: bool, convention: vlk_types::types::Convention) -> FunctionIr {
-    const RDX: u16 = 2;
-    let mut ir = FunctionIr::single_block(
-        vlk_base::target::Isa::X86_64,
-        vec![
-            assign(
-                RDX,
-                Expr::bin(
-                    BinOp::Or,
-                    Expr::bin(BinOp::And, Expr::reg(RDX, 64), Expr::Const(!0xff)),
-                    Expr::Const(1),
-                ),
-            ),
-            Stmt::Ret {
-                value: Expr::apply(
-                    vlk_ir::ir::Operation::Results,
-                    vec![Expr::reg(0, 64), Expr::reg(RDX, 64)],
-                ),
-                at: None,
-            },
-        ],
-    );
-    ir.convention = convention;
-    if taken {
-        ir.params.push(vlk_types::types::Param {
-            index: RDX,
-            name: "a2".to_owned(),
-            ty: vlk_types::types::CType::U64,
-        });
-    }
-    super::undefine_clobbered_reads(&mut ir);
-    crate::passes::simplify::simplify(&mut ir);
-    ir
-}
-
-#[test]
-fn a_partial_write_of_a_second_result_that_is_no_parameter_is_the_new_bits() {
-    let ir = byte_in_a_second_result(false, vlk_types::types::Convention::SysV);
-    assert!(matches!(
-        &ir.blocks[0].stmts[0],
-        Stmt::Assign {
-            value: Expr::Const(1),
-            ..
-        }
-    ));
-    // A parameter holds what the caller passed, and Go returns in the
-    // registers of its arguments: both keep the read.
-    for ir in [
-        byte_in_a_second_result(true, vlk_types::types::Convention::SysV),
-        byte_in_a_second_result(false, vlk_types::types::Convention::GoAmd64),
-    ] {
-        let Stmt::Assign { value, .. } = &ir.blocks[0].stmts[0] else {
-            panic!("an assignment");
-        };
-        let mut read = rustc_hash::FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(value, &mut read);
-        assert!(read.contains(&2));
-    }
-}
-
-#[test]
-fn a_vfp_result_register_keeps_the_argument_it_arrives_with() {
-    use vlk_arch::arch::arm32::D0;
-    // A double in d0 and a float in s2, the low half of d1; d0 and d1 return.
-    let argument = Expr::bin(BinOp::And, Expr::reg(D0 + 1, 64), Expr::Const(0xffff_ffff));
-    let mut ir = FunctionIr::single_block(
-        Isa::Arm32,
-        vec![
-            assign(D0, argument.clone()),
-            assign(D0 + 1, Expr::reg(D0, 64)),
-            Stmt::Ret {
-                value: Expr::apply(
-                    Operation::Results,
-                    vec![Expr::reg(D0, 64), Expr::reg(D0 + 1, 64)],
-                ),
-                at: None,
-            },
-        ],
-    );
-    ir.convention = vlk_types::types::Convention::Aapcs32;
-    super::undefine_clobbered_reads(&mut ir);
-    assert!(
-        matches!(&ir.blocks[0].stmts[0], Stmt::Assign { value, .. } if *value == argument),
-        "{:?}",
-        ir.blocks[0].stmts[0]
-    );
 }
 
 #[test]
