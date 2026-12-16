@@ -1944,127 +1944,307 @@ fn drop_unused_addresses(ir: &mut FunctionIr, sp: u16, saved: &[(i64, u8)]) {
 mod tests {
     use super::*;
 
+    /// What a list of one layout reads, for a list at 100 after two named
+    /// arguments.
+    struct Row {
+        name: &'static str,
+        layout: Layout,
+        floating: bool,
+        offset: Option<i64>,
+        gp: i64,
+        stack: i64,
+        top: i64,
+        fields: &'static [(i64, u8)],
+        states: &'static [i64],
+        /// How far a count moves for each register taken.
+        step: i64,
+        /// The count -1 as its field holds it.
+        counter: u64,
+        /// The saves of the registers at counts 0 and 7, from the top of the
+        /// save area.
+        saved: [i64; 2],
+        /// Whether the overflow area is first rounded up to eight bytes, and
+        /// the bytes an argument takes there.
+        aligned: bool,
+        slot: u64,
+        /// The widths an argument may have, each with where it starts in its
+        /// slot on a big-endian machine.
+        widths: &'static [(u8, u64)],
+        incoming: i64,
+    }
+
     #[test]
-    fn layout_fields_and_exhausted_states_keep_their_offsets() {
-        let cases = [
-            (
-                Layout::SysV,
-                false,
-                Some(100),
-                100,
-                108,
-                116,
-                vec![(100, 4), (104, 4), (108, 8), (116, 8)],
-                vec![16, 24, 32, 40, 48],
-            ),
-            (
-                Layout::SysV,
-                true,
-                Some(104),
-                100,
-                108,
-                116,
-                vec![(100, 4), (104, 4), (108, 8), (116, 8)],
-                vec![48, 64, 80, 96, 112, 128, 144, 160, 176],
-            ),
-            (
-                Layout::Aapcs64,
-                false,
-                Some(124),
-                124,
-                100,
-                108,
-                vec![(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
-                vec![-48, -40, -32, -24, -16, -8, 0],
-            ),
-            (
-                Layout::Aapcs64,
-                true,
-                Some(128),
-                124,
-                100,
-                116,
-                vec![(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
-                vec![-128, -112, -96, -80, -64, -48, -32, -16, 0],
-            ),
-            (
-                Layout::Apple,
-                false,
-                None,
-                100,
-                100,
-                108,
-                vec![(100, 8)],
-                vec![0],
-            ),
-            (
-                Layout::Apple,
-                true,
-                None,
-                100,
-                100,
-                116,
-                vec![(100, 8)],
-                vec![0],
-            ),
-            (
-                Layout::PowerPc,
-                false,
-                Some(100),
-                100,
-                104,
-                108,
-                vec![(100, 1), (101, 1), (104, 4), (108, 4)],
-                vec![2, 3, 4, 5, 6, 7, 8],
-            ),
-            (
-                Layout::PowerPc,
-                true,
-                Some(101),
-                100,
-                104,
-                108,
-                vec![(100, 1), (101, 1), (104, 4), (108, 4)],
-                vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
-            ),
-            (
-                Layout::Pointer { area: 32, word: 8 },
-                false,
-                None,
-                100,
-                100,
-                108,
-                vec![(100, 8)],
-                vec![0],
-            ),
-            (
-                Layout::Pointer { area: -16, word: 4 },
-                true,
-                None,
-                100,
-                100,
-                108,
-                vec![(100, 4)],
-                vec![0],
-            ),
+    fn layouts_place_fields_saves_and_overflow_arguments() {
+        let rows = [
+            Row {
+                name: "SysV general",
+                layout: Layout::SysV,
+                floating: false,
+                offset: Some(100),
+                gp: 100,
+                stack: 108,
+                top: 116,
+                fields: &[(100, 4), (104, 4), (108, 8), (116, 8)],
+                states: &[16, 24, 32, 40, 48],
+                step: 8,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(4, 4), (8, 0)],
+                incoming: 8,
+            },
+            Row {
+                name: "SysV floating",
+                layout: Layout::SysV,
+                floating: true,
+                offset: Some(104),
+                gp: 100,
+                stack: 108,
+                top: 116,
+                fields: &[(100, 4), (104, 4), (108, 8), (116, 8)],
+                states: &[48, 64, 80, 96, 112, 128, 144, 160, 176],
+                step: 16,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(8, 0)],
+                incoming: 8,
+            },
+            Row {
+                name: "AAPCS64 general",
+                layout: Layout::Aapcs64,
+                floating: false,
+                offset: Some(124),
+                gp: 124,
+                stack: 100,
+                top: 108,
+                fields: &[(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
+                states: &[-48, -40, -32, -24, -16, -8, 0],
+                step: 8,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(4, 4), (8, 0)],
+                incoming: 0,
+            },
+            Row {
+                name: "AAPCS64 floating",
+                layout: Layout::Aapcs64,
+                floating: true,
+                offset: Some(128),
+                gp: 124,
+                stack: 100,
+                top: 116,
+                fields: &[(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
+                states: &[-128, -112, -96, -80, -64, -48, -32, -16, 0],
+                step: 16,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(8, 0)],
+                incoming: 0,
+            },
+            Row {
+                name: "Apple general",
+                layout: Layout::Apple,
+                floating: false,
+                offset: None,
+                gp: 100,
+                stack: 100,
+                top: 108,
+                fields: &[(100, 8)],
+                states: &[0],
+                step: 8,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(4, 4), (8, 0)],
+                incoming: 0,
+            },
+            Row {
+                name: "Apple floating",
+                layout: Layout::Apple,
+                floating: true,
+                offset: None,
+                gp: 100,
+                stack: 100,
+                top: 116,
+                fields: &[(100, 8)],
+                states: &[0],
+                step: 16,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(8, 0)],
+                incoming: 0,
+            },
+            Row {
+                name: "PowerPC general",
+                layout: Layout::PowerPc,
+                floating: false,
+                offset: Some(100),
+                gp: 100,
+                stack: 104,
+                top: 108,
+                fields: &[(100, 1), (101, 1), (104, 4), (108, 4)],
+                states: &[2, 3, 4, 5, 6, 7, 8],
+                step: 1,
+                counter: 0xff,
+                saved: [0, 28],
+                aligned: false,
+                slot: 4,
+                widths: &[(4, 0)],
+                incoming: 8,
+            },
+            // A double is saved past the eight words, and taken from the
+            // overflow area at the next multiple of eight.
+            Row {
+                name: "PowerPC floating",
+                layout: Layout::PowerPc,
+                floating: true,
+                offset: Some(101),
+                gp: 100,
+                stack: 104,
+                top: 108,
+                fields: &[(100, 1), (101, 1), (104, 4), (108, 4)],
+                states: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+                step: 1,
+                counter: 0xff,
+                saved: [32, 88],
+                aligned: true,
+                slot: 8,
+                widths: &[(8, 0)],
+                incoming: 8,
+            },
+            Row {
+                name: "64-bit pointer general",
+                layout: Layout::Pointer { area: 32, word: 8 },
+                floating: false,
+                offset: None,
+                gp: 100,
+                stack: 100,
+                top: 108,
+                fields: &[(100, 8)],
+                states: &[0],
+                step: 8,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 8,
+                widths: &[(4, 4), (8, 0)],
+                incoming: 48,
+            },
+            // A word fills the slot of a 32-bit list.
+            Row {
+                name: "32-bit pointer general",
+                layout: Layout::Pointer { area: -16, word: 4 },
+                floating: false,
+                offset: None,
+                gp: 100,
+                stack: 100,
+                top: 104,
+                fields: &[(100, 4)],
+                states: &[0],
+                step: 4,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: false,
+                slot: 4,
+                widths: &[(4, 0)],
+                incoming: -8,
+            },
+            Row {
+                name: "32-bit pointer floating",
+                layout: Layout::Pointer { area: -16, word: 4 },
+                floating: true,
+                offset: None,
+                gp: 100,
+                stack: 100,
+                top: 108,
+                fields: &[(100, 4)],
+                states: &[0],
+                step: 8,
+                counter: 0xffff_ffff,
+                saved: [0, 7],
+                aligned: true,
+                slot: 8,
+                widths: &[(8, 0)],
+                incoming: -8,
+            },
         ];
-        for (layout, floating, offset, gp, stack, top, fields, states) in cases {
+        let slot = Expr::reg(STACK, 64);
+        for row in rows {
             let list = List {
-                floating,
-                layout,
+                floating: row.floating,
+                layout: row.layout,
                 base: 100,
                 sp: 0,
                 named: 2,
             };
-            assert_eq!(list.offset(), offset);
-            assert_eq!(list.gp_offset(), gp);
-            assert_eq!(list.stack(), stack);
+            let name = row.name;
+            assert_eq!(list.offset(), row.offset, "{name}");
+            assert_eq!(list.gp_offset(), row.gp, "{name}");
+            assert_eq!(list.stack(), row.stack, "{name}");
             assert_eq!(
-                list.base + layout.descriptor().tops[usize::from(floating)],
-                top
+                list.base + row.layout.descriptor().tops[usize::from(row.floating)],
+                row.top,
+                "{name}"
             );
-            assert_eq!(list.fields(), fields);
-            assert_eq!(list.states(), states);
+            assert_eq!(list.fields(), row.fields, "{name}");
+            assert_eq!(list.states(), row.states, "{name}");
+            assert_eq!(list.step(), row.step, "{name}");
+            assert_eq!(list.counter(-1), Expr::Const(row.counter), "{name}");
+            assert_eq!(
+                [list.saved(0), list.saved(7)],
+                row.saved.map(|offset| address(TOP, offset)),
+                "{name}"
+            );
+            let (argument, next) = list.overflow();
+            if row.aligned {
+                let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
+                assert_eq!(argument, aligned, "{name}");
+                assert_eq!(
+                    next,
+                    Expr::bin(BinOp::Add, aligned, Expr::Const(row.slot)),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(argument, slot, "{name}");
+                assert_eq!(next, address(STACK, row.slot as i64), "{name}");
+            }
+            for width in [1, 2, 4, 8] {
+                let start = row.widths.iter().find(|(taken, _)| *taken == width);
+                assert_eq!(
+                    list.argument_width(width),
+                    start.is_some(),
+                    "{name} {width}"
+                );
+                let Some(&(_, start)) = start else {
+                    continue;
+                };
+                let big_endian = if start == 0 {
+                    slot.clone()
+                } else {
+                    address(STACK, start as i64)
+                };
+                assert_eq!(
+                    list.argument_address(&slot, width, true),
+                    big_endian,
+                    "{name} {width}"
+                );
+                assert_eq!(
+                    list.argument_address(&slot, width, false),
+                    slot,
+                    "{name} {width}"
+                );
+            }
+            assert_eq!(row.layout.incoming(2), row.incoming, "{name}");
         }
     }
 
@@ -2079,115 +2259,22 @@ mod tests {
     }
 
     #[test]
-    fn powerpc_arguments_come_from_their_register_saves_or_the_aligned_overflow_area() {
-        let words = powerpc(false);
-        assert_eq!(words.step(), 1);
-        assert_eq!(words.saved(0), address(TOP, 0));
-        assert_eq!(words.saved(7), address(TOP, 28));
-        assert_eq!(words.counter(3), Expr::Const(3));
-        let (argument, next) = words.overflow();
-        assert_eq!(argument, Expr::reg(STACK, 64));
-        assert_eq!(next, address(STACK, 4));
-        assert!(words.argument_width(4));
-        assert!(!words.argument_width(8));
-
-        // A double is saved past the eight words, and taken from the
-        // overflow area at the next multiple of eight.
-        let doubles = powerpc(true);
-        assert_eq!(doubles.saved(0), address(TOP, 32));
-        assert_eq!(doubles.saved(7), address(TOP, 88));
-        let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
-        let (argument, next) = doubles.overflow();
-        assert_eq!(argument, aligned);
-        assert_eq!(next, Expr::bin(BinOp::Add, aligned, Expr::Const(8)));
-        assert!(doubles.argument_width(8));
-        assert!(!doubles.argument_width(4));
-
-        // The layouts of 64-bit machines keep their unaligned eight bytes.
-        for layout in [
-            Layout::SysV,
-            Layout::Aapcs64,
-            Layout::Pointer { area: 32, word: 8 },
-        ] {
-            let list = List {
-                floating: false,
-                layout,
-                base: 0,
-                sp: 1,
-                named: 1,
-            };
-            assert_eq!(list.overflow(), (Expr::reg(STACK, 64), address(STACK, 8)));
-            assert_eq!(list.saved(16), address(TOP, 16));
-            assert!(list.argument_width(4) && list.argument_width(8));
-        }
-        assert_eq!(Layout::Pointer { area: 32, word: 8 }.incoming(2), 48);
-        assert_eq!(Layout::PowerPc.incoming(2), 8);
-    }
-
-    #[test]
-    fn a_32_bit_pointer_list_takes_words_and_aligned_doubles() {
-        let list = |floating| List {
-            floating,
-            layout: Layout::Pointer { area: -16, word: 4 },
-            base: -24,
-            sp: 1,
-            named: 1,
-        };
-        let words = list(false);
-        assert_eq!(words.overflow(), (Expr::reg(STACK, 64), address(STACK, 4)));
-        assert!(words.argument_width(4));
-        assert!(!words.argument_width(8));
-        let doubles = list(true);
-        let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
-        assert_eq!(
-            doubles.overflow(),
-            (
-                aligned.clone(),
-                Expr::bin(BinOp::Add, aligned, Expr::Const(8))
-            )
-        );
-        assert!(doubles.argument_width(8));
-        assert!(!doubles.argument_width(4));
-        assert_eq!(words.low_word(address(1, -12)), address(1, -12));
-        for (area, word, incoming) in [(-16, 4, -12), (0, 4, 4), (-32, 4, -28), (-64, 8, -56)] {
-            assert_eq!(Layout::Pointer { area, word }.incoming(1), incoming);
-        }
-    }
-
-    #[test]
-    fn a_big_endian_machine_keeps_a_narrower_argument_at_the_end_of_its_slot() {
-        let slot = Expr::reg(STACK, 64);
-        let wide = List {
-            floating: false,
-            layout: Layout::Pointer { area: -64, word: 8 },
-            base: -72,
-            sp: 1,
-            named: 1,
-        };
-        assert_eq!(wide.argument_address(&slot, 4, true), address(STACK, 4));
-        assert_eq!(wide.argument_address(&slot, 8, true), slot);
-        assert_eq!(wide.argument_address(&slot, 4, false), slot);
-        // A word fills the slot of a 32-bit list.
-        let narrow = List {
-            layout: Layout::Pointer { area: 0, word: 4 },
-            ..wide
-        };
-        assert_eq!(narrow.argument_address(&slot, 4, true), slot);
-        assert_eq!(powerpc(false).argument_address(&slot, 4, true), slot);
-        assert_eq!(powerpc(true).argument_address(&slot, 8, true), slot);
-    }
-
-    #[test]
     fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
-        let list = powerpc(false);
-        for address in [
-            address(1, -20),
-            Expr::reg(TOP, 64),
-            address(STACK, 4),
-            Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8)),
-        ] {
-            assert_eq!(list.low_word(address.clone()), address);
+        let pointer = List {
+            layout: Layout::Pointer { area: -16, word: 4 },
+            ..powerpc(false)
+        };
+        for list in [&powerpc(false), &pointer] {
+            for address in [
+                address(1, -20),
+                Expr::reg(TOP, 64),
+                address(STACK, 4),
+                Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8)),
+            ] {
+                assert_eq!(list.low_word(address.clone()), address);
+            }
         }
+        let list = powerpc(false);
         // Not an address, nor rounded to a power of two.
         for value in [
             Expr::reg(5, 64),
