@@ -684,85 +684,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_cast_to_the_type_its_definition_returns_is_left_bare() {
-        let code = "int64_t count(void) { return -1; }\nuint64_t word(void) { return 1; }\nvoid caller(int64_t x) {\n if (((int64_t)(count())) == -1) {}\n x = (int64_t)(count());\n x = ((uint64_t)(count()));\n x = (int64_t)(word());\n use((int64_t)(count()));\n if ((int64_t)(count())) {}\n}\nint64_t again(void) { return ((int64_t)(count())); }\n";
-        let output = conform(code);
-        assert!(
-            output.contains(" if (count() == -1) {}\n x = count();\n x = ((uint64_t)(count()));\n x = (int64_t)(word());\n use(count());\n if (count()) {}\n"),
-            "{output}"
-        );
-        assert!(output.contains("return count(); }"), "{output}");
-        assert_eq!(conform(&output), output);
-    }
-
-    #[test]
-    fn only_pointer_integer_arguments_need_conversions() {
-        let code = "uint64_t bits(uint64_t x) { return x; }\nvoid memory(void *p) {}\nvoid boolean(_Bool b) {}\nvoid caller(void *p, uint64_t x) {\n bits(p); memory(x); bits(x); memory(p); boolean(p);\n}\n";
-        let output = conform(code);
-        assert!(
-            output.contains(
-                "bits((uintptr_t)(p)); memory((void *)(x)); bits(x); memory(p); boolean(p);"
+    fn call_arguments_and_results_are_converted_to_the_types_of_the_definitions() {
+        for (name, code, expected) in [
+            (
+                "a call cast to the type its definition returns is left bare",
+                "int64_t count(void) { return -1; }\nuint64_t word(void) { return 1; }\nvoid caller(int64_t x) {\n if (((int64_t)(count())) == -1) {}\n x = (int64_t)(count());\n x = ((uint64_t)(count()));\n x = (int64_t)(word());\n use((int64_t)(count()));\n if ((int64_t)(count())) {}\n}\nint64_t again(void) { return ((int64_t)(count())); }\n",
+                &[
+                    " if (count() == -1) {}\n x = count();\n x = ((uint64_t)(count()));\n x = (int64_t)(word());\n use(count());\n if (count()) {}\n",
+                    "return count(); }",
+                ][..],
             ),
-            "{output}"
-        );
-        assert_eq!(conform(&output), output);
-    }
-
-    #[test]
-    fn inline_record_array_arguments_keep_their_addresses() {
-        let code = "void bits(uint64_t x) {}\nvoid caller(void) {\n _Alignas(16) struct __attribute__((packed)) { uint8_t gap[8]; void *pointer; } local;\n bits(local.gap); bits(local.pointer);\n}\n";
-        let output = conform(code);
-        assert!(
-            output.contains("bits((uintptr_t)(local.gap)); bits((uintptr_t)(local.pointer));"),
-            "{output}"
-        );
-        assert_eq!(conform(&output), output);
-    }
-
-    #[test]
-    fn addresses_of_differently_typed_objects_are_converted() {
-        let code = "uint64_t write(uint64_t *p) { return *p; }\nvoid caller(uint32_t *q, uint64_t x) {\n _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; uint64_t f_8; uint8_t gap[8]; } local;\n uint32_t w = 0;\n uint64_t arr[2];\n write(&local.f_0); write(&local.f_8); write(&q); write(&x); write(&w); write(&local.gap); write(&local); write(arr);\n {\n uint32_t x = 1;\n write(&x);\n }\n write(&x);\n}\n";
-        let output = conform(code);
-        assert!(
-            output.contains("write((void *)(&local.f_0)); write(&local.f_8); write((void *)(&q)); write(&x); write((void *)(&w)); write(&local.gap); write(&local); write(arr);"),
-            "{output}"
-        );
-        assert!(
-            output.contains(" uint32_t x = 1;\n write((void *)(&x));\n }\n write(&x);"),
-            "{output}"
-        );
-        assert_eq!(conform(&output), output);
-    }
-
-    #[test]
-    fn aligned_locals_are_converted_by_their_types() {
-        let code = "struct S1 { uint64_t f_0; };\nuint64_t elapsed(struct S1 *p) { return p->f_0; }\nuint64_t bits(uint64_t x) { return x; }\nvoid memory(void *p) {}\nvoid caller(void) {\n _Alignas(16) uint8_t local_0[0x20];\n _Alignas(16) struct S1 local_1;\n _Alignas(16) uint64_t local_2;\n elapsed(local_0); elapsed(&local_1); bits(local_0); memory(local_0); bits(local_2); elapsed(&local_2);\n}\n";
-        let output = conform(code);
-        assert!(
-            output.contains("elapsed((void *)(local_0)); elapsed(&local_1); bits((uintptr_t)(local_0)); memory(local_0); bits(local_2); elapsed((void *)(&local_2));"),
-            "{output}"
-        );
-        assert_eq!(conform(&output), output);
-    }
-
-    #[test]
-    fn compatible_integer_pointer_aliases_need_no_conversion() {
-        let code = "void byte(unsigned char *p) {}\nvoid word(unsigned int *p) {}\nvoid caller(uint8_t *b, uint32_t *w) { byte(b); word(w); }\n";
-        assert_eq!(conform(code), code);
-    }
-
-    #[test]
-    fn strings_comments_nested_calls_and_local_declarations_keep_their_types() {
-        let code = "#include <stdint.h>\nuint64_t bits(uint64_t x) { return x; }\nvoid *address(void) { return 0; }\nvoid caller(void) {\n void *p = address();\n uint64_t x = 1;\n bits(p); bits(address()); bits((uint64_t)x);\n /* bits(p) */ const char *s = \"bits(p)\";\n bits(s);\n}\n";
-        let output = conform(code);
-        assert!(
-            output
-                .contains("bits((uintptr_t)(p)); bits((uintptr_t)(address())); bits((uint64_t)x);"),
-            "{output}"
-        );
-        assert!(output.contains("/* bits(p) */ const char *s = \"bits(p)\";"));
-        assert!(output.contains("bits((uintptr_t)(s));"));
-        assert_eq!(conform(&output), output);
+            (
+                "only pointer and integer arguments need conversions",
+                "uint64_t bits(uint64_t x) { return x; }\nvoid memory(void *p) {}\nvoid boolean(_Bool b) {}\nvoid caller(void *p, uint64_t x) {\n bits(p); memory(x); bits(x); memory(p); boolean(p);\n}\n",
+                &["bits((uintptr_t)(p)); memory((void *)(x)); bits(x); memory(p); boolean(p);"],
+            ),
+            (
+                "inline record array arguments keep their addresses",
+                "void bits(uint64_t x) {}\nvoid caller(void) {\n _Alignas(16) struct __attribute__((packed)) { uint8_t gap[8]; void *pointer; } local;\n bits(local.gap); bits(local.pointer);\n}\n",
+                &["bits((uintptr_t)(local.gap)); bits((uintptr_t)(local.pointer));"],
+            ),
+            (
+                "addresses of differently typed objects are converted",
+                "uint64_t write(uint64_t *p) { return *p; }\nvoid caller(uint32_t *q, uint64_t x) {\n _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; uint64_t f_8; uint8_t gap[8]; } local;\n uint32_t w = 0;\n uint64_t arr[2];\n write(&local.f_0); write(&local.f_8); write(&q); write(&x); write(&w); write(&local.gap); write(&local); write(arr);\n {\n uint32_t x = 1;\n write(&x);\n }\n write(&x);\n}\n",
+                &[
+                    "write((void *)(&local.f_0)); write(&local.f_8); write((void *)(&q)); write(&x); write((void *)(&w)); write(&local.gap); write(&local); write(arr);",
+                    " uint32_t x = 1;\n write((void *)(&x));\n }\n write(&x);",
+                ],
+            ),
+            (
+                "aligned locals are converted by their types",
+                "struct S1 { uint64_t f_0; };\nuint64_t elapsed(struct S1 *p) { return p->f_0; }\nuint64_t bits(uint64_t x) { return x; }\nvoid memory(void *p) {}\nvoid caller(void) {\n _Alignas(16) uint8_t local_0[0x20];\n _Alignas(16) struct S1 local_1;\n _Alignas(16) uint64_t local_2;\n elapsed(local_0); elapsed(&local_1); bits(local_0); memory(local_0); bits(local_2); elapsed(&local_2);\n}\n",
+                &[
+                    "elapsed((void *)(local_0)); elapsed(&local_1); bits((uintptr_t)(local_0)); memory(local_0); bits(local_2); elapsed((void *)(&local_2));",
+                ],
+            ),
+            (
+                "strings, comments, nested calls and local declarations keep their types",
+                "#include <stdint.h>\nuint64_t bits(uint64_t x) { return x; }\nvoid *address(void) { return 0; }\nvoid caller(void) {\n void *p = address();\n uint64_t x = 1;\n bits(p); bits(address()); bits((uint64_t)x);\n /* bits(p) */ const char *s = \"bits(p)\";\n bits(s);\n}\n",
+                &[
+                    "bits((uintptr_t)(p)); bits((uintptr_t)(address())); bits((uint64_t)x);",
+                    "/* bits(p) */ const char *s = \"bits(p)\";",
+                    "bits((uintptr_t)(s));",
+                ],
+            ),
+            (
+                "compatible integer pointer aliases need no conversion",
+                "void byte(unsigned char *p) {}\nvoid word(unsigned int *p) {}\nvoid caller(uint8_t *b, uint32_t *w) { byte(b); word(w); }\n",
+                &[],
+            ),
+        ] {
+            let output = conform(code);
+            if expected.is_empty() {
+                assert_eq!(output, code, "{name}");
+            }
+            for expected in expected {
+                assert!(output.contains(expected), "{name}: {expected}: {output}");
+            }
+            assert_eq!(conform(&output), output, "{name}");
+        }
     }
 
     #[test]

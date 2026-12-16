@@ -506,22 +506,27 @@ mod tests {
     }
 
     #[test]
-    fn record_tags_precede_function_pointer_parameters() {
-        let code = combine(&section(
-            "struct Z;\nstruct A { int (*Method)(struct Z *); };\n",
-        ));
-        assert!(
-            code.find("struct Z;").unwrap() < code.find("struct A {").unwrap(),
-            "{code}"
-        );
-    }
-
-    #[test]
-    fn record_dependencies_include_substrings_and_ignore_pointers() {
-        let definitions = "struct Z { int x; };\n\nstruct A { int xstruct Z value; };\n\nstruct B { struct Z *pointer; };\n";
-        let output = combine(&section(definitions));
-        assert!(output.find("struct Z {").unwrap() < output.find("struct A {").unwrap());
-        assert!(output.find("struct B {").unwrap() < output.find("struct Z {").unwrap());
+    fn records_follow_the_records_they_contain() {
+        for (name, definitions, order) in [
+            (
+                "a tag precedes a function pointer parameter naming it",
+                "struct Z;\nstruct A { int (*Method)(struct Z *); };\n",
+                &[("struct Z;", "struct A {")][..],
+            ),
+            (
+                "a member type is found inside a longer word, and a pointer member needs no definition",
+                "struct Z { int x; };\n\nstruct A { int xstruct Z value; };\n\nstruct B { struct Z *pointer; };\n",
+                &[("struct Z {", "struct A {"), ("struct B {", "struct Z {")],
+            ),
+        ] {
+            let output = combine(&section(definitions));
+            for (first, second) in order {
+                assert!(
+                    output.find(first).unwrap() < output.find(second).unwrap(),
+                    "{name}: {first} before {second}: {output}"
+                );
+            }
+        }
     }
 
     #[test]
