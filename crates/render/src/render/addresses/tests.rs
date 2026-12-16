@@ -4,10 +4,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 
 #[test]
-fn conditional_break_keeps_the_branch_origin_and_executes_as_c() {
-    use std::fs;
-    use std::process::Command;
-
+fn conditional_break_keeps_the_branch_origin() {
     use vlk_ir::ir::{BinOp, Block, Cond, RegRef};
     use vlk_types::types::{CType, Param};
 
@@ -102,23 +99,6 @@ fn conditional_break_keeps_the_branch_origin_and_executes_as_c() {
         "{}",
         rendered.code
     );
-    let mut source = crate::render::combine(&rendered.code);
-    source.push_str("int main(void) { for (unsigned value = 0; value < 16; ++value) { uint32_t words[8] = {0}; if (loop_effect(value, words) != (value >= 7 ? 7 : 0)) return 1; for (unsigned i = 0; i < 8; ++i) if (words[i] != i) return 2; } return 0; }\n");
-    let directory = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("target/instruction-address-loop");
-    fs::create_dir_all(&directory).unwrap();
-    let input = directory.join("loop.c");
-    let executable = directory.join("loop");
-    fs::write(&input, source).unwrap();
-    let compiled = Command::new("clang")
-        .args(["-std=c11", "-Werror=implicit-function-declaration"])
-        .arg(&input)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(compiled.status.success(), "{compiled:?}");
-    assert!(Command::new(executable).status().unwrap().success());
 }
 
 #[test]

@@ -102,85 +102,88 @@ fn valid_inputs_are_the_outermost_floats_rounding_into_the_type() {
 }
 
 #[test]
-fn bounds_of_common_conversions() {
-    let truncating = |from, bits, signed| {
-        let (least, greatest) = valid_inputs(Operation::FloatToInt {
-            signed,
-            bits,
-            from,
-            invalid: Unrepresentable::constant(Limit::Least),
-            rounding: Rounding::TowardZero,
-        });
-        (literal(least, from), literal(greatest, from))
-    };
-    assert_eq!(
-        truncating(Precision::Double, 32, true),
+fn literals_spell_floats_exactly_in_hexadecimal() {
+    for (value, precision, spelling) in [
         (
-            "-0x1.00000001fffffp31".to_owned(),
-            "0x1.fffffffffffffp30".to_owned()
-        )
-    );
-    assert_eq!(
-        truncating(Precision::Single, 32, true),
-        ("-0x1p31f".to_owned(), "0x1.fffffep30f".to_owned())
-    );
-    assert_eq!(
-        truncating(Precision::Double, 64, false),
+            (-2_147_483_649.0f64).next_up(),
+            Precision::Double,
+            "-0x1.00000001fffffp31",
+        ),
+        (-2_147_483_648.0, Precision::Single, "-0x1p31f"),
         (
-            "-0x1.fffffffffffffp-1".to_owned(),
-            "0x1.fffffffffffffp63".to_owned()
-        )
-    );
-    assert_eq!(literal(0, Precision::Double), "0.0");
-    assert_eq!(literal(1, Precision::Double), "0x0.0000000000001p-1022");
+            2_147_483_648.0f32.next_down().into(),
+            Precision::Single,
+            "0x1.fffffep30f",
+        ),
+        (
+            (-1.0f64).next_up(),
+            Precision::Double,
+            "-0x1.fffffffffffffp-1",
+        ),
+        (0.0, Precision::Double, "0.0"),
+        (
+            f64::from_bits(1),
+            Precision::Double,
+            "0x0.0000000000001p-1022",
+        ),
+    ] {
+        assert_eq!(
+            literal(bits(value, precision), precision),
+            spelling,
+            "{value}"
+        );
+    }
 }
 
 #[test]
-fn names_say_the_type_rounding_and_results() {
-    let named = |signed, rounding, invalid| {
-        name(Operation::FloatToInt {
+fn names_are_distinct_identifiers_for_distinct_conversions() {
+    const LIMITS: [Limit; 3] = [Limit::Zero, Limit::Least, Limit::Greatest];
+    let mut names = std::collections::HashMap::new();
+    for op in conversions() {
+        let Operation::FloatToInt {
             signed,
+            bits,
+            from,
+            rounding,
+            ..
+        } = op
+        else {
+            unreachable!()
+        };
+        for nan in LIMITS {
+            for below in LIMITS {
+                for above in LIMITS {
+                    let op = Operation::FloatToInt {
+                        signed,
+                        bits,
+                        from,
+                        invalid: Unrepresentable { nan, below, above },
+                        rounding,
+                    };
+                    let name = name(op).unwrap();
+                    assert!(
+                        name.starts_with("vlk_")
+                            && name
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                        "{name}"
+                    );
+                    if let Some(other) = names.insert(name.clone(), op) {
+                        panic!("{name}: {op:?} and {other:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        name(Operation::FloatToInt {
+            signed: false,
             bits: 32,
             from: Precision::Double,
-            invalid,
-            rounding,
+            invalid: Unrepresentable::saturating(Limit::Greatest),
+            rounding: Rounding::Down,
         })
-        .unwrap()
-    };
-    assert_eq!(
-        named(
-            true,
-            Rounding::TowardZero,
-            Unrepresentable::saturating(Limit::Zero)
-        ),
-        "vlk_int32_from_double_sat"
-    );
-    assert_eq!(
-        named(
-            false,
-            Rounding::Down,
-            Unrepresentable::saturating(Limit::Greatest)
-        ),
+        .unwrap(),
         "vlk_uint32_from_double_floor_sat_nan_max"
-    );
-    assert_eq!(
-        named(
-            true,
-            Rounding::NearestEven,
-            Unrepresentable::constant(Limit::Least)
-        ),
-        "vlk_int32_from_double_rint_or_min"
-    );
-    assert_eq!(
-        named(
-            true,
-            Rounding::TowardZero,
-            Unrepresentable {
-                nan: Limit::Zero,
-                below: Limit::Greatest,
-                above: Limit::Least,
-            }
-        ),
-        "vlk_int32_from_double_nan_zero_below_max_above_min"
     );
 }
