@@ -304,38 +304,58 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             continue;
         };
         for (position, stmt) in block.stmts.iter().enumerate() {
-            match stmt {
+            let mut access = |slot: i64, store: bool, register: Option<u16>| {
+                accesses.push(Access {
+                    block: block_index,
+                    position,
+                    slot,
+                    store,
+                    register,
+                });
+            };
+            // A load of a slot within an expression, as one a branch
+            // compares, reads the slot for more than a restore.
+            let mut nested = Vec::new();
+            let whole = match stmt {
+                Stmt::Assign {
+                    dest,
+                    value: Expr::Load { addr, .. },
+                    ..
+                } => {
+                    stack_loads(addr, &mut nested);
+                    Some((addr.as_ref(), false, Some(dest.index)))
+                }
                 Stmt::Store { addr, value, .. } => {
-                    let slot = stack_slot(addr, frame, sp);
-                    if let (Some(slot), Expr::Reg { index, .. }) = (slot, value) {
-                        accesses.push(Access {
-                            block: block_index,
-                            position,
-                            slot,
-                            store: true,
-                            register: *index,
-                        });
-                    }
+                    stack_loads(addr, &mut nested);
+                    stack_loads(value, &mut nested);
+                    let register = match value {
+                        Expr::Reg { index, .. } => Some(*index),
+                        _ => None,
+                    };
+                    Some((addr, true, register))
                 }
-                Stmt::Assign { dest, value, .. } => {
-                    if let Expr::Load { addr, .. } = value
-                        && let Some(slot) = stack_slot(addr, frame, sp)
-                    {
-                        accesses.push(Access {
-                            block: block_index,
-                            position,
-                            slot,
-                            store: false,
-                            register: dest.index,
-                        });
+                _ => {
+                    for operand in stmt.operands() {
+                        stack_loads(operand, &mut nested);
                     }
-                    if dest.index == sp
-                        && let Some(delta) = stack_delta(value, sp)
-                    {
-                        frame = frame.wrapping_add(delta);
-                    }
+                    None
                 }
-                _ => {}
+            };
+            if let Some((addr, store, register)) = whole
+                && let Some(slot) = stack_slot(addr, frame, sp)
+            {
+                access(slot, store, register);
+            }
+            for addr in nested {
+                if let Some(slot) = stack_slot(addr, frame, sp) {
+                    access(slot, false, None);
+                }
+            }
+            if let Stmt::Assign { dest, value, .. } = stmt
+                && dest.index == sp
+                && let Some(delta) = stack_delta(value, sp)
+            {
+                frame = frame.wrapping_add(delta);
             }
         }
     }
@@ -355,12 +375,16 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             continue;
         };
         let first = &accesses[*save];
+        let Some(register) = first
+            .register
+            .filter(|register| first.store && *register != sp)
+        else {
+            continue;
+        };
         if restores.is_empty()
-            || !first.store
-            || first.register == sp
             || restores.iter().any(|index| {
                 let restore = &accesses[*index];
-                restore.store || restore.register != first.register
+                restore.store || restore.register != Some(register)
             })
         {
             continue;
@@ -377,12 +401,12 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
         let round_trip_reads = round_trip
             .iter()
             .filter(|(block, position)| {
-                statement_reads(&ir.blocks[*block].stmts[*position]).contains(&first.register)
+                statement_reads(&ir.blocks[*block].stmts[*position]).contains(&register)
             })
             .count();
-        let read_elsewhere = reads.count(first.register) > round_trip_reads;
+        let read_elsewhere = reads.count(register) > round_trip_reads;
         let writes: Vec<(usize, usize)> = definitions
-            .of(first.register)
+            .of(register)
             .iter()
             .copied()
             .filter(|point| !round_trip.contains(point))
@@ -398,7 +422,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             // A callee-saved register the body uses is preserved for the caller only when
             // the entry saves it and each return restores it, unless the body reads the
             // saved value through the frame pointer.
-            if callee_saved(ir, first.register, sp)
+            if callee_saved(ir, register, sp)
                 && !*read_through_copy.get_or_init(|| reads_through_stack_pointer_copy(ir, sp))
                 && saves_entry_value(ir, first)
                 && restores
@@ -474,7 +498,19 @@ struct Access {
     position: usize,
     slot: i64,
     store: bool,
-    register: u16,
+    /// The register stored whole, or loaded whole; none for any other
+    /// value stored or for a load within an expression.
+    register: Option<u16>,
+}
+
+/// The addresses of the loads within `expr`, itself included.
+fn stack_loads<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
+    if let Expr::Load { addr, .. } = expr {
+        out.push(addr);
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        stack_loads(child, out);
+    }
 }
 
 /// Drops the pushes of a scratch register the entry block makes before
@@ -540,10 +576,13 @@ fn callee_saved(ir: &FunctionIr, reg: u16, sp: u16) -> bool {
 /// the save in its block, nor in any block a path from the entry passes
 /// on the way there, as when the prologue waits past an early return.
 fn saves_entry_value(ir: &FunctionIr, save: &Access) -> bool {
+    let Some(register) = save.register else {
+        return false;
+    };
     let writes = |stmts: &[Stmt]| {
         stmts
             .iter()
-            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, save.register))
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
     };
     if writes(&ir.blocks[save.block].stmts[..save.position]) {
         return false;
@@ -568,8 +607,11 @@ fn saves_entry_value(ir: &FunctionIr, save: &Access) -> bool {
 
 /// The restore is the register's last use on the way out of a return.
 fn restores_on_return(ir: &FunctionIr, restore: &Access) -> bool {
+    let Some(register) = restore.register else {
+        return false;
+    };
     let stmts = &ir.blocks[restore.block].stmts;
-    let link = vlk_arch::arch::link_register(ir.isa) == Some(restore.register);
+    let link = vlk_arch::arch::link_register(ir.isa) == Some(register);
     matches!(stmts.last(), Some(Stmt::Ret { .. }))
         && stmts[restore.position + 1..].iter().all(|stmt| {
             // A tail call returns to the caller through the link register
@@ -586,7 +628,7 @@ fn restores_on_return(ir: &FunctionIr, restore: &Access) -> bool {
                 return true;
             }
             let (writes, reads) = statement_registers(stmt);
-            !writes.contains(&restore.register) && !reads.contains(&restore.register)
+            !writes.contains(&register) && !reads.contains(&register)
         })
 }
 

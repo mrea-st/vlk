@@ -401,6 +401,73 @@ fn keeps_a_frame_pointer_another_path_reads() {
     );
 }
 
+#[test]
+fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
+    const RBX: u16 = 3;
+    let top = || Expr::Load {
+        addr: Box::new(Expr::reg(RSP, 64)),
+        width: 8,
+        signed: false,
+    };
+    let save = |value: Expr| Stmt::Store {
+        addr: Expr::reg(RSP, 64),
+        value,
+        width: 8,
+        at: None,
+    };
+    let returns = || {
+        vec![
+            assign(RBX, top()),
+            Stmt::Ret {
+                value: Expr::reg(0, 64),
+                at: None,
+            },
+        ]
+    };
+    for (name, body) in [
+        (
+            "a branch compares the slot",
+            vec![
+                save(Expr::reg(RBX, 64)),
+                Stmt::Brif {
+                    cond: Cond::Eq,
+                    lhs: top(),
+                    rhs: Expr::Const(0),
+                    target: 0x10,
+                    at: None,
+                },
+            ],
+        ),
+        (
+            "a constant overwrites the slot",
+            vec![
+                save(Expr::reg(RBX, 64)),
+                save(Expr::Const(0)),
+                Stmt::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x10,
+                    at: None,
+                },
+            ],
+        ),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, body);
+        ir.blocks.push(Block {
+            start: 0x8,
+            stmts: returns(),
+        });
+        ir.blocks.push(Block {
+            start: 0x10,
+            stmts: returns(),
+        });
+        let before = ir.render();
+        elide_callee_saves(&mut ir);
+        assert_eq!(ir.render(), before, "{name}");
+    }
+}
+
 fn slot(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset as u64))
 }
