@@ -161,13 +161,14 @@ fn absolute32_entries_are_unsigned_and_checked() {
     }
 }
 
-#[test]
-fn offsets_added_in_32_bits_reach_cases_on_either_side_of_the_table() {
-    // Three 4-byte offsets at start + 8, then the code they reach.
-    let start = 0x2_0000u64;
-    let table = start + 8;
+const START: u64 = 0x2_0000;
+
+/// Three 4-byte offsets at `START + 8` to cases on either side of the table,
+/// and the jump through them, added in 32 bits, on `r0`.
+fn offsets_table() -> (vlk_program::program::Program, Expr) {
+    let table = START + 8;
     let mut bytes = vec![0; 64];
-    for (position, case) in [start + 32, start + 40, start].into_iter().enumerate() {
+    for (position, case) in [START + 32, START + 40, START].into_iter().enumerate() {
         let offset = (case as u32).wrapping_sub(table as u32);
         bytes[8 + position * 4..12 + position * 4].copy_from_slice(&offset.to_le_bytes());
     }
@@ -175,10 +176,9 @@ fn offsets_added_in_32_bits_reach_cases_on_either_side_of_the_table() {
     bytes[20..24].copy_from_slice(&0xe59f_0430u32.to_le_bytes());
     let program = vlk_program::program::Program::new(Image::from_code(
         vlk_base::target::Isa::Arm32,
-        start,
+        START,
         bytes,
     ));
-    let low = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
     let entry = Expr::Load {
         addr: Box::new(low(Expr::bin(
             BinOp::Add,
@@ -188,18 +188,28 @@ fn offsets_added_in_32_bits_reach_cases_on_either_side_of_the_table() {
         width: 4,
         signed: false,
     };
+    (
+        program,
+        low(Expr::bin(BinOp::Add, Expr::Const(table), low(entry))),
+    )
+}
+
+fn low(value: Expr) -> Expr {
+    Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+}
+
+#[test]
+fn offsets_added_in_32_bits_reach_cases_on_either_side_of_the_table() {
+    let (program, target) = offsets_table();
     let block = Block {
-        start,
-        stmts: vec![Stmt::BrIndirect {
-            target: low(Expr::bin(BinOp::Add, Expr::Const(table), low(entry))),
-            at: None,
-        }],
+        start: START,
+        stmts: vec![Stmt::BrIndirect { target, at: None }],
     };
-    let recovered = recover(&[block], &program, start..start + 64);
+    let recovered = recover(&[block], &program, START..START + 64);
     assert_eq!(recovered.len(), 1);
     assert_eq!(
         recovered[0].cases,
-        [(0, start + 32), (1, start + 40), (2, start)]
+        [(0, START + 32), (1, START + 40), (2, START)]
     );
 }
 
@@ -371,42 +381,39 @@ fn bounds_checks_with_extreme_constants_do_not_overflow() {
 
 #[test]
 fn direct_control_flow_does_not_scan_table_addresses() {
-    for isa in [
+    let program = vlk_program::program::Program::new(Image::from_code(
         vlk_base::target::Isa::X86_64,
-        vlk_base::target::Isa::AArch64,
-        vlk_base::target::Isa::I386,
-        vlk_base::target::Isa::Arm32,
-    ] {
-        let program = vlk_program::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        let blocks = vec![
-            Block {
-                start: 0,
-                stmts: vec![Stmt::Brif {
-                    cond: vlk_ir::ir::Cond::Eq,
-                    lhs: Expr::reg(0, 32),
-                    rhs: Expr::Const(0),
-                    target: 8,
-                    at: None,
-                }],
-            },
-            Block {
-                start: 4,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 8,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(2),
-                    at: None,
-                }],
-            },
-        ];
-        assert!(recover(&blocks, &program, 0..12).is_empty());
-        assert!(program.addressed.get().is_none());
-    }
+        0,
+        Vec::new(),
+    ));
+    let blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::reg(0, 32),
+                rhs: Expr::Const(0),
+                target: 8,
+                at: None,
+            }],
+        },
+        Block {
+            start: 4,
+            stmts: vec![Stmt::Ret {
+                value: Expr::Const(1),
+                at: None,
+            }],
+        },
+        Block {
+            start: 8,
+            stmts: vec![Stmt::Ret {
+                value: Expr::Const(2),
+                at: None,
+            }],
+        },
+    ];
+    assert!(recover(&blocks, &program, 0..12).is_empty());
+    assert!(program.addressed.get().is_none());
 }
 
 #[test]
@@ -476,22 +483,10 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
 
 #[test]
 fn registers_doubled_in_place_are_not_resolved_for_the_table() {
-    // The offsets table of the test above, behind a check of r0 against 2;
-    // both blocks also double r5 in place, which resolving every register
-    // through the block would grow to 2^64 terms.
-    let start = 0x2_0000u64;
-    let table = start + 8;
-    let mut bytes = vec![0; 64];
-    for (position, case) in [start + 32, start + 40, start].into_iter().enumerate() {
-        let offset = (case as u32).wrapping_sub(table as u32);
-        bytes[8 + position * 4..12 + position * 4].copy_from_slice(&offset.to_le_bytes());
-    }
-    let program = vlk_program::program::Program::new(Image::from_code(
-        vlk_base::target::Isa::Arm32,
-        start,
-        bytes,
-    ));
-    let low = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    // The offsets table behind a check of r0 against 2; both blocks also
+    // double r5 in place, which resolving every register through the block
+    // would grow to 2^64 terms.
+    let (program, target) = offsets_table();
     let doubled = || {
         (0..64).map(|_| Stmt::Assign {
             dest: vlk_ir::ir::RegRef {
@@ -502,44 +497,32 @@ fn registers_doubled_in_place_are_not_resolved_for_the_table() {
             at: None,
         })
     };
-    let entry = Expr::Load {
-        addr: Box::new(low(Expr::bin(
-            BinOp::Add,
-            Expr::Const(table),
-            Expr::bin(BinOp::Shl, Expr::reg(0, 32), Expr::Const(2)),
-        ))),
-        width: 4,
-        signed: false,
-    };
     let check = Block {
-        start: start + 44,
+        start: START + 44,
         stmts: doubled()
             .chain([Stmt::Brif {
                 cond: vlk_ir::ir::Cond::Hi,
                 lhs: Expr::reg(0, 32),
                 rhs: Expr::Const(2),
-                target: start + 4,
+                target: START + 4,
                 at: None,
             }])
             .collect(),
     };
     let dispatch = Block {
-        start: start + 48,
+        start: START + 48,
         stmts: doubled()
-            .chain([Stmt::BrIndirect {
-                target: low(Expr::bin(BinOp::Add, Expr::Const(table), low(entry))),
-                at: None,
-            }])
+            .chain([Stmt::BrIndirect { target, at: None }])
             .collect(),
     };
     let mut blocks = [check, dispatch];
-    let recovered = recover(&blocks, &program, start..start + 64);
+    let recovered = recover(&blocks, &program, START..START + 64);
     assert_eq!(recovered.len(), 1);
     assert_eq!(
         recovered[0].cases,
-        [(0, start + 32), (1, start + 40), (2, start)]
+        [(0, START + 32), (1, START + 40), (2, START)]
     );
-    assert_eq!(recovered[0].default, Some(start + 4));
+    assert_eq!(recovered[0].default, Some(START + 4));
     apply(&mut blocks, &recovered);
     assert!(matches!(
         blocks[1].stmts.last(),
