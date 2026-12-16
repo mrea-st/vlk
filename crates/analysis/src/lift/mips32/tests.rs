@@ -219,68 +219,254 @@ fn a_jump_through_t9_is_a_call_that_does_not_return() {
 }
 
 #[test]
-fn code_that_read_only_data_points_at_is_a_case_unless_it_begins_a_function() {
-    // f: bal h; nop; jr $ra; nop; g: move $v0, $a0; jr $ra; nop;
-    // h: jr $ra; nop
-    let bytes = code(&[
-        0x0411_0006,
-        NOP,
-        RETURN,
-        NOP,
-        0x0080_1025,
-        RETURN,
-        NOP,
-        RETURN,
-        NOP,
-    ]);
-    let tabled = FxHashSet::from_iter([0x1010]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &tabled,
-            &FxHashSet::default()
+fn a_sweep_starts_functions_past_their_ends_and_not_inside_them() {
+    let plain = decode::Variant::default();
+    let rows = [
+        (
+            // f: bal h; nop; jr $ra; nop; g: addiu; jr $ra; nop; h: jr $ra; nop
+            "past the delay slot of a return",
+            &[
+                0x0411_0006,
+                NOP,
+                RETURN,
+                NOP,
+                0x2484_0001,
+                RETURN,
+                NOP,
+                RETURN,
+                NOP,
+            ][..],
+            plain,
+            &[][..],
+            &[0x1010, 0x101c][..],
         ),
-        [0x101c]
-    );
-    // It begins one when it opens a frame: addiu $sp, $sp, -24
-    let mut framed = bytes;
-    framed[16..20].copy_from_slice(&0x27bd_ffe8u32.to_le_bytes());
-    assert_eq!(
-        function_starts(
-            &framed,
-            0x1000,
-            decode::Variant::default(),
-            &tabled,
-            &FxHashSet::default()
+        (
+            // beqz $a0, +12; nop; jr $ra; nop; addiu; jr $ra; nop
+            "a block a branch of the same function goes to",
+            &[0x1080_0003, NOP, RETURN, NOP, 0x2484_0001, RETURN, NOP],
+            plain,
+            &[],
+            &[],
         ),
-        [0x1010, 0x101c]
-    );
-    // Or when padding comes before it.
-    let padded = code(&[
-        0x0411_0007,
-        NOP,
-        RETURN,
-        NOP,
-        NOP,
-        0x0080_1025,
-        RETURN,
-        NOP,
-        RETURN,
-        NOP,
-    ]);
-    let tabled = FxHashSet::from_iter([0x1014]);
-    assert_eq!(
-        function_starts(
-            &padded,
-            0x1000,
-            decode::Variant::default(),
-            &tabled,
-            &FxHashSet::default()
+        (
+            // bnez $a1, +8; divu $zero, $a0, $a1; break 7; mflo $v0; jr $ra; nop
+            "the break a division guards itself with, and what follows it",
+            &[
+                0x14a0_0002,
+                0x0085_001b,
+                0x0007_000d,
+                0x0000_1012,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[],
+            &[],
         ),
-        [0x1014, 0x1020]
-    );
+        (
+            // f: bal h; nop; move $v0, $a0; jr $ra; nop; b to the move; nop;
+            // h: jr $ra; nop
+            "code past a return that jumps back into the function",
+            &[
+                0x0411_0006,
+                NOP,
+                0x0080_1025,
+                RETURN,
+                NOP,
+                0x1000_fffc,
+                NOP,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[],
+            &[0x101c],
+        ),
+        (
+            // jr $ra; nop; g: move $v0, $a0; b g; nop
+            "a jump back to the code past a return",
+            &[RETURN, NOP, 0x0080_1025, 0x1000_fffe, NOP],
+            plain,
+            &[],
+            &[0x1008],
+        ),
+        (
+            // b <test>; nop; body: lbu $v1, 0($v0); nop; test: bne $a2, $a0,
+            // <body>; nop; jr $ra; nop
+            "code the function before it jumps into",
+            &[
+                0x1000_0003,
+                NOP,
+                0x9043_0000,
+                NOP,
+                0x14c4_fffd,
+                NOP,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[],
+            &[],
+        ),
+        (
+            // The same past a return, without the jump into it.
+            "code past a return no jump goes into",
+            &[RETURN, NOP, 0x9043_0000, NOP, 0x14c4_fffd, NOP, RETURN, NOP],
+            plain,
+            &[],
+            &[0x1008],
+        ),
+        (
+            // f: bal h; nop; jr $ra; nop; g: move $v0, $a0; jr $ra; nop;
+            // h: jr $ra; nop, with g in a table of read-only data.
+            "code that read-only data points at is a case",
+            &[
+                0x0411_0006,
+                NOP,
+                RETURN,
+                NOP,
+                0x0080_1025,
+                RETURN,
+                NOP,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[0x1010],
+            &[0x101c],
+        ),
+        (
+            // The same with g opening a frame: addiu $sp, $sp, -24
+            "code that read-only data points at and that opens a frame",
+            &[
+                0x0411_0006,
+                NOP,
+                RETURN,
+                NOP,
+                0x27bd_ffe8,
+                RETURN,
+                NOP,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[0x1010],
+            &[0x1010, 0x101c],
+        ),
+        (
+            // The same with padding before g.
+            "code that read-only data points at past padding",
+            &[
+                0x0411_0007,
+                NOP,
+                RETURN,
+                NOP,
+                NOP,
+                0x0080_1025,
+                RETURN,
+                NOP,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[0x1014],
+            &[0x1014, 0x1020],
+        ),
+        (
+            // jal h; nop; g: lui $gp, 0x5a; addiu $gp, $gp, 0x4c90; jr $ra; nop;
+            // nop; nop; h: jr $ra; nop
+            "code that sets gp after a call",
+            &[
+                0x0c00_0408,
+                NOP,
+                0x3c1c_005a,
+                0x279c_4c90,
+                RETURN,
+                NOP,
+                NOP,
+                NOP,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[],
+            &[0x1008, 0x1020],
+        ),
+        (
+            // bal <next>; nop; lui $gp, ...; addiu $gp, ...: the code reads where
+            // it runs, and goes on.
+            "a call to the instruction past its slot",
+            &[0x0411_0001, NOP, 0x3c1c_005a, 0x279c_4c90, RETURN, NOP],
+            plain,
+            &[],
+            &[],
+        ),
+        (
+            // b <next>; nop; lui $gp, ...; addiu $gp, ...
+            "code that sets gp after a branch to it",
+            &[0x1000_0001, NOP, 0x3c1c_005a, 0x279c_4c90, RETURN, NOP],
+            plain,
+            &[],
+            &[0x1008],
+        ),
+        (
+            // bgez $zero, <next>; nop; lui $gp, ...; addiu $gp, ...
+            "code that sets gp after the other unconditional branch to it",
+            &[0x0401_0001, NOP, 0x3c1c_005a, 0x279c_4c90, RETURN, NOP],
+            plain,
+            &[],
+            &[0x1008],
+        ),
+        (
+            // b <next>; nop; move $v0, $a0; nop
+            "code that does not set gp after a branch to it",
+            &[0x1000_0001, NOP, 0x0080_1025, NOP, RETURN, NOP],
+            plain,
+            &[],
+            &[],
+        ),
+        (
+            // b <next>; nop; addiu $sp, $sp, -56; lui $gp, ...; addiu $gp, ...
+            "code that sets gp after opening a frame",
+            &[
+                0x1000_0001,
+                NOP,
+                0x27bd_ffc8,
+                0x3c1c_005a,
+                0x279c_4c90,
+                RETURN,
+                NOP,
+            ],
+            plain,
+            &[],
+            &[0x1008],
+        ),
+        (
+            // li $v0, 1; jrc $ra; then a function that opens a frame.
+            "a release 6 compact return",
+            &[
+                0x2402_0001,
+                COMPACT_RETURN,
+                0x27bd_fff0,
+                0x27bd_0010,
+                COMPACT_RETURN,
+            ],
+            R6,
+            &[],
+            &[0x1008],
+        ),
+    ];
+    for (name, words, variant, tabled, expected) in rows {
+        let tabled = tabled.iter().copied().collect();
+        let starts = function_starts(
+            &code(words),
+            0x1000,
+            variant,
+            &tabled,
+            &FxHashSet::default(),
+        );
+        assert_eq!(starts, expected, "{name}");
+    }
 }
 
 #[test]
@@ -774,141 +960,6 @@ fn a_table_address_kept_in_a_frame_slot_is_folded_only_where_every_path_stores_i
 }
 
 #[test]
-fn code_that_sets_gp_after_a_call_or_a_jump_to_it_begins_a_function() {
-    let none = FxHashSet::default();
-    // jal h; nop; g: lui $gp, 0x5a; addiu $gp, $gp, 0x4c90; jr $ra; nop;
-    // nop; nop; h: jr $ra; nop
-    let after_call = code(&[
-        0x0c00_0408,
-        NOP,
-        0x3c1c_005a,
-        0x279c_4c90,
-        RETURN,
-        NOP,
-        NOP,
-        NOP,
-        RETURN,
-        NOP,
-    ]);
-    assert_eq!(
-        function_starts(
-            &after_call,
-            0x1000,
-            decode::Variant::default(),
-            &none,
-            &none
-        ),
-        [0x1008, 0x1020]
-    );
-    // A call to the instruction past its slot reads where the code
-    // runs, and the code goes on: bal <next>
-    let reads_address = code(&[0x0411_0001, NOP, 0x3c1c_005a, 0x279c_4c90, RETURN, NOP]);
-    assert_eq!(
-        function_starts(
-            &reads_address,
-            0x1000,
-            decode::Variant::default(),
-            &none,
-            &none
-        ),
-        [0u64; 0]
-    );
-    // A function that ends by going on to the next: b <next>
-    let mut goes_on = reads_address;
-    goes_on[0..4].copy_from_slice(&0x1000_0001u32.to_le_bytes());
-    assert_eq!(
-        function_starts(&goes_on, 0x1000, decode::Variant::default(), &none, &none),
-        [0x1008]
-    );
-    // Or with the other unconditional branch: bgez $zero, <next>
-    let mut always = goes_on.clone();
-    always[0..4].copy_from_slice(&0x0401_0001u32.to_le_bytes());
-    assert_eq!(
-        function_starts(&always, 0x1000, decode::Variant::default(), &none, &none),
-        [0x1008]
-    );
-    // Code that does not set gp there is a part of the same function:
-    // move $v0, $a0; nop
-    goes_on[8..12].copy_from_slice(&0x0080_1025u32.to_le_bytes());
-    goes_on[12..16].copy_from_slice(&NOP.to_le_bytes());
-    assert_eq!(
-        function_starts(&goes_on, 0x1000, decode::Variant::default(), &none, &none),
-        [0u64; 0]
-    );
-    // gp may be set second, after the frame is opened:
-    // b <next>; nop; addiu $sp, $sp, -56; lui $gp, 0x5a; addiu $gp, $gp, 0x4c90
-    let framed = code(&[
-        0x1000_0001,
-        NOP,
-        0x27bd_ffc8,
-        0x3c1c_005a,
-        0x279c_4c90,
-        RETURN,
-        NOP,
-    ]);
-    assert_eq!(
-        function_starts(&framed, 0x1000, decode::Variant::default(), &none, &none),
-        [0x1008]
-    );
-}
-
-#[test]
-fn a_jump_back_to_the_code_past_a_return_is_that_code_s_own() {
-    // jr $ra; nop; g: move $v0, $a0; b g; nop
-    let bytes = code(&[RETURN, NOP, 0x0080_1025, 0x1000_fffe, NOP]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0x1008]
-    );
-}
-
-#[test]
-fn code_the_function_before_it_jumps_into_is_a_part_of_that_function() {
-    // b <test>; nop; body: lbu $v1, 0($v0); nop; test: bne $a2, $a0, <body>;
-    // nop; jr $ra; nop
-    let bytes = code(&[
-        0x1000_0003,
-        NOP,
-        0x9043_0000,
-        NOP,
-        0x14c4_fffd,
-        NOP,
-        RETURN,
-        NOP,
-    ]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0u64; 0]
-    );
-    // Without the jump into it, the code past the return is a function:
-    // jr $ra; nop; ...
-    let mut apart = bytes;
-    apart[0..4].copy_from_slice(&RETURN.to_le_bytes());
-    assert_eq!(
-        function_starts(
-            &apart,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0x1008]
-    );
-}
-
-#[test]
 fn a_system_call_gives_its_error_flag_and_second_value() {
     // addiu $v0, $zero, 4004; syscall; jr $ra; nop
     let ir = lifted(code(&[0x2402_0fa4, 0x0000_000c, RETURN, NOP]));
@@ -1051,90 +1102,6 @@ fn position_independent_code_reads_its_own_address_from_t9() {
     // lui $v0, 2; addiu $v0, $v0, 0x10; addu $gp, $v0, $t9; jr $ra; nop
     let ir = lifted(code(&[0x3c02_0002, 0x2442_0010, 0x0059_e021, RETURN, NOP]));
     assert!(ir.render().contains("gp = #0x21010"), "{}", ir.render());
-}
-
-#[test]
-fn a_function_starts_past_the_delay_slot_of_a_return() {
-    // f: bal h; nop; jr $ra; nop; g: addiu; jr $ra; nop; h: jr $ra; nop
-    let bytes = code(&[
-        0x0411_0006,
-        NOP,
-        RETURN,
-        NOP,
-        0x2484_0001,
-        RETURN,
-        NOP,
-        RETURN,
-        NOP,
-    ]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0x1010, 0x101c]
-    );
-    // A block a branch of the same function goes to is not a start:
-    // beqz $a0, +12; nop; jr $ra; nop; addiu; jr $ra; nop
-    let bytes = code(&[0x1080_0003, NOP, RETURN, NOP, 0x2484_0001, RETURN, NOP]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0u64; 0]
-    );
-    // The break a division guards itself with ends no function, and
-    // what follows it is no delay slot:
-    // bnez $a1, +8; divu $zero, $a0, $a1; break 7; mflo $v0; jr $ra; nop
-    let bytes = code(&[
-        0x14a0_0002,
-        0x0085_001b,
-        0x0007_000d,
-        0x0000_1012,
-        RETURN,
-        NOP,
-    ]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0u64; 0]
-    );
-    // Code past a return that jumps back into the function is its:
-    // f: bal h; nop; move $v0, $a0; jr $ra; nop; b to the move; nop;
-    // h: jr $ra; nop
-    let bytes = code(&[
-        0x0411_0006,
-        NOP,
-        0x0080_1025,
-        RETURN,
-        NOP,
-        0x1000_fffc,
-        NOP,
-        RETURN,
-        NOP,
-    ]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            decode::Variant::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        [0x101c]
-    );
 }
 
 fn lifted_r6(isa: Isa, words: &[u32]) -> FunctionIr {
@@ -1358,26 +1325,4 @@ fn release6_float_registers_each_hold_a_double_on_mips32() {
     let rendered = ir.render();
     assert!(rendered.contains("f3 = f1"), "{rendered}");
     assert!(rendered.contains("v0 = ((f3 >> #0x20)"), "{rendered}");
-}
-
-#[test]
-fn a_compact_return_closes_a_function() {
-    // jrc $ra; then a function that opens a frame.
-    let bytes = code(&[
-        0x2402_0001,
-        COMPACT_RETURN,
-        0x27bd_fff0,
-        0x27bd_0010,
-        COMPACT_RETURN,
-    ]);
-    assert_eq!(
-        function_starts(
-            &bytes,
-            0x1000,
-            R6,
-            &FxHashSet::default(),
-            &FxHashSet::default()
-        ),
-        vec![0x1008]
-    );
 }

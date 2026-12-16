@@ -141,55 +141,74 @@ fn words(words: &[u32]) -> Vec<u8> {
 }
 
 #[test]
-fn a_jump_table_case_after_the_dispatch_is_no_function() {
-    // add rax, rcx; jmp rax; (case) ret; int3
-    let code = [0x48, 0x01, 0xc8, 0xff, 0xe0, 0xc3, 0xcc];
-    assert!(x86::function_starts(&code, 0, 64).is_empty());
-}
-
-#[test]
-fn a_function_after_a_call_that_does_not_return_is_found() {
-    // call 0; int3; (next function) ret
-    let code = [0xe8, 0xfb, 0xff, 0xff, 0xff, 0xcc, 0xc3];
-    assert_eq!(x86::function_starts(&code, 0, 64), vec![6]);
-}
-
-#[test]
-fn a_function_after_a_halt_is_found() {
-    // hlt; (next function) ret
-    assert_eq!(x86::function_starts(&[0xf4, 0xc3], 0, 64), vec![1]);
-}
-
-#[test]
-fn a_called_function_is_found_though_a_tail_jump_targets_it() {
-    // jmp 3; int3; (3) ret; (4) call 3; ret
-    let code = [0xeb, 0x01, 0xcc, 0xc3, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0xc3];
-    assert_eq!(x86::function_starts(&code, 0, 64), vec![3, 4]);
-}
-
-#[test]
-fn a_function_after_an_indirect_tail_call_is_found() {
-    // AArch64: mov x2, x0; br x2; (next function) ret
-    let code = words(&[0xaa00_03e2, 0xd61f_0040, 0xd65f_03c0]);
-    assert_eq!(
-        aarch64::function_starts(&code, 0, &Default::default()),
-        vec![8]
-    );
-}
-
-#[test]
-fn code_a_later_cbz_targets_continues_the_function() {
-    // ret; (0x4, reached only by the cbz below) mov x0, #0; cbz x0, -4
-    let code = words(&[0xd65f_03c0, 0xd280_0000, 0xb4ff_ffe0]);
-    let starts = aarch64::function_starts(&code, 0, &Default::default());
-    assert!(!starts.contains(&4), "{starts:?}");
-}
-
-#[test]
-fn function_discovery_decodes_legacy_increment_opcodes() {
-    let code = [0xc3, 0x40, 0x90, 0xc3];
-    assert_eq!(x86::function_starts(&code, 0, 32), vec![1]);
-    assert_eq!(x86::function_starts(&code, 0, 64), vec![3]);
+fn raw_code_sweeps_find_the_functions_after_ends_and_none_inside() {
+    enum Sweep {
+        X86(u32),
+        Aarch64,
+    }
+    for (name, sweep, code, expected) in [
+        (
+            // add rax, rcx; jmp rax; (case) ret; int3
+            "a jump table case after the dispatch",
+            Sweep::X86(64),
+            vec![0x48, 0x01, 0xc8, 0xff, 0xe0, 0xc3, 0xcc],
+            vec![],
+        ),
+        (
+            // call 0; int3; (next function) ret
+            "a function after a call that does not return",
+            Sweep::X86(64),
+            vec![0xe8, 0xfb, 0xff, 0xff, 0xff, 0xcc, 0xc3],
+            vec![6],
+        ),
+        (
+            // hlt; (next function) ret
+            "a function after a halt",
+            Sweep::X86(64),
+            vec![0xf4, 0xc3],
+            vec![1],
+        ),
+        (
+            // jmp 3; int3; (3) ret; (4) call 3; ret
+            "a called function a tail jump also targets",
+            Sweep::X86(64),
+            vec![0xeb, 0x01, 0xcc, 0xc3, 0xe8, 0xfa, 0xff, 0xff, 0xff, 0xc3],
+            vec![3, 4],
+        ),
+        (
+            // ret; inc eax (32-bit) or a REX prefix (64-bit); nop; ret
+            "0x40 as an increment in 32-bit code",
+            Sweep::X86(32),
+            vec![0xc3, 0x40, 0x90, 0xc3],
+            vec![1],
+        ),
+        (
+            "0x40 as a prefix in 64-bit code",
+            Sweep::X86(64),
+            vec![0xc3, 0x40, 0x90, 0xc3],
+            vec![3],
+        ),
+        (
+            // mov x2, x0; br x2; (next function) ret
+            "a function after an indirect tail call",
+            Sweep::Aarch64,
+            words(&[0xaa00_03e2, 0xd61f_0040, 0xd65f_03c0]),
+            vec![8],
+        ),
+        (
+            // ret; (0x4, reached only by the cbz below) mov x0, #0; cbz x0, -4
+            "code a later cbz targets continues the function",
+            Sweep::Aarch64,
+            words(&[0xd65f_03c0, 0xd280_0000, 0xb4ff_ffe0]),
+            vec![],
+        ),
+    ] {
+        let starts = match sweep {
+            Sweep::X86(bits) => x86::function_starts(&code, 0, bits),
+            Sweep::Aarch64 => aarch64::function_starts(&code, 0, &Default::default()),
+        };
+        assert_eq!(starts, expected, "{name}");
+    }
 }
 
 #[test]

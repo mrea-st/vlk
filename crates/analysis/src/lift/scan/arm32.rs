@@ -961,137 +961,143 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_that_decodes_as_a_call_starts_no_function() {
-        // ldr r0, [pc, #0]; bx lr; then the loaded word, which reads as bl.
-        let mut sweep = thumb(&[0x4800, 0x4770, 0xf000, 0xfffe]);
-        assert_eq!(sweep.starts(0x1000, 0x1008, 2, true), [0x1001]);
-    }
-
-    fn thumb_starts_of(halfwords: &[u16]) -> Vec<u64> {
-        let end = 0x1000 + halfwords.len() as u64 * 2;
-        thumb(halfwords).starts(0x1000, end, 2, true)
-    }
-
-    #[test]
-    fn a_function_that_only_later_functions_branch_to_starts_one() {
-        // movs; b.n 0x100c | lsrs; bx lr | movs; b.n 0x1004 | bx lr: the
-        // second function follows a branch, and only the third reaches it.
-        let starts = thumb_starts_of(&[0x2001, 0xe003, 0x0943, 0x4770, 0x2002, 0xe7fb, 0x4770]);
-        assert_eq!(starts, [0x1001, 0x1005, 0x1009, 0x100d]);
-    }
-
-    #[test]
-    fn a_loop_test_after_a_branch_stays_in_its_function() {
-        // b.n test; body: adds; b.n out; test: cmp; bne body; out: bx lr
-        let starts = thumb_starts_of(&[0xe001, 0x3001, 0xe001, 0x2900, 0xd1fb, 0x4770]);
-        assert_eq!(starts, [0x1001]);
-    }
-
-    #[test]
-    fn the_cases_of_a_byte_table_branch_start_no_function() {
-        // cmp r0, #3; bhi 0x1012; tbb [pc, r0]; the offsets 2, 4, 2, 5;
-        // then movs; bx lr; movs; bx lr.
-        let code = [
+    fn a_thumb_sweep_starts_functions_past_their_ends_and_not_in_their_data() {
+        let byte_table = [
             0x2803, 0xd806, 0xe8df, 0xf000, 0x0402, 0x0502, 0x2001, 0x4770, 0x2002, 0x4770,
         ];
-        assert_eq!(thumb_starts_of(&code), [0x1001]);
-        // Without the bound the table ends where its first case begins.
-        let mut unbounded = code;
+        let mut unbounded = byte_table;
         unbounded[0] = 0x2903;
-        assert_eq!(thumb_starts_of(&unbounded), [0x1001]);
-    }
-
-    #[test]
-    fn the_cases_of_an_address_table_branch_start_no_function() {
-        // cmp r3, #1; bhi 0x1018; adr r2, 0x100c; ldr.w pc, [r2, r3, lsl #2];
-        // nop; the cases 0x1015 and 0x1019; then movs; bx lr; movs; bx lr.
-        let code = [
-            0x2b01, 0xd809, 0xa201, 0xf852, 0xf023, 0xbf00, 0x1015, 0, 0x1019, 0, 0x2001, 0x4770,
-            0x2002, 0x4770,
+        let rows: &[(&str, &[u16], &[u64])] = &[
+            (
+                // ldr r0, [pc, #0]; bx lr; then the loaded word, which reads as bl.
+                "a literal that decodes as a call",
+                &[0x4800, 0x4770, 0xf000, 0xfffe],
+                &[0x1001],
+            ),
+            (
+                // movs; b.n 0x100c | lsrs; bx lr | movs; b.n 0x1004 | bx lr: the
+                // second function follows a branch, and only the third reaches it.
+                "a function that only later functions branch to",
+                &[0x2001, 0xe003, 0x0943, 0x4770, 0x2002, 0xe7fb, 0x4770],
+                &[0x1001, 0x1005, 0x1009, 0x100d],
+            ),
+            (
+                // b.n test; body: adds; b.n out; test: cmp; bne body; out: bx lr
+                "a loop test after a branch",
+                &[0xe001, 0x3001, 0xe001, 0x2900, 0xd1fb, 0x4770],
+                &[0x1001],
+            ),
+            (
+                // cmp r0, #3; bhi 0x1012; tbb [pc, r0]; the offsets 2, 4, 2, 5;
+                // then movs; bx lr; movs; bx lr.
+                "the cases of a byte table branch",
+                &byte_table,
+                &[0x1001],
+            ),
+            (
+                // The same without the bound: the table ends where its first
+                // case begins.
+                "the cases of an unbounded byte table branch",
+                &unbounded,
+                &[0x1001],
+            ),
+            (
+                // cmp r3, #1; bhi 0x1018; adr r2, 0x100c; ldr.w pc, [r2, r3, lsl #2];
+                // nop; the cases 0x1015 and 0x1019; then movs; bx lr; movs; bx lr.
+                "the cases of an address table branch",
+                &[
+                    0x2b01, 0xd809, 0xa201, 0xf852, 0xf023, 0xbf00, 0x1015, 0, 0x1019, 0, 0x2001,
+                    0x4770, 0x2002, 0x4770,
+                ],
+                &[0x1001],
+            ),
+            (
+                // movs; bx lr; nop.w; movs; bx lr
+                "a wide nop after a return is padding",
+                &[0x2001, 0x4770, 0xf3af, 0x8000, 0x2002, 0x4770],
+                &[0x1001, 0x1009],
+            ),
+            (
+                // str lr, [sp, #-8]!; movs; ldr pc, [sp], #8 | movs; bx lr
+                "a post-indexed load of the pc from the stack returns",
+                &[0xf84d, 0xed08, 0x2001, 0xf85d, 0xfb08, 0x2002, 0x4770],
+                &[0x1001, 0x100b],
+            ),
+            (
+                // ldr r0, [pc, #0]; bx lr; the loaded word, which reads as beq
+                // 0x1008; then movs; bx lr.
+                "data after a return is not read as a branch",
+                &[0x4800, 0x4770, 0xd000, 0, 0x2001, 0x4770],
+                &[0x1001, 0x1009],
+            ),
+            (
+                // push {r4, lr}; cbz r0, 0x1008; movs; pop {r4, pc}; pop.w {r4, lr};
+                // b.w 0x1012; nop | movs; bx lr
+                "a tail call after an early return leaves the stack balanced",
+                &[
+                    0xb510, 0xb108, 0x2001, 0xbd10, 0xe8bd, 0x4010, 0xf000, 0xb801, 0xbf00, 0x2002,
+                    0x4770,
+                ],
+                &[0x1001, 0x1013],
+            ),
+            (
+                // push {r4, lr}; ldr r0, [pc, #4]; b.n 0x100c; nop; the loaded word;
+                // movs; pop {r4, pc}
+                "a jump over a literal pool inside a frame",
+                &[
+                    0xb510, 0x4801, 0xe002, 0xbf00, 0x5678, 0x1234, 0x2001, 0xbd10,
+                ],
+                &[0x1001],
+            ),
+            (
+                // ldr r0, [pc, #4]; bl 0x1000; nop; the loaded word | movs; bx lr
+                "a call that data follows does not return",
+                &[
+                    0x4801, 0xf7ff, 0xfffd, 0xbf00, 0x5678, 0x1234, 0x2002, 0x4770,
+                ],
+                &[0x1001, 0x100d],
+            ),
+            (
+                // adr r1, 0x1008; ldrd r0, r1, [r1]; bx lr; a double whose words
+                // read as bx lr, and movs; bx lr | movs; bx lr
+                "the words an adr and a load through it read are data",
+                &[
+                    0xa101, 0xe9d1, 0x0100, 0x4770, 0x4770, 0x4770, 0x2001, 0x4770, 0x2002, 0x4770,
+                ],
+                &[0x1001, 0x1011],
+            ),
+            (
+                // ldr r0, [pc, #0]; bx lr; the address 0x1008; a table that reads
+                // as bx lr, bx lr, pop {r4, pc}, movs | movs; bx lr | bl 0x1010; bx lr
+                "data that a literal points to",
+                &[
+                    0x4800, 0x4770, 0x1008, 0x0000, 0x4770, 0x4770, 0xbd10, 0x2001, 0x2001, 0x4770,
+                    0xf7ff, 0xfffc, 0x4770,
+                ],
+                &[0x1001, 0x1011, 0x1015],
+            ),
+            (
+                // ldr r0, [pc, #4]; bx lr; movs; adds; the loaded word
+                "code runs into no data",
+                &[0x4801, 0x4770, 0x2101, 0x3101, 0x5678, 0x1234],
+                &[0x1001],
+            ),
         ];
-        assert_eq!(thumb_starts_of(&code), [0x1001]);
+        for (name, halfwords, expected) in rows {
+            let end = 0x1000 + halfwords.len() as u64 * 2;
+            assert_eq!(
+                thumb(halfwords).starts(0x1000, end, 2, true),
+                *expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]
-    fn a_wide_nop_after_a_return_is_padding() {
-        // movs; bx lr; nop.w; movs; bx lr
-        let starts = thumb_starts_of(&[0x2001, 0x4770, 0xf3af, 0x8000, 0x2002, 0x4770]);
-        assert_eq!(starts, [0x1001, 0x1009]);
-    }
-
-    #[test]
-    fn a_post_indexed_load_of_the_pc_from_the_stack_returns() {
-        // str lr, [sp, #-8]!; movs; ldr pc, [sp], #8 | movs; bx lr
-        let starts = thumb_starts_of(&[0xf84d, 0xed08, 0x2001, 0xf85d, 0xfb08, 0x2002, 0x4770]);
-        assert_eq!(starts, [0x1001, 0x100b]);
+    fn an_arm_post_indexed_load_of_the_pc_from_the_stack_returns() {
         // ldr pc, [sp], #8 | mov r0, #2; bx lr
         let mut sweep = arm(&[0xe49d_f008, 0xe3a0_0002, 0xe12f_ff1e]);
         assert_eq!(sweep.starts(0x1000, 0x100c, 4, false), [0x1000, 0x1004]);
-    }
-
-    #[test]
-    fn data_after_a_return_is_not_read_as_a_branch() {
-        // ldr r0, [pc, #0]; bx lr; the loaded word, which reads as beq 0x1008;
-        // then movs; bx lr.
-        let starts = thumb_starts_of(&[0x4800, 0x4770, 0xd000, 0, 0x2001, 0x4770]);
-        assert_eq!(starts, [0x1001, 0x1009]);
-    }
-
-    #[test]
-    fn a_tail_call_after_an_early_return_leaves_the_stack_balanced() {
-        // push {r4, lr}; cbz r0, 0x1008; movs; pop {r4, pc}; pop.w {r4, lr};
-        // b.w 0x1012; nop | movs; bx lr
-        let code = [
-            0xb510, 0xb108, 0x2001, 0xbd10, 0xe8bd, 0x4010, 0xf000, 0xb801, 0xbf00, 0x2002, 0x4770,
-        ];
-        assert_eq!(thumb_starts_of(&code), [0x1001, 0x1013]);
-    }
-
-    #[test]
-    fn a_jump_over_a_literal_pool_inside_a_frame_stays_in_its_function() {
-        // push {r4, lr}; ldr r0, [pc, #4]; b.n 0x100c; nop; the loaded word;
-        // movs; pop {r4, pc}
-        let code = [
-            0xb510, 0x4801, 0xe002, 0xbf00, 0x5678, 0x1234, 0x2001, 0xbd10,
-        ];
-        assert_eq!(thumb_starts_of(&code), [0x1001]);
-    }
-
-    #[test]
-    fn a_call_that_data_follows_does_not_return() {
-        // ldr r0, [pc, #4]; bl 0x1000; nop; the loaded word | movs; bx lr
-        let code = [
-            0x4801, 0xf7ff, 0xfffd, 0xbf00, 0x5678, 0x1234, 0x2002, 0x4770,
-        ];
-        assert_eq!(thumb_starts_of(&code), [0x1001, 0x100d]);
-    }
-
-    #[test]
-    fn the_words_an_adr_and_a_load_through_it_read_are_data() {
-        // adr r1, 0x1008; ldrd r0, r1, [r1]; bx lr; a double whose words read
-        // as bx lr, and movs; bx lr | movs; bx lr
-        let code = [
-            0xa101, 0xe9d1, 0x0100, 0x4770, 0x4770, 0x4770, 0x2001, 0x4770, 0x2002, 0x4770,
-        ];
-        assert_eq!(thumb_starts_of(&code), [0x1001, 0x1011]);
-    }
-
-    #[test]
-    fn data_that_a_literal_points_to_starts_no_function() {
-        // ldr r0, [pc, #0]; bx lr; the address 0x1008; a table that reads as
-        // bx lr, bx lr, pop {r4, pc}, movs | movs; bx lr | bl 0x1010; bx lr
-        let code = [
-            0x4800, 0x4770, 0x1008, 0x0000, 0x4770, 0x4770, 0xbd10, 0x2001, 0x2001, 0x4770, 0xf7ff,
-            0xfffc, 0x4770,
-        ];
-        assert_eq!(thumb_starts_of(&code), [0x1001, 0x1011, 0x1015]);
-    }
-
-    #[test]
-    fn code_runs_into_no_data() {
-        // ldr r0, [pc, #4]; bx lr; movs; adds; the loaded word
-        let code = [0x4801, 0x4770, 0x2101, 0x3101, 0x5678, 0x1234];
-        assert_eq!(thumb_starts_of(&code), [0x1001]);
     }
 
     #[test]
