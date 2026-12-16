@@ -111,17 +111,7 @@ fn dce_unchecked(ir: &mut FunctionIr) {
             } if dest.width == 64 && *index == dest.index)
         });
     }
-    let reads: Vec<rustc_hash::FxHashSet<u16>> = ir
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .stmts
-                .iter()
-                .flat_map(vlk_ir::ir::visit::statement_reads)
-                .collect()
-        })
-        .collect();
+    let reads = vlk_ir::ir::def_use::Reads::new(&ir.blocks);
     // A block inside a cycle reads its own live-outs again on the next
     // iteration, so its own reads are live at its boundary too.
     let cyclic = cyclic_blocks(ir);
@@ -130,22 +120,16 @@ fn dce_unchecked(ir: &mut FunctionIr) {
     let live_in = live_in(ir);
     let live_out = live_outs(ir, &live_in);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let mut readers: rustc_hash::FxHashMap<u16, usize> = Default::default();
-    for register in reads.iter().flatten() {
-        *readers.entry(*register).or_default() += 1;
-    }
     for (index, block) in ir.blocks.iter_mut().enumerate() {
         if opaque(block) {
             continue;
         }
-        let own = &reads[index];
         let own_live = cyclic.contains(&index);
         let live = &live_out[index];
         let outer = |register: u16| {
-            let read_here = own.contains(&register);
-            (own_live && read_here)
+            (own_live && reads.in_block(index, register) > 0)
                 || live.contains(&register)
-                || readers.get(&register).copied().unwrap_or(0) > usize::from(read_here)
+                || reads.elsewhere(index, register)
         };
         // A removed statement can strand the one feeding it, so sweep until
         // nothing changes.

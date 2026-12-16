@@ -11,6 +11,7 @@ pub use registers::{
 };
 
 pub mod cfg;
+pub mod def_use;
 pub mod memory;
 pub mod semantics;
 pub mod visit;
