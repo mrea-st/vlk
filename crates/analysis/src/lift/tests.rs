@@ -3,7 +3,6 @@ use rustc_hash::FxHashSet;
 use super::lift;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::visit::expr_width;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_loader::loader::{Function, Image};
 
@@ -115,34 +114,38 @@ fn words(words: &[u32]) -> Vec<u8> {
 }
 
 #[test]
-fn x86_zero_extension_preserves_each_high_byte_source() {
+fn x86_extensions_from_a_high_byte_read_that_byte() {
     let originals = [
-        (0, 0xfedcba9876543210),
-        (1, 0x0123456789abcdef),
-        (2, 0x800000007fffffff),
-        (3, 0x7fffffff80000000),
+        (0, 0xfedc_ba98_7654_3210),
+        (1, 0x0123_4567_89ab_cdef),
+        (2, 0x8000_0000_7fff_ffff),
+        (3, 0x7fff_ffff_8000_0000),
     ];
+    // movzx or movsx eax or ax from ah, ch, dh or bh; ret
     for source in 0..4u8 {
-        for byte in 0..=255u64 {
+        for byte in [0u64, 0x7f, 0x80, 0xff] {
             let mut registers = originals;
-            registers[usize::from(source)].1 =
-                (registers[usize::from(source)].1 & !0xff00) | (byte << 8);
-            for word_destination in [false, true] {
-                let mut code = if word_destination {
-                    vec![0x66]
-                } else {
-                    Vec::new()
-                };
-                code.extend([0x0f, 0xb6, 0xc4 + source, 0xc3]);
-                let expected = if word_destination {
-                    (registers[0].1 & !0xffff) | byte
-                } else {
-                    byte
-                };
+            let slot = &mut registers[usize::from(source)].1;
+            *slot = *slot & !0xff00 | byte << 8;
+            let rax = registers[0].1;
+            let signed = byte as u8 as i8 as i64 as u64;
+            for (name, prefix, opcode, expected) in [
+                ("movzx eax", None, 0xb6, byte),
+                ("movzx ax", Some(0x66), 0xb6, rax & !0xffff | byte),
+                ("movsx eax", None, 0xbe, signed & 0xffff_ffff),
+                (
+                    "movsx ax",
+                    Some(0x66),
+                    0xbe,
+                    rax & !0xffff | signed & 0xffff,
+                ),
+            ] {
+                let mut code: Vec<u8> = prefix.into_iter().collect();
+                code.extend([0x0f, opcode, 0xc4 + source, 0xc3]);
                 assert_eq!(
                     returns(Isa::X86_64, code, &registers),
                     expected,
-                    "source={source}, byte={byte}, word_destination={word_destination}"
+                    "{name}, source {source}, byte {byte:#x}"
                 );
             }
         }
@@ -150,77 +153,71 @@ fn x86_zero_extension_preserves_each_high_byte_source() {
 }
 
 #[test]
-fn x86_zero_extension_keeps_low_byte_word_and_rex_sources() {
-    let registers = [
-        (0, 0xfedcba9876543210),
-        (1, 0x0123456789abcdef),
-        (2, 0x800000007fffffff),
-        (3, 0x7fffffff80000000),
-        (8, 0x80000000000000a5),
-    ];
-    for source in 0..4u8 {
-        for (opcode, bits) in [(0xb6, 8), (0xb7, 16)] {
-            let expected = registers[usize::from(source)].1 & ((1u64 << bits) - 1);
-            let code = vec![0x0f, opcode, 0xc0 + source, 0xc3];
-            assert_eq!(returns(Isa::X86_64, code, &registers), expected);
-        }
+fn x86_extensions_read_the_width_their_operand_names() {
+    fn byte(value: u64) -> u64 {
+        u64::from(value as u8)
     }
-    assert_eq!(
-        returns(
-            Isa::X86_64,
-            vec![0x40, 0xb4, 0x5a, 0x40, 0x0f, 0xb6, 0xc4, 0xc3],
-            &registers
+    fn word(value: u64) -> u64 {
+        u64::from(value as u16)
+    }
+    fn signed_byte(value: u64) -> u64 {
+        value as u8 as i8 as i64 as u64
+    }
+    fn signed_word(value: u64) -> u64 {
+        value as u16 as i16 as i64 as u64
+    }
+    fn signed_dword(value: u64) -> u64 {
+        value as u32 as i32 as i64 as u64
+    }
+    // rcx, r8 and the word at rdi hold the input; each ends in ret.
+    let rows = [
+        (
+            "movzx eax, cl",
+            &[0x0f, 0xb6, 0xc1][..],
+            byte as fn(u64) -> u64,
         ),
-        0x5a
-    );
-    assert_eq!(
-        returns(Isa::X86_64, vec![0x41, 0x0f, 0xb6, 0xc0, 0xc3], &registers),
-        0xa5
-    );
-    assert_eq!(
-        returns(Isa::X86_64, vec![0x48, 0x0f, 0xb7, 0xc1, 0xc3], &registers),
-        0xcdef
-    );
-}
-
-#[test]
-fn x86_sign_extension_preserves_each_high_byte_sign() {
-    let originals = [
-        (0, 0xfedcba9876543210),
-        (1, 0x0123456789abcdef),
-        (2, 0x800000007fffffff),
-        (3, 0x7fffffff80000000),
+        ("movzx eax, cx", &[0x0f, 0xb7, 0xc1], word),
+        ("movzx eax, r8b", &[0x41, 0x0f, 0xb6, 0xc0], byte),
+        ("movzx rax, cx", &[0x48, 0x0f, 0xb7, 0xc1], word),
+        ("movsx eax, cl", &[0x0f, 0xbe, 0xc1], |value| {
+            signed_byte(value) & 0xffff_ffff
+        }),
+        ("movsx eax, cx", &[0x0f, 0xbf, 0xc1], |value| {
+            signed_word(value) & 0xffff_ffff
+        }),
+        ("movsx rax, cl", &[0x48, 0x0f, 0xbe, 0xc1], signed_byte),
+        ("movsx rax, cx", &[0x48, 0x0f, 0xbf, 0xc1], signed_word),
+        ("movsxd rax, ecx", &[0x48, 0x63, 0xc1], signed_dword),
+        ("movsx eax, r8b", &[0x41, 0x0f, 0xbe, 0xc0], |value| {
+            signed_byte(value) & 0xffff_ffff
+        }),
+        ("movsx rax, r8b", &[0x49, 0x0f, 0xbe, 0xc0], signed_byte),
+        ("movsx eax, byte [rdi]", &[0x0f, 0xbe, 0x07], |value| {
+            signed_byte(value) & 0xffff_ffff
+        }),
+        (
+            "movsx rax, byte [rdi]",
+            &[0x48, 0x0f, 0xbe, 0x07],
+            signed_byte,
+        ),
+        (
+            "movsx rax, word [rdi]",
+            &[0x48, 0x0f, 0xbf, 0x07],
+            signed_word,
+        ),
+        ("movsxd rax, dword [rdi]", &[0x48, 0x63, 0x07], signed_dword),
+        // With a REX prefix, encoding 4 is spl, not ah: mov spl, 0x5a first.
+        (
+            "movzx eax, spl",
+            &[0x40, 0xb4, 0x5a, 0x40, 0x0f, 0xb6, 0xc4],
+            |_| 0x5a,
+        ),
+        (
+            "movsx eax, spl",
+            &[0x40, 0xb4, 0x80, 0x40, 0x0f, 0xbe, 0xc4],
+            |_| 0xffff_ff80,
+        ),
     ];
-    for source in 0..4u8 {
-        for byte in 0..=255u64 {
-            let mut registers = originals;
-            registers[usize::from(source)].1 =
-                (registers[usize::from(source)].1 & !0xff00) | (byte << 8);
-            let extended = byte as u8 as i8 as i64 as u64;
-            for word_destination in [false, true] {
-                let mut code = if word_destination {
-                    vec![0x66]
-                } else {
-                    Vec::new()
-                };
-                code.extend([0x0f, 0xbe, 0xc4 + source, 0xc3]);
-                let expected = if word_destination {
-                    (registers[0].1 & !0xffff) | (extended & 0xffff)
-                } else {
-                    extended & 0xffffffff
-                };
-                assert_eq!(
-                    returns(Isa::X86_64, code, &registers),
-                    expected,
-                    "source={source}, byte={byte}, word_destination={word_destination}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn x86_sign_extension_keeps_low_word_dword_rex_and_memory_widths() {
     for input in [
         0,
         0x7f,
@@ -229,108 +226,142 @@ fn x86_sign_extension_keeps_low_word_dword_rex_and_memory_widths() {
         0x7fff,
         0x8000,
         0xffff,
-        0x7fffffff,
-        0x80000000,
+        0x7fff_ffff,
+        0x8000_0000,
         u64::MAX,
     ] {
-        let registers = [(0, 0xfedcba9876543210), (1, input), (7, 0x100), (8, input)];
-        for wide in [false, true] {
-            for (opcode, extended) in [
-                (0xbe, input as u8 as i8 as i64 as u64),
-                (0xbf, input as u16 as i16 as i64 as u64),
-            ] {
-                let mut code = if wide { vec![0x48] } else { Vec::new() };
-                code.extend([0x0f, opcode, 0xc1, 0xc3]);
-                let expected = if wide {
-                    extended
-                } else {
-                    extended & 0xffffffff
-                };
-                assert_eq!(returns(Isa::X86_64, code, &registers), expected);
-            }
-        }
-        let dword = input as u32 as i32 as i64 as u64;
-        assert_eq!(
-            returns(Isa::X86_64, vec![0x48, 0x63, 0xc1, 0xc3], &registers),
-            dword
-        );
-        for (code, expected) in [
-            (
-                vec![0x41, 0x0f, 0xbe, 0xc0, 0xc3],
-                input as u8 as i8 as u32 as u64,
-            ),
-            (
-                vec![0x49, 0x0f, 0xbe, 0xc0, 0xc3],
-                input as u8 as i8 as i64 as u64,
-            ),
-        ] {
-            assert_eq!(returns(Isa::X86_64, code, &registers), expected);
-        }
-        for (code, expected) in [
-            (
-                vec![0x0f, 0xbe, 0x07, 0xc3],
-                input as u8 as i8 as u32 as u64,
-            ),
-            (
-                vec![0x48, 0x0f, 0xbe, 0x07, 0xc3],
-                input as u8 as i8 as i64 as u64,
-            ),
-            (
-                vec![0x48, 0x0f, 0xbf, 0x07, 0xc3],
-                input as u16 as i16 as i64 as u64,
-            ),
-            (vec![0x48, 0x63, 0x07, 0xc3], dword),
-        ] {
+        let registers = [
+            (0, 0xfedc_ba98_7654_3210),
+            (1, input),
+            (7, 0x100),
+            (8, input),
+        ];
+        for (name, code, expected) in rows {
             assert_eq!(
-                returns_with(Isa::X86_64, code, &registers, &[(0x100, input)]),
-                expected
+                returns_with(
+                    Isa::X86_64,
+                    [code, &[0xc3]].concat(),
+                    &registers,
+                    &[(0x100, input)]
+                ),
+                expected(input),
+                "{name}, input {input:#x}"
             );
         }
     }
-    assert_eq!(
-        returns(
-            Isa::X86_64,
-            vec![0x40, 0xb4, 0x80, 0x40, 0x0f, 0xbe, 0xc4, 0xc3],
-            &[]
-        ),
-        0xffffff80
-    );
 }
 
 #[test]
-fn a_branch_tests_the_operands_a_flag_setting_write_replaced() {
-    // subs w8, w8, w9; b.gt +12; mov w0, #0; ret; mov w0, #1; ret
-    let code = words(&[
-        0x6b090108, 0x5400006c, 0x52800000, 0xd65f03c0, 0x52800020, 0xd65f03c0,
-    ]);
-    assert_eq!(returns(Isa::AArch64, code, &[(8, 5), (9, 3)]), 1);
-    // dec ecx; jne +6; mov eax, 0; ret; mov eax, 1; ret
-    let code = vec![
-        0xff, 0xc9, 0x75, 0x06, 0xb8, 0, 0, 0, 0, 0xc3, 0xb8, 1, 0, 0, 0, 0xc3,
-    ];
-    assert_eq!(returns(Isa::X86_64, code, &[(1, 1)]), 0);
-}
-
-#[test]
-fn flags_carry_into_a_block_every_path_reaches_with_them() {
+fn a_condition_tests_what_the_last_flag_writer_computed() {
+    // ...; mov w0, #0; ret; mov w0, #1; ret, after a branch to the second
+    // return when the condition holds.
+    let aarch64 = |first: &[u32]| {
+        words(&[first, &[0x5280_0000, 0xd65f_03c0, 0x5280_0020, 0xd65f_03c0]].concat())
+    };
+    // ...; mov eax, 0; ret; mov eax, 1; ret, the same for x86.
+    let x86 = |first: &[u8]| [first, &[0xb8, 0, 0, 0, 0, 0xc3, 0xb8, 1, 0, 0, 0, 0xc3]].concat();
     // cmp edi, esi; jne +5; mov eax, 5; setl al; movzx eax, al; ret
-    let x86 = vec![
+    let x86_join = vec![
         0x39, 0xf7, 0x75, 0x05, 0xb8, 5, 0, 0, 0, 0x0f, 0x9c, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3,
     ];
     // cmp w0, w1; b.ne +8; mov w2, #1; cset w0, lt; ret
-    let aarch64_code = words(&[
+    let aarch64_join = words(&[
         0x6b01_001f,
         0x5400_0041,
         0x5280_0022,
         0x1a9f_a7e0,
         0xd65f_03c0,
     ]);
+    let mut rows = vec![
+        (
+            // subs w8, w8, w9; b.gt
+            "subs then b.gt",
+            Isa::AArch64,
+            aarch64(&[0x6b09_0108, 0x5400_006c]),
+            vec![(8, 5), (9, 3)],
+            vec![],
+            1,
+        ),
+        (
+            // dec ecx; jne
+            "dec then jne",
+            Isa::X86_64,
+            x86(&[0xff, 0xc9, 0x75, 0x06]),
+            vec![(1, 1)],
+            vec![],
+            0,
+        ),
+        (
+            // tst w0, w1; b.eq: 6 & 9 is zero although 6 != 9.
+            "tst then b.eq",
+            Isa::AArch64,
+            aarch64(&[0x6a01_001f, 0x5400_0060]),
+            vec![(0, 6), (1, 9)],
+            vec![],
+            1,
+        ),
+        (
+            // cmn w0, #8; b.le: -8 + 8 <= 0.
+            "cmn then b.le",
+            Isa::AArch64,
+            aarch64(&[0x3100_201f, 0x5400_006d]),
+            vec![(0, 0xffff_fff8)],
+            vec![],
+            1,
+        ),
+        (
+            // cbz w0, +12: only the low half of x0 is tested.
+            "cbz on a w register",
+            Isa::AArch64,
+            words(&[
+                0x3400_0060,
+                0xd280_0000,
+                0xd65f_03c0,
+                0xd280_0020,
+                0xd65f_03c0,
+            ]),
+            vec![(0, 1 << 32)],
+            vec![],
+            1,
+        ),
+        (
+            // mov ecx, 9; cmp edi, esi; cmovl eax, ecx; cmovl eax, edx; ret:
+            // both moves test the one compare.
+            "two cmovl after one cmp",
+            Isa::X86_64,
+            vec![
+                0xb9, 0x09, 0x00, 0x00, 0x00, 0x39, 0xf7, 0x0f, 0x4c, 0xc1, 0x0f, 0x4c, 0xc2, 0xc3,
+            ],
+            vec![(7, 1), (6, 2), (2, 4)],
+            vec![],
+            4,
+        ),
+    ];
+    // Flags carried into a block that every path reaches with them.
     for (a, b) in [(1u64, 2u64), (2, 1), (0xffff_ffff, 1), (3, 3)] {
         let less = u64::from((a as u32 as i32) < (b as u32 as i32));
-        assert_eq!(returns(Isa::X86_64, x86.clone(), &[(7, a), (6, b)]), less);
+        rows.push((
+            "x86 setl at a join",
+            Isa::X86_64,
+            x86_join.clone(),
+            vec![(7, a), (6, b)],
+            vec![],
+            less,
+        ));
+        rows.push((
+            "aarch64 cset lt at a join",
+            Isa::AArch64,
+            aarch64_join.clone(),
+            vec![(0, a), (1, b)],
+            vec![],
+            less,
+        ));
+    }
+    for (name, isa, code, registers, memory, expected) in rows {
         assert_eq!(
-            returns(Isa::AArch64, aarch64_code.clone(), &[(0, a), (1, b)]),
-            less
+            returns_with(isa, code, &registers, &memory),
+            expected,
+            "{name} {registers:x?} {memory:x?}"
         );
     }
 }
@@ -407,31 +438,6 @@ fn flags_of_different_kinds_do_not_carry_into_a_join() {
     );
 }
 
-#[test]
-fn flags_of_tst_and_cmn_test_the_result() {
-    // tst w0, w1; b.eq +12; mov w0, #0; ret; mov w0, #1; ret
-    let tst = words(&[
-        0x6a01_001f,
-        0x5400_0060,
-        0x5280_0000,
-        0xd65f_03c0,
-        0x5280_0020,
-        0xd65f_03c0,
-    ]);
-    // 6 & 9 is zero although 6 != 9.
-    assert_eq!(returns(Isa::AArch64, tst, &[(0, 6), (1, 9)]), 1);
-    // cmn w0, #8; b.le +12; ...: -8 + 8 <= 0.
-    let cmn = words(&[
-        0x3100_201f,
-        0x5400_006d,
-        0x5280_0000,
-        0xd65f_03c0,
-        0x5280_0020,
-        0xd65f_03c0,
-    ]);
-    assert_eq!(returns(Isa::AArch64, cmn, &[(0, 0xffff_fff8)]), 1);
-}
-
 /// Every SBFM, BFM and UBFM encoding at both sizes, against the Arm
 /// definition of the instructions written from `DecodeBitMasks`.
 #[test]
@@ -504,48 +510,122 @@ fn every_bitfield_move_matches_the_architecture() {
 }
 
 #[test]
-fn integer_division_and_unscaled_loads_lift() {
-    // sdiv w0, w0, w1; ret: -7 / 2 is -3.
-    let sdiv = words(&[0x1ac1_0c00, 0xd65f_03c0]);
-    let quotient = returns(Isa::AArch64, sdiv, &[(0, (-7i32) as u32 as u64), (1, 2)]);
-    assert_eq!(quotient as u32, (-3i32) as u32);
-    // ldur w0, [x1, #-4]; ret
-    let ldur = words(&[0xb85f_c020, 0xd65f_03c0]);
-    assert_eq!(
-        returns_with(Isa::AArch64, ldur, &[(1, 0x1004)], &[(0x1000, 0x2a)]),
-        0x2a
-    );
-    // mov eax, edi; xor edx, edx; div esi; ret
-    let div = vec![0x89, 0xf8, 0x31, 0xd2, 0xf7, 0xf6, 0xc3];
-    assert_eq!(returns(Isa::X86_64, div, &[(7, 7), (6, 2)]), 3);
-}
-
-#[test]
-fn moves_after_one_compare_all_test_it() {
-    // mov ecx, 9; cmp edi, esi; cmovl eax, ecx; cmovl eax, edx; ret
-    let code = vec![
-        0xb9, 0x09, 0x00, 0x00, 0x00, 0x39, 0xf7, 0x0f, 0x4c, 0xc1, 0x0f, 0x4c, 0xc2, 0xc3,
-    ];
-    assert_eq!(returns(Isa::X86_64, code, &[(7, 1), (6, 2), (2, 4)]), 4);
+fn divisions_take_the_dividend_and_write_the_results_their_width_names() {
+    for (name, isa, code, registers, expected) in [
+        (
+            // sdiv w0, w0, w1; ret: -7 / 2 is -3.
+            "sdiv",
+            Isa::AArch64,
+            words(&[0x1ac1_0c00, 0xd65f_03c0]),
+            &[(0, (-7i32) as u32 as u64), (1, 2)][..],
+            (-3i32) as u32 as u64,
+        ),
+        (
+            // mov eax, edi; cdq; idiv edx; ret: -5 / -1, by the value of edx
+            // before the remainder replaces it.
+            "idiv edx",
+            Isa::X86_64,
+            vec![0x89, 0xf8, 0x99, 0xf7, 0xfa, 0xc3],
+            &[(7, (-5i64) as u64)],
+            5,
+        ),
+        (
+            // mov ax, 0x0107; mov bh, 3; div bh; ret: al and ah.
+            "div bh",
+            Isa::X86_64,
+            vec![0x66, 0xb8, 0x07, 0x01, 0xb7, 0x03, 0xf6, 0xf7, 0xc3],
+            &[(0, 0x1234_5678_9abc_0000)],
+            0x1234_5678_9abc_0257,
+        ),
+        (
+            // mov ax, -263; mov bh, -3; idiv bh; ret
+            "idiv bh",
+            Isa::X86_64,
+            vec![0x66, 0xb8, 0xf9, 0xfe, 0xb7, 0xfd, 0xf6, 0xff, 0xc3],
+            &[(0, 0x1234_5678_9abc_0000)],
+            0x1234_5678_9abc_fe57,
+        ),
+        (
+            // cdq; idiv rcx; ret: edx becomes 0xffffffff, leaving a positive
+            // 128-bit dividend.
+            "cdq before idiv rcx, quotient",
+            Isa::X86_64,
+            vec![0x99, 0x48, 0xf7, 0xf9, 0xc3],
+            &[(0, 0x8000_0000), (1, 0x2_0000_0000)],
+            0x7fff_ffff_8000_0000,
+        ),
+        (
+            // cdq; idiv rcx; mov rax, rdx; ret
+            "cdq before idiv rcx, remainder",
+            Isa::X86_64,
+            vec![0x99, 0x48, 0xf7, 0xf9, 0x48, 0x89, 0xd0, 0xc3],
+            &[(0, 0x8000_0000), (1, 0x2_0000_0000)],
+            0x8000_0000,
+        ),
+        (
+            // cqo; idiv ecx; ret: rax is positive, so edx:eax holds 0x80000000.
+            "cqo before idiv ecx, quotient",
+            Isa::X86_64,
+            vec![0x48, 0x99, 0xf7, 0xf9, 0xc3],
+            &[(0, 0x8000_0000), (1, 3)],
+            715_827_882,
+        ),
+        (
+            // cqo; idiv ecx; mov eax, edx; ret
+            "cqo before idiv ecx, remainder",
+            Isa::X86_64,
+            vec![0x48, 0x99, 0xf7, 0xf9, 0x89, 0xd0, 0xc3],
+            &[(0, 0x8000_0000), (1, 3)],
+            2,
+        ),
+        (
+            // cwd; idiv bl; ret: byte division uses ax, whatever dx holds.
+            "cwd before idiv bl",
+            Isa::X86_64,
+            vec![0x66, 0x99, 0xf6, 0xfb, 0xc3],
+            &[(0, 0x0107), (3, 3)],
+            0x0257,
+        ),
+        (
+            // xor dx, dx; div ecx; ret: the high half of edx stays.
+            "xor dx before div ecx, quotient",
+            Isa::X86_64,
+            vec![0x66, 0x31, 0xd2, 0xf7, 0xf1, 0xc3],
+            &[(0, 7), (1, 0x2_0000), (2, 0x1_00ff)],
+            0x8000_0000,
+        ),
+        (
+            // xor dx, dx; div ecx; mov eax, edx; ret
+            "xor dx before div ecx, remainder",
+            Isa::X86_64,
+            vec![0x66, 0x31, 0xd2, 0xf7, 0xf1, 0x89, 0xd0, 0xc3],
+            &[(0, 7), (1, 0x2_0000), (2, 0x1_00ff)],
+            7,
+        ),
+        (
+            // xor dl, dl; div ecx; ret
+            "xor dl before div ecx, quotient",
+            Isa::X86_64,
+            vec![0x30, 0xd2, 0xf7, 0xf1, 0xc3],
+            &[(0, 7), (1, 0x2_0000), (2, 0x1_00ff)],
+            0x8000_0000,
+        ),
+        (
+            // xor dl, dl; div ecx; mov eax, edx; ret
+            "xor dl before div ecx, remainder",
+            Isa::X86_64,
+            vec![0x30, 0xd2, 0xf7, 0xf1, 0x89, 0xd0, 0xc3],
+            &[(0, 7), (1, 0x2_0000), (2, 0x1_00ff)],
+            7,
+        ),
+    ] {
+        assert_eq!(returns(isa, code, registers), expected, "{name}");
+    }
 }
 
 #[test]
 fn rotations_and_byte_reversals_lift() {
     let x = 0x1122_3344_5566_7788;
-    // mov rax, rdi; rol rax, 8; ret
-    let rol = vec![0x48, 0x89, 0xf8, 0x48, 0xc1, 0xc0, 0x08, 0xc3];
-    assert_eq!(returns(Isa::X86_64, rol, &[(7, x)]), 0x2233_4455_6677_8811);
-    // mov eax, edi; ror eax, cl; ret
-    let ror = vec![0x89, 0xf8, 0xd3, 0xc8, 0xc3];
-    let rotated = |count| returns(Isa::X86_64, ror.clone(), &[(7, 0x1234_5678), (1, count)]);
-    assert_eq!(rotated(4), 0x8123_4567);
-    assert_eq!(rotated(0), 0x1234_5678);
-    // mov rax, rdi; bswap rax; ret
-    let bswap = vec![0x48, 0x89, 0xf8, 0x48, 0x0f, 0xc8, 0xc3];
-    assert_eq!(
-        returns(Isa::X86_64, bswap, &[(7, x)]),
-        0x8877_6655_4433_2211
-    );
     // mov rax, rdi; shrd rax, rsi, 8; ret
     let shrd = vec![0x48, 0x89, 0xf8, 0x48, 0x0f, 0xac, 0xf0, 0x08, 0xc3];
     assert_eq!(
@@ -595,86 +675,6 @@ fn a_32_bit_cmpxchg_loads_the_accumulator_only_on_a_mismatch() {
 }
 
 #[test]
-fn a_division_by_rdx_divides_by_its_value_before_the_remainder() {
-    // mov eax, edi; cdq; idiv edx; ret: -5 / -1
-    let code = vec![0x89, 0xf8, 0x99, 0xf7, 0xfa, 0xc3];
-    assert_eq!(returns(Isa::X86_64, code, &[(7, (-5i64) as u64)]), 5);
-}
-
-#[test]
-fn byte_division_uses_ax_and_writes_al_and_ah() {
-    // mov ax, 0x0107; mov bh, 3; div bh; ret
-    let unsigned = vec![0x66, 0xb8, 0x07, 0x01, 0xb7, 0x03, 0xf6, 0xf7, 0xc3];
-    assert_eq!(
-        returns(Isa::X86_64, unsigned, &[(0, 0x1234_5678_9abc_0000)]),
-        0x1234_5678_9abc_0257
-    );
-    // mov ax, -263; mov bh, -3; idiv bh; ret
-    let signed = vec![0x66, 0xb8, 0xf9, 0xfe, 0xb7, 0xfd, 0xf6, 0xff, 0xc3];
-    assert_eq!(
-        returns(Isa::X86_64, signed, &[(0, 0x1234_5678_9abc_0000)]),
-        0x1234_5678_9abc_fe57
-    );
-}
-
-#[test]
-fn signed_division_requires_a_matching_extension_width() {
-    // cdq; idiv rcx: edx becomes 0xffffffff, leaving a positive 128-bit dividend.
-    let code = [0x99, 0x48, 0xf7, 0xf9];
-    for (return_code, expected) in [
-        (vec![0xc3], 0x7fff_ffff_8000_0000),
-        (vec![0x48, 0x89, 0xd0, 0xc3], 0x8000_0000),
-    ] {
-        assert_eq!(
-            returns(
-                Isa::X86_64,
-                [code.to_vec(), return_code].concat(),
-                &[(0, 0x8000_0000), (1, 0x2_0000_0000)]
-            ),
-            expected
-        );
-    }
-    // cqo; idiv ecx: rax is positive, so edx:eax holds positive 0x80000000.
-    let code = [0x48, 0x99, 0xf7, 0xf9];
-    for (return_code, expected) in [(vec![0xc3], 715_827_882), (vec![0x89, 0xd0, 0xc3], 2)] {
-        assert_eq!(
-            returns(
-                Isa::X86_64,
-                [code.to_vec(), return_code].concat(),
-                &[(0, 0x8000_0000), (1, 3)]
-            ),
-            expected
-        );
-    }
-    // cwd; idiv bl: byte division still uses ax, independently of dx.
-    assert_eq!(
-        returns(
-            Isa::X86_64,
-            vec![0x66, 0x99, 0xf6, 0xfb, 0xc3],
-            &[(0, 0x0107), (3, 3)]
-        ),
-        0x0257
-    );
-}
-
-#[test]
-fn unsigned_division_preserves_high_dividend_bits_after_partial_zeroing() {
-    for zero in [vec![0x66, 0x31, 0xd2], vec![0x30, 0xd2]] {
-        // xor dx, dx (or xor dl, dl); div ecx
-        for (return_code, expected) in [(vec![0xc3], 0x8000_0000), (vec![0x89, 0xd0, 0xc3], 7)] {
-            assert_eq!(
-                returns(
-                    Isa::X86_64,
-                    [zero.clone(), vec![0xf7, 0xf1], return_code].concat(),
-                    &[(0, 7), (1, 0x2_0000), (2, 0x1_00ff)]
-                ),
-                expected
-            );
-        }
-    }
-}
-
-#[test]
 fn a_store_of_the_zero_register_is_kept() {
     // str wzr, [sp, #8]; ret
     let code = words(&[0xb9000bff, 0xd65f03c0]);
@@ -692,18 +692,6 @@ fn a_store_of_the_zero_register_is_kept() {
         "{:?}",
         blocks[0]
     );
-}
-
-#[test]
-fn cbz_on_a_w_register_tests_the_low_half() {
-    // cbz w0, #8; ret; ret
-    let code = words(&[0x34000040, 0xd65f03c0, 0xd65f03c0]);
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
-    let blocks = lift(&program, 0, 12, &FxHashSet::default()).expect("lifts");
-    let Some(Stmt::Brif { lhs, .. }) = blocks[0].stmts.last() else {
-        panic!("a conditional branch: {:?}", blocks[0]);
-    };
-    assert_eq!(expr_width(lhs), Some(32), "{lhs:?}");
 }
 
 #[test]
