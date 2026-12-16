@@ -550,6 +550,4 @@ fn callee_names(
 }
 
 #[cfg(test)]
-mod diagnostics;
-#[cfg(test)]
 mod tests;

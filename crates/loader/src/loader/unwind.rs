@@ -230,19 +230,6 @@ pub(crate) fn exception_regions(image: &Image) -> Vec<Region> {
 }
 
 #[cfg(test)]
-mod probe {
-    #[test]
-    #[ignore]
-    fn dump_frames() {
-        let path = std::env::var("VLK_FIXTURE").expect("set VLK_FIXTURE");
-        let image = crate::loader::load_file(std::path::Path::new(&path)).expect("loads");
-        for frame in super::frames(&image) {
-            println!("0x{:x} {} {:?}", frame.start, frame.size, frame.kind);
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     #[test]
     fn the_table_has_the_stack_as_on_entry_only_outside_the_frame() {
