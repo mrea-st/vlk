@@ -25,16 +25,14 @@
 -- decompile
 /* vlk pseudo-C: l3 @ 0x100102e0 */
 long long l3(long long x) {
-    uint64_t v1 = ((__int128)x * 0x5555555555555556) >> 64;
-    return v1 + (v1 >> 63);
+    return x / 3;
 }
 
 == 0x10010310 l10
 -- decompile
 /* vlk pseudo-C: l10 @ 0x10010310 */
 long long l10(long long x) {
-    int64_t v1 = ((__int128)x * 0x6666666666666667) >> 64;
-    return (v1 >> 2) + ((uint64_t)v1 >> 63);
+    return x / 10;
 }
 
 == 0x10010350 h3

@@ -51,6 +51,7 @@ fn term(value: &Value) -> String {
             term(then),
             term(els)
         ),
+        Value::Load(..) => panic!("the normalization proofs read no memory"),
     }
 }
 
@@ -87,6 +88,47 @@ fn normalization_preserves_modular_and_signed_values() {
                         format!("sign/{width}/{op:?}/{value:?}"),
                         &smt::signed(&term(&value), width),
                         &term(&signed(value.clone(), width)),
+                    );
+                }
+            }
+        }
+        // An arithmetic shift of a sign-extended value, at its own width
+        // in the bits the extension spans.
+        for inner in [8, 16, 32] {
+            for amount in [
+                b.clone(),
+                constant(0),
+                constant(5),
+                constant(31),
+                constant(40),
+            ] {
+                let value = Value::Bin(
+                    BinOp::Sar,
+                    width,
+                    Box::new(Value::Signed(inner, Box::new(a.clone()))),
+                    Box::new(amount),
+                );
+                let normalized = bin(
+                    BinOp::Sar,
+                    inner,
+                    Value::Signed(inner, Box::new(a.clone())),
+                    Value::Input(1),
+                );
+                proofs.predicate(
+                    format!("shifted extension at its width/{width}/{inner}"),
+                    &term(&Value::Bin(
+                        BinOp::Sar,
+                        inner,
+                        Box::new(Value::Signed(inner, Box::new(a.clone()))),
+                        Box::new(Value::Input(1)),
+                    )),
+                    &term(&normalized),
+                );
+                for narrow in [8, 16, 32] {
+                    proofs.predicate(
+                        format!("truncate shifted extension/{width}/{inner}/{narrow}/{value:?}"),
+                        &smt::low(&term(&value), narrow),
+                        &term(&bits(value.clone(), narrow)),
                     );
                 }
             }

@@ -17,6 +17,10 @@ pub enum Value {
     Signed(u32, Box<Value>),
     Bin(BinOp, u32, Box<Value>, Box<Value>),
     Select(Cond, u32, Box<Value>, Box<Value>, Box<Value>, Box<Value>),
+    /// The bytes a load reads at an address, while the statements before it
+    /// write no memory since the one it names, if any: the load itself, which
+    /// reads the same value wherever it stands in that span.
+    Load(Box<Value>, u8, Option<usize>, Box<Expr>),
 }
 
 fn constant(value: u64) -> Value {
@@ -37,6 +41,14 @@ fn bits(value: Value, width: u32) -> Value {
         Value::Bin(BinOp::Shl, old, a, b) => {
             Value::Bin(BinOp::Shl, old.min(width), Box::new(bits(*a, width)), b)
         }
+        // The bits a sign extension spans keep, after an arithmetic shift,
+        // what the shift at its narrower width gives them.
+        Value::Bin(BinOp::Sar, old, a, b) => match *a {
+            Value::Signed(inner, a) if width <= inner && inner < old => {
+                bits(Value::Bin(BinOp::Sar, inner, a, b), width)
+            }
+            a => Value::Bits(width, Box::new(Value::Bin(BinOp::Sar, old, Box::new(a), b))),
+        },
         Value::Select(cond, compare, a, b, then, els) => Value::Select(
             cond,
             compare,
@@ -73,6 +85,7 @@ fn value_bits(value: &Value) -> u32 {
             ..,
         ) => *width,
         Value::Bin(BinOp::DivU, _, value, _) => value_bits(value),
+        Value::Load(_, bytes, ..) => u32::from(*bytes) * 8,
         _ => 64,
     }
 }
@@ -105,6 +118,9 @@ fn bin(op: BinOp, width: u32, a: Value, b: Value) -> Value {
     let modular = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
     let (a, b) = if modular {
         (bits(a, width), bits(b, width))
+    } else if op == BinOp::Sar {
+        // An arithmetic shift reads the bits of its width alone.
+        (bits(a, width), b)
     } else {
         (a, b)
     };
@@ -148,6 +164,23 @@ fn read(stmts: &[Stmt], at: usize, expr: &Expr, budget: &mut usize) -> Option<Va
                 return Some(bits(bits(value, u32::from(dest.width)), u32::from(*width)));
             }
             Some(bits(Value::Input(*index), u32::from(*width)))
+        }
+        Expr::Load {
+            addr,
+            width,
+            signed: extended,
+        } if matches!(width, 1 | 2 | 4 | 8) => {
+            let address = read(stmts, at, addr, budget)?;
+            // Only an assignment leaves memory as it was.
+            let written = (0..at)
+                .rev()
+                .find(|&before| !matches!(stmts[before], Stmt::Assign { .. }));
+            let loaded = Value::Load(Box::new(address), *width, written, Box::new(expr.clone()));
+            Some(if *extended {
+                signed(loaded, u32::from(*width) * 8)
+            } else {
+                loaded
+            })
         }
         Expr::SignExtend { value, width } if matches!(width, 1 | 2 | 4 | 8) => {
             let Some(value) = read(stmts, at, value, budget) else {
@@ -384,12 +417,34 @@ fn reciprocal(value: &Value, width: u32) -> Option<(Value, i64)> {
     shift_amounts(value, &mut amounts);
     for (op, source, magic) in candidates {
         let (base, half_bits) = match (op, &source) {
-            (BinOp::Mul, Value::Signed(32, base)) if width == 32 => (base.as_ref().clone(), 32u32),
+            (BinOp::Mul, Value::Signed(32, base)) => (base.as_ref().clone(), 32u32),
             (BinOp::MulHighS, base) if width == 64 => (base.clone(), 64),
             _ => continue,
         };
         let c = i128::from(magic as i64);
         let product = bin(op, 64, source.clone(), constant(magic));
+        if half_bits < width {
+            // The whole 64-bit product of a 32-bit dividend, shifted and
+            // corrected at 64 bits, holds the quotient sign-extended.
+            if c == 0 || c.unsigned_abs() >= 1u128 << 32 {
+                continue;
+            }
+            for &amount in &amounts {
+                let Some(total) = amount.checked_add(32).filter(|total| *total < 64) else {
+                    continue;
+                };
+                let main = shift(product.clone(), total, true, 64);
+                let logical = shift(product.clone(), 63, false, 64);
+                let arithmetic = shift(product.clone(), 63, true, 64);
+                if (equal(value, &bin(BinOp::Add, 64, main.clone(), logical))
+                    || equal(value, &bin(BinOp::Sub, 64, main, arithmetic)))
+                    && let Some(divisor) = signed_reciprocal_divisor(c, total, 32)
+                {
+                    return Some((base, divisor));
+                }
+            }
+            continue;
+        }
         let halves = if half_bits == 32 {
             vec![
                 bits(shift(product.clone(), 32, false, 64), 32),
@@ -483,13 +538,24 @@ fn shift_amounts(value: &Value, found: &mut Vec<u64>) {
                 shift_amounts(value, found);
             }
         }
-        Value::Input(_) | Value::Const(_) => {}
+        Value::Input(_) | Value::Const(_) | Value::Load(..) => {}
     }
 }
 
-/// The dividend register and its width, with the divisor as the constant of
-/// the replacement, of a signed quotient that `reciprocal` finds at `at`.
-pub(super) fn reciprocal_at(stmts: &[Stmt], at: usize) -> Option<(u16, u8, u64)> {
+/// A signed quotient that `reciprocal` finds at `at`.
+pub(super) struct Reciprocal {
+    /// The dividend, as the statement at `at` would read it.
+    pub dividend: Expr,
+    /// The dividend's register, where it is one.
+    pub register: Option<u16>,
+    pub width: u8,
+    pub divisor: u64,
+    /// Whether the quotient of the 32-bit dividend is written sign-extended
+    /// to 64 bits.
+    pub extended: bool,
+}
+
+pub(super) fn reciprocal_at(stmts: &[Stmt], at: usize) -> Option<Reciprocal> {
     let (dest, original) = assignment_at(stmts, at)?;
     if !matches!(dest.width, 32 | 64) {
         return None;
@@ -498,15 +564,50 @@ pub(super) fn reciprocal_at(stmts: &[Stmt], at: usize) -> Option<(u16, u8, u64)>
     // A 32-bit operation may write the whole of a 64-bit register.
     let width = if value_bits(&value) <= 32 { 32 } else { 64 };
     let (base, divisor) = reciprocal(&value, width)?;
-    let register = match base {
-        Value::Input(register) => register,
+    let (dividend, register, width) = match base {
+        Value::Input(register) => (Expr::reg(register, width as u8), Some(register), width),
         Value::Bits(32, inner) => match *inner {
-            Value::Input(register) => register,
+            Value::Input(register) => (Expr::reg(register, 32), Some(register), 32),
             _ => return None,
         },
+        Value::Load(_, 4, _, expr) => (*expr, None, 32),
+        Value::Load(_, 8, _, expr) if width == 64 => (*expr, None, 64),
         _ => return None,
     };
-    Some((register, width as u8, divisor as u64 & mask(width)))
+    Some(Reciprocal {
+        dividend,
+        register,
+        width: width as u8,
+        divisor: divisor as u64 & mask(width),
+        extended: u32::from(dest.width) > width && value_bits(&value) > width,
+    })
+}
+
+/// The quotient sign-extended to the 64 bits written at `at`, where the
+/// value written there is that of a reciprocal of the divisor.
+pub(super) fn extended(stmts: &[Stmt], at: usize, quotient: Expr) -> Option<Expr> {
+    let (dest, original) = assignment_at(stmts, at)?;
+    let Expr::Bin {
+        op: BinOp::DivS,
+        lhs,
+        rhs,
+    } = &quotient
+    else {
+        return None;
+    };
+    let Expr::Const(divisor) = rhs.as_ref() else {
+        return None;
+    };
+    if dest.width != 64 || operand_width(lhs, rhs) != 32 {
+        return None;
+    }
+    let value = read(stmts, at, original, &mut 512)?;
+    let input = bits(read(stmts, at, lhs, &mut 512)?, 32);
+    let (base, found) = reciprocal(&value, 64)?;
+    (equal(&base, &input) && found == i64::from(*divisor as u32 as i32)).then(|| Expr::SignExtend {
+        value: Box::new(quotient),
+        width: 4,
+    })
 }
 
 fn scaled(value: &Value, factor: u64, width: u32) -> Option<Value> {

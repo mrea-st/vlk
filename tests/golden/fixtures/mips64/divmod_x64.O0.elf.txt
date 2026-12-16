@@ -25,16 +25,14 @@
 -- decompile
 /* vlk pseudo-C: l3 @ 0x20210 */
 long long l3(long long x) {
-    uint64_t v1 = ((__int128)x * 0x5555555555555556) >> 64;
-    return v1 + (v1 >> 63);
+    return x / 3;
 }
 
 == 0x20268 l10
 -- decompile
 /* vlk pseudo-C: l10 @ 0x20268 */
 long long l10(long long x) {
-    int64_t v1 = ((__int128)x * 0x6666666666666667) >> 64;
-    return (v1 >> 2) + ((uint64_t)v1 >> 63);
+    return x / 10;
 }
 
 == 0x202c8 h3
@@ -121,8 +119,7 @@ long long pdiv16l(long long x) {
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x20628 */
 long long lmod10x(long long x) {
-    int64_t v2 = ((__int128)x * 0x6666666666666667) >> 64;
-    return x - ((v2 >> 2) + ((uint64_t)v2 >> 63)) * 10;
+    return x % 10;
 }
 
 == 0x20698 umod10x

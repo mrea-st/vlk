@@ -6,6 +6,8 @@ mod select;
 mod widened;
 
 #[cfg(test)]
+mod reciprocal_tests;
+#[cfg(test)]
 mod remainder_tests;
 #[cfg(test)]
 mod smt_tests;
@@ -42,6 +44,19 @@ pub fn recover_divisions(ir: &mut FunctionIr) {
 }
 
 fn recover_divisions_unchecked(ir: &mut FunctionIr) {
+    // Registers to keep a dividend in where the quotient's own steps write
+    // over it.
+    let mut temporaries = if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| stmt.operands().into_iter().any(multiplies))
+    {
+        vlk_ir::ir::visit::unused_temporaries(ir)
+    } else {
+        Vec::new()
+    };
+    temporaries.reverse();
     let mut domains: rustc_hash::FxHashSet<(u16, bool)> = rustc_hash::FxHashSet::default();
     let mut narrowed: Vec<(u16, bool)> = Vec::new();
     // Signed 64-bit chains prove an int64 dividend, so these widen instead.
@@ -54,6 +69,7 @@ fn recover_divisions_unchecked(ir: &mut FunctionIr) {
             &mut narrowed,
             &mut wide_signed,
             &mut wide_signed_return_registers,
+            &mut temporaries,
         );
     }
     // A 32-bit quotient written to the return register proves a 32-bit return.
@@ -108,6 +124,7 @@ fn magic_block(
     narrowed: &mut Vec<(u16, bool)>,
     wide_signed: &mut rustc_hash::FxHashSet<u16>,
     wide_signed_return_registers: &mut Vec<u16>,
+    temporaries: &mut Vec<u16>,
 ) {
     let mut consumed: rustc_hash::FxHashSet<usize> = rustc_hash::FxHashSet::default();
     let mut replacements: Vec<(usize, Expr)> = Vec::new();
@@ -545,7 +562,10 @@ fn magic_block(
 
     // A signed quotient by a constant of either sign, however its steps are
     // arranged: the proof reads the multiplier and the divisor from its value,
-    // which takes a multiplication before its last step.
+    // which takes a multiplication before its last step. A quotient returned
+    // without an assignment is read as the return register's.
+    let mut returned = Vec::new();
+    let mut copies = Vec::new();
     let first_product = block
         .stmts
         .iter()
@@ -559,7 +579,7 @@ fn magic_block(
         }
         // The quotient's last step adds or subtracts its sign, masked to a
         // 32-bit result or not.
-        let Stmt::Assign { value, .. } = &block.stmts[probe] else {
+        let (Stmt::Assign { value, .. } | Stmt::Ret { value, .. }) = &block.stmts[probe] else {
             continue;
         };
         let last = match value {
@@ -579,23 +599,64 @@ fn magic_block(
         ) {
             continue;
         }
-        let Some((register, width, divisor)) = proof::reciprocal_at(&block.stmts, probe) else {
+        let statements = if let Stmt::Ret { value, at } = &block.stmts[probe] {
+            returned.clear();
+            returned.extend_from_slice(&block.stmts[..probe]);
+            returned.push(Stmt::Assign {
+                at: *at,
+                dest: vlk_ir::ir::RegRef {
+                    index: arch::RETURN,
+                    width: 64,
+                },
+                value: value.clone(),
+            });
+            returned.as_slice()
+        } else {
+            block.stmts.as_slice()
+        };
+        let Some(found) = proof::reciprocal_at(statements, probe) else {
             continue;
         };
-        let Some(replacement) = proof::checked(
-            &block.stmts,
-            probe,
-            probe,
-            division(Expr::reg(register, width), divisor),
-        ) else {
+        let quotient = division(found.dividend.clone(), found.divisor);
+        let mut replacement = if found.extended {
+            proof::extended(statements, probe, quotient)
+        } else {
+            proof::checked(statements, probe, probe, quotient)
+        };
+        // A dividend the block entered with and then wrote over is kept in a
+        // register of its own from the block's start.
+        if replacement.is_none()
+            && let (Some(register), Some(&kept)) = (found.register, temporaries.last())
+        {
+            let width = found.width;
+            let copy = Stmt::Assign {
+                at: None,
+                dest: vlk_ir::ir::RegRef { index: kept, width },
+                value: Expr::reg(register, width),
+            };
+            let copied: Vec<Stmt> = std::iter::once(copy.clone())
+                .chain(statements.iter().cloned())
+                .collect();
+            let quotient = division(Expr::reg(kept, width), found.divisor);
+            replacement = if found.extended {
+                proof::extended(&copied, probe + 1, quotient)
+            } else {
+                proof::checked(&copied, probe + 1, probe + 1, quotient)
+            };
+            if replacement.is_some() {
+                temporaries.pop();
+                copies.push(copy);
+            }
+        }
+        let Some(replacement) = replacement else {
             continue;
         };
         let dest = statement_register_dest_or_zero(block, probe);
-        if width == 32 {
-            domains.insert((register, true));
+        if found.width == 32 {
+            domains.extend(found.register.map(|register| (register, true)));
             narrowed.push((dest, true));
         } else {
-            wide_signed.insert(register);
+            wide_signed.extend(found.register);
             wide_signed_return_registers.push(dest);
         }
         replacements.push((probe, replacement));
@@ -621,6 +682,9 @@ fn magic_block(
             let mut node = stmt;
             if let Stmt::Assign {
                 value: slot_expr, ..
+            }
+            | Stmt::Ret {
+                value: slot_expr, ..
             } = &mut node
             {
                 *slot_expr = value;
@@ -632,7 +696,7 @@ fn magic_block(
         // may have other live outputs besides the quotient it replaces.
         kept.push(stmt);
     }
-    block.stmts = kept;
+    block.stmts = copies.into_iter().chain(kept).collect();
 }
 
 fn operand_index(operand: &Expr) -> Option<u16> {

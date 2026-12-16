@@ -210,13 +210,14 @@ fn signed_cases(cases: &mut Vec<Case>) {
         width: 32,
         expected: None,
     });
+    // The quotient divides the dividend as it was, not what overwrote it.
     let mut clobbered = signed_64_bit_division(BinOp::Shr, 63);
     clobbered.insert(1, assign(7, 64, op(BinOp::Mul, reg(7, 64), constant(3))));
     cases.push(Case {
         name: "signed64_overwritten_dividend".into(),
         stmts: clobbered,
         width: 64,
-        expected: None,
+        expected: Some('/'),
     });
 }
 

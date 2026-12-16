@@ -207,14 +207,12 @@ long long lmod3(long long x) {
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x10010760 */
 long long ldiv3(long long x) {
-    uint64_t v1 = ((__int128)x * 0x5555555555555556) >> 64;
-    return v1 + (v1 >> 63);
+    return x / 3;
 }
 
 == 0x10010790 ldiv10
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x10010790 */
 long long ldiv10(long long x) {
-    int64_t v1 = ((__int128)x * 0x6666666666666667) >> 64;
-    return (v1 >> 2) + ((uint64_t)v1 >> 63);
+    return x / 10;
 }

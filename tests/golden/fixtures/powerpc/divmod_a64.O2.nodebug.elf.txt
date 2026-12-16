@@ -81,16 +81,14 @@ uint32_t hdiv10(uint32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x10010404 */
 int32_t sdiv3(int32_t a0) {
-    uint32_t v1 = (uint64_t)((int64_t)a0 * 0x55555556) >> 32;
-    return v1 + (v1 >> 31);
+    return a0 / 3;
 }
 
 == 0x1001041c sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x1001041c */
 int32_t sdiv10(int32_t a0) {
-    int32_t v1 = (uint64_t)((int64_t)a0 * 0x66666667) >> 32;
-    return (v1 >> 2) + ((uint32_t)v1 >> 31);
+    return a0 / 10;
 }
 
 == 0x10010438 sdiv16
@@ -133,8 +131,7 @@ int32_t umod10(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x100104bc */
 int32_t smod10(int32_t a0) {
-    int32_t v1 = (uint64_t)((int64_t)a0 * 0x66666667) >> 32;
-    return a0 - ((v1 >> 2) + ((uint32_t)v1 >> 31)) * 10;
+    return a0 - (uint32_t)(a0 / 10) * 10;
 }
 
 == 0x100104e0 lmod10

@@ -86,16 +86,14 @@ unsigned long long hdiv10(unsigned long long x) {
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x20268 */
 int sdiv3(int x) {
-    uint32_t v1 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
-    return v1 + (v1 >> 31);
+    return x / 3;
 }
 
 == 0x2027c sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x2027c */
 int sdiv10(int x) {
-    int32_t v1 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
-    return (v1 >> 2) + ((uint32_t)v1 >> 31);
+    return x / 10;
 }
 
 == 0x20294 sdiv16
@@ -142,8 +140,7 @@ unsigned int umod10(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x20314 */
 int smod10(int x) {
-    uint32_t v1 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
-    return x - ((((int32_t)v1 >> 2) + (v1 >> 31)) * 5 << 1);
+    return x - ((uint32_t)(x / 10) * 5 << 1);
 }
 
 == 0x20334 lmod10

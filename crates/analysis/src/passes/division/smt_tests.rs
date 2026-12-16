@@ -846,3 +846,208 @@ fn reciprocals_of_either_sign_become_divisions() {
         proofs.check();
     }
 }
+
+#[test]
+fn quotients_returned_written_wide_or_of_a_loaded_dividend_become_divisions() {
+    let sext = |value: Expr| Expr::SignExtend {
+        value: Box::new(value),
+        width: 4,
+    };
+    let x32 = || Expr::reg(0, 32);
+    let loaded = || Expr::Load {
+        addr: Box::new(raw_bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(8))),
+        width: 4,
+        signed: false,
+    };
+    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    // The sign of a 32-bit floor added to it shifted, all in the return.
+    let returned = |floor: Expr, shift: u64| Stmt::Ret {
+        value: low(raw_bin(
+            BinOp::Add,
+            raw_bin(BinOp::Shr, low(floor.clone()), Expr::Const(31)),
+            raw_bin(BinOp::Sar, low(floor), Expr::Const(shift)),
+        )),
+        at: None,
+    };
+    let high = |dividend: Expr, magic: u64| {
+        raw_bin(
+            BinOp::Shr,
+            raw_bin(BinOp::Mul, sext(Expr::Const(magic)), sext(dividend)),
+            Expr::Const(32),
+        )
+    };
+    let store = Stmt::Store {
+        at: None,
+        addr: raw_bin(BinOp::Add, Expr::reg(6, 64), Expr::Const(8)),
+        value: Expr::reg(7, 32),
+        width: 4,
+    };
+    // Each function, the divisor its quotient takes, whether its dividend is
+    // in memory, and whether it is a division.
+    let rows: [(&str, Vec<Stmt>, i64, bool, bool); 7] = [
+        (
+            "a dividend the quotient's own steps write over",
+            vec![
+                assign(0, 32, high(x32(), 0x9999_9999)),
+                returned(Expr::reg(0, 32), 2),
+            ],
+            -10,
+            false,
+            true,
+        ),
+        (
+            "the 64-bit sum of a whole product's floor and sign",
+            vec![
+                assign(
+                    9,
+                    64,
+                    raw_bin(BinOp::Mul, sext(x32()), Expr::Const(0xffff_ffff_9999_9999)),
+                ),
+                assign(
+                    8,
+                    64,
+                    raw_bin(
+                        BinOp::Add,
+                        raw_bin(BinOp::Sar, Expr::reg(9, 64), Expr::Const(34)),
+                        raw_bin(BinOp::Shr, Expr::reg(9, 64), Expr::Const(63)),
+                    ),
+                ),
+                Stmt::Ret {
+                    value: Expr::reg(8, 64),
+                    at: None,
+                },
+            ],
+            -10,
+            false,
+            true,
+        ),
+        (
+            "the same with a positive divisor",
+            vec![
+                assign(
+                    9,
+                    64,
+                    raw_bin(BinOp::Mul, sext(x32()), Expr::Const(0x6666_6667)),
+                ),
+                assign(
+                    8,
+                    64,
+                    raw_bin(
+                        BinOp::Add,
+                        raw_bin(BinOp::Sar, Expr::reg(9, 64), Expr::Const(34)),
+                        raw_bin(BinOp::Shr, Expr::reg(9, 64), Expr::Const(63)),
+                    ),
+                ),
+                Stmt::Ret {
+                    value: Expr::reg(8, 64),
+                    at: None,
+                },
+            ],
+            10,
+            false,
+            true,
+        ),
+        (
+            "a quotient in the return",
+            vec![
+                assign(1, 32, high(x32(), 0x5555_5555)),
+                assign(2, 32, raw_bin(BinOp::Sub, Expr::reg(1, 32), x32())),
+                returned(Expr::reg(2, 32), 1),
+            ],
+            -3,
+            false,
+            true,
+        ),
+        (
+            "a quotient in the return of a loaded dividend",
+            vec![
+                assign(1, 32, high(loaded(), 0x9999_9999)),
+                returned(Expr::reg(1, 32), 2),
+            ],
+            -10,
+            true,
+            true,
+        ),
+        (
+            "a loaded dividend corrected by itself",
+            vec![
+                assign(2, 32, loaded()),
+                assign(
+                    1,
+                    32,
+                    raw_bin(
+                        BinOp::Add,
+                        Expr::reg(2, 32),
+                        high(Expr::reg(2, 32), 0x9249_2493),
+                    ),
+                ),
+                returned(Expr::reg(1, 32), 2),
+            ],
+            7,
+            true,
+            true,
+        ),
+        (
+            "a loaded dividend stored over before the return",
+            vec![
+                assign(1, 32, high(loaded(), 0x9999_9999)),
+                store,
+                returned(Expr::reg(1, 32), 2),
+            ],
+            -10,
+            true,
+            false,
+        ),
+    ];
+    // `reciprocals_of_either_sign_become_divisions` proves the certificate
+    // of each reciprocal here; these check where the quotient stands.
+    for (name, statements, divisor, in_memory, recovered) in rows {
+        let before = FunctionIr::single_block(Isa::X86_64, statements);
+        let mut after = before.clone();
+        recover_divisions(&mut after);
+        assert_eq!(divides(&after), recovered, "{name}: {}", after.render());
+        let limit = i64::from(i32::MAX);
+        let mut dividends = vec![0, 1, 2, 3, 6, 7, 9, 10, 11, 21, limit, limit - 1];
+        for state in 0..64u64 {
+            dividends.push((state.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 1) as i64 % limit);
+        }
+        let negatives: Vec<i64> = dividends.iter().map(|x| -x - 1).collect();
+        dividends.extend(negatives);
+        for dividend in dividends {
+            let word = dividend as u64 & 0xffff_ffff;
+            let base = 0x1000;
+            let registers = [(0, if in_memory { 0 } else { word }), (6, base), (7, 0x55)];
+            let memory = [(base + 8, word)];
+            let run = |ir: &FunctionIr| match vlk_eval::eval::run(
+                ir,
+                &vlk_eval::eval::Setup {
+                    seed: 0,
+                    convention: vlk_eval::eval::Convention {
+                        arguments: &[],
+                        clobbered: &[],
+                    },
+                    registers: &registers,
+                    memory: &memory,
+                    step_limit: 64,
+                },
+            ) {
+                vlk_eval::eval::Outcome::Return { value, .. } => Some(value),
+                _ => None,
+            };
+            assert_eq!(
+                run(&after),
+                run(&before),
+                "{name} at {dividend}: {}",
+                after.render()
+            );
+            if recovered {
+                let quotient = (dividend.wrapping_div(divisor)) as i32;
+                assert_eq!(
+                    run(&after).map(|value| value as i32),
+                    Some(quotient),
+                    "{name} at {dividend}"
+                );
+            }
+        }
+    }
+}

@@ -202,6 +202,5 @@ long long qdiv64(long long x) {
 -- decompile
 /* vlk pseudo-C: pdiv10 @ 0x11442 */
 int pdiv10(int x) {
-    int32_t v1 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
-    return (v1 >> 2) + ((uint32_t)v1 >> 31);
+    return x / 10;
 }

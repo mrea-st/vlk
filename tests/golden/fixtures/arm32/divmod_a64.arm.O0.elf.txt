@@ -120,8 +120,7 @@ long long ldiv16(long long x) {
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x20384 */
 int smod3(int x) {
-    uint32_t v2 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
-    return x - (v2 + (v2 >> 31)) * 3;
+    return x - (uint32_t)(x / 3) * 3;
 }
 
 == 0x203b8 umod3

@@ -122,8 +122,7 @@ int umod3x(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x11560 */
 int smod3x(int x) {
-    uint32_t v2 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
-    return x - ((v2 >> 31) + v2) * 3;
+    return x - (uint32_t)(x / 3) * 3;
 }
 
 == 0x1158e pmod8x
@@ -215,6 +214,5 @@ long long qdiv64(long long x) {
 -- decompile
 /* vlk pseudo-C: pdiv10 @ 0x116ea */
 int pdiv10(int x) {
-    int32_t v1 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
-    return (v1 >> 2) + ((uint32_t)v1 >> 31);
+    return x / 10;
 }
