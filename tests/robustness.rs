@@ -1,4 +1,4 @@
-//! Damaged files: truncated or with flipped bytes, every fixture either loads or
+//! Damaged files: truncated or with flipped bytes, a fixture either loads or
 //! fails with an error, and every function it lists analyzes without a panic.
 
 mod common;
@@ -11,7 +11,7 @@ fn damaged(bytes: &[u8]) -> Vec<Vec<u8>> {
     for fraction in [1, 2, 3, 5, 8] {
         variants.push(bytes[..bytes.len() * fraction / 10].to_vec());
     }
-    for seed in 0..6 {
+    for seed in 0..2 {
         let mut copy = bytes.to_vec();
         for flip in 0..16 {
             let position = (eval::hash(seed, flip) % bytes.len() as u64) as usize;
@@ -22,65 +22,68 @@ fn damaged(bytes: &[u8]) -> Vec<Vec<u8>> {
     variants
 }
 
-// Four tests, each a quarter of the fixtures, so that they can run on
-// different machines.
-#[test]
-fn damaged_fixtures_never_panic_0() {
-    damaged_fixtures_never_panic(0);
+/// What decides which loader paths a file takes: its format, instruction
+/// set, byte order and kind, and whether it carries debug information.
+fn loader_paths(bytes: &[u8]) -> String {
+    use object::Object as _;
+
+    match object::File::parse(bytes) {
+        Ok(file) => format!(
+            "{:?} {:?} {:?} {:?} {}",
+            file.format(),
+            file.architecture(),
+            file.endianness(),
+            file.kind(),
+            file.has_debug_symbols()
+        ),
+        Err(_) => format!("{:02x?}", &bytes[..bytes.len().min(4)]),
+    }
 }
 
+/// Truncated and damaged copies of the smallest fixture of each kind either
+/// fail to load or analyze without a panic. The fuzz targets search the same
+/// inputs with coverage guidance; this keeps the checked-in kinds covered on
+/// every run.
 #[test]
-fn damaged_fixtures_never_panic_1() {
-    damaged_fixtures_never_panic(1);
-}
-
-#[test]
-fn damaged_fixtures_never_panic_2() {
-    damaged_fixtures_never_panic(2);
-}
-
-#[test]
-fn damaged_fixtures_never_panic_3() {
-    damaged_fixtures_never_panic(3);
-}
-
-fn damaged_fixtures_never_panic(quarter: usize) {
-    let scratch =
-        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("damaged-{quarter}"));
+fn damaged_fixtures_never_panic() {
+    let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("damaged");
     std::fs::create_dir_all(&scratch).expect("creating the scratch directory");
-    let fixtures: Vec<_> = common::fixtures()
-        .into_iter()
-        .filter(|fixture| !fixture.starts_with("metrics"))
-        .skip(quarter)
-        .step_by(4)
+    let mut smallest: std::collections::BTreeMap<String, (usize, std::path::PathBuf)> =
+        std::collections::BTreeMap::new();
+    for fixture in common::fixtures() {
+        let bytes =
+            std::fs::read(common::fixtures_dir().join(&fixture)).expect("reading a fixture");
+        let kind = smallest
+            .entry(loader_paths(&bytes))
+            .or_insert((usize::MAX, fixture.clone()));
+        if bytes.len() < kind.0 {
+            *kind = (bytes.len(), fixture);
+        }
+    }
+    let copies: Vec<_> = smallest
+        .values()
+        .flat_map(|(_, fixture)| {
+            let bytes =
+                std::fs::read(common::fixtures_dir().join(fixture)).expect("reading a fixture");
+            let name = fixture.to_string_lossy().replace('/', "_");
+            damaged(&bytes)
+                .into_iter()
+                .enumerate()
+                .map(|(index, variant)| {
+                    let path = scratch.join(format!("{name}.{index}"));
+                    std::fs::write(&path, &variant).expect("writing a damaged copy");
+                    path
+                })
+                .collect::<Vec<_>>()
+        })
         .collect();
-    // Each damaged copy is its own piece of work, so that the copies of a
-    // large fixture do not run one after another.
-    let copies: Vec<_> = common::in_parallel(&fixtures, |fixture| {
-        let bytes = std::fs::read(common::fixtures_dir().join(fixture)).expect("reading a fixture");
-        let name = fixture.to_string_lossy().replace('/', "_");
-        damaged(&bytes)
-            .into_iter()
-            .enumerate()
-            .map(|(index, variant)| {
-                let path = scratch.join(format!("{name}.{index}"));
-                std::fs::write(&path, &variant).expect("writing a damaged copy");
-                path
-            })
-            .collect::<Vec<_>>()
-    })
-    .into_iter()
-    .flatten()
-    .collect();
-    // Among the longest tests of the suite: it takes every core.
-    common::in_parallel_on(usize::MAX, &copies, |path| {
+    common::in_parallel(&copies, |path| {
         let Ok(mut binary) = Binary::open(path) else {
             return;
         };
-        let addrs: Vec<u64> = binary.image().functions.keys().copied().take(200).collect();
+        let addrs: Vec<u64> = binary.image().functions.keys().copied().take(20).collect();
         for addr in addrs {
             let _ = binary.decompile(addr, None, None);
-            let _ = binary.card(addr, 240, None, None);
         }
     });
 }

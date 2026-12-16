@@ -207,6 +207,40 @@ jobs:
           path: test-seconds
           key: test-seconds-${{ github.run_id }}
 
+  # A short coverage-guided run of each fuzz target from the corpus the last
+  # run left, seeded again from the small fixtures. A crash fails the job and
+  # its input is kept as an artifact, to add to tests/data/robustness.
+  fuzz:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: fuzz
+          workspaces: fuzz -> ../target/fuzz
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+      - run: python3 -I tests/scripts/fuzz.py --seed-only
+      - run: |
+          for target in elf pe macho functions decompile script_request mcp_request; do
+            cargo +nightly fuzz run --target-dir target/fuzz "$target" -- \
+              -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048 || exit 1
+          done
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
   # On the host itself, with the tools its package manager has; a check
   # whose tool is missing skips.
   host:

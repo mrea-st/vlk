@@ -26,10 +26,6 @@ vlk::recompile syntax::every_fixture_function_compiles_1	121
 vlk::recompile syntax::every_fixture_function_compiles_2	83
 vlk::recompile syntax::every_fixture_function_compiles_3	59
 vlk::recompile syntax::fixture_programs_compile_as_one_file	65
-vlk::robustness damaged_fixtures_never_panic_0	112
-vlk::robustness damaged_fixtures_never_panic_1	161
-vlk::robustness damaged_fixtures_never_panic_2	133
-vlk::robustness damaged_fixtures_never_panic_3	109
 vlk::string_decoding *	15
 vlk::string_functions *	17
 vlk::symbolic *	31
