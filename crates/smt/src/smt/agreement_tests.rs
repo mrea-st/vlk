@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::{constant, memory_value};
 use vlk_ir::ir::{BinOp, Expr, LaneOp, Operation, Rounding};
@@ -260,32 +260,90 @@ fn floats(expr: &Expr) -> bool {
         || vlk_ir::ir::visit::children(expr).into_iter().any(floats)
 }
 
+/// One solver process that simplifies translated terms, which computes them where the
+/// registers and operands are constants.
+struct Solver {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Solver {
+    fn start(what: &str) -> Option<Self> {
+        if !crate::smt::z3_available(what) {
+            return None;
+        }
+        let Ok(mut child) = Command::new("z3")
+            .args(["-in", "-smt2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+        else {
+            vlk_base::skip_test(format!("{what}: z3 unavailable"));
+            return None;
+        };
+        let mut stdin = child.stdin.take().expect("piped z3 stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("piped z3 stdout"));
+        writeln!(
+            stdin,
+            "(declare-const memory (Array (_ BitVec 64) (_ BitVec 8)))\n\
+             (define-fun count8 ((x (_ BitVec 8))) (_ BitVec 4) (bvadd \
+             ((_ zero_extend 3) ((_ extract 0 0) x)) ((_ zero_extend 3) ((_ extract 1 1) x)) \
+             ((_ zero_extend 3) ((_ extract 2 2) x)) ((_ zero_extend 3) ((_ extract 3 3) x)) \
+             ((_ zero_extend 3) ((_ extract 4 4) x)) ((_ zero_extend 3) ((_ extract 5 5) x)) \
+             ((_ zero_extend 3) ((_ extract 6 6) x)) ((_ zero_extend 3) ((_ extract 7 7) x))))"
+        )
+        .expect("write SMT preamble");
+        Some(Self {
+            child,
+            stdin,
+            stdout,
+        })
+    }
+
+    fn read(&mut self) -> String {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).expect("read z3 answer");
+        line.trim().to_owned()
+    }
+
+    /// The value the translation gives `expr`, or `None` where it says the value is
+    /// undefined.
+    fn value(&mut self, expr: &Expr, registers: &BTreeMap<u16, String>) -> Option<u64> {
+        let translated = memory_value(expr, registers, "memory");
+        writeln!(
+            self.stdin,
+            "(simplify {})\n(simplify {})",
+            translated.defined, translated.term
+        )
+        .expect("write SMT query");
+        self.stdin.flush().expect("flush SMT query");
+        let defined = self.read();
+        let term = self.read();
+        assert!(
+            defined == "true" || defined == "false",
+            "{expr:?}: definedness {defined}"
+        );
+        (defined == "true").then(|| {
+            let hex = term
+                .strip_prefix("#x")
+                .unwrap_or_else(|| panic!("{expr:?}: no constant from {term}"));
+            u64::from_str_radix(hex, 16).expect("hexadecimal z3 constant")
+        })
+    }
+
+    fn finish(self) {
+        drop(self.stdin);
+        let mut child = self.child;
+        child.wait().expect("wait for z3");
+    }
+}
+
 #[test]
 fn translation_agrees_with_the_interpreter() {
-    if !crate::smt::z3_available("translation agreement") {
-        return;
-    }
-    let Ok(mut child) = Command::new("z3")
-        .args(["-in", "-smt2"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        vlk_base::skip_test("translation agreement: z3 unavailable");
+    let Some(mut solver) = Solver::start("translation agreement") else {
         return;
     };
-    let mut stdin = child.stdin.take().expect("piped z3 stdin");
-    let mut stdout = BufReader::new(child.stdout.take().expect("piped z3 stdout"));
-    writeln!(
-        stdin,
-        "(declare-const memory (Array (_ BitVec 64) (_ BitVec 8)))\n\
-         (define-fun count8 ((x (_ BitVec 8))) (_ BitVec 4) (bvadd \
-         ((_ zero_extend 3) ((_ extract 0 0) x)) ((_ zero_extend 3) ((_ extract 1 1) x)) \
-         ((_ zero_extend 3) ((_ extract 2 2) x)) ((_ zero_extend 3) ((_ extract 3 3) x)) \
-         ((_ zero_extend 3) ((_ extract 4 4) x)) ((_ zero_extend 3) ((_ extract 5 5) x)) \
-         ((_ zero_extend 3) ((_ extract 6 6) x)) ((_ zero_extend 3) ((_ extract 7 7) x))))"
-    )
-    .expect("write SMT preamble");
     let mut random = Random(0x5eed_1234_abcd_ef01);
     let mut compared = 0;
     let mut undefined = 0;
@@ -305,41 +363,18 @@ fn translation_agrees_with_the_interpreter() {
             .enumerate()
             .map(|(index, value)| (index as u16, constant(*value)))
             .collect();
-        let translated = memory_value(&expr, &registers, "memory");
-        writeln!(
-            stdin,
-            "(simplify {})\n(simplify {})",
-            translated.defined, translated.term
-        )
-        .expect("write SMT query");
-        stdin.flush().expect("flush SMT query");
-        let mut read = || {
-            let mut line = String::new();
-            stdout.read_line(&mut line).expect("read z3 answer");
-            line.trim().to_owned()
-        };
-        let defined = read();
-        let term = read();
-        let actual = (defined == "true")
-            .then(|| term.strip_prefix("#x"))
-            .flatten()
-            .map(|hex| u64::from_str_radix(hex, 16).expect("hexadecimal z3 constant"));
-        assert!(
-            defined == "true" || defined == "false",
-            "{expr:?}: definedness {defined}"
-        );
+        let actual = solver.value(&expr, &registers);
         if expected.is_none() {
             undefined += 1;
         }
         compared += 1;
         if actual != expected && failures.len() < 20 {
             failures.push(format!(
-                "{expr:?} with {values:x?}: interpreter {expected:x?}, SMT {actual:x?} ({term})"
+                "{expr:?} with {values:x?}: interpreter {expected:x?}, SMT {actual:x?}"
             ));
         }
     }
-    drop(stdin);
-    child.wait().expect("wait for z3");
+    solver.finish();
     assert!(
         failures.is_empty(),
         "SMT translation disagrees with the interpreter:\n{}",
@@ -352,24 +387,216 @@ fn translation_agrees_with_the_interpreter() {
     eprintln!("translation agrees on {compared} expressions ({undefined} undefined)");
 }
 
-/// The operations on tables of halves, which nested random expressions
-/// reach seldom, each compared on random arguments.
-#[test]
-fn table_operations_agree_with_the_interpreter() {
-    if !crate::smt::z3_available("table operation agreement") {
-        return;
+/// Values at and beside the ends of the integer types, and the inputs no
+/// integer holds.
+const FLOAT_TO_INT_EDGES: [f64; 34] = [
+    0.0,
+    -0.0,
+    0.5,
+    -0.5,
+    -0.9,
+    1.5,
+    -1.5,
+    2.5,
+    -2.5,
+    127.5,
+    -128.5,
+    255.5,
+    32767.5,
+    -32768.5,
+    65535.5,
+    2_147_483_647.0,
+    2_147_483_647.5,
+    2_147_483_648.0,
+    -2_147_483_648.0,
+    -2_147_483_648.5,
+    -2_147_483_649.0,
+    4_294_967_295.0,
+    4_294_967_295.5,
+    4_294_967_296.0,
+    9_223_372_036_854_774_784.0,
+    9_223_372_036_854_775_808.0,
+    -9_223_372_036_854_775_808.0,
+    -9_223_372_036_854_777_856.0,
+    18_446_744_073_709_549_568.0,
+    18_446_744_073_709_551_616.0,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NAN,
+    -f64::MAX,
+];
+
+/// Each rounding, width and sign with each result an instruction set gives
+/// outside the integer type.
+fn float_to_int_operations(from: Precision) -> Vec<Operation> {
+    use vlk_ir::ir::{Limit, Unrepresentable};
+    let mut operations = Vec::new();
+    for invalid in [
+        Unrepresentable::saturating(Limit::Zero),
+        Unrepresentable::saturating(Limit::Greatest),
+        Unrepresentable::saturating(Limit::Least),
+        Unrepresentable::constant(Limit::Least),
+        Unrepresentable::constant(Limit::Greatest),
+    ] {
+        for rounding in [
+            Rounding::TowardZero,
+            Rounding::NearestEven,
+            Rounding::NearestAway,
+            Rounding::Down,
+            Rounding::Up,
+        ] {
+            for bits in [8, 16, 32, 64] {
+                for signed in [false, true] {
+                    operations.push(Operation::FloatToInt {
+                        signed,
+                        bits,
+                        from,
+                        invalid,
+                        rounding,
+                    });
+                }
+            }
+        }
     }
-    let Ok(mut child) = Command::new("z3")
-        .args(["-in", "-smt2"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        vlk_base::skip_test("table operation agreement: z3 unavailable");
+    operations
+}
+
+/// Operations on constants, at the edges of their domains: what the IR folds them to
+/// is what the translation computes. The operations on tables of halves, which nested
+/// random expressions reach seldom, are compared on random arguments too.
+#[test]
+fn constant_operations_agree_with_the_interpreter() {
+    let Some(mut solver) = Solver::start("constant operation agreement") else {
         return;
     };
-    let mut stdin = child.stdin.take().expect("piped z3 stdin");
-    let mut stdout = BufReader::new(child.stdout.take().expect("piped z3 stdout"));
+    let mut applications: Vec<(Operation, Vec<u64>)> = Vec::new();
+    for precision in [Precision::Single, Precision::Double] {
+        let encode = |number: f64| {
+            if precision == Precision::Single {
+                u64::from((number as f32).to_bits())
+            } else {
+                number.to_bits()
+            }
+        };
+        let mut operations = vec![
+            Operation::FloatAdd(precision),
+            Operation::FloatSub(precision),
+            Operation::FloatMul(precision),
+            Operation::FloatDiv(precision),
+            Operation::FloatSqrt(precision),
+            Operation::FloatNegate(precision),
+            Operation::FloatAbs(precision),
+            Operation::FloatMulAdd(precision),
+            Operation::FloatEqual(precision),
+            Operation::FloatLess(precision),
+            Operation::FloatLessEqual(precision),
+            Operation::FloatUnordered(precision),
+            Operation::FloatConvert {
+                from: precision,
+                to: if precision == Precision::Single {
+                    Precision::Double
+                } else {
+                    Precision::Single
+                },
+            },
+        ];
+        for mode in [
+            Rounding::TowardZero,
+            Rounding::NearestEven,
+            Rounding::NearestAway,
+            Rounding::Down,
+            Rounding::Up,
+        ] {
+            operations.push(Operation::FloatRound(precision, mode));
+        }
+        for op in operations {
+            for number in [
+                0.0,
+                -0.0,
+                1.0,
+                -1.0,
+                1.5,
+                -2.5,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NAN,
+                f64::MIN_POSITIVE,
+                f64::MAX,
+            ] {
+                let mut args = vec![encode(number), encode(2.0), encode(-1.0)];
+                args.truncate(op.arity());
+                applications.push((op, args));
+            }
+        }
+        for op in float_to_int_operations(precision) {
+            for number in FLOAT_TO_INT_EDGES {
+                applications.push((op, vec![encode(number)]));
+            }
+        }
+        for bits in [8, 16, 32, 64] {
+            for signed in [false, true] {
+                let op = Operation::IntToFloat {
+                    signed,
+                    bits,
+                    to: precision,
+                };
+                for number in [
+                    0,
+                    1,
+                    u64::MAX,
+                    1 << (bits - 1),
+                    0x0100_0001,
+                    0x0020_0000_0000_0001,
+                ] {
+                    applications.push((op, vec![number]));
+                }
+            }
+        }
+    }
+    let mut operations = Vec::new();
+    for bits in [8, 16, 32] {
+        operations.extend([
+            Operation::CountLeadingZeros(bits),
+            Operation::CountTrailingZeros(bits),
+            Operation::ReverseBits(bits),
+            Operation::SignBits(bits),
+            Operation::SumLanes(bits),
+            Operation::InterleaveLow(bits),
+            Operation::InterleaveHigh(bits),
+            Operation::Narrow(bits * 2),
+            Operation::Pack {
+                from: bits * 2,
+                unsigned: false,
+            },
+            Operation::Pack {
+                from: bits * 2,
+                unsigned: true,
+            },
+        ]);
+        for signed in [false, true] {
+            for high in [false, true] {
+                operations.push(Operation::Widen { bits, signed, high });
+            }
+        }
+        for lane in LANES {
+            operations.push(Operation::Lanes(lane, bits));
+        }
+    }
+    operations.extend(
+        LANES
+            .into_iter()
+            .filter(|lane| super::lane_modeled(*lane, 64))
+            .map(|lane| Operation::Lanes(lane, 64)),
+    );
+    for op in operations {
+        for a in [0, 1, u64::MAX, 0x8080_7fff_00ff_0180, 0x1234_5678_9abc_def0] {
+            for b in [0, 1, 8, 31, 64, u64::MAX, 0x7fff_8000_ffff_0001] {
+                let mut args = vec![a, b];
+                args.truncate(op.arity());
+                applications.push((op, args));
+            }
+        }
+    }
     let mut random = Random(0x7ab1_e5ee_d000_0001);
     let mut operations = Vec::new();
     for bits in [8, 16, 32, 64] {
@@ -430,8 +657,6 @@ fn table_operations_agree_with_the_interpreter() {
         0x40ef_fc00_0000_0000,
         0x3e70_0000_0000_0000,
     ];
-    let mut failures = Vec::new();
-    let mut compared = 0;
     for op in operations {
         let float = matches!(
             op,
@@ -440,7 +665,7 @@ fn table_operations_agree_with_the_interpreter() {
                 | Operation::ReciprocalEstimate { .. }
         );
         for trial in 0..if float { 40 + FLOAT_EDGES.len() } else { 40 } {
-            let values: Vec<u64> = (0..op.arity())
+            let args = (0..op.arity())
                 .map(|_| {
                     FLOAT_EDGES
                         .get(trial.wrapping_sub(40))
@@ -448,31 +673,46 @@ fn table_operations_agree_with_the_interpreter() {
                         .unwrap_or_else(|| random.value())
                 })
                 .collect();
-            let expr = Expr::Apply {
-                op,
-                args: values.iter().map(|value| Expr::Const(*value)).collect(),
-            };
-            let expected = vlk_ir::ir::semantics::evaluate(&expr, &|_| None);
-            let translated = memory_value(&expr, &BTreeMap::new(), "memory");
-            writeln!(stdin, "(simplify {})", translated.term).expect("write SMT query");
-            stdin.flush().expect("flush SMT query");
-            let mut line = String::new();
-            stdout.read_line(&mut line).expect("read z3 answer");
-            let actual = line
-                .trim()
-                .strip_prefix("#x")
-                .map(|hex| u64::from_str_radix(hex, 16).expect("hexadecimal z3 constant"));
-            compared += 1;
-            if actual != expected && failures.len() < 20 {
-                failures.push(format!(
-                    "{op:?} on {values:x?}: interpreter {expected:x?}, SMT {}",
-                    line.trim()
-                ));
+            applications.push((op, args));
+        }
+    }
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    let mut check = |expr: Expr, expected: u64| {
+        compared += 1;
+        let actual = solver.value(&expr, &BTreeMap::new());
+        if actual.is_some_and(|actual| actual != expected) && failures.len() < 20 {
+            failures.push(format!(
+                "{expr:?}: interpreter {expected:#x}, SMT {actual:x?}"
+            ));
+        }
+    };
+    for (op, args) in applications {
+        if let Some(expected) = vlk_ir::ir::semantics::fold(op, &args) {
+            check(
+                Expr::Apply {
+                    op,
+                    args: args.into_iter().map(Expr::Const).collect(),
+                },
+                expected,
+            );
+        }
+    }
+    // What the constructors fold binary operations on constants to.
+    for bits in [8, 16, 32, 64] {
+        let mask = vlk_ir::ir::semantics::mask(bits);
+        for a in [0, 1, mask / 2, mask / 2 + 1, mask, u64::MAX] {
+            for b in [0, 1, 2, 63, 64, mask, u64::MAX] {
+                for op in BINARY {
+                    let (a, b) = (Expr::Const(a), Expr::Const(b));
+                    if let Expr::Const(expected) = Expr::bin(op, a.clone(), b.clone()) {
+                        check(super::raw_bin(op, a, b), expected);
+                    }
+                }
             }
         }
     }
-    drop(stdin);
-    child.wait().expect("wait for z3");
+    solver.finish();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    eprintln!("table operations agree on {compared} applications");
+    eprintln!("constant operations agree on {compared} applications");
 }

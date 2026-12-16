@@ -12,139 +12,6 @@ fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
     }
 }
 
-#[test]
-fn a_zero_arithmetic_shift_still_truncates_its_operand() {
-    for bits in [8, 16, 32] {
-        let input = raw_bin(BinOp::Add, Expr::reg(0, bits), Expr::reg(0, bits));
-        let before = raw_bin(BinOp::Sar, input.clone(), Expr::Const(0));
-        assert_eq!(
-            before,
-            Expr::Bin {
-                op: BinOp::Sar,
-                lhs: Box::new(input.clone()),
-                rhs: Box::new(Expr::Const(0)),
-            }
-        );
-        let after = Expr::bin(BinOp::Sar, input, Expr::Const(0));
-        let register = |index| (index == 0).then_some(1u64 << (bits - 1));
-        assert_eq!(vlk_ir::ir::semantics::evaluate(&before, &register), Some(0));
-        assert_eq!(vlk_ir::ir::semantics::evaluate(&after, &register), Some(0));
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![Stmt::Ret {
-                value: before,
-                at: None,
-            }],
-        );
-        vlk_analysis::passes::simplify::simplify(&mut ir);
-        let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[0] else {
-            panic!("return remains");
-        };
-        assert_eq!(vlk_ir::ir::semantics::evaluate(value, &register), Some(0));
-    }
-}
-
-#[test]
-fn merging_masks_keeps_the_width_of_an_enclosing_signed_operation() {
-    let value = raw_bin(
-        BinOp::And,
-        raw_bin(BinOp::And, Expr::reg(0, 16), Expr::Const(0xff)),
-        Expr::Const(0xffff),
-    );
-    let value = raw_bin(BinOp::Sar, value, Expr::Const(1));
-    let register = |index| (index == 0).then_some(0x80);
-    assert_eq!(
-        vlk_ir::ir::semantics::evaluate(&value, &register),
-        Some(0x40)
-    );
-    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }]);
-    vlk_analysis::passes::simplify::simplify(&mut ir);
-    let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[0] else {
-        panic!("return remains");
-    };
-    assert_eq!(
-        vlk_ir::ir::semantics::evaluate(value, &register),
-        Some(0x40)
-    );
-}
-
-#[test]
-fn propagated_constants_keep_the_assignment_truncation() {
-    use vlk_eval::eval;
-    let setup = eval::Setup {
-        seed: 0,
-        convention: eval::Convention {
-            arguments: &[],
-            clobbered: &[],
-        },
-        registers: &[],
-        memory: &[],
-        step_limit: 16,
-    };
-    for bits in [8, 16, 32] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                Stmt::Assign {
-                    dest: RegRef {
-                        index: 3,
-                        width: bits,
-                    },
-                    value: Expr::Const(u64::MAX),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(3, 64),
-                    at: None,
-                },
-            ],
-        );
-        let original = eval::run(&ir, &setup);
-        vlk_analysis::passes::simplify::simplify(&mut ir);
-        assert_eq!(eval::run(&ir, &setup), original, "assignment width {bits}");
-    }
-}
-
-#[test]
-fn equal_divisions_must_still_evaluate_the_denominator() {
-    let divided = raw_bin(BinOp::DivU, Expr::reg(0, 64), Expr::reg(1, 64));
-    let registers = |index| match index {
-        0 => Some(42),
-        1 => Some(0),
-        _ => None,
-    };
-    for op in [BinOp::Sub, BinOp::Xor] {
-        let before = raw_bin(op, divided.clone(), divided.clone());
-        let after = Expr::bin(op, divided.clone(), divided.clone());
-        assert_eq!(vlk_ir::ir::semantics::evaluate(&before, &registers), None);
-        assert_eq!(vlk_ir::ir::semantics::evaluate(&after, &registers), None);
-    }
-}
-
-#[test]
-fn an_eight_byte_extension_keeps_the_high_half_of_a_merge() {
-    let value = Expr::SignExtend {
-        width: 8,
-        value: Box::new(raw_bin(
-            BinOp::Or,
-            raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(!0xffff_ffff)),
-            Expr::reg(1, 32),
-        )),
-    };
-    let registers = |index| match index {
-        0 => Some(1u64 << 32),
-        1 => Some(1),
-        _ => None,
-    };
-    let expected = vlk_ir::ir::semantics::evaluate(&value, &registers);
-    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::Ret { value, at: None }]);
-    vlk_analysis::passes::simplify::simplify(&mut ir);
-    let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[0] else {
-        panic!("return remains");
-    };
-    assert_eq!(vlk_ir::ir::semantics::evaluate(value, &registers), expected);
-}
-
 pub(super) fn check_rewrite(proofs: &mut Proofs, name: &str, before: &Expr, after: &Expr) {
     proofs.expression(name, before, after, 64);
     if vlk_ir::ir::semantics::width(before) == vlk_ir::ir::semantics::width(after) {
@@ -265,34 +132,6 @@ fn constructors_and_simplification_are_equivalent() {
                     &after,
                 );
                 cases.push(before);
-            }
-        }
-        for a in [0, 1, mask / 2, mask / 2 + 1, mask, u64::MAX] {
-            for b in [0, 1, 2, 63, 64, mask, u64::MAX] {
-                for op in [
-                    BinOp::Add,
-                    BinOp::Sub,
-                    BinOp::Mul,
-                    BinOp::MulHigh,
-                    BinOp::MulHighS,
-                    BinOp::And,
-                    BinOp::Or,
-                    BinOp::Xor,
-                    BinOp::Shl,
-                    BinOp::Shr,
-                    BinOp::Sar,
-                    BinOp::DivU,
-                    BinOp::ModU,
-                    BinOp::DivS,
-                    BinOp::ModS,
-                ] {
-                    proofs.expression(
-                        format!("constant/{bits}/{op:?}/{a}/{b}"),
-                        &raw_bin(op, c(a), c(b)),
-                        &Expr::bin(op, c(a), c(b)),
-                        64,
-                    );
-                }
             }
         }
         for k in [0, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, u64::MAX] {
@@ -712,22 +551,6 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
             }
         }
     }
-    proofs.check();
-}
-
-#[test]
-fn word_pair_join_is_equivalent() {
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    let joined = vlk_analysis::lift::pairs32::join(Expr::reg(0, 32), Expr::reg(1, 32));
-    let expected = format!(
-        "(concat ((_ extract 31 0) {}) ((_ extract 31 0) {}))",
-        super::term(&Expr::reg(1, 32)),
-        super::term(&Expr::reg(0, 32))
-    );
-    proofs.predicate("join words", &expected, &super::term(&joined));
     proofs.check();
 }
 
