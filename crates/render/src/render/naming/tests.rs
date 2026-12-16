@@ -33,21 +33,23 @@ fn rendered(ir: &FunctionIr) -> String {
     crate::render::render(ir, &[], &crate::render::Symbols::default(), &[])
 }
 
+fn store(offset: u64, width: u8, value: u64) -> Stmt {
+    Stmt::Store {
+        addr: address(offset),
+        value: Expr::Const(value),
+        width,
+        at: None,
+    }
+}
+
+fn ret(value: Expr) -> Stmt {
+    Stmt::Ret { value, at: None }
+}
+
 #[test]
-fn debug_storage_without_named_fields_uses_raw_memory_accesses() {
-    let mut ir = function(vec![
-        Stmt::Store {
-            addr: address(0),
-            value: Expr::Const(5),
-            width: 1,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(0, 1),
-            at: None,
-        },
-    ]);
-    ir.definitions = vec![Definition {
+fn only_named_fields_are_spelled_as_members() {
+    let mut raw = function(vec![store(0, 1, 5), ret(load(0, 1))]);
+    raw.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec!["uint8_t gap_0x0[0x4];".to_owned()],
         fields: Vec::new(),
@@ -56,27 +58,8 @@ fn debug_storage_without_named_fields_uses_raw_memory_accesses() {
         alignment: None,
         compatible_profiles: Vec::new(),
     }];
-    let text = rendered(&ir);
-    assert!(text.contains("*(uint8_t *)(p) = 5;"), "{text}");
-    assert!(text.contains("return *(uint8_t *)(p);"), "{text}");
-    assert!(!text.contains("f_"), "{text}");
-}
-
-#[test]
-fn debug_named_fields_remain_named_beside_raw_storage() {
-    let mut ir = function(vec![
-        Stmt::Store {
-            addr: address(4),
-            value: Expr::Const(5),
-            width: 1,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(0, 4),
-            at: None,
-        },
-    ]);
-    ir.definitions = vec![Definition {
+    let mut debug = function(vec![store(4, 1, 5), ret(load(0, 4))]);
+    debug.definitions = vec![Definition {
         name: "struct record".to_owned(),
         members: vec![
             "uint32_t value;".to_owned(),
@@ -88,51 +71,54 @@ fn debug_named_fields_remain_named_beside_raw_storage() {
         alignment: None,
         compatible_profiles: Vec::new(),
     }];
-    ir.members = vec![Member {
+    debug.members = vec![Member {
         structure: "record".to_owned(),
         offset: 0,
         name: "value".to_owned(),
         ty: CType::U32,
         width: 4,
     }];
-    let text = rendered(&ir);
-    assert!(text.contains("struct record { uint32_t value;"), "{text}");
-    assert!(text.contains("return p->value;"), "{text}");
-    assert!(text.contains("*((uint8_t *)p + 0x4) = 5;"), "{text}");
-    assert!(!text.contains("f_"), "{text}");
-}
-
-#[test]
-fn recovered_fields_remain_named_beside_raw_storage() {
-    let mut ir = function(vec![
-        Stmt::Store {
-            addr: address(8),
-            value: Expr::Const(5),
-            width: 8,
-            at: None,
-        },
-        Stmt::Store {
-            addr: address(4),
-            value: Expr::Const(6),
-            width: 1,
-            at: None,
-        },
-        Stmt::Ret {
-            value: load(0, 4),
-            at: None,
-        },
-    ]);
-    ir.structures = vec![Structure {
+    let mut recovered = function(vec![store(8, 8, 5), store(4, 1, 6), ret(load(0, 4))]);
+    recovered.structures = vec![Structure {
         name: "record".to_owned(),
         fields: vec![(0, CType::U32), (8, CType::U64)],
         size: None,
         elements: Vec::new(),
     }];
-    let text = rendered(&ir);
-    assert!(text.contains("p->f_8 = 5;"), "{text}");
-    assert!(text.contains("return p->f_0;"), "{text}");
-    assert!(text.contains("*((uint8_t *)p + 0x4) = 6;"), "{text}");
-    assert!(!text.contains("f_4"), "{text}");
+    for (case, ir, present, absent) in [
+        (
+            "debug storage without fields",
+            raw,
+            &["*(uint8_t *)(p) = 5;", "return *(uint8_t *)(p);"][..],
+            "f_",
+        ),
+        (
+            "a debug field beside storage",
+            debug,
+            &[
+                "struct record { uint32_t value;",
+                "return p->value;",
+                "*((uint8_t *)p + 0x4) = 5;",
+            ],
+            "f_",
+        ),
+        (
+            "recovered fields beside storage",
+            recovered,
+            &[
+                "p->f_8 = 5;",
+                "return p->f_0;",
+                "*((uint8_t *)p + 0x4) = 6;",
+            ],
+            "f_4",
+        ),
+    ] {
+        let text = rendered(&ir);
+        for expected in present {
+            assert!(text.contains(expected), "{case}: {expected:?} in {text}");
+        }
+        assert!(!text.contains(absent), "{case}: {absent:?} in {text}");
+    }
 }
 
 fn declared_member(stmts: Vec<Stmt>, ty: CType, width: u64, declaration: &str) -> FunctionIr {
@@ -157,44 +143,60 @@ fn declared_member(stmts: Vec<Stmt>, ty: CType, width: u64, declaration: &str) -
 }
 
 #[test]
-fn a_read_spanning_two_declared_fields_keeps_the_full_memory_width() {
-    let ir = declared_member(
-        vec![Stmt::Ret {
-            value: load(0, 8),
-            at: None,
-        }],
-        CType::U32,
-        4,
-        "uint32_t value; uint32_t next;",
-    );
-    let text = rendered(&ir);
-    assert!(text.contains("return *(uint64_t *)(p);"), "{text}");
-    assert!(!text.contains("p->value"), "{text}");
-}
-
-#[test]
-fn a_partial_field_store_does_not_replace_the_whole_declared_member() {
-    let ir = declared_member(
-        vec![
-            Stmt::Store {
-                addr: address(0),
-                width: 1,
-                value: Expr::Const(5),
-                at: None,
-            },
-            Stmt::Ret {
-                value: load(0, 8),
-                at: None,
-            },
-        ],
-        CType::U64,
-        8,
-        "uint64_t value;",
-    );
-    let text = rendered(&ir);
-    assert!(text.contains("*(uint8_t *)(p) = 5;"), "{text}");
-    assert!(text.contains("return p->value;"), "{text}");
-    assert!(!text.contains("p->value ="), "{text}");
+fn accesses_that_do_not_match_a_scalar_member_keep_their_raw_width() {
+    for (case, ty, width, declaration, stmts, present, absent) in [
+        (
+            "a read spanning two fields",
+            CType::U32,
+            4,
+            "uint32_t value; uint32_t next;",
+            vec![ret(load(0, 8))],
+            &["return *(uint64_t *)(p);"][..],
+            "p->value",
+        ),
+        (
+            "a partial store",
+            CType::U64,
+            8,
+            "uint64_t value;",
+            vec![store(0, 1, 5), ret(load(0, 8))],
+            &["*(uint8_t *)(p) = 5;", "return p->value;"],
+            "p->value =",
+        ),
+        (
+            "a boolean",
+            CType::Named("_Bool".to_owned()),
+            1,
+            "_Bool value;",
+            vec![store(0, 1, 2), ret(load(0, 1))],
+            &[" = 2;"],
+            "p->value",
+        ),
+        (
+            "an array",
+            CType::Array(Box::new(CType::int(1, false))),
+            4,
+            "uint8_t value[4];",
+            vec![store(0, 4, 2), ret(load(0, 4))],
+            &[" = 2;"],
+            "p->value",
+        ),
+        (
+            "an aggregate",
+            CType::Named("struct inner".to_owned()),
+            4,
+            "struct inner value;",
+            vec![store(0, 4, 2), ret(load(0, 4))],
+            &[" = 2;"],
+            "p->value",
+        ),
+    ] {
+        let text = rendered(&declared_member(stmts, ty, width, declaration));
+        for expected in present {
+            assert!(text.contains(expected), "{case}: {expected:?} in {text}");
+        }
+        assert!(!text.contains(absent), "{case}: {absent:?} in {text}");
+    }
 }
 
 #[test]
@@ -244,21 +246,33 @@ fn member_load_extensions_use_the_declared_sign() {
 
 #[test]
 fn pointer_members_keep_integer_uses_and_offsets_in_bytes() {
-    for (value, expected) in [
-        (load(0, 8), "return (uintptr_t)p->value;"),
+    let offset = || Expr::bin(BinOp::Add, load(0, 8), Expr::Const(1));
+    for (pointee, value, expected) in [
+        ("uint32_t", load(0, 8), "return (uintptr_t)p->value;"),
         (
-            Expr::bin(BinOp::Add, load(0, 8), Expr::Const(1)),
+            "uint32_t",
+            offset(),
+            "return (uintptr_t)((uint8_t *)p->value + 0x1);",
+        ),
+        (
+            "struct unknown",
+            offset(),
             "return (uintptr_t)((uint8_t *)p->value + 0x1);",
         ),
     ] {
+        let ty = if pointee == "uint32_t" {
+            CType::U32
+        } else {
+            CType::Named(pointee.to_owned())
+        };
         let ir = declared_member(
-            vec![Stmt::Ret { value, at: None }],
-            CType::pointer_to(CType::U32),
+            vec![ret(value)],
+            CType::pointer_to(ty),
             8,
-            "uint32_t *value;",
+            &format!("{pointee} *value;"),
         );
         let text = rendered(&ir);
-        assert!(text.contains(expected), "{expected:?} in {text}");
+        assert!(text.contains(expected), "{pointee}: {expected:?} in {text}");
     }
 }
 
@@ -275,24 +289,6 @@ fn pointer_elements_preserve_dereference_grouping() {
     ir.params[0].ty = CType::pointer_to(CType::pointer_to(CType::U32));
     let text = rendered(&ir);
     assert!(text.contains("return *(*p);"), "{text}");
-}
-
-#[test]
-fn an_unknown_pointee_size_keeps_pointer_member_offsets_in_bytes() {
-    let ir = declared_member(
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Add, load(0, 8), Expr::Const(1)),
-            at: None,
-        }],
-        CType::pointer_to(CType::Named("struct unknown".to_owned())),
-        8,
-        "struct unknown *value;",
-    );
-    let text = rendered(&ir);
-    assert!(
-        text.contains("return (uintptr_t)((uint8_t *)p->value + 0x1);"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -314,91 +310,57 @@ fn float_fields_are_named_only_when_read_as_their_declared_precision() {
 }
 
 #[test]
-fn boolean_array_and_aggregate_storage_keeps_raw_accesses() {
-    for (ty, width, declaration) in [
-        (CType::Named("_Bool".to_owned()), 1, "_Bool value;"),
-        (
-            CType::Array(Box::new(CType::int(1, false))),
-            4,
-            "uint8_t value[4];",
-        ),
-        (
-            CType::Named("struct inner".to_owned()),
-            4,
-            "struct inner value;",
-        ),
-    ] {
-        let ir = declared_member(
-            vec![
-                Stmt::Store {
-                    addr: address(0),
-                    width,
-                    value: Expr::Const(2),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: load(0, width),
-                    at: None,
-                },
-            ],
-            ty,
-            u64::from(width),
-            declaration,
-        );
-        let text = rendered(&ir);
-        assert!(!text.contains("p->value"), "{text}");
-        assert!(text.contains(" = 2;"), "{text}");
-    }
-}
-
-#[test]
-fn float_locals_keep_the_bits_of_different_precision_and_partial_stores() {
+fn integer_views_of_float_locals_keep_the_bits() {
     let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
     let float_sum = |precision, one| Expr::Apply {
         op: vlk_ir::ir::Operation::FloatAdd(precision),
         args: vec![Expr::Const(one), Expr::Const(0)],
     };
-    for (width, value, expected) in [
+    let slot_load = || Expr::Load {
+        addr: Box::new(slot.clone()),
+        width: 4,
+        signed: false,
+    };
+    let store = |width, value| Stmt::Store {
+        addr: slot.clone(),
+        width,
+        value,
+        at: None,
+    };
+    for (case, overwrite, expected) in [
+        ("an integer read", None, "return *(uint32_t *)&local_0;"),
         (
-            4,
-            float_sum(Precision::Double, 0x3ff0_0000_8000_0000),
+            "a double stored over it",
+            Some((4, float_sum(Precision::Double, 0x3ff0_0000_8000_0000))),
             "*(uint32_t *)&local_0 = ((union { double value; uint64_t bits; })",
         ),
-        (1, Expr::Const(5), "*(uint8_t *)&local_0 = 5;"),
+        (
+            "a partial store",
+            Some((1, Expr::Const(5))),
+            "*(uint8_t *)&local_0 = 5;",
+        ),
     ] {
-        let mut ir = function(vec![
-            Stmt::Store {
-                addr: slot.clone(),
-                width: 4,
-                value: float_sum(Precision::Single, u64::from(1.0f32.to_bits())),
-                at: None,
-            },
-            Stmt::Store {
-                addr: slot.clone(),
-                width,
-                value,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::Apply {
-                    op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
-                    args: vec![
-                        Expr::Load {
-                            addr: Box::new(slot.clone()),
-                            width: 4,
-                            signed: false,
-                        },
-                        Expr::Const(0),
-                    ],
-                },
-                at: None,
-            },
-        ]);
+        let mut stmts = vec![store(
+            4,
+            float_sum(Precision::Single, u64::from(1.0f32.to_bits())),
+        )];
+        let mut ir = if let Some((width, value)) = overwrite {
+            stmts.push(store(width, value));
+            stmts.push(ret(Expr::Apply {
+                op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
+                args: vec![slot_load(), Expr::Const(0)],
+            }));
+            let mut ir = function(stmts);
+            ir.ret_type = CType::Named("float".to_owned());
+            ir
+        } else {
+            stmts.push(ret(slot_load()));
+            function(stmts)
+        };
         ir.params.clear();
-        ir.ret_type = CType::Named("float".to_owned());
         let text = rendered(&ir);
-        assert!(text.contains("float local_0;"), "{text}");
-        assert!(text.contains(expected), "{expected:?} in {text}");
+        assert!(text.contains("float local_0;"), "{case}: {text}");
+        assert!(text.contains(expected), "{case}: {expected:?} in {text}");
     }
 }
 
@@ -480,34 +442,6 @@ fn a_float_read_of_aggregate_stack_storage_reinterprets_the_loaded_bits() {
         "{text}"
     );
     assert!(!text.contains("arg.value"), "{text}");
-}
-
-#[test]
-fn an_integer_read_of_a_float_local_uses_its_memory_bits() {
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
-    let mut ir = function(vec![
-        Stmt::Store {
-            addr: slot.clone(),
-            width: 4,
-            value: Expr::Apply {
-                op: vlk_ir::ir::Operation::FloatAdd(Precision::Single),
-                args: vec![Expr::Const(u64::from(1.0f32.to_bits())), Expr::Const(0)],
-            },
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::Load {
-                addr: Box::new(slot),
-                width: 4,
-                signed: false,
-            },
-            at: None,
-        },
-    ]);
-    ir.params.clear();
-    let text = rendered(&ir);
-    assert!(text.contains("float local_0;"), "{text}");
-    assert!(text.contains("return *(uint32_t *)&local_0;"), "{text}");
 }
 
 #[test]
