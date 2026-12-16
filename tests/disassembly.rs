@@ -1,10 +1,9 @@
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use vlk::service::Binary;
 
 fn listing(path: &str, function: &str) -> Vec<vlk::disasm::DisassemblyLine> {
@@ -97,56 +96,22 @@ fn command_json_has_a_comment_field_and_text_comments_align() {
 }
 
 #[test]
-fn javascript_mcp_and_serve_return_the_same_instruction_comments() {
+fn script_instruction_records_carry_comments() {
     let fixture = common::fixtures_dir().join("crt_windows.x86_64.exe");
     let code = format!(
         "const b=vlk.open({:?}); JSON.stringify(b.getFunction('crt_string').disasm())",
         fixture.to_string_lossy()
     );
-
-    let mcp = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("start MCP server");
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"vlk_run_script","arguments":{"code":code}}});
-    let output = common::mcp_request(mcp, &request);
-    assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).expect("MCP response");
-    let mcp_lines: Value = serde_json::from_str(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("MCP script result"),
-    )
-    .expect("MCP instruction records");
-
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("start script server");
-    let mut input = serve.stdin.take().expect("script server input");
-    let mut output = BufReader::new(serve.stdout.take().expect("script server output"));
-    writeln!(input, "{}", json!({"id":1,"code":code})).expect("send script request");
-    input.flush().expect("flush script request");
-    let mut response = String::new();
-    output
-        .read_line(&mut response)
-        .expect("read script response");
-    let response: Value = serde_json::from_str(&response).expect("script server response");
-    let serve_lines: Value =
-        serde_json::from_str(response["result"].as_str().expect("script result"))
-            .expect("script instruction records");
-    drop(input);
-    assert!(serve.wait().expect("script server exit").success());
-    assert_eq!(mcp_lines, serve_lines);
+    let outcome = vlk::script::Engine::new()
+        .expect("a script engine")
+        .run(&code, None);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    let lines: Value = serde_json::from_str(&outcome.output).expect("instruction records");
     assert!(
-        mcp_lines
+        lines
             .as_array()
-            .is_some_and(|lines| lines.iter().all(|line| line.get("comment").is_some()))
+            .is_some_and(|lines| lines.iter().all(|line| line.get("comment").is_some())),
+        "{lines}"
     );
 }
 

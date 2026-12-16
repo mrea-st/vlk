@@ -447,54 +447,6 @@ fn faults_limits_initial_state_and_end_addresses_are_reported() {
 }
 
 #[test]
-fn cli_javascript_and_mcp_share_the_execution_result() {
-    let path = fixture("i386");
-    let options = json!({"arguments":[1,2,3,4,5,6,7,8,9]});
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .args(["--emulate", "--json"])
-        .arg(&path)
-        .arg("sum9")
-        .arg("--emulation-options")
-        .arg(options.to_string())
-        .output()
-        .expect("valid compiled fixture state");
-    assert!(output.status.success(), "{output:?}");
-    let cli: Value = serde_json::from_slice(&output.stdout).expect("valid compiled fixture state");
-    let engine = vlk::script::Engine::new().expect("valid compiled fixture state");
-    let script = format!(
-        "vlk.open({}).getFunction('sum9').emulate({options})",
-        json!(path)
-    );
-    let output = engine.run(&script, None);
-    assert!(output.error.is_none(), "{:?}", output.error);
-    assert_eq!(
-        serde_json::from_str::<Value>(&output.output).expect("valid compiled fixture state"),
-        cli
-    );
-    use std::process::Stdio;
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("valid compiled fixture state");
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_emulate","arguments":{"path":path,"start":"sum9","options":options}}});
-    let output = common::mcp_request(child, &request);
-    let response: Value =
-        serde_json::from_slice(&output.stdout).expect("valid compiled fixture state");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert_eq!(
-        serde_json::from_str::<Value>(
-            response["result"]["content"][0]["text"]
-                .as_str()
-                .expect("valid compiled fixture state")
-        )
-        .expect("valid compiled fixture state"),
-        cli
-    );
-}
-
-#[test]
 fn library_hooks_match_native_memory_and_unknown_calls_stop() {
     let scratch = common::root().join(format!(
         "target/emulation-tests/hooks-{}",

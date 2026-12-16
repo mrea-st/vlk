@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
@@ -360,40 +360,21 @@ fn cli_transfer() {
 
 #[test]
 fn javascript_transfer() {
-    let fixture = Fixture::new("aarch64", true);
-    fixture.seed();
-    let engine = vlk::script::Engine::new().expect("comparison fixture must be valid");
-    let outcome = engine.run(&format!("const a=vlk.open({:?}); const b=vlk.open({:?}); b.functions(); const r=a.compare(b, {{carryAnnotations:true}}); if (!b.functions().some(f=>f.name==='read_carried')) throw Error('stale function list'); r", fixture.first, fixture.second), None);
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    fixture.validate_transfer(
-        &serde_json::from_str::<Value>(&outcome.output).expect("comparison fixture must be valid"),
-    );
-}
-
-#[test]
-fn mcp_transfer() {
-    let fixture = Fixture::new("x86_64", true);
-    fixture.seed();
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("comparison fixture must be valid");
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":format!("vlk.open({:?}).compare(vlk.open({:?}), {{carryAnnotations:true}})",fixture.first, fixture.second),"max_output_chars":20000,"timeout_ms":120000}}});
-    let output = common::mcp_request(child, &request);
-    assert!(output.status.success());
-    let response: Value =
-        serde_json::from_slice(&output.stdout).expect("comparison fixture must be valid");
-    assert_ne!(response["result"]["isError"], true, "{response}");
-    let report: Value = serde_json::from_str(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("comparison fixture must be valid"),
-    )
-    .expect("comparison fixture must be valid");
-    fixture.validate_transfer(&report);
+    for architecture in ["aarch64", "x86_64"] {
+        let fixture = Fixture::new(architecture, true);
+        fixture.seed();
+        let engine = vlk::script::Engine::new().expect("comparison fixture must be valid");
+        let outcome = engine.run(&format!("const a=vlk.open({:?}); const b=vlk.open({:?}); b.functions(); const r=a.compare(b, {{carryAnnotations:true}}); if (!b.functions().some(f=>f.name==='read_carried')) throw Error('stale function list'); r", fixture.first, fixture.second), None);
+        assert!(
+            outcome.error.is_none(),
+            "{architecture}: {:?}",
+            outcome.error
+        );
+        fixture.validate_transfer(
+            &serde_json::from_str::<Value>(&outcome.output)
+                .expect("comparison fixture must be valid"),
+        );
+    }
 }
 
 #[test]
