@@ -187,6 +187,31 @@ fn a_fact_keeps_both_views_consistent() {
     );
 }
 
+#[test]
+fn join_and_meet_bound_the_values_of_both_facts() {
+    let mut random = Random(0x0123_4567_89ab_cdef);
+    for _ in 0..20_000 {
+        let (left, left_fact) = random.sample();
+        let (right, right_fact) = random.sample();
+        let joined = left_fact.join(right_fact);
+        assert_eq!(joined, right_fact.join(left_fact));
+        let met = left_fact.meet(right_fact);
+        assert_eq!(met, right_fact.meet(left_fact));
+        for value in left.iter().chain(&right).copied() {
+            assert!(
+                joined.contains(value),
+                "{value:#x} outside {joined:x?}, the join of {left_fact:x?} and {right_fact:x?}"
+            );
+            let in_both = left_fact.contains(value) && right_fact.contains(value);
+            assert_eq!(
+                met.is_some_and(|met| met.contains(value)),
+                in_both,
+                "{value:#x} and {met:x?}, the meet of {left_fact:x?} and {right_fact:x?}"
+            );
+        }
+    }
+}
+
 fn assign(index: u16, value: Expr) -> Stmt {
     Stmt::Assign {
         dest: RegRef { index, width: 64 },
@@ -224,230 +249,301 @@ fn ret(value: Expr) -> Stmt {
 
 const RDI: u16 = 7;
 
-#[test]
-fn the_true_edge_of_a_bounds_check_bounds_the_value() {
-    // if (rdi < 8) return rdi & 0xf; return 0;
-    let mut ir = function(vec![
-        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-        vec![ret(Expr::Const(0))],
-        vec![ret(Expr::bin(
-            BinOp::And,
-            Expr::reg(RDI, 64),
-            Expr::Const(0xf),
-        ))],
-    ]);
-    let changes = simplify(&mut ir);
-    assert_eq!(changes.masks, 1, "{}", ir.render());
-    assert!(
-        matches!(
-            &ir.blocks[2].stmts[0],
-            Stmt::Ret {
-                value: Expr::Reg { index: RDI, .. },
-                ..
-            }
-        ),
-        "{}",
-        ir.render()
-    );
-    // The other side knows nothing of the low bits.
-    assert!(matches!(
-        &ir.blocks[1].stmts[0],
-        Stmt::Ret {
-            value: Expr::Const(0),
-            ..
-        }
-    ));
+/// Boundary values for `rdi`: small numbers, the edges of each width and
+/// both signs.
+const INPUTS: [u64; 13] = [
+    0,
+    1,
+    7,
+    8,
+    9,
+    0x7f,
+    0x80,
+    0xff,
+    0x100,
+    0x7fff_ffff,
+    0x8000_0000,
+    1 << 63,
+    u64::MAX,
+];
+
+fn run(ir: &FunctionIr, rdi: u64) -> vlk_eval::eval::Outcome {
+    vlk_eval::eval::run(
+        ir,
+        &vlk_eval::eval::Setup {
+            seed: 0,
+            convention: vlk_eval::eval::Convention {
+                arguments: &[],
+                clobbered: &[],
+            },
+            registers: &[(RDI, rdi)],
+            memory: &[],
+            step_limit: 256,
+        },
+    )
 }
 
 #[test]
-fn a_branch_the_bounds_decide_is_removed() {
-    // if (rdi < 8) { if (rdi > 9) return 1; return 2; } return 0;
-    let mut ir = function(vec![
-        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-        vec![ret(Expr::Const(0))],
-        vec![brif(Cond::Hi, Expr::reg(RDI, 64), Expr::Const(9), 0x40)],
-        vec![ret(Expr::Const(2))],
-        vec![ret(Expr::Const(1))],
-    ]);
-    let changes = simplify(&mut ir);
-    assert_eq!(changes.branches, 1, "{}", ir.render());
-    assert!(
-        !ir.blocks[2]
-            .stmts
-            .iter()
-            .any(|stmt| matches!(stmt, Stmt::Brif { .. })),
-        "{}",
-        ir.render()
-    );
-}
-
-#[test]
-fn a_signed_test_of_a_truth_value_is_a_test_for_zero() {
-    let outcome = || Expr::Select {
+fn range_simplification_makes_only_the_changes_the_bounds_prove() {
+    let none = Changes::default();
+    let truth = || Expr::Select {
         cond: Cond::Lt,
         lhs: Box::new(Expr::reg(RDI, 64)),
         rhs: Box::new(Expr::Const(8)),
         then: Box::new(Expr::Const(1)),
         els: Box::new(Expr::Const(0)),
     };
-    for (cond, expected) in [(Cond::Gt, Cond::Ne), (Cond::Le, Cond::Eq)] {
-        // if ((rdi < 8) > 0) return 1; return 0;
-        let mut ir = function(vec![
-            vec![brif(cond, outcome(), Expr::Const(0), 0x20)],
+    // if (truth cond 0) return 1; return 0;
+    let tested = |cond: Cond, value: Expr| {
+        function(vec![
+            vec![brif(cond, value, Expr::Const(0), 0x20)],
             vec![ret(Expr::Const(0))],
             vec![ret(Expr::Const(1))],
-        ]);
-        let changes = simplify(&mut ir);
-        assert_eq!(changes.comparisons, 1, "{}", ir.render());
-        assert!(
-            matches!(&ir.blocks[0].stmts[0], Stmt::Brif { cond, .. } if *cond == expected),
-            "{}",
-            ir.render()
-        );
-    }
-    // A value that may be two is not one.
-    let mut ir = function(vec![
-        vec![brif(
-            Cond::Gt,
-            Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(3)),
-            Expr::Const(0),
-            0x20,
-        )],
-        vec![ret(Expr::Const(0))],
-        vec![ret(Expr::Const(1))],
-    ]);
-    assert_eq!(simplify(&mut ir).comparisons, 0, "{}", ir.render());
-    // Nor is the rule for the unsigned or the strict negative test.
-    for cond in [Cond::Lt, Cond::Ge, Cond::Hi] {
-        let mut ir = function(vec![
-            vec![brif(cond, outcome(), Expr::Const(0), 0x20)],
-            vec![ret(Expr::Const(0))],
-            vec![ret(Expr::Const(1))],
-        ]);
-        assert_eq!(simplify(&mut ir).comparisons, 0, "{}", ir.render());
-    }
-}
-
-#[test]
-fn a_bounds_check_through_an_offset_bounds_the_switch() {
-    // v = (edi - 10) & 0xffffffff; if (v > 2) return 0; switch (edi) {10, 11, 12} default
-    let index = Expr::reg(RDI, 32);
-    let mut ir = function(vec![
-        vec![
-            assign(
-                0,
-                Expr::bin(
-                    BinOp::And,
-                    Expr::bin(BinOp::Sub, index.clone(), Expr::Const(10)),
-                    Expr::Const(0xffff_ffff),
-                ),
-            ),
-            brif(Cond::Hi, Expr::reg(0, 32), Expr::Const(2), 0x50),
-        ],
-        vec![Stmt::Switch {
-            index,
-            cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
-            default: Some(0x50),
-            at: None,
-        }],
-        vec![ret(Expr::Const(1))],
-        vec![ret(Expr::Const(2))],
-        vec![ret(Expr::Const(3))],
-        vec![ret(Expr::Const(0))],
-    ]);
-    let changes = simplify(&mut ir);
-    assert_eq!((changes.cases, changes.defaults), (1, 1), "{}", ir.render());
-    let Some(Stmt::Switch { cases, default, .. }) = ir.blocks[1].stmts.last() else {
-        panic!("{}", ir.render());
+        ])
     };
-    assert_eq!(cases.len(), 3);
-    assert_eq!(*default, None);
-}
-
-#[test]
-fn a_counted_loop_leaves_its_bound() {
-    // r0 = 0; do r0 += 1; while (r0 < 10); return r0 & 0xfff;
-    let mut ir = function(vec![
-        vec![assign(0, Expr::Const(0))],
-        vec![
-            assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
-            brif(Cond::Cc, Expr::reg(0, 64), Expr::Const(10), 0x10),
-        ],
-        vec![ret(Expr::bin(
-            BinOp::And,
-            Expr::reg(0, 64),
-            Expr::Const(0xfff),
-        ))],
-    ]);
-    simplify(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[2].stmts[0],
-            Stmt::Ret {
-                value: Expr::Const(10),
-                ..
-            }
+    // if (rdi < bound) return value; return 0;
+    let below = |bound: u64, value: Expr| {
+        function(vec![
+            vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(bound), 0x20)],
+            vec![ret(Expr::Const(0))],
+            vec![ret(value)],
+        ])
+    };
+    // if (rdi < 8) { if (lhs == (rdi & 0xffffffff) + 1) return 1; } return 0;
+    let compared_with_a_mask = |lhs: Expr| {
+        function(vec![
+            vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
+            vec![ret(Expr::Const(0))],
+            vec![brif(
+                Cond::Eq,
+                lhs,
+                Expr::bin(
+                    BinOp::Add,
+                    Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xffff_ffff)),
+                    Expr::Const(1),
+                ),
+                0x40,
+            )],
+            vec![ret(Expr::Const(0))],
+            vec![ret(Expr::Const(1))],
+        ])
+    };
+    let index = Expr::reg(RDI, 32);
+    let rows: Vec<(&str, FunctionIr, Changes)> = vec![
+        (
+            "a mask the true edge of a bounds check makes redundant",
+            below(
+                8,
+                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xf)),
+            ),
+            Changes { masks: 1, ..none },
         ),
-        "{}",
-        ir.render()
-    );
-}
-
-#[test]
-fn a_tested_bit_is_known_past_the_test() {
-    // if ((rdi & 1) == 0) return rdi & 1; return 5;
-    let bit = Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(1));
-    let mut ir = function(vec![
-        vec![brif(Cond::Eq, bit.clone(), Expr::Const(0), 0x20)],
-        vec![ret(Expr::Const(5))],
-        vec![ret(bit)],
-    ]);
-    simplify(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[2].stmts[0],
-            Stmt::Ret {
-                value: Expr::Const(0),
-                ..
-            }
+        (
+            "a branch the bounds decide",
+            function(vec![
+                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
+                vec![ret(Expr::Const(0))],
+                vec![brif(Cond::Hi, Expr::reg(RDI, 64), Expr::Const(9), 0x40)],
+                vec![ret(Expr::Const(2))],
+                vec![ret(Expr::Const(1))],
+            ]),
+            Changes {
+                branches: 1,
+                ..none
+            },
         ),
-        "{}",
-        ir.render()
-    );
-}
-
-#[test]
-fn a_mask_under_a_signed_comparison_keeps_its_width() {
-    // if (rdi < 0x100) { if ((int8_t)(rdi & 0xff) < 0) return 1; } return 0;
-    let mut ir = function(vec![
-        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(0x100), 0x20)],
-        vec![ret(Expr::Const(0))],
-        vec![brif(
-            Cond::Lt,
-            Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xff)),
-            Expr::Const(0),
-            0x40,
-        )],
-        vec![ret(Expr::Const(0))],
-        vec![ret(Expr::Const(1))],
-    ]);
-    let changes = simplify(&mut ir);
-    assert_eq!(changes, Changes::default(), "{}", ir.render());
-}
-
-#[test]
-fn a_value_never_negative_needs_no_sign_extension() {
-    // if (rdi < 100) return (int64_t)(int32_t)rdi; return 0;
-    let mut ir = function(vec![
-        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(100), 0x20)],
-        vec![ret(Expr::Const(0))],
-        vec![ret(Expr::SignExtend {
-            value: Box::new(Expr::reg(RDI, 64)),
-            width: 4,
-        })],
-    ]);
-    let changes = simplify(&mut ir);
-    assert_eq!(changes.extensions, 1, "{}", ir.render());
+        (
+            "a truth value tested greater than zero",
+            tested(Cond::Gt, truth()),
+            Changes {
+                comparisons: 1,
+                ..none
+            },
+        ),
+        (
+            "a truth value tested at most zero",
+            tested(Cond::Le, truth()),
+            Changes {
+                comparisons: 1,
+                ..none
+            },
+        ),
+        (
+            "a value that may be two tested greater than zero",
+            tested(
+                Cond::Gt,
+                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(3)),
+            ),
+            none,
+        ),
+        (
+            "a truth value tested below zero, which it never is",
+            tested(Cond::Lt, truth()),
+            Changes {
+                branches: 1,
+                ..none
+            },
+        ),
+        (
+            "a truth value tested at least zero, which it always is",
+            tested(Cond::Ge, truth()),
+            Changes {
+                branches: 1,
+                ..none
+            },
+        ),
+        (
+            "a truth value tested above zero unsigned, which keeps its comparison",
+            tested(Cond::Hi, truth()),
+            none,
+        ),
+        (
+            "a bounds check through an offset before a switch",
+            function(vec![
+                vec![
+                    assign(
+                        0,
+                        Expr::bin(
+                            BinOp::And,
+                            Expr::bin(BinOp::Sub, index.clone(), Expr::Const(10)),
+                            Expr::Const(0xffff_ffff),
+                        ),
+                    ),
+                    brif(Cond::Hi, Expr::reg(0, 32), Expr::Const(2), 0x50),
+                ],
+                vec![Stmt::Switch {
+                    index,
+                    cases: vec![(10, 0x20), (11, 0x30), (12, 0x40), (13, 0x40)],
+                    default: Some(0x50),
+                    at: None,
+                }],
+                vec![ret(Expr::Const(1))],
+                vec![ret(Expr::Const(2))],
+                vec![ret(Expr::Const(3))],
+                vec![ret(Expr::Const(0))],
+            ]),
+            Changes {
+                cases: 1,
+                defaults: 1,
+                ..none
+            },
+        ),
+        (
+            "the counter a counted loop leaves",
+            function(vec![
+                vec![assign(0, Expr::Const(0))],
+                vec![
+                    assign(0, Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
+                    brif(Cond::Cc, Expr::reg(0, 64), Expr::Const(10), 0x10),
+                ],
+                vec![ret(Expr::bin(
+                    BinOp::And,
+                    Expr::reg(0, 64),
+                    Expr::Const(0xfff),
+                ))],
+            ]),
+            Changes {
+                constants: 1,
+                ..none
+            },
+        ),
+        (
+            "a bit known past its test",
+            {
+                let bit = Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(1));
+                function(vec![
+                    vec![brif(Cond::Eq, bit.clone(), Expr::Const(0), 0x20)],
+                    vec![ret(Expr::Const(5))],
+                    vec![ret(bit)],
+                ])
+            },
+            Changes { masks: 1, ..none },
+        ),
+        (
+            "a mask under a signed byte comparison",
+            function(vec![
+                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(0x100), 0x20)],
+                vec![ret(Expr::Const(0))],
+                vec![brif(
+                    Cond::Lt,
+                    Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xff)),
+                    Expr::Const(0),
+                    0x40,
+                )],
+                vec![ret(Expr::Const(0))],
+                vec![ret(Expr::Const(1))],
+            ]),
+            none,
+        ),
+        (
+            "a sign extension of a value never negative",
+            below(
+                100,
+                Expr::SignExtend {
+                    value: Box::new(Expr::reg(RDI, 64)),
+                    width: 4,
+                },
+            ),
+            Changes {
+                extensions: 1,
+                ..none
+            },
+        ),
+        (
+            "a mask that gives a variable its width",
+            function(vec![
+                vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
+                vec![ret(Expr::Const(0))],
+                vec![
+                    assign(
+                        0,
+                        Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xff)),
+                    ),
+                    ret(Expr::reg(0, 64)),
+                ],
+            ]),
+            none,
+        ),
+        (
+            "a mask that sets the width of a comparison",
+            compared_with_a_mask(Expr::reg(RDI, 32)),
+            none,
+        ),
+        (
+            "a mask compared with a 64-bit value",
+            compared_with_a_mask(Expr::reg(RDI, 64)),
+            Changes { masks: 1, ..none },
+        ),
+        (
+            "a mask of a word tested positive through its sign extension",
+            function(vec![
+                vec![brif(
+                    Cond::Le,
+                    Expr::SignExtend {
+                        value: Box::new(Expr::reg(RDI, 32)),
+                        width: 4,
+                    },
+                    Expr::Const(0),
+                    0x20,
+                )],
+                vec![ret(Expr::bin(
+                    BinOp::And,
+                    Expr::reg(RDI, 32),
+                    Expr::Const(0x7fff_ffff),
+                ))],
+                vec![ret(Expr::Const(0))],
+            ]),
+            Changes { masks: 1, ..none },
+        ),
+    ];
+    for (name, before, expected) in rows {
+        let mut after = before.clone();
+        assert_eq!(simplify(&mut after), expected, "{name}: {}", after.render());
+        for rdi in INPUTS {
+            assert_eq!(run(&after, rdi), run(&before, rdi), "{name}: rdi {rdi:#x}");
+        }
+        assert_eq!(simplify(&mut after), none, "{name}: a second run");
+    }
 }
 
 #[test]
@@ -462,24 +558,6 @@ fn an_expression_alone_bounds_what_it_reads() {
         0xff0
     );
     assert_eq!(of(&x()), Fact::TOP);
-}
-
-#[test]
-fn a_mask_that_gives_a_variable_its_width_stays() {
-    // if (rdi < 8) { r0 = rdi & 0xff; return r0; } return 0;
-    let mut ir = function(vec![
-        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-        vec![ret(Expr::Const(0))],
-        vec![
-            assign(
-                0,
-                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xff)),
-            ),
-            ret(Expr::reg(0, 64)),
-        ],
-    ]);
-    let changes = simplify(&mut ir);
-    assert_eq!(changes.masks, 0, "{}", ir.render());
 }
 
 #[test]
@@ -614,62 +692,6 @@ fn a_guarded_extended_argument_needs_no_mask() {
     );
     let mut ir = make();
     assert_eq!(simplify(&mut ir).masks, 0, "{}", ir.render());
-}
-
-/// A mask compared with a value narrower than 64 bits sets the width of
-/// the comparison, and stays.
-#[test]
-fn a_mask_that_sets_the_width_of_a_comparison_stays() {
-    // if (rdi < 8) { if (edi == (rdi & 0xffffffff) + 1) return 1; } return 0;
-    let mut ir = function(vec![
-        vec![brif(Cond::Cc, Expr::reg(RDI, 64), Expr::Const(8), 0x20)],
-        vec![ret(Expr::Const(0))],
-        vec![brif(
-            Cond::Eq,
-            Expr::reg(RDI, 32),
-            Expr::bin(
-                BinOp::Add,
-                Expr::bin(BinOp::And, Expr::reg(RDI, 64), Expr::Const(0xffff_ffff)),
-                Expr::Const(1),
-            ),
-            0x40,
-        )],
-        vec![ret(Expr::Const(0))],
-        vec![ret(Expr::Const(1))],
-    ]);
-    assert_eq!(simplify(&mut ir).masks, 0, "{}", ir.render());
-    // Compared with a 64-bit value, the comparison is as wide whatever the
-    // mask's width.
-    let Stmt::Brif { lhs, .. } = &mut ir.blocks[2].stmts[0] else {
-        unreachable!()
-    };
-    *lhs = Expr::reg(RDI, 64);
-    assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
-}
-
-/// A signed test of a word's sign extension bounds the word: past
-/// `(int64_t)(int32_t)edi > 0`, `edi` is below 2^31.
-#[test]
-fn a_test_of_a_sign_extension_bounds_its_low_bits() {
-    let mut ir = function(vec![
-        vec![brif(
-            Cond::Le,
-            Expr::SignExtend {
-                value: Box::new(Expr::reg(RDI, 32)),
-                width: 4,
-            },
-            Expr::Const(0),
-            0x20,
-        )],
-        vec![ret(Expr::bin(
-            BinOp::And,
-            Expr::reg(RDI, 32),
-            Expr::Const(0x7fff_ffff),
-        ))],
-        vec![ret(Expr::Const(0))],
-    ]);
-    assert_eq!(simplify(&mut ir).masks, 1, "{}", ir.render());
-    assert_eq!(ir.blocks[1].stmts[0], ret(Expr::reg(RDI, 32)));
 }
 
 /// A byte mask in a 64-bit sum compared with a 64-bit value goes where the
