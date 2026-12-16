@@ -58,6 +58,9 @@ pub struct Application {
     pub index: usize,
     pub before: Vec<Block>,
     pub after: Vec<Block>,
+    /// What the pass changed besides the blocks that the check takes as one fact of
+    /// both sides.
+    pub unmodeled: Option<&'static str>,
     /// Whether exceptions unwind into blocks of the function, which then
     /// start in states no edge describes.
     pub landing_pads: bool,
@@ -80,8 +83,8 @@ pub struct Application {
     pub convention: vlk_types::types::Convention,
     /// The stack pointer and what the function knows of it on entry.
     pub entry_alignment: Option<(u16, vlk_types::types::EntryAlignment)>,
-    /// The low bits of a returned value the function's return type keeps,
-    /// as the pass leaves the type; none when it returns nothing.
+    /// The low bits of a returned value both sides' return types keep; none when
+    /// either returns nothing.
     pub returned: Option<u32>,
     /// Callees the pass takes to return 32-bit values, as their summaries
     /// find them.
@@ -133,6 +136,7 @@ impl Application {
             index: _,
             before,
             after,
+            unmodeled,
             landing_pads,
             narrow_stack,
             big_endian,
@@ -159,7 +163,7 @@ impl Application {
         write!(
             hashing,
             "site {site:?}\nbefore {before:?}\nafter {after:?}\n\
-             landing_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
+             unmodeled {unmodeled:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
              stack_entries {stack_entries:?}\nprivate_frame {private_frame:?}\n\
              frame_addresses {frame_addresses:?}\n\
@@ -335,6 +339,9 @@ fn check_reading(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
+    if let Some(reason) = application.unmodeled {
+        return Verdict::Unchecked(reason);
+    }
     match dead_stores::check(application) {
         Some(Ok(())) => return Verdict::Proved,
         Some(Err(reason)) => return Verdict::Unchecked(reason),

@@ -260,21 +260,83 @@ fn skip(site: &'static str, reason: String) {
     state.unchecked.insert(application);
 }
 
-fn fingerprint(before: &[vlk_ir::ir::Block], after: &[vlk_ir::ir::Block]) -> u64 {
+/// What the whole-function check reads of a function besides its blocks, each side
+/// from its own function.
+#[derive(Debug, PartialEq)]
+struct Meaning<'f> {
+    isa: vlk_base::target::Isa,
+    big_endian: bool,
+    convention: vlk_types::types::Convention,
+    landing_pads: &'f [(u64, Vec<(u64, u64)>)],
+    entry_alignment: Option<vlk_types::types::EntryAlignment>,
+    entry_extensions: &'f BTreeMap<u16, vlk_types::types::Extension>,
+    result_extensions: &'f vlk_ir::ir::ResultExtensions,
+    parameters: BTreeSet<u16>,
+    returned: Option<u32>,
+}
+
+impl<'f> Meaning<'f> {
+    fn of(ir: &'f FunctionIr) -> Self {
+        Self {
+            isa: ir.isa,
+            big_endian: ir.big_endian,
+            convention: ir.convention,
+            landing_pads: &ir.landing_pads,
+            entry_alignment: ir.entry_alignment,
+            entry_extensions: &ir.entry_extensions,
+            result_extensions: &ir.result_extensions,
+            parameters: ir.params.iter().map(|param| param.index).collect(),
+            returned: returned(ir),
+        }
+    }
+
+    /// What a pass changed that the check takes as one fact of both sides.
+    fn unmodeled(&self, after: &Self) -> Option<&'static str> {
+        if (self.isa, self.big_endian) != (after.isa, after.big_endian) {
+            Some("the pass changed the function's architecture or byte order")
+        } else if self.convention != after.convention {
+            Some("the pass changed the function's convention")
+        } else if self.landing_pads != after.landing_pads {
+            Some("the pass changed where exceptions unwind to")
+        } else if (
+            self.entry_alignment,
+            self.entry_extensions,
+            self.result_extensions,
+        ) != (
+            after.entry_alignment,
+            after.entry_extensions,
+            after.result_extensions,
+        ) {
+            Some("the pass changed what the function takes of its callers or callees")
+        } else {
+            None
+        }
+    }
+}
+
+fn fingerprint(before: &FunctionIr, after: &FunctionIr) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
-    format!("{before:?}{after:?}").hash(&mut hasher);
+    format!(
+        "{:?}{:?}{:?}{:?}",
+        before.blocks,
+        after.blocks,
+        Meaning::of(before),
+        Meaning::of(after)
+    )
+    .hash(&mut hasher);
     hasher.finish()
 }
 
 /// Records an obligation for each statement the pass `site` rewrote in
-/// place: `before` is what it was given, `ir` what it left.
+/// place: `before` is the function it was given, `ir` what it left.
 fn applied(
     site: &'static str,
-    before: Vec<vlk_ir::ir::Block>,
+    before: FunctionIr,
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
 ) {
-    let changed = format!("{:?}", before) != format!("{:?}", ir.blocks);
+    let changed = format!("{:?}", before.blocks) != format!("{:?}", ir.blocks)
+        || Meaning::of(&before) != Meaning::of(ir);
     // This pass replaces loads from the image's table of addresses by
     // what the image holds there, which the statements do not say.
     if site == "lift::mips32::fold_fixed_entries" {
@@ -287,7 +349,7 @@ fn applied(
     // Only a pass that replaces loads by the bytes they read needs them;
     // other checks stay as fast without.
     let reads = if matches!(site, "analysis::fold_constant_data" | "lift::fold_literals") {
-        constant_reads(before.iter().chain(&ir.blocks))
+        constant_reads(before.blocks.iter().chain(&ir.blocks))
     } else {
         BTreeMap::new()
     };
@@ -298,7 +360,7 @@ fn applied(
 
 fn record(
     site: &'static str,
-    before: Vec<vlk_ir::ir::Block>,
+    before: FunctionIr,
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
     changed: bool,
@@ -307,15 +369,19 @@ fn record(
     // The checks see what the architecture does where the IR leaves it
     // open.
     let checked;
-    let (before, ir) = if changed && !divisions_fault(ir.isa) {
+    let (original, ir) = if changed && !divisions_fault(ir.isa) {
         checked = FunctionIr {
             blocks: zero_divisors(ir.blocks.clone(), ir.isa),
             ..ir.clone()
         };
-        (zero_divisors(before, ir.isa), &checked)
+        let blocks = zero_divisors(before.blocks, before.isa);
+        (FunctionIr { blocks, ..before }, &checked)
     } else {
         (before, ir)
     };
+    let (meaning, after_meaning) = (Meaning::of(&original), Meaning::of(ir));
+    let unmodeled = meaning.unmodeled(&after_meaning);
+    let before = &original.blocks;
     let (application, revisiting) = {
         let mut state = STATE.lock().expect("validation state");
         state.applied += 1;
@@ -323,7 +389,7 @@ fn record(
         if changed {
             state
                 .fingerprints
-                .insert(application, fingerprint(&before, &ir.blocks));
+                .insert(application, fingerprint(&original, ir));
         }
         let revisiting = state.revisit.is_some();
         if changed
@@ -334,7 +400,7 @@ fn record(
         {
             let tag = state.tag.clone();
             let sp = vlk_arch::arch::stack_pointer(ir.isa);
-            let private_frame = product::private_frame(&before, sp);
+            let private_frame = product::private_frame(before, sp);
             let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
                 matches!(
                     stmt,
@@ -349,7 +415,8 @@ fn record(
             // everywhere, in a landing pad too; one that moves it is followed
             // along its edges, on an architecture with 64-bit addresses and
             // without unwinding.
-            let offsets = |blocks: &[vlk_ir::ir::Block]| {
+            let offsets = |function: &FunctionIr| {
+                let blocks = &function.blocks;
                 let moved = blocks
                     .iter()
                     .flat_map(|block| &block.stmts)
@@ -361,7 +428,9 @@ fn record(
                             .map(|block| vec![Some(0); block.stmts.len()])
                             .collect(),
                     )
-                } else if vlk_arch::arch::pointer_bytes(ir.isa) == 8 && ir.landing_pads.is_empty() {
+                } else if vlk_arch::arch::pointer_bytes(function.isa) == 8
+                    && function.landing_pads.is_empty()
+                {
                     vlk_ir::ir::memory::stack_offsets(blocks, sp)
                 } else {
                     None
@@ -370,12 +439,12 @@ fn record(
             let frames = (private_frame.is_some() && !exclusive)
                 .then(|| {
                     Some(product::Frames {
-                        before: offsets(&before)?,
-                        after: offsets(&ir.blocks)?,
+                        before: offsets(&original)?,
+                        after: offsets(ir)?,
                     })
                 })
                 .flatten();
-            let stack_entries = [&before, &ir.blocks].map(|blocks| {
+            let stack_entries = [before, &ir.blocks].map(|blocks| {
                 vlk_ir::ir::memory::stack_offsets(blocks, sp)
                     .map(|offsets| {
                         offsets
@@ -385,55 +454,57 @@ fn record(
                     })
                     .unwrap_or_default()
             });
-            let frame_addresses = [&before, &ir.blocks].map(|blocks| {
+            let frame_addresses = [before, &ir.blocks].map(|blocks| {
                 vlk_ir::ir::memory::frame_addresses(
                     blocks,
                     sp,
                     vlk_arch::arch::pointer_bytes(ir.isa) == 4,
                 )
             });
-            let scratch_reads =
-                vlk_analysis::ssa::split::scratch_call_reads(&vlk_ir::ir::FunctionIr {
-                    blocks: before.clone(),
-                    ..ir.clone()
-                });
+            let scratch_reads = vlk_analysis::ssa::split::scratch_call_reads(&original);
+            // A parameter's index says which registers it enters in, so both sides
+            // read one meaning of it.
+            let parameters: BTreeSet<u16> = meaning
+                .parameters
+                .union(&after_meaning.parameters)
+                .copied()
+                .collect();
             let whole = product::Application {
                 site,
                 tag,
                 index: application,
-                before,
+                before: before.clone(),
                 after: ir.blocks.clone(),
-                landing_pads: !ir.landing_pads.is_empty(),
-                narrow_stack: (vlk_arch::arch::pointer_bytes(ir.isa) == 4).then_some(sp),
-                big_endian: ir.big_endian,
+                unmodeled,
+                landing_pads: !original.landing_pads.is_empty() || !ir.landing_pads.is_empty(),
+                narrow_stack: (vlk_arch::arch::pointer_bytes(original.isa) == 4).then_some(sp),
+                big_endian: original.big_endian,
                 stack_entries: (sp, stack_entries),
                 private_frame,
                 frame_addresses,
                 frames,
-                convention: ir.convention,
-                entry_alignment: ir
-                    .entry_alignment
-                    .map(|alignment| (vlk_arch::arch::stack_pointer(ir.isa), alignment)),
+                convention: original.convention,
+                entry_alignment: original.entry_alignment.map(|alignment| (sp, alignment)),
                 narrow_results: callees.narrow_results.iter().copied().collect(),
                 without_result_address: callees.without_result_address.iter().copied().collect(),
                 scratch_reads,
-                narrow_registers: vlk_arch::arch::narrow_registers(ir.isa)
-                    .chain(vlk_arch::arch::word_registers(ir.isa))
-                    .filter(|register| !vlk_arch::arch::frame_registers(ir.isa).contains(register))
+                narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
+                    .chain(vlk_arch::arch::word_registers(original.isa))
+                    .filter(|register| {
+                        !vlk_arch::arch::frame_registers(original.isa).contains(register)
+                    })
                     .collect(),
-                entry_pairs: ir
-                    .params
+                entry_pairs: parameters
                     .iter()
-                    .filter_map(|param| {
-                        let first = param
-                            .index
+                    .filter_map(|&index| {
+                        let first = index
                             .checked_sub(vlk_ir::ir::PARAMETER_BASE)
                             .filter(|first| *first < 16)?;
                         // The first register holds the high word where
                         // memory holds a value's high bytes first.
                         Some((
-                            param.index,
-                            if ir.big_endian {
+                            index,
+                            if original.big_endian {
                                 (first + 1, first)
                             } else {
                                 (first, first + 1)
@@ -441,25 +512,25 @@ fn record(
                         ))
                     })
                     .collect(),
-                entry_halves: ir
-                    .params
+                entry_halves: parameters
                     .iter()
-                    .filter_map(|param| {
+                    .filter_map(|&index| {
                         // Two floats share an ARM double register, the even
                         // one in its low half.
                         use vlk_arch::arch::arm32::D0;
-                        let single = param
-                            .index
+                        let single = index
                             .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
                             .filter(|single| {
-                                *single < 16 && ir.isa == vlk_base::target::Isa::Arm32
+                                *single < 16 && original.isa == vlk_base::target::Isa::Arm32
                             })?;
-                        Some((param.index, (D0 + single / 2, 32 * u32::from(single % 2))))
+                        Some((index, (D0 + single / 2, 32 * u32::from(single % 2))))
                     })
                     .collect(),
-                entry_extensions: ir.entry_extensions.clone(),
-                result_extensions: ir.result_extensions.clone(),
-                returned: returned(ir),
+                entry_extensions: original.entry_extensions.clone(),
+                result_extensions: original.result_extensions.clone(),
+                // The bits the original returns, of those the rewritten one still
+                // returns.
+                returned: meaning.returned.min(after_meaning.returned),
                 constant_reads,
             };
             if let Some((_, each)) = &mut state.revisit {
@@ -470,6 +541,17 @@ fn record(
         (application, revisiting)
     };
     if !changed || revisiting {
+        return;
+    }
+    if let Some(reason) = unmodeled {
+        skip(site, reason.to_owned());
+        return;
+    }
+    if format!("{before:?}") == format!("{:?}", ir.blocks) {
+        skip(
+            site,
+            "the function's parameters or result changed".to_owned(),
+        );
         return;
     }
     let originals: BTreeMap<u64, &vlk_ir::ir::Block> =
@@ -517,7 +599,7 @@ fn record(
             .collect()
     };
     let starts: BTreeSet<u64> = originals.keys().copied().collect();
-    if order(&before, &kept) != order(&ir.blocks, &starts) {
+    if order(before, &kept) != order(&ir.blocks, &starts) {
         skip(site, "blocks were reordered".to_owned());
     }
 }

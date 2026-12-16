@@ -201,7 +201,11 @@ undecided.
 ### What is recorded
 
 With the feature, each step of the pipeline that changes a function's IR runs through
-`passes::checked`, which records the blocks before and after it. A unit test reads the pipeline's
+`passes::checked`, which records the whole function before and after it. Each side of a check
+reads its own function: its blocks, parameters and return type. A pass that changes the
+architecture, byte order, convention, landing pads, entry alignment or the extensions the function
+takes of its callers and callees is reported as not checked, since the check takes those as one fact
+of both sides; one that changes only the parameters or the return type is checked as a whole. A unit test reads the pipeline's
 source and fails when a step changes the IR outside it. The lifter, the renderer and the
 evaluators are outside this check; the rule checks cover them.
 
@@ -426,8 +430,9 @@ The whole-function check assumes the following:
   at an x86-64 ELF executable's entry point. Go's conventions and the system-call conventions
   promise nothing.
 - A function's result is what its return type keeps: the low bits of an integer type, fewer when
-  every return reads one register at a narrower width, and nothing for `void`. The return type is
-  taken from signature recovery as given.
+  every return reads one register at a narrower width, and nothing for `void`. The two sides are
+  compared at the bits both their return types keep, so a pass that narrows the return type takes
+  the bits it drops to be no part of the result.
 
 ### What is not checked, and the results
 

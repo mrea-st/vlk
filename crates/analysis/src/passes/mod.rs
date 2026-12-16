@@ -45,7 +45,7 @@ pub(crate) fn checked_assuming<R>(
     if let Some(validation) = VALIDATION.get()
         && (validation.enabled)()
     {
-        let before = ir.blocks.clone();
+        let before = ir.clone();
         let result = run(ir);
         (validation.applied)(site, before, ir, callees);
         return result;
@@ -58,7 +58,7 @@ pub(crate) fn checked_assuming<R>(
 #[cfg(feature = "validate")]
 pub struct Validation {
     pub enabled: fn() -> bool,
-    pub applied: fn(&'static str, Vec<vlk_ir::ir::Block>, &FunctionIr, &Callees),
+    pub applied: fn(&'static str, FunctionIr, &FunctionIr, &Callees),
 }
 
 #[cfg(feature = "validate")]

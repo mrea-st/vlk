@@ -97,6 +97,7 @@ fn whole_verdict(
             index: 0,
             before,
             after,
+            unmodeled: None,
             landing_pads: false,
             narrow_stack: None,
             big_endian,
@@ -448,8 +449,9 @@ fn reordered_blocks_go_to_the_whole_check() {
         start,
         stmts: vec![assign(0, 64, Expr::Const(start))],
     };
-    let before = vec![block(0x10), block(0x20), block(0x30)];
-    let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+    let mut before = FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+    before.blocks = vec![block(0x10), block(0x20), block(0x30)];
+    let mut ir = before.clone();
     ir.blocks = vec![block(0x10), block(0x30), block(0x20)];
     begin("test");
     applied(
@@ -467,4 +469,110 @@ fn reordered_blocks_go_to_the_whole_check() {
         recorded.skipped
     );
     assert!(recorded.unchecked.contains(&1));
+}
+
+/// The whole-function application `applied` makes of a pass that turned
+/// `before` into `after`.
+fn whole_application(before: FunctionIr, after: &FunctionIr) -> product::Application {
+    let _serial = SERIAL.lock().expect("serial validation tests");
+    let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&taken);
+    revisit("test", BTreeSet::from([1]), move |application| {
+        sink.lock().expect("applications").push(application);
+    });
+    applied(
+        "test",
+        before,
+        after,
+        &vlk_analysis::passes::Callees::default(),
+    );
+    take();
+    let mut taken = taken.lock().expect("applications");
+    assert_eq!(taken.len(), 1, "the application goes to the whole check");
+    taken.pop().expect("one application")
+}
+
+fn returning(value: Expr) -> FunctionIr {
+    FunctionIr::single_block(
+        vlk_base::target::Isa::X86_64,
+        vec![Stmt::Ret { at: None, value }],
+    )
+}
+
+#[test]
+fn the_original_side_keeps_the_function_it_was_given() {
+    let before = returning(Expr::reg(0, 64));
+    let mut after = returning(Expr::reg(0, 32));
+    after.ret_type = vlk_types::types::CType::U32;
+    after.entry_extensions.insert(
+        0,
+        vlk_types::types::Extension {
+            bits: 32,
+            width: 64,
+            signed: true,
+        },
+    );
+    let application = whole_application(before.clone(), &after);
+    assert_eq!(
+        application.unmodeled,
+        Some("the pass changed what the function takes of its callers or callees")
+    );
+    assert!(application.entry_extensions.is_empty());
+    assert_eq!(application.returned, Some(32));
+    assert!(matches!(
+        product::check(&application, 50_000_000, 1_000_000_000),
+        product::Verdict::Unchecked(_)
+    ));
+
+    let mut win64 = before.clone();
+    win64.convention = vlk_types::types::Convention::Win64;
+    let application = whole_application(before, &win64);
+    assert_eq!(
+        application.unmodeled,
+        Some("the pass changed the function's convention")
+    );
+    assert_eq!(application.convention, vlk_types::types::Convention::SysV);
+}
+
+#[test]
+fn a_parameter_either_side_reads_enters_as_its_registers() {
+    let pair = vlk_ir::ir::PARAMETER_BASE;
+    let mut before = returning(Expr::reg(pair, 64));
+    before.isa = vlk_base::target::Isa::Arm32;
+    before.params.push(vlk_types::types::Param {
+        index: pair,
+        name: "a".to_owned(),
+        ty: vlk_types::types::CType::U64,
+    });
+    let mut after = before.clone();
+    after.params.clear();
+    after.blocks[0].stmts[0] = Stmt::Ret {
+        at: None,
+        value: raw_bin(
+            BinOp::Or,
+            raw_bin(BinOp::Shl, Expr::reg(1, 64), Expr::Const(32)),
+            raw_bin(BinOp::And, Expr::reg(0, 64), Expr::Const(0xffff_ffff)),
+        ),
+    };
+    let application = whole_application(before, &after);
+    assert_eq!(application.unmodeled, None);
+    assert_eq!(application.entry_pairs.get(&pair), Some(&(0, 1)));
+}
+
+#[test]
+fn a_changed_result_alone_goes_to_the_whole_check() {
+    let _serial = SERIAL.lock().expect("serial validation tests");
+    let before = returning(Expr::reg(0, 64));
+    let mut after = before.clone();
+    after.ret_type = vlk_types::types::CType::Void;
+    begin("test");
+    applied(
+        "test",
+        before,
+        &after,
+        &vlk_analysis::passes::Callees::default(),
+    );
+    let recorded = take();
+    assert!(recorded.unchecked.contains(&1), "{:?}", recorded.skipped);
+    assert!(recorded.fingerprints.contains_key(&1));
 }
