@@ -454,17 +454,13 @@ fn record(
                     })
                     .unwrap_or_default()
             });
-            let frame_addresses = [before, &ir.blocks].map(|blocks| {
-                vlk_ir::ir::memory::frame_addresses(
-                    blocks,
-                    sp,
-                    vlk_arch::arch::pointer_bytes(ir.isa) == 4,
-                )
-            });
+            let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+            let frame_addresses = [before, &ir.blocks]
+                .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, sp, narrow));
             let scratch_reads = product::scratch_reads(before);
             let frame_disputed = private_frame.is_none()
                 && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
-                    || vlk_ir::ir::memory::frame_kept(before, sp));
+                    || vlk_ir::ir::memory::frame_kept(before, sp, narrow));
             // A parameter's index says which registers it enters in, so both sides
             // read one meaning of it.
             let parameters: BTreeSet<u16> = meaning

@@ -524,8 +524,9 @@ pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
 
 /// Whether no statement lets a frame address escape, where [`frame_addresses`] follows
 /// the function: the frame bases are its only frame addresses, and no callee is handed one.
-pub fn frame_kept(blocks: &[Block], sp: u16) -> bool {
-    let Some(entries) = frame_addresses(blocks, sp, false) else {
+/// `narrow` is whether addresses are 32 bits wide.
+pub fn frame_kept(blocks: &[Block], sp: u16, narrow: bool) -> bool {
+    let Some(entries) = frame_addresses(blocks, sp, narrow) else {
         return false;
     };
     blocks.iter().zip(entries).all(|(block, mut state)| {
