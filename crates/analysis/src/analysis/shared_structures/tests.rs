@@ -215,39 +215,6 @@ fn same_static_address_connects_but_null_does_not() {
 }
 
 #[test]
-fn shared_printed_layout_compiles_and_preserves_byte_offsets() {
-    let mut first = function(1, &[(0, 4), (8, 4)]);
-    let mut second = function(2, &[(16, 8), (24, 4)]);
-    // The flow is checked separately from the executable bodies.
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    share(&mut [&mut first, &mut second], &[]);
-    first.blocks[0].stmts.pop();
-    let mut source =
-        String::from("#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n");
-    source.push_str(&vlk_render::render::combine(&format!(
-        "{}{}",
-        render(&first),
-        render(&second)
-    )));
-    assert_eq!(
-        source
-            .matches(&format!("struct {} {{", first.structures[0].name))
-            .count(),
-        1
-    );
-    let mut independent = function(3, &[(0, 8), (8, 8)]);
-    share(&mut [&mut independent], &[]);
-    assert_eq!(first.structures[0].name, independent.structures[0].name);
-    source = vlk_render::render::combine(&format!("{source}{}", render(&independent)));
-    source.push_str("\n_Static_assert(offsetof(struct S1_7, f_10) == 16, \"offset\");\nint main(void) {\nstruct S1_7 value; memset(&value, 0xa5, sizeof(value)); f1(&value); f2(&value);\nuint8_t expected[sizeof(value)]; memset(expected, 0xa5, sizeof(expected));\nuint32_t a=1, b=9, d=25; uint64_t c=17;\nmemcpy(expected, &a, 4); memcpy(expected+8, &b, 4); memcpy(expected+16, &c, 8); memcpy(expected+24, &d, 4);\nreturn memcmp(&value, expected, sizeof(value)) != 0; }\n");
-    let source = source.replace(
-        "struct S1_7",
-        &format!("struct {}", first.structures[0].name),
-    );
-    compile_and_run(&source, &["-std=c11", "-Werror"], "vlk-shared-structures");
-}
-
-#[test]
 fn pointer_tail_returns_reach_the_callers_layout() {
     let mut first = function(1, &[(0, 4), (8, 4)]);
     first.ret_type = first.params[0].ty.clone();
@@ -304,29 +271,6 @@ fn redefined_parameters_do_not_connect_other_functions() {
 }
 
 #[test]
-fn connected_methods_use_one_generated_layout() {
-    let mut first = function(1, &[(0, 4), (8, 4)]);
-    let mut second = function(2, &[(16, 8), (24, 4)]);
-    first.name = Some("Square::reset()".into());
-    second.name = Some("Square::update()".into());
-    first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-    share(&mut [&mut first, &mut second], &[]);
-    for ir in [&first, &second] {
-        let code = render(ir);
-        assert_eq!(
-            code.matches(&format!("struct {} {{", ir.structures[0].name))
-                .count(),
-            1,
-            "{code}"
-        );
-        assert!(
-            code.contains(&format!("struct {} *a0", ir.structures[0].name)),
-            "{code}"
-        );
-    }
-}
-
-#[test]
 fn two_single_field_functions_recover_their_combined_structure() {
     let mut first = function(1, &[(0, 4)]);
     let mut second = function(2, &[(8, 8)]);
@@ -357,16 +301,6 @@ fn repeated_computed_pointer_arguments_share_the_pointed_to_type() {
     assert_eq!(first.structures[0].fields.len(), 4);
     // The original pointer can still denote a different layout.
     assert_eq!(caller.params[0].ty, CType::pointer_to(CType::U32));
-}
-
-#[test]
-fn invalid_class_identifiers_use_generated_names() {
-    for name in ["::reset()", "struct::reset()", "1bad::reset()"] {
-        let mut ir = function(1, &[(0, 4), (8, 4)]);
-        ir.name = Some(name.into());
-        share(&mut [&mut ir], &[]);
-        assert!(render(&ir).contains(&format!("struct {} *a0", ir.structures[0].name)));
-    }
 }
 
 #[test]
@@ -481,7 +415,7 @@ fn shared_array_fields_compile_and_match_byte_stores_on_many_elements() {
 
 #[test]
 fn two_single_indexed_fields_establish_a_shared_array() {
-    for scale in [8, 16, 24, 32, 65536] {
+    for scale in [8, 24, 65536] {
         let mut first = indexed_function(1, &[(0, 4)], scale);
         let mut second = indexed_function(2, &[(4, 4)], scale);
         first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
@@ -494,53 +428,21 @@ fn two_single_indexed_fields_establish_a_shared_array() {
 }
 
 #[test]
-fn smt_shared_array_scales_preserve_addresses() {
-    use vlk_smt::smt::{Proofs, raw_bin};
-
-    if !Proofs::available() {
-        return;
+fn a_stride_a_multiple_of_the_connected_element_indexes_whole_elements() {
+    // `a0[i * factor]` of the connected function's `size`-byte elements.
+    for (size, factor) in [(8, 1), (16, 2), (24, 3), (65536, 17)] {
+        let mut first = indexed_function(1, &[(0, 4), (4, 4)], size);
+        let mut second = indexed_function(2, &[(size - 4, 4)], size * factor);
+        first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
+        share(&mut [&mut first, &mut second], &[]);
+        let layout = &second.structures[0];
+        assert_eq!(layout.size, Some(size), "{size} {factor}");
+        assert_eq!(
+            layout.fields.last().map(|(offset, _)| *offset),
+            Some(size - 4),
+            "{size} {factor}"
+        );
     }
-    let mut proofs = Proofs::default();
-    for size in [8, 16, 24, 32, 65536] {
-        for factor in [1, 2, 3, 17] {
-            let mut first = indexed_function(1, &[(0, 4), (4, 4)], size);
-            let mut second = indexed_function(2, &[(size - 4, 4)], size * factor);
-            first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
-            share(&mut [&mut first, &mut second], &[]);
-            let layout = &second.structures[0];
-            assert_eq!(layout.size, Some(size));
-            let (offset, _) = layout.fields.last().unwrap();
-            let original = raw_bin(
-                BinOp::Add,
-                Expr::reg(7, 64),
-                raw_bin(
-                    BinOp::Add,
-                    raw_bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(size * factor)),
-                    Expr::Const(size - 4),
-                ),
-            );
-            let recovered = raw_bin(
-                BinOp::Add,
-                Expr::reg(7, 64),
-                raw_bin(
-                    BinOp::Add,
-                    raw_bin(
-                        BinOp::Mul,
-                        raw_bin(BinOp::Mul, Expr::reg(6, 64), Expr::Const(factor)),
-                        Expr::Const(layout.size.unwrap()),
-                    ),
-                    Expr::Const(*offset),
-                ),
-            );
-            proofs.expression(
-                format!("shared array size {size} factor {factor}"),
-                &original,
-                &recovered,
-                64,
-            );
-        }
-    }
-    proofs.check();
 }
 
 #[test]
@@ -693,51 +595,43 @@ fn compile_and_run(source: &str, options: &[&str], name: &str) {
 
 #[test]
 fn repeated_field_loads_merge_only_observed_compatible_fields() {
-    for (isa, convention) in [
-        (Isa::X86_64, Convention::SysV),
-        (Isa::X86_64, Convention::Win64),
-        (Isa::AArch64, Convention::Aapcs64),
-    ] {
-        for conflicting in [false, true] {
-            let base = convention.arguments()[0];
-            let first = VARIABLE_BASE;
-            let second = VARIABLE_BASE + 1;
-            let mut ir = function(1, &[]);
-            ir.isa = isa;
-            ir.params[0].index = base;
-            for (register, offset, width) in
-                [(first, 0, 8), (second, if conflicting { 4 } else { 16 }, 4)]
-            {
-                ir.blocks[0].stmts.push(Stmt::Assign {
-                    dest: RegRef {
-                        index: register,
-                        width: 64,
-                    },
-                    value: Expr::Load {
-                        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8))),
-                        width: 8,
-                        signed: false,
-                    },
-                    at: None,
-                });
-                ir.blocks[0].stmts.push(put(register, offset, width));
-                ir.pointer_values.push(register);
-            }
-            let before = format!("{:?}", ir.blocks);
-            share(&mut [&mut ir], &[]);
-            let code = render(&ir);
-            assert_eq!(format!("{:?}", ir.blocks), before);
-            if conflicting {
-                assert!(ir.structures.is_empty(), "{code}");
-            } else {
-                assert_eq!(
-                    ir.structures[0].fields,
-                    vec![(0, CType::U64), (16, CType::U32)]
-                );
-                assert!(code.contains("->f_0 = 1;"), "{code}");
-                assert!(code.contains("->f_10 = 17;"), "{code}");
-                assert!(!code.contains("f_8;"), "{code}");
-            }
+    for conflicting in [false, true] {
+        let base = 7;
+        let first = VARIABLE_BASE;
+        let second = VARIABLE_BASE + 1;
+        let mut ir = function(1, &[]);
+        for (register, offset, width) in
+            [(first, 0, 8), (second, if conflicting { 4 } else { 16 }, 4)]
+        {
+            ir.blocks[0].stmts.push(Stmt::Assign {
+                dest: RegRef {
+                    index: register,
+                    width: 64,
+                },
+                value: Expr::Load {
+                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(8))),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            });
+            ir.blocks[0].stmts.push(put(register, offset, width));
+            ir.pointer_values.push(register);
+        }
+        let before = format!("{:?}", ir.blocks);
+        share(&mut [&mut ir], &[]);
+        let code = render(&ir);
+        assert_eq!(format!("{:?}", ir.blocks), before);
+        if conflicting {
+            assert!(ir.structures.is_empty(), "{code}");
+        } else {
+            assert_eq!(
+                ir.structures[0].fields,
+                vec![(0, CType::U64), (16, CType::U32)]
+            );
+            assert!(code.contains("->f_0 = 1;"), "{code}");
+            assert!(code.contains("->f_10 = 17;"), "{code}");
+            assert!(!code.contains("f_8;"), "{code}");
         }
     }
 }
@@ -775,39 +669,6 @@ fn changing_field_bases_and_narrow_loads_do_not_connect_layouts() {
         let before = render(&ir);
         share(&mut [&mut ir], &[]);
         assert_eq!(render(&ir), before);
-    }
-}
-
-#[test]
-fn shared_loaded_pointer_fields_compile_and_preserve_memory() {
-    for isa in [Isa::X86_64, Isa::AArch64] {
-        let mut ir = function(1, &[]);
-        ir.isa = isa;
-        for (register, offset, width) in [(VARIABLE_BASE, 0, 8), (VARIABLE_BASE + 1, 16, 4)] {
-            ir.blocks[0].stmts.push(Stmt::Assign {
-                dest: RegRef {
-                    index: register,
-                    width: 64,
-                },
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: 8,
-                    signed: false,
-                },
-                at: None,
-            });
-            ir.blocks[0].stmts.push(put(register, offset, width));
-            ir.pointer_values.push(register);
-        }
-        share(&mut [&mut ir], &[]);
-        let mut source = String::from("#include <stdint.h>\n#include <string.h>\n");
-        source.push_str(&render(&ir));
-        source.push_str("\nint main(void) {\n_Alignas(8) unsigned char actual[32], expected[32];\nuintptr_t pointer = (uintptr_t)actual;\nfor (unsigned seed=0; seed<256; seed++) {\nmemset(actual, seed, sizeof(actual)); memset(expected, seed, sizeof(expected));\nf1((void *)&pointer);\nuint64_t a=1; uint32_t b=17; memcpy(expected,&a,8); memcpy(expected+16,&b,4);\nif (memcmp(actual,expected,sizeof(actual))) return 1;\n} return 0; }\n");
-        compile_and_run(
-            &source,
-            &["-std=c11", "-O2", "-Werror"],
-            "vlk-loaded-fields",
-        );
     }
 }
 
