@@ -655,10 +655,21 @@ pub fn z3_available(what: &str) -> bool {
     }
 }
 
+/// Equivalence obligations, proved by [`Proofs::check`]. A case's name up to its first
+/// `/` names the rule it checks. A case whose two sides are the same tree is one the
+/// rule left as it was, which proves nothing about the rule: [`Proofs::check`] fails
+/// when every case of a rule is such a case, so a rule that stops firing fails its
+/// check. A case the rule must rewrite goes through [`Proofs::rewritten`], and one it
+/// must leave as it is through [`Proofs::kept`].
 #[derive(Default)]
 pub struct Proofs {
     cases: Vec<(String, String)>,
     negative_cases: Vec<(String, String)>,
+    unfired: Vec<String>,
+}
+
+fn rule(name: &str) -> &str {
+    name.split_once('/').map_or(name, |(rule, _)| rule)
 }
 
 impl Proofs {
@@ -673,6 +684,7 @@ impl Proofs {
 
     pub fn predicate(&mut self, name: impl Into<String>, before: &str, after: &str) {
         if before == after {
+            self.unfired.push(name.into());
             return;
         }
         self.cases
@@ -681,6 +693,7 @@ impl Proofs {
 
     pub fn expression(&mut self, name: impl Into<String>, before: &Expr, after: &Expr, bits: u32) {
         if before == after {
+            self.unfired.push(name.into());
             return;
         }
         let before = value(before, &BTreeMap::new());
@@ -694,6 +707,28 @@ impl Proofs {
             low(&after.term, bits)
         );
         self.cases.push((name.into(), mismatch));
+    }
+
+    /// A case the rule under test must rewrite: [`Proofs::check`] fails when it left
+    /// it as it was.
+    pub fn rewritten(&mut self, name: impl Into<String>, before: &Expr, after: &Expr, bits: u32) {
+        let name = name.into();
+        if before == after {
+            self.unfired.push(format!("{name} (must be rewritten)"));
+        }
+        self.expression(name, before, after, bits);
+    }
+
+    /// A case the rule under test must leave as it is.
+    ///
+    /// # Panics
+    ///
+    /// When the rule rewrote it.
+    pub fn kept(name: impl std::fmt::Display, before: &Expr, after: &Expr) {
+        assert_eq!(
+            before, after,
+            "{name}: the rule must leave this case as it is"
+        );
     }
 
     #[cfg(test)]
@@ -722,6 +757,7 @@ impl Proofs {
                 _ => false,
             })
         {
+            self.unfired.push(name);
             return;
         }
         let before = returned(before);
@@ -738,6 +774,23 @@ impl Proofs {
     pub fn check(self) {
         use std::io::{BufRead, Write};
 
+        let fired: FxHashSet<&str> = self.cases.iter().map(|(name, _)| rule(name)).collect();
+        let unfired: Vec<&String> = self
+            .unfired
+            .iter()
+            .filter(|name| name.ends_with(" (must be rewritten)") || !fired.contains(rule(name)))
+            .collect();
+        assert!(
+            unfired.is_empty(),
+            "rule checks whose rule left every case as it was, or a case it must rewrite, \
+             which prove nothing: {unfired:?}"
+        );
+        if !self.unfired.is_empty() {
+            eprintln!(
+                "SMT: {} cases the rule left as they were",
+                self.unfired.len()
+            );
+        }
         assert!(
             !self.cases.is_empty(),
             "an SMT test must exercise at least one obligation"

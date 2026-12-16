@@ -146,9 +146,6 @@ fn an_eight_byte_extension_keeps_the_high_half_of_a_merge() {
 }
 
 pub(super) fn check_rewrite(proofs: &mut Proofs, name: &str, before: &Expr, after: &Expr) {
-    if before == after {
-        return;
-    }
     proofs.expression(name, before, after, 64);
     if vlk_ir::ir::semantics::width(before) == vlk_ir::ir::semantics::width(after) {
         return;
@@ -223,11 +220,10 @@ fn constructors_and_simplification_are_equivalent() {
         );
         for op in [BinOp::Sub, BinOp::Xor] {
             let divided = raw_bin(BinOp::DivU, x.clone(), y.clone());
-            proofs.expression(
+            Proofs::kept(
                 format!("discard division/{bits}/{op:?}"),
                 &raw_bin(op, divided.clone(), divided.clone()),
                 &Expr::bin(op, divided.clone(), divided),
-                64,
             );
         }
         for (name, zero_first) in [("zero first", true), ("zero last", false)] {
@@ -237,11 +233,10 @@ fn constructors_and_simplification_are_equivalent() {
             } else {
                 (divided, c(0))
             };
-            proofs.expression(
+            Proofs::kept(
                 format!("keep division/{bits}/{name}"),
                 &raw_bin(BinOp::Mul, a.clone(), b.clone()),
                 &Expr::bin(BinOp::Mul, a, b),
-                64,
             );
         }
         for op in [
@@ -495,11 +490,10 @@ fn lane_identities_and_bit_counts_are_equivalent() {
         let Stmt::Ret { value: after, .. } = &ir.blocks[0].stmts[0] else {
             panic!("return remains");
         };
-        proofs.expression(
+        Proofs::kept(
             format!("lanes preserve division faults/{lane:?}"),
             &before,
             after,
-            64,
         );
     }
     for args in [
@@ -606,35 +600,45 @@ fn assignment_rewrites_preserve_truncation() {
                 values.push(raw_bin(op, Expr::reg(0, bits), Expr::Const(1)));
             }
             for (index, assigned) in values.into_iter().enumerate() {
-                let mut uses = vec![Expr::reg(3, read)];
-                for op in [BinOp::Add, BinOp::Sar, BinOp::DivS, BinOp::ModS] {
-                    uses.push(raw_bin(op, Expr::reg(3, read), Expr::Const(3)));
-                }
-                for cond in CONDITIONS {
-                    uses.push(select(
-                        cond,
-                        Expr::reg(3, read),
-                        Expr::Const(0xff),
-                        Expr::Const(1),
-                        Expr::Const(0),
-                    ));
-                }
-                for (use_index, value) in uses.into_iter().enumerate() {
-                    let before = FunctionIr::single_block(
-                        Isa::X86_64,
-                        vec![
-                            Stmt::Assign {
-                                dest: RegRef {
-                                    index: 3,
-                                    width: bits,
+                for (name, pass) in passes {
+                    // Values read once fold only from variables.
+                    let register = if name == "read once" {
+                        vlk_ir::ir::VARIABLE_BASE
+                    } else {
+                        3
+                    };
+                    let reg = Expr::reg(register, read);
+                    let mut uses = vec![reg.clone()];
+                    for op in [BinOp::Add, BinOp::Sar, BinOp::DivS, BinOp::ModS] {
+                        uses.push(raw_bin(op, reg.clone(), Expr::Const(3)));
+                    }
+                    for cond in CONDITIONS {
+                        uses.push(select(
+                            cond,
+                            reg.clone(),
+                            Expr::Const(0xff),
+                            Expr::Const(1),
+                            Expr::Const(0),
+                        ));
+                    }
+                    // A subtree read twice is shared.
+                    let twice = raw_bin(BinOp::Sar, reg.clone(), Expr::Const(3));
+                    uses.push(raw_bin(BinOp::Mul, twice.clone(), twice));
+                    for (use_index, value) in uses.into_iter().enumerate() {
+                        let before = FunctionIr::single_block(
+                            Isa::X86_64,
+                            vec![
+                                Stmt::Assign {
+                                    dest: RegRef {
+                                        index: register,
+                                        width: bits,
+                                    },
+                                    value: assigned.clone(),
+                                    at: None,
                                 },
-                                value: assigned.clone(),
-                                at: None,
-                            },
-                            Stmt::Ret { value, at: None },
-                        ],
-                    );
-                    for (name, pass) in passes {
+                                Stmt::Ret { value, at: None },
+                            ],
+                        );
                         let mut after = before.clone();
                         pass(&mut after);
                         proofs.program(
@@ -861,4 +865,36 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
             }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "rule left every case as it was")]
+fn a_rule_check_fails_when_the_rule_never_fires() {
+    let mut proofs = Proofs::default();
+    let x = Expr::reg(0, 64);
+    proofs.expression("rule/a", &x, &x, 64);
+    proofs.expression("rule/b", &x, &x, 64);
+    proofs.check();
+}
+
+#[test]
+#[should_panic(expected = "a case it must rewrite")]
+fn a_case_that_must_be_rewritten_fails_when_left_as_it_was() {
+    let mut proofs = Proofs::default();
+    let x = Expr::reg(0, 64);
+    proofs.expression(
+        "rule/fired",
+        &x,
+        &raw_bin(BinOp::Or, x.clone(), x.clone()),
+        64,
+    );
+    proofs.rewritten("rule/left", &x, &x, 64);
+    proofs.check();
+}
+
+#[test]
+#[should_panic(expected = "must leave this case as it is")]
+fn a_case_the_rule_must_keep_fails_when_rewritten() {
+    let x = Expr::reg(0, 64);
+    Proofs::kept("keep", &x, &raw_bin(BinOp::Or, x.clone(), x.clone()));
 }

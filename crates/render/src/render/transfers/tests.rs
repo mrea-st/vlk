@@ -44,7 +44,7 @@ fn overlapping_fill_ranges_preserve_symbolic_memory() {
                     );
                     let after = store("memory".to_owned(), start, range.bytes);
                     proofs.predicate(
-                        format!("fill-{first_width}-{width}-{offset}-{reverse}"),
+                        format!("fill/{first_width}/{width}/{offset}/{reverse}"),
                         &before,
                         &after,
                     );

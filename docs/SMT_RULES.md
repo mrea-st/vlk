@@ -3,7 +3,10 @@
 vlk uses the Z3 SMT solver to check that its rewrites preserve meaning. There are two kinds of
 check. Rule checks are unit tests that take rewrite rules from the
 [inventory](../tests/smt_inventory.tsv), apply the real Rust code to chosen expressions, and prove
-the result equal to the input for every value of the symbolic registers. A separate, much slower
+the result equal to the input for every value of the symbolic registers. A case's name up to its
+first `/` names the rule it checks; a check fails when the rule leaves every one of its cases as it
+was, since proving an expression equal to itself says nothing about the rule. A case the rule must
+rewrite is marked so, and one it must leave alone is asserted to stay as it is. A separate, much slower
 test checks every rewrite the passes apply while decompiling the test binaries, inside the
 function where it happens.
 
