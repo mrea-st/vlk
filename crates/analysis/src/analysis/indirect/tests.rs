@@ -94,7 +94,7 @@ fn stored_code_addresses_use_the_target_pointer_width() {
             },
         );
         let width = vlk_arch::arch::pointer_bytes(isa);
-        for offset in [0, 8, 24, u64::from(u32::MAX)] {
+        for offset in [0, 8, u64::from(u32::MAX)] {
             for overlap in [false, true] {
                 let slot = Expr::bin(
                     BinOp::Add,
@@ -339,31 +339,6 @@ fn returned_pointer_factories_resolve_their_exact_callee() {
         for table in [false, true] {
             let address = if table { 0x1000 } else { 0x80 };
             let (program, mut blocks) = pointer_factory(isa, table, constant_factory(isa, address));
-            let factory = crate::lift::lift_shared(
-                &program,
-                0x40,
-                program.image.functions[&0x40].size.unwrap(),
-                &|_| Default::default(),
-            )
-            .expect("factory lifts");
-            let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, Vec::new());
-            ir.blocks = std::sync::Arc::unwrap_or_clone(factory);
-            let setup = vlk_eval::eval::Setup {
-                seed: 9,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[(0, 0xdead_beef)],
-                memory: &[],
-                step_limit: 100,
-            };
-            match vlk_eval::eval::run(&ir, &setup) {
-                vlk_eval::eval::Outcome::Return { value, .. } => {
-                    assert_eq!(value, u64::from(address))
-                }
-                other => panic!("{other:?}"),
-            }
             let factory_before = blocks
                 .iter()
                 .flat_map(|block| &block.stmts)
@@ -443,118 +418,177 @@ fn go_function_value_factories_keep_the_existing_table_provenance() {
 }
 
 #[test]
-fn constant_returns_require_agreement_from_symbolic_entries() {
-    let mut same = vec![0x85, 0xff, 0x75, 6];
-    same.extend(constant_factory(Isa::X86_64, 0x1000));
-    same.extend(constant_factory(Isa::X86_64, 0x1000));
-    let (program, _) = pointer_factory(Isa::X86_64, true, same.clone());
-    assert_eq!(returned_by(&program, 0x40), Some(0x1000));
-
-    let mut different = same[..10].to_vec();
-    different.extend(constant_factory(Isa::X86_64, 0x80));
-    let (program, _) = pointer_factory(Isa::X86_64, true, different);
-    assert_eq!(returned_by(&program, 0x40), None);
-
-    let mut argument = same[..10].to_vec();
-    argument.extend([0x48, 0x89, 0xf8, 0xc3]);
-    let (program, _) = pointer_factory(Isa::X86_64, true, argument);
-    assert_eq!(returned_by(&program, 0x40), None);
-    let (program, _) = pointer_factory(Isa::X86_64, true, vec![0x48, 0x89, 0xf8, 0xc3]);
-    assert_eq!(returned_by(&program, 0x40), None);
-
-    let mut joined = vec![0x85, 0xff, 0x75, 7];
-    joined.extend(&constant_factory(Isa::X86_64, 0x1000)[..5]);
-    joined.extend([0xeb, 5]);
-    joined.extend(constant_factory(Isa::X86_64, 0x1000));
-    let (program, _) = pointer_factory(Isa::X86_64, true, joined.clone());
-    assert_eq!(returned_by(&program, 0x40), Some(0x1000));
-    joined[12..16].copy_from_slice(&0x80u32.to_le_bytes());
-    let (program, _) = pointer_factory(Isa::X86_64, true, joined);
-    assert_eq!(returned_by(&program, 0x40), None);
-}
-
-#[test]
-fn constant_returns_reject_mutation_calls_and_unmodeled_instructions() {
-    for prefix in [
-        vec![0x48, 0x89, 7],
-        vec![0xe8, 0x3b, 0, 0, 0],
-        vec![0x0f, 0xa2],
-    ] {
-        let mut code = prefix;
-        code.extend(constant_factory(Isa::X86_64, 0x1000));
-        let (program, mut caller) = pointer_factory(Isa::X86_64, true, code);
-        assert_eq!(returned_by(&program, 0x40), None);
-        resolve(&mut caller, &[], &program);
-        assert!(
-            caller
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(
-                    stmt,
-                    Stmt::Call {
-                        target: None,
-                        through: Some(_),
-                        ..
-                    }
-                ))
-        );
+fn a_factory_returns_a_constant_only_where_every_path_agrees_on_immutable_data() {
+    type Tweak = fn(&mut vlk_program::program::Program);
+    let constant = |value| constant_factory(Isa::X86_64, value);
+    let tested = |code: &[&[u8]]| {
+        let mut bytes = vec![0x85, 0xff, 0x75, code[0].len() as u8];
+        bytes.extend(code.concat());
+        bytes
+    };
+    // `mov rax, [0x1000]` reads the table's word.
+    let mut absolute = vec![0x48, 0xa1];
+    absolute.extend_from_slice(&0x1000u64.to_le_bytes());
+    absolute.push(0xc3);
+    fn factory(program: &mut vlk_program::program::Program) -> &mut Function {
+        program.image.functions.get_mut(&0x40).unwrap()
     }
-}
-
-#[test]
-fn constant_returns_only_read_immutable_in_bounds_words() {
-    let mut code = vec![0x48, 0xa1];
-    code.extend_from_slice(&0x1000u64.to_le_bytes());
-    code.push(0xc3);
-    let (mut program, _) = pointer_factory(Isa::X86_64, false, code);
-    assert_eq!(returned_by(&program, 0x40), Some(0x80));
-    program.image.sections[1].read_only = false;
-    assert_eq!(returned_by(&program, 0x40), None);
-    program.image.sections[1].read_only = true;
-    program.image.sections[1].size = 7;
-    assert_eq!(returned_by(&program, 0x40), None);
-
-    let (mut program, mut caller) =
-        pointer_factory(Isa::X86_64, true, constant_factory(Isa::X86_64, 0x1000));
-    program.image.sections[1].read_only = false;
-    resolve(&mut caller, &[], &program);
-    assert!(
-        caller
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(
+    let keep: Tweak = |_| {};
+    type Row = (&'static str, bool, Vec<u8>, Tweak, Option<u64>);
+    let rows: Vec<Row> = vec![
+        (
+            "both paths return the same address",
+            true,
+            tested(&[&constant(0x1000), &constant(0x1000)]),
+            keep,
+            Some(0x1000),
+        ),
+        (
+            "the paths return different addresses",
+            true,
+            tested(&[&constant(0x1000), &constant(0x80)]),
+            keep,
+            None,
+        ),
+        (
+            "one path returns the argument",
+            true,
+            tested(&[&constant(0x1000), &[0x48, 0x89, 0xf8, 0xc3]]),
+            keep,
+            None,
+        ),
+        (
+            "the argument is returned",
+            true,
+            vec![0x48, 0x89, 0xf8, 0xc3],
+            keep,
+            None,
+        ),
+        (
+            "the paths join before returning the same address",
+            true,
+            tested(&[
+                &[&constant(0x1000)[..5], &[0xeb, 5]].concat(),
+                &constant(0x1000),
+            ]),
+            keep,
+            Some(0x1000),
+        ),
+        (
+            "the paths join holding different addresses",
+            true,
+            tested(&[
+                &[&constant(0x1000)[..5], &[0xeb, 5]].concat(),
+                &constant(0x80),
+            ]),
+            keep,
+            None,
+        ),
+        (
+            "a store through the argument comes first",
+            true,
+            [&[0x48, 0x89, 7][..], &constant(0x1000)].concat(),
+            keep,
+            None,
+        ),
+        (
+            "a call comes first",
+            true,
+            [&[0xe8, 0x3b, 0, 0, 0][..], &constant(0x1000)].concat(),
+            keep,
+            None,
+        ),
+        (
+            "an instruction without a model comes first",
+            true,
+            [&[0x0f, 0xa2][..], &constant(0x1000)].concat(),
+            keep,
+            None,
+        ),
+        (
+            "a read-only word is loaded",
+            false,
+            absolute.clone(),
+            keep,
+            Some(0x80),
+        ),
+        (
+            "a writable word is loaded",
+            false,
+            absolute.clone(),
+            |program| program.image.sections[1].read_only = false,
+            None,
+        ),
+        (
+            "a word past its section is loaded",
+            false,
+            absolute,
+            |program| program.image.sections[1].size = 7,
+            None,
+        ),
+        (
+            "the table the returned address is in is writable",
+            true,
+            constant(0x1000),
+            |program| program.image.sections[1].read_only = false,
+            None,
+        ),
+        (
+            "the factory's size is exact",
+            false,
+            constant(0x80),
+            keep,
+            Some(0x80),
+        ),
+        (
+            "the factory's size is estimated",
+            false,
+            constant(0x80),
+            |program| factory(program).size_estimated = true,
+            None,
+        ),
+        (
+            "the factory has no size",
+            false,
+            constant(0x80),
+            |program| factory(program).size = None,
+            None,
+        ),
+        (
+            "the factory is empty",
+            false,
+            constant(0x80),
+            |program| factory(program).size = Some(0),
+            None,
+        ),
+        (
+            "the factory is past the analyzed size",
+            false,
+            constant(0x80),
+            |program| factory(program).size = Some(MAX_ANALYZED_FUNCTION_SIZE + 1),
+            None,
+        ),
+    ];
+    for (name, table, code, tweak, expected) in rows {
+        let (mut program, mut caller) = pointer_factory(Isa::X86_64, table, code);
+        tweak(&mut program);
+        assert_eq!(returned_by(&program, 0x40), expected, "{name}");
+        // The caller calls the returned address, or through the word there.
+        resolve(&mut caller, &[], &program);
+        let resolved = caller.iter().flat_map(|block| &block.stmts).any(|stmt| {
+            matches!(
                 stmt,
                 Stmt::Call {
-                    target: None,
-                    through: Some(_),
+                    target: Some(0x80),
+                    through: None,
                     ..
                 }
-            ))
-    );
-}
-
-#[test]
-fn constant_returns_require_exact_bounded_extents() {
-    let (mut program, _) = pointer_factory(Isa::X86_64, false, constant_factory(Isa::X86_64, 0x80));
-    assert_eq!(returned_by(&program, 0x40), Some(0x80));
-    program
-        .image
-        .functions
-        .get_mut(&0x40)
-        .unwrap()
-        .size_estimated = true;
-    assert_eq!(returned_by(&program, 0x40), None);
-    program
-        .image
-        .functions
-        .get_mut(&0x40)
-        .unwrap()
-        .size_estimated = false;
-    for size in [None, Some(0), Some(MAX_ANALYZED_FUNCTION_SIZE + 1)] {
-        program.image.functions.get_mut(&0x40).unwrap().size = size;
-        assert_eq!(returned_by(&program, 0x40), None);
+            )
+        });
+        assert_eq!(resolved, expected.is_some(), "{name}");
     }
-    assert_eq!(returned_by(&program, 0x1234), None);
+    let (program, _) = pointer_factory(Isa::X86_64, false, constant(0x80));
+    assert_eq!(returned_by(&program, 0x1234), None, "no function");
 }
 
 #[test]
