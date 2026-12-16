@@ -282,6 +282,9 @@ pub struct Image {
     pub(crate) uncompressed: std::sync::OnceLock<FxHashMap<String, Vec<u8>>>,
     pub(crate) go_stack_spills: std::sync::OnceLock<FxHashMap<u64, (i64, i64)>>,
     pub(crate) go_argument_registers: std::sync::OnceLock<FxHashMap<u64, usize>>,
+    /// The integer registers the results of each Go function its debug
+    /// information describes fill. Built on first use.
+    pub(crate) go_results: std::sync::OnceLock<FxHashMap<u64, usize>>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
     pub go_argument_sizes: std::sync::OnceLock<FxHashMap<u64, u32>>,
     /// The C++ virtual tables, by address point. Built on first use.
@@ -433,6 +436,7 @@ impl Image {
             go_types: Default::default(),
             go_stack_spills: Default::default(),
             go_argument_registers: Default::default(),
+            go_results: Default::default(),
             go_argument_sizes: Default::default(),
             go_abi0: Default::default(),
             i386_scans: Default::default(),

@@ -64,6 +64,9 @@ pub enum Convention {
     /// register, and returns in r11 where to record the pointers about to
     /// be written.
     GoWriteBarrier,
+    /// Go's write barrier on `AArch64`: as on x86-64, but it returns the
+    /// buffer in x25 and uses x27 on the way.
+    GoWriteBarrierArm64,
     /// Go's assembly ABI on x86-64: arguments and results on the stack.
     GoAbi0,
     /// Go's assembly ABI on `AArch64`: arguments and results on the stack,
@@ -197,6 +200,7 @@ impl Convention {
             | Self::GoAbi0
             | Self::GoAbi0Arm64
             | Self::GoWriteBarrier
+            | Self::GoWriteBarrierArm64
             | Self::SyscallX86
             | Self::SyscallI386
             | Self::SyscallArm
@@ -254,7 +258,9 @@ impl Convention {
             Self::SyscallMips => &[0, 2, 3, 4, 5],
             Self::SyscallMips64 => &[0, 2, 3, 4, 5, 6, 7],
             Self::SyscallPowerPc | Self::SyscallPowerPc64 => &[10, 0, 1, 2, 3, 4, 5],
-            Self::GoWriteBarrier | Self::GoAbi0 | Self::GoAbi0Arm64 => &[],
+            Self::GoWriteBarrier | Self::GoWriteBarrierArm64 | Self::GoAbi0 | Self::GoAbi0Arm64 => {
+                &[]
+            }
             Self::Wasm => &TRANSFER,
         }
     }
@@ -302,6 +308,11 @@ impl Convention {
     }
 
     #[must_use]
+    pub fn go_write_barrier(self) -> bool {
+        matches!(self, Self::GoWriteBarrier | Self::GoWriteBarrierArm64)
+    }
+
+    #[must_use]
     pub fn go_assembly(self) -> bool {
         matches!(self, Self::GoAbi0 | Self::GoAbi0Arm64)
     }
@@ -345,6 +356,7 @@ impl Convention {
             | Self::SyscallPowerPc
             | Self::SyscallPowerPc64
             | Self::GoWriteBarrier
+            | Self::GoWriteBarrierArm64
             | Self::Wasm => None,
         }
     }
@@ -372,6 +384,7 @@ impl Convention {
             | Self::SyscallPowerPc64
             | Self::GoArm64
             | Self::GoAbi0Arm64
+            | Self::GoWriteBarrierArm64
             | Self::Wasm => 0,
             Self::SysV | Self::Win64 | Self::GoAmd64 | Self::GoWriteBarrier | Self::GoAbi0 => 8,
         }
@@ -412,6 +425,7 @@ impl Convention {
             | Self::SyscallPowerPc
             | Self::SyscallPowerPc64
             | Self::GoWriteBarrier
+            | Self::GoWriteBarrierArm64
             | Self::GoAbi0
             | Self::GoAbi0Arm64
             | Self::Wasm => &[],
@@ -507,6 +521,7 @@ impl Convention {
             | Self::Elfv2
             | Self::SyscallPowerPc64
             | Self::GoWriteBarrier
+            | Self::GoWriteBarrierArm64
             | Self::GoAbi0
             | Self::GoAbi0Arm64
             | Self::Wasm => &[],
@@ -542,6 +557,7 @@ impl Convention {
             // r3, and cr0's summary overflow bit, set when the call failed.
             Self::SyscallPowerPc | Self::SyscallPowerPc64 => &[0, 71],
             Self::GoWriteBarrier => &[11],
+            Self::GoWriteBarrierArm64 => &[25],
             Self::GoAbi0 => &[0, 3, 1, 7, 6, 8, 9, 10, 11],
             Self::GoAbi0Arm64 => &[0, 1, 2, 3, 4, 5, 6, 7, 9],
             Self::Wasm => &[0],
@@ -577,7 +593,9 @@ impl Convention {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => &[4],
             Self::GoAmd64 => &[4, 14, 48, 49],
             Self::Aapcs32 => &[13],
-            Self::Aapcs64 | Self::SyscallArm | Self::GoAbi0Arm64 => &[31],
+            Self::Aapcs64 | Self::SyscallArm | Self::GoAbi0Arm64 | Self::GoWriteBarrierArm64 => {
+                &[31]
+            }
             // And gp and tp, which no function changes.
             Self::Lp64 | Self::Ilp32 | Self::SyscallRiscv => &[28, 29, 30],
             Self::O32 | Self::N64 | Self::SyscallMips | Self::SyscallMips64 => &[28],
@@ -682,6 +700,7 @@ impl Convention {
             Self::SyscallX86 => &[0, 1, 11],
             Self::SyscallArm | Self::SyscallI386 | Self::SyscallRiscv => &[0],
             Self::GoWriteBarrier => &[11],
+            Self::GoWriteBarrierArm64 => &[25, 27, 30],
             Self::Wasm => &TRANSFER,
             // Everything but the stack pointer, the goroutine in x28 and the
             // frame pointer in x29, as on x86-64. A function that does set
@@ -717,7 +736,13 @@ impl CallKind {
     pub fn push_bytes(self, isa: vlk_base::target::Isa, convention: Convention) -> Option<i64> {
         use vlk_base::target::Isa;
         let syscall = match (isa, convention) {
-            (Isa::AArch64, Convention::Aapcs64 | Convention::GoArm64 | Convention::GoAbi0Arm64)
+            (
+                Isa::AArch64,
+                Convention::Aapcs64
+                | Convention::GoArm64
+                | Convention::GoAbi0Arm64
+                | Convention::GoWriteBarrierArm64,
+            )
             | (Isa::Arm32, Convention::Aapcs32)
             | (Isa::RiscV64, Convention::Lp64)
             | (Isa::RiscV32, Convention::Ilp32)

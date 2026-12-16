@@ -297,3 +297,27 @@ fn call_stack_coordinates_refuse_a_mismatch_and_an_overflow() {
         Some(i64::MIN)
     );
 }
+
+#[test]
+fn go_s_write_barrier_returns_its_buffer_where_the_isa_puts_it() {
+    for (isa, convention, result, other) in [
+        (Isa::X86_64, Convention::GoWriteBarrier, 11, Isa::AArch64),
+        (
+            Isa::AArch64,
+            Convention::GoWriteBarrierArm64,
+            25,
+            Isa::X86_64,
+        ),
+    ] {
+        assert!(convention.go_write_barrier());
+        assert_eq!(convention.results(), &[result]);
+        assert!(convention.arguments().is_empty());
+        assert!(convention.clobbers_register(None, result));
+        assert!(!convention.clobbers_register(None, 0));
+        assert_eq!(CallKind::Invoke.push_bytes(other, convention), None);
+        assert!(CallKind::Invoke.push_bytes(isa, convention).is_some());
+    }
+    assert!(Convention::GoWriteBarrierArm64.clobbers_register(None, 27));
+    assert!(!Convention::GoWriteBarrierArm64.clobbers_register(None, 11));
+    assert!(!Convention::GoArm64.go_write_barrier());
+}

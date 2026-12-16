@@ -269,6 +269,7 @@ pub fn load(
         go_types: Default::default(),
         go_stack_spills: Default::default(),
         go_argument_registers: Default::default(),
+        go_results: Default::default(),
         go_argument_sizes: Default::default(),
         go_abi0: Default::default(),
         i386_scans: Default::default(),

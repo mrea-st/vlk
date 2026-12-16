@@ -283,9 +283,10 @@ fn settle_register_return(
     } else {
         0
     };
-    // A Go method returns what the method table of its type says.
+    // A Go function returns what its debug information says, a method also
+    // what the method table of its type says.
     let listed = if float.is_none() && !stack_results {
-        results::method_results(image, function.addr)
+        results::stated_results(image, function.addr)
     } else {
         None
     };
@@ -297,8 +298,12 @@ fn settle_register_return(
         && match listed {
             Some(results) => results == 0,
             None => {
-                results::ignored_by_callers(program, function.addr)
-                    || results::returns_unset(blocks, lift::convention_of(image, function.addr))
+                results::returns_unset(
+                    program,
+                    function.addr,
+                    blocks,
+                    lift::convention_of(image, function.addr),
+                ) || results::ignored_by_callers(program, function.addr)
             }
         };
     if declared == Some(&CType::Void) || ignored {
@@ -538,7 +543,18 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     } else {
         None
     };
-    let runtime = go_types::runtime(image, function.addr);
+    // A runtime function's known declaration says what it returns, Go's
+    // as the runtime of the image passes it.
+    let runtime = if go {
+        go_types::runtime(image, function.addr)
+    } else if types.is_none() && !function.sources.contains(&NameSource::Plt) {
+        function
+            .name
+            .as_deref()
+            .and_then(vlk_prototypes::prototypes::runtime)
+    } else {
+        None
+    };
     let typed = image
         .wasm
         .as_ref()

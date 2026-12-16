@@ -102,14 +102,26 @@ fn results_count_while_every_path_to_a_return_sets_them() {
             stmts: vec![returns()],
         },
     ];
-    assert_eq!(super::set_before_returning(&blocks, &[1, 2, 3], 0), 1);
-    assert_eq!(super::set_before_returning(&blocks, &[2, 1, 3], 1), 2);
-    assert_eq!(super::set_before_returning(&blocks, &[2, 1, 3], 0), 0);
+    assert_eq!(
+        super::returned::set_on_every_path(&blocks, &[1, 2, 3], 0, &mut |_| None, &mut |_| false),
+        1
+    );
+    assert_eq!(
+        super::returned::set_on_every_path(&blocks, &[2, 1, 3], 1, &mut |_| None, &mut |_| false),
+        2
+    );
+    assert_eq!(
+        super::returned::set_on_every_path(&blocks, &[2, 1, 3], 0, &mut |_| None, &mut |_| false),
+        0
+    );
     let blocks = vec![Block {
         start: 0,
         stmts: vec![returns(), assign(1, Expr::Const(7))],
     }];
-    assert_eq!(super::set_before_returning(&blocks, &[1], 0), 0);
+    assert_eq!(
+        super::returned::set_on_every_path(&blocks, &[1], 0, &mut |_| None, &mut |_| false),
+        0
+    );
 }
 
 #[test]
@@ -241,9 +253,9 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         at: None,
     };
     let sets = || assign(vlk_arch::arch::RETURN, Expr::Const(1));
-    let call = Stmt::Call {
+    let call = |target| Stmt::Call {
         kind: vlk_types::types::CallKind::Invoke,
-        target: Some(0x1000),
+        target: Some(target),
         through: None,
         convention: Convention::SysV,
         args: Some(Vec::new()),
@@ -256,6 +268,12 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         clobbers: None,
         via: None,
         at: None,
+    };
+    let undefined = || {
+        assign(
+            vlk_arch::arch::RETURN,
+            Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
+        )
     };
     let branching = |first: Vec<Stmt>, second: Vec<Stmt>| {
         let mut first = first;
@@ -284,6 +302,13 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         ]
     };
     let block = |stmts| vec![Block { start: 0, stmts }];
+    // 0x1000 returns a value, 0x2000 returns nothing, of 0x3000 nothing is
+    // known, and 0x4000 never returns.
+    let mut callee = |target| match target {
+        0x1000 => Some(1),
+        0x2000 => Some(0),
+        _ => None,
+    };
     for (name, blocks, convention, unset) in [
         (
             "a bare return",
@@ -298,8 +323,55 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
             false,
         ),
         (
-            "a call before the return",
-            block(vec![call, returns()]),
+            "a return of a value of its own",
+            block(vec![Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(Expr::reg(7, 64)),
+                    width: 4,
+                    signed: false,
+                },
+                at: None,
+            }]),
+            Convention::SysV,
+            false,
+        ),
+        (
+            "a return of what a call that returns nothing left",
+            block(vec![
+                call(0x2000),
+                Stmt::Ret {
+                    value: Expr::bin(
+                        vlk_ir::ir::BinOp::And,
+                        Expr::reg(vlk_arch::arch::RETURN, 64),
+                        Expr::Const(0xff),
+                    ),
+                    at: None,
+                },
+            ]),
+            Convention::SysV,
+            true,
+        ),
+        (
+            "an undefined value before the return",
+            block(vec![sets(), undefined(), returns()]),
+            Convention::SysV,
+            true,
+        ),
+        (
+            "a call that returns a value before the return",
+            block(vec![call(0x1000), returns()]),
+            Convention::SysV,
+            false,
+        ),
+        (
+            "a call that returns nothing before the return",
+            block(vec![sets(), call(0x2000), returns()]),
+            Convention::SysV,
+            true,
+        ),
+        (
+            "a call of an unknown callee before the return",
+            block(vec![call(0x3000), returns()]),
             Convention::SysV,
             false,
         ),
@@ -315,7 +387,25 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
             Convention::SysV,
             false,
         ),
+        (
+            "one of two paths returns what a callee that returns nothing left",
+            branching(vec![sets()], vec![call(0x2000)]),
+            Convention::SysV,
+            true,
+        ),
         // x0 carries the first argument, which the function may return.
+        (
+            "a return only past a call that never returns",
+            block(vec![call(0x4000), call(0x2000), returns()]),
+            Convention::SysV,
+            false,
+        ),
+        (
+            "a branch to a call that never returns",
+            branching(vec![sets()], vec![call(0x4000), call(0x2000)]),
+            Convention::SysV,
+            false,
+        ),
         (
             "a bare return where the first argument is in the register",
             block(vec![returns()]),
@@ -323,8 +413,65 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
             false,
         ),
     ] {
-        assert_eq!(super::returns_unset(&blocks, convention), unset, "{name}");
+        let taken = usize::from(convention.arguments().contains(&vlk_arch::arch::RETURN));
+        let set = super::returned::set_on_every_path(
+            &blocks,
+            &[vlk_arch::arch::RETURN],
+            taken,
+            &mut callee,
+            &mut |target| target == 0x4000,
+        );
+        assert_eq!(set == 0, unset, "{name}");
     }
+}
+
+#[test]
+fn a_go_result_holds_only_what_a_callee_returns_there() {
+    // Go passes results in the argument registers: two arguments are two
+    // registers set on entry, and a call leaves its callee's results.
+    let registers = [0, 3, 1];
+    let call = |target| Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(target),
+        through: None,
+        convention: vlk_types::types::Convention::GoAmd64,
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::GoAmd64,
+            vlk_base::target::Isa::X86_64,
+            None,
+        ),
+        clobbers: None,
+        via: None,
+        at: None,
+    };
+    let returns = Stmt::Ret {
+        value: Expr::reg(0, 64),
+        at: None,
+    };
+    let mut callee = |target| match target {
+        0x1000 => Some(0),
+        0x2000 => Some(2),
+        _ => None,
+    };
+    let mut count = |stmts: Vec<Stmt>, taken| {
+        super::returned::set_on_every_path(
+            &[Block { start: 0, stmts }],
+            &registers,
+            taken,
+            &mut callee,
+            &mut |_| false,
+        )
+    };
+    assert_eq!(count(vec![returns.clone()], 2), 2);
+    assert_eq!(count(vec![call(0x1000), returns.clone()], 2), 0);
+    assert_eq!(count(vec![call(0x2000), returns.clone()], 0), 2);
+    assert_eq!(count(vec![call(0x3000), returns.clone()], 0), 3);
+    assert_eq!(
+        count(vec![call(0x2000), assign(1, Expr::Const(4)), returns], 0),
+        3
+    );
 }
 
 #[test]
@@ -346,14 +493,14 @@ fn a_go_method_returns_the_results_its_type_lists() {
     for name in ["runtime.errorString.Error", "runtime.(*errorString).Error"] {
         let addr = function(name);
         assert_eq!(
-            super::method_results(&program.image, addr),
+            super::stated_results(&program.image, addr),
             Some(2),
             "{name}"
         );
         assert_eq!(super::further_results(program, addr), 1, "{name}");
     }
     assert_eq!(
-        super::method_results(&program.image, function("main.main")),
+        super::stated_results(&program.image, function("main.main")),
         None
     );
 }

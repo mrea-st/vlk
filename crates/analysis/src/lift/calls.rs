@@ -440,20 +440,24 @@ pub(crate) fn call(
     let name = target
         .and_then(|target| image.functions.get(&target))
         .and_then(|function| function.name.as_deref());
-    if image.go && name.is_some_and(|name| name.starts_with("runtime.gcWriteBarrier")) {
+    let barrier = match image.isa {
+        vlk_base::target::Isa::X86_64 => Some(Convention::GoWriteBarrier),
+        vlk_base::target::Isa::AArch64 => Some(Convention::GoWriteBarrierArm64),
+        _ => None,
+    };
+    if let Some(barrier) = barrier
+        && image.go
+        && name.is_some_and(|name| name.starts_with("runtime.gcWriteBarrier"))
+    {
         return Stmt::Call {
             kind,
             target,
             through: None,
-            convention: Convention::GoWriteBarrier,
+            convention: barrier,
             args: Some(Vec::new()),
             floats_named: false,
             clobbers: None,
-            outputs: vlk_ir::ir::fallback_call_outputs(
-                Convention::GoWriteBarrier,
-                vlk_base::target::Isa::X86_64,
-                None,
-            ),
+            outputs: vlk_ir::ir::fallback_call_outputs(barrier, image.isa, None),
             via: None,
             at: None,
         };

@@ -27,22 +27,27 @@ pub(crate) fn further_results(program: &Program, addr: u64) -> usize {
 
 const PASSED_ON: u8 = 2;
 
-pub(crate) fn method_results(image: &Image, addr: u64) -> Option<usize> {
+/// The integer registers the results of a Go function fill, where the binary
+/// states them: its debug information, or the method table of a type for
+/// one of the type's methods.
+pub(crate) fn stated_results(image: &Image, addr: u64) -> Option<usize> {
     if !image.go_code(addr) {
         return None;
     }
-    image
-        .go_types
-        .get_or_init(|| vlk_loader::loader::go::types::read(image))
-        .methods
-        .get(&addr)
-        .copied()
-        .flatten()
+    vlk_loader::loader::dwarf::go_results::result_registers(image, addr).or_else(|| {
+        image
+            .go_types
+            .get_or_init(|| vlk_loader::loader::go::types::read(image))
+            .methods
+            .get(&addr)
+            .copied()
+            .flatten()
+    })
 }
 
 fn further(program: &Program, addr: u64, passes: u8) -> usize {
     let image = &program.image;
-    if let Some(results) = method_results(image, addr) {
+    if let Some(results) = stated_results(image, addr) {
         return results.saturating_sub(1);
     }
     let known = program
@@ -121,62 +126,6 @@ pub fn callee_results(
         }
     }
     found
-}
-
-fn set_before_returning(blocks: &[Block], results: &[u16], taken: usize) -> usize {
-    let all = (1u32 << results.len()) - 1;
-    let successors = vlk_ir::ir::cfg::known_successors(blocks);
-    let mut written = vec![0u32; blocks.len()];
-    for (index, block) in blocks.iter().enumerate() {
-        for stmt in &block.stmts {
-            if matches!(stmt, Stmt::Ret { .. }) {
-                break;
-            }
-            if matches!(stmt, Stmt::Call { convention, .. }
-                if *convention != vlk_types::types::Convention::GoWriteBarrier)
-            {
-                written[index] = all;
-                continue;
-            }
-            let registers = vlk_ir::ir::visit::statement_writes(stmt);
-            for (position, register) in results.iter().enumerate() {
-                if registers.contains(register) {
-                    written[index] |= 1 << position;
-                }
-            }
-        }
-    }
-    let mut entered = vec![all; blocks.len()];
-    if let Some(first) = entered.first_mut() {
-        *first = all & ((1u32 << taken.min(31)) - 1);
-    }
-    loop {
-        let mut changed = false;
-        for index in 0..blocks.len() {
-            let left = entered[index] | written[index];
-            for &next in &successors[index] {
-                let met = entered[next] & left;
-                if next != 0 && met != entered[next] {
-                    entered[next] = met;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let mut set = all;
-    for (index, block) in blocks.iter().enumerate() {
-        if block
-            .stmts
-            .iter()
-            .any(|stmt| matches!(stmt, Stmt::Ret { .. }))
-        {
-            set &= entered[index] | written[index];
-        }
-    }
-    (!set).trailing_zeros() as usize
 }
 
 /// Whether the function is one the Go toolchain names as written for the
@@ -259,10 +208,7 @@ impl ResultReads<'_> {
                 // only where it leaves its buffer.
                 let barrier = matches!(
                     stmt,
-                    Stmt::Call {
-                        convention: vlk_types::types::Convention::GoWriteBarrier,
-                        ..
-                    }
+                    Stmt::Call { convention, .. } if convention.go_write_barrier()
                 );
                 // Another call writes them all; a return passes on those the caller
                 // returns. A callee whose arguments Go lists takes them from here.
@@ -390,12 +336,26 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
     };
     // Elsewhere a function may leave the second register unset where its
     // value has no second word, as an absent slice has none.
-    let taken = if go {
-        summary.arity.map_or(0, |arity| arity.saturating_sub(1))
+    let (first, taken) = if go {
+        (convention.results()[0], summary.arity.unwrap_or(0))
     } else {
-        0
+        (
+            RETURN,
+            usize::from(convention.arguments().contains(&RETURN)),
+        )
     };
-    let set = set_before_returning(&own, &results, taken);
+    let registers: Vec<u16> = std::iter::once(first)
+        .chain(results.iter().copied())
+        .collect();
+    let mut active = FxHashSet::from_iter([addr]);
+    let set = returned::set_on_every_path(
+        &own,
+        &registers,
+        taken,
+        &mut |target| returned::callee_results(program, target, &mut active).0,
+        &mut |target| returned::never_returns(program, target),
+    )
+    .saturating_sub(1);
     // A caller that returns without reading it tells less: there the
     // function has to set the register itself, on every path.
     let passed_on = go || set >= results.len();
@@ -492,45 +452,28 @@ fn partial_write_of(value: &Expr, register: u16) -> bool {
     kept && !rest.contains(&register)
 }
 
-/// Whether some path returns with the return register as the caller left
-/// it, as a function that returns nothing does when no call or assignment
-/// on the way sets it. Only for conventions that pass no argument there.
-pub(crate) fn returns_unset(blocks: &[Block], convention: vlk_types::types::Convention) -> bool {
-    if convention.arguments().contains(&RETURN) || blocks.is_empty() {
+/// Whether some path returns with the return register holding no value of
+/// the function's: as the caller left it, where it passes no argument, or as
+/// a call left it whose callee returns nothing there. A function that
+/// returns a value sets it on every path.
+pub(crate) fn returns_unset(
+    program: &Program,
+    addr: u64,
+    blocks: &[Block],
+    convention: vlk_types::types::Convention,
+) -> bool {
+    if convention.results().is_empty() || blocks.is_empty() {
         return false;
     }
-    // Most paths end early, so only the blocks reached get their successors.
-    let index = vlk_ir::ir::cfg::index(blocks);
-    let mut unset = vec![false; blocks.len()];
-    unset[0] = true;
-    let mut pending = vec![0];
-    while let Some(at) = pending.pop() {
-        let mut still = true;
-        for stmt in &blocks[at].stmts {
-            if let Stmt::Ret { .. } = stmt {
-                return true;
-            }
-            if vlk_ir::ir::visit::statement_writes_register(stmt, RETURN) {
-                still = false;
-                break;
-            }
-        }
-        if !still {
-            continue;
-        }
-        let next = vlk_ir::ir::cfg::normal_successors(
-            blocks[at].stmts.last(),
-            (at + 1 < blocks.len()).then_some(at + 1),
-            |address| index.get(&address).copied(),
-            vlk_ir::ir::cfg::UnknownBranch::Stop,
-        );
-        for successor in next {
-            if !std::mem::replace(&mut unset[successor], true) {
-                pending.push(successor);
-            }
-        }
-    }
-    false
+    let (registers, taken) = returned::result_registers(program, addr, convention);
+    let mut active = FxHashSet::from_iter([addr]);
+    returned::set_on_every_path(
+        blocks,
+        &registers[..1],
+        taken.min(1),
+        &mut |target| returned::callee_results(program, target, &mut active).0,
+        &mut |target| returned::never_returns(program, target),
+    ) == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -898,6 +841,8 @@ fn event(stmt: &Stmt) -> Option<Fate> {
             .then_some(Fate::Read),
     }
 }
+
+mod returned;
 
 #[cfg(test)]
 mod tests;

@@ -7,6 +7,7 @@ use vlk_types::types::{AbiIssue, AbiProfile, CType, Definition, Member};
 
 mod aggregates;
 mod globals;
+pub mod go_results;
 
 mod layout;
 mod locals;

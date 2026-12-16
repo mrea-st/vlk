@@ -1276,6 +1276,7 @@ fn placed_parameters(
         | Convention::SyscallPowerPc
         | Convention::SyscallPowerPc64
         | Convention::GoWriteBarrier
+        | Convention::GoWriteBarrierArm64
         | Convention::Wasm => return None,
         Convention::GoAbi0 | Convention::GoAbi0Arm64 => 8,
     };

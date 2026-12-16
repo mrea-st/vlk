@@ -34,6 +34,10 @@ pub struct Program {
     /// function read, for each number of callers in a row that may pass
     /// the results on by returning them; filled on demand.
     pub further_results: std::sync::Mutex<FxHashMap<(u64, u8), usize>>,
+    /// How many result registers each function sets on every path to its
+    /// returns, by its own code and what its callees return; none where its
+    /// code does not tell. Filled on demand.
+    pub results_set: std::sync::Mutex<FxHashMap<u64, Option<usize>>>,
     /// What each function returns as its own analysis decides, for the
     /// callers that return its result; filled on demand.
     pub returned_types: std::sync::Mutex<FxHashMap<u64, Option<vlk_types::types::CType>>>,
@@ -57,6 +61,7 @@ impl Program {
             float_readers: Default::default(),
             result_reads: Default::default(),
             further_results: Default::default(),
+            results_set: Default::default(),
             returned_types: Default::default(),
             lifts: Default::default(),
             word_pairs: Default::default(),
