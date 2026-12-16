@@ -40,6 +40,31 @@ fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
     }
 }
 
+/// A library function at 0x5000 with no known prototype, called through the PLT.
+fn add_import(image: &mut Image, name: &str) {
+    image.functions.insert(
+        0x5000,
+        crate::loader::Function {
+            addr: 0x5000,
+            size: Some(1),
+            size_estimated: false,
+            name: Some(name.into()),
+            aliases: Vec::new(),
+            library: None,
+            sources: vec![crate::loader::NameSource::Plt],
+        },
+    );
+}
+
+/// The names and inferred import parameters `caller` prints with.
+fn import_symbols(name: &str, caller: &Analysis) -> Symbols {
+    Symbols {
+        functions: [(0x5000, name.into())].into_iter().collect(),
+        import_parameters: caller.import_parameters.clone().into_iter().collect(),
+        ..Default::default()
+    }
+}
+
 fn compile_and_run(source: &str, name: &str) {
     let typed = source.replace("#if defined(__x86_64__) && !defined(_WIN32)", "#if 0");
     compile_source_and_run(source, name);
@@ -596,18 +621,7 @@ fn borrowed_call_parameters_print_like_owned_symbols() {
 fn unknown_import_prototypes_preserve_promoted_values() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        program.image.functions.insert(
-            0x5000,
-            crate::loader::Function {
-                addr: 0x5000,
-                size: Some(1),
-                size_estimated: false,
-                name: Some("external_value".into()),
-                aliases: Vec::new(),
-                library: None,
-                sources: vec![crate::loader::NameSource::Plt],
-            },
-        );
+        add_import(&mut program.image, "external_value");
         let mut functions = vec![analysis(
             isa,
             0x2000,
@@ -625,11 +639,7 @@ fn unknown_import_prototypes_preserve_promoted_values() {
             functions[0].import_parameters.get(&0x5000),
             Some(&vec![CType::I32, CType::I64])
         );
-        let symbols = Symbols {
-            functions: [(0x5000, "external_value".into())].into_iter().collect(),
-            import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-            ..Default::default()
-        };
+        let symbols = import_symbols("external_value", &functions[0]);
         let source = render::render(&functions[0].ir, &[], &symbols, &[]);
         assert!(
             source.contains("#if defined(__x86_64__) && !defined(_WIN32)"),
@@ -751,18 +761,7 @@ fn unknown_imports_require_every_discovered_caller() {
 #[test]
 fn sysv_unknown_imports_keep_the_unprototyped_call() {
     let mut program = crate::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
-    program.image.functions.insert(
-        0x5000,
-        crate::loader::Function {
-            addr: 0x5000,
-            size: Some(1),
-            size_estimated: false,
-            name: Some("external_value".into()),
-            aliases: Vec::new(),
-            library: None,
-            sources: vec![crate::loader::NameSource::Plt],
-        },
-    );
+    add_import(&mut program.image, "external_value");
     let mut functions = vec![analysis(
         Isa::X86_64,
         0x2000,
@@ -770,11 +769,7 @@ fn sysv_unknown_imports_keep_the_unprototyped_call() {
         vec![call(Isa::X86_64, 0x5000, vec![Expr::Const(7)])],
     )];
     recover(&program, &mut functions);
-    let symbols = Symbols {
-        functions: [(0x5000, "external_value".into())].into_iter().collect(),
-        import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-        ..Default::default()
-    };
+    let symbols = import_symbols("external_value", &functions[0]);
     let source = render::render(&functions[0].ir, &[], &symbols, &[]);
     assert!(source.contains("#if defined(__x86_64__) && !defined(_WIN32)\nuint64_t external_value();\n#else\nuint64_t external_value(int32_t);\n#endif"), "{source}");
 }
@@ -783,18 +778,7 @@ fn sysv_unknown_imports_keep_the_unprototyped_call() {
 #[test]
 fn sysv_unknown_imports_supply_the_variadic_vector_count() {
     let mut image = Image::from_code(Isa::X86_64, 0, Vec::new());
-    image.functions.insert(
-        0x5000,
-        crate::loader::Function {
-            addr: 0x5000,
-            size: Some(1),
-            size_estimated: false,
-            name: Some("external_count".into()),
-            aliases: Vec::new(),
-            library: None,
-            sources: vec![crate::loader::NameSource::Plt],
-        },
-    );
+    add_import(&mut image, "external_count");
     let mut functions = vec![analysis(
         Isa::X86_64,
         0x2000,
@@ -808,11 +792,7 @@ fn sysv_unknown_imports_supply_the_variadic_vector_count() {
         ],
     )];
     recover(&crate::program::Program::new(image), &mut functions);
-    let symbols = Symbols {
-        functions: [(0x5000, "external_count".into())].into_iter().collect(),
-        import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-        ..Default::default()
-    };
+    let symbols = import_symbols("external_count", &functions[0]);
     let source = render::render(&functions[0].ir, &[], &symbols, &[]);
     let symbol = if cfg!(target_os = "macos") {
         "_external_count"
@@ -831,18 +811,7 @@ fn sysv_unknown_imports_supply_the_variadic_vector_count() {
 fn win64_unknown_imports_keep_the_promoted_argument() {
     let mut program = crate::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
     program.image.format = crate::target::Format::Pe;
-    program.image.functions.insert(
-        0x5000,
-        crate::loader::Function {
-            addr: 0x5000,
-            size: Some(1),
-            size_estimated: false,
-            name: Some("external_value".into()),
-            aliases: Vec::new(),
-            library: None,
-            sources: vec![crate::loader::NameSource::Plt],
-        },
-    );
+    add_import(&mut program.image, "external_value");
     let mut call = call(Isa::X86_64, 0x5000, vec![Expr::Const(7)]);
     if let Stmt::Call {
         convention,
@@ -870,9 +839,7 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
     recover(&program, &mut functions);
     let symbols = Symbols {
         target_format: Some(crate::target::Format::Pe),
-        functions: [(0x5000, "external_value".into())].into_iter().collect(),
-        import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-        ..Default::default()
+        ..import_symbols("external_value", &functions[0])
     };
     let source = render::render(&functions[0].ir, &[], &symbols, &[]);
     assert!(source.contains("external_value(int32_t)"), "{source}");
@@ -887,18 +854,7 @@ fn win64_unknown_imports_keep_the_promoted_argument() {
 #[test]
 fn import_reads_a_parameter_before_the_call_clobbers_it() {
     let mut program = crate::program::Program::new(Image::from_code(Isa::AArch64, 0, Vec::new()));
-    program.image.functions.insert(
-        0x5000,
-        crate::loader::Function {
-            addr: 0x5000,
-            size: Some(1),
-            size_estimated: false,
-            name: Some("external_value".into()),
-            aliases: Vec::new(),
-            library: None,
-            sources: vec![crate::loader::NameSource::Plt],
-        },
-    );
+    add_import(&mut program.image, "external_value");
     let mut caller = analysis(
         Isa::AArch64,
         0x2000,
@@ -922,18 +878,7 @@ fn import_reads_a_parameter_before_the_call_clobbers_it() {
 fn unknown_import_string_literals_keep_their_pointer_value() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        program.image.functions.insert(
-            0x5000,
-            crate::loader::Function {
-                addr: 0x5000,
-                size: Some(1),
-                size_estimated: false,
-                name: Some("external_text".into()),
-                aliases: Vec::new(),
-                library: None,
-                sources: vec![crate::loader::NameSource::Plt],
-            },
-        );
+        add_import(&mut program.image, "external_text");
         let mut caller = analysis(
             isa,
             0x2000,
@@ -955,11 +900,7 @@ fn unknown_import_string_literals_keep_their_pointer_value() {
         });
         let mut functions = vec![caller];
         recover(&program, &mut functions);
-        let symbols = Symbols {
-            functions: [(0x5000, "external_text".into())].into_iter().collect(),
-            import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-            ..Default::default()
-        };
+        let symbols = import_symbols("external_text", &functions[0]);
         let source = render::render(&functions[0].ir, &functions[0].references, &symbols, &[]);
         assert!(source.contains("external_text(char *)"), "{source}");
         assert!(source.contains("external_text(\"hello\")"), "{source}");
@@ -976,18 +917,7 @@ fn unknown_import_string_literals_keep_their_pointer_value() {
 fn unknown_import_with_only_zero_argument_calls_has_a_void_parameter_list() {
     for isa in [Isa::I386, Isa::X86_64, Isa::AArch64, Isa::Arm32] {
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        program.image.functions.insert(
-            0x5000,
-            crate::loader::Function {
-                addr: 0x5000,
-                size: Some(1),
-                size_estimated: false,
-                name: Some("external_zero".into()),
-                aliases: Vec::new(),
-                library: None,
-                sources: vec![crate::loader::NameSource::Plt],
-            },
-        );
+        add_import(&mut program.image, "external_zero");
         let mut functions = vec![analysis(
             isa,
             0x2000,
@@ -1001,11 +931,7 @@ fn unknown_import_with_only_zero_argument_calls_has_a_void_parameter_list() {
             ],
         )];
         recover(&program, &mut functions);
-        let symbols = Symbols {
-            functions: [(0x5000, "external_zero".into())].into_iter().collect(),
-            import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-            ..Default::default()
-        };
+        let symbols = import_symbols("external_zero", &functions[0]);
         let source = render::render(&functions[0].ir, &[], &symbols, &[]);
         assert!(source.contains("external_zero(void)"), "{source}");
         compile_and_run(
@@ -1027,18 +953,7 @@ fn unknown_import_bool_arguments_keep_their_promoted_values() {
             _ => unreachable!("fixture architecture"),
         };
         let mut program = crate::program::Program::new(Image::from_code(isa, 0, Vec::new()));
-        program.image.functions.insert(
-            0x5000,
-            crate::loader::Function {
-                addr: 0x5000,
-                size: Some(1),
-                size_estimated: false,
-                name: Some("external_bool".into()),
-                aliases: Vec::new(),
-                library: None,
-                sources: vec![crate::loader::NameSource::Plt],
-            },
-        );
+        add_import(&mut program.image, "external_bool");
         let mut caller = analysis(
             isa,
             0x2000,
@@ -1058,11 +973,7 @@ fn unknown_import_bool_arguments_keep_their_promoted_values() {
         });
         let mut functions = vec![caller];
         recover(&program, &mut functions);
-        let symbols = Symbols {
-            functions: [(0x5000, "external_bool".into())].into_iter().collect(),
-            import_parameters: functions[0].import_parameters.clone().into_iter().collect(),
-            ..Default::default()
-        };
+        let symbols = import_symbols("external_bool", &functions[0]);
         let source = render::render(&functions[0].ir, &[], &symbols, &[]);
         assert!(source.contains("external_bool(int32_t)"), "{source}");
         compile_and_run(
