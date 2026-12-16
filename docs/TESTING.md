@@ -56,8 +56,9 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   binary together with the standard headers. It is split into four tests,
   `every_fixture_function_compiles_0` to `_3`, so that CI runs the parts on different jobs.
 - **One function at a time.** [single_request.rs](../tests/single_request.rs) decompiles each
-  function of a Go, two Rust, two C++ and a C test binary from a binary opened only for it, and
-  compares the C with that of the same function decompiled together with all the others.
+  function of two C++ and a C test binary, and a sample of those of a Go and two Rust test
+  binaries, from a binary opened only for it, and compares the C with that of the same function
+  decompiled together with all the others. The Validate workflow runs every Go and Rust function.
 - **Golden output.** `tests/golden/fixtures/` holds the function list and the printed C of each
   test binary, and `tests/golden/readability.txt` its readability counts (lines, variables, casts,
   gotos). Review every change to these files. Finer counts go to reports in `target/reports/`,

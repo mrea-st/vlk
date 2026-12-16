@@ -1,6 +1,7 @@
 name: Validate
 
-# Checks every rewrite with z3 (tests/validate.rs). It finds bugs
+# Checks every rewrite with z3 (tests/validate.rs), and decompiles every
+# function of the Go and Rust fixtures alone (tests/single_request.rs). It finds bugs
 # and gates nothing, so on main it starts once CI has finished there and leaves
 # the runners to CI meanwhile; a newer commit cancels the run, and answers kept
 # from earlier runs make the next one shorter. Once a week it checks again what
@@ -66,6 +67,29 @@ jobs:
           name: validate-runner
           path: validate-runner
           retention-days: 1
+
+  # Every function of the Go and Rust fixtures decompiled from a binary opened
+  # only for it, which CI checks on a sample.
+  single-request:
+    if: >
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/reference
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: single-request
+      - run: >
+          docker run --rm -v "$PWD:/work" -v "$HOME/.cargo/registry:/root/.cargo/registry"
+          -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL vlk-reference
+          cargo test --release --test single_request -- --ignored
 
   shard:
     needs: build
