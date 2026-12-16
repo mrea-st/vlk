@@ -294,10 +294,10 @@ compilers/float.gcc13.elf: 0
 compilers/float.gcc14.elf: 0
 compilers/float.gcc15.elf: 0
 compilers/float.gcc16.elf: 0
-compilers/go_probe.go1.19: 682
-compilers/go_probe.go1.20: 677
-compilers/go_probe.go1.21: 761
-compilers/go_probe.go1.22: 828
+compilers/go_probe.go1.19: 684
+compilers/go_probe.go1.20: 679
+compilers/go_probe.go1.21: 763
+compilers/go_probe.go1.22: 830
 compilers/go_probe.go1.23: 928
 compilers/go_probe.go1.24: 952
 compilers/go_probe.go1.25: 986

@@ -96,17 +96,29 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) {
             write_destination(lifter, instruction, select(source, old.clone()));
             // The flags compare the accumulator with the old value.
             lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
-            write_accumulator(lifter, old, width);
+            write_accumulator(lifter, old, expected, width);
         }
     }
 }
 
-/// The accumulator after `cmpxchg` compared it with the destination's
-/// `old` value of `width` bits. The processor writes it either way, with
-/// `old`, which it equals when the compare succeeds, so a 32-bit compare
-/// clears the upper half even then.
-pub(super) fn write_accumulator(lifter: &mut Lifter, old: Expr, width: u8) {
-    lifter.assign(RAX, width, old);
+/// The accumulator after `cmpxchg` compared its `expected` value with the
+/// destination's `old` value of `width` bits. The processor loads `old`
+/// only when they differ. A merged 8- or 16-bit write and a 64-bit write
+/// leave the same value either way, but a 32-bit load clears the upper half,
+/// which a successful compare keeps.
+pub(super) fn write_accumulator(lifter: &mut Lifter, old: Expr, expected: Expr, width: u8) {
+    if width != 32 {
+        lifter.assign(RAX, width, old);
+        return;
+    }
+    let accumulator = Expr::Select {
+        cond: Cond::Eq,
+        lhs: Box::new(old.clone()),
+        rhs: Box::new(expected),
+        then: Box::new(Expr::reg(RAX, 64)),
+        els: Box::new(old),
+    };
+    lifter.assign(RAX, 64, accumulator);
 }
 
 pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) {

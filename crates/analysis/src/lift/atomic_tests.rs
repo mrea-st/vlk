@@ -231,13 +231,14 @@ fn exchange_results_compare_failure_and_flags_survive_optimization() {
             5,
             5,
         ),
+        // A 32-bit compare that succeeds keeps the upper half of rax.
         (
             "cas_word_high",
             vec![
                 0x48, 0xb8, 5, 0, 0, 0, 0, 0, 0xed, 0xfe, 0xf0, 0x0f, 0xb1, 0x37, 0xc3,
             ],
             Expr::reg(0, 64),
-            5,
+            0xfeed_0000_0000_0005,
             3,
         ),
         (
@@ -264,7 +265,7 @@ fn exchange_results_compare_failure_and_flags_survive_optimization() {
         let ir = lifted(Isa::X86_64, &bytes, result);
         code.push_str(&check_atomic_result(ir, &[7, 6, 0], 5, 3, expected, name));
         main.push_str(&format!(
-            "v = 5; if ({name}((uint64_t)&v, 3, 5) != {expected} || v != {memory}) return 1;\n"
+            "v = 5; if ({name}((uint64_t)&v, 3, 5) != UINT64_C({expected}) || v != {memory}) return 1;\n"
         ));
     }
     main.push_str("return 0; }\n");

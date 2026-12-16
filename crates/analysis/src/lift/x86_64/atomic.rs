@@ -129,8 +129,8 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> bool {
             Expr::constant(1),
         )));
     } else if op == AtomicOp::CompareExchange {
-        lifter.set_flags(Flags::difference(expected, old.clone()));
-        super::integer::write_accumulator(lifter, old, bits);
+        lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
+        super::integer::write_accumulator(lifter, old, expected, bits);
     } else if op == AtomicOp::Exchange {
         write_operand(lifter, instruction, source_index, old);
     } else {

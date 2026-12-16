@@ -820,6 +820,29 @@ fn exchanges_return_the_old_value() {
 }
 
 #[test]
+fn a_32_bit_cmpxchg_loads_the_accumulator_only_on_a_mismatch() {
+    // mov rax, 0xfeed00000000000a; [lock] cmpxchg [rdi], esi; ret
+    let registers = [(7, 0x100), (6, 42)];
+    for lock in [false, true] {
+        let mut code = vec![0x48, 0xb8, 0x0a, 0, 0, 0, 0, 0, 0xed, 0xfe];
+        if lock {
+            code.push(0xf0);
+        }
+        code.extend([0x0f, 0xb1, 0x37, 0xc3]);
+        assert_eq!(
+            returns_with(Isa::X86_64, code.clone(), &registers, &[(0x100, 10)]),
+            0xfeed_0000_0000_000a,
+            "lock {lock}"
+        );
+        assert_eq!(
+            returns_with(Isa::X86_64, code, &registers, &[(0x100, 7)]),
+            7,
+            "lock {lock}"
+        );
+    }
+}
+
+#[test]
 fn a_division_by_rdx_divides_by_its_value_before_the_remainder() {
     // mov eax, edi; cdq; idiv edx; ret: -5 / -1
     let code = vec![0x89, 0xf8, 0x99, 0xf7, 0xfa, 0xc3];
