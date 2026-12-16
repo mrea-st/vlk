@@ -714,3 +714,6 @@ fn follow<S: Clone + PartialEq>(
     }
     Some(entries)
 }
+
+#[cfg(test)]
+mod tests;
