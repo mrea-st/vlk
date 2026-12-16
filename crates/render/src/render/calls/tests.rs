@@ -89,65 +89,6 @@ fn call(target: u64, args: Vec<Expr>) -> Stmt {
     }
 }
 
-/// `v1 = f(a0); g(v1, second); return 0;` as the output prints it.
-fn rendered(second: Expr) -> String {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            call(0x1000, vec![Expr::reg(7, 64)]),
-            Stmt::Assign {
-                dest: RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-            call(0x2000, vec![Expr::reg(VARIABLE_BASE, 64), second]),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
-    );
-    ir.params = vec![
-        Param {
-            index: 7,
-            name: "a0".to_owned(),
-            ty: CType::I64,
-        },
-        Param {
-            index: 6,
-            name: "a1".to_owned(),
-            ty: CType::pointer_to(CType::I64),
-        },
-    ];
-    vlk_analysis::ssa::split_variables(&mut ir, Convention::SysV.results());
-    vlk_analysis::ssa::take_results_directly(&mut ir);
-    crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
-}
-
-#[test]
-fn a_result_read_once_reads_as_the_call() {
-    let text = rendered(Expr::Const(1));
-    assert!(
-        text.contains("sub_2000(((int64_t)(sub_1000(a0))), 1);"),
-        "{text}"
-    );
-    assert!(!text.contains("v1"), "{text}");
-}
-
-#[test]
-fn a_result_stays_named_beside_a_read_of_memory() {
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(6, 64)),
-        width: 8,
-        signed: false,
-    };
-    let text = rendered(load);
-    assert!(text.contains("v1 = sub_1000(a0);"), "{text}");
-}
-
 /// `v1 = f(a0);` then `reader` reading `v1` once, in a function returning `ret`.
 fn read_once_by(reader: Stmt, ret: CType) -> String {
     let mut stmts = vec![
@@ -188,39 +129,67 @@ fn read_once_by(reader: Stmt, ret: CType) -> String {
 }
 
 #[test]
-fn a_call_read_where_its_value_is_converted_needs_no_cast_to_the_variable() {
-    let variable = Expr::reg(VARIABLE_BASE, 64);
-    let stored = read_once_by(
-        Stmt::Store {
-            addr: Expr::reg(6, 64),
-            value: variable.clone(),
-            width: 4,
-            at: None,
-        },
-        CType::I64,
-    );
-    assert!(stored.contains(" = sub_1000(a0);"), "{stored}");
-    let returned = read_once_by(
-        Stmt::Ret {
-            value: Expr::bin(
-                vlk_ir::ir::BinOp::And,
-                variable.clone(),
-                Expr::Const(0xffff_ffff),
-            ),
-            at: None,
-        },
-        CType::I32,
-    );
-    assert!(returned.contains("return sub_1000(a0);"), "{returned}");
-    // A shift computes at the type of its operand: the call keeps the variable's.
-    let shifted = read_once_by(
-        Stmt::Ret {
-            value: Expr::bin(vlk_ir::ir::BinOp::Sar, variable, Expr::Const(3)),
-            at: None,
-        },
-        CType::I64,
-    );
-    assert!(shifted.contains("(int64_t)(sub_1000(a0))"), "{shifted}");
+fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
+    let variable = || Expr::reg(VARIABLE_BASE, 64);
+    let load = Expr::Load {
+        addr: Box::new(Expr::reg(6, 64)),
+        width: 8,
+        signed: false,
+    };
+    for (name, reader, ret, expected, absent) in [
+        (
+            "an argument",
+            call(0x2000, vec![variable(), Expr::Const(1)]),
+            CType::U64,
+            "sub_2000(((int64_t)(sub_1000(a0))), 1);",
+            Some("v1"),
+        ),
+        (
+            "an argument beside a read of memory",
+            call(0x2000, vec![variable(), load]),
+            CType::U64,
+            "v1 = sub_1000(a0);",
+            None,
+        ),
+        (
+            "a narrower store, which converts it",
+            Stmt::Store {
+                addr: Expr::reg(6, 64),
+                value: variable(),
+                width: 4,
+                at: None,
+            },
+            CType::I64,
+            " = sub_1000(a0);",
+            None,
+        ),
+        (
+            "a return of the low half, which converts it",
+            Stmt::Ret {
+                value: Expr::bin(vlk_ir::ir::BinOp::And, variable(), Expr::Const(0xffff_ffff)),
+                at: None,
+            },
+            CType::I32,
+            "return sub_1000(a0);",
+            None,
+        ),
+        (
+            "a shift, which computes at the type of its operand",
+            Stmt::Ret {
+                value: Expr::bin(vlk_ir::ir::BinOp::Sar, variable(), Expr::Const(3)),
+                at: None,
+            },
+            CType::I64,
+            "(int64_t)(sub_1000(a0))",
+            None,
+        ),
+    ] {
+        let text = read_once_by(reader, ret);
+        assert!(text.contains(expected), "{name}: {text}");
+        if let Some(absent) = absent {
+            assert!(!text.contains(absent), "{name}: {text}");
+        }
+    }
 }
 
 fn output(register: u16, dest: u16, width: u8) -> vlk_ir::ir::CallOutput {
@@ -353,86 +322,86 @@ fn preserved_output_swaps_snapshot_every_source_before_destination_writes() {
 }
 
 #[test]
-fn known_float_returns_use_the_recorded_output_register_without_guessing_from_names() {
-    let (integer, float) = (VARIABLE_BASE, VARIABLE_BASE + 1);
-    let mut call = call(0x1000, vec![]);
-    if let Stmt::Call { outputs, .. } = &mut call {
-        *outputs = vec![
-            output(0, integer, 64),
-            output(vlk_arch::arch::x86::XMM0, float, 64),
-        ];
+fn a_float_register_holds_the_call_value_only_when_the_callee_is_known_to_return_a_float() {
+    let double = || CType::Named("double".to_owned());
+    let unresolved = "/* unresolved call signature */ ((double (*)())strtod)()";
+    let v1_strtod = format!("v1 = {unresolved}");
+    let v2_strtod = format!("v2 = {unresolved};");
+    for (name, callee, integer_output, recorded, analysed, expected, absent) in [
+        (
+            "a recorded return type picks the float output over the integer one",
+            "strtod",
+            true,
+            true,
+            false,
+            vec![v2_strtod.as_str()],
+            vec![v1_strtod.as_str()],
+        ),
+        (
+            "a library name alone does not",
+            "strtod",
+            true,
+            false,
+            false,
+            vec!["also returned by the call", "#include <stdlib.h>"],
+            vec![v2_strtod.as_str(), "uint64_t strtod();"],
+        ),
+        (
+            "nothing is known about the callee",
+            "twice",
+            false,
+            false,
+            false,
+            vec!["also returned by the call"],
+            vec![],
+        ),
+        (
+            "an analysis found that the callee returns a float",
+            "twice",
+            false,
+            false,
+            true,
+            vec!["double twice();", "double v1 = twice();"],
+            vec!["also returned by the call"],
+        ),
+    ] {
+        let float = VARIABLE_BASE + u16::from(integer_output);
+        let mut call = call(0x1000, vec![]);
+        if let Stmt::Call { outputs, .. } = &mut call {
+            *outputs = vec![output(vlk_arch::arch::x86::XMM0, float, 64)];
+            if integer_output {
+                outputs.insert(0, output(0, VARIABLE_BASE, 64));
+            }
+        }
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                call,
+                Stmt::Ret {
+                    value: Expr::reg(float, 64),
+                    at: None,
+                },
+            ],
+        );
+        ir.ret_type = double();
+        if analysed {
+            ir.callee_float_returns.insert(0x1000, double());
+        }
+        let mut symbols = crate::render::Symbols {
+            functions: FxHashMap::from_iter([(0x1000, callee.to_owned())]),
+            ..Default::default()
+        };
+        if recorded {
+            symbols.function_returns = FxHashMap::from_iter([(0x1000, double())]);
+        }
+        let text = crate::render::render(&ir, &[], &symbols, &[]);
+        for expected in expected {
+            assert!(text.contains(expected), "{name}: {expected}: {text}");
+        }
+        for absent in absent {
+            assert!(!text.contains(absent), "{name}: {absent}: {text}");
+        }
     }
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(float, 64),
-                at: None,
-            },
-        ],
-    );
-    ir.ret_type = CType::Named("double".to_owned());
-    let symbols = crate::render::Symbols {
-        functions: FxHashMap::from_iter([(0x1000, "strtod".to_owned())]),
-        function_returns: FxHashMap::from_iter([(0x1000, CType::Named("double".to_owned()))]),
-        ..Default::default()
-    };
-    let text = crate::render::render(&ir, &[], &symbols, &[]);
-    assert!(
-        text.contains("v2 = /* unresolved call signature */ ((double (*)())strtod)();"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("v1 = /* unresolved call signature */ ((double (*)())strtod)()"),
-        "{text}"
-    );
-    let symbols = crate::render::Symbols {
-        function_returns: Default::default(),
-        ..symbols
-    };
-    let text = crate::render::render(&ir, &[], &symbols, &[]);
-    assert!(
-        !text.contains("v2 = /* unresolved call signature */ ((double (*)())strtod)();"),
-        "{text}"
-    );
-    assert!(text.contains("also returned by the call"), "{text}");
-    assert!(text.contains("#include <stdlib.h>"), "{text}");
-    assert!(!text.contains("uint64_t strtod();"), "{text}");
-}
-
-#[test]
-fn a_callee_known_to_return_a_float_gives_the_call_its_value() {
-    let float = VARIABLE_BASE;
-    let mut call = call(0x1000, vec![]);
-    if let Stmt::Call { outputs, .. } = &mut call {
-        *outputs = vec![output(vlk_arch::arch::x86::XMM0, float, 64)];
-    }
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(float, 64),
-                at: None,
-            },
-        ],
-    );
-    ir.ret_type = CType::Named("double".to_owned());
-    let symbols = crate::render::Symbols {
-        functions: FxHashMap::from_iter([(0x1000, "twice".to_owned())]),
-        ..Default::default()
-    };
-    // Nothing says what the callee returns: the float register's value
-    // is not the call's.
-    let text = crate::render::render(&ir, &[], &symbols, &[]);
-    assert!(text.contains("also returned by the call"), "{text}");
-    ir.callee_float_returns
-        .insert(0x1000, CType::Named("double".to_owned()));
-    let text = crate::render::render(&ir, &[], &symbols, &[]);
-    assert!(!text.contains("also returned by the call"), "{text}");
-    assert!(text.contains("double twice();"), "{text}");
-    assert!(text.contains("double v1 = twice();"), "{text}");
 }
 
 #[test]
@@ -462,34 +431,91 @@ fn trailing_arguments_the_caller_left_unset_are_not_passed() {
 }
 
 #[test]
-fn preserved_physical_sources_do_not_capture_another_parameters_name() {
-    let mut call = call(0x1000, vec![]);
-    if let Stmt::Call {
-        outputs, clobbers, ..
-    } = &mut call
-    {
-        *outputs = vec![output(2, VARIABLE_BASE, 64)];
-        *clobbers = Some(vlk_types::types::Registers::default());
+fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
+    use vlk_arch::arch::x86::XMM0;
+    for (name, parameter, register, argument, outputs, preserved, returned, expected, absent) in [
+        (
+            "the source of a preserved output",
+            "rdx",
+            2,
+            false,
+            Some(vec![output(2, VARIABLE_BASE, 64)]),
+            true,
+            VARIABLE_BASE,
+            &["uint64_t v2;", "v1 = v2;"][..],
+            &["call_values[0] = rdx;"][..],
+        ),
+        (
+            "a fresh physical destination",
+            "xmm0",
+            XMM0,
+            true,
+            Some(vec![output(XMM0, XMM0, 64)]),
+            false,
+            XMM0,
+            &["uint64_t v1;", "sub_1000(xmm0);", "return v1;"],
+            &["xmm0 =", "return xmm0;"],
+        ),
+        (
+            "a canonical general register destination",
+            "rdx",
+            2,
+            true,
+            None,
+            false,
+            2,
+            &["uint64_t v2;", "sub_1000(rdx);", "return v2;"],
+            &["rdx =", "uint64_t rdx;"],
+        ),
+    ] {
+        let args = if argument {
+            vec![Expr::reg(7, 64)]
+        } else {
+            vec![]
+        };
+        let mut call = call(0x1000, args);
+        if let Stmt::Call {
+            outputs: written,
+            clobbers,
+            ..
+        } = &mut call
+        {
+            if let Some(outputs) = outputs {
+                *written = outputs;
+            }
+            if preserved {
+                *clobbers = Some(vlk_types::types::Registers::default());
+            }
+        }
+        assert!(
+            call.call_outputs()
+                .iter()
+                .any(|output| output.register == register),
+            "{name}"
+        );
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                call,
+                Stmt::Ret {
+                    value: Expr::reg(returned, 64),
+                    at: None,
+                },
+            ],
+        );
+        ir.params = vec![Param {
+            index: 7,
+            name: parameter.to_owned(),
+            ty: CType::U64,
+        }];
+        let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+        for expected in expected {
+            assert!(text.contains(expected), "{name}: {expected}: {text}");
+        }
+        for absent in absent {
+            assert!(!text.contains(absent), "{name}: {absent}: {text}");
+        }
     }
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(VARIABLE_BASE, 64),
-                at: None,
-            },
-        ],
-    );
-    ir.params = vec![Param {
-        index: 7,
-        name: "rdx".to_owned(),
-        ty: CType::U64,
-    }];
-    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(text.contains("uint64_t v2;"), "{text}");
-    assert!(text.contains("v1 = v2;"), "{text}");
-    assert!(!text.contains("call_values[0] = rdx;"), "{text}");
 }
 
 #[test]
@@ -685,70 +711,6 @@ fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
         }
         assert_eq!(ir.blocks[0].stmts[0].call_outputs(), &[output(2, 2, width)]);
     }
-}
-
-#[test]
-fn fresh_physical_destinations_use_reserved_names_when_parameters_collide() {
-    let mut call = call(0x1000, vec![Expr::reg(7, 64)]);
-    if let Stmt::Call { outputs, .. } = &mut call {
-        *outputs = vec![output(
-            vlk_arch::arch::x86::XMM0,
-            vlk_arch::arch::x86::XMM0,
-            64,
-        )];
-    }
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            call,
-            Stmt::Ret {
-                value: Expr::reg(vlk_arch::arch::x86::XMM0, 64),
-                at: None,
-            },
-        ],
-    );
-    ir.params = vec![Param {
-        index: 7,
-        name: "xmm0".to_owned(),
-        ty: CType::U64,
-    }];
-    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(text.contains("uint64_t v1;"), "{text}");
-    assert!(text.contains("sub_1000(xmm0);"), "{text}");
-    assert!(text.contains("return v1;"), "{text}");
-    assert!(!text.contains("xmm0 ="), "{text}");
-    assert!(!text.contains("return xmm0;"), "{text}");
-}
-
-#[test]
-fn canonical_general_register_destinations_do_not_merge_with_parameters() {
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            call(0x1000, vec![Expr::reg(7, 64)]),
-            Stmt::Ret {
-                value: Expr::reg(2, 64),
-                at: None,
-            },
-        ],
-    );
-    ir.params = vec![Param {
-        index: 7,
-        name: "rdx".to_owned(),
-        ty: CType::U64,
-    }];
-    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
-    for expected in ["uint64_t v2;", "sub_1000(rdx);", "return v2;"] {
-        assert!(text.contains(expected), "{expected}: {text}");
-    }
-    assert!(!text.contains("rdx ="), "{text}");
-    assert_eq!(text.matches("uint64_t rdx;").count(), 0, "{text}");
-    assert!(
-        ir.blocks[0].stmts[0]
-            .call_outputs()
-            .iter()
-            .any(|output| output.register == 2 && output.dest.index == 2)
-    );
 }
 
 #[test]
