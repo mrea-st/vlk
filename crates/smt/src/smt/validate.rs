@@ -461,7 +461,10 @@ fn record(
                     vlk_arch::arch::pointer_bytes(ir.isa) == 4,
                 )
             });
-            let scratch_reads = vlk_analysis::ssa::split::scratch_call_reads(&original);
+            let scratch_reads = product::scratch_reads(before);
+            let frame_disputed = private_frame.is_none()
+                && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
+                    || vlk_ir::ir::memory::frame_kept(before, sp));
             // A parameter's index says which registers it enters in, so both sides
             // read one meaning of it.
             let parameters: BTreeSet<u16> = meaning
@@ -476,6 +479,8 @@ fn record(
                 before: before.clone(),
                 after: ir.blocks.clone(),
                 unmodeled,
+                result_narrowed: after_meaning.returned < meaning.returned,
+                frame_disputed,
                 landing_pads: !original.landing_pads.is_empty() || !ir.landing_pads.is_empty(),
                 narrow_stack: (vlk_arch::arch::pointer_bytes(original.isa) == 4).then_some(sp),
                 big_endian: original.big_endian,

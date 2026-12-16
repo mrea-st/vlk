@@ -381,7 +381,7 @@ fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, Scratch
     (implicit, scratch)
 }
 
-#[cfg(any(test, feature = "validate"))]
+#[cfg(test)]
 pub fn scratch_call_reads(ir: &FunctionIr) -> ScratchReads<u64> {
     let Some(ssa) = build(ir) else {
         return BTreeMap::new();

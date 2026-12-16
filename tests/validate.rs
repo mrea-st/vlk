@@ -46,6 +46,8 @@ struct Sites {
     not_proved: usize,
     unknown: usize,
     unchecked: BTreeMap<&'static str, usize>,
+    /// Proved applications by an assumption their check takes rather than proves.
+    assumed: BTreeMap<&'static str, usize>,
 }
 
 /// Decompiles every function of `fixture`, without the analysis cache: a
@@ -404,6 +406,7 @@ struct Checked {
     site: &'static str,
     index: usize,
     verdict: Verdict,
+    assumptions: Vec<&'static str>,
 }
 
 /// Ends the process when dropped by a panic.
@@ -436,6 +439,7 @@ fn check_one(
             site: application.site,
             index: application.index,
             verdict,
+            assumptions: application.assumptions(),
         };
     }
     let marked = kept.as_ref().is_some_and(|(kept, key)| kept.marked(key));
@@ -485,6 +489,7 @@ fn check_one(
         site: application.site,
         index: application.index,
         verdict,
+        assumptions: application.assumptions(),
     }
 }
 
@@ -788,6 +793,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 site,
                 index,
                 verdict,
+                assumptions,
             } in checked
             {
                 found.insert(index);
@@ -799,7 +805,12 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 let site_name = site;
                 let site = sites.entry(site).or_default();
                 match verdict {
-                    Verdict::Proved => site.proved += 1,
+                    Verdict::Proved => {
+                        site.proved += 1;
+                        for assumption in assumptions {
+                            *site.assumed.entry(assumption).or_default() += 1;
+                        }
+                    }
                     Verdict::Unchecked(reason) => {
                         *site.unchecked.entry(reason).or_default() += 1;
                     }
@@ -859,6 +870,9 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         );
         for (reason, count) in &tally.unchecked {
             eprintln!("    {count} applications not checked: {reason}");
+        }
+        for (assumption, count) in &tally.assumed {
+            eprintln!("    {count} applications proved assuming {assumption}");
         }
     }
     for ((site, reason), count) in &skipped {

@@ -3,8 +3,10 @@
 //! by inferred invariants (Houdini); the rest goes to z3's Horn engine. Taken as given:
 //! - A callee changes registers and memory as a function of what the IR says it reads;
 //!   the stack pointer only when its declaration names it.
-//! - Callee summaries, the scratch registers `split_variables` finds, and the inferred
-//!   return type are right.
+//! - Callee summaries are right, and so is a narrower return type a pass gives the
+//!   function; [`Application::assumptions`] names those an application's check takes.
+//! - A call reads no argument in a register holding scratch it passes by, as
+//!   [`facts::scratch_reads`] finds it from the convention tables.
 //! - A callee of known arguments leaves the caller's frame alone above its stack
 //!   arguments when the original never uses a frame address as a value.
 //! - Bits from undefined values (`poison`) are not compared where a value leaves the
@@ -18,6 +20,7 @@
 mod abstraction;
 mod candidates;
 mod dead_stores;
+mod facts;
 mod horn;
 mod loops;
 mod poison;
@@ -61,6 +64,11 @@ pub struct Application {
     /// What the pass changed besides the blocks that the check takes as one fact of
     /// both sides.
     pub unmodeled: Option<&'static str>,
+    /// Whether the rewritten side's return type keeps fewer bits than the original's.
+    pub result_narrowed: bool,
+    /// Whether the passes' own analysis finds the frame private where
+    /// [`private_frame`] does not.
+    pub frame_disputed: bool,
     /// Whether exceptions unwind into blocks of the function, which then
     /// start in states no edge describes.
     pub landing_pads: bool,
@@ -137,6 +145,8 @@ impl Application {
             before,
             after,
             unmodeled,
+            result_narrowed,
+            frame_disputed,
             landing_pads,
             narrow_stack,
             big_endian,
@@ -163,7 +173,8 @@ impl Application {
         write!(
             hashing,
             "site {site:?}\nbefore {before:?}\nafter {after:?}\n\
-             unmodeled {unmodeled:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
+             unmodeled {unmodeled:?}\nresult_narrowed {result_narrowed:?}\n\
+             frame_disputed {frame_disputed:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
              stack_entries {stack_entries:?}\nprivate_frame {private_frame:?}\n\
              frame_addresses {frame_addresses:?}\n\
@@ -178,6 +189,41 @@ impl Application {
         )
         .expect("hashing does not fail");
         hashing.0.finalize().into()
+    }
+
+    /// The facts about callees and callers this application's check takes rather than
+    /// proves, each named for counting the proofs that rest on it.
+    #[must_use]
+    pub fn assumptions(&self) -> Vec<&'static str> {
+        let calls: Vec<&vlk_ir::ir::Stmt> = self
+            .before
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter(|stmt| matches!(stmt, vlk_ir::ir::Stmt::Call { .. }))
+            .collect();
+        let calling = |targets: &BTreeSet<u64>| {
+            calls.iter().any(|stmt| {
+                matches!(stmt, vlk_ir::ir::Stmt::Call { target: Some(target), .. }
+                    if targets.contains(target))
+            })
+        };
+        let mut assumptions = Vec::new();
+        if calling(&self.narrow_results) {
+            assumptions.push("a callee's summary: it returns a 32-bit value");
+        }
+        if calling(&self.without_result_address) {
+            assumptions.push("a callee's summary: it takes no result address");
+        }
+        if !self.scratch_reads.is_empty() {
+            assumptions.push("a call takes no argument in scratch it passes by");
+        }
+        if self.result_narrowed {
+            assumptions.push("the narrower return type keeps the whole result");
+        }
+        if self.private_frame.is_some() && !calls.is_empty() {
+            assumptions.push("a callee writes the caller's frame only up to its stack arguments");
+        }
+        assumptions
     }
 
     /// The value register `index` enters the function with, in terms of the
@@ -283,14 +329,14 @@ pub fn check(application: &Application, rlimit: u64, bounded_rlimit: u64) -> Ver
     check_with(application, &mut solver, rlimit, bounded_rlimit)
 }
 
-/// The stack pointer, when the function hands out no address of its frame: it uses none
-/// as a value, or uses them only as frame bases and lets none escape.
+/// The stack pointer, when the function hands out no address of its frame, as
+/// [`facts::frame_private`] finds it apart from the passes' analyses.
 #[must_use]
 pub fn private_frame(blocks: &[Block], sp: u16) -> Option<u16> {
-    (!vlk_ir::ir::memory::frame_addresses_escape(blocks, sp)
-        || vlk_ir::ir::memory::frame_kept(blocks, sp))
-    .then_some(sp)
+    facts::frame_private(blocks, sp).then_some(sp)
 }
+
+pub use facts::scratch_reads;
 
 /// An application the time runs out on is undecided unless proved or refuted by then: a
 /// query cut short says nothing about the rewrite.
@@ -328,9 +374,15 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
-    crate::smt::with_constant_reads(&application.constant_reads, || {
+    let verdict = crate::smt::with_constant_reads(&application.constant_reads, || {
         check_reading(application, solver, rlimit, bounded_rlimit)
-    })
+    });
+    // A pass may rely on a frame its own analysis finds private; the check takes that
+    // from none but its own, so it leaves such an application to be looked at.
+    if application.frame_disputed && matches!(verdict, Verdict::NotProved { .. }) {
+        return Verdict::Unchecked("only the passes' own analysis finds the frame private");
+    }
+    verdict
 }
 
 fn check_reading(

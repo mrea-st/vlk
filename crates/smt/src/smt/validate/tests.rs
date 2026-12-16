@@ -98,6 +98,8 @@ fn whole_verdict(
             before,
             after,
             unmodeled: None,
+            result_narrowed: false,
+            frame_disputed: false,
             landing_pads: false,
             narrow_stack: None,
             big_endian,
@@ -519,6 +521,11 @@ fn the_original_side_keeps_the_function_it_was_given() {
     );
     assert!(application.entry_extensions.is_empty());
     assert_eq!(application.returned, Some(32));
+    assert!(application.result_narrowed);
+    assert_eq!(
+        application.assumptions(),
+        ["the narrower return type keeps the whole result"]
+    );
     assert!(matches!(
         product::check(&application, 50_000_000, 1_000_000_000),
         product::Verdict::Unchecked(_)

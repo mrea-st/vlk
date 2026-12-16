@@ -362,7 +362,10 @@ The whole-function check assumes the following:
   no result address reads none in AArch64's x8. A call whose floating-point arguments are not named
   does not read vector data the function computes into one of their registers. A register a call
   reads besides its arguments, AArch64's x8 or SysV's al, does not hold a value the function also
-  computes with.
+  computes with. The check finds these registers itself, from the convention tables and the call's
+  block alone: the assignment that last writes the register before the call computes lanes of
+  vector data, or the block computes with what it assigned before the call; a register the block
+  does not assign before the call is compared.
 - On a 32-bit architecture, the general registers enter the function with 32-bit values, and the
   stack pointer starts at least 2^20 bytes, more than any frame, from address zero and from the
   top of the address space. A parameter passed in two registers is one variable holding both, the
@@ -379,10 +382,17 @@ The whole-function check assumes the following:
   bound from one definition, [`call_reach`](../crates/ir/src/ir/memory.rs). This applies only to
   loads from the stack pointer, read at the width of an address or wider, plus a constant, and
   only where the stack pointers of both sides place the byte past the arguments. A call with
-  unknown arguments, or one using Go's stack convention, may write any memory. The function hands
-  out no frame address when it never uses one as a value, or when, by the frame bases below, its
-  frame escapes nowhere: a callee then holds no address in the caller's frame besides its own
-  stack pointer, and reaches only what the convention places past it.
+  unknown arguments, or one using Go's stack convention, may write any memory. The check decides
+  itself, apart from the passes' analyses, whether the function hands out no frame address: a
+  register may hold one on entry to a block when it may on some way in; the stack pointer always
+  may, and another register once an assignment computes it from one that may, other than in the
+  address of a load. The frame escapes where such a value is stored, returned, or handed to a
+  callee or a machine instruction, where a call reads such a register besides its arguments, where
+  a declared call passes memory, and wherever control goes where the blocks do not say or a
+  statement is unsupported. A callee then holds no address in the caller's frame besides its own
+  stack pointer, and reaches only what the convention places past it. An application the check
+  does not prove, of a function whose frame only the passes' analysis finds private, is reported
+  as not checked.
 - A callee of Go's register convention spills its register arguments to the caller's frame, so
   for a caller of another convention all its arguments count; between two functions of Go's
   register convention the spill area lies at the bottom of the caller's frame, where the caller
@@ -436,6 +446,11 @@ The whole-function check assumes the following:
   every return reads one register at a narrower width, and nothing for `void`. The two sides are
   compared at the bits both their return types keep, so a pass that narrows the return type takes
   the bits it drops to be no part of the result.
+
+For each pass, the run counts the proved applications whose check takes each of these facts of
+callees and callers: a callee summary's 32-bit result or missing result address, a register a
+call reads that holds scratch, a narrowed return type, and the bound on what a callee writes of
+the caller's frame.
 
 ### What is not checked, and the results
 
