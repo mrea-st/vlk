@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::Block;
-use crate::ir::visit::collect_statement_reads;
+use crate::ir::visit::{collect_statement_reads, for_each_write};
 
 /// How many statements of each block, and of all the blocks, read each
 /// register.
@@ -44,6 +44,30 @@ impl Reads {
     /// Whether a statement outside `block` reads `register`.
     pub fn elsewhere(&self, block: usize, register: u16) -> bool {
         self.count(register) > self.in_block(block, register)
+    }
+}
+
+/// The statements that write each register, by block and position.
+pub struct Definitions(FxHashMap<u16, Vec<(usize, usize)>>);
+
+impl Definitions {
+    pub fn new(blocks: &[Block]) -> Definitions {
+        let mut definitions: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
+        for (index, block) in blocks.iter().enumerate() {
+            for (position, stmt) in block.stmts.iter().enumerate() {
+                for_each_write(stmt, |register| {
+                    let points = definitions.entry(register).or_default();
+                    if points.last() != Some(&(index, position)) {
+                        points.push((index, position));
+                    }
+                });
+            }
+        }
+        Definitions(definitions)
+    }
+
+    pub fn of(&self, register: u16) -> &[(usize, usize)] {
+        self.0.get(&register).map_or(&[], Vec::as_slice)
     }
 }
 

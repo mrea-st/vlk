@@ -1,4 +1,4 @@
-use super::Reads;
+use super::{Definitions, Reads};
 use crate::ir::{Block, Expr, RegRef, Stmt};
 
 fn double(dest: u16, source: u16) -> Stmt {
@@ -38,4 +38,12 @@ fn reads_count_reading_statements_per_block() {
     assert!(reads.elsewhere(0, 1));
     assert!(!reads.elsewhere(0, 2));
     assert!(!reads.elsewhere(1, 3));
+}
+
+#[test]
+fn definitions_list_each_writing_statement_once() {
+    let definitions = Definitions::new(&blocks());
+    assert_eq!(definitions.of(1), &[(0, 0), (1, 0)]);
+    assert_eq!(definitions.of(3), &[(0, 1)]);
+    assert_eq!(definitions.of(2), &[]);
 }

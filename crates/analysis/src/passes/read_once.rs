@@ -74,15 +74,10 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
     let successors = all_successors(ir);
     let chained = chained(ir, &successors);
     let predecessors = vlk_ir::ir::cfg::predecessor_counts(ir);
+    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
     let mut uses = rustc_hash::FxHashMap::<u16, usize>::default();
-    let mut definitions = rustc_hash::FxHashMap::<u16, usize>::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = statement_registers(stmt);
-        for register in writes {
-            let count = definitions.entry(register).or_default();
-            *count = count.saturating_add(1);
-        }
-        for register in reads {
+        for register in vlk_ir::ir::visit::statement_reads(stmt) {
             let count = uses.entry(register).or_default();
             *count = count.saturating_add(count_operands(stmt, register).max(1));
         }
@@ -170,7 +165,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
             };
             let mut folded = ir.blocks[at].stmts[reader].clone();
             if !substitute(&mut folded, dest, &value) {
-                if definitions.get(&dest.index) != Some(&1)
+                if definitions.of(dest.index).len() != 1
                     || !matches!(value, Expr::Load { .. } | Expr::Select { .. })
                     || expr_width(&value) == Some(32)
                     || crate::ssa::ranges::of(&value).hi
