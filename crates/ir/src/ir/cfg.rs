@@ -54,7 +54,7 @@ impl Cfg {
     /// Normal edges only, where a jump to an unknown target falls through.
     pub fn normal(blocks: &[Block]) -> Cfg {
         let index = index(blocks);
-        let successors = falling_successors(blocks, &index);
+        let successors = normal_table(blocks, &index, UnknownBranch::Fallthrough);
         Cfg::with(index, successors)
     }
 
@@ -117,7 +117,13 @@ pub fn all_edges(
 /// The normal successors of each block, where a jump to an unknown target
 /// falls through.
 pub fn block_successors(blocks: &[Block]) -> Vec<Vec<usize>> {
-    falling_successors(blocks, &index(blocks))
+    normal_table(blocks, &index(blocks), UnknownBranch::Fallthrough)
+}
+
+/// The normal successors of each block, where a jump to an unknown target
+/// leads nowhere.
+pub fn known_successors(blocks: &[Block]) -> Vec<Vec<usize>> {
+    normal_table(blocks, &index(blocks), UnknownBranch::Stop)
 }
 
 fn merged_successors(
@@ -130,14 +136,18 @@ fn merged_successors(
         .collect()
 }
 
-fn falling_successors(blocks: &[Block], index: &FxHashMap<u64, usize>) -> Vec<Vec<usize>> {
+fn normal_table(
+    blocks: &[Block],
+    index: &FxHashMap<u64, usize>,
+    unknown_branch: UnknownBranch,
+) -> Vec<Vec<usize>> {
     (0..blocks.len())
         .map(|block| {
             normal_successors(
                 blocks[block].stmts.last(),
                 (block + 1 < blocks.len()).then_some(block + 1),
                 |address| index.get(&address).copied(),
-                UnknownBranch::Fallthrough,
+                unknown_branch,
             )
         })
         .collect()

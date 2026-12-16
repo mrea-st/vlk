@@ -73,11 +73,10 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
     let reached = vlk_ir::ir::cfg::reached(ir);
     let frames = block_entry_frame_offsets(ir, sp);
     let counts = vlk_ir::ir::cfg::predecessor_counts(ir);
-    let mut incoming = vec![Vec::new(); ir.blocks.len()];
     let mut positions = vec![Vec::new(); ir.blocks.len()];
     let mut accesses = Vec::new();
     let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
-    for ((index, block), edges) in ir.blocks.iter().enumerate().zip(&edges) {
+    for (block, edges) in ir.blocks.iter().zip(&edges) {
         if edges.unknown_normal || edges.unknown_exceptional || !edges.exceptional.is_empty() {
             return None;
         }
@@ -100,10 +99,9 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
         if unresolved {
             return None;
         }
-        for &next in &edges.normal {
-            incoming[next].push(index);
-        }
     }
+    let normal: Vec<Vec<usize>> = edges.iter().map(|edges| edges.normal.clone()).collect();
+    let mut incoming = vlk_ir::ir::cfg::predecessors(&normal);
     for (index, block) in ir.blocks.iter().enumerate() {
         if incoming[index].len() != counts.get(&block.start).copied().unwrap_or(0) {
             return None;

@@ -488,28 +488,6 @@ fn held_after(block: &Block, mut held: Held, table: Option<&dyn Fn(u64) -> bool>
     held
 }
 
-fn direct_successors(
-    blocks: &[Block],
-    index: &rustc_hash::FxHashMap<u64, usize>,
-    at: usize,
-) -> Vec<usize> {
-    let falls = at + 1 < blocks.len();
-    match blocks[at].stmts.last() {
-        Some(Stmt::Br { target, .. }) => target
-            .and_then(|target| index.get(&target).copied())
-            .into_iter()
-            .collect(),
-        Some(Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. }) => index
-            .get(target)
-            .copied()
-            .into_iter()
-            .chain(falls.then_some(at + 1))
-            .collect(),
-        Some(Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::BrIndirect { .. }) => Vec::new(),
-        _ => falls.then_some(at + 1).into_iter().collect(),
-    }
-}
-
 /// The registers holding one constant whenever each block starts, as a
 /// table's address loaded before a loop that dispatches through it.
 fn held_constants(
@@ -532,6 +510,7 @@ fn held_constants(
             (table.block_start, targets)
         })
         .collect();
+    let successors = vlk_ir::ir::cfg::known_successors(blocks);
     let mut entry: Vec<Option<Held>> = vec![None; blocks.len()];
     entry[0] = Some(Held::default());
     let mut pending = vec![0];
@@ -542,11 +521,11 @@ fn held_constants(
         let held = held_after(&blocks[at], before, table);
         let next = match blocks[at].stmts.last() {
             Some(Stmt::BrIndirect { .. }) => {
-                tables.get(&blocks[at].start).cloned().unwrap_or_default()
+                tables.get(&blocks[at].start).map_or(&[][..], Vec::as_slice)
             }
-            _ => direct_successors(blocks, &index, at),
+            _ => &successors[at],
         };
-        for successor in next {
+        for &successor in next {
             let merged = match &entry[successor] {
                 None => held.clone(),
                 Some(existing) => existing

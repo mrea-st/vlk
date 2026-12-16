@@ -189,12 +189,7 @@ pub(crate) fn fold_table_slots(
             known
         })
         .collect();
-    let mut entering: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
-    for (index, next) in successors.iter().enumerate() {
-        for successor in next {
-            entering[*successor].push(index);
-        }
-    }
+    let entering = vlk_ir::ir::cfg::predecessors(&successors);
     let mut written: Vec<(u64, u8)> = Vec::new();
     let mut constants: Vec<(usize, usize, u64, u64)> = Vec::new();
     for (index, block) in blocks.iter().enumerate() {

@@ -183,7 +183,7 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     // A pointer and a length, as Go and Rust pass a string, name that many characters
     // with no terminating zero. A small constant passed as a pointer or format points
     // into read-only data too, as in a PIE whose data starts low.
-    let predecessors = predecessors(ir);
+    let predecessors = vlk_ir::ir::cfg::Cfg::of(ir).predecessors;
     let calls = ir
         .blocks
         .iter()
@@ -439,16 +439,6 @@ fn note_sized_string(
             guid: vlk_prototypes::prototypes::guid_at(image, addr),
         }),
     }
-}
-
-fn predecessors(ir: &FunctionIr) -> Vec<Vec<usize>> {
-    let mut predecessors = vec![Vec::new(); ir.blocks.len()];
-    for (block, successors) in vlk_ir::ir::cfg::all_successors(ir).into_iter().enumerate() {
-        for successor in successors {
-            predecessors[successor].push(block);
-        }
-    }
-    predecessors
 }
 
 /// The constant pointers and lengths two adjacent arguments of the call at

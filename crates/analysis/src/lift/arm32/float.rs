@@ -549,9 +549,9 @@ pub(super) fn status_on_entry(blocks: &mut [vlk_ir::ir::Block]) {
             .iter()
             .any(|slot| reads.contains(slot) && !writes.contains(slot))
     });
-    let reentered = vlk_ir::ir::cfg::all_edges(blocks, &[])
+    let reentered = vlk_ir::ir::cfg::known_successors(blocks)
         .iter()
-        .any(|edges| edges.normal.contains(&0));
+        .any(|next| next.contains(&0));
     if !observed || reentered {
         return;
     }

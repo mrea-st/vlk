@@ -55,17 +55,10 @@ fn reads(expr: &Expr, found: &mut BTreeSet<u16>) {
 
 /// The blocks each block branches to, and those that branch to it.
 fn predecessors(blocks: &[Block]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
-    let successors: Vec<Vec<usize>> = vlk_ir::ir::cfg::all_edges(blocks, &[])
-        .into_iter()
-        .map(|edges| edges.normal)
-        .collect();
-    let mut predecessors = vec![Vec::new(); successors.len()];
-    for (block, next) in successors.iter().enumerate() {
-        for &successor in next {
-            if !predecessors[successor].contains(&block) {
-                predecessors[successor].push(block);
-            }
-        }
+    let successors = vlk_ir::ir::cfg::known_successors(blocks);
+    let mut predecessors = vlk_ir::ir::cfg::predecessors(&successors);
+    for entering in &mut predecessors {
+        entering.dedup();
     }
     (successors, predecessors)
 }

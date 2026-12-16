@@ -40,15 +40,6 @@ pub(super) struct Graph<'a> {
     switch_cases: bool,
 }
 
-fn successors(blocks: &[Block], index: &FxHashMap<u64, usize>, block: usize) -> Vec<usize> {
-    vlk_ir::ir::cfg::normal_successors(
-        blocks[block].stmts.last(),
-        (block + 1 < blocks.len()).then_some(block + 1),
-        |address| index.get(&address).copied(),
-        vlk_ir::ir::cfg::UnknownBranch::Stop,
-    )
-}
-
 fn forest_order(successors: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
     let count = successors.len();
     // Reverse postorder by an explicit stack, from the entry and then
@@ -89,17 +80,9 @@ impl<'a> Graph<'a> {
         let blocks = &ir.blocks;
         let count = blocks.len();
         let index = vlk_ir::ir::cfg::index(blocks);
-        let successors: Vec<Vec<usize>> = (0..count)
-            .map(|block| successors(blocks, &index, block))
-            .collect();
+        let successors = vlk_ir::ir::cfg::known_successors(blocks);
         let (order, roots) = forest_order(&successors);
-        let mut entry_reached = vec![false; count];
-        let mut pending = vec![0];
-        while let Some(block) = pending.pop() {
-            if block < count && !std::mem::replace(&mut entry_reached[block], true) {
-                pending.extend(successors[block].iter().copied());
-            }
-        }
+        let entry_reached = vlk_ir::ir::cfg::reach(&successors);
         let forest = forest_dominators(&successors, &roots);
         // None for the blocks only the shared root dominates.
         let immediate_dominators: Vec<Option<usize>> = forest.idom[1..]
@@ -146,12 +129,7 @@ impl<'a> Graph<'a> {
             }
         }
         // Each loop's blocks: those reaching a latch without passing the header.
-        let mut predecessors = vec![Vec::new(); count];
-        for (block, next) in successors.iter().enumerate() {
-            for successor in next {
-                predecessors[*successor].push(block);
-            }
-        }
+        let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
         let mut loops = FxHashMap::default();
         let mut loop_test_exits: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
         for (header, sources) in &latches {

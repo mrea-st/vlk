@@ -1131,7 +1131,9 @@ fn register_inputs(
         .chain(indirect)
         .collect();
 
-    let predecessors = register_predecessors(blocks);
+    // Registers written on every path to each block; a register read before
+    // it is written is an argument.
+    let predecessors = vlk_ir::ir::cfg::predecessors(&vlk_ir::ir::cfg::known_successors(blocks));
 
     let entry = written_on_entry(blocks, &predecessors, universe, float_arguments, go);
 
@@ -1595,18 +1597,6 @@ fn system_call_reads(
         }) => {}
         None => used.extend(registers),
     }
-}
-
-fn register_predecessors(blocks: &[Block]) -> Vec<Vec<usize>> {
-    // Registers written on every path to each block; a register read before
-    // it is written is an argument.
-    let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
-    for (index, edges) in vlk_ir::ir::cfg::all_edges(blocks, &[]).iter().enumerate() {
-        for &next in &edges.normal {
-            predecessors[next].push(index);
-        }
-    }
-    predecessors
 }
 
 /// A parameter handed on unchanged where a callee takes a pointer is one.

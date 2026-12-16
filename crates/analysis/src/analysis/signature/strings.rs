@@ -90,22 +90,7 @@ pub(super) struct Collector<'a> {
 
 impl<'a> Collector<'a> {
     pub(super) fn new(blocks: &'a [Block], callees: CalleePrototypeLookup<'a>, sp: u16) -> Self {
-        let mut starts: FxHashMap<u64, usize> = FxHashMap::default();
-        for (index, block) in blocks.iter().enumerate() {
-            starts.entry(block.start).or_insert(index);
-        }
-        let successors: Vec<Vec<usize>> = blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| {
-                vlk_ir::ir::cfg::normal_successors(
-                    block.stmts.last(),
-                    (index + 1 < blocks.len()).then_some(index + 1),
-                    |address| starts.get(&address).copied(),
-                    vlk_ir::ir::cfg::UnknownBranch::Fallthrough,
-                )
-            })
-            .collect();
+        let successors = vlk_ir::ir::cfg::block_successors(blocks);
         let loops = vlk_ir::ir::cfg::loop_components(&successors);
         let firsts = blocks
             .iter()

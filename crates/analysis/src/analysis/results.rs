@@ -125,7 +125,7 @@ pub fn callee_results(
 
 fn set_before_returning(blocks: &[Block], results: &[u16], taken: usize) -> usize {
     let all = (1u32 << results.len()) - 1;
-    let edges = vlk_ir::ir::cfg::all_edges(blocks, &[]);
+    let successors = vlk_ir::ir::cfg::known_successors(blocks);
     let mut written = vec![0u32; blocks.len()];
     for (index, block) in blocks.iter().enumerate() {
         for stmt in &block.stmts {
@@ -154,7 +154,7 @@ fn set_before_returning(blocks: &[Block], results: &[u16], taken: usize) -> usiz
         let mut changed = false;
         for index in 0..blocks.len() {
             let left = entered[index] | written[index];
-            for &next in &edges[index].normal {
+            for &next in &successors[index] {
                 let met = entered[next] & left;
                 if next != 0 && met != entered[next] {
                     entered[next] = met;
@@ -243,7 +243,7 @@ impl ResultReads<'_> {
         &mut self,
         caller: u64,
         blocks: &[Block],
-        edges: &[vlk_ir::ir::cfg::BlockSuccessors],
+        successors: &[Vec<usize>],
         first: usize,
         from: usize,
     ) {
@@ -343,7 +343,7 @@ impl ResultReads<'_> {
             if pending == 0 {
                 continue;
             }
-            for &next in &edges[index].normal {
+            for &next in &successors[index] {
                 let seen = reached.entry(next).or_default();
                 let fresh = pending & !*seen;
                 if fresh != 0 {
@@ -419,13 +419,13 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         let Some(blocks) = body(program, caller) else {
             continue;
         };
-        let edges = vlk_ir::ir::cfg::all_edges(&blocks, &[]);
+        let successors = vlk_ir::ir::cfg::known_successors(&blocks);
         for (first, block) in blocks.iter().enumerate() {
             for (at, stmt) in block.stmts.iter().enumerate() {
                 if matches!(stmt, Stmt::Call { target: Some(target), convention, .. }
                     if *target == addr && convention.several_results())
                 {
-                    search.follow(caller, &blocks, &edges, first, at + 1);
+                    search.follow(caller, &blocks, &successors, first, at + 1);
                 }
             }
         }
@@ -499,6 +499,7 @@ pub(crate) fn returns_unset(blocks: &[Block], convention: vlk_types::types::Conv
     if convention.arguments().contains(&RETURN) || blocks.is_empty() {
         return false;
     }
+    // Most paths end early, so only the blocks reached get their successors.
     let index = vlk_ir::ir::cfg::index(blocks);
     let mut unset = vec![false; blocks.len()];
     unset[0] = true;
@@ -517,31 +518,14 @@ pub(crate) fn returns_unset(blocks: &[Block], convention: vlk_types::types::Conv
         if !still {
             continue;
         }
-        let falls = at + 1;
-        let next: Vec<usize> = match blocks[at].stmts.last() {
-            Some(Stmt::Br {
-                target: Some(target),
-                ..
-            }) => index.get(target).copied().into_iter().collect(),
-            Some(Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. }) => index
-                .get(target)
-                .copied()
-                .into_iter()
-                .chain(std::iter::once(falls))
-                .collect(),
-            Some(Stmt::Switch { cases, default, .. }) => cases
-                .iter()
-                .map(|(_, target)| target)
-                .chain(default)
-                .filter_map(|target| index.get(target).copied())
-                .collect(),
-            Some(Stmt::Trap { .. } | Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }) => {
-                Vec::new()
-            }
-            _ => vec![falls],
-        };
+        let next = vlk_ir::ir::cfg::normal_successors(
+            blocks[at].stmts.last(),
+            (at + 1 < blocks.len()).then_some(at + 1),
+            |address| index.get(&address).copied(),
+            vlk_ir::ir::cfg::UnknownBranch::Stop,
+        );
         for successor in next {
-            if successor < blocks.len() && !std::mem::replace(&mut unset[successor], true) {
+            if !std::mem::replace(&mut unset[successor], true) {
                 pending.push(successor);
             }
         }

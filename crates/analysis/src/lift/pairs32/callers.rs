@@ -458,7 +458,7 @@ fn argument_pairs(
 /// passes them on to a call or to the return of `caller`.
 fn float_reads(
     blocks: &[vlk_ir::ir::Block],
-    edges: &[vlk_ir::ir::cfg::BlockSuccessors],
+    successors: &[Vec<usize>],
     at: (usize, usize),
     caller: u64,
     reads: &mut vlk_program::program::pairs32::FloatReads,
@@ -511,7 +511,7 @@ fn float_reads(
         if left == 0 {
             continue;
         }
-        for &next in &edges[index].normal {
+        for &next in &successors[index] {
             let seen = reached.entry(next).or_default();
             let fresh = left & !*seen;
             if fresh != 0 {
@@ -732,7 +732,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
         });
     let vfp = image.isa == Isa::Arm32
         && crate::lift::soft_float::float_abi_at(image, function.addr).in_registers(8);
-    let edges = vfp.then(|| vlk_ir::ir::cfg::all_edges(&blocks, &[]));
+    let successors = vfp.then(|| vlk_ir::ir::cfg::known_successors(&blocks));
     for (index, block) in blocks.iter().enumerate() {
         let mut state = entry.clone();
         for (position, stmt) in block.stmts.iter().enumerate() {
@@ -800,10 +800,10 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     for (word, source) in sources {
                         evidence.sources[usize::from(word)].push(source);
                     }
-                    if let Some(edges) = &edges {
+                    if let Some(successors) = &successors {
                         float_reads(
                             &blocks,
-                            edges,
+                            successors,
                             (index, position + 1),
                             function.addr,
                             &mut evidence.floats,

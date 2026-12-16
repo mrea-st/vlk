@@ -197,14 +197,9 @@ fn indexed_edges_preserve_duplicates_and_stop_unknown_branches() {
         ),
         (16, vec![ret()]),
     ]);
-    let index = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
-    assert_eq!(super::successors(&ir.blocks, &index, 0), vec![2, 1, 2, 1]);
-    assert!(super::successors(&ir.blocks, &index, 1).is_empty());
+    let known = vlk_ir::ir::cfg::known_successors(&ir.blocks);
+    assert_eq!(known[0], vec![2, 1, 2, 1]);
+    assert!(known[1].is_empty());
     assert_eq!(
         vlk_ir::ir::cfg::block_successors(&ir.blocks)[0],
         vec![2, 1, 2, 1]

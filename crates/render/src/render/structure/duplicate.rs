@@ -39,24 +39,10 @@ pub(super) fn tail_duplicated(ir: &FunctionIr) -> Option<FunctionIr> {
             continue;
         };
         let predecessors = incoming.get_or_insert_with(|| {
-            let mut incoming = vec![Vec::new(); ir.blocks.len()];
-            // The first block at each start, as a search from the front finds.
-            let mut positions = rustc_hash::FxHashMap::default();
-            for (position, block) in ir.blocks.iter().enumerate() {
-                positions.entry(block.start).or_insert(position);
-            }
-            for from in 0..ir.blocks.len() {
-                let mut next = vlk_ir::ir::cfg::normal_successors(
-                    ir.blocks[from].stmts.last(),
-                    (from + 1 < ir.blocks.len()).then_some(from + 1),
-                    |address| positions.get(&address).copied(),
-                    vlk_ir::ir::cfg::UnknownBranch::Fallthrough,
-                );
-                next.sort_unstable();
-                next.dedup();
-                for to in next {
-                    incoming[to].push(from);
-                }
+            let mut incoming =
+                vlk_ir::ir::cfg::predecessors(&vlk_ir::ir::cfg::block_successors(&ir.blocks));
+            for entering in &mut incoming {
+                entering.dedup();
             }
             incoming
         });
