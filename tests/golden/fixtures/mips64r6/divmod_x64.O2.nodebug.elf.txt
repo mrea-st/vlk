@@ -119,8 +119,7 @@ uint64_t pdiv16l(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x203b0 */
 int64_t lmod10x(int64_t a0) {
-    int64_t v1 = ((__int128)a0 * 0x6666666666666667) >> 64;
-    return a0 - ((v1 >> 2) + ((uint64_t)v1 >> 63)) * 10;
+    return a0 % 10;
 }
 
 == 0x203f0 umod10x

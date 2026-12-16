@@ -2,7 +2,7 @@ use vlk_ir::ir::semantics::{mask, operand_width};
 use vlk_ir::ir::visit::assignment_at;
 use vlk_ir::ir::{BinOp, Cond, Expr, Stmt};
 
-use super::divisor::{magic_divisor, magic_divisor_signed64};
+use super::divisor::{magic_divisor, magic_divisor_signed64, signed_reciprocal_divisor};
 
 #[cfg(test)]
 mod smt_tests;
@@ -229,7 +229,17 @@ fn shift(value: Value, amount: u64, arithmetic: bool, width: u32) -> Value {
 }
 
 fn division(value: &Value, input: &Value, divisor: u64, signed_div: bool, width: u32) -> bool {
-    if !matches!(width, 32 | 64) || divisor < 2 || (signed_div && divisor >= 1u64 << (width - 1)) {
+    if !matches!(width, 32 | 64) {
+        return false;
+    }
+    let unused = 64 - width;
+    let signed_divisor = ((divisor << unused) as i64) >> unused;
+    let magnitude = if signed_div {
+        signed_divisor.unsigned_abs()
+    } else {
+        divisor
+    };
+    if magnitude < 2 || (signed_div && magnitude >= 1u64 << (width - 1)) {
         return false;
     }
     let existing = bin(
@@ -252,6 +262,21 @@ fn division(value: &Value, input: &Value, divisor: u64, signed_div: bool, width:
         return false;
     }
     let base = if domain == 32 { narrow } else { input.clone() };
+    let reciprocal_of = |value: &Value| {
+        reciprocal(value, width)
+            .is_some_and(|(dividend, found)| found == signed_divisor && equal(&dividend, &base))
+    };
+    if signed_div && signed_divisor < 0 {
+        // C's division truncates, so `x / -d` is `-(x / d)`.
+        if let Value::Bin(BinOp::Sub, at, zero, negated) = value
+            && *at == width
+            && **zero == constant(0)
+            && division(negated, input, magnitude, true, width)
+        {
+            return true;
+        }
+        return reciprocal_of(value);
+    }
     if signed_div && divisor.is_power_of_two() && divisor < (1u64 << (width - 1)) {
         let delta = constant(divisor - 1);
         let adjusted = bin(BinOp::Add, width, base.clone(), delta);
@@ -339,7 +364,149 @@ fn division(value: &Value, input: &Value, divisor: u64, signed_div: bool, width:
             }
         }
     }
-    false
+    signed_div && reciprocal_of(value)
+}
+
+/// A signed quotient written as `floor(x * m / 2^s) + [x * m < 0]`: its
+/// dividend `x`, and the divisor, of either sign, of which `m / 2^s` is an
+/// exact reciprocal over the dividend's domain. The floor is the `n`-bit
+/// high half of `x` times a constant `c`, alone or plus or minus `x`, which
+/// makes `m` `c`, `c + 2^n` or `c - 2^n`, then shifted right arithmetically;
+/// one is added back for a negative floor, or, where `m` is positive, for a
+/// negative `x`.
+fn reciprocal(value: &Value, width: u32) -> Option<(Value, i64)> {
+    let mut candidates = Vec::new();
+    products(value, &mut candidates);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut amounts = vec![0];
+    shift_amounts(value, &mut amounts);
+    for (op, source, magic) in candidates {
+        let (base, half_bits) = match (op, &source) {
+            (BinOp::Mul, Value::Signed(32, base)) if width == 32 => (base.as_ref().clone(), 32u32),
+            (BinOp::MulHighS, base) if width == 64 => (base.clone(), 64),
+            _ => continue,
+        };
+        let c = i128::from(magic as i64);
+        let product = bin(op, 64, source.clone(), constant(magic));
+        let halves = if half_bits == 32 {
+            vec![
+                bits(shift(product.clone(), 32, false, 64), 32),
+                bits(shift(product.clone(), 32, true, 64), 32),
+            ]
+        } else {
+            vec![product.clone()]
+        };
+        for half in &halves {
+            for correction in [None, Some(BinOp::Add), Some(BinOp::Sub)] {
+                let (floor, m) = match correction {
+                    None => (half.clone(), c),
+                    Some(op) => (
+                        bin(op, width, half.clone(), base.clone()),
+                        if op == BinOp::Add {
+                            c + (1i128 << half_bits)
+                        } else {
+                            c - (1i128 << half_bits)
+                        },
+                    ),
+                };
+                // The floor then fits the width without wrapping.
+                if m == 0 || m.unsigned_abs() >= 1u128 << half_bits {
+                    continue;
+                }
+                for &amount in &amounts {
+                    let mut mains = vec![shift(floor.clone(), amount, true, width)];
+                    if correction.is_none() && half_bits == 32 && amount > 0 {
+                        mains.push(bits(shift(product.clone(), 32 + amount, true, 64), 32));
+                    }
+                    let mut signs = vec![floor.clone()];
+                    if correction.is_none() {
+                        signs.push(product.clone());
+                    }
+                    if m > 0 {
+                        signs.push(base.clone());
+                    }
+                    let matched = mains.iter().any(|main| {
+                        signs.iter().chain([main]).any(|sign| {
+                            let top = if *sign == product {
+                                63
+                            } else {
+                                u64::from(width - 1)
+                            };
+                            let logical = shift(sign.clone(), top, false, 64);
+                            let arithmetic =
+                                shift(sign.clone(), top, true, if top == 63 { 64 } else { width });
+                            equal(value, &bin(BinOp::Add, width, main.clone(), logical))
+                                || equal(value, &bin(BinOp::Sub, width, main.clone(), arithmetic))
+                        })
+                    });
+                    if matched
+                        && let Some(divisor) = signed_reciprocal_divisor(
+                            m,
+                            u64::from(half_bits) + amount,
+                            u64::from(width),
+                        )
+                    {
+                        return Some((base, divisor));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The constant amounts `value` shifts by, and those less the 32 bits a
+/// high half drops.
+fn shift_amounts(value: &Value, found: &mut Vec<u64>) {
+    match value {
+        Value::Bin(op, _, a, b) => {
+            if matches!(op, BinOp::Shr | BinOp::Sar)
+                && let Value::Const(amount) = b.as_ref()
+            {
+                for amount in [Some(*amount), amount.checked_sub(32)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if amount < 64 && !found.contains(&amount) {
+                        found.push(amount);
+                    }
+                }
+            }
+            shift_amounts(a, found);
+            shift_amounts(b, found);
+        }
+        Value::Bits(_, value) | Value::Signed(_, value) => shift_amounts(value, found),
+        Value::Select(_, _, a, b, then, els) => {
+            for value in [a, b, then, els] {
+                shift_amounts(value, found);
+            }
+        }
+        Value::Input(_) | Value::Const(_) => {}
+    }
+}
+
+/// The dividend register and its width, with the divisor as the constant of
+/// the replacement, of a signed quotient that `reciprocal` finds at `at`.
+pub(super) fn reciprocal_at(stmts: &[Stmt], at: usize) -> Option<(u16, u8, u64)> {
+    let (dest, original) = assignment_at(stmts, at)?;
+    if !matches!(dest.width, 32 | 64) {
+        return None;
+    }
+    let value = bits(read(stmts, at, original, &mut 512)?, u32::from(dest.width));
+    // A 32-bit operation may write the whole of a 64-bit register.
+    let width = if value_bits(&value) <= 32 { 32 } else { 64 };
+    let (base, divisor) = reciprocal(&value, width)?;
+    let register = match base {
+        Value::Input(register) => register,
+        Value::Bits(32, inner) => match *inner {
+            Value::Input(register) => register,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((register, width as u8, divisor as u64 & mask(width)))
 }
 
 fn scaled(value: &Value, factor: u64, width: u32) -> Option<Value> {

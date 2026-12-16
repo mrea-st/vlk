@@ -115,8 +115,7 @@ int umod3x(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x11370 */
 int smod3x(int x) {
-    uint32_t v1 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
-    v1 += (v1 >> 31);
+    uint32_t v1 = x / 3;
     return x - v1 - (v1 << 1);
 }
 

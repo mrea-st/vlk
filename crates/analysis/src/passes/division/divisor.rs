@@ -25,6 +25,17 @@ pub(crate) fn magic_divisor_signed64(
     total_shift: u64,
     domain_bits: u64,
 ) -> Option<u64> {
+    signed_certificate(magic, total_shift, domain_bits, false)
+}
+
+/// The positive divisor `d` with `floor(y * M / 2^S) + [y < 0] == y / d` over
+/// `y` in `[-2^(n-1), 2^(n-1))`, or over the mirrored `(-2^(n-1), 2^(n-1)]`.
+fn signed_certificate(
+    magic: u64,
+    total_shift: u64,
+    domain_bits: u64,
+    mirrored: bool,
+) -> Option<u64> {
     // The quotient may be the multiply's high half alone, so the shift can
     // equal the domain width.
     if magic == 0
@@ -36,11 +47,16 @@ pub(crate) fn magic_divisor_signed64(
     }
     let modulus: u128 = 1u128 << total_shift;
     let magic_ = u128::from(magic);
-    let domain: u128 = 1u128 << domain_bits;
+    let half = 1u128 << (domain_bits - 1);
+    let (above, below) = if mirrored {
+        (half, half - 1)
+    } else {
+        (half - 1, half)
+    };
     let base = modulus / magic_;
     for offset in 0..=2u128 {
         let divisor = base + offset;
-        if divisor == 0 || divisor >= domain / 2 {
+        if divisor == 0 || divisor >= half {
             continue;
         }
         let product = divisor * magic_;
@@ -51,14 +67,30 @@ pub(crate) fn magic_divisor_signed64(
         if slip == 0 {
             continue;
         }
-        let half = domain / 2;
-        let positive = max_error(half - 1, divisor, magic_, slip);
-        let negative = max_error(half, divisor, magic_, slip);
-        if positive < modulus && negative <= modulus {
+        if max_error(above, divisor, magic_, slip) < modulus
+            && max_error(below, divisor, magic_, slip) <= modulus
+        {
             return u64::try_from(divisor).ok();
         }
     }
     None
+}
+
+/// Divisor, of either sign, for the signed `floor(x * m / 2^s) + [x * m < 0]`
+/// with a multiplier `m` of either sign, exact over all `x` in
+/// `[-2^(n-1), 2^(n-1))`. A negative `m` divides by a negative divisor:
+/// `x * m` is `(-x) * |m|`, and `-x` runs over the domain mirrored, up to
+/// `2^(n-1)` and down to `-(2^(n-1) - 1)`, so the checks of the two sides
+/// trade places.
+pub(crate) fn signed_reciprocal_divisor(
+    m: i128,
+    total_shift: u64,
+    domain_bits: u64,
+) -> Option<i64> {
+    let magic = u64::try_from(m.unsigned_abs()).ok()?;
+    let divisor = signed_certificate(magic, total_shift, domain_bits, m < 0)?;
+    let divisor = i64::try_from(divisor).ok()?;
+    Some(if m < 0 { -divisor } else { divisor })
 }
 
 /// Divisor for the unsigned `(x * M) >> S`, exact over all `x` in
@@ -140,6 +172,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reciprocals_of_either_sign_hold_over_small_domains() {
+        let mut found = [false; 2];
+        for bits in 2..=7 {
+            let half = 1i128 << (bits - 1);
+            for shift in bits..=12 {
+                for m in -255i128..=255 {
+                    let Some(divisor) = signed_reciprocal_divisor(m, shift, bits) else {
+                        continue;
+                    };
+                    found[usize::from(divisor < 0)] = true;
+                    assert_eq!(divisor < 0, m < 0);
+                    for x in -half..half {
+                        let product = x * m;
+                        assert_eq!(
+                            (product >> shift) + i128::from(product < 0),
+                            x / i128::from(divisor),
+                            "bits={bits} shift={shift} m={m} x={x}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(found, [true, true]);
+        // The negative of an exact reciprocal for 3 at 64 bits misses at the
+        // most negative dividend, which its divisor's mirrored domain holds.
+        assert_eq!(
+            signed_reciprocal_divisor(-0x5555_5555_5555_5556, 64, 64),
+            None
+        );
+        assert_eq!(
+            signed_reciprocal_divisor(-0xaaaa_aaaa_aaaa_aaab, 65, 64),
+            Some(-3)
+        );
     }
 
     #[test]

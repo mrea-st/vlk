@@ -543,6 +543,64 @@ fn magic_block(
         index += 1;
     }
 
+    // A signed quotient by a constant of either sign, however its steps are
+    // arranged: the proof reads the multiplier and the divisor from its value,
+    // which takes a multiplication before its last step.
+    let first_product = block
+        .stmts
+        .iter()
+        .position(|stmt| stmt.operands().into_iter().any(multiplies));
+    for probe in first_product.map_or(0, |first| first + 1)..block.stmts.len() {
+        if first_product.is_none()
+            || consumed.contains(&probe)
+            || replacements.iter().any(|(at, _)| *at == probe)
+        {
+            continue;
+        }
+        // The quotient's last step adds or subtracts its sign, masked to a
+        // 32-bit result or not.
+        let Stmt::Assign { value, .. } = &block.stmts[probe] else {
+            continue;
+        };
+        let last = match value {
+            Expr::Bin {
+                op: vlk_ir::ir::BinOp::And,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs.as_ref(),
+            value => value,
+        };
+        if !matches!(
+            last,
+            Expr::Bin {
+                op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+                ..
+            }
+        ) {
+            continue;
+        }
+        let Some((register, width, divisor)) = proof::reciprocal_at(&block.stmts, probe) else {
+            continue;
+        };
+        let Some(replacement) = proof::checked(
+            &block.stmts,
+            probe,
+            probe,
+            division(Expr::reg(register, width), divisor),
+        ) else {
+            continue;
+        };
+        let dest = statement_register_dest_or_zero(block, probe);
+        if width == 32 {
+            domains.insert((register, true));
+            narrowed.push((dest, true));
+        } else {
+            wide_signed.insert(register);
+            wide_signed_return_registers.push(dest);
+        }
+        replacements.push((probe, replacement));
+    }
+
     apply_remainder_follows(
         block.stmts.as_slice(),
         &mut consumed,
@@ -807,6 +865,19 @@ fn dropped_dest_safe(statements: &[Stmt], start: usize, end: usize, position: us
         }
     }
     true
+}
+
+/// Whether `expr` multiplies, or takes the high half of a product.
+fn multiplies(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::Mul | vlk_ir::ir::BinOp::MulHighS,
+            ..
+        }
+    ) || vlk_ir::ir::visit::children(expr)
+        .into_iter()
+        .any(multiplies)
 }
 
 #[cfg(test)]

@@ -133,8 +133,7 @@ int smod10(int x) {
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x100105b0 */
 long long lmod10(long long x) {
-    int64_t v1 = ((__int128)x * 0x6666666666666667) >> 64;
-    return x - ((v1 >> 2) + ((uint64_t)v1 >> 63)) * 10;
+    return x % 10;
 }
 
 == 0x100105f0 umod10b
@@ -201,8 +200,7 @@ long lnegate(long x) {
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x10010720 */
 long long lmod3(long long x) {
-    uint64_t v1 = ((__int128)x * 0x5555555555555556) >> 64;
-    return x - (v1 + (v1 >> 63)) * 3;
+    return x % 3;
 }
 
 == 0x10010760 ldiv3

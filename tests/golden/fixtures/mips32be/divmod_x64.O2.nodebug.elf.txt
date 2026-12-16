@@ -106,8 +106,7 @@ uint32_t umod3x(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x202fc */
 int32_t smod3x(int32_t a0) {
-    uint32_t v1 = (uint64_t)((int64_t)a0 * 0x55555556) >> 32;
-    return a0 - (v1 + (v1 >> 31)) * 3;
+    return a0 - (uint32_t)(a0 / 3) * 3;
 }
 
 == 0x20324 pmod8x
@@ -177,6 +176,5 @@ int32_t qdiv64(int32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: pdiv10 @ 0x20460 */
 int32_t pdiv10(int32_t a0) {
-    int32_t v1 = (uint64_t)((int64_t)a0 * 0x66666667) >> 32;
-    return (v1 >> 2) + ((uint32_t)v1 >> 31);
+    return a0 / 10;
 }

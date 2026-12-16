@@ -128,8 +128,7 @@ long long pdiv16l(long long x) {
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x10010510 */
 long long lmod10x(long long x) {
-    int64_t v1 = ((__int128)x * 0x6666666666666667) >> 64;
-    return x - ((v1 >> 2) + ((uint64_t)v1 >> 63)) * 10;
+    return x % 10;
 }
 
 == 0x10010550 umod10x

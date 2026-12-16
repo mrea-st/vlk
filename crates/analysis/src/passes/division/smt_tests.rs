@@ -582,8 +582,264 @@ fn negative_divisors_keep_every_quotient_and_remainder() {
                 after.render()
             );
         }
-        if let Some(proofs) = &mut proofs {
+        // A recovered division is proved through its reciprocal's
+        // certificate in `reciprocals_of_either_sign_become_divisions`.
+        if let Some(proofs) = &mut proofs
+            && !divides(&after)
+        {
             proofs.function(format!("negative divisor/{name}"), &before, &after);
+        }
+    }
+    if let Some(proofs) = proofs {
+        proofs.check();
+    }
+}
+
+/// Whether `ir` divides by a constant of either sign.
+fn divides(ir: &FunctionIr) -> bool {
+    fn within(expr: &Expr) -> bool {
+        matches!(
+            expr,
+            Expr::Bin {
+                op: BinOp::DivS | BinOp::ModS,
+                rhs,
+                ..
+            } if matches!(rhs.as_ref(), Expr::Const(_))
+        ) || vlk_ir::ir::visit::children(expr).into_iter().any(within)
+    }
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| stmt.operands().into_iter().any(within))
+}
+
+#[test]
+fn reciprocals_of_either_sign_become_divisions() {
+    let sext = |value: Expr| Expr::SignExtend {
+        value: Box::new(value),
+        width: 4,
+    };
+    let x32 = || Expr::reg(0, 32);
+    // The high half of the 64-bit product of x and c, corrected by x or not,
+    // shifted, with its sign added.
+    let corrected = |magic: u64, correction: Option<BinOp>, shift: u64| {
+        let mut statements = vec![
+            assign(9, 64, raw_bin(BinOp::Mul, sext(x32()), Expr::Const(magic))),
+            assign(
+                10,
+                64,
+                raw_bin(BinOp::Shr, Expr::reg(9, 64), Expr::Const(32)),
+            ),
+        ];
+        let mut floor = 10;
+        if let Some(op) = correction {
+            statements.push(assign(11, 32, raw_bin(op, Expr::reg(10, 32), x32())));
+            floor = 11;
+        }
+        let floor = Expr::reg(floor, 32);
+        statements.extend([
+            assign(12, 32, raw_bin(BinOp::Shr, floor.clone(), Expr::Const(31))),
+            assign(13, 32, raw_bin(BinOp::Sar, floor, Expr::Const(shift))),
+            assign(
+                8,
+                32,
+                raw_bin(BinOp::Add, Expr::reg(13, 32), Expr::reg(12, 32)),
+            ),
+        ]);
+        statements
+    };
+    // The whole 64-bit product shifted, with its own sign bit added.
+    let wide_product = |magic: u64, shift: u64| {
+        vec![
+            assign(9, 64, raw_bin(BinOp::Mul, sext(x32()), Expr::Const(magic))),
+            assign(
+                10,
+                64,
+                raw_bin(BinOp::Sar, Expr::reg(9, 64), Expr::Const(shift)),
+            ),
+            assign(
+                11,
+                64,
+                raw_bin(BinOp::Shr, Expr::reg(9, 64), Expr::Const(63)),
+            ),
+            assign(
+                8,
+                32,
+                raw_bin(BinOp::Add, Expr::reg(10, 32), Expr::reg(11, 32)),
+            ),
+        ]
+    };
+    // The signed high half of x times c, corrected by x or not, shifted,
+    // with its sign added.
+    let high_half = |magic: u64, correction: Option<BinOp>, shift: u64| {
+        let x = || Expr::reg(0, 64);
+        let mut statements = vec![assign(
+            10,
+            64,
+            raw_bin(BinOp::MulHighS, x(), Expr::Const(magic)),
+        )];
+        let mut floor = 10;
+        if let Some(op) = correction {
+            statements.push(assign(11, 64, raw_bin(op, Expr::reg(10, 64), x())));
+            floor = 11;
+        }
+        let floor = Expr::reg(floor, 64);
+        statements.extend([
+            assign(12, 64, raw_bin(BinOp::Shr, floor.clone(), Expr::Const(63))),
+            assign(13, 64, raw_bin(BinOp::Sar, floor, Expr::Const(shift))),
+            assign(
+                8,
+                64,
+                raw_bin(BinOp::Add, Expr::reg(13, 64), Expr::reg(12, 64)),
+            ),
+        ]);
+        statements
+    };
+    // Each chain, its width and divisor, and the reciprocal `m / 2^s` it
+    // takes: the magnitude of `m`, and `s`.
+    let rows: [(Vec<Stmt>, u8, i64, u128, u32); 8] = [
+        (
+            corrected(0x5555_5555, Some(BinOp::Sub), 1),
+            32,
+            -3,
+            0xaaaa_aaab,
+            33,
+        ),
+        (
+            corrected(0x6db6_db6d, Some(BinOp::Sub), 2),
+            32,
+            -7,
+            0x9249_2493,
+            34,
+        ),
+        (
+            corrected(0xffff_ffff_9249_2493, Some(BinOp::Add), 2),
+            32,
+            7,
+            0x9249_2493,
+            34,
+        ),
+        (
+            wide_product(0xffff_ffff_9999_9999, 34),
+            32,
+            -10,
+            0x6666_6667,
+            34,
+        ),
+        (wide_product(0x6666_6667, 34), 32, 10, 0x6666_6667, 34),
+        (
+            high_half(0xb6db_6db6_db6d_b6db, None, 1),
+            64,
+            -7,
+            0x4924_9249_2492_4925,
+            65,
+        ),
+        (
+            high_half(0x5555_5555_5555_5555, Some(BinOp::Sub), 1),
+            64,
+            -3,
+            0xaaaa_aaaa_aaaa_aaab,
+            65,
+        ),
+        (
+            high_half(0x9999_9999_9999_9999, None, 2),
+            64,
+            -10,
+            0x6666_6666_6666_6667,
+            66,
+        ),
+    ];
+    let mut proofs = Proofs::available().then(Proofs::default);
+    for (mut statements, width, divisor, magnitude, shift) in rows {
+        let name = format!("x / {divisor} at {width} bits");
+        let mask = if width == 32 { 0xffff_ffff } else { u64::MAX };
+        statements.push(Stmt::Ret {
+            value: Expr::reg(8, width),
+            at: None,
+        });
+        let before = FunctionIr::single_block(Isa::X86_64, statements);
+        let mut after = before.clone();
+        recover_divisions(&mut after);
+        let expected = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::Ret {
+                value: raw_bin(
+                    BinOp::DivS,
+                    Expr::reg(0, width),
+                    Expr::Const(divisor as u64 & mask),
+                ),
+                at: None,
+            }],
+        );
+        assert!(divides(&after), "{name}: {}", after.render());
+        let limit = i64::MAX >> (64 - u32::from(width));
+        let mut dividends = vec![0, 1, 2, 3, 6, 7, 9, 10, 11, 21, limit, limit - 1];
+        for state in 0..64u64 {
+            dividends.push((state.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 1) as i64 % limit);
+        }
+        let negatives: Vec<i64> = dividends.iter().map(|x| -x - 1).collect();
+        dividends.extend(negatives);
+        for dividend in dividends {
+            let run = |ir: &FunctionIr| match vlk_eval::eval::run(
+                ir,
+                &vlk_eval::eval::Setup {
+                    seed: 0,
+                    convention: vlk_eval::eval::Convention {
+                        arguments: &[],
+                        clobbered: &[],
+                    },
+                    registers: &[(0, dividend as u64 & mask)],
+                    memory: &[],
+                    step_limit: 64,
+                },
+            ) {
+                vlk_eval::eval::Outcome::Return { value, .. } => Some(value & mask),
+                _ => None,
+            };
+            let quotient = Some(dividend.wrapping_div(divisor) as u64 & mask);
+            assert_eq!(
+                run(&before),
+                quotient,
+                "{name}: the chain itself, at {dividend}"
+            );
+            assert_eq!(
+                run(&after),
+                quotient,
+                "{name} at {dividend}: {}",
+                after.render()
+            );
+        }
+        if let Some(proofs) = &mut proofs {
+            // The recovered division is the one the divisor names.
+            proofs.function(format!("reciprocal output/{name}"), &expected, &after);
+            // `floor(y * M / 2^s)` is `floor(y / d)` for `y` from zero up
+            // to the top of the side of the domain it serves, and `ceil` of
+            // them below zero: a negative divisor takes `y` as `-x`, which
+            // reaches `2^(n-1)` above zero and stops one short below.
+            let d = divisor.unsigned_abs();
+            let power = 1u128 << shift;
+            let half = 1u128 << (width - 1);
+            let (above, below) = if divisor < 0 {
+                (half, half - 1)
+            } else {
+                (half - 1, half)
+            };
+            let y = format!("(+ (* q {d}) r)");
+            let digits = format!("(and (>= q 0) (>= r 0) (< r {d})");
+            proofs.predicate(
+                format!("reciprocal floor/{name}"),
+                "true",
+                &format!(
+                    "(=> {digits} (<= {y} {above})) (and (<= (* q {power}) (* {y} {magnitude})) (< (* {y} {magnitude}) (* (+ q 1) {power}))))"
+                ),
+            );
+            proofs.predicate(
+                format!("reciprocal ceiling/{name}"),
+                "true",
+                &format!(
+                    "(=> {digits} (> {y} 0) (<= {y} {below})) (and (< (* q {power}) (* {y} {magnitude})) (<= (* {y} {magnitude}) (* (+ q 1) {power}))))"
+                ),
+            );
         }
     }
     if let Some(proofs) = proofs {
