@@ -103,24 +103,6 @@ fn sysv_integer_union_alternative_overrides_sse() {
 }
 
 #[test]
-fn sysv_unaligned_member_requires_memory() {
-    let layout = structure(9, 1, vec![field(0, integer(1)), field(1, integer(8))]);
-    assert_eq!(
-        classify(AbiProfile::SysV, &layout).unwrap().passing,
-        ValueClass::Memory
-    );
-}
-
-#[test]
-fn sysv_short_final_eightbyte_stays_inside_object() {
-    let layout = structure(9, 1, vec![field(0, array(integer(1), 9))]);
-    assert_eq!(
-        classify(AbiProfile::SysV, &layout).unwrap().passing,
-        ValueClass::Registers(vec![piece(0, 8, Integer), piece(8, 1, Integer)])
-    );
-}
-
-#[test]
 fn aapcs_hfa_uses_one_simd_piece_per_element_before_large_object_rule() {
     for precision in [Precision::Single, Precision::Double] {
         let element = float(precision);
@@ -190,94 +172,95 @@ fn aapcs_natural_alignment_follows_nested_members_and_elements() {
 }
 
 #[test]
-fn aapcs_nested_hfa_preserves_element_offsets() {
-    let pair = structure(
-        16,
-        8,
-        vec![
-            field(0, float(Precision::Double)),
-            field(8, float(Precision::Double)),
-        ],
-    );
-    let layout = structure(
-        24,
-        8,
-        vec![field(0, pair), field(16, float(Precision::Double))],
-    );
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &layout).unwrap().passing,
-        ValueClass::Registers(vec![
-            piece(0, 8, Simd),
-            piece(8, 8, Simd),
-            piece(16, 8, Simd)
-        ])
-    );
-}
-
-#[test]
-fn aapcs_nonhomogeneous_and_five_element_aggregates_are_not_hfas() {
-    let mut union = structure(8, 8, vec![]);
-    union.kind = LayoutKind::Union(vec![
-        field(0, float(Precision::Double)),
-        field(0, float(Precision::Single)),
-    ]);
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &union).unwrap().passing,
-        ValueClass::Registers(vec![piece(0, 8, Integer)])
-    );
-    let five = structure(20, 4, vec![field(0, array(float(Precision::Single), 5))]);
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &five).unwrap().passing,
-        ValueClass::Indirect
-    );
-}
-
-#[test]
-fn ordinary_large_aggregate_has_profile_specific_transport() {
-    let layout = structure(24, 8, vec![field(0, array(integer(8), 3))]);
-    assert_eq!(
-        classify(AbiProfile::SysV, &layout).unwrap().passing,
-        ValueClass::Memory
-    );
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &layout).unwrap().passing,
-        ValueClass::Indirect
-    );
-    assert_eq!(
-        classify(AbiProfile::Win64, &layout).unwrap().passing,
-        ValueClass::Indirect
-    );
-    let two_words = structure(16, 8, vec![field(0, array(integer(8), 2))]);
-    assert_eq!(
-        classify(AbiProfile::Aapcs64, &two_words).unwrap().passing,
-        ValueClass::Registers(vec![piece(0, 8, Integer), piece(8, 8, Integer)])
-    );
-}
-
-#[test]
-fn win64_only_power_of_two_aggregate_sizes_up_to_eight_are_direct() {
-    for size in [1, 2, 3, 4, 5, 8, 16] {
-        let layout = structure(size, 1, vec![field(0, array(integer(1), size))]);
-        let expected = if matches!(size, 1 | 2 | 4 | 8) {
-            ValueClass::Registers(vec![piece(0, size, Integer)])
-        } else {
-            ValueClass::Indirect
-        };
+fn values_travel_as_each_abi_classifies_them() {
+    use AbiProfile::{Aapcs64, SysV, Win64};
+    let bytes = |size| structure(size, 1, vec![field(0, array(integer(1), size))]);
+    let words = |count| structure(8 * count, 8, vec![field(0, array(integer(8), count))]);
+    let double = || float(Precision::Double);
+    let pair = structure(16, 8, vec![field(0, double()), field(8, double())]);
+    let mut mixed_union = structure(8, 8, vec![]);
+    mixed_union.kind =
+        LayoutKind::Union(vec![field(0, double()), field(0, float(Precision::Single))]);
+    let registers = |pieces: &[(u64, u64, crate::types::RegisterClass)]| {
+        ValueClass::Registers(
+            pieces
+                .iter()
+                .map(|&(offset, bytes, class)| piece(offset, bytes, class))
+                .collect(),
+        )
+    };
+    let integer_bytes = |size| registers(&[(0, size, Integer)]);
+    for (row, profile, layout, expected) in [
+        (
+            "sysv, an unaligned member",
+            SysV,
+            structure(9, 1, vec![field(0, integer(1)), field(1, integer(8))]),
+            ValueClass::Memory,
+        ),
+        (
+            "sysv, a short final eightbyte",
+            SysV,
+            bytes(9),
+            registers(&[(0, 8, Integer), (8, 1, Integer)]),
+        ),
+        ("sysv, three words", SysV, words(3), ValueClass::Memory),
+        (
+            "aapcs64, three words",
+            Aapcs64,
+            words(3),
+            ValueClass::Indirect,
+        ),
+        (
+            "aapcs64, two words",
+            Aapcs64,
+            words(2),
+            registers(&[(0, 8, Integer), (8, 8, Integer)]),
+        ),
+        (
+            "aapcs64, a nested homogeneous aggregate",
+            Aapcs64,
+            structure(24, 8, vec![field(0, pair), field(16, double())]),
+            registers(&[(0, 8, Simd), (8, 8, Simd), (16, 8, Simd)]),
+        ),
+        (
+            "aapcs64, a union of different floats",
+            Aapcs64,
+            mixed_union,
+            integer_bytes(8),
+        ),
+        (
+            "aapcs64, five floats",
+            Aapcs64,
+            structure(20, 4, vec![field(0, array(float(Precision::Single), 5))]),
+            ValueClass::Indirect,
+        ),
+        ("win64, three words", Win64, words(3), ValueClass::Indirect),
+        ("win64, 1 byte", Win64, bytes(1), integer_bytes(1)),
+        ("win64, 2 bytes", Win64, bytes(2), integer_bytes(2)),
+        ("win64, 3 bytes", Win64, bytes(3), ValueClass::Indirect),
+        ("win64, 4 bytes", Win64, bytes(4), integer_bytes(4)),
+        ("win64, 5 bytes", Win64, bytes(5), ValueClass::Indirect),
+        ("win64, 8 bytes", Win64, bytes(8), integer_bytes(8)),
+        ("win64, 16 bytes", Win64, bytes(16), ValueClass::Indirect),
+        (
+            "win64, a float",
+            Win64,
+            float(Precision::Single),
+            registers(&[(0, 4, Simd)]),
+        ),
+        (
+            "win64, a structure holding a float",
+            Win64,
+            structure(4, 4, vec![field(0, float(Precision::Single))]),
+            integer_bytes(4),
+        ),
+    ] {
         assert_eq!(
-            classify(AbiProfile::Win64, &layout).unwrap().passing,
-            expected
+            classify(profile, &layout).unwrap().passing,
+            expected,
+            "{row}"
         );
     }
-    let scalar = float(Precision::Single);
-    let wrapper = structure(4, 4, vec![field(0, scalar.clone())]);
-    assert_eq!(
-        classify(AbiProfile::Win64, &scalar).unwrap().passing,
-        ValueClass::Registers(vec![piece(0, 4, Simd)])
-    );
-    assert_eq!(
-        classify(AbiProfile::Win64, &wrapper).unwrap().passing,
-        ValueClass::Registers(vec![piece(0, 4, Integer)])
-    );
 }
 
 #[test]
