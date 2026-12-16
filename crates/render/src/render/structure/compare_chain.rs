@@ -561,12 +561,7 @@ fn chain_is_available(blocks: &[u64], head: u64, entry: u64, accepted: &[ChainSw
 /// Panics if an accepted switch has no cases despite requiring at least two.
 #[must_use]
 pub fn recover_chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
-    let position: rustc_hash::FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.start, index))
-        .collect();
+    let position = vlk_ir::ir::cfg::index(&ir.blocks);
     let predecessor_counts = vlk_ir::ir::cfg::predecessor_counts(ir);
     let mut out: Vec<ChainSwitch> = Vec::new();
     for (block_index, block) in ir.blocks.iter().enumerate() {

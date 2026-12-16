@@ -27,11 +27,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
         return None;
     }
     let normal = vlk_ir::ir::cfg::block_successors(blocks);
-    let starts: FxHashMap<_, _> = blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.start, index))
-        .collect();
+    let starts = vlk_ir::ir::cfg::index(blocks);
     let mut entering: Vec<Entries> = vec![BTreeMap::new(); blocks.len()];
     entering[0].insert(Vec::new(), Registers::default());
     let mut pending = VecDeque::from([(0, Vec::new())]);

@@ -13,7 +13,6 @@ pub(super) mod merge_exits;
 mod motion;
 mod short_circuit;
 
-use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
 use crate::render::structure::build::{Structurer, branch_targets};
@@ -499,12 +498,7 @@ fn indirect_entries(ir: &FunctionIr) -> rustc_hash::FxHashSet<u64> {
 }
 
 fn structure_with(ir: &FunctionIr, reordered: bool) -> Vec<Node> {
-    let index: FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(&ir.blocks);
     let entries = indirect_entries(ir);
     let mut structurer = Structurer {
         blocks: &ir.blocks,

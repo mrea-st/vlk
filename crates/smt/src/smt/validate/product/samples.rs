@@ -239,12 +239,7 @@ fn sample(
     let Some(start) = starting(application, seed) else {
         return;
     };
-    let index: BTreeMap<u64, usize> = application
-        .before
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(&application.before);
     let (mut old, mut new) = (start.clone(), start);
     let mut block = 0;
     let mut steps = 0;
@@ -366,7 +361,7 @@ enum Calls<'a> {
 fn run(
     state: &mut State,
     block: &Block,
-    index: &BTreeMap<u64, usize>,
+    index: &rustc_hash::FxHashMap<u64, usize>,
     key: [u64; 3],
     extended: &vlk_ir::ir::ResultExtensions,
     mut calls: Calls,

@@ -13,11 +13,7 @@ pub(super) fn drop_unreached(blocks: &mut Vec<vlk_ir::ir::Block>) {
     }) {
         return;
     }
-    let index: rustc_hash::FxHashMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(blocks);
     let mut seen = vec![false; blocks.len()];
     let mut pending = vec![0];
     while let Some(at) = pending.pop() {

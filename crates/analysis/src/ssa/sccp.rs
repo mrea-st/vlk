@@ -275,13 +275,7 @@ fn solve(ssa: &Ssa) -> Solver<'_> {
         values: FxHashMap::default(),
         executable: vec![false; ssa.ir.blocks.len()],
         edges: FxHashSet::default(),
-        starts: ssa
-            .ir
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (block.start, index))
-            .collect(),
+        starts: vlk_ir::ir::cfg::index(&ssa.ir.blocks),
         successors: all_edges(&ssa.ir.blocks, &ssa.ir.landing_pads),
     };
     solver.executable[0] = true;

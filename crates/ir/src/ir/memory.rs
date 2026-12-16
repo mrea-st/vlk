@@ -649,11 +649,7 @@ fn follow<S: Clone + PartialEq>(
     mut step: impl FnMut(&mut S, (usize, usize), &Stmt) -> Option<()>,
     join: impl Fn(&S, &S) -> Option<S>,
 ) -> Option<Vec<Option<S>>> {
-    let index: BTreeMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = crate::ir::cfg::index(blocks);
     let mut entries: Vec<Option<S>> = vec![None; blocks.len()];
     let mut pending = Vec::new();
     if !blocks.is_empty() {

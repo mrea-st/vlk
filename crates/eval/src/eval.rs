@@ -164,12 +164,7 @@ impl<'a> Machine<'a> {
             memory: FxHashMap::default(),
             calls: Vec::new(),
             blocks: &ir.blocks,
-            block_indices_by_address: ir
-                .blocks
-                .iter()
-                .enumerate()
-                .map(|(index, block)| (block.start, index))
-                .collect(),
+            block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
             result_extensions: &ir.result_extensions,
         };
         // The caller extended the narrow integers the declaration takes.

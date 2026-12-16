@@ -87,11 +87,7 @@ impl<'a> Graph<'a> {
     pub(super) fn new(ir: &'a FunctionIr) -> Graph<'a> {
         let blocks = &ir.blocks;
         let count = blocks.len();
-        let index: FxHashMap<u64, usize> = blocks
-            .iter()
-            .enumerate()
-            .map(|(position, block)| (block.start, position))
-            .collect();
+        let index = vlk_ir::ir::cfg::index(blocks);
         let successors: Vec<Vec<usize>> = (0..count)
             .map(|block| successors(blocks, &index, block))
             .collect();

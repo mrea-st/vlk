@@ -3,7 +3,6 @@ mod i386;
 pub use checked::checked_frame_slot;
 pub(crate) use i386::settle_i386;
 
-use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
 
 use crate::passes::{copies, frame};
@@ -239,12 +238,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
     // landing pad holds the frame pointer of the calls that unwind into it, so each
     // call's block leads to its landing pad here.
     let mut successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
-    let starts: FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     for (pad, sites) in &ir.landing_pads {
         let Some(&pad) = starts.get(pad) else {
             continue;
@@ -642,12 +636,7 @@ pub fn frame_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
 /// flow; `None` when unreachable or when paths disagree.
 pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
     let stack = Stack::at(ir, sp);
-    let index: FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(&ir.blocks);
     let mut frames: Vec<Option<i64>> = vec![None; ir.blocks.len()];
     if frames.is_empty() {
         return frames;

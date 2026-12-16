@@ -573,7 +573,7 @@ fn check_model(
 /// Both sides of every block, run from the entry states, with the
 /// candidate invariants and what holds when the function starts.
 struct Product {
-    blocks: BTreeMap<u64, usize>,
+    blocks: rustc_hash::FxHashMap<u64, usize>,
     candidates: Vec<Candidate>,
     /// The registers a candidate makes equal on the two sides.
     registers: Vec<u16>,
@@ -610,11 +610,7 @@ struct Equations {
 impl Product {
     fn new(application: &Application) -> Result<Self, &'static str> {
         let before = &application.before;
-        let blocks: BTreeMap<u64, usize> = before
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (block.start, index))
-            .collect();
+        let blocks = vlk_ir::ir::cfg::index(before);
         let masked = poison::registers(before).ok_or("a register past the masks' registers")?;
         let mut candidates = candidates(application);
         candidates.extend(masked.iter().map(|&register| poison::candidate(register)));

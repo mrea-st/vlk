@@ -2,7 +2,7 @@
 //! frame and whole-register assignments: no path reads what was removed before writing
 //! it again or returning.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use vlk_ir::ir::memory::{FrameBases, frame_loads, frame_offset, statement_frame_bases};
 use vlk_ir::ir::{Block, Expr, Stmt};
@@ -126,7 +126,7 @@ pub(super) fn check(application: &Application) -> Option<Result<(), &'static str
 /// with it. An error for a statement the walk does not follow.
 fn follow(
     stmt: &Stmt,
-    index: &BTreeMap<u64, usize>,
+    index: &rustc_hash::FxHashMap<u64, usize>,
     pending: &mut Vec<(usize, usize)>,
 ) -> Result<bool, &'static str> {
     let out = "a removed statement is followed out of the blocks";
@@ -178,11 +178,7 @@ fn dead(
     let Some(frame) = Frame::of(blocks, sp) else {
         return Err("a store was removed from a frame whose addresses are not followed");
     };
-    let index: BTreeMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
     let moves = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp);
     if removed
@@ -283,7 +279,7 @@ fn dead(
 /// left out.
 fn unread(
     blocks: &[Block],
-    index: &BTreeMap<u64, usize>,
+    index: &rustc_hash::FxHashMap<u64, usize>,
     absent: &BTreeSet<(usize, usize)>,
     from: (usize, usize),
     register: u16,

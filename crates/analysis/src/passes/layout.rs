@@ -6,12 +6,7 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
     if ir.blocks.len() < 2 {
         return;
     }
-    let position: rustc_hash::FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.start, index))
-        .collect();
+    let position = vlk_ir::ir::cfg::index(&ir.blocks);
     let fallthrough: rustc_hash::FxHashMap<u64, Option<u64>> = ir
         .blocks
         .iter()

@@ -520,11 +520,7 @@ fn held_constants(
     if blocks.is_empty() {
         return Vec::new();
     }
-    let index: rustc_hash::FxHashMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(blocks);
     let tables: rustc_hash::FxHashMap<u64, Vec<usize>> = known
         .iter()
         .map(|table| {

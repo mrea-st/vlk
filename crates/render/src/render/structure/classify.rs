@@ -159,12 +159,7 @@ struct Flow<'a> {
 impl<'a> Flow<'a> {
     fn new(ir: &'a FunctionIr) -> Flow<'a> {
         let count = ir.blocks.len();
-        let index = ir
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(position, block)| (block.start, position))
-            .collect();
+        let index = vlk_ir::ir::cfg::index(&ir.blocks);
         let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
         let mut predecessors = vec![Vec::new(); count];
         for (from, next) in successors.iter().enumerate() {

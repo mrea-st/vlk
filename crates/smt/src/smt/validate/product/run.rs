@@ -311,7 +311,7 @@ fn undefined_after(path: &str, before: &Side, after: &Side) -> Option<String> {
 pub(super) fn run(
     application: &Application,
     index: usize,
-    blocks: &BTreeMap<u64, usize>,
+    blocks: &rustc_hash::FxHashMap<u64, usize>,
     candidates: &[Candidate],
     registers: &[u16],
     shared: &Shared,
@@ -1474,11 +1474,7 @@ pub(super) fn truth(
 /// them, a register it changes and no output takes, on every path from the
 /// first block; none for a block no path reaches.
 pub(super) fn left_on_entry(blocks: &[vlk_ir::ir::Block]) -> Vec<BTreeSet<u16>> {
-    let index: BTreeMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(blocks);
     let mut entries: Vec<Option<BTreeSet<u16>>> = vec![None; blocks.len()];
     if blocks.is_empty() {
         return Vec::new();

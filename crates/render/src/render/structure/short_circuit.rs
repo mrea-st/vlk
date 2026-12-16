@@ -193,11 +193,7 @@ pub(super) fn short_circuited(ir: &FunctionIr) -> Option<FunctionIr> {
 }
 
 fn block_positions(ir: &FunctionIr) -> FxHashMap<u64, usize> {
-    ir.blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect()
+    vlk_ir::ir::cfg::index(&ir.blocks)
 }
 
 // These conditions read processor flags rather than compare the two values.

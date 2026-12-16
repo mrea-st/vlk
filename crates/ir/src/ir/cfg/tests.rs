@@ -6,7 +6,7 @@ use vlk_types::types::Convention;
 #[test]
 fn cyclic_edges_match_start_map_dispatch() {
     use crate::ir::Cond;
-    use rustc_hash::{FxHashMap, FxHashSet};
+    use rustc_hash::FxHashSet;
     let branches = vec![
         Vec::new(),
         vec![Stmt::Br {
@@ -50,11 +50,8 @@ fn cyclic_edges_match_start_map_dispatch() {
         }],
     ];
     for starts in [[0, 8, 16], [0, 0, 8], [8, 0, 8]] {
-        let index: FxHashMap<u64, usize> = starts
-            .into_iter()
-            .enumerate()
-            .map(|(position, start)| (start, position))
-            .collect();
+        // A branch enters the first block at its target, as a search from the front finds.
+        let find = |address: u64| starts.iter().position(|start| *start == address);
         for first in &branches {
             for second in &branches {
                 for third in &branches {
@@ -73,55 +70,44 @@ fn cyclic_edges_match_start_map_dispatch() {
                         },
                     ];
                     let mut successors = Vec::new();
-                    for block in &blocks {
+                    for (position, block) in blocks.iter().enumerate() {
                         let mut next = Vec::new();
                         match block.stmts.last() {
                             Some(Stmt::Brif { target, .. })
                             | Some(Stmt::BrifFlags { target, .. }) => {
-                                if let Some(target) = index.get(target) {
-                                    next.push(*target);
+                                if let Some(target) = find(*target) {
+                                    next.push(target);
                                 }
-                                next.push(
-                                    index
-                                        .get(&block.start)
-                                        .map(|position| position + 1)
-                                        .unwrap_or_default(),
-                                );
+                                next.push(position + 1);
                             }
                             Some(Stmt::Br {
                                 target: Some(target),
                                 ..
                             }) => {
-                                if let Some(target) = index.get(target) {
-                                    next.push(*target);
+                                if let Some(target) = find(*target) {
+                                    next.push(target);
                                 }
                             }
                             Some(Stmt::Switch { cases, default, .. }) => {
                                 for (_, target) in cases {
-                                    if let Some(target) = index.get(target) {
-                                        next.push(*target);
+                                    if let Some(target) = find(*target) {
+                                        next.push(target);
                                     }
                                 }
-                                if let Some(target) = default
-                                    && let Some(target) = index.get(target)
-                                {
-                                    next.push(*target);
+                                if let Some(target) = default.and_then(find) {
+                                    next.push(target);
                                 }
                             }
                             Some(Stmt::Ret { .. })
                             | Some(Stmt::BrIndirect { .. })
                             | Some(Stmt::Trap { .. }) => {}
-                            _ => {
-                                if let Some(position) = index.get(&block.start) {
-                                    next.push(position + 1);
-                                }
-                            }
+                            _ => next.push(position + 1),
                         }
                         next.retain(|position| *position < blocks.len());
                         let mut actual = super::normal_successors(
                             block.stmts.last(),
-                            index.get(&block.start).map(|position| position + 1),
-                            |address| index.get(&address).copied(),
+                            Some(position + 1),
+                            find,
                             super::UnknownBranch::Fallthrough,
                         );
                         actual.retain(|position| *position < blocks.len());
@@ -311,4 +297,21 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
     let edges = all_edges(&known, &[(8, vec![(0, 8)])]).remove(0);
     assert!(edges.exceptional.is_empty());
     assert!(!edges.unknown_exceptional);
+}
+
+#[test]
+fn a_repeated_start_names_its_first_block() {
+    let blocks: Vec<_> = [8, 0, 8]
+        .into_iter()
+        .map(|start| Block {
+            start,
+            stmts: vec![Stmt::Br {
+                target: Some(8),
+                at: None,
+            }],
+        })
+        .collect();
+    let index = super::index(&blocks);
+    assert_eq!((index[&8], index[&0]), (0, 1));
+    assert_eq!(super::block_successors(&blocks), vec![vec![0]; 3]);
 }

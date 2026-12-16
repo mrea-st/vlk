@@ -250,27 +250,7 @@ pub fn normal_successors(
 
 /// The blocks that can reach themselves: the bodies of the loops.
 pub fn cyclic_blocks(ir: &FunctionIr) -> FxHashSet<usize> {
-    let index: FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
-    let successors: Vec<Vec<usize>> = ir
-        .blocks
-        .iter()
-        .map(|block| {
-            let fallthrough = index.get(&block.start).map(|position| position + 1);
-            let mut next = normal_successors(
-                block.stmts.last(),
-                fallthrough,
-                |address| index.get(&address).copied(),
-                UnknownBranch::Fallthrough,
-            );
-            next.retain(|position| *position < ir.blocks.len());
-            next
-        })
-        .collect();
+    let successors = block_successors(&ir.blocks);
     let mut cyclic = FxHashSet::default();
     let mut seen = vec![usize::MAX; ir.blocks.len()];
     let mut stack = Vec::new();

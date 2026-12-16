@@ -1216,13 +1216,7 @@ impl<'a> Ranges<'a> {
                 stack.pop();
             }
         }
-        let starts: FxHashMap<u64, usize> = ssa
-            .ir
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(index, block)| (block.start, index))
-            .collect();
+        let starts = vlk_ir::ir::cfg::index(&ssa.ir.blocks);
         let pads = ssa
             .ir
             .landing_pads

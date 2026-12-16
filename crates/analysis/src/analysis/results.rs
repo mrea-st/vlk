@@ -499,11 +499,7 @@ pub(crate) fn returns_unset(blocks: &[Block], convention: vlk_types::types::Conv
     if convention.arguments().contains(&RETURN) || blocks.is_empty() {
         return false;
     }
-    let index: FxHashMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(blocks);
     let mut unset = vec![false; blocks.len()];
     unset[0] = true;
     let mut pending = vec![0];

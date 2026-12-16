@@ -5,7 +5,7 @@ ad405ad4a46cb3d3a4c9e7f771b4c4ff0ceb780d945482c6d1e6117d05fb7d18  crates/analysi
 9acca9ccd48fe06170efc02902a71f46afb04fd56d8839adbdd12fc8f758fbe3  crates/analysis/src/analysis/indirect.rs	fn pointer_value(
 ca899db7cbd97d936fbee3391014036fdfc2f4ed7fec45a2225211030e60eb42  crates/analysis/src/analysis/pairs32.rs	fn narrow_parameter_loads(
 154eee8e46ddc7d301009dcca9befc566602ecf74d443d4eb1dae9b967d25c09  crates/analysis/src/analysis/pairs32.rs	fn place_named_parameters(
-fe7dd69645e60987942f2d769d1f79376a0f7c1d20688a3b20e2d112e1040e40  crates/analysis/src/analysis/signature/paths.rs	pub(super) fn definite_writes(
+148cd4d89d580c2a66524371b2c82d630e122678e1a455f6b63db6fdaeef2886  crates/analysis/src/analysis/signature/paths.rs	pub(super) fn definite_writes(
 177e73192117ef73bb54cfd98748b81f8c0c792cec5d7f02e5c13629f54945fc  crates/analysis/src/analysis/structures.rs	fn rewrite(
 9be8a5f5d4e7fa822f11008b338df75efc8bbca506540076c1968040a1c35007  crates/analysis/src/analysis/structures.rs	pub(super) fn layout_with_size(
 1348f2bfd47331c11bb8c8e20355be8650cf1485a6b20cafc73a48b8c45e7b47  crates/analysis/src/analysis/structures/pointers.rs	pub(super) fn normalize(
@@ -76,7 +76,7 @@ f2b56ce28e9f595006cef1008f92aa91afce7bb0bdb4e024fe8b3394e2ff7b26  crates/analysi
 22bc232dda4b497682d06633a1c35a97bd94139856ac9c73298a77f9b14a5ed4  crates/analysis/src/passes/division/widened.rs	pub(crate) fn widened_signed_site(
 000b34b44f8e6e6359af92a9a47a69e6f540c5b5ed8586e745975bca2b3ec23a  crates/analysis/src/passes/frame.rs	fn drop_dead_frame_stores_unchecked(
 3e52b15819b80cbd7560f6c23f178eb5dad489200d2e432e44da628306dafa82  crates/analysis/src/passes/frame_slots.rs	fn rewrite_expr_frame(
-b3e984b11d4c5fa510b8dbdac8f53b0f13f28fb1cc51803254e813177f93ac48  crates/analysis/src/passes/frame_slots.rs	fn substitute_frame_pointer(
+0850ffd9f9018cedd7dc27c1824b6979236ce62c375735747915c57fc397b4c7  crates/analysis/src/passes/frame_slots.rs	fn substitute_frame_pointer(
 07bde1eea7c27a698b8cfbf1bc01163d8b57afdb839c3b0212cf444fd475eba0  crates/analysis/src/passes/frame_slots.rs	pub fn frame_slot(
 00445adcb0981ba88a634200ba5d1ad1f5383975eca3826594fb3136cd401bcc  crates/analysis/src/passes/frame_slots/i386.rs	fn settle_unchecked(
 7667835f855d850531d72ad97680507c1962dd6df12ae06e8aab614880046a7b  crates/analysis/src/passes/induction.rs	fn candidate(

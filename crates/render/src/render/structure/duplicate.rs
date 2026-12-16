@@ -140,12 +140,7 @@ fn is_straight_line_statement(stmt: &Stmt) -> bool {
 pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
     use vlk_ir::ir::{Cond, Expr};
     let original = ir;
-    let starts: rustc_hash::FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     let settle = |target| super::short_circuit::follow_branches(ir, &starts, target);
     // Each conditional exit as (cond, lhs, rhs, taken, otherwise), the
     // condition put the way that compares smaller first.
@@ -383,12 +378,7 @@ pub(super) fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     if tests.is_empty() {
         return None;
     }
-    let starts: rustc_hash::FxHashMap<u64, usize> = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     let settle = |target| super::short_circuit::follow_branches(ir, &starts, target);
     let original = ir;
     let mut ir = ir.clone();
