@@ -203,21 +203,26 @@ struct Transitions {
     state_count: usize,
 }
 
-fn region(ir: &FunctionIr, header: usize, state: u16) -> FxHashSet<usize> {
+fn region(
+    ir: &FunctionIr,
+    successors: &[Vec<usize>],
+    header: usize,
+    state: u16,
+) -> FxHashSet<usize> {
     let mut region = FxHashSet::default();
     let mut pending = vec![header];
     while let Some(at) = pending.pop() {
         if dispatcher_block(&ir.blocks[at], state) && region.insert(at) {
-            pending.extend(vlk_ir::ir::cfg::successors(ir, at));
+            pending.extend(&successors[at]);
         }
     }
     // Empty return-to-dispatcher blocks are shared by the case bodies.
     loop {
         let mut added = false;
-        for at in 1..ir.blocks.len() {
+        for (at, (block, next)) in ir.blocks.iter().zip(successors).enumerate().skip(1) {
             if region.contains(&at)
                 || !matches!(
-                    ir.blocks[at].stmts.as_slice(),
+                    block.stmts.as_slice(),
                     [Stmt::Br {
                         target: Some(_),
                         ..
@@ -226,8 +231,9 @@ fn region(ir: &FunctionIr, header: usize, state: u16) -> FxHashSet<usize> {
             {
                 continue;
             }
-            let next = vlk_ir::ir::cfg::successors(ir, at);
-            if next.len() == 1 && region.contains(&next[0]) {
+            if let [next] = next[..]
+                && region.contains(&next)
+            {
                 region.insert(at);
                 added = true;
             }
@@ -241,6 +247,7 @@ fn region(ir: &FunctionIr, header: usize, state: u16) -> FxHashSet<usize> {
 
 fn prove_transitions(
     ir: &FunctionIr,
+    successors: &[Vec<usize>],
     region: &FxHashSet<usize>,
     state: u16,
 ) -> Option<Transitions> {
@@ -260,19 +267,13 @@ fn prove_transitions(
         }
     }
     let counts = vlk_ir::ir::cfg::predecessor_counts(ir);
-    let mut predecessors = vec![Vec::new(); ir.blocks.len()];
-    for at in 0..ir.blocks.len() {
-        for next in vlk_ir::ir::cfg::successors(ir, at) {
-            predecessors[next].push(at);
-        }
-    }
+    let predecessors = vlk_ir::ir::cfg::predecessors(successors);
     let mut edits = FxHashMap::default();
     let mut states = FxHashSet::default();
-    for at in 0..ir.blocks.len() {
+    for (at, next) in successors.iter().enumerate() {
         if region.contains(&at) {
             continue;
         }
-        let next = vlk_ir::ir::cfg::successors(ir, at);
         let entries: Vec<usize> = next
             .iter()
             .copied()
@@ -466,7 +467,8 @@ fn edit_blocks(ir: &FunctionIr, edits: &FxHashMap<usize, Transition>) -> Option<
 }
 
 fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
-    let region = region(ir, header, state);
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
+    let region = region(ir, &successors, header, state);
     if region.contains(&0) {
         return None;
     }
@@ -477,7 +479,7 @@ fn rewrite(ir: &mut FunctionIr, header: usize, state: u16) -> Option<usize> {
     if decisions < 2 && !matches!(ir.blocks[header].stmts.last(), Some(Stmt::Switch { .. })) {
         return None;
     }
-    let Some(transitions) = prove_transitions(ir, &region, state) else {
+    let Some(transitions) = prove_transitions(ir, &successors, &region, state) else {
         return None;
     };
     let Some(mut rewritten) = edit_blocks(ir, &transitions.edits) else {

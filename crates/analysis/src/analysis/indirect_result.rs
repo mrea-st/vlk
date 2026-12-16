@@ -71,9 +71,7 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
         }
     };
     let count = ir.blocks.len();
-    let successors: Vec<Vec<usize>> = (0..count)
-        .map(|index| vlk_ir::ir::cfg::successors(ir, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let out = |live: &[bool], index: usize| {
         vlk_ir::ir::cfg::opaque(&ir.blocks[index])
             || successors[index].iter().any(|next| live[*next])

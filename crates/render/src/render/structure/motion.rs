@@ -84,20 +84,12 @@ pub(super) fn share_assignments(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let mut out = ir.clone();
     let mut changed = false;
-    let edges: Vec<Vec<usize>> = (0..ir.blocks.len())
-        .map(|index| {
-            let mut edges = vlk_ir::ir::cfg::successors(ir, index);
-            edges.sort_unstable();
-            edges.dedup();
-            edges
-        })
-        .collect();
-    let mut incoming = vec![Vec::new(); ir.blocks.len()];
-    for (from, successors) in edges.iter().enumerate() {
-        for to in successors {
-            incoming[*to].push(from);
-        }
+    let mut edges = vlk_ir::ir::cfg::all_successors(ir);
+    for next in &mut edges {
+        next.sort_unstable();
+        next.dedup();
     }
+    let incoming = vlk_ir::ir::cfg::predecessors(&edges);
     let later_incoming = incoming.iter().enumerate().skip(1);
     for (join, predecessors) in later_incoming {
         if predecessors.len() < 2

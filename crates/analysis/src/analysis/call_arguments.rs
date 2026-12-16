@@ -205,12 +205,7 @@ pub(super) fn set_up_arguments(
     // Only the operation of a system call is looked up in the blocks
     // before its own.
     let left = constants_left(&ir.blocks);
-    let mut entering: Vec<Vec<usize>> = vec![Vec::new(); ir.blocks.len()];
-    for index in 0..ir.blocks.len() {
-        for next in vlk_ir::ir::cfg::block_successors(&ir.blocks, index) {
-            entering[next].push(index);
-        }
-    }
+    let entering = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).predecessors;
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];

@@ -1,11 +1,81 @@
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::visit::{collect_statement_reads, for_each_write};
 use crate::ir::{Block, Expr, FunctionIr, Stmt};
 
+/// The block at each start. Where blocks repeat a start, the first one is
+/// the block every branch to that address enters.
+pub fn index(blocks: &[Block]) -> FxHashMap<u64, usize> {
+    let mut index = FxHashMap::default();
+    for (position, block) in blocks.iter().enumerate() {
+        index.entry(block.start).or_insert(position);
+    }
+    index
+}
+
+/// The blocks each block is entered from, in block order, one entry per edge.
+pub fn predecessors(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut predecessors = vec![Vec::new(); successors.len()];
+    for (block, next) in successors.iter().enumerate() {
+        for successor in next {
+            predecessors[*successor].push(block);
+        }
+    }
+    predecessors
+}
+/// The control flow graph of a function's blocks, built once for the passes
+/// that walk it.
+pub struct Cfg {
+    pub index: FxHashMap<u64, usize>,
+    pub successors: Vec<Vec<usize>>,
+    pub predecessors: Vec<Vec<usize>>,
+}
+
+impl Cfg {
+    /// Normal edges and the landing pads of protected calls; an unknown jump
+    /// leads nowhere.
+    pub fn new(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> Cfg {
+        let index = index(blocks);
+        let successors = merged_successors(blocks, landing_pads, &index);
+        Cfg::with(index, successors)
+    }
+
+    pub fn of(ir: &FunctionIr) -> Cfg {
+        Cfg::new(&ir.blocks, &ir.landing_pads)
+    }
+
+    /// Normal edges only, where a jump to an unknown target falls through.
+    pub fn normal(blocks: &[Block]) -> Cfg {
+        let index = index(blocks);
+        let successors = falling_successors(blocks, &index);
+        Cfg::with(index, successors)
+    }
+
+    fn with(index: FxHashMap<u64, usize>, successors: Vec<Vec<usize>>) -> Cfg {
+        let predecessors = predecessors(&successors);
+        Cfg {
+            index,
+            successors,
+            predecessors,
+        }
+    }
+}
+
+/// The blocks a path from the entry block reaches.
+pub fn reach(successors: &[Vec<usize>]) -> Vec<bool> {
+    let mut seen = vec![false; successors.len()];
+    let mut pending = vec![0];
+    while let Some(at) = pending.pop() {
+        if at < seen.len() && !std::mem::replace(&mut seen[at], true) {
+            pending.extend(&successors[at]);
+        }
+    }
+    seen
+}
+
 /// How many edges, normal and exceptional, enter each block, by its start.
-pub fn predecessor_counts(ir: &FunctionIr) -> rustc_hash::FxHashMap<u64, usize> {
-    let mut counts: rustc_hash::FxHashMap<u64, usize> = rustc_hash::FxHashMap::default();
+pub fn predecessor_counts(ir: &FunctionIr) -> FxHashMap<u64, usize> {
+    let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
     for edges in all_edges(&ir.blocks, &ir.landing_pads) {
         for successor in edges.normal.into_iter().chain(edges.exceptional) {
             *counts.entry(ir.blocks[successor].start).or_default() += 1;
@@ -14,33 +84,47 @@ pub fn predecessor_counts(ir: &FunctionIr) -> rustc_hash::FxHashMap<u64, usize> 
     counts
 }
 
-/// Normal successors and the landing pads of protected calls in the block.
+/// Normal successors and the landing pads of protected calls in each block.
 /// Unwinding can leave before the block's later statements execute.
-pub fn successors(ir: &FunctionIr, index: usize) -> Vec<usize> {
-    block_successors_with_exceptions(&ir.blocks, index, &ir.landing_pads).merged()
-}
-
 pub fn all_successors(ir: &FunctionIr) -> Vec<Vec<usize>> {
-    all_edges(&ir.blocks, &ir.landing_pads)
-        .into_iter()
-        .map(BlockSuccessors::merged)
-        .collect()
+    merged_successors(&ir.blocks, &ir.landing_pads, &index(&ir.blocks))
 }
 
 pub fn all_edges(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
 ) -> Vec<BlockSuccessors> {
-    // The first block at each start, as a search from the front finds.
-    let mut positions: rustc_hash::FxHashMap<u64, usize> = Default::default();
-    for (position, block) in blocks.iter().enumerate() {
-        positions.entry(block.start).or_insert(position);
-    }
+    let index = index(blocks);
     (0..blocks.len())
-        .map(|index| {
-            edges(blocks, index, landing_pads, |address| {
-                positions.get(&address).copied()
-            })
+        .map(|block| edges(blocks, block, landing_pads, &index))
+        .collect()
+}
+
+/// The normal successors of each block, where a jump to an unknown target
+/// falls through.
+pub fn block_successors(blocks: &[Block]) -> Vec<Vec<usize>> {
+    falling_successors(blocks, &index(blocks))
+}
+
+fn merged_successors(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    index: &FxHashMap<u64, usize>,
+) -> Vec<Vec<usize>> {
+    (0..blocks.len())
+        .map(|block| edges(blocks, block, landing_pads, index).merged())
+        .collect()
+}
+
+fn falling_successors(blocks: &[Block], index: &FxHashMap<u64, usize>) -> Vec<Vec<usize>> {
+    (0..blocks.len())
+        .map(|block| {
+            normal_successors(
+                blocks[block].stmts.last(),
+                (block + 1 < blocks.len()).then_some(block + 1),
+                |address| index.get(&address).copied(),
+                UnknownBranch::Fallthrough,
+            )
         })
         .collect()
 }
@@ -64,22 +148,13 @@ impl BlockSuccessors {
     }
 }
 
-pub fn block_successors_with_exceptions(
-    blocks: &[Block],
-    index: usize,
-    landing_pads: &[(u64, Vec<(u64, u64)>)],
-) -> BlockSuccessors {
-    edges(blocks, index, landing_pads, |address| {
-        blocks.iter().position(|block| block.start == address)
-    })
-}
-
 fn edges(
     blocks: &[Block],
     index: usize,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-    find: impl Fn(u64) -> Option<usize>,
+    starts: &FxHashMap<u64, usize>,
 ) -> BlockSuccessors {
+    let find = |address| starts.get(&address).copied();
     let block = &blocks[index];
     let unknown_normal = matches!(
         block.stmts.last(),
@@ -92,7 +167,7 @@ fn edges(
             normal_successors(
                 block.stmts.last(),
                 (index + 1 < blocks.len()).then_some(index + 1),
-                &find,
+                find,
                 UnknownBranch::Fallthrough,
             )
         },
@@ -125,29 +200,14 @@ fn edges(
     edges
 }
 
+/// The starts of the blocks a path from the entry reaches.
 pub fn reached(ir: &FunctionIr) -> FxHashSet<u64> {
-    let mut seen = vec![false; ir.blocks.len()];
-    let mut pending = vec![0];
-    while let Some(at) = pending.pop() {
-        if at < ir.blocks.len() && !std::mem::replace(&mut seen[at], true) {
-            pending.extend(successors(ir, at));
-        }
-    }
     ir.blocks
         .iter()
-        .zip(seen)
+        .zip(reach(&all_successors(ir)))
         .filter(|(_, seen)| *seen)
         .map(|(block, _)| block.start)
         .collect()
-}
-
-pub fn block_successors(blocks: &[Block], index: usize) -> Vec<usize> {
-    normal_successors(
-        blocks[index].stmts.last(),
-        (index + 1 < blocks.len()).then_some(index + 1),
-        |address| blocks.iter().position(|block| block.start == address),
-        UnknownBranch::Fallthrough,
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,8 +249,8 @@ pub fn normal_successors(
 }
 
 /// The blocks that can reach themselves: the bodies of the loops.
-pub fn cyclic_blocks(ir: &FunctionIr) -> rustc_hash::FxHashSet<usize> {
-    let index: rustc_hash::FxHashMap<u64, usize> = ir
+pub fn cyclic_blocks(ir: &FunctionIr) -> FxHashSet<usize> {
+    let index: FxHashMap<u64, usize> = ir
         .blocks
         .iter()
         .enumerate()
@@ -211,7 +271,7 @@ pub fn cyclic_blocks(ir: &FunctionIr) -> rustc_hash::FxHashSet<usize> {
             next
         })
         .collect();
-    let mut cyclic = rustc_hash::FxHashSet::default();
+    let mut cyclic = FxHashSet::default();
     let mut seen = vec![usize::MAX; ir.blocks.len()];
     let mut stack = Vec::new();
     for start in 0..ir.blocks.len() {
@@ -308,7 +368,7 @@ pub fn opaque(block: &Block) -> bool {
 pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
     let count = ir.blocks.len();
     let registers = registers_used_or_machine(ir);
-    let register_positions: rustc_hash::FxHashMap<u16, usize> = registers
+    let register_positions: FxHashMap<u16, usize> = registers
         .iter()
         .enumerate()
         .map(|(position, register)| (*register, position))
@@ -372,13 +432,6 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
                 .collect()
         })
         .collect()
-}
-
-pub fn live_out(ir: &FunctionIr, live_in: &[FxHashSet<u16>], index: usize) -> FxHashSet<u16> {
-    if opaque(&ir.blocks[index]) {
-        return registers_used_or_machine(ir).into_iter().collect();
-    }
-    live_out_of(live_in, &successors(ir, index))
 }
 
 pub fn live_outs(ir: &FunctionIr, live_in: &[FxHashSet<u16>]) -> Vec<FxHashSet<u16>> {

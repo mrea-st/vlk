@@ -76,9 +76,8 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
     let mut incoming = vec![Vec::new(); ir.blocks.len()];
     let mut positions = vec![Vec::new(); ir.blocks.len()];
     let mut accesses = Vec::new();
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let edges =
-            vlk_ir::ir::cfg::block_successors_with_exceptions(&ir.blocks, index, &ir.landing_pads);
+    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
+    for ((index, block), edges) in ir.blocks.iter().enumerate().zip(&edges) {
         if edges.unknown_normal || edges.unknown_exceptional || !edges.exceptional.is_empty() {
             return None;
         }
@@ -101,7 +100,7 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
         if unresolved {
             return None;
         }
-        for next in edges.normal {
+        for &next in &edges.normal {
             incoming[next].push(index);
         }
     }
@@ -115,8 +114,7 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
         if !reached.contains(&block.start) {
             continue;
         }
-        let edges =
-            vlk_ir::ir::cfg::block_successors_with_exceptions(&ir.blocks, index, &ir.landing_pads);
+        let edges = &edges[index];
         let Some(mut frame) = frames[index] else {
             return None;
         };
@@ -159,7 +157,7 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
                 frame = next;
             }
         }
-        for next in edges.normal {
+        for &next in &edges.normal {
             if frames[next] != Some(frame) || (next == 0 && frame != 0) {
                 return None;
             }

@@ -155,9 +155,7 @@ pub(crate) fn stack_heights(blocks: &[Block], isa: vlk_base::target::Isa) -> Vec
     if count == 0 {
         return Vec::new();
     }
-    let successors: Vec<Vec<usize>> = (0..count)
-        .map(|index| vlk_ir::ir::cfg::block_successors(blocks, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut entry: Vec<Option<Offsets>> = vec![None; count];
     let mut exit: Vec<Option<Offsets>> = vec![None; count];
     entry[0] = Some([(sp, 0)].into_iter().collect());

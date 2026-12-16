@@ -26,6 +26,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
     if guards.is_empty() || guards.len() > 6 || blocks.is_empty() {
         return None;
     }
+    let normal = vlk_ir::ir::cfg::block_successors(blocks);
     let starts: FxHashMap<_, _> = blocks
         .iter()
         .enumerate()
@@ -94,7 +95,7 @@ pub(super) fn definite_writes(blocks: &[Block], writes: &[Vec<Registers>]) -> Op
             .filter(|(register, _)| guards.contains(register))
             .collect();
         key.sort_unstable();
-        let mut successors = vlk_ir::ir::cfg::block_successors(blocks, index);
+        let mut successors = normal[index].clone();
         if let Some(Stmt::Brif { target, .. }) = blocks[index].stmts.last()
             && let Some(taken) = branch
         {

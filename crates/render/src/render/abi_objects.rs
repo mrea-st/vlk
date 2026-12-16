@@ -217,6 +217,7 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
 }
 
 fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let mut entries = vec![None; ir.blocks.len()];
     entries[0] = Some(entry.clone());
     let mut pending = VecDeque::from([0]);
@@ -234,7 +235,7 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
             }
             transfer(stmt, &mut state);
         }
-        for successor in vlk_ir::ir::cfg::successors(ir, index) {
+        for &successor in &successors[index] {
             let changed = match &mut entries[successor] {
                 None => {
                     entries[successor] = Some(state.clone());
@@ -581,6 +582,7 @@ fn validate_object_initialization(
         }
     }
     let empty = vec![Vec::new(); objects.len()];
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let mut entries: Vec<Option<WrittenBitRanges>> = vec![None; ir.blocks.len()];
     entries[0] = Some(empty.clone());
     let mut pending = VecDeque::from([0]);
@@ -597,7 +599,7 @@ fn validate_object_initialization(
             };
             transfer(stmt, &mut state);
         }
-        for successor in vlk_ir::ir::cfg::successors(ir, index) {
+        for &successor in &successors[index] {
             let next = match &entries[successor] {
                 None => written.clone(),
                 Some(previous) => previous

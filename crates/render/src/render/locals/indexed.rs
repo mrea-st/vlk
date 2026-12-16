@@ -26,6 +26,7 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
     if ir.blocks.is_empty() {
         return false;
     }
+    let all = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
     let mut entries = vec![None; ir.blocks.len()];
     entries[0] = Some(FxHashSet::default());
     let mut pending_blocks = VecDeque::from([0]);
@@ -70,18 +71,17 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
             }
             frame = super::frame_after(stmt, frame, sp);
         }
-        let edges = vlk_ir::ir::cfg::block_successors_with_exceptions(
-            &ir.blocks,
-            position,
-            &ir.landing_pads,
-        );
+        let edges = &all[position];
         if (edges.unknown_normal && !pointers.is_empty())
             || (edges.unknown_exceptional && !exceptional.is_empty())
         {
             return true;
         }
-        for (successors, state) in [(edges.normal, &pointers), (edges.exceptional, &exceptional)] {
-            for next in successors {
+        for (successors, state) in [
+            (&edges.normal, &pointers),
+            (&edges.exceptional, &exceptional),
+        ] {
+            for &next in successors {
                 let changed = match &mut entries[next] {
                     None => {
                         entries[next] = Some(state.clone());

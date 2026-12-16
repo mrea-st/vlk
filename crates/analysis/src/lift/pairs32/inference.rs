@@ -928,6 +928,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             Value::input(u32::from(index)),
         );
     }
+    let successors = vlk_ir::ir::cfg::block_successors(&blocks);
     let mut pending = vec![(0, entry, FxHashSet::default(), Vec::<Condition>::new())];
     let mut returns = Vec::new();
     let mut visited = 0;
@@ -1094,7 +1095,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                 _ => {}
             }
         }
-        for next in vlk_ir::ir::cfg::block_successors(&blocks, index) {
+        for &next in &successors[index] {
             let mut next_conditions = conditions.clone();
             if let Some(Stmt::Brif {
                 cond,

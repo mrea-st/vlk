@@ -200,6 +200,7 @@ fn written_at_returns(
             matches!(stmt, Stmt::Store { addr, value: Expr::Reg { index, .. }, width: 8, .. }
                 if *index == vlk_arch::arch::RETURN && at_stack(addr))
         });
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut work = vec![0];
     let mut returns = Vec::new();
     while let Some(index) = work.pop() {
@@ -244,7 +245,7 @@ fn written_at_returns(
                 _ => {}
             }
         }
-        for next in vlk_ir::ir::cfg::block_successors(blocks, index) {
+        for &next in &successors[index] {
             let merged = match entry[next] {
                 Some(old) => old.join(state),
                 None => state,

@@ -79,8 +79,9 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         });
     }
     loop {
-        let reached: FxHashSet<usize> = (0..ir.blocks.len())
-            .flat_map(|from| vlk_ir::ir::cfg::block_successors(&ir.blocks, from))
+        let reached: FxHashSet<usize> = vlk_ir::ir::cfg::block_successors(&ir.blocks)
+            .into_iter()
+            .flatten()
             .collect();
         let before = ir.blocks.len();
         let mut position = 0;

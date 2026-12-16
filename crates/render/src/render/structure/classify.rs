@@ -4,7 +4,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Node;
-use crate::render::structure::compare_chain::successors;
 use vlk_ir::ir::{FunctionIr, Stmt};
 
 /// What makes a goto, tried in this order: the first that fits counts.
@@ -166,7 +165,7 @@ impl<'a> Flow<'a> {
             .enumerate()
             .map(|(position, block)| (block.start, position))
             .collect();
-        let successors: Vec<Vec<usize>> = (0..count).map(|at| successors(ir, at)).collect();
+        let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
         let mut predecessors = vec![Vec::new(); count];
         for (from, next) in successors.iter().enumerate() {
             for to in next {

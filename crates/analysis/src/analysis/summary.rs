@@ -1466,6 +1466,7 @@ fn can_return(blocks: &[Block]) -> bool {
     if blocks.is_empty() {
         return true;
     }
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut seen = vec![false; blocks.len()];
     let mut work = vec![0];
     while let Some(index) = work.pop() {
@@ -1479,7 +1480,7 @@ fn can_return(blocks: &[Block]) -> bool {
             }
             Some(Stmt::Trap { .. }) => {}
             last => {
-                let next = vlk_ir::ir::cfg::block_successors(blocks, index);
+                let next = &successors[index];
                 // Code that runs off the end of what was lifted may go anywhere.
                 let terminated = matches!(
                     last,

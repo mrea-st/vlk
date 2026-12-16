@@ -55,6 +55,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
         return None;
     }
     let reached = vlk_ir::ir::cfg::reached(ir);
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let mut incoming = vec![Vec::new(); ir.blocks.len()];
     let mut disconnected = FxHashSet::default();
     for (index, block) in ir.blocks.iter().enumerate() {
@@ -67,7 +68,7 @@ pub fn redundant_copy_renames(ir: &FunctionIr) -> Option<FxHashMap<u16, u16>> {
             }
             continue;
         }
-        for next in vlk_ir::ir::cfg::successors(ir, index) {
+        for &next in &successors[index] {
             incoming[next].push(index);
         }
     }

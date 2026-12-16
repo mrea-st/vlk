@@ -234,15 +234,7 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
 }
 
 fn reached(ir: &FunctionIr) -> Vec<bool> {
-    let mut seen = vec![false; ir.blocks.len()];
-    let mut pending = vec![0];
-    while let Some(at) = pending.pop() {
-        if at >= seen.len() || std::mem::replace(&mut seen[at], true) {
-            continue;
-        }
-        pending.extend(crate::render::structure::compare_chain::successors(ir, at));
-    }
-    seen
+    vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::block_successors(&ir.blocks))
 }
 
 fn retarget(stmt: &mut Stmt, from: u64, to: u64) {
@@ -339,8 +331,9 @@ pub(super) fn threaded(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     // A jump-only block stays while anything still falls or branches to it,
     // or exceptions arrive at it.
-    let reached: rustc_hash::FxHashSet<usize> = (0..ir.blocks.len())
-        .flat_map(|from| crate::render::structure::compare_chain::successors(&ir, from))
+    let reached: rustc_hash::FxHashSet<usize> = vlk_ir::ir::cfg::block_successors(&ir.blocks)
+        .into_iter()
+        .flatten()
         .collect();
     let pads: Vec<bool> = ir
         .blocks

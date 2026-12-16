@@ -610,11 +610,11 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
     }
     if init_blocks == 3
         && ({
-            let mut edges = vlk_ir::ir::cfg::successors(&candidate, 0);
+            let successors = vlk_ir::ir::cfg::all_successors(&candidate);
+            let mut edges = successors[0].clone();
             edges.sort_unstable();
-            edges != vec![1, 2]
-        } || vlk_ir::ir::cfg::successors(&candidate, 1) != vec![2]
-            || predecessors.get(&candidate.blocks[1].start) != Some(&1)
+            edges != vec![1, 2] || successors[1] != vec![2]
+        } || predecessors.get(&candidate.blocks[1].start) != Some(&1)
             || predecessors.get(&candidate.blocks[2].start) != Some(&2))
     {
         return None;
@@ -1308,6 +1308,7 @@ fn entered_from_outside(
     removed: &FxHashSet<usize>,
 ) -> bool {
     let predecessors = vlk_ir::ir::cfg::predecessor_counts(ir);
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let removed_and_stop = removed.iter().copied().chain(std::iter::once(stop));
     for block in removed_and_stop {
         if block == start {
@@ -1317,7 +1318,7 @@ fn entered_from_outside(
             .iter()
             .copied()
             .chain(std::iter::once(start))
-            .filter(|pred| vlk_ir::ir::cfg::successors(ir, *pred).contains(&block))
+            .filter(|pred| successors[*pred].contains(&block))
             .count();
         if predecessors
             .get(&ir.blocks[block].start)

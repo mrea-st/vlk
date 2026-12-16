@@ -228,9 +228,7 @@ fn overlap(left: &Bag, right: &Bag) -> f64 {
 impl Features {
     fn from_ir(ir: &FunctionIr) -> Self {
         let mut bags: [Bag; 6] = Default::default();
-        let successors: Vec<_> = (0..ir.blocks.len())
-            .map(|at| crate::ir::cfg::successors(ir, at))
-            .collect();
+        let successors = crate::ir::cfg::all_successors(ir);
         let dominators = crate::ssa::dom::dominators(&successors);
         let mut incoming = vec![0usize; successors.len()];
         let mut headers = BTreeSet::new();

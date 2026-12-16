@@ -1368,6 +1368,7 @@ fn drop_unreachable(ir: &mut FunctionIr) {
         return;
     }
     let pads: FxHashSet<u64> = ir.landing_pads.iter().map(|(pad, _)| *pad).collect();
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let mut seen = vec![false; ir.blocks.len()];
     let mut pending: Vec<usize> = std::iter::once(0)
         .chain(
@@ -1380,7 +1381,7 @@ fn drop_unreachable(ir: &mut FunctionIr) {
         .collect();
     while let Some(block) = pending.pop() {
         if !std::mem::replace(&mut seen[block], true) {
-            pending.extend(vlk_ir::ir::cfg::successors(ir, block));
+            pending.extend(&successors[block]);
         }
     }
     let mut position = 0;

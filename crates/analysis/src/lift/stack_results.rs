@@ -57,6 +57,8 @@ fn stack_offset(addr: &Expr, sp: u16) -> Option<u64> {
 /// takes the register `stack_results` stored it from, while that still holds it.
 pub(super) fn take_stack_results(blocks: &mut [Block], image: &Image, summaries: Summaries<'_>) {
     let sp = vlk_arch::arch::stack_pointer(image.isa);
+    // Taking results keeps every block's terminator and so its successors.
+    let mut successors = None;
     for index in 0..blocks.len() {
         let mut at = 0;
         while at < blocks[index].stmts.len() {
@@ -133,14 +135,10 @@ pub(super) fn take_stack_results(blocks: &mut [Block], image: &Image, summaries:
                     needed[position] = match moved {
                         None => true,
                         Some(delta) => {
+                            let successors = successors
+                                .get_or_insert_with(|| vlk_ir::ir::cfg::block_successors(blocks));
                             ends_unknown(blocks, index)
-                                || read_later(
-                                    blocks,
-                                    &vlk_ir::ir::cfg::block_successors(blocks, index),
-                                    sp,
-                                    delta,
-                                    *field,
-                                )
+                                || read_later(blocks, successors, index, sp, delta, *field)
                         }
                     };
                 }
@@ -252,7 +250,8 @@ fn ends_unknown(blocks: &[Block], index: usize) -> bool {
 /// `delta` past where the call left it and moved only by constants.
 fn read_later(
     blocks: &[Block],
-    starts: &[usize],
+    successors: &[Vec<usize>],
+    from: usize,
     sp: u16,
     delta: u64,
     field: (u64, u8, u16),
@@ -269,7 +268,10 @@ fn read_later(
             .any(|child| reads(child, sp, delta, field))
     }
     let mut seen = FxHashSet::default();
-    let mut work: Vec<(usize, u64)> = starts.iter().map(|index| (*index, delta)).collect();
+    let mut work: Vec<(usize, u64)> = successors[from]
+        .iter()
+        .map(|index| (*index, delta))
+        .collect();
     'blocks: while let Some((index, mut delta)) = work.pop() {
         if !seen.insert((index, delta)) {
             continue;
@@ -297,11 +299,7 @@ fn read_later(
         if ends_unknown(blocks, index) {
             return true;
         }
-        work.extend(
-            vlk_ir::ir::cfg::block_successors(blocks, index)
-                .into_iter()
-                .map(|next| (next, delta)),
-        );
+        work.extend(successors[index].iter().map(|next| (*next, delta)));
     }
     false
 }

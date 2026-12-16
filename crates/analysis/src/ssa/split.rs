@@ -638,6 +638,7 @@ fn held_across_calls(
     if held.is_empty() {
         return None;
     }
+    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
     // Per block on entry: the variable in the register, `Some(None)` when
     // paths disagree or none was written.
     let mut entry: Vec<Option<Option<u16>>> = vec![None; ir.blocks.len()];
@@ -664,7 +665,7 @@ fn held_across_calls(
                 _ => {}
             }
         }
-        for next in vlk_ir::ir::cfg::block_successors(&ir.blocks, index) {
+        for &next in &successors[index] {
             if dominators.idom[next].is_none() && next != 0 {
                 continue;
             }

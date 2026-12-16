@@ -243,9 +243,7 @@ fn needed_assignments(
     {
         return needed;
     }
-    let successors: Vec<_> = (0..blocks.len())
-        .map(|index| vlk_ir::ir::cfg::block_successors(blocks, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut incoming = vec![FxHashSet::default(); blocks.len()];
     loop {
         let mut changed = false;
@@ -1887,6 +1885,7 @@ impl Origins {
         if blocks.is_empty() {
             return entry;
         }
+        let successors = vlk_ir::ir::cfg::block_successors(blocks);
         let mut start = self.global.clone();
         start.extend(
             self.entry
@@ -1900,7 +1899,7 @@ impl Origins {
             for stmt in &blocks[index].stmts {
                 self.step(stmt, &mut origin, None);
             }
-            for next in vlk_ir::ir::cfg::block_successors(blocks, index) {
+            for &next in &successors[index] {
                 let merged = match &entry[next] {
                     None => origin.clone(),
                     Some(old) => old

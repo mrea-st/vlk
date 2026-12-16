@@ -78,13 +78,9 @@ pub(super) fn stack_arguments(
     };
     let mut out = Vec::new();
     let mut consistent = frames.first() == Some(&Some(0));
-    for (position, block) in ir.blocks.iter().enumerate() {
+    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
+    for ((position, block), edges) in ir.blocks.iter().enumerate().zip(edges) {
         let mut frame = frame_at(position);
-        let edges = vlk_ir::ir::cfg::block_successors_with_exceptions(
-            &ir.blocks,
-            position,
-            &ir.landing_pads,
-        );
         consistent &= invariant || (!edges.unknown_normal && !edges.unknown_exceptional);
         for stmt in &block.stmts {
             if let Stmt::Store { addr, width, .. } = stmt {

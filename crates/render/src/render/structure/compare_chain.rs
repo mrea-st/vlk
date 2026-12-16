@@ -45,10 +45,6 @@ fn same_value(left: &Expr, right: &Expr) -> bool {
     normalized(left) == normalized(right)
 }
 
-pub(crate) fn successors(ir: &FunctionIr, index: usize) -> Vec<usize> {
-    vlk_ir::ir::cfg::block_successors(&ir.blocks, index)
-}
-
 fn incoming_comparison(
     ir: &FunctionIr,
     destination: usize,

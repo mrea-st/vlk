@@ -512,6 +512,7 @@ fn validate_initialized_reads(
     seeded: InitializedBytes,
 ) -> Option<()> {
     let mut entries = vec![None; ir.blocks.len()];
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     entries[0] = Some(seeded);
     let mut pending = VecDeque::from([0]);
     while let Some(block) = pending.pop_front() {
@@ -523,7 +524,7 @@ fn validate_initialized_reads(
                 written[offset..offset + usize::from(width)].fill(true);
             }
         }
-        for next in vlk_ir::ir::cfg::successors(ir, block) {
+        for &next in &successors[block] {
             let merged = match entries[next] {
                 None => written,
                 Some(previous) => std::array::from_fn(|byte| previous[byte] && written[byte]),

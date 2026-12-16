@@ -1,5 +1,5 @@
 use crate::passes::frame::reads_outside_frame;
-use vlk_ir::ir::cfg::{cyclic_blocks, live_in, live_out, live_outs, opaque};
+use vlk_ir::ir::cfg::{cyclic_blocks, live_in, live_outs, opaque};
 use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{FunctionIr, Stmt};
 
@@ -10,13 +10,12 @@ pub fn dce_flow(ir: &mut FunctionIr) {
 }
 
 fn dce_flow_unchecked(ir: &mut FunctionIr) {
-    let live_in = live_in(ir);
+    let live_out = live_outs(ir, &live_in(ir));
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    for index in 0..ir.blocks.len() {
+    for (index, mut live) in live_out.into_iter().enumerate() {
         if opaque(&ir.blocks[index]) {
             continue;
         }
-        let mut live = live_out(ir, &live_in, index);
         let mut keep: Vec<bool> = vec![true; ir.blocks[index].stmts.len()];
         let reversed_statements = ir.blocks[index].stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {

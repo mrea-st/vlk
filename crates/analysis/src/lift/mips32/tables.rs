@@ -86,9 +86,7 @@ pub(crate) fn fold_table_slots(
     let Some(opening) = opening else {
         return false;
     };
-    let successors: Vec<Vec<usize>> = (0..blocks.len())
-        .map(|index| vlk_ir::ir::cfg::block_successors(blocks, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     // Where a jump through a register may go besides where it is known
     // to: the cases of the tables read so far, and every block no path
     // shown reaches, which is a case of a table not read yet.

@@ -1,4 +1,4 @@
-use super::{block_successors_with_exceptions, successors};
+use super::{all_edges, all_successors};
 use crate::ir::{Block, Expr, FunctionIr, Stmt};
 use vlk_base::target::Isa;
 use vlk_types::types::Convention;
@@ -172,7 +172,7 @@ fn normal_edge_order_and_unknown_branch_policies() {
             stmts: Vec::new(),
         },
     ];
-    assert_eq!(super::block_successors(&blocks, 0), vec![2, 1, 2, 1]);
+    assert_eq!(super::block_successors(&blocks)[0], vec![2, 1, 2, 1]);
     for branch in [
         Stmt::Br {
             target: None,
@@ -186,7 +186,7 @@ fn normal_edge_order_and_unknown_branch_policies() {
         let direct = matches!(branch, Stmt::Br { .. });
         blocks[0].stmts = vec![branch];
         assert_eq!(
-            super::block_successors(&blocks, 0),
+            super::block_successors(&blocks)[0],
             if direct { vec![1] } else { vec![] }
         );
         assert_eq!(
@@ -227,14 +227,14 @@ fn protected_ranges_cover_each_call_block_and_have_half_open_ends() {
         .collect();
     let pads = [(32, vec![(8, 24)])];
     for (index, expected) in [(0, vec![]), (1, vec![4]), (2, vec![4]), (3, vec![])] {
-        let edges = block_successors_with_exceptions(&blocks, index, &pads);
+        let edges = all_edges(&blocks, &pads).remove(index);
         assert_eq!(edges.exceptional, expected);
         assert!(!edges.unknown_exceptional);
     }
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.blocks = blocks;
     ir.landing_pads = pads.to_vec();
-    assert_eq!(successors(&ir, 1), vec![2, 4]);
+    assert_eq!(all_successors(&ir)[1], vec![2, 4]);
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn unknown_normal_and_exception_targets_are_independent() {
                 stmts: Vec::new(),
             },
         ];
-        let edges = block_successors_with_exceptions(&blocks, 0, &[]);
+        let edges = all_edges(&blocks, &[]).remove(0);
         assert!(edges.normal.is_empty());
         assert!(edges.unknown_normal);
         assert!(!edges.unknown_exceptional);
@@ -268,7 +268,7 @@ fn unknown_normal_and_exception_targets_are_independent() {
         start: 0,
         stmts: vec![call()],
     }];
-    let edges = block_successors_with_exceptions(&blocks, 0, &[(16, vec![(0, 4)])]);
+    let edges = all_edges(&blocks, &[(16, vec![(0, 4)])]).remove(0);
     assert!(!edges.unknown_normal);
     assert!(edges.unknown_exceptional);
     assert!(edges.exceptional.is_empty());
@@ -294,7 +294,9 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
         },
     ];
     assert_eq!(
-        block_successors_with_exceptions(&blocks, 0, &[(8, vec![(0, 8)])]).exceptional,
+        all_edges(&blocks, &[(8, vec![(0, 8)])])
+            .remove(0)
+            .exceptional,
         vec![1]
     );
     let known = [Block {
@@ -306,7 +308,7 @@ fn opaque_protected_blocks_keep_the_exception_edge() {
             at: None,
         }],
     }];
-    let edges = block_successors_with_exceptions(&known, 0, &[(8, vec![(0, 8)])]);
+    let edges = all_edges(&known, &[(8, vec![(0, 8)])]).remove(0);
     assert!(edges.exceptional.is_empty());
     assert!(!edges.unknown_exceptional);
 }

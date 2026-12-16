@@ -218,13 +218,10 @@ fn match_loop(ir: &FunctionIr, list: &List, argument: u16) -> Option<MatchedLoop
         return None;
     }
     // No other edge may enter the expansion, or bypass its initialization.
-    let edges: Vec<_> = (0..blocks.len())
-        .map(|b| {
-            let mut edges = vlk_ir::ir::cfg::successors(ir, b);
-            edges.sort_unstable();
-            edges
-        })
-        .collect();
+    let mut edges = vlk_ir::ir::cfg::all_successors(ir);
+    for next in &mut edges {
+        next.sort_unstable();
+    }
     if edges
         != vec![
             vec![1, 8],

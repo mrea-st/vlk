@@ -73,6 +73,7 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
 /// Only constants that agree on every incoming path reach a block. Exception
 /// entries receive unknown registers, independently of their normal predecessors.
 pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<u16, Expr>> {
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut entry = vec![None::<FxHashMap<u16, Expr>>; blocks.len()];
     let mut pending = Vec::new();
     for (at, block) in blocks.iter().enumerate() {
@@ -97,7 +98,7 @@ pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<u16, Expr>> {
         ) {
             continue;
         }
-        for next in vlk_ir::ir::cfg::block_successors(blocks, at) {
+        for &next in &successors[at] {
             let merged = match &entry[next] {
                 None => values.clone(),
                 Some(old) => old

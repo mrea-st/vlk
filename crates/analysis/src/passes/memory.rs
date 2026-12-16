@@ -906,9 +906,7 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
             }
         }
     }
-    let successors: Vec<Vec<usize>> = (0..ir.blocks.len())
-        .map(|index| vlk_ir::ir::cfg::successors(ir, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::all_successors(ir);
     let idom = crate::ssa::dom::dominators(&successors).idom;
     let dominates = |above: usize, mut block: usize| loop {
         if block == above {

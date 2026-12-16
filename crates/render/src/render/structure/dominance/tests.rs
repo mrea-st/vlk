@@ -206,13 +206,10 @@ fn indexed_edges_preserve_duplicates_and_stop_unknown_branches() {
     assert_eq!(super::successors(&ir.blocks, &index, 0), vec![2, 1, 2, 1]);
     assert!(super::successors(&ir.blocks, &index, 1).is_empty());
     assert_eq!(
-        crate::render::structure::compare_chain::successors(&ir, 0),
+        vlk_ir::ir::cfg::block_successors(&ir.blocks)[0],
         vec![2, 1, 2, 1]
     );
-    assert_eq!(
-        crate::render::structure::compare_chain::successors(&ir, 1),
-        vec![2]
-    );
+    assert_eq!(vlk_ir::ir::cfg::block_successors(&ir.blocks)[1], vec![2]);
 }
 
 fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {

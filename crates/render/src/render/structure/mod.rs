@@ -483,15 +483,7 @@ fn indirect_entries(ir: &FunctionIr) -> rustc_hash::FxHashSet<u64> {
     if !indirect {
         return rustc_hash::FxHashSet::default();
     }
-    let mut seen = vec![false; ir.blocks.len()];
-    let mut pending = vec![0];
-    while let Some(index) = pending.pop() {
-        if index >= seen.len() || seen[index] {
-            continue;
-        }
-        seen[index] = true;
-        pending.extend(compare_chain::successors(ir, index));
-    }
+    let seen = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::block_successors(&ir.blocks));
     ir.blocks
         .iter()
         .zip(seen)

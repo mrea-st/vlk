@@ -596,6 +596,7 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
             read = true;
             break;
         };
+        let successors = vlk_ir::ir::cfg::block_successors(&blocks);
         let mut returned = false;
         for (index, block) in blocks.iter().enumerate() {
             for (position, stmt) in block.stmts.iter().enumerate() {
@@ -605,7 +606,13 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
                 } = stmt
                     && *target == addr
                 {
-                    match fate(&blocks, index, position + 1, &mut FxHashMap::default()) {
+                    match fate(
+                        &blocks,
+                        &successors,
+                        index,
+                        position + 1,
+                        &mut FxHashMap::default(),
+                    ) {
                         Fate::Read => read = true,
                         Fate::Returned => returned = true,
                         Fate::Unused => {}
@@ -784,16 +791,11 @@ fn writes_result(blocks: &[Block]) -> bool {
 /// Whether a path returns a constant or assigns a value used only by its
 /// return. Known callers may discard a result even though others can use it.
 fn returns_value(blocks: &[Block]) -> bool {
-    let mut predecessors = vec![Vec::new(); blocks.len()];
-    let mut pending = Vec::new();
-    for (index, block) in blocks.iter().enumerate() {
-        if matches!(block.stmts.last(), Some(Stmt::Ret { .. })) {
-            pending.push((index, false));
-        }
-        for next in vlk_ir::ir::cfg::block_successors(blocks, index) {
-            predecessors[next].push(index);
-        }
-    }
+    let predecessors = vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors;
+    let mut pending: Vec<_> = (0..blocks.len())
+        .filter(|index| matches!(blocks[*index].stmts.last(), Some(Stmt::Ret { .. })))
+        .map(|index| (index, false))
+        .collect();
     let mut seen = FxHashSet::default();
     while let Some((index, mut used)) = pending.pop() {
         if !seen.insert((index, used)) {
@@ -827,6 +829,7 @@ fn returns_value(blocks: &[Block]) -> bool {
 
 fn fate(
     blocks: &[Block],
+    successors: &[Vec<usize>],
     index: usize,
     position: usize,
     memo: &mut FxHashMap<usize, Fate>,
@@ -837,13 +840,13 @@ fn fate(
         }
     }
     let mut worst = Fate::Unused;
-    for next in vlk_ir::ir::cfg::block_successors(blocks, index) {
+    for &next in &successors[index] {
         let fate = match memo.get(&next) {
             Some(fate) => *fate,
             None => {
                 // A loop back to a block under way adds nothing new.
                 memo.insert(next, Fate::Unused);
-                let fate = fate(blocks, next, 0, memo);
+                let fate = fate(blocks, successors, next, 0, memo);
                 memo.insert(next, fate);
                 fate
             }
@@ -851,7 +854,7 @@ fn fate(
         worst = worst.max(fate);
     }
     // A block that ends without a successor runs into unknown code.
-    if vlk_ir::ir::cfg::block_successors(blocks, index).is_empty()
+    if successors[index].is_empty()
         && !matches!(
             blocks[index].stmts.last(),
             Some(Stmt::Trap { .. } | Stmt::Ret { .. })

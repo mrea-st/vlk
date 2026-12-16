@@ -191,7 +191,10 @@ pub(super) fn mutable_copy_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let Some(entry) = ir.blocks.first() else {
         return None;
     };
-    if (0..ir.blocks.len()).any(|block| vlk_ir::ir::cfg::successors(ir, block).contains(&0)) {
+    if vlk_ir::ir::cfg::all_successors(ir)
+        .iter()
+        .any(|next| next.contains(&0))
+    {
         return None;
     }
     let types = vlk_analysis::analysis::variables::types(ir);

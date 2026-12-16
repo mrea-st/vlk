@@ -219,6 +219,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
     }
     let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
     let mut read = Vec::new();
+    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
     let mut stores = Vec::new();
     for (block, body) in ir.blocks.iter().enumerate() {
         let Some(mut frame) = frames[block] else {
@@ -251,7 +252,7 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
                 };
             }
         }
-        for successor in vlk_ir::ir::cfg::block_successors(&ir.blocks, block) {
+        for &successor in &successors[block] {
             if frames[successor] != Some(frame) {
                 return None;
             }

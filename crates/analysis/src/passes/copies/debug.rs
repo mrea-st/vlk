@@ -9,21 +9,17 @@ pub fn fold_stack_locals(ir: &mut FunctionIr) -> bool {
         return false;
     }
     let types = crate::analysis::variables::types(ir);
-    let mut predecessors = vec![Vec::new(); ir.blocks.len()];
-    for (index, block) in ir.blocks.iter().enumerate() {
-        let edges =
-            vlk_ir::ir::cfg::block_successors_with_exceptions(&ir.blocks, index, &ir.landing_pads);
-        if vlk_ir::ir::cfg::opaque(block)
+    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
+    if ir.blocks.iter().zip(&edges).any(|(block, edges)| {
+        vlk_ir::ir::cfg::opaque(block)
             || edges.unknown_normal
             || edges.unknown_exceptional
             || !edges.exceptional.is_empty()
-        {
-            return false;
-        }
-        for next in edges.normal {
-            predecessors[next].push(index);
-        }
+    }) {
+        return false;
     }
+    let normal: Vec<_> = edges.into_iter().map(|edges| edges.normal).collect();
+    let predecessors = vlk_ir::ir::cfg::predecessors(&normal);
     let mut definitions = rustc_hash::FxHashMap::<u16, usize>::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for register in vlk_ir::ir::visit::statement_writes(stmt) {

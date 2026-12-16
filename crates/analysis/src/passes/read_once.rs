@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::cfg::{live_in, live_outs, opaque, successors};
+use vlk_ir::ir::cfg::{all_successors, live_in, live_outs, opaque};
 
 use crate::passes::copies::{
     comparison_preserved, left_by_call, substitute_register_in_expression, truncated,
@@ -71,7 +71,8 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let live_in = live_in(ir);
     let live_out = live_outs(ir, &live_in);
-    let chained = chained(ir);
+    let successors = all_successors(ir);
+    let chained = chained(ir, &successors);
     let predecessors = vlk_ir::ir::cfg::predecessor_counts(ir);
     let mut uses = rustc_hash::FxHashMap::<u16, usize>::default();
     let mut definitions = rustc_hash::FxHashMap::<u16, usize>::default();
@@ -139,8 +140,9 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
                 if sources.iter().all(|source| {
                     *source < TEMP_BASE && ir.params.iter().any(|param| param.index == *source)
                 }) {
-                    let targets: Vec<_> = successors(ir, block)
-                        .into_iter()
+                    let targets: Vec<_> = successors[block]
+                        .iter()
+                        .copied()
                         .filter(|next| {
                             *next != 0
                                 && *next != block
@@ -232,11 +234,8 @@ fn integer_value(
     }
 }
 
-fn chained(ir: &FunctionIr) -> Vec<Option<usize>> {
-    let successors: Vec<Vec<usize>> = (0..ir.blocks.len())
-        .map(|index| successors(ir, index))
-        .collect();
-    let mut entries = vec![0usize; ir.blocks.len()];
+fn chained(ir: &FunctionIr, successors: &[Vec<usize>]) -> Vec<Option<usize>> {
+    let mut entries = vec![0usize; successors.len()];
     for next in successors.iter().flatten() {
         entries[*next] += 1;
     }

@@ -45,9 +45,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
         }
         live
     };
-    let successors: Vec<Vec<usize>> = (0..blocks.len())
-        .map(|index| vlk_ir::ir::cfg::block_successors(blocks, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     // A call that keeps a register lets a read after it reach the calls
     // before it: once more for each call found to keep one.
     while {

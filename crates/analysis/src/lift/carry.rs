@@ -173,13 +173,7 @@ fn carry_conditions(
 
 /// Normal predecessors in block and successor order, including repeated edges.
 pub(super) fn flag_predecessors(blocks: &[Block]) -> Vec<Vec<usize>> {
-    let mut predecessors = vec![Vec::new(); blocks.len()];
-    for index in 0..blocks.len() {
-        for next in vlk_ir::ir::cfg::block_successors(blocks, index) {
-            predecessors[next].push(index);
-        }
-    }
-    predecessors
+    vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors
 }
 
 /// Whether a block reads flags its own code did not set: a branch on them,
@@ -304,19 +298,7 @@ fn known_flag_entries(
     predecessors: &[Vec<usize>],
     available: impl Fn(usize, &Exit) -> bool,
 ) -> Vec<bool> {
-    let mut reachable = vec![false; blocks.len()];
-    let mut work = if blocks.is_empty() {
-        Vec::new()
-    } else {
-        vec![0]
-    };
-    while let Some(index) = work.pop() {
-        if reachable[index] {
-            continue;
-        }
-        reachable[index] = true;
-        work.extend(vlk_ir::ir::cfg::block_successors(blocks, index));
-    }
+    let reachable = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::block_successors(blocks));
     let mut known: Vec<_> = blocks
         .iter()
         .enumerate()
@@ -516,13 +498,14 @@ pub(super) fn drop_unread_compare_operands(blocks: &mut [Block]) {
     let bits = |contains: &dyn Fn(&u16) -> bool| {
         u8::from(contains(&saved[0])) | (u8::from(contains(&saved[1])) << 1)
     };
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
     let mut incoming = vec![0u8; blocks.len()];
     let mut outgoing = incoming.clone();
     loop {
         let mut changed = false;
         for index in (0..blocks.len()).rev() {
             let mut live = 0;
-            for next in vlk_ir::ir::cfg::block_successors(blocks, index) {
+            for &next in &successors[index] {
                 live |= incoming[next];
             }
             outgoing[index] = live;

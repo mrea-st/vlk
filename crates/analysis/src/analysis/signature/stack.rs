@@ -307,11 +307,7 @@ impl CallerFrame {
         };
         entries.frames[0] = Some(Frame::from([(self.sp, 0)]));
         entries.queued[0] = true;
-        let graph: Vec<_> = (0..blocks.len())
-            .map(|index| {
-                vlk_ir::ir::cfg::block_successors_with_exceptions(blocks, index, landing_pads)
-            })
-            .collect();
+        let graph = vlk_ir::ir::cfg::all_edges(blocks, landing_pads);
         let all: Vec<_> = (0..blocks.len()).collect();
         while let Some(index) = entries.work.pop() {
             entries.queued[index] = false;

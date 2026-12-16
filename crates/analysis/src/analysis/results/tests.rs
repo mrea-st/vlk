@@ -6,7 +6,14 @@ fn after_call(rest: Vec<Stmt>) -> Fate {
         start: 0,
         stmts: rest,
     }];
-    fate(&blocks, 0, 0, &mut rustc_hash::FxHashMap::default())
+    let successors = vlk_ir::ir::cfg::block_successors(&blocks);
+    fate(
+        &blocks,
+        &successors,
+        0,
+        0,
+        &mut rustc_hash::FxHashMap::default(),
+    )
 }
 
 fn assign(index: u16, value: Expr) -> Stmt {

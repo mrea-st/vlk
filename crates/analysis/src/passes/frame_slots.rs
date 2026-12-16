@@ -238,9 +238,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
     // The frame pointer means the frame only in blocks the setup dominates. A
     // landing pad holds the frame pointer of the calls that unwind into it, so each
     // call's block leads to its landing pad here.
-    let mut successors: Vec<Vec<usize>> = (0..ir.blocks.len())
-        .map(|index| vlk_ir::ir::cfg::block_successors(&ir.blocks, index))
-        .collect();
+    let mut successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
     let starts: FxHashMap<u64, usize> = ir
         .blocks
         .iter()

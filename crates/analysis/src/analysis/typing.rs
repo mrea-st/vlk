@@ -542,8 +542,8 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
         return Some(outputs);
     }
     let starts: FxHashSet<_> = ir.blocks.iter().map(|block| block.start).collect();
-    for (at, block) in ir.blocks.iter().enumerate() {
-        let edges = cfg::block_successors_with_exceptions(&ir.blocks, at, &ir.landing_pads);
+    let edges = cfg::all_edges(&ir.blocks, &ir.landing_pads);
+    for ((at, block), edges) in ir.blocks.iter().enumerate().zip(edges) {
         if cfg::opaque(block)
             || edges.unknown_normal
             || edges.unknown_exceptional
@@ -590,9 +590,8 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
             return None;
         }
     }
-    let incoming = cfg::live_in(ir);
-    for (block, body) in ir.blocks.iter().enumerate() {
-        let mut live = cfg::live_out(ir, &incoming, block);
+    let outgoing = cfg::live_outs(ir, &cfg::live_in(ir));
+    for ((block, body), mut live) in ir.blocks.iter().enumerate().zip(outgoing) {
         let reversed_statements = body.stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {
             for output in stmt.call_outputs() {
@@ -914,9 +913,8 @@ pub(crate) fn apply_pointer_return_with(
         return;
     }
     let starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
-    for (at, block) in ir.blocks.iter().enumerate() {
-        let edges =
-            vlk_ir::ir::cfg::block_successors_with_exceptions(&ir.blocks, at, &ir.landing_pads);
+    let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
+    for ((at, block), edges) in ir.blocks.iter().enumerate().zip(edges) {
         if edges.unknown_normal || edges.unknown_exceptional || !edges.exceptional.is_empty() {
             return;
         }

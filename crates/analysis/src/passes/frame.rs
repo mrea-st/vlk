@@ -549,9 +549,7 @@ fn saves_entry_value(ir: &FunctionIr, save: &Access) -> bool {
     if save.block == 0 {
         return true;
     }
-    let successors: Vec<Vec<usize>> = (0..ir.blocks.len())
-        .map(|index| vlk_ir::ir::cfg::block_successors(&ir.blocks, index))
-        .collect();
+    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
     let mut before = rustc_hash::FxHashSet::default();
     let mut work = vec![save.block];
     while let Some(block) = work.pop() {
