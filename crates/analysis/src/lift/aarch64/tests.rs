@@ -712,3 +712,59 @@ fn carry_chains_and_conditional_compares_decide_as_the_architecture_does() {
         );
     }
 }
+
+#[test]
+fn a_subtract_with_carry_after_a_compare_compares_the_whole_pair() {
+    use vlk_ir::ir::Cond;
+    // cmp x0, x2; sbcs xzr, x1, x3; cset w0, <cond>; ret.
+    let conditions = [
+        ("lt", 0x1a9f_a7e0, Cond::Lt),
+        ("lo", 0x1a9f_27e0, Cond::Cc),
+        ("hi", 0x1a9f_97e0, Cond::Hi),
+        ("gt", 0x1a9f_d7e0, Cond::Gt),
+        ("eq", 0x1a9f_17e0, Cond::Eq),
+        ("vs", 0x1a9f_77e0, Cond::Vs),
+    ];
+    let words: Vec<u64> = [0, 1, 2, i64::MAX as u64, 1 << 63, u64::MAX - 1, u64::MAX].into();
+    for (name, cset, cond) in conditions {
+        let ir = lifted(&[0xeb02_001f, 0xfa03_003f, cset, RET]);
+        for &x0 in &words {
+            for &x1 in &words {
+                for &x2 in &words {
+                    for &x3 in &words {
+                        // AddWithCarry(x1, NOT(x3), carry of the compare).
+                        let carry = u64::from(x0 >= x2);
+                        let wide = u128::from(x1) + u128::from(!x3) + u128::from(carry);
+                        let result = wide as u64;
+                        let n = (result as i64) < 0;
+                        let z = result == 0;
+                        let c = wide >> 64 != 0;
+                        let v = i128::from(x1 as i64) + i128::from(!x3 as i64) + i128::from(carry)
+                            != i128::from(result as i64);
+                        let expected = match cond {
+                            Cond::Lt => n != v,
+                            Cond::Cc => !c,
+                            Cond::Hi => c && !z,
+                            Cond::Gt => !z && n == v,
+                            Cond::Eq => z,
+                            _ => v,
+                        };
+                        if cond == Cond::Lt {
+                            let pair = |low: u64, high: u64| {
+                                (i128::from(high as i64) << 64) | i128::from(low)
+                            };
+                            assert_eq!(expected, pair(x0, x1) < pair(x2, x3));
+                        }
+                        let registers = [(0, x0), (1, x1), (2, x2), (3, x3)];
+                        let outcome = eval::run(&ir, &setup(&registers));
+                        assert!(
+                            matches!(outcome, Outcome::Return { value, .. } if value == u64::from(expected)),
+                            "{name} {x0:#x} {x1:#x} {x2:#x} {x3:#x}: {outcome:?}\n{}",
+                            ir.render()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

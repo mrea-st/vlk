@@ -487,3 +487,63 @@ fn ieee_comparison_flags_are_equivalent() {
     }
     proofs.check();
 }
+
+#[test]
+fn subtract_with_carry_flags_are_those_of_add_with_carry() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for bits in [8, 16, 32, 64] {
+        let width = u32::from(bits);
+        let flags =
+            Flags::subtract_with_carry(Expr::reg(0, bits), Expr::reg(1, bits), Expr::reg(2, 1));
+        let (a, b, carry) = (
+            smt::term(&Expr::reg(0, bits)),
+            smt::term(&Expr::reg(1, bits)),
+            smt::term(&Expr::reg(2, 1)),
+        );
+        // AddWithCarry(a, NOT(b), carry) as the manual defines it.
+        let inverted = smt::low(&format!("(bvnot {b})"), width);
+        let result = smt::low(&format!("(bvadd (bvadd {a} {inverted}) {carry})"), width);
+        let unsigned = format!(
+            "(bvadd (bvadd ((_ zero_extend 2) {a}) ((_ zero_extend 2) {inverted})) ((_ zero_extend 2) {carry}))"
+        );
+        let wide = |value: &str| format!("((_ sign_extend 2) {})", smt::signed(value, width));
+        let signed = format!(
+            "(bvadd (bvadd {} {}) ((_ zero_extend 2) {carry}))",
+            wide(&a),
+            wide(&inverted)
+        );
+        let n = format!(
+            "(bvslt {} {})",
+            smt::signed(&result, width),
+            smt::constant(0)
+        );
+        let z = format!("(= {result} {})", smt::constant(0));
+        let c = format!("(not (= {unsigned} ((_ zero_extend 2) {result})))");
+        let v = format!("(not (= {signed} {}))", wide(&result));
+        for isa in [Isa::Arm32, Isa::AArch64] {
+            for cond in CONDITIONS {
+                let actual =
+                    decided(flags.test(cond, isa)).expect("the flags decide every condition");
+                proofs.predicate(
+                    format!("subtract with carry/{bits}/{isa:?}/{cond:?}"),
+                    &reference(cond, &n, &z, &c, &v),
+                    &actual,
+                );
+            }
+            let (byte, overflow) = super::super::condition_values(&flags, isa)
+                .expect("subtraction with carry sets all condition flags");
+            let restored = Flags::stored(byte, Some(overflow));
+            for cond in CONDITIONS {
+                proofs.predicate(
+                    format!("subtract with carry values/{bits}/{isa:?}/{cond:?}"),
+                    &decided(flags.test(cond, isa)).expect("condition is known"),
+                    &decided(restored.test(cond, isa)).expect("condition is known"),
+                );
+            }
+        }
+    }
+    proofs.check();
+}

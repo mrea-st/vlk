@@ -34,6 +34,10 @@ pub(super) enum Source {
     /// last. Overflow is unknown on x86; an ARM shift leaves the earlier one,
     /// which `kept_overflow` holds where known.
     Shift,
+    /// `lhs - rhs - 1 + carry`, for the incoming carry, one or zero, in
+    /// `carry_in`, as Arm's `sbcs` sets them. After a compare of lower
+    /// words set that carry, they compare the whole multiword values.
+    SubtractWithCarry,
     /// Set to the given N, Z, C and V bits, from high to low (`AArch64`).
     Fixed(u8),
     /// Only the carry is known, equal to the bit `lhs` (x86 `bt`).
@@ -68,6 +72,8 @@ pub(super) struct Flags {
     pub width: Option<u32>,
     /// The overflow, one or zero, that earlier flags set and these leave.
     pub kept_overflow: Option<Expr>,
+    /// The incoming carry, one or zero, of a subtraction with carry.
+    pub carry_in: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +110,13 @@ impl Flags {
 
     pub fn sum(lhs: Expr, rhs: Expr) -> Self {
         Self::new(Source::Sum, lhs, rhs)
+    }
+
+    pub fn subtract_with_carry(lhs: Expr, rhs: Expr, carry: Expr) -> Self {
+        Self {
+            carry_in: Some(carry),
+            ..Self::new(Source::SubtractWithCarry, lhs, rhs)
+        }
     }
 
     pub fn logic(result: Expr) -> Self {
@@ -233,6 +246,7 @@ impl Flags {
             chosen: None,
             width: None,
             kept_overflow: None,
+            carry_in: None,
         }
     }
 
@@ -281,6 +295,7 @@ impl Flags {
             operands.push(&mut choice.rhs);
         }
         operands.extend(&mut self.kept_overflow);
+        operands.extend(&mut self.carry_in);
         debug_assert!(operands.len() <= vlk_ir::ir::FLAG_CARRIED.len());
         operands
     }
@@ -425,6 +440,10 @@ impl Flags {
                 }
             }
             Source::Sum => sum(a, b, bits, cond, isa),
+            Source::SubtractWithCarry => match &self.carry_in {
+                Some(carry) => subtract_with_carry(a, b, carry, bits, cond),
+                None => Test::Unknown,
+            },
         }
     }
 }
@@ -446,6 +465,65 @@ fn bit_set(value: &Expr, bit: u64) -> Test {
         Expr::bin(BinOp::And, shifted, Expr::constant(1)),
         Expr::constant(0),
     )
+}
+
+/// `cond` after `a - b - 1 + carry` at `bits`, for a carry of one or zero.
+/// The borrow out, and the sign where it differs from the overflow, are
+/// those of the exact difference `a - b - borrow`: it is negative when `a`
+/// is below `b`, or equal to it with a borrow in.
+fn subtract_with_carry(a: &Expr, b: &Expr, carry: &Expr, bits: u32, cond: Cond) -> Test {
+    let zero = || Expr::constant(0);
+    let result = Expr::bin(
+        BinOp::Sub,
+        Expr::bin(BinOp::Sub, a.clone(), b.clone()),
+        Expr::bin(BinOp::Xor, carry.clone(), Expr::constant(1)),
+    );
+    let result = if bits < 64 {
+        Expr::bin(BinOp::And, result, Expr::constant(mask(bits)))
+    } else {
+        result
+    };
+    let is_zero = || Test::Compare(Cond::Eq, result.clone(), zero());
+    let below = |cond| {
+        let borrowed = both(
+            Test::Compare(Cond::Eq, a.clone(), b.clone()),
+            Test::Compare(Cond::Eq, carry.clone(), zero()),
+        );
+        not(both(
+            not(Test::Compare(cond, a.clone(), b.clone())),
+            not(borrowed),
+        ))
+    };
+    // Overflow when the operands differ in sign and the result differs
+    // from the first.
+    let overflow = || {
+        Test::Compare(
+            Cond::Lt,
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Xor, a.clone(), b.clone()),
+                Expr::bin(BinOp::Xor, a.clone(), result.clone()),
+            ),
+            zero(),
+        )
+    };
+    let above = |cond| both(not(below(cond)), not(is_zero()));
+    match cond {
+        Cond::Eq => is_zero(),
+        Cond::Ne => not(is_zero()),
+        Cond::Mi => Test::Compare(Cond::Lt, result.clone(), zero()),
+        Cond::Pl => Test::Compare(Cond::Ge, result.clone(), zero()),
+        Cond::Vs => overflow(),
+        Cond::Vc => not(overflow()),
+        Cond::Cc => below(Cond::Cc),
+        Cond::Cs => not(below(Cond::Cc)),
+        Cond::Lt => below(Cond::Lt),
+        Cond::Ge => not(below(Cond::Lt)),
+        Cond::Hi => above(Cond::Cc),
+        Cond::Ls => not(above(Cond::Cc)),
+        Cond::Gt => above(Cond::Lt),
+        Cond::Le => not(above(Cond::Lt)),
+    }
 }
 
 /// `cond` after an ARM shift whose result is `result` and carry the bit

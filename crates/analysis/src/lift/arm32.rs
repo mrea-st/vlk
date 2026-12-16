@@ -1147,15 +1147,11 @@ impl Lifter<'_> {
             )
         };
         if instruction.s {
-            let addend = if subtract {
-                Expr::bin(BinOp::Xor, right, Expr::constant(0xffff_ffff))
+            self.set_flags(if subtract {
+                Flags::subtract_with_carry(left, right, carry)
             } else {
-                right
-            };
-            let result = low(value.clone());
-            self.set_flags(super::flags::add_with_carry(
-                &left, &addend, carry, &result, 32,
-            ));
+                super::flags::add_with_carry(&left, &right, carry, &low(value.clone()), 32)
+            });
         }
         self.assign(destination.number(), value);
         Some(false)

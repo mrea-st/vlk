@@ -481,7 +481,8 @@ fn lifted_instructions_match_the_processor() {
 fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
     let page = Page::new();
     let mut findings = Findings::default();
-    // adc, adcs, sbc and sbcs, on w and x registers.
+    // adc, adcs, sbc and sbcs, on w and x registers; the flag-setting forms
+    // also into the zero register, as after a compare of the lower words.
     const FORMS: [u32; 8] = [
         0x1a00_0000,
         0x3a00_0000,
@@ -497,10 +498,13 @@ fn flags_after_a_sum_or_difference_with_carry_match_the_processor() {
             let index = (hash(seed, key) % 28) as u32;
             if index == 18 { 0 } else { index }
         };
-        let word = FORMS[(hash(seed, 8) % 8) as usize]
-            | register(9) << 16
-            | register(10) << 5
-            | register(11);
+        let form = FORMS[(hash(seed, 8) % 8) as usize];
+        let destination = if form & 1 << 29 != 0 && hash(seed, 12).is_multiple_of(4) {
+            31
+        } else {
+            register(11)
+        };
+        let word = form | register(9) << 16 | register(10) << 5 | destination;
         let decoded = decode(word).expect("a defined encoding");
         check_after_compare(
             &page,

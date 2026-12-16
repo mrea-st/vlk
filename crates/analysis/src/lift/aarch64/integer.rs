@@ -390,12 +390,20 @@ pub(super) fn lift_with_carry(
         .test(Cond::Cs)
         .select(Expr::constant(1), Expr::constant(0));
     lifter.out.set_flags(None);
-    let Some(dest) = destination(ops[0]) else {
-        return;
+    // The zero register as destination keeps only the flags, as
+    // `sbcs xzr` after a compare of the lower words does.
+    let dest = destination(ops[0]);
+    let width = match ops[0] {
+        Operand::Register(SizeCode::X, _) => 64,
+        Operand::Register(..) => 32,
+        _ => return,
     };
+    if dest.is_none() && !flags {
+        return;
+    }
     let (Some(a), Some(b), Some(carry)) = (
-        lifter.operand(ops[1], dest.width),
-        lifter.operand(ops[2], dest.width),
+        lifter.operand(ops[1], width),
+        lifter.operand(ops[2], width),
         carry,
     ) else {
         lifter
@@ -407,44 +415,43 @@ pub(super) fn lift_with_carry(
     // The carry may read registers that keep the earlier flags' operands,
     // which keeping the new flags' operands overwrites.
     let carry = lifter.hold(carry);
-    // `sbc` adds the complement of its second operand and the carry.
-    let all = if dest.width == 64 {
-        u64::MAX
-    } else {
-        0xffff_ffff
-    };
-    let addend = if subtract {
-        Expr::bin(BinOp::Xor, b.clone(), Expr::constant(all))
-    } else {
-        b.clone()
-    };
     let value = if subtract {
         let borrow = Expr::bin(BinOp::Xor, carry.clone(), Expr::constant(1));
-        Expr::bin(BinOp::Sub, Expr::bin(BinOp::Sub, a.clone(), b), borrow)
+        Expr::bin(
+            BinOp::Sub,
+            Expr::bin(BinOp::Sub, a.clone(), b.clone()),
+            borrow,
+        )
     } else {
         Expr::bin(
             BinOp::Add,
-            Expr::bin(BinOp::Add, a.clone(), b),
+            Expr::bin(BinOp::Add, a.clone(), b.clone()),
             carry.clone(),
         )
     };
-    if flags {
+    if flags && subtract {
+        lifter
+            .out
+            .set_flags(Some(Flags::subtract_with_carry(a, b, carry)));
+    } else if flags {
         let low;
-        let result = if dest.width == 64 {
+        let result = if width == 64 {
             &value
         } else {
-            low = Expr::bin(BinOp::And, value.clone(), Expr::constant(all));
+            low = Expr::bin(BinOp::And, value.clone(), Expr::constant(0xffff_ffff));
             &low
         };
         lifter.out.set_flags(Some(super::flags::add_with_carry(
             &a,
-            &addend,
+            &b,
             carry,
             result,
-            u32::from(dest.width),
+            u32::from(width),
         )));
     }
-    lifter.assign(dest, value);
+    if let Some(dest) = dest {
+        lifter.assign(dest, value);
+    }
 }
 
 /// `bfm`: bits of the source replace a field of the destination, which
