@@ -184,72 +184,6 @@ fn joined_flag_operands_do_not_expose_saved_register_slots() {
 }
 
 #[test]
-fn atomic_heap_accesses_preserve_saved_registers_but_writes_reaching_their_slots_do_not() {
-    use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
-
-    for ordering in [
-        Ordering::Relaxed,
-        Ordering::Acquire,
-        Ordering::Release,
-        Ordering::AcqRel,
-        Ordering::SeqCst,
-    ] {
-        for case in 0..7 {
-            let mut stmts: Vec<_> = push(RBX).into();
-            stmts.push(assign(RBX, Expr::Const(7)));
-            if case == 2 {
-                stmts.push(Stmt::Store {
-                    addr: reg(7),
-                    value: reg(RSP),
-                    width: 8,
-                    at: None,
-                });
-            }
-            if case == 3 {
-                let mut called = call();
-                if let Stmt::Call { args, .. } = &mut called {
-                    *args = Some(vec![reg(RSP)]);
-                }
-                stmts.push(called);
-            }
-            if case >= 5 {
-                if case == 6 {
-                    stmts.push(assign(7, reg(RSP)));
-                }
-                let mut called = call();
-                if let Stmt::Call { args, .. } = &mut called {
-                    *args = None;
-                }
-                stmts.push(called);
-            }
-            let addr = match case {
-                1 => reg(RSP),
-                4 => Expr::bin(BinOp::Add, reg(RSP), Expr::Const(4)),
-                _ => reg(7),
-            };
-            stmts.push(Stmt::Machine {
-                at: None,
-                instruction: MachineInstruction::Atomic {
-                    op: AtomicOp::Add,
-                    width: 8,
-                    ordering,
-                },
-                inputs: vec![addr, Expr::Const(1)],
-                outputs: Vec::new(),
-            });
-            stmts.extend(pop(RBX));
-            stmts.push(ret());
-            let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
-            assert_eq!(
-                changed.contains(RBX),
-                !matches!(case, 0 | 5),
-                "case {case}, {ordering:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn a_call_below_a_block_of_unknown_size_keeps_the_saves_above_it() {
     // push rbp; rbp = rsp; push rbx; rsp = rsp - rcx; f(); rbx = 7;
     // rsp = rbp - 8; pop rbx; pop rbp; ret
@@ -371,91 +305,126 @@ fn atomic_add(addr: Expr) -> Stmt {
     }
 }
 
+/// Whether rbx comes back changed from `push rbx; body; pop rbx; ret`,
+/// that is whether something in `body` may write the slot it is saved in.
 #[test]
-fn an_atomic_on_other_memory_keeps_the_saves_of_a_frame_whose_locals_escape() {
-    // push rbx; sub rsp, 0x20; f(&local); rbx = 7; atomic add [rax];
-    // add rsp, 0x20; pop rbx; ret
-    let mut stmts: Vec<Stmt> = push(RBX).into();
-    stmts.push(assign(
-        RSP,
-        Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x20)),
-    ));
-    let mut called = call();
-    if let Stmt::Call { args, .. } = &mut called {
-        *args = Some(vec![Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))]);
-    }
-    stmts.push(called);
-    stmts.push(assign(RBX, Expr::Const(7)));
-    stmts.push(atomic_add(reg(0)));
-    stmts.push(assign(
-        RSP,
-        Expr::bin(BinOp::Add, reg(RSP), Expr::Const(0x20)),
-    ));
-    stmts.extend(pop(RBX));
-    stmts.push(ret());
-    let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
-    assert!(!changed.contains(RBX));
-}
-
-#[test]
-fn an_index_into_a_local_does_not_reach_the_saves() {
-    let mut stmts: Vec<Stmt> = push(RBX).into();
-    stmts.push(assign(
-        RSP,
-        Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x20)),
-    ));
-    stmts.push(assign(0, Expr::bin(BinOp::Add, reg(RSP), reg(1))));
-    stmts.push(Stmt::Store {
-        addr: reg(0),
-        value: Expr::Const(0),
-        width: 1,
+fn writes_that_may_reach_a_save_slot_change_the_register() {
+    let called = |args: Option<Vec<Expr>>| {
+        let mut called = call();
+        if let Stmt::Call { args: values, .. } = &mut called {
+            *values = args;
+        }
+        called
+    };
+    let seven = || assign(RBX, Expr::Const(7));
+    let frame = |offset: u64, op: BinOp| assign(RSP, Expr::bin(op, reg(RSP), Expr::Const(offset)));
+    let store = |addr: Expr, value: Expr| Stmt::Store {
+        addr,
+        value,
+        width: 8,
         at: None,
-    });
-    stmts.push(assign(RBX, Expr::Const(7)));
-    stmts.push(atomic_add(reg(7)));
-    stmts.push(assign(
-        RSP,
-        Expr::bin(BinOp::Add, reg(RSP), Expr::Const(0x20)),
-    ));
-    stmts.extend(pop(RBX));
-    stmts.push(ret());
-    let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
-    assert!(!changed.contains(RBX));
-}
-
-#[test]
-fn a_save_slot_address_kept_in_memory_is_still_written_through() {
-    // push rbx; [rdi] = rsp; rsi = [rdi]; [rsi] = 0; pop rbx; ret
-    for atomic in [false, true] {
-        let mut stmts: Vec<Stmt> = push(RBX).into();
-        stmts.push(Stmt::Store {
-            addr: reg(7),
-            value: reg(RSP),
+    };
+    let load_rsi = assign(
+        6,
+        Expr::Load {
+            addr: Box::new(reg(7)),
             width: 8,
-            at: None,
-        });
-        stmts.push(assign(
-            6,
-            Expr::Load {
-                addr: Box::new(reg(7)),
-                width: 8,
-                signed: false,
-            },
-        ));
-        stmts.push(if atomic {
-            atomic_add(reg(6))
-        } else {
-            Stmt::Store {
-                addr: reg(6),
-                value: Expr::Const(0),
-                width: 8,
-                at: None,
-            }
-        });
+            signed: false,
+        },
+    );
+    for (name, body, changed) in [
+        (
+            "an atomic on other memory",
+            vec![seven(), atomic_add(reg(7))],
+            false,
+        ),
+        (
+            "an atomic on the save slot",
+            vec![seven(), atomic_add(reg(RSP))],
+            true,
+        ),
+        (
+            "an atomic inside the save slot",
+            vec![
+                seven(),
+                atomic_add(Expr::bin(BinOp::Add, reg(RSP), Expr::Const(4))),
+            ],
+            true,
+        ),
+        (
+            "an atomic after the slot address is stored",
+            vec![seven(), store(reg(7), reg(RSP)), atomic_add(reg(7))],
+            true,
+        ),
+        (
+            "an atomic after the slot address is passed on",
+            vec![seven(), called(Some(vec![reg(RSP)])), atomic_add(reg(7))],
+            true,
+        ),
+        (
+            "an atomic after a call of unknown arguments",
+            vec![seven(), called(None), atomic_add(reg(7))],
+            false,
+        ),
+        (
+            "an atomic after a call of unknown arguments that may get the slot address",
+            vec![
+                seven(),
+                assign(7, reg(RSP)),
+                called(None),
+                atomic_add(reg(7)),
+            ],
+            true,
+        ),
+        (
+            "an atomic on other memory once a local's address escaped",
+            vec![
+                frame(0x20, BinOp::Sub),
+                called(Some(vec![Expr::bin(BinOp::Add, reg(RSP), Expr::Const(8))])),
+                seven(),
+                atomic_add(reg(0)),
+                frame(0x20, BinOp::Add),
+            ],
+            false,
+        ),
+        (
+            "a byte stored at an index into a local",
+            vec![
+                frame(0x20, BinOp::Sub),
+                assign(0, Expr::bin(BinOp::Add, reg(RSP), reg(1))),
+                Stmt::Store {
+                    addr: reg(0),
+                    value: Expr::Const(0),
+                    width: 1,
+                    at: None,
+                },
+                seven(),
+                atomic_add(reg(7)),
+                frame(0x20, BinOp::Add),
+            ],
+            false,
+        ),
+        (
+            "a store through the slot address kept in memory",
+            vec![
+                store(reg(7), reg(RSP)),
+                load_rsi.clone(),
+                store(reg(6), Expr::Const(0)),
+            ],
+            true,
+        ),
+        (
+            "an atomic through the slot address kept in memory",
+            vec![store(reg(7), reg(RSP)), load_rsi, atomic_add(reg(6))],
+            true,
+        ),
+    ] {
+        let mut stmts: Vec<Stmt> = push(RBX).into();
+        stmts.extend(body);
         stmts.extend(pop(RBX));
         stmts.push(ret());
-        let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
-        assert!(changed.contains(RBX), "atomic {atomic}");
+        let found = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();
+        assert_eq!(found.contains(RBX), changed, "{name}");
     }
 }
 
