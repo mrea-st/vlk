@@ -101,12 +101,7 @@ fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
 }
 
 fn equality_only(ir: &FunctionIr) -> Option<super::ChainSwitch> {
-    let positions = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let positions = vlk_ir::ir::cfg::index(&ir.blocks);
     equality_chain(ir, 0, &positions, &vlk_ir::ir::cfg::predecessor_counts(ir))
 }
 

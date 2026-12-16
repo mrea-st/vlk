@@ -546,12 +546,7 @@ fn comparison_chains_preserve_order_and_the_existing_limit() {
             }],
         },
     ]);
-    let index = ir
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(position, block)| (block.start, position))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(&ir.blocks);
     for (start, expected) in [
         (0, 8),
         (1, 9),

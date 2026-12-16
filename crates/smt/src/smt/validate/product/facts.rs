@@ -91,11 +91,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
     let Some(first) = blocks.first() else {
         return true;
     };
-    let index: BTreeMap<u64, usize> = blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.start, index))
-        .collect();
+    let index = vlk_ir::ir::cfg::index(blocks);
     let mut entries: BTreeMap<usize, BTreeSet<u16>> = BTreeMap::new();
     entries.insert(index[&first.start], BTreeSet::from([sp]));
     let mut pending = vec![0];
