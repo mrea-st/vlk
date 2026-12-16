@@ -95,91 +95,6 @@ fn stack_object_aliases_keep_entry_offsets_across_stack_adjustments() {
 }
 
 #[test]
-fn pointer_values_and_out_of_bounds_accesses_reject_transactionally() {
-    for value in [
-        Expr::reg(0, 64),
-        Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::Const(255)),
-        load(0, 25),
-        load(0, -1),
-    ] {
-        let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::Ret { value, at: None }]);
-        let before = ir.render();
-        assert!(prepare(&mut ir, &[object(Source::Register(0))]).is_none());
-        assert_eq!(ir.render(), before);
-        assert!(ir.params.is_empty());
-    }
-}
-
-#[test]
-fn pointer_stores_and_partial_pointer_copies_are_rejected() {
-    let cases = [
-        vec![Stmt::Store {
-            addr: Expr::Const(0x1000),
-            value: Expr::reg(0, 64),
-            width: 8,
-            at: None,
-        }],
-        vec![Stmt::Assign {
-            dest: RegRef {
-                index: VARIABLE_BASE,
-                width: 32,
-            },
-            value: Expr::reg(0, 32),
-            at: None,
-        }],
-    ];
-    for stmts in cases {
-        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
-        assert!(prepare(&mut ir, &[object(Source::Register(0))]).is_none());
-    }
-}
-
-#[test]
-fn differing_pointer_origins_at_a_join_are_rejected_when_read() {
-    let alias = VARIABLE_BASE;
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Eq,
-            lhs: Expr::reg(1, 64),
-            rhs: Expr::Const(0),
-            target: 0x20,
-            at: None,
-        }],
-    );
-    ir.blocks.extend([
-        Block {
-            start: 0x10,
-            stmts: vec![
-                assign(alias, at(0, 8)),
-                Stmt::Br {
-                    target: Some(0x30),
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 0x20,
-            stmts: vec![
-                assign(alias, at(0, 16)),
-                Stmt::Br {
-                    target: Some(0x30),
-                    at: None,
-                },
-            ],
-        },
-        Block {
-            start: 0x30,
-            stmts: vec![Stmt::Ret {
-                value: load(alias, 0),
-                at: None,
-            }],
-        },
-    ]);
-    assert!(prepare(&mut ir, &[object(Source::Register(0))]).is_none());
-}
-
-#[test]
 fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
     let mut output = object(Source::Register(0));
     output.output = true;
@@ -224,99 +139,6 @@ fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
             ..
         })
     ));
-}
-
-#[test]
-fn overlapping_stack_objects_and_cross_boundary_accesses_are_rejected() {
-    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![Stmt::Ret {
-            value: load(sp, 4),
-            at: None,
-        }],
-    );
-    assert!(prepare(&mut ir, &[object(Source::Stack(8))]).is_none());
-    assert!(
-        prepare(
-            &mut ir,
-            &[object(Source::Stack(8)), object(Source::Stack(16))]
-        )
-        .is_none()
-    );
-}
-
-#[test]
-fn output_objects_require_writes_on_every_return_path() {
-    let mut output = object(Source::Register(0));
-    output.output = true;
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            Stmt::Store {
-                addr: at(0, 0),
-                value: Expr::Const(1),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-        ],
-    );
-    assert!(prepare(&mut ir, &[output]).is_none());
-}
-
-#[test]
-fn output_reads_before_writes_and_input_padding_reads_are_rejected() {
-    let mut output = object(Source::Register(0));
-    output.output = true;
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![
-            assign(VARIABLE_BASE, load(0, 0)),
-            Stmt::Store {
-                addr: at(0, 0),
-                value: Expr::Const(1),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 8),
-                value: Expr::Const(2),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 16),
-                value: Expr::Const(3),
-                width: 8,
-                at: None,
-            },
-            Stmt::Store {
-                addr: at(0, 24),
-                value: Expr::Const(4),
-                width: 8,
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::reg(0, 64),
-                at: None,
-            },
-        ],
-    );
-    assert!(prepare(&mut ir, &[output]).is_none());
-    let mut input = object(Source::Register(0));
-    input.defined_bits = vec![(0, 32), (64, 64)];
-    let mut ir = FunctionIr::single_block(
-        Isa::AArch64,
-        vec![Stmt::Ret {
-            value: load(0, 0),
-            at: None,
-        }],
-    );
-    assert!(prepare(&mut ir, &[input]).is_none());
 }
 
 #[test]
@@ -495,45 +317,6 @@ fn a_spilled_word_address_reloads_as_the_object() {
     assert_eq!(value, &load32(at(bindings[0].register, 4)));
 }
 
-/// A read of half a spilled address, and a call that may read an address
-/// from a register, are refused.
-#[test]
-fn spilled_addresses_read_in_part_or_reachable_by_a_call_are_rejected() {
-    let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
-    let alias = VARIABLE_BASE;
-    let spill = store32(at(sp, -8), Expr::reg(alias, 32));
-    let half = Expr::Load {
-        addr: Box::new(at(sp, -8)),
-        width: 2,
-        signed: false,
-    };
-    let cases = [
-        vec![
-            spill,
-            Stmt::Ret {
-                value: half,
-                at: None,
-            },
-        ],
-        vec![
-            unknown_call(),
-            Stmt::Ret {
-                value: Expr::Const(0),
-                at: None,
-            },
-        ],
-    ];
-    for (index, tail) in cases.into_iter().enumerate() {
-        let mut stmts = vec![assign(alias, word(at(sp, 0)))];
-        stmts.extend(tail);
-        let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
-        let mut stack = object(Source::Stack(0));
-        stack.size = 8;
-        stack.defined_bits = vec![(0, 64)];
-        assert!(prepare(&mut ir, &[stack]).is_none(), "{index}");
-    }
-}
-
 /// A call with unknown arguments stays when no register holds an address
 /// of an object.
 #[test]
@@ -557,4 +340,187 @@ fn a_call_with_unknown_arguments_is_kept_when_no_register_holds_an_address() {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &load32(at(bindings[0].register, 4)));
+}
+
+fn ret(value: Expr) -> Stmt {
+    Stmt::Ret { value, at: None }
+}
+
+fn store(addr: Expr, value: u64) -> Stmt {
+    Stmt::Store {
+        addr,
+        value: Expr::Const(value),
+        width: 8,
+        at: None,
+    }
+}
+
+fn diamond(left: Stmt, right: Stmt, join: Stmt) -> FunctionIr {
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![Stmt::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: Expr::reg(1, 64),
+            rhs: Expr::Const(0),
+            target: 0x20,
+            at: None,
+        }],
+    );
+    let to_join = || Stmt::Br {
+        target: Some(0x30),
+        at: None,
+    };
+    ir.blocks.extend([
+        Block {
+            start: 0x10,
+            stmts: vec![left, to_join()],
+        },
+        Block {
+            start: 0x20,
+            stmts: vec![right, to_join()],
+        },
+        Block {
+            start: 0x30,
+            stmts: vec![join],
+        },
+    ]);
+    ir
+}
+
+#[test]
+fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
+    let aarch64 = |stmts| FunctionIr::single_block(Isa::AArch64, stmts);
+    let x86_sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let arm_sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
+    let arm32 = |tail: Vec<Stmt>| {
+        let mut stmts = vec![assign(VARIABLE_BASE, word(at(arm_sp, 0)))];
+        stmts.extend(tail);
+        FunctionIr::single_block(Isa::Arm32, stmts)
+    };
+    let register = || object(Source::Register(0));
+    let output = || Object {
+        output: true,
+        ..register()
+    };
+    let padded = Object {
+        defined_bits: vec![(0, 32), (64, 64)],
+        ..register()
+    };
+    let spilled = || Object {
+        size: 8,
+        defined_bits: vec![(0, 64)],
+        ..object(Source::Stack(0))
+    };
+    let cases = [
+        (
+            "the address returned",
+            aarch64(vec![ret(Expr::reg(0, 64))]),
+            vec![register()],
+        ),
+        (
+            "the address masked",
+            aarch64(vec![ret(Expr::bin(
+                BinOp::And,
+                Expr::reg(0, 64),
+                Expr::Const(255),
+            ))]),
+            vec![register()],
+        ),
+        (
+            "a read past the end",
+            aarch64(vec![ret(load(0, 25))]),
+            vec![register()],
+        ),
+        (
+            "a read before the start",
+            aarch64(vec![ret(load(0, -1))]),
+            vec![register()],
+        ),
+        (
+            "the address stored",
+            aarch64(vec![Stmt::Store {
+                addr: Expr::Const(0x1000),
+                value: Expr::reg(0, 64),
+                width: 8,
+                at: None,
+            }]),
+            vec![register()],
+        ),
+        (
+            "half the address copied",
+            aarch64(vec![Stmt::Assign {
+                dest: RegRef {
+                    index: VARIABLE_BASE,
+                    width: 32,
+                },
+                value: Expr::reg(0, 32),
+                at: None,
+            }]),
+            vec![register()],
+        ),
+        (
+            "different origins read at a join",
+            diamond(
+                assign(VARIABLE_BASE, at(0, 8)),
+                assign(VARIABLE_BASE, at(0, 16)),
+                ret(load(VARIABLE_BASE, 0)),
+            ),
+            vec![register()],
+        ),
+        (
+            "a read across a stack object's start",
+            FunctionIr::single_block(Isa::X86_64, vec![ret(load(x86_sp, 4))]),
+            vec![object(Source::Stack(8))],
+        ),
+        (
+            "overlapping stack objects",
+            FunctionIr::single_block(Isa::X86_64, vec![ret(load(x86_sp, 4))]),
+            vec![object(Source::Stack(8)), object(Source::Stack(16))],
+        ),
+        (
+            "an output written on one path",
+            aarch64(vec![store(at(0, 0), 1), ret(Expr::reg(0, 64))]),
+            vec![output()],
+        ),
+        (
+            "an output read before it is written",
+            aarch64(vec![
+                assign(VARIABLE_BASE, load(0, 0)),
+                store(at(0, 0), 1),
+                store(at(0, 8), 2),
+                store(at(0, 16), 3),
+                store(at(0, 24), 4),
+                ret(Expr::reg(0, 64)),
+            ]),
+            vec![output()],
+        ),
+        (
+            "an input padding read",
+            aarch64(vec![ret(load(0, 0))]),
+            vec![padded],
+        ),
+        (
+            "half a spilled address read",
+            arm32(vec![
+                store32(at(arm_sp, -8), Expr::reg(VARIABLE_BASE, 32)),
+                ret(Expr::Load {
+                    addr: Box::new(at(arm_sp, -8)),
+                    width: 2,
+                    signed: false,
+                }),
+            ]),
+            vec![spilled()],
+        ),
+        (
+            "an address reachable by a call",
+            arm32(vec![unknown_call(), ret(Expr::Const(0))]),
+            vec![spilled()],
+        ),
+    ];
+    for (case, mut ir, objects) in cases {
+        let before = ir.render();
+        assert!(prepare(&mut ir, &objects).is_none(), "{case}");
+        assert_eq!(ir.render(), before, "{case}");
+        assert!(ir.params.is_empty(), "{case}");
+    }
 }
