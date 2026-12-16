@@ -752,7 +752,7 @@ fn parameter_types(
             exact,
         };
         loop {
-            let (global, slots) = origins.walk(blocks, &mut |_, _| {});
+            let (global, slots) = origins.walk(blocks, &mut |_, _, _, _| {});
             if global == origins.global && slots == origins.slots {
                 break;
             }
@@ -817,7 +817,7 @@ fn parameter_types(
     // Arguments stored through, which no prototype's const may claim.
     let mut stored: FxHashSet<u16> = FxHashSet::default();
     let entry = origins.entries(blocks);
-    origins.visit(blocks, &entry, &mut |stmt, origin| {
+    origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         if let Stmt::Store { addr, .. } = stmt
             && let Some(target) = base_origin(addr, origin)
         {
@@ -919,8 +919,8 @@ fn parameter_types(
     let byte_pointer = CType::pointer_to(CType::int(1, false));
     let text = if params.iter().any(|param| param.ty == byte_pointer) {
         let mut collector = strings::Collector::new(blocks, callees, origins.sp);
-        origins.visit(blocks, &entry, &mut |stmt, origin| {
-            collector.visit(stmt, origin, &origins);
+        origins.visit(blocks, &entry, &mut |block, position, stmt, origin| {
+            collector.visit(block, position, stmt, origin, &origins);
         });
         collector.finish()
     } else {
@@ -955,7 +955,7 @@ fn signed_parameters(
     entry: &[Option<FxHashMap<u16, u16>>],
 ) -> FxHashSet<u16> {
     let mut signed_args: FxHashSet<u16> = FxHashSet::default();
-    origins.visit(blocks, entry, &mut |stmt, origin| {
+    origins.visit(blocks, entry, &mut |_, _, stmt, origin| {
         let mut signed: FxHashSet<u16> = FxHashSet::default();
         match stmt {
             Stmt::Brif { cond, lhs, rhs, .. } => {
@@ -1659,14 +1659,14 @@ fn handed_on(
         exact: true,
     };
     loop {
-        let (global, slots) = origins.walk(blocks, &mut |_, _| {});
+        let (global, slots) = origins.walk(blocks, &mut |_, _, _, _| {});
         if global == origins.global && slots == origins.slots {
             break;
         }
         origins.global = global;
         origins.slots = slots;
     }
-    origins.walk(blocks, &mut |stmt, origin| {
+    origins.walk(blocks, &mut |_, _, stmt, origin| {
         let Stmt::Call {
             target: Some(target),
             args,
@@ -1711,7 +1711,7 @@ fn prototype_types(
     callees: CalleePrototypeLookup<'_>,
 ) -> FxHashMap<u16, CType> {
     let mut offered: FxHashMap<u16, CType> = FxHashMap::default();
-    origins.walk(blocks, &mut |stmt, origin| {
+    origins.walk(blocks, &mut |_, _, stmt, origin| {
         let Stmt::Call {
             args, convention, ..
         } = stmt
@@ -1803,6 +1803,10 @@ fn split_address(expr: &Expr) -> Option<(u16, u64)> {
 
 type FoundOrigins = (FxHashMap<u16, u16>, FxHashMap<Expr, Option<u16>>);
 
+/// A visit of the statement at a block and position with the origins
+/// before it.
+type OriginVisit<'a> = dyn FnMut(usize, usize, &Stmt, &FxHashMap<u16, u16>) + 'a;
+
 struct Origins {
     sp: u16,
     entry: FxHashMap<u16, u16>,
@@ -1815,11 +1819,7 @@ struct Origins {
 }
 
 impl Origins {
-    fn walk(
-        &self,
-        blocks: &[Block],
-        visit: &mut dyn FnMut(&Stmt, &FxHashMap<u16, u16>),
-    ) -> FoundOrigins {
+    fn walk(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) -> FoundOrigins {
         if blocks.is_empty() {
             return (self.global.clone(), FxHashMap::default());
         }
@@ -1833,24 +1833,20 @@ impl Origins {
         &self,
         blocks: &[Block],
         entry: &[Option<FxHashMap<u16, u16>>],
-        visit: &mut dyn FnMut(&Stmt, &FxHashMap<u16, u16>),
+        visit: &mut OriginVisit<'_>,
     ) {
-        for (index, block) in blocks.iter().enumerate() {
-            let Some(mut origin) = entry[index].clone() else {
-                continue;
-            };
-            for stmt in &block.stmts {
-                visit(stmt, &origin);
-                self.step(stmt, &mut origin, None);
-            }
-        }
+        vlk_ir::ir::cfg::visit_forward(
+            blocks,
+            entry,
+            |_, _, stmt, origin| self.step(stmt, origin, None),
+            visit,
+        );
     }
 
     /// The origins on entry to each block the entry reaches.
     fn entries(&self, blocks: &[Block]) -> Vec<Option<FxHashMap<u16, u16>>> {
-        let mut entry: Vec<Option<FxHashMap<u16, u16>>> = vec![None; blocks.len()];
         if blocks.is_empty() {
-            return entry;
+            return Vec::new();
         }
         let successors = vlk_ir::ir::cfg::block_successors(blocks);
         let mut start = self.global.clone();
@@ -1859,47 +1855,24 @@ impl Origins {
                 .iter()
                 .map(|(register, param)| (*register, *param)),
         );
-        entry[0] = Some(start);
-        let mut work = vec![0];
-        while let Some(index) = work.pop() {
-            let mut origin = entry[index].clone().expect("visited");
-            for stmt in &blocks[index].stmts {
-                self.step(stmt, &mut origin, None);
-            }
-            for &next in &successors[index] {
-                let merged = match &entry[next] {
-                    None => origin.clone(),
-                    Some(old) => old
-                        .iter()
-                        .filter(|(register, param)| origin.get(register) == Some(param))
-                        .map(|(register, param)| (*register, *param))
-                        .collect(),
-                };
-                if entry[next].as_ref() != Some(&merged) {
-                    entry[next] = Some(merged);
-                    work.push(next);
-                }
-            }
-        }
-        entry
+        vlk_ir::ir::cfg::forward_meet(blocks, &successors, [(0, start)], |_, _, stmt, origin| {
+            self.step(stmt, origin, None)
+        })
     }
 
     fn walk_from(
         &self,
         blocks: &[Block],
         entry: &[Option<FxHashMap<u16, u16>>],
-        visit: &mut dyn FnMut(&Stmt, &FxHashMap<u16, u16>),
+        visit: &mut OriginVisit<'_>,
     ) -> FoundOrigins {
         let mut found = (self.global.clone(), FxHashMap::default());
-        for (index, block) in blocks.iter().enumerate() {
-            let Some(mut origin) = entry[index].clone() else {
-                continue;
-            };
-            for stmt in &block.stmts {
-                visit(stmt, &origin);
-                self.step(stmt, &mut origin, Some(&mut found));
-            }
-        }
+        vlk_ir::ir::cfg::visit_forward(
+            blocks,
+            entry,
+            |_, _, stmt, origin| self.step(stmt, origin, Some(&mut found)),
+            visit,
+        );
         // An instruction that writes memory where no store shows it leaves
         // only the private slots of a fixed frame as they were stored.
         if blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {

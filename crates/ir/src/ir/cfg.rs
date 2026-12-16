@@ -6,7 +6,9 @@ use crate::ir::visit::{collect_statement_reads, for_each_write};
 use crate::ir::{Block, Expr, FunctionIr, Stmt};
 
 mod dominators;
+mod flow;
 pub use dominators::Dominators;
+pub use flow::{forward_meet, visit_forward};
 
 /// The block at each start. Where blocks repeat a start, the first one is
 /// the block every branch to that address enters.

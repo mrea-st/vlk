@@ -73,45 +73,27 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
 /// Only constants that agree on every incoming path reach a block. Exception
 /// entries receive unknown registers, independently of their normal predecessors.
 pub fn constants(blocks: &[Block], image: &Image) -> Vec<FxHashMap<u16, Expr>> {
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
-    let mut entry = vec![None::<FxHashMap<u16, Expr>>; blocks.len()];
-    let mut pending = Vec::new();
-    for (at, block) in blocks.iter().enumerate() {
-        if at == 0 || image.landing_pads.contains_key(&block.start) {
-            entry[at] = Some(FxHashMap::default());
-            pending.push(at);
-        }
-    }
-    while let Some(at) = pending.pop() {
-        let Some(mut values) = entry[at].clone() else {
-            continue;
-        };
-        for stmt in &blocks[at].stmts {
-            advance(stmt, &mut values);
-        }
+    let mut successors = vlk_ir::ir::cfg::block_successors(blocks);
+    for (block, next) in blocks.iter().zip(&mut successors) {
         if matches!(
-            blocks[at].stmts.last(),
+            block.stmts.last(),
             Some(vlk_ir::ir::Stmt::Call {
                 kind: vlk_types::types::CallKind::Tail,
                 ..
             })
         ) {
-            continue;
-        }
-        for &next in &successors[at] {
-            let merged = match &entry[next] {
-                None => values.clone(),
-                Some(old) => old
-                    .iter()
-                    .filter(|(register, value)| values.get(register) == Some(value))
-                    .map(|(register, value)| (*register, value.clone()))
-                    .collect(),
-            };
-            if entry[next].as_ref() != Some(&merged) {
-                entry[next] = Some(merged);
-                pending.push(next);
-            }
+            next.clear();
         }
     }
-    entry.into_iter().map(Option::unwrap_or_default).collect()
+    let starts = blocks
+        .iter()
+        .enumerate()
+        .filter(|(at, block)| *at == 0 || image.landing_pads.contains_key(&block.start))
+        .map(|(at, _)| (at, FxHashMap::default()));
+    vlk_ir::ir::cfg::forward_meet(blocks, &successors, starts, |_, _, stmt, values| {
+        advance(stmt, values)
+    })
+    .into_iter()
+    .map(Option::unwrap_or_default)
+    .collect()
 }

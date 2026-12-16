@@ -57,10 +57,6 @@ struct Evidence {
 
 /// A visit of a statement's block and position with the bytes held before it.
 type Visit<'a, V> = dyn FnMut(usize, usize, &FxHashMap<u16, V>) + 'a;
-/// A transfer through a statement at a block and position.
-type Step<'a, K, V> = dyn Fn(usize, usize, &Stmt, &mut FxHashMap<K, V>) + 'a;
-/// A visit of a statement at a block and position with what holds before it.
-type StatementVisit<'a, K, V> = dyn FnMut(usize, usize, &Stmt, &FxHashMap<K, V>) + 'a;
 
 const PRINTABLE: std::ops::RangeInclusive<u64> = 0x20..=0x7e;
 
@@ -77,9 +73,6 @@ pub(super) struct Collector<'a> {
     sp: u16,
     successors: Vec<Vec<usize>>,
     loops: Vec<Option<usize>>,
-    firsts: FxHashMap<*const Stmt, usize>,
-    block: usize,
-    position: usize,
     text: Text,
     /// The byte value each assignment gives, by block and position.
     assigned: Vec<Vec<(usize, Value)>>,
@@ -92,22 +85,12 @@ impl<'a> Collector<'a> {
     pub(super) fn new(blocks: &'a [Block], callees: CalleePrototypeLookup<'a>, sp: u16) -> Self {
         let successors = vlk_ir::ir::cfg::block_successors(blocks);
         let loops = vlk_ir::ir::cfg::loop_components(&successors);
-        let firsts = blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(index, block)| {
-                block.stmts.first().map(|stmt| (stmt as *const Stmt, index))
-            })
-            .collect();
         Collector {
             blocks,
             callees,
             sp,
             successors,
             loops,
-            firsts,
-            block: 0,
-            position: 0,
             text: Text::default(),
             assigned: (0..blocks.len()).map(|_| Vec::new()).collect(),
             uses: (0..blocks.len()).map(|_| Vec::new()).collect(),
@@ -115,16 +98,15 @@ impl<'a> Collector<'a> {
         }
     }
 
-    /// Takes in a statement; the walk visits each block's statements in order.
-    pub(super) fn visit(&mut self, stmt: &Stmt, origin: &FxHashMap<u16, u16>, origins: &Origins) {
-        match self.firsts.get(&(stmt as *const Stmt)) {
-            Some(block) => {
-                self.block = *block;
-                self.position = 0;
-            }
-            None => self.position += 1,
-        }
-        let (block, position) = (self.block, self.position);
+    /// Takes in the statement at a block and position.
+    pub(super) fn visit(
+        &mut self,
+        block: usize,
+        position: usize,
+        stmt: &Stmt,
+        origin: &FxHashMap<u16, u16>,
+        origins: &Origins,
+    ) {
         let in_loop = self.loops[block].is_some();
         let text = &mut self.text;
         for operand in stmt.operands() {
@@ -363,59 +345,11 @@ fn for_each_held(
                 }
             }
         };
-    forward(
-        blocks,
-        successors,
-        FxHashMap::default(),
-        &step,
-        &mut |block, position, _, held| visit(block, position, held),
-    );
-}
-
-/// Runs `step` forward to a fixed point, keeping what every predecessor
-/// agrees on, then visits each statement with what holds before it.
-fn forward<K: Copy + Eq + std::hash::Hash, V: Copy + Eq>(
-    blocks: &[Block],
-    successors: &[Vec<usize>],
-    start: FxHashMap<K, V>,
-    step: &Step<'_, K, V>,
-    visit: &mut StatementVisit<'_, K, V>,
-) {
-    if blocks.is_empty() {
-        return;
-    }
-    let mut entry: Vec<Option<FxHashMap<K, V>>> = vec![None; blocks.len()];
-    entry[0] = Some(start);
-    let mut work = vec![0];
-    while let Some(index) = work.pop() {
-        let mut state = entry[index].clone().expect("visited");
-        for (position, stmt) in blocks[index].stmts.iter().enumerate() {
-            step(index, position, stmt, &mut state);
-        }
-        for &next in &successors[index] {
-            let merged = match &entry[next] {
-                None => state.clone(),
-                Some(old) => old
-                    .iter()
-                    .filter(|(key, value)| state.get(key) == Some(value))
-                    .map(|(key, value)| (*key, *value))
-                    .collect(),
-            };
-            if entry[next].as_ref() != Some(&merged) {
-                entry[next] = Some(merged);
-                work.push(next);
-            }
-        }
-    }
-    for (index, block) in blocks.iter().enumerate() {
-        let Some(mut state) = entry[index].clone() else {
-            continue;
-        };
-        for (position, stmt) in block.stmts.iter().enumerate() {
-            visit(index, position, stmt, &state);
-            step(index, position, stmt, &mut state);
-        }
-    }
+    let start = (!blocks.is_empty()).then(|| (0, FxHashMap::default()));
+    let entry = vlk_ir::ir::cfg::forward_meet(blocks, successors, start, &step);
+    vlk_ir::ir::cfg::visit_forward(blocks, &entry, &step, |block, position, _, held| {
+        visit(block, position, held)
+    });
 }
 
 fn resolve(value: Option<Value>, held: &FxHashMap<u16, Byte>) -> Option<Byte> {
@@ -548,42 +482,38 @@ fn frame_stores(
     };
     let mut stores = FxHashSet::default();
     let mut escaped = false;
-    forward(
-        blocks,
-        successors,
-        FxHashMap::from_iter([(sp, ())]),
-        &step,
-        &mut |block, position, stmt, frame| {
-            escaped |= match stmt {
-                Stmt::Assign { value, .. } if derived(value, frame) => false,
-                Stmt::Store { addr, value, .. } => {
-                    if !address_escapes(addr, frame) && derived(addr, frame) {
-                        stores.insert((block, position));
-                    }
-                    escapes(value, frame) || address_escapes(addr, frame)
+    let start = (!blocks.is_empty()).then(|| (0, FxHashMap::from_iter([(sp, ())])));
+    let entry = vlk_ir::ir::cfg::forward_meet(blocks, successors, start, &step);
+    vlk_ir::ir::cfg::visit_forward(blocks, &entry, &step, |block, position, stmt, frame| {
+        escaped |= match stmt {
+            Stmt::Assign { value, .. } if derived(value, frame) => false,
+            Stmt::Store { addr, value, .. } => {
+                if !address_escapes(addr, frame) && derived(addr, frame) {
+                    stores.insert((block, position));
                 }
-                Stmt::Call {
-                    args: None,
-                    convention,
-                    ..
-                } => {
-                    convention
-                        .arguments()
-                        .iter()
-                        .any(|register| frame.contains_key(register))
-                        || stmt
-                            .operands()
-                            .into_iter()
-                            .any(|value| escapes(value, frame))
-                }
-                Stmt::Unsupported { .. } => true,
-                other => other
-                    .operands()
-                    .into_iter()
-                    .any(|value| escapes(value, frame)),
-            };
-        },
-    );
+                escapes(value, frame) || address_escapes(addr, frame)
+            }
+            Stmt::Call {
+                args: None,
+                convention,
+                ..
+            } => {
+                convention
+                    .arguments()
+                    .iter()
+                    .any(|register| frame.contains_key(register))
+                    || stmt
+                        .operands()
+                        .into_iter()
+                        .any(|value| escapes(value, frame))
+            }
+            Stmt::Unsupported { .. } => true,
+            other => other
+                .operands()
+                .into_iter()
+                .any(|value| escapes(value, frame)),
+        };
+    });
     (!escaped).then_some(stores)
 }
 
