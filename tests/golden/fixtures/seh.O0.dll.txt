@@ -76,7 +76,7 @@ int32_t seh_finally(int32_t a0) {
     result = a0;
     local_2 = imported_value(a0 & 0xffffffff);
     result = local_2;
-    sub_180001100(0 /* undefined */, local_3);
+    sub_180001100(0, local_3);
     return result;
 }
 -- references

@@ -814,3 +814,28 @@ fn a_multiply_by_a_magic_number_and_a_shift_is_a_division() {
         }
     }
 }
+
+#[test]
+fn a_byte_written_into_an_undefined_register_keeps_its_value() {
+    use vlk_ir::ir::Operation;
+    let undefined = || Expr::apply(Operation::Undefined, Vec::new());
+    let mask = |value: Expr, mask: u64| Expr::Bin {
+        op: BinOp::And,
+        lhs: Box::new(value),
+        rhs: Box::new(Expr::Const(mask)),
+    };
+    // A byte write into a register a call left undefined: the byte is known.
+    let written = Expr::Bin {
+        op: BinOp::Or,
+        lhs: Box::new(mask(undefined(), !0xff)),
+        rhs: Box::new(Expr::Const(0)),
+    };
+    let read = mask(written, 0xff);
+    assert_eq!(super::algebraic(super::algebraic(read)), Expr::Const(0));
+    assert_eq!(super::algebraic(mask(undefined(), !0xff)), Expr::Const(0));
+    assert_eq!(super::algebraic(mask(undefined(), 0xff00)), Expr::Const(0));
+    // Masked to its low bits it stays undefined.
+    for low in [0xff, 0xffff_ffff, u64::MAX] {
+        assert_eq!(super::algebraic(mask(undefined(), low)), undefined());
+    }
+}

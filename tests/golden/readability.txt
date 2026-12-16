@@ -1734,7 +1734,7 @@ rust_probe: 52210 lines, 3148 prelude lines, 10376 variables, 10328 casts, 11 re
 rust_probe_arm64: 48797 lines, 3673 prelude lines, 10161 variables, 7941 casts, 24 registers, 0 unsigned, 31 traps, 1188 gotos, 154 indirect calls, 45 unknowns, 1509 nesting
 rust_probe_arm64_stripped: 49345 lines, 3628 prelude lines, 10483 variables, 7893 casts, 24 registers, 0 unsigned, 31 traps, 1227 gotos, 154 indirect calls, 95 unknowns, 1512 nesting
 rust_probe_stripped: 52169 lines, 3109 prelude lines, 10361 variables, 10167 casts, 11 registers, 0 unsigned, 30 traps, 1238 gotos, 124 indirect calls, 14 unknowns, 1532 nesting
-seh.O0.dll: 95 lines, 8 prelude lines, 14 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 0 nesting
+seh.O0.dll: 95 lines, 8 prelude lines, 14 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh.O2.dll: 70 lines, 8 prelude lines, 4 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh_cpp.O0.dll: 27 lines, 5 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh_cpp.O2.dll: 19 lines, 5 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

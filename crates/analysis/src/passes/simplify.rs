@@ -1049,9 +1049,10 @@ pub fn algebraic(expr: Expr) -> Expr {
     {
         return Expr::bin(BinOp::Mul, register.clone(), Expr::Const(scale));
     }
-    // The undefined value may be taken as any value, as zero: masked or
-    // shifted it stays undefined, and bits put in beside it, as a partial
-    // write of a register a call left undefined puts them, are the value.
+    // The undefined value may be taken as any value, as zero: masked to its
+    // low bits or shifted it stays undefined, and bits put in beside it, as
+    // a partial write of a register a call left undefined puts them, are the
+    // value. A mask that clears its low bits leaves those bits known: zero.
     if let Expr::Bin { op, lhs, rhs } = &expr {
         let undefined = |expr: &Expr| {
             matches!(
@@ -1064,7 +1065,14 @@ pub fn algebraic(expr: Expr) -> Expr {
         };
         match op {
             BinOp::And if undefined(lhs) || undefined(rhs) => {
-                return Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+                return match (lhs.as_ref(), rhs.as_ref()) {
+                    (Expr::Const(mask), _) | (_, Expr::Const(mask))
+                        if mask & mask.wrapping_add(1) != 0 =>
+                    {
+                        Expr::Const(0)
+                    }
+                    _ => Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
+                };
             }
             BinOp::Shl | BinOp::Shr | BinOp::Sar if undefined(lhs) => return lhs.as_ref().clone(),
             BinOp::Or if undefined(lhs) => return rhs.as_ref().clone(),
