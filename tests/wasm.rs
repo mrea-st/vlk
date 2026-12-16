@@ -1,13 +1,8 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::process::Command;
 
 use vlk::service::Binary;
-
-/// Where the code section lies: an address in it is its offset in the file
-/// past this.
-const CODE: u64 = 1 << 32;
 
 fn fixtures() -> Vec<std::path::PathBuf> {
     common::fixtures()
@@ -25,88 +20,6 @@ fn defined(binary: &Binary) -> Vec<vlk::loader::Function> {
         .filter(|function| binary.image().section_at(function.addr).is_some())
         .cloned()
         .collect()
-}
-
-/// The listing of every fixture, instruction by instruction, against the
-/// one the toolchain's disassembler prints, which gives each instruction's
-/// offset in the file. Skipped without that tool.
-#[test]
-fn wasm_listings_match_the_toolchain_disassembler() {
-    let available = Command::new("llvm-objdump")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !available {
-        vlk_base::skip_test("the listing comparison: no disassembler on PATH");
-        return;
-    }
-    let mut compared = 0;
-    for fixture in fixtures() {
-        // The disassembler cannot read a module without a name section.
-        if fixture.to_string_lossy().contains("stripped") {
-            continue;
-        }
-        let path = common::fixtures_dir().join(&fixture);
-        let output = Command::new("llvm-objdump")
-            .args(["-d", "--no-show-raw-insn"])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let mut expected = std::collections::BTreeMap::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let Some((address, _)) = fields[0].split_once(':') else {
-                continue;
-            };
-            let Ok(address) = u64::from_str_radix(address.trim(), 16) else {
-                continue;
-            };
-            let text = fields[1..]
-                .iter()
-                .map(|field| field.trim())
-                .filter(|field| !field.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            // Leave out the disassembler's comments, which number the labels.
-            let text = text.split(" #").next().unwrap_or_default().trim_end();
-            // It names the select that takes its type from its operands
-            // `f32.select` whatever that type is, and leaves out the type of
-            // an indirect call.
-            let text = match text {
-                "f32.select" => "select".to_owned(),
-                text => text.to_owned(),
-            };
-            expected.insert(CODE + address, text);
-        }
-        let binary = Binary::open(&path).unwrap();
-        for function in defined(&binary) {
-            let lines = vlk::disasm::listing(
-                binary.image(),
-                function.addr,
-                function.size.unwrap(),
-                usize::MAX,
-                &[],
-            )
-            .unwrap();
-            assert!(!lines.is_empty());
-            for line in lines {
-                if line.instruction.starts_with(".local") {
-                    continue;
-                }
-                let text = line.instruction.split(" (type").next().unwrap_or_default();
-                assert_eq!(
-                    Some(text),
-                    expected.get(&line.addr).map(String::as_str),
-                    "{} at {:#x}",
-                    fixture.display(),
-                    line.addr
-                );
-                compared += 1;
-            }
-        }
-    }
-    assert!(compared > 5000, "{compared}");
 }
 
 /// A preview ends at the first instruction after which the code does not

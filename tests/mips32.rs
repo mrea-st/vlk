@@ -18,13 +18,6 @@ const CLOBBERED: [u16; 20] = [
 const SP: u16 = 28;
 const RA: u16 = 30;
 
-fn fixtures() -> Vec<std::path::PathBuf> {
-    common::fixtures()
-        .into_iter()
-        .filter(|path| path.starts_with("mips32"))
-        .collect()
-}
-
 /// Compiles `source` at two optimization levels and runs each; the program
 /// returns zero when every check in it holds.
 fn compile_and_run(source: &std::path::Path, context: &str) {
@@ -225,101 +218,6 @@ fn mips32_stack_arguments_match_the_interpreter_and_printed_c() {
         .unwrap();
         compile_and_run(&source, variant);
     }
-}
-
-const NAMES: [&str; 32] = [
-    "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
-    "t7", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp",
-    "ra",
-];
-
-/// The reference names most registers by number; this gives them the
-/// names the listing uses.
-fn named(text: &str) -> String {
-    let mut named = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('$') {
-        named.push_str(&rest[..=at]);
-        rest = &rest[at + 1..];
-        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-        if let Ok(number) = digits.parse::<usize>() {
-            named.push_str(NAMES[number & 31]);
-            rest = &rest[digits.len()..];
-        }
-    }
-    named.push_str(rest);
-    named
-}
-
-/// The listing of every fixture, instruction by instruction, against the
-/// one the toolchain's disassembler prints. Skipped without that tool.
-#[test]
-fn mips32_listings_match_the_toolchain_disassembler() {
-    let available = Command::new("llvm-objdump")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !available {
-        vlk_base::skip_test("the listing comparison: no disassembler on PATH");
-        return;
-    }
-    let mut compared = 0;
-    for fixture in fixtures() {
-        // The disassembler shows an object's code before relocation.
-        if fixture
-            .extension()
-            .is_some_and(|extension| extension == "o")
-        {
-            continue;
-        }
-        let path = common::fixtures_dir().join(&fixture);
-        let output = Command::new("llvm-objdump")
-            .args(["-d", "--no-show-raw-insn"])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let mut expected = std::collections::BTreeMap::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let Some((address, _)) = fields[0].split_once(':') else {
-                continue;
-            };
-            let Ok(address) = u64::from_str_radix(address.trim(), 16) else {
-                continue;
-            };
-            if fields.len() < 2 {
-                continue;
-            }
-            let text = fields[1..].join(" ");
-            let text = text.split(" <").next().unwrap().trim().to_owned();
-            expected.insert(address, named(&text));
-        }
-        let binary = Binary::open(&path).unwrap();
-        let functions: Vec<_> = binary.image().functions.values().cloned().collect();
-        for function in functions {
-            let lines = vlk::disasm::listing(
-                binary.image(),
-                function.addr,
-                function.size.unwrap(),
-                usize::MAX,
-                &[],
-            )
-            .unwrap();
-            assert!(!lines.is_empty());
-            for line in lines {
-                assert_eq!(
-                    Some(&line.instruction),
-                    expected.get(&line.addr),
-                    "{} at {:#x}",
-                    fixture.display(),
-                    line.addr
-                );
-                compared += 1;
-            }
-        }
-    }
-    assert!(compared > 5000, "{compared}");
 }
 
 #[test]

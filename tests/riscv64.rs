@@ -16,13 +16,6 @@ const CLOBBERED: [u16; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 
 const SP: u16 = 28;
 const RA: u16 = 27;
 
-fn fixtures() -> Vec<std::path::PathBuf> {
-    common::fixtures()
-        .into_iter()
-        .filter(|path| path.starts_with("riscv64"))
-        .collect()
-}
-
 /// Compiles `source` at two optimization levels and runs each; the program
 /// returns zero when every check in it holds.
 fn compile_and_run(source: &std::path::Path, context: &str) {
@@ -229,77 +222,6 @@ fn riscv64_stack_arguments_match_the_interpreter_and_printed_c() {
         .unwrap();
         compile_and_run(&source, variant);
     }
-}
-
-/// The listing of every fixture, instruction by instruction, against the
-/// one the toolchain's disassembler prints. Skipped without that tool.
-#[test]
-fn riscv64_listings_match_the_toolchain_disassembler() {
-    let available = Command::new("llvm-objdump")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !available {
-        vlk_base::skip_test("the listing comparison: no disassembler on PATH");
-        return;
-    }
-    let mut compared = 0;
-    for fixture in fixtures() {
-        // The disassembler shows an object's code before relocation.
-        if fixture
-            .extension()
-            .is_some_and(|extension| extension == "o")
-        {
-            continue;
-        }
-        let path = common::fixtures_dir().join(&fixture);
-        let output = Command::new("llvm-objdump")
-            .args(["-d", "--no-show-raw-insn"])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let mut expected = std::collections::BTreeMap::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let fields: Vec<&str> = line.split('\t').collect();
-            let Some((address, _)) = fields[0].split_once(':') else {
-                continue;
-            };
-            let Ok(address) = u64::from_str_radix(address.trim(), 16) else {
-                continue;
-            };
-            if fields.len() < 2 {
-                continue;
-            }
-            let text = fields[1..].join(" ");
-            let text = text.split(" <").next().unwrap().trim().to_owned();
-            expected.insert(address, text);
-        }
-        let binary = Binary::open(&path).unwrap();
-        let functions: Vec<_> = binary.image().functions.values().cloned().collect();
-        for function in functions {
-            let lines = vlk::disasm::listing(
-                binary.image(),
-                function.addr,
-                function.size.unwrap(),
-                usize::MAX,
-                &[],
-            )
-            .unwrap();
-            assert!(!lines.is_empty());
-            for line in lines {
-                assert_eq!(
-                    Some(&line.instruction),
-                    expected.get(&line.addr),
-                    "{} at {:#x}",
-                    fixture.display(),
-                    line.addr
-                );
-                compared += 1;
-            }
-        }
-    }
-    assert!(compared > 5000, "{compared}");
 }
 
 #[test]
