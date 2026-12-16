@@ -796,15 +796,35 @@ fn uncompressed_sections(bytes: &[u8]) -> FxHashMap<String, Vec<u8>> {
         return found;
     };
     for section in file.sections() {
-        let compressed = section
-            .compressed_file_range()
-            .is_ok_and(|range| range.format != object::CompressionFormat::None);
-        if !compressed {
+        let Ok(compressed) = section.compressed_data() else {
+            continue;
+        };
+        if !expands_to(
+            compressed.format,
+            compressed.data.len(),
+            compressed.uncompressed_size,
+        ) {
             continue;
         }
-        if let (Ok(name), Ok(data)) = (section.name(), section.uncompressed_data()) {
+        if let (Ok(name), Ok(data)) = (section.name(), compressed.decompress()) {
             found.insert(name.to_owned(), data.into_owned());
         }
     }
     found
 }
+
+/// Whether `len` compressed bytes can expand to `size`. A header claiming
+/// more than the format's largest ratio cannot be valid, and reserving that
+/// much would only fail. A deflate stream writes at most 258 bytes for each
+/// two bits; a zstd block of 4 bytes repeats one byte up to 128 KiB.
+fn expands_to(format: object::CompressionFormat, len: usize, size: u64) -> bool {
+    let ratio = match format {
+        object::CompressionFormat::Zlib => 1032,
+        object::CompressionFormat::Zstandard => 32 * 1024,
+        _ => return false,
+    };
+    size <= (len as u64).saturating_mul(ratio)
+}
+
+#[cfg(test)]
+mod tests;
