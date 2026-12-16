@@ -61,7 +61,11 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let statements: usize = ir.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut candidate = ir.clone();
-    fold(&mut candidate, FrameLoads::Disjoint);
+    super::checked(
+        "passes::read_once::frame_load_candidate",
+        &mut candidate,
+        |candidate| fold(candidate, FrameLoads::Disjoint),
+    );
     let remaining: usize = candidate.blocks.iter().map(|block| block.stmts.len()).sum();
     (remaining < statements).then_some(candidate)
 }

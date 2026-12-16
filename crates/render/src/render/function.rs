@@ -171,21 +171,14 @@ fn prepare_function(
 ) -> PreparedFunction {
     let original = ir;
     let mut folded = ir.clone();
-    for block in &mut folded.blocks {
-        block.stmts.retain(|stmt| {
-            !matches!(stmt,
-                Stmt::Assign { dest, value: Expr::Reg { index, width: 64 }, .. }
-                    if dest.width == 64 && dest.index == *index
-            )
-        });
-    }
+    vlk_analysis::passes::copies::drop_self_copies(&mut folded);
     super::virtual_calls::prepare(&mut folded, symbols);
     super::com_calls::prepare(&mut folded, symbols);
     let variadic = super::variadic::prepare(&mut folded, symbols);
     vlk_analysis::analysis::variadic::drop_register_saves(&mut folded);
-    params::fold_saved_parameters(&mut folded);
-    let candidate = params::mutable_copy_candidate(&folded)
-        .or_else(|| params::integer_copy_candidate(&folded))
+    vlk_analysis::passes::parameters::fold_saved_parameters(&mut folded);
+    let candidate = vlk_analysis::passes::parameters::mutable_copy_candidate(&folded)
+        .or_else(|| vlk_analysis::passes::parameters::integer_copy_candidate(&folded))
         .or_else(|| vlk_analysis::passes::copies::integer_expression_candidate(&folded))
         .or_else(|| vlk_analysis::passes::read_once::frame_load_candidate(&folded));
     PreparedFunction {

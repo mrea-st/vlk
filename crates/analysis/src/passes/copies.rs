@@ -233,6 +233,20 @@ fn copy_propagate_guarded_unchecked(ir: &mut FunctionIr) {
     copy_propagate_with(ir, Duplication::Avoid, &|_, _| true);
 }
 
+/// Drops the copies of a 64-bit register to itself.
+pub fn drop_self_copies(ir: &mut FunctionIr) {
+    super::checked("passes::copies::drop_self_copies", ir, |ir| {
+        for block in &mut ir.blocks {
+            block.stmts.retain(|stmt| {
+                !matches!(stmt,
+                    Stmt::Assign { dest, value: Expr::Reg { index, width: 64 }, .. }
+                        if dest.width == 64 && dest.index == *index
+                )
+            });
+        }
+    });
+}
+
 /// Folds computed integer temporaries without removing pointer or register bindings.
 pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     let types = crate::analysis::variables::types(ir);
@@ -290,13 +304,19 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
         super::read_once::fold_values_read_once(&mut folded);
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    copy_propagate_with(&mut folded, Duplication::Avoid, &|index, value| {
-        index >= VARIABLE_BASE
-            && matches!(types.get(&index), Some(vlk_types::types::CType::Int { .. }))
-            && matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
-            && !reads_outside_frame(value, sp)
-            && !vlk_ir::ir::visit::faults(value)
-    });
+    super::checked(
+        "passes::copies::integer_expression_candidate",
+        &mut folded,
+        |folded| {
+            copy_propagate_with(folded, Duplication::Avoid, &|index, value| {
+                index >= VARIABLE_BASE
+                    && matches!(types.get(&index), Some(vlk_types::types::CType::Int { .. }))
+                    && matches!(value, Expr::Bin { .. } | Expr::SignExtend { .. })
+                    && !reads_outside_frame(value, sp)
+                    && !vlk_ir::ir::visit::faults(value)
+            });
+        },
+    );
     let remaining: usize = folded.blocks.iter().map(|block| block.stmts.len()).sum();
     (remaining < statements).then_some(folded)
 }

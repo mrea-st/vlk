@@ -4,6 +4,14 @@ use vlk_ir::ir::{Expr, FunctionIr, Stmt, VARIABLE_BASE};
 /// Uses an integer stack variable in place of the register copied into it,
 /// only when every read sees the same complete value in the slot.
 pub fn fold_stack_locals(ir: &mut FunctionIr) -> bool {
+    crate::passes::checked(
+        "passes::copies::fold_stack_locals",
+        ir,
+        fold_stack_locals_unchecked,
+    )
+}
+
+fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if !crate::passes::memory::fixed_private_frame(ir, sp) {
         return false;

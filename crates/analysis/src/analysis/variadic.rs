@@ -520,6 +520,14 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
 }
 
 pub fn drop_register_saves(ir: &mut FunctionIr) {
+    crate::passes::checked(
+        "analysis::variadic::drop_register_saves",
+        ir,
+        drop_register_saves_unchecked,
+    );
+}
+
+fn drop_register_saves_unchecked(ir: &mut FunctionIr) {
     if !ir.variadic {
         return;
     }

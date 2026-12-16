@@ -582,7 +582,7 @@ fn structure_sketch() {
     let mut ir = vlk_analysis::analysis::analyze(&program, function, None)
         .expect("lifts")
         .ir;
-    crate::render::params::fold_saved_parameters(&mut ir);
+    vlk_analysis::passes::parameters::fold_saved_parameters(&mut ir);
     let mut out = String::new();
     let raw = super::dominance::structure(&ir).expect("structures");
     out.push_str("== by dominance, untidied\n");
