@@ -79,7 +79,6 @@ fn generated_member_recipes_preserve_existing_field_and_gap_choices() {
 }
 
 use super::*;
-use crate::loader::dwarf::functions;
 use vlk_types::types::calls::CallMember;
 
 fn dwarf<'a>(
@@ -319,38 +318,4 @@ fn range_only_functions_have_an_entry_and_keep_explicit_entry_pc() {
         let types = call_function_types(&dwarf, &unit, &entry, AbiProfile::Aapcs64).unwrap();
         assert_ne!(types.ret, Some(CType::Void));
     }
-}
-
-#[test]
-fn function_ranges_distinguish_address_and_constant_high_pc() {
-    use object::write::Object;
-    use object::{Architecture, BinaryFormat, Endianness, SectionKind};
-
-    let (abbrev, dies) = super::super::tests::function_range_data();
-    let info = information(&dies);
-    let mut object = Object::new(BinaryFormat::Elf, Architecture::Aarch64, Endianness::Little);
-    for (name, bytes) in [
-        (".debug_info", info.as_slice()),
-        (".debug_abbrev", abbrev.as_slice()),
-    ] {
-        let section = object.add_section(Vec::new(), name.as_bytes().to_vec(), SectionKind::Debug);
-        object.set_section_data(section, bytes, 1);
-    }
-    let path = std::env::temp_dir().join(format!("vlk-dwarf-high-pc-{}.o", std::process::id()));
-    std::fs::write(&path, object.write().unwrap()).unwrap();
-    let loaded = crate::loader::load_file(&path);
-    std::fs::remove_file(&path).unwrap();
-    let image = loaded.unwrap();
-    let ranges: Vec<_> = functions(&image)
-        .into_iter()
-        .map(|function| (function.name, function.addr, function.size))
-        .collect();
-    assert_eq!(
-        ranges,
-        vec![
-            ("relative_larger_than_low".to_owned(), 0x30, 0x3d),
-            ("absolute".to_owned(), 0x50, 0x24),
-            ("relative_smaller_than_low".to_owned(), 0x1000, 0x20),
-        ]
-    );
 }

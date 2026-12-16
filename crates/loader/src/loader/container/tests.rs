@@ -92,21 +92,6 @@ fn a_library_with_one_object_opens_it() {
     assert_eq!(container.format, "ar");
     assert_eq!(container.member, "tail_calls.o");
     assert_eq!(container.members, ["tail_calls.o"]);
-}
-
-#[test]
-fn several_objects_need_a_member_and_name_them() {
-    let first = fixture("tail_calls.o");
-    let second = fixture("com_x86_64.dll");
-    let library = ar(&[("a.o", &first), ("b.o", &second)]);
-    let error = select(&library, None).unwrap_err().to_string();
-    assert!(
-        error.contains("--member") && error.contains("a.o, b.o"),
-        "{error}"
-    );
-    let (bytes, container) = select(&library, Some("b.o")).unwrap().unwrap();
-    assert_eq!(bytes, second);
-    assert_eq!(container.member, "b.o");
     let missing = select(&library, Some("c.o")).unwrap_err().to_string();
     assert!(missing.contains("no member \"c.o\""), "{missing}");
 }

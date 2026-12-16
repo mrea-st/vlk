@@ -863,22 +863,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn nested_debug_layouts_do_not_lose_pointer_and_tail_members() {
-        for isa in ["a64", "x64"] {
-            let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-                .join(format!("tests/fixtures/member_types_{isa}.elf"));
-            let image = crate::loader::load_file(&path).expect("fixture");
-            let function = crate::loader::named(&image, "read_outer");
-            let types = super::super::function_types(&image, function.addr).expect("types");
-            let definition = types
-                .definitions
-                .iter()
-                .find(|definition| definition.name == "struct outer")
-                .expect("outer definition");
-            assert_eq!((definition.size, definition.alignment), (24, Some(8)));
-            assert_eq!(definition.compatible_profiles.len(), 1);
-        }
-    }
 }

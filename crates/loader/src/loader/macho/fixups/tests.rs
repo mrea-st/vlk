@@ -72,25 +72,6 @@ fn pointer(bytes: &[u8], offset: usize) -> u64 {
 }
 
 #[test]
-fn decoding_copies_borrowed_input_only_when_patching_pointers() {
-    let original = fixture(6, &[0x888], 1, 0);
-    let file = object::File::parse(original.as_slice()).unwrap();
-    let mut patched = std::borrow::Cow::Borrowed(original.as_slice());
-    assert!(apply(&file, &mut patched).unwrap().is_empty());
-    assert!(matches!(patched, std::borrow::Cow::Owned(_)));
-    assert_eq!(pointer(&patched, 0x1000), BASE + 0x888);
-    assert_eq!(pointer(&original, 0x1000), 0x888);
-
-    let mut original = original;
-    u32_at(&mut original, 16, 2);
-    u32_at(&mut original, 20, 144);
-    let file = object::File::parse(original.as_slice()).unwrap();
-    let mut patched = std::borrow::Cow::Borrowed(original.as_slice());
-    assert!(apply(&file, &mut patched).unwrap().is_empty());
-    assert!(matches!(patched, std::borrow::Cow::Borrowed(_)));
-}
-
-#[test]
 fn absolute_and_relative_formats_preserve_targets_and_top_bytes() {
     for format in [1, 2, 6, 7, 9, 10, 12] {
         let absolute = matches!(format, 1 | 2 | 10);

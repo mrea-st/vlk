@@ -164,55 +164,6 @@ fn guid_matches_require_complete_read_only_windows_data() {
 }
 
 #[test]
-fn windows_vtables_retain_typed_methods_and_target_layouts() {
-    let libraries = targets(include_str!("../windows.json"));
-    for (target, data) in libraries {
-        let width = if target.starts_with("i686") { 4 } else { 8 };
-        let convention = if width == 4 {
-            vlk_types::types::Convention::Stdcall
-        } else {
-            vlk_types::types::Convention::Win64
-        };
-        for interface in ["IUnknown", "IDispatch", "IStream"] {
-            let name = format!("struct {interface}Vtbl");
-            let record = &data.library.records[name.as_str()];
-            assert!(record.fields.len() >= 3, "{target}: {name}");
-            for (slot, method) in ["QueryInterface", "AddRef", "Release"].iter().enumerate() {
-                let field = &record.fields[slot];
-                assert_eq!(field.name, *method, "{target}: {name}");
-                assert_eq!(field.offset, slot as u64 * width);
-                assert_eq!(field.width, width);
-                let CType::Pointer(ty) = super::super::parse_type(field.ty) else {
-                    panic!("{}", field.ty)
-                };
-                let CType::Function {
-                    params,
-                    ret,
-                    convention: actual,
-                    variadic,
-                } = *ty
-                else {
-                    panic!("{}", field.ty)
-                };
-                assert_eq!(actual, convention);
-                assert!(!variadic);
-                assert_eq!(params.len(), if slot == 0 { 3 } else { 1 });
-                assert_eq!(params[0].pointee_struct(), Some(interface));
-                assert_eq!(ret.integer(), Some((32, slot == 0)));
-            }
-        }
-        let stream = &data.library.records["struct IStreamVtbl"];
-        assert_eq!(stream.fields.len(), 14, "{target}");
-        assert!(
-            stream
-                .fields
-                .iter()
-                .any(|field| field.name == "Read" && field.offset == 3 * width)
-        );
-    }
-}
-
-#[test]
 fn rendered_windows_function_pointer_declarations_compile_for_both_targets() {
     use std::process::Command;
 

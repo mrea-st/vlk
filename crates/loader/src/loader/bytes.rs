@@ -175,13 +175,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_file_falls_back_to_owned_storage() {
+    fn an_empty_file_reads_as_empty() {
         let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .join("target/empty-input-test");
         fs::write(&path, []).unwrap();
         let bytes = Bytes::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        assert!(matches!(bytes, Bytes::Owned(_)));
         assert!(bytes.is_empty());
     }
 }

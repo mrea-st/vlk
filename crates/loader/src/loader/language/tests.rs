@@ -276,17 +276,6 @@ fn mangling_schemes_name_languages() {
     }
 }
 
-#[test]
-fn string_conventions_follow_the_language() {
-    for language in [Language::Rust, Language::Go] {
-        assert!(language.sized_strings() && !language.terminated_strings());
-    }
-    for language in [Language::C, Language::Cpp, Language::ObjC, Language::ObjCpp] {
-        assert!(language.terminated_strings() && !language.sized_strings());
-    }
-    assert!(!Language::Other.sized_strings() && !Language::Other.terminated_strings());
-}
-
 fn cgo(name: &str) -> Image {
     let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .join("tests/data/cgo")

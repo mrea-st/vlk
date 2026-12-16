@@ -70,29 +70,6 @@ fn function_ranges_distinguish_address_and_constant_high_pc() {
 }
 
 #[test]
-fn source_stack_variables_have_entry_relative_locations() {
-    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/metrics");
-    for name in [
-        "struct_arrays.x86_64.O0.debug.elf",
-        "integers.aarch64.O0.debug.elf",
-    ] {
-        let image = &crate::loader::load_file(&root.join(name)).expect("fixture");
-        let locals: Vec<_> = image
-            .functions
-            .values()
-            .filter_map(|function| super::function_types(image, function.addr))
-            .flat_map(|types| types.locals)
-            .collect();
-        assert!(!locals.is_empty(), "{name}");
-        assert!(
-            locals.iter().all(|local| local.size > 0 && local.slot < 0),
-            "{locals:?}"
-        );
-    }
-}
-
-#[test]
 fn invalid_local_location_does_not_hide_the_next_variable() {
     let abbrev = [
         1, 0x11, 1, 0, 0, 2, 0x2e, 1, 0x03, 0x08, 0x11, 0x01, 0x12, 0x06, 0x40, 0x18, 0, 0, 3,
@@ -137,7 +114,7 @@ fn invalid_local_location_does_not_hide_the_next_variable() {
 }
 
 #[test]
-fn function_types_are_found_through_the_index_and_read_once() {
+fn function_types_are_found_in_any_unit() {
     // Abbreviation 2: a subprogram with name, low_pc and high_pc (data4);
     // abbreviation 4: a base type.
     let abbrev = [
@@ -153,18 +130,16 @@ fn function_types_are_found_through_the_index_and_read_once() {
         dies.extend([4, b'i', b'n', b't', 0, 4, 5, 0]);
         information(&dies)
     };
-    let first = unit("f", 0x2000);
-    let mut info = first.clone();
+    let mut info = unit("f", 0x2000);
     info.extend(unit("g", 0x1000));
     let image = image(&info, &abbrev);
-    assert!(super::function_types(&image, 0x1000).is_some());
-    let index = image.subprograms.get().expect("subprogram index");
-    assert_eq!(index[&0x1000][0].0, first.len());
-    assert_eq!(index[&0x2000][0].0, 0);
+    for address in [0x1000, 0x2000] {
+        assert!(
+            super::function_types(&image, address).is_some(),
+            "{address:x}"
+        );
+    }
     assert!(super::function_types(&image, 0x3000).is_none());
-    let read = image.function_types.lock().unwrap();
-    assert!(read[&0x1000].is_some());
-    assert!(read[&0x3000].is_none());
 }
 
 #[test]

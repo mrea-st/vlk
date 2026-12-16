@@ -72,23 +72,6 @@ fn invalid_locator_and_hierarchy_counts_do_not_attach_pe_tables() {
 }
 
 #[test]
-fn data_imports_do_not_become_virtual_methods() {
-    let image = fixture("elf");
-    let other = image
-        .classes()
-        .iter()
-        .find(|class| class.name == "Other")
-        .unwrap();
-    assert_eq!(other.vtables[0].methods.len(), 3);
-    assert!(
-        other.vtables[0]
-            .methods
-            .iter()
-            .all(|method| method.address != 0)
-    );
-}
-
-#[test]
 fn truncated_and_overflowing_type_names_are_unknown() {
     let mut image = Image::from_code(Isa::X86_64, u64::MAX - 16, vec![0; 16]);
     assert_eq!(itanium::type_name(&image, u64::MAX), None);

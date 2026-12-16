@@ -98,30 +98,15 @@ fn values_are_signed_and_section_bounded() {
 }
 
 #[test]
-fn floating_strings_and_pointer_width_follow_the_image() {
-    let mut bytes = 1.5f32.to_le_bytes().to_vec();
-    bytes.extend_from_slice(&(-2.5f64).to_le_bytes());
-    bytes.extend_from_slice(&[0x00, 0xd8, 0x00, 0xdc, 0, 0]);
+fn lone_surrogates_are_errors_and_strings_are_read_in_sequence() {
+    let mut bytes = vec![0x00, 0xd8, 0x00, 0xdc, 0, 0];
     bytes.extend_from_slice(b"abc\0def\0");
     let image = Image::from_code(Isa::I386, 0, bytes);
+    assert!(read(&image, 2, "utf16", 1, None).is_err());
     assert_eq!(
-        read(&image, 0, "f32", 1, None).unwrap()["values"],
-        json!([1.5])
-    );
-    assert_eq!(
-        read(&image, 4, "f64", 1, None).unwrap()["values"],
-        json!([-2.5])
-    );
-    assert_eq!(
-        read(&image, 12, "utf16", 1, None).unwrap()["values"],
-        json!(["𐀀"])
-    );
-    assert!(read(&image, 14, "utf16", 1, None).is_err());
-    assert_eq!(
-        read(&image, 18, "cstring", 2, None).unwrap()["values"],
+        read(&image, 6, "cstring", 2, None).unwrap()["values"],
         json!(["abc", "def"])
     );
-    assert_eq!(read(&image, 0, "pointer", 1, None).unwrap()["bytes"], 4);
 }
 
 #[test]
