@@ -822,7 +822,6 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
     let mut passed: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
     // The Go calls of unknown arguments, which may spill over any slot.
     let mut unknown: Vec<(usize, usize)> = Vec::new();
-    let mut definitions: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
     for (block, stmts) in ir.blocks.iter().enumerate() {
         let Some(mut frame) = frames[block] else {
             // A block of unknown frame may touch any slot.
@@ -866,30 +865,12 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
                             None => return,
                         }
                     }
-                    definitions
-                        .entry(dest.index)
-                        .or_default()
-                        .push((block, position));
-                }
-                Stmt::Machine { outputs, .. } => {
-                    for output in outputs {
-                        definitions
-                            .entry(output.index)
-                            .or_default()
-                            .push((block, position));
-                    }
                 }
                 Stmt::Call {
                     args, convention, ..
                 } => {
                     if go && args.is_none() {
                         unknown.push((block, position));
-                    }
-                    for written in vlk_ir::ir::visit::statement_writes(stmt) {
-                        definitions
-                            .entry(written)
-                            .or_default()
-                            .push((block, position));
                     }
                     let words = args
                         .iter()
@@ -906,6 +887,7 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
             }
         }
     }
+    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
     let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
     let dominates = |above: usize, block: usize| cfg.dominators().dominates(above, block);
     let cyclic = vlk_ir::ir::cfg::cyclic_blocks(ir);
@@ -945,9 +927,9 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
         // The variable holds one value from its definition on: given earlier
         // in the store's block, or in a block that runs once and comes
         // before it on every path.
-        let defined_before = match definitions.get(&variable).map(Vec::as_slice) {
-            Some([(block, at)]) if *block == store_block => *at < store_at,
-            Some([(block, _)]) => !cyclic.contains(block) && dominates(*block, store_block),
+        let defined_before = match definitions.of(variable) {
+            [(block, at)] if *block == store_block => *at < store_at,
+            [(block, _)] => !cyclic.contains(block) && dominates(*block, store_block),
             _ => false,
         };
         let read_after = uses
