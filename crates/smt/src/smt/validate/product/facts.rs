@@ -37,6 +37,25 @@ fn targets(stmt: &Stmt) -> Vec<u64> {
     }
 }
 
+/// The landing pads a call at `at` in the block from `start` to `end` may unwind to: those
+/// whose code ranges hold the call's address, or, where that is not known, meet the block.
+pub(super) fn unwinds(
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    (start, end): (u64, u64),
+    at: Option<u64>,
+) -> Vec<u64> {
+    landing_pads
+        .iter()
+        .filter(|(_, sites)| {
+            sites.iter().any(|&(from, to)| match at {
+                Some(at) => from <= at && at < to,
+                None => from < to && start < to && from < end,
+            })
+        })
+        .map(|(pad, _)| *pad)
+        .collect()
+}
+
 /// Whether control never goes on past the statement.
 fn ends(stmt: &Stmt) -> bool {
     matches!(
@@ -66,10 +85,11 @@ fn implicit_reads(stmt: &Stmt) -> Vec<u16> {
 /// is written to it. The frame escapes where such a value is stored, returned, or handed
 /// to a callee or a machine instruction; where a call reads such a register besides its
 /// arguments; where a declared call passes memory; and wherever control goes where the
-/// blocks do not say, or a statement is not modeled. A callee's own stack pointer is no
-/// escape: what a callee reaches from it is what the convention places there.
+/// blocks do not say, or a statement is not modeled. A call that may throw goes on to the
+/// landing pads it unwinds to as well. A callee's own stack pointer is no escape: what a
+/// callee reaches from it is what the convention places there.
 #[must_use]
-pub fn frame_private(blocks: &[Block], sp: u16) -> bool {
+pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], sp: u16) -> bool {
     let Some(first) = blocks.first() else {
         return true;
     };
@@ -127,6 +147,15 @@ pub fn frame_private(blocks: &[Block], sp: u16) -> bool {
                             held.remove(&register);
                         }
                     });
+                    if let Stmt::Call { at, .. } = stmt {
+                        let end = blocks.get(current + 1).map_or(u64::MAX, |next| next.start);
+                        for pad in unwinds(landing_pads, (blocks[current].start, end), *at) {
+                            let Some(&pad) = index.get(&pad) else {
+                                return false;
+                            };
+                            join(&mut entries, &mut pending, pad, &held);
+                        }
+                    }
                     escapes
                 }
                 Stmt::Brif { .. } | Stmt::Switch { .. } | Stmt::Br { .. } | Stmt::Trap { .. } => {

@@ -394,7 +394,7 @@ fn record(
         {
             let tag = state.tag.clone();
             let sp = vlk_arch::arch::stack_pointer(ir.isa);
-            let private_frame = product::private_frame(before, sp);
+            let private_frame = product::private_frame(before, &original.landing_pads, sp);
             let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
                 matches!(
                     stmt,
@@ -471,7 +471,7 @@ fn record(
                 unmodeled,
                 result_narrowed: after_meaning.returned < meaning.returned,
                 frame_disputed,
-                landing_pads: !original.landing_pads.is_empty() || !ir.landing_pads.is_empty(),
+                landing_pads: original.landing_pads.clone(),
                 narrow_stack: (vlk_arch::arch::pointer_bytes(original.isa) == 4).then_some(sp),
                 big_endian: original.big_endian,
                 stack_entries: (sp, stack_entries),

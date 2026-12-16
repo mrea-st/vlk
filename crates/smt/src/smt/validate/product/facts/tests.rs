@@ -73,7 +73,7 @@ fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
         call(Some(Vec::new())),
         ret(),
     ]);
-    assert!(frame_private(&blocks, SP));
+    assert!(frame_private(&blocks, &[], SP));
     // A register written again holds no frame address after.
     let blocks = one(vec![
         assign(7, frame(16)),
@@ -82,7 +82,7 @@ fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
         call(None),
         ret(),
     ]);
-    assert!(frame_private(&blocks, SP));
+    assert!(frame_private(&blocks, &[], SP));
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_frame_address_handed_on_escapes() {
             value: frame(8),
         }]),
     ] {
-        assert!(!frame_private(&blocks, SP), "{blocks:?}");
+        assert!(!frame_private(&blocks, &[], SP), "{blocks:?}");
     }
 }
 
@@ -135,10 +135,10 @@ fn a_frame_address_on_one_way_into_a_block_escapes_there() {
             stmts: vec![call(None), ret()],
         },
     ];
-    assert!(!frame_private(&blocks, SP));
+    assert!(!frame_private(&blocks, &[], SP));
     let mut written = blocks;
     written[0].stmts.insert(1, assign(7, Expr::Const(1)));
-    assert!(frame_private(&written, SP));
+    assert!(frame_private(&written, &[], SP));
 }
 
 #[test]
@@ -170,4 +170,27 @@ fn scratch_a_call_passes_by_is_found_from_the_convention() {
     );
     let blocks = one(vec![assign(18, float), call(Some(Vec::new())), ret()]);
     assert!(scratch_reads(&blocks).is_empty());
+}
+
+#[test]
+fn a_frame_address_a_landing_pad_hands_on_escapes() {
+    let mut throwing = call(Some(Vec::new()));
+    if let Stmt::Call { at, .. } = &mut throwing {
+        *at = Some(0x10);
+    }
+    let blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![assign(3, frame(8)), throwing, ret()],
+        },
+        Block {
+            start: 0x40,
+            stmts: vec![store(Expr::Const(0x1000), r(3)), ret()],
+        },
+    ];
+    // The pad is reached only by unwinding.
+    assert!(frame_private(&blocks, &[], SP));
+    let pads = [(0x40, vec![(0, 0x20)])];
+    assert!(!frame_private(&blocks, &pads, SP));
+    assert!(!frame_private(&blocks, &[(0x80, vec![(0, 0x20)])], SP));
 }

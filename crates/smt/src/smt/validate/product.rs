@@ -69,9 +69,9 @@ pub struct Application {
     /// Whether the passes' own analysis finds the frame private where
     /// [`private_frame`] does not.
     pub frame_disputed: bool,
-    /// Whether exceptions unwind into blocks of the function, which then
-    /// start in states no edge describes.
-    pub landing_pads: bool,
+    /// The blocks exceptions unwind into, each with the code ranges whose calls throw
+    /// them there.
+    pub landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     /// The stack pointer, on an architecture with 32-bit addresses.
     pub narrow_stack: Option<u16>,
     pub big_endian: bool,
@@ -332,8 +332,12 @@ pub fn check(application: &Application, rlimit: u64, bounded_rlimit: u64) -> Ver
 /// The stack pointer, when the function hands out no address of its frame, as
 /// [`facts::frame_private`] finds it apart from the passes' analyses.
 #[must_use]
-pub fn private_frame(blocks: &[Block], sp: u16) -> Option<u16> {
-    facts::frame_private(blocks, sp).then_some(sp)
+pub fn private_frame(
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    sp: u16,
+) -> Option<u16> {
+    facts::frame_private(blocks, landing_pads, sp).then_some(sp)
 }
 
 pub use facts::scratch_reads;
@@ -453,9 +457,6 @@ fn check_model(
     bounded_rlimit: u64,
     clauses: bool,
 ) -> Verdict {
-    if application.landing_pads {
-        return Verdict::Unchecked("exceptions unwind into the function");
-    }
     let (before, after) = (&application.before, &application.after);
     if before.len() != after.len()
         || before
@@ -625,8 +626,8 @@ impl Product {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let start = start(application, &candidates);
-        // The function starts in its first block; one no path from there
-        // reaches never runs, as the function has no landing pads and no
+        // The function starts in its first block; one no path from there, a way a
+        // call unwinds by included, reaches never runs, as the function has no
         // indirect branches.
         let mut reached = vec![false; before.len()];
         let mut work = vec![0];

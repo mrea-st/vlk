@@ -100,7 +100,7 @@ fn whole_verdict(
             unmodeled: None,
             result_narrowed: false,
             frame_disputed: false,
-            landing_pads: false,
+            landing_pads: Vec::new(),
             narrow_stack: None,
             big_endian,
             stack_entries: Default::default(),

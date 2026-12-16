@@ -78,7 +78,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         unmodeled: None,
         result_narrowed: false,
         frame_disputed: false,
-        landing_pads: false,
+        landing_pads: Vec::new(),
         narrow_stack: None,
         big_endian: false,
         stack_entries: Default::default(),
@@ -124,7 +124,7 @@ fn assuming(
             unmodeled: None,
             result_narrowed: false,
             frame_disputed: false,
-            landing_pads: false,
+            landing_pads: Vec::new(),
             narrow_stack: None,
             big_endian: false,
             stack_entries: Default::default(),
@@ -164,7 +164,7 @@ fn aligned(
             unmodeled: None,
             result_narrowed: false,
             frame_disputed: false,
-            landing_pads: false,
+            landing_pads: Vec::new(),
             narrow_stack: None,
             big_endian: false,
             stack_entries: Default::default(),
@@ -950,7 +950,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 unmodeled: None,
                 result_narrowed: false,
                 frame_disputed: false,
-                landing_pads: false,
+                landing_pads: Vec::new(),
                 narrow_stack: None,
                 big_endian: false,
                 stack_entries: Default::default(),
@@ -1000,7 +1000,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 unmodeled: None,
                 result_narrowed: false,
                 frame_disputed: false,
-                landing_pads: false,
+                landing_pads: Vec::new(),
                 narrow_stack: narrow.then_some(13),
                 big_endian: false,
                 stack_entries: Default::default(),
@@ -1723,7 +1723,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             unmodeled: None,
             result_narrowed: false,
             frame_disputed: false,
-            landing_pads: false,
+            landing_pads: Vec::new(),
             narrow_stack: None,
             big_endian: false,
             stack_entries: Default::default(),
@@ -2155,10 +2155,10 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
         )),
     );
     assert!(not_proved(&limited(&refuted, Some(2))));
-    let mut unwinding = renamed(1);
-    unwinding.landing_pads = true;
+    let mut unmodeled = renamed(1);
+    unmodeled.unmodeled = Some("the pass changed where exceptions unwind to");
     assert!(matches!(
-        limited(&unwinding, Some(0)),
+        limited(&unmodeled, Some(0)),
         Verdict::Unchecked(_)
     ));
 }
@@ -4655,7 +4655,7 @@ fn a_frame_reached_only_through_its_bases_stays_apart_from_callees() {
         };
         check(
             &Application {
-                private_frame: private_frame(&before, 4),
+                private_frame: private_frame(&before, &[], 4),
                 frames: Some(frames),
                 ..followed(before, after)
             },
@@ -5810,4 +5810,49 @@ fn an_unmodeled_operation_in_a_store_or_branch_is_one_function_on_both_sides() {
     // Applied to another value, it may give another result.
     let other = function(r(2), r(4));
     assert!(not_proved(&verdict(before, other)));
+}
+
+#[test]
+fn a_call_that_throws_goes_on_in_its_landing_pad() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let throwing = |saved: u16, value: u64, pad: Expr| {
+        let mut call = call();
+        if let Stmt::Call { at, .. } = &mut call {
+            *at = Some(0x10);
+        }
+        vec![
+            block(
+                0,
+                vec![assign(saved, Expr::Const(value)), call, ret(Expr::Const(0))],
+            ),
+            block(0x40, vec![ret(pad)]),
+        ]
+    };
+    let unwinding = |before, after| {
+        let mut application = application(before, after);
+        application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    // A register the callee preserves holds in the landing pad what it held at the call.
+    let before = throwing(3, 5, r(3));
+    assert_eq!(
+        unwinding(before.clone(), throwing(12, 5, r(12))),
+        Verdict::Proved
+    );
+    assert!(not_proved(&unwinding(before, throwing(3, 6, r(3)))));
+    // The exception is the one the unwinder hands both sides.
+    let exception = r(vlk_ir::ir::EXCEPTION);
+    assert_eq!(
+        unwinding(throwing(3, 5, exception.clone()), throwing(3, 5, exception)),
+        Verdict::Proved
+    );
+    // A pad outside the blocks leaves the application unchecked.
+    let mut outside = application(throwing(3, 5, r(3)), throwing(3, 5, r(3)));
+    outside.landing_pads = vec![(0x80, vec![(0, 0x20)])];
+    assert!(matches!(
+        check(&outside, 50_000_000, 1_000_000_000),
+        Verdict::Unchecked(_)
+    ));
 }

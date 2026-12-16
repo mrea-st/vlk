@@ -226,6 +226,13 @@ a time, the application is checked as a whole:
   convention's argument registers, when they all travel in registers one each: each named argument
   is compared with the register the other call reads it from, and every other register either call
   reads is compared as it is.
+- A call in a code range a landing pad covers may throw there instead of returning, on both sides
+  alike. The landing pad then starts with no output of the call written, every register the call
+  changes, the exception and its selector holding the same unknown values on both sides, the
+  registers the callee preserves and the stack pointer as they were at the call, and memory as the
+  call leaves it. A call whose address is not known may throw to every landing pad whose ranges
+  meet its block, and one that would unwind outside the blocks leaves the application unchecked.
+  Whether the function hands out a frame address follows the ways calls unwind too.
 - Both sides enter each block with one memory and go on with one: past a pair of stores, the
   original's store alone. The pair's obligations, that the addresses and the stored bytes are
   equal, make that the rewritten side's memory as well. Each obligation is checked given the ones
@@ -465,9 +472,9 @@ the caller's frame.
 ### What is not checked, and the results
 
 The run counts unchecked applications by reason: applications that add, remove or reorder blocks,
-or that add, remove or change the kind of statements other than assignments; functions that
-exceptions unwind into; branches on flags, indirect branches and unsupported statements; and an
-operation without an SMT model in a statement other than an assignment.
+or that add, remove or change the kind of statements other than assignments; calls that unwind
+outside the blocks; branches on flags, indirect branches and unsupported statements; and an
+undefined value in a statement other than an assignment.
 
 The test fails when an application is not proved. The IR before and after each such application is
 saved under `target/validate/` as soon as it is checked. Each run also writes where the solver time

@@ -170,7 +170,7 @@ fn dead(
     sp: u16,
     removed: &[(usize, usize)],
 ) -> Result<(), &'static str> {
-    if application.landing_pads {
+    if !application.landing_pads.is_empty() {
         return Err("a store was removed from a function with landing pads");
     }
     let blocks = &application.before;

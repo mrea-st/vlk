@@ -723,6 +723,23 @@ pub(super) fn run(
                     .iter()
                     .map(|output| output.register)
                     .collect();
+                // A call that throws leaves no outputs: the landing pads it unwinds to
+                // start with what it changed, the exception and its selector, and the
+                // stack pointer as it was at the call.
+                let Stmt::Call { at: call_at, .. } = old_stmt else {
+                    unreachable!("a call");
+                };
+                let end = application
+                    .before
+                    .get(index + 1)
+                    .map_or(u64::MAX, |next| next.start);
+                let pads = super::facts::unwinds(
+                    &application.landing_pads,
+                    (application.before[index].start, end),
+                    *call_at,
+                );
+                let unwound =
+                    (!pads.is_empty()).then(|| [before.registers.clone(), after.registers.clone()]);
                 for (side, stmt) in [(&mut before, old_stmt), (&mut after, new_stmt)] {
                     let outputs: Vec<(RegRef, String)> = stmt
                         .call_outputs()
@@ -803,6 +820,43 @@ pub(super) fn run(
                 }
                 before.memory.clone_from(&memory);
                 after.memory = memory;
+                if let Some([old_registers, new_registers]) = unwound {
+                    let thrown = [vlk_ir::ir::EXCEPTION, vlk_ir::ir::SELECTOR]
+                        .map(|register| (register, script.havoc(BITS)));
+                    let mut unwinding = [before.clone(), after.clone()];
+                    for ((side, registers), stmt) in unwinding
+                        .iter_mut()
+                        .zip([old_registers, new_registers])
+                        .zip([old_stmt, new_stmt])
+                    {
+                        side.registers = registers;
+                        for (&register, term) in
+                            fresh.iter().chain(thrown.iter().map(|(r, t)| (r, t)))
+                        {
+                            if register != *sp {
+                                side.registers.insert(register, term.clone());
+                            }
+                        }
+                        side.follow_frame(stmt, *sp);
+                    }
+                    let [mut old_side, mut new_side] = unwinding;
+                    for (&register, _) in fresh.iter().chain(thrown.iter().map(|(r, t)| (r, t))) {
+                        if masked.contains(&register) {
+                            poison::set(&mut old_side, &mut new_side, register, &constant(0));
+                        }
+                    }
+                    let throws = script.havoc("Bool");
+                    for pad in pads {
+                        let taken = script.define("Bool", format!("(and {path} {throws})"));
+                        edges.push((
+                            target(pad).map_err(|_| "exceptions unwind outside the blocks")?,
+                            taken,
+                            old_side.clone(),
+                            new_side.clone(),
+                        ));
+                    }
+                    path = script.define("Bool", format!("(and {path} (not {throws}))"));
+                }
             }
             (
                 Stmt::Machine {
