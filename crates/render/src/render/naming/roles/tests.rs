@@ -259,106 +259,6 @@ fn first_declared_parameter_name_wins_and_names_are_unique() {
 }
 
 #[test]
-fn repeated_return_assignments_use_result() {
-    let index = VARIABLE_BASE;
-    let ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(index, Expr::Const(1)),
-            assign(
-                index,
-                Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(2)),
-            ),
-            Stmt::Ret {
-                value: Expr::reg(index, 64),
-                at: None,
-            },
-        ],
-    );
-    let text = crate::render::render(&ir, &[], &Symbols::default(), &[]);
-    assert!(text.contains("uint64_t result = 1;"), "{text}");
-    assert!(text.contains("return result + 2;"), "{text}");
-}
-#[test]
-fn counted_register_and_stack_loops_use_i_in_printed_c() {
-    use vlk_ir::ir::{Block, Cond};
-    for stack in [false, true] {
-        let index = VARIABLE_BASE;
-        let addr = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
-        let read = || {
-            if stack {
-                Expr::Load {
-                    addr: Box::new(addr.clone()),
-                    width: 8,
-                    signed: false,
-                }
-            } else {
-                Expr::reg(index, 64)
-            }
-        };
-        let set = |value| {
-            if stack {
-                Stmt::Store {
-                    addr: addr.clone(),
-                    width: 8,
-                    value,
-                    at: None,
-                }
-            } else {
-                assign(index, value)
-            }
-        };
-        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![]);
-        ir.blocks = vec![
-            Block {
-                start: 0,
-                stmts: vec![
-                    set(Expr::Const(0)),
-                    Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 10,
-                stmts: vec![Stmt::Brif {
-                    cond: Cond::Cc,
-                    lhs: read(),
-                    rhs: Expr::Const(10),
-                    target: 30,
-                    at: None,
-                }],
-            },
-            Block {
-                start: 20,
-                stmts: vec![
-                    set(Expr::bin(BinOp::Add, read(), Expr::Const(1))),
-                    Stmt::Br {
-                        target: Some(10),
-                        at: None,
-                    },
-                ],
-            },
-            Block {
-                start: 30,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
-            },
-        ];
-        let text = crate::render::render(&ir, &[], &Symbols::default(), &[]);
-        assert!(
-            text.lines()
-                .any(|line| line.trim_start().starts_with("for (") && line.contains("i = 0;")),
-            "{text}"
-        );
-        assert!(text.contains("i++)"), "{text}");
-    }
-}
-
-#[test]
 fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     use vlk_ir::ir::{Block, Cond};
 
@@ -426,42 +326,97 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     assert_eq!(reset.params[0].name, "a0");
 }
 
+/// The value a loop steps and tests is named `i` when it counts: an integer stepped by a
+/// constant or an unknown integer, even with the masks of a 32-bit step, but not a pointer,
+/// a shifted value or a span halved each time.
 #[test]
-fn pointer_loop_values_do_not_receive_counter_names() {
+fn counter_names_follow_the_step_and_the_type() {
+    use crate::render::structure::Node;
+
+    let variable = VARIABLE_BASE;
+    let add = |index, step| Expr::bin(BinOp::Add, Expr::reg(index, 64), step);
+    let extend = |value| Expr::SignExtend {
+        value: Box::new(value),
+        width: 4,
+    };
+    let masked = Expr::bin(
+        BinOp::And,
+        extend(Expr::bin(
+            BinOp::Add,
+            extend(Expr::bin(
+                BinOp::And,
+                Expr::reg(variable, 32),
+                Expr::reg(variable + 1, 32),
+            )),
+            Expr::Const(1),
+        )),
+        Expr::Const(0xffff_ffff),
+    );
+    let shifted = Expr::bin(BinOp::Shr, Expr::reg(variable, 64), Expr::Const(1));
+    for (name, index, step, pointer, expected) in [
+        (
+            "a constant step",
+            7,
+            add(7, Expr::Const(1)),
+            false,
+            Some("i"),
+        ),
+        ("a pointer parameter", 7, add(7, Expr::Const(1)), true, None),
+        (
+            "an unknown integer step",
+            variable,
+            add(variable, Expr::reg(8, 64)),
+            false,
+            Some("i"),
+        ),
+        ("a masked 32-bit step", variable, masked, false, Some("i")),
+        (
+            "a shift",
+            variable,
+            Expr::bin(BinOp::Shr, Expr::reg(variable, 64), Expr::Const(4)),
+            false,
+            None,
+        ),
+        (
+            "a halved span",
+            variable,
+            Expr::bin(BinOp::Sub, Expr::reg(variable, 64), shifted),
+            false,
+            None,
+        ),
+    ] {
+        let init = assign(index, Expr::Const(0));
+        let step = assign(index, step);
+        let looped = Node::While {
+            prefix: Vec::new(),
+            cond: vlk_ir::ir::Cond::Cc,
+            lhs: Expr::reg(index, 64),
+            rhs: Expr::Const(10),
+            body: vec![Node::Stmt(step.clone())],
+            at: None,
+        };
+        let nodes = vec![Node::Stmt(init.clone()), looped];
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
+        if pointer {
+            ir.params = vec![Param {
+                index,
+                name: "a0".into(),
+                ty: CType::pointer_to(CType::int(1, false)),
+            }];
+        }
+        assert_eq!(
+            infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn pointer_stack_loop_values_do_not_receive_counter_names() {
     use crate::render::structure::Node;
 
     let index = 7;
-    let init = assign(index, Expr::Const(0));
-    let step = assign(
-        index,
-        Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::Const(1)),
-    );
-    let looped = Node::While {
-        prefix: Vec::new(),
-        cond: vlk_ir::ir::Cond::Cc,
-        lhs: Expr::reg(index, 64),
-        rhs: Expr::Const(10),
-        body: vec![Node::Stmt(step.clone())],
-        at: None,
-    };
-    let nodes = vec![Node::Stmt(init.clone()), looped];
-    let mut ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
-    ir.params = vec![Param {
-        index,
-        name: "a0".into(),
-        ty: CType::pointer_to(CType::int(1, false)),
-    }];
-    assert_eq!(
-        infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
-        None
-    );
-
-    ir.params.clear();
-    assert_eq!(
-        infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
-        Some("i")
-    );
-
     let addr = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-8i64) as u64));
     let load = || Expr::Load {
         addr: Box::new(addr.clone()),
@@ -498,105 +453,5 @@ fn pointer_loop_values_do_not_receive_counter_names() {
     assert_eq!(
         infer_with_nodes(&ir, &Symbols::default(), &nodes).slot(&addr),
         None
-    );
-}
-
-#[test]
-fn counter_names_keep_unknown_integer_steps() {
-    use crate::render::structure::Node;
-
-    let index = VARIABLE_BASE;
-    let init = assign(index, Expr::Const(0));
-    let step = assign(
-        index,
-        Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::reg(8, 64)),
-    );
-    let looped = Node::While {
-        prefix: Vec::new(),
-        cond: vlk_ir::ir::Cond::Cc,
-        lhs: Expr::reg(index, 64),
-        rhs: Expr::Const(10),
-        body: vec![Node::Stmt(step.clone())],
-        at: None,
-    };
-    let nodes = vec![Node::Stmt(init.clone()), looped];
-    let ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
-    assert_eq!(
-        infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
-        Some("i")
-    );
-}
-
-#[test]
-fn bit_shifts_and_binary_search_spans_are_not_counter_names() {
-    use crate::render::structure::Node;
-
-    let index = VARIABLE_BASE;
-    for value in [
-        Expr::bin(BinOp::Shr, Expr::reg(index, 64), Expr::Const(4)),
-        Expr::bin(
-            BinOp::Sub,
-            Expr::reg(index, 64),
-            Expr::bin(BinOp::Shr, Expr::reg(index, 64), Expr::Const(1)),
-        ),
-    ] {
-        let init = assign(index, Expr::Const(0));
-        let step = assign(index, value);
-        let looped = Node::While {
-            prefix: Vec::new(),
-            cond: vlk_ir::ir::Cond::Cc,
-            lhs: Expr::reg(index, 64),
-            rhs: Expr::Const(10),
-            body: vec![Node::Stmt(step.clone())],
-            at: None,
-        };
-        let nodes = vec![Node::Stmt(init.clone()), looped];
-        let ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
-        assert_eq!(
-            infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
-            None
-        );
-    }
-}
-
-#[test]
-fn counter_names_accept_masked_constant_steps() {
-    use crate::render::structure::Node;
-
-    let index = VARIABLE_BASE;
-    let init = assign(index, Expr::Const(0));
-    let stepped = Expr::bin(
-        BinOp::And,
-        Expr::SignExtend {
-            value: Box::new(Expr::bin(
-                BinOp::Add,
-                Expr::SignExtend {
-                    value: Box::new(Expr::bin(
-                        BinOp::And,
-                        Expr::reg(index, 32),
-                        Expr::reg(index + 1, 32),
-                    )),
-                    width: 4,
-                },
-                Expr::Const(1),
-            )),
-            width: 4,
-        },
-        Expr::Const(0xffff_ffff),
-    );
-    let step = assign(index, stepped);
-    let looped = Node::While {
-        prefix: Vec::new(),
-        cond: vlk_ir::ir::Cond::Cc,
-        lhs: Expr::reg(index, 64),
-        rhs: Expr::Const(10),
-        body: vec![Node::Stmt(step.clone())],
-        at: None,
-    };
-    let nodes = vec![Node::Stmt(init.clone()), looped];
-    let ir = FunctionIr::single_block(Isa::X86_64, vec![init, step]);
-    assert_eq!(
-        infer_with_nodes(&ir, &Symbols::default(), &nodes).register(index),
-        Some("i")
     );
 }

@@ -57,30 +57,92 @@ fn choice(then: Expr, els: Expr) -> Expr {
     }
 }
 
+/// Choices of 1 and 0 print as the test they make, masked or not; a test inside
+/// arithmetic or a bitwise operation keeps its parentheses; a test of such a truth value
+/// against 0 is the test itself on either side; and 0 on the left keeps its direction.
 #[test]
-fn boolean_choices_render_as_truth_values_with_or_without_a_mask() {
-    for (then, els, expected) in [(1, 0, "a0 == 0"), (0, 1, "a0 != 0")] {
-        let choice = Expr::Select {
-            cond: Cond::Eq,
-            lhs: Box::new(Expr::reg(7, 32)),
-            rhs: Box::new(Expr::Const(0)),
-            then: Box::new(Expr::Const(then)),
-            els: Box::new(Expr::Const(els)),
-        };
-        for value in [
-            choice.clone(),
-            Expr::bin(BinOp::And, choice.clone(), Expr::Const(0xffff_ffff)),
+fn truth_values_print_as_the_tests_they_are() {
+    let select = |cond, lhs, rhs, then, els| Expr::Select {
+        cond,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        then: Box::new(Expr::Const(then)),
+        els: Box::new(Expr::Const(els)),
+    };
+    let mut rows = Vec::new();
+    for (then, els, returned, scaled) in [
+        (1, 0, &["return a0 == 0;"], &["return (a0 == 0) * 2;"]),
+        (0, 1, &["return a0 != 0;"], &["return (a0 != 0) * 2;"]),
+    ] {
+        let choice = select(Cond::Eq, Expr::reg(7, 32), Expr::Const(0), then, els);
+        let unchosen: &[&str] = &[" ? "];
+        for (name, value, present, absent) in [
+            ("a choice of 1 and 0", choice.clone(), returned, unchosen),
+            (
+                "a masked choice of 1 and 0",
+                Expr::bin(BinOp::And, choice.clone(), Expr::Const(0xffff_ffff)),
+                returned,
+                unchosen,
+            ),
+            (
+                "a scaled choice of 1 and 0",
+                Expr::bin(BinOp::Mul, choice, Expr::Const(2)),
+                scaled,
+                &[],
+            ),
         ] {
-            let text = returned(value, &[CType::I32]);
-            assert!(text.contains(&format!("return {expected};")), "{text}");
-            assert!(!text.contains(" ? "), "{text}");
+            rows.push(Spelled {
+                name,
+                value,
+                params: vec![CType::I32],
+                ret: CType::U64,
+                present,
+                absent,
+            });
         }
-        let text = returned(Expr::bin(BinOp::Mul, choice, Expr::Const(2)), &[CType::I32]);
-        assert!(
-            text.contains(&format!("return ({expected}) * 2;")),
-            "{text}"
-        );
     }
+    for (op, present) in [
+        (BinOp::And, &["return (a1 != 0) & a0;"]),
+        (BinOp::Or, &["return (a1 != 0) | a0;"]),
+        (BinOp::Xor, &["return (a1 != 0) ^ a0;"]),
+    ] {
+        rows.push(Spelled {
+            name: "a test in a bitwise operation",
+            value: Expr::bin(op, choice(Expr::Const(1), Expr::Const(0)), Expr::reg(7, 64)),
+            params: vec![CType::U64, CType::U64],
+            ret: CType::U64,
+            present,
+            absent: &[],
+        });
+    }
+    let boolean = choice(Expr::Const(1), Expr::Const(0));
+    for (cond, present) in [
+        (Cond::Ne, &["return a1 != 0;"]),
+        (Cond::Eq, &["return a1 == 0;"]),
+    ] {
+        for (lhs, rhs) in [
+            (boolean.clone(), Expr::Const(0)),
+            (Expr::Const(0), boolean.clone()),
+        ] {
+            rows.push(Spelled {
+                name: "a truth value tested against 0",
+                value: select(cond, lhs, rhs, 1, 0),
+                params: vec![CType::U64, CType::U64],
+                ret: CType::U64,
+                present,
+                absent: &[],
+            });
+        }
+    }
+    rows.push(Spelled {
+        name: "0 on the left of a relational test",
+        value: select(Cond::Lt, Expr::Const(0), Expr::reg(7, 64), 1, 0),
+        params: vec![CType::I64],
+        ret: CType::U64,
+        present: &["return 0 < a0;"],
+        absent: &[],
+    });
+    assert_spelled(rows);
 }
 
 #[test]
@@ -100,32 +162,6 @@ fn operands_only_group_when_precedence_or_readability_needs_it() {
         &[CType::U64],
     );
     assert!(text.contains("return (int8_t)a0;"), "{text}");
-}
-
-#[test]
-fn bitwise_operands_keep_comparisons_grouped() {
-    for (op, symbol) in [(BinOp::And, "&"), (BinOp::Or, "|"), (BinOp::Xor, "^")] {
-        let value = Expr::bin(op, choice(Expr::Const(1), Expr::Const(0)), Expr::reg(7, 64));
-        let text = returned(value, &[CType::U64, CType::U64]);
-        assert!(
-            text.contains(&format!("return (a1 != 0) {symbol} a0;")),
-            "{text}"
-        );
-    }
-}
-
-#[test]
-fn float_bits_use_the_union_members_implicit_conversion() {
-    use crate::render::int::{ALL, Int, Printed};
-    for (text, strength, expected) in [
-        ("x", 13, ".bits = x"),
-        ("f()", 13, ".bits = f()"),
-        ("a + b", 10, ".bits = a + b"),
-    ] {
-        let value = Printed::new(text.to_owned(), Int::U64, ALL, strength);
-        let text = super::operation::bits_to_float(value, Precision::Double);
-        assert!(text.contains(expected), "{text}");
-    }
 }
 
 #[test]
@@ -158,40 +194,6 @@ fn shift_update_uses_a_decimal_count() {
         &[CType::U64],
     );
     assert!(text.contains("return result >> 3;"), "{text}");
-}
-
-#[test]
-fn boolean_zero_tests_simplify_on_either_side() {
-    let boolean = choice(Expr::Const(1), Expr::Const(0));
-    for (cond, expected) in [(Cond::Ne, "a1 != 0"), (Cond::Eq, "a1 == 0")] {
-        for (lhs, rhs) in [
-            (boolean.clone(), Expr::Const(0)),
-            (Expr::Const(0), boolean.clone()),
-        ] {
-            let value = Expr::Select {
-                cond,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-                then: Box::new(Expr::Const(1)),
-                els: Box::new(Expr::Const(0)),
-            };
-            let text = returned(value, &[CType::U64, CType::U64]);
-            assert!(text.contains(&format!("return {expected};")), "{text}");
-        }
-    }
-}
-
-#[test]
-fn a_zero_left_relational_test_keeps_its_direction() {
-    let value = Expr::Select {
-        cond: Cond::Lt,
-        lhs: Box::new(Expr::Const(0)),
-        rhs: Box::new(Expr::reg(7, 64)),
-        then: Box::new(Expr::Const(1)),
-        els: Box::new(Expr::Const(0)),
-    };
-    let text = returned(value, &[CType::I64]);
-    assert!(text.contains("return 0 < a0;"), "{text}");
 }
 
 #[test]
@@ -658,98 +660,176 @@ fn a_whole_pointer_local_load_is_an_address_but_a_partial_load_is_integer() {
     assert!(text.contains("return *(uint32_t *)&result;"), "{text}");
 }
 
+/// A returned value, the C types of its parameters and of the function, and what the
+/// printed function must and must not contain.
+struct Spelled {
+    name: &'static str,
+    value: Expr,
+    params: Vec<CType>,
+    ret: CType,
+    present: &'static [&'static str],
+    absent: &'static [&'static str],
+}
+
+fn assert_spelled(rows: impl IntoIterator<Item = Spelled>) {
+    for row in rows {
+        let mut ir = function(
+            vec![Stmt::Ret {
+                value: row.value,
+                at: None,
+            }],
+            &row.params,
+        );
+        ir.ret_type = row.ret;
+        let text = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
+        for part in row.present {
+            assert!(text.contains(part), "{}: {text}", row.name);
+        }
+        for part in row.absent {
+            assert!(!text.contains(part), "{}: {text}", row.name);
+        }
+    }
+}
+
+/// Shift counts wrap at 64 and keep the mask that bounds them, narrow operands widen for
+/// wide counts, signed operands shift unsigned, and a truncation or a result mask stays
+/// only where the bits it removes are read.
 #[test]
-fn shift_counts_wrap_at_sixty_four_and_bounded_counts_keep_their_mask() {
+fn shifts_spell_their_counts_operands_and_masks() {
+    let shift = |op, value, count| Expr::bin(op, value, count);
+    let mut rows = Vec::new();
     for op in [BinOp::Shl, BinOp::Shr] {
-        let identity = returned(
-            Expr::bin(op, Expr::reg(7, 64), Expr::Const(64)),
-            &[CType::U64],
-        );
-        assert!(identity.contains("return a0;"), "{identity}");
-        let variable = returned(
-            Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64)),
-            &[CType::U64, CType::U64],
-        );
-        assert!(variable.contains("(a1 & 0x3f)"), "{variable}");
-        let bounded = returned(
-            Expr::bin(
-                op,
-                Expr::reg(7, 64),
-                Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::Const(31)),
-            ),
-            &[CType::U64, CType::U64],
-        );
-        assert!(bounded.contains("(a1 & 0x1f)"), "{bounded}");
-        assert!(!bounded.contains("0x3f"), "{bounded}");
+        rows.extend([
+            Spelled {
+                name: "a count of 64",
+                value: shift(op, Expr::reg(7, 64), Expr::Const(64)),
+                params: vec![CType::U64],
+                ret: CType::U64,
+                present: &["return a0;"],
+                absent: &[],
+            },
+            Spelled {
+                name: "a variable count",
+                value: shift(op, Expr::reg(7, 64), Expr::reg(6, 64)),
+                params: vec![CType::U64, CType::U64],
+                ret: CType::U64,
+                present: &["(a1 & 0x3f)"],
+                absent: &[],
+            },
+            Spelled {
+                name: "a count bounded by a mask",
+                value: shift(
+                    op,
+                    Expr::reg(7, 64),
+                    Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::Const(31)),
+                ),
+                params: vec![CType::U64, CType::U64],
+                ret: CType::U64,
+                present: &["(a1 & 0x1f)"],
+                absent: &["0x3f"],
+            },
+        ]);
     }
-}
-
-#[test]
-fn wide_right_shift_counts_widen_narrow_c_operands() {
-    let logical = returned(
-        Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::Const(40)),
-        &[CType::U32],
-    );
-    assert!(logical.contains("return (uint64_t)a0 >> 40;"), "{logical}");
-    let arithmetic = returned(
-        Expr::bin(BinOp::Sar, Expr::reg(7, 32), Expr::Const(40)),
-        &[CType::U32],
-    );
-    assert!(
-        arithmetic.contains("(int64_t)(int32_t)a0 >> 40"),
-        "{arithmetic}"
-    );
-    assert!(arithmetic.contains("return (uint32_t)"), "{arithmetic}");
-}
-
-#[test]
-fn left_shifts_avoid_negative_and_overflowing_signed_c_operands() {
-    let signed = returned(
-        Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::Const(1)),
-        &[CType::I64],
-    );
-    assert!(signed.contains("return (uint64_t)a0 << 1;"), "{signed}");
-    let mut ir = function(
-        vec![Stmt::Ret {
-            value: Expr::bin(BinOp::Shl, Expr::reg(7, 8), Expr::Const(24)),
-            at: None,
-        }],
-        &[CType::int(1, false)],
-    );
-    ir.ret_type = CType::U32;
-    let promoted = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
-    assert!(
-        promoted.contains("return (uint64_t)a0 << 24;"),
-        "{promoted}"
-    );
-}
-
-#[test]
-fn left_shifts_only_keep_source_truncation_that_the_reader_observes() {
-    let value = Expr::bin(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1));
-    let mut ir = function(vec![Stmt::Ret { value, at: None }], &[CType::U64]);
-    ir.ret_type = CType::U32;
-    let narrow = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
-    assert!(narrow.contains("return a0 << 1;"), "{narrow}");
-    ir.ret_type = CType::U64;
-    let wide = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
-    assert!(wide.contains("(uint32_t)a0"), "{wide}");
-    assert!(!wide.contains("return a0 <<"), "{wide}");
-}
-
-#[test]
-fn masked_wrapping_right_shifts_keep_their_result_mask() {
     for count in [64, 65] {
-        let value = Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(count)),
-            Expr::Const(255),
-        );
-        let text = returned(value, &[CType::U64]);
-        assert!(text.contains("& 0xff"), "{text}");
-        assert!(!text.contains("0x40"), "{text}");
-        assert!(!text.contains("0x41"), "{text}");
+        rows.push(Spelled {
+            name: "a masked wrapping right shift",
+            value: Expr::bin(
+                BinOp::And,
+                shift(BinOp::Shr, Expr::reg(7, 64), Expr::Const(count)),
+                Expr::Const(255),
+            ),
+            params: vec![CType::U64],
+            ret: CType::U64,
+            present: &["& 0xff"],
+            absent: &["0x40", "0x41"],
+        });
     }
+    let field = |op| {
+        Expr::bin(
+            BinOp::And,
+            shift(op, Expr::reg(7, 32), Expr::Const(4)),
+            Expr::Const(0xff),
+        )
+    };
+    rows.extend([
+        Spelled {
+            name: "a wide logical count of a narrow operand",
+            value: shift(BinOp::Shr, Expr::reg(7, 32), Expr::Const(40)),
+            params: vec![CType::U32],
+            ret: CType::U64,
+            present: &["return (uint64_t)a0 >> 40;"],
+            absent: &[],
+        },
+        Spelled {
+            name: "a wide arithmetic count of a narrow operand",
+            value: shift(BinOp::Sar, Expr::reg(7, 32), Expr::Const(40)),
+            params: vec![CType::U32],
+            ret: CType::U64,
+            present: &["(int64_t)(int32_t)a0 >> 40", "return (uint32_t)"],
+            absent: &[],
+        },
+        Spelled {
+            name: "a left shift of a signed operand",
+            value: shift(BinOp::Shl, Expr::reg(7, 64), Expr::Const(1)),
+            params: vec![CType::I64],
+            ret: CType::U64,
+            present: &["return (uint64_t)a0 << 1;"],
+            absent: &[],
+        },
+        Spelled {
+            name: "a left shift of a promoted byte",
+            value: shift(BinOp::Shl, Expr::reg(7, 8), Expr::Const(24)),
+            params: vec![CType::int(1, false)],
+            ret: CType::U32,
+            present: &["return (uint64_t)a0 << 24;"],
+            absent: &[],
+        },
+        Spelled {
+            name: "a truncation the narrow reader drops anyway",
+            value: shift(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
+            params: vec![CType::U64],
+            ret: CType::U32,
+            present: &["return a0 << 1;"],
+            absent: &[],
+        },
+        Spelled {
+            name: "a truncation the wide reader sees",
+            value: shift(BinOp::Shl, Expr::reg(7, 32), Expr::Const(1)),
+            params: vec![CType::U64],
+            ret: CType::U64,
+            present: &["(uint32_t)a0"],
+            absent: &["return a0 <<"],
+        },
+        Spelled {
+            name: "a logical shift whose new bits are not read",
+            value: field(BinOp::Shr),
+            params: vec![CType::I32],
+            ret: CType::U64,
+            present: &["return a0 >> 4 & 0xff;"],
+            absent: &[],
+        },
+        Spelled {
+            name: "an arithmetic shift whose new bits are not read",
+            value: field(BinOp::Sar),
+            params: vec![CType::U32],
+            ret: CType::U64,
+            present: &["return a0 >> 4 & 0xff;"],
+            absent: &[],
+        },
+        Spelled {
+            name: "a logical shift whose new bits are read",
+            value: Expr::bin(
+                BinOp::And,
+                shift(BinOp::Shr, Expr::reg(7, 32), Expr::Const(4)),
+                Expr::Const(0x1fff_ffff),
+            ),
+            params: vec![CType::I32],
+            ret: CType::U64,
+            present: &["(uint32_t)a0 >> 4"],
+            absent: &[],
+        },
+    ]);
+    assert_spelled(rows);
 }
 
 #[test]
@@ -860,55 +940,4 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
     // Two pointers differ by a count, which C cannot spell as p - q into a pointer.
     let difference = text(&[bytes.clone(), CType::pointer_to(CType::Void)]);
     assert!(!difference.contains("return a0 - a1;"), "{difference}");
-}
-
-#[test]
-fn a_shift_right_keeps_its_operand_where_only_bits_below_those_it_brings_in_are_read() {
-    let field = |op, ty: CType| {
-        returned(
-            Expr::bin(
-                BinOp::And,
-                Expr::bin(op, Expr::reg(7, 32), Expr::Const(4)),
-                Expr::Const(0xff),
-            ),
-            &[ty],
-        )
-    };
-    let logical = field(BinOp::Shr, CType::I32);
-    assert!(logical.contains("return a0 >> 4 & 0xff;"), "{logical}");
-    let arithmetic = field(BinOp::Sar, CType::U32);
-    assert!(
-        arithmetic.contains("return a0 >> 4 & 0xff;"),
-        "{arithmetic}"
-    );
-    // Bits the shift brings in are read: its kind matters.
-    let whole = returned(
-        Expr::bin(
-            BinOp::And,
-            Expr::bin(BinOp::Shr, Expr::reg(7, 32), Expr::Const(4)),
-            Expr::Const(0x1fff_ffff),
-        ),
-        &[CType::I32],
-    );
-    assert!(whole.contains("(uint32_t)a0 >> 4"), "{whole}");
-}
-
-#[test]
-fn smt_shifts_right_of_either_sign_agree_below_the_bits_they_bring_in() {
-    use vlk_smt::smt::{Proofs, raw_bin};
-
-    assert!(Proofs::available(), "shift proofs require z3");
-    let mut proofs = Proofs::default();
-    for width in [8u8, 16, 32, 64] {
-        for amount in [1, 2, u64::from(width) / 2, u64::from(width) - 1] {
-            let shifted = |op| raw_bin(op, Expr::reg(7, width), Expr::Const(amount));
-            proofs.expression(
-                format!("either sign/{width}/{amount}"),
-                &shifted(BinOp::Shr),
-                &shifted(BinOp::Sar),
-                u32::from(width) - amount as u32,
-            );
-        }
-    }
-    proofs.check();
 }

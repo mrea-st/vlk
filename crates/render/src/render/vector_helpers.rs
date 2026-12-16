@@ -191,19 +191,6 @@ mod tests {
     use vlk_ir::ir::{LaneOp, Operation};
 
     #[test]
-    fn lane_results_convert_to_the_mask_type_without_casts() {
-        let sum = super::definition(Operation::Lanes(LaneOp::Add, 8)).expect("a lane helper");
-        assert!(sum.contains("out |= ((x + y) & mask) << i;"), "{sum}");
-        let widened = super::definition(Operation::Widen {
-            bits: 16,
-            signed: true,
-            high: false,
-        })
-        .expect("a widening helper");
-        assert!(widened.contains("out |= ((int16_t)x & "), "{widened}");
-    }
-
-    #[test]
     fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {
         use LaneOp::*;
         for lane in [

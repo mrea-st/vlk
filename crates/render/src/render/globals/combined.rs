@@ -336,7 +336,6 @@ pub(in crate::render) fn resolve(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::borrow::Cow;
 
     fn function(name: &str, declaration: &str, value: &str) -> String {
         format!(
@@ -435,25 +434,22 @@ mod tests {
     }
 
     #[test]
-    fn lines_that_follow_one_another_stay_part_of_the_code() {
+    fn lines_keep_one_newline_each_wherever_they_come_from() {
         let code = "first\n\nsecond\nskipped\nthird\r\nlast";
         let lines: Vec<_> = code.lines().collect();
         let mut body = Body::default();
         for line in &lines[..3] {
             body.push(code, line);
         }
-        assert!(matches!(body.text, Cow::Borrowed("first\n\nsecond\n")));
-        // A line taken from further on, one ended another way and one the
-        // code does not end are copied with the newline they are given.
+        assert_eq!(body.text, "first\n\nsecond\n");
         let mut apart = Body::default();
         apart.push(code, lines[0]);
         apart.push(code, lines[3]);
-        assert!(matches!(&apart.text, Cow::Owned(text) if text == "first\nskipped\n"));
-        let mut returned = Body::default();
-        returned.push(code, lines[4]);
-        assert!(matches!(&returned.text, Cow::Owned(text) if text == "third\n"));
-        let mut unended = Body::default();
-        unended.push(code, lines[5]);
-        assert!(matches!(&unended.text, Cow::Owned(text) if text == "last\n"));
+        assert_eq!(apart.text, "first\nskipped\n");
+        for (line, text) in [(lines[4], "third\n"), (lines[5], "last\n")] {
+            let mut body = Body::default();
+            body.push(code, line);
+            assert_eq!(body.text, text);
+        }
     }
 }

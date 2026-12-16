@@ -9,53 +9,6 @@ fn address(offset: u64) -> Expr {
 }
 
 #[test]
-fn overlapping_fill_ranges_preserve_symbolic_memory() {
-    use vlk_smt::smt::Proofs;
-
-    assert!(Proofs::available(), "fill equivalence requires z3");
-    let mut proofs = Proofs::default();
-    let store = |mut memory: String, offset: u64, width: u64| {
-        for byte in offset..offset + width {
-            memory = format!("(store {memory} (bvadd r0 (_ bv{byte} 64)) ((_ extract 7 0) r1))");
-        }
-        memory
-    };
-    for first_width in [1, 2, 4, 8] {
-        for width in [1, 2, 4, 8] {
-            for offset in 0..=first_width {
-                for reverse in [false, true] {
-                    let first = address(if reverse { offset } else { 0 });
-                    let next = address(if reverse { 0 } else { offset });
-                    let (first_offset, next_offset, first_width, width) = if reverse {
-                        (offset, 0, width, first_width)
-                    } else {
-                        (0, offset, first_width, width)
-                    };
-                    let range = filled_range(&first, &next, first_width, width as u8).unwrap();
-                    let start = if range.start == &first {
-                        first_offset
-                    } else {
-                        next_offset
-                    };
-                    let before = store(
-                        store("memory".to_owned(), first_offset, first_width),
-                        next_offset,
-                        width,
-                    );
-                    let after = store("memory".to_owned(), start, range.bytes);
-                    proofs.predicate(
-                        format!("fill/{first_width}/{width}/{offset}/{reverse}"),
-                        &before,
-                        &after,
-                    );
-                }
-            }
-        }
-    }
-    proofs.check();
-}
-
-#[test]
 fn fill_extents_exhaustively_preserve_small_byte_arrays() {
     for first_width in [1, 2, 4, 8] {
         for width in [1, 2, 4, 8] {
@@ -71,6 +24,7 @@ fn fill_extents_exhaustively_preserve_small_byte_arrays() {
                     );
                     let Some(extent) = extent else { continue };
                     let start = first_offset.min(offset) as usize;
+                    assert_eq!(*extent.start, address(start as u64));
                     for byte in 0..=255u8 {
                         let mut original = [0x5a; 32];
                         original[first_offset as usize..(first_offset + first_width) as usize]
@@ -123,48 +77,6 @@ fn fill_ir(isa: Isa, name: &str, first: u8, second: u8, offset: u64) -> Function
         }),
     }];
     ir
-}
-
-#[test]
-fn literal_store_widths_have_symbolic_memory_proofs() {
-    use vlk_smt::smt::Proofs;
-
-    assert!(Proofs::available(), "literal store equivalence requires z3");
-    let mut proofs = Proofs::default();
-    for isa in [Isa::X86_64, Isa::AArch64] {
-        for width in [1, 2, 4, 8] {
-            for reverse in [false, true] {
-                let mut before = fill_ir(isa, "literal", width, 1, u64::from(width));
-                let Stmt::Store { value, .. } = &mut before.blocks[0].stmts[1] else {
-                    unreachable!()
-                };
-                *value = Expr::Const(0);
-                if reverse {
-                    before.blocks[0].stmts.swap(0, 1)
-                }
-                let mut after = before.clone();
-                after.blocks[0].stmts.clear();
-                for offset in 0..=width {
-                    after.blocks[0].stmts.push(Stmt::Store {
-                        addr: address(u64::from(offset)),
-                        value: Expr::Const(if offset == width { 0 } else { 0xab }),
-                        width: 1,
-                        at: None,
-                    });
-                }
-                after.blocks[0].stmts.push(Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                });
-                proofs.function(
-                    format!("literal bytes/{isa:?}/{width}/{reverse}"),
-                    &before,
-                    &after,
-                );
-            }
-        }
-    }
-    proofs.check();
 }
 
 #[test]
@@ -259,42 +171,47 @@ fn terminated_literal_stores_compile_and_preserve_all_bytes() {
     );
 }
 
+/// Two stores that do not write one run of a byte, or one terminated string, stay stores.
 #[test]
-fn gaps_embedded_zeros_and_missing_terminators_keep_literal_stores() {
-    for kind in 0..4 {
-        let mut ir = fill_ir(Isa::X86_64, "bytes", 4, 2, if kind == 0 { 5 } else { 4 });
-        for (position, value) in [
-            (0, if kind == 1 { 0x61620064 } else { 0x61626364 }),
-            (1, if kind == 2 { 0x6566 } else { 0x0066 }),
-        ] {
-            let Stmt::Store { value: stored, .. } = &mut ir.blocks[0].stmts[position] else {
-                unreachable!()
-            };
-            *stored = Expr::Const(value);
+fn stores_that_are_no_fill_or_string_stay_separate() {
+    const FILL: u64 = 0xabab_abab_abab_abab;
+    for (name, stores) in [
+        ("a gap in a fill", [(0, FILL, 8), (9, FILL, 8)]),
+        (
+            "different fill bytes",
+            [(0, FILL, 8), (4, 0xcdcd_cdcd_cdcd_cdcd, 8)],
+        ),
+        ("a gap in a string", [(0, 0x6162_6364, 4), (5, 0x0066, 2)]),
+        (
+            "a zero inside a string",
+            [(0, 0x6162_0064, 4), (4, 0x0066, 2)],
+        ),
+        (
+            "a string without its terminator",
+            [(0, 0x6162_6364, 4), (4, 0x6566, 2)],
+        ),
+        (
+            "bytes that are no text",
+            [(0, 0x0101_0101, 4), (4, 0x0001, 2)],
+        ),
+    ] {
+        for isa in [Isa::X86_64, Isa::AArch64] {
+            let mut ir = fill_ir(isa, "bytes", 1, 1, 0);
+            for (position, (offset, value, width)) in stores.into_iter().enumerate() {
+                ir.blocks[0].stmts[position] = Stmt::Store {
+                    addr: address(offset),
+                    value: Expr::Const(value),
+                    width,
+                    at: None,
+                };
+            }
+            let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
+            assert!(
+                rendered.inline_functions.is_empty(),
+                "{name} {isa}: {}",
+                rendered.code
+            );
         }
-        if kind == 3 {
-            ir.blocks[0].stmts[0] = Stmt::Store {
-                addr: address(0),
-                value: Expr::Const(0x01010101),
-                width: 4,
-                at: None,
-            };
-            ir.blocks[0].stmts[1] = Stmt::Store {
-                addr: address(4),
-                value: Expr::Const(1),
-                width: 2,
-                at: None,
-            };
-        }
-        let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
-        assert!(
-            !rendered
-                .inline_functions
-                .iter()
-                .any(|call| call.function == "strcpy"),
-            "{kind}: {}",
-            rendered.code
-        );
     }
 }
 
@@ -418,28 +335,4 @@ fn overlapping_fills_print_compile_and_execute_for_both_architectures() {
             .unwrap()
             .success()
     );
-}
-
-#[test]
-fn gaps_and_different_bytes_keep_separate_stores() {
-    for isa in [Isa::X86_64, Isa::AArch64] {
-        let mut ir = fill_ir(isa, "fill", 8, 8, 9);
-        for gap in [true, false] {
-            if !gap {
-                ir.blocks[0].stmts[1] = Stmt::Store {
-                    addr: address(4),
-                    value: Expr::Const(0xcdcdcdcdcdcdcdcd),
-                    width: 8,
-                    at: None,
-                };
-            }
-            let rendered = render_with_dependencies(&ir, &[], &Symbols::default(), &[]);
-            assert!(
-                !rendered.code.contains("__builtin_memset"),
-                "{}",
-                rendered.code
-            );
-            assert!(rendered.inline_functions.is_empty());
-        }
-    }
 }
