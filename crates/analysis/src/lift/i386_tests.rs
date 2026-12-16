@@ -126,3 +126,102 @@ fn position_independent_code_reads_the_instruction_pointer_without_a_call() {
         5
     );
 }
+
+#[test]
+fn carry_borrow_and_narrow_flags_decide_as_the_processor_does() {
+    // The instruction; the setcc into cl; movzx eax, cl; ret
+    let stc = 0xf9;
+    for (name, code, eax, ebx, expected) in [
+        (
+            "adc carries out of a carry in",
+            &[stc, 0x11, 0xd8, 0x0f, 0x92, 0xc1][..],
+            0xffff_ffff,
+            0,
+            1,
+        ),
+        (
+            "adc with a carry in that fits",
+            &[stc, 0x11, 0xd8, 0x0f, 0x92, 0xc1],
+            0xffff_fffe,
+            0,
+            0,
+        ),
+        (
+            "sbb borrows with a borrow in",
+            &[stc, 0x19, 0xd8, 0x0f, 0x92, 0xc1],
+            0,
+            0,
+            1,
+        ),
+        (
+            "sbb with a borrow in that fits",
+            &[stc, 0x19, 0xd8, 0x0f, 0x92, 0xc1],
+            1,
+            0,
+            0,
+        ),
+        (
+            "sbb to zero with a borrow in",
+            &[stc, 0x19, 0xd8, 0x0f, 0x94, 0xc1],
+            1,
+            0,
+            1,
+        ),
+        (
+            "add ax overflows",
+            &[0x66, 0x01, 0xd8, 0x0f, 0x90, 0xc1],
+            0x7fff,
+            1,
+            1,
+        ),
+        (
+            "add ax ignores the high half",
+            &[0x66, 0x01, 0xd8, 0x0f, 0x90, 0xc1],
+            0x1_0000,
+            1,
+            0,
+        ),
+        (
+            "cmp ax is signed at 16 bits",
+            &[0x66, 0x39, 0xd8, 0x0f, 0x9c, 0xc1],
+            0x8000,
+            1,
+            1,
+        ),
+        (
+            "cmp ax not less",
+            &[0x66, 0x39, 0xd8, 0x0f, 0x9c, 0xc1],
+            0x7fff,
+            1,
+            0,
+        ),
+        (
+            "adc ax carries at 16 bits",
+            &[stc, 0x66, 0x11, 0xd8, 0x0f, 0x92, 0xc1],
+            0xffff,
+            0,
+            1,
+        ),
+        (
+            "adc ax fits at 16 bits",
+            &[stc, 0x66, 0x11, 0xd8, 0x0f, 0x92, 0xc1],
+            0xfffe,
+            0,
+            0,
+        ),
+        (
+            "sub al sets the sign of the byte",
+            &[0x28, 0xd8, 0x0f, 0x98, 0xc1],
+            0,
+            1,
+            1,
+        ),
+    ] {
+        let code = [code, &[0x0f, 0xb6, 0xc1, 0xc3]].concat();
+        assert_eq!(
+            execute_return_value(&code, &[(0, eax), (1, 0), (3, ebx)], &[]),
+            expected,
+            "{name}"
+        );
+    }
+}

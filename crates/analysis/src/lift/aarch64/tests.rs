@@ -677,3 +677,38 @@ fn roundings_and_conversions_round_as_their_names_say() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn carry_chains_and_conditional_compares_decide_as_the_architecture_does() {
+    // adds x2, x0, x1; adcs x3, xzr, xzr; mov x0, x3: the carry out of x0 + x1.
+    let carry = [0xab01_0002, 0xba1f_03e3, 0xaa03_03e0, RET];
+    // cmp x0, x1; ccmp x2, x3, #0, eq; cset w0, eq: both pairs equal.
+    let both = [0xeb01_001f, 0xfa43_0040, 0x1a9f_17e0, RET];
+    // cmp x0, x1; ccmn x2, #1, #4, ne; cset w0, eq: x0 == x1 (Z given) or x2 == -1.
+    let either = [0xeb01_001f, 0xba41_1844, 0x1a9f_17e0, RET];
+    // cmp x0, x1; ccmp x2, x3, #2, eq; cset w0, hs: x0 != x1 (C given) or x2 >= x3.
+    let carried = [0xeb01_001f, 0xfa43_0042, 0x1a9f_37e0, RET];
+    let max = u64::MAX;
+    for (name, words, registers, expected) in [
+        ("carry out", &carry[..], [max, 1, 0, 0], 1),
+        ("no carry out", &carry[..], [max - 1, 1, 0, 0], 0),
+        ("both pairs equal", &both[..], [1, 1, 2, 2], 1),
+        ("first pair differs", &both[..], [1, 0, 2, 2], 0),
+        ("second pair differs", &both[..], [1, 1, 2, 3], 0),
+        ("first pair equal gives Z", &either[..], [3, 3, 5, 0], 1),
+        ("x2 + 1 is zero", &either[..], [3, 4, max, 0], 1),
+        ("x2 + 1 is not zero", &either[..], [3, 4, 5, 0], 0),
+        ("first pair differs gives C", &carried[..], [3, 4, 0, 1], 1),
+        ("x2 below x3", &carried[..], [3, 3, 0, 1], 0),
+        ("x2 not below x3", &carried[..], [3, 3, 1, 1], 1),
+    ] {
+        let ir = lifted(words);
+        let registers: Vec<(u16, u64)> = (0..4).zip(registers).collect();
+        let outcome = eval::run(&ir, &setup(&registers));
+        assert!(
+            matches!(outcome, Outcome::Return { value, .. } if value == expected),
+            "{name}: {outcome:?}\n{}",
+            ir.render()
+        );
+    }
+}

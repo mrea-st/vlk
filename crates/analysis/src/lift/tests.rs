@@ -337,6 +337,132 @@ fn a_condition_tests_what_the_last_flag_writer_computed() {
             1,
         ),
         (
+            // cmp qword [rdi], 1; je
+            "cmp of a memory qword then je",
+            Isa::X86_64,
+            x86(&[0x48, 0x83, 0x3f, 0x01, 0x74, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x1)],
+            1,
+        ),
+        (
+            // cmp qword [rdi], 1; je
+            "cmp of a memory qword then je",
+            Isa::X86_64,
+            x86(&[0x48, 0x83, 0x3f, 0x01, 0x74, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x2)],
+            0,
+        ),
+        (
+            // add [rdi], esi; jb
+            "add to memory then jb",
+            Isa::X86_64,
+            x86(&[0x01, 0x37, 0x72, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0xffffffff)],
+            1,
+        ),
+        (
+            // add [rdi], esi; jb
+            "add to memory then jb",
+            Isa::X86_64,
+            x86(&[0x01, 0x37, 0x72, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x5)],
+            0,
+        ),
+        (
+            // sub dword [rdi], 1; js
+            "sub from memory then js",
+            Isa::X86_64,
+            x86(&[0x83, 0x2f, 0x01, 0x78, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x0)],
+            1,
+        ),
+        (
+            // sub dword [rdi], 1; js
+            "sub from memory then js",
+            Isa::X86_64,
+            x86(&[0x83, 0x2f, 0x01, 0x78, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x5)],
+            0,
+        ),
+        (
+            // test byte [rdi], 0x80; jne
+            "test of a memory byte then jne",
+            Isa::X86_64,
+            x86(&[0xf6, 0x07, 0x80, 0x75, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x80)],
+            1,
+        ),
+        (
+            // test byte [rdi], 0x80; jne
+            "test of a memory byte then jne",
+            Isa::X86_64,
+            x86(&[0xf6, 0x07, 0x80, 0x75, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x7f)],
+            0,
+        ),
+        (
+            // cmp [rdi], esi; jl
+            "cmp of memory with a register then jl",
+            Isa::X86_64,
+            x86(&[0x39, 0x37, 0x7c, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0xffffffff)],
+            1,
+        ),
+        (
+            // cmp [rdi], esi; jl
+            "cmp of memory with a register then jl",
+            Isa::X86_64,
+            x86(&[0x39, 0x37, 0x7c, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x2)],
+            0,
+        ),
+        (
+            // inc dword [rdi]; jo
+            "inc of memory then jo",
+            Isa::X86_64,
+            x86(&[0xff, 0x07, 0x70, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x7fffffff)],
+            1,
+        ),
+        (
+            // inc dword [rdi]; jo
+            "inc of memory then jo",
+            Isa::X86_64,
+            x86(&[0xff, 0x07, 0x70, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x0)],
+            0,
+        ),
+        (
+            // stc; adc dword [rdi], 0; jbe
+            "adc to memory then jbe",
+            Isa::X86_64,
+            x86(&[0xf9, 0x83, 0x17, 0x00, 0x76, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0xffffffff)],
+            1,
+        ),
+        (
+            // stc; adc dword [rdi], 0; jbe
+            "adc to memory then jbe",
+            Isa::X86_64,
+            x86(&[0xf9, 0x83, 0x17, 0x00, 0x76, 0x06]),
+            vec![(7, 0x100), (6, 1)],
+            vec![(0x100, 0x5)],
+            0,
+        ),
+        (
             // mov ecx, 9; cmp edi, esi; cmovl eax, ecx; cmovl eax, edx; ret:
             // both moves test the one compare.
             "two cmovl after one cmp",
@@ -400,6 +526,33 @@ fn memory_after(
     match eval::run(&ir, &setup) {
         eval::Outcome::Return { memory, .. } => memory,
         other => panic!("{other:?}\n{}", ir.render()),
+    }
+}
+
+#[test]
+fn repeated_comparisons_of_equal_data_stop_as_their_prefix_says() {
+    // The prefixed cmpsb over three equal bytes at rsi and rdi; sete al;
+    // movzx eax, al; shl rcx, 8; or rax, rcx; ret: the count left and ZF.
+    let tail = [
+        0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0x48, 0xc1, 0xe1, 0x08, 0x48, 0x09, 0xc8, 0xc3,
+    ];
+    let bytes = 0x0807_0605_0403_0201;
+    for (name, prefix, expected) in [
+        // repe runs out the count; repne stops at the first equal byte.
+        ("repe cmpsb", 0xf3, 1),
+        ("repne cmpsb", 0xf2, 0x201),
+    ] {
+        let code = [&[prefix, 0xa6][..], &tail].concat();
+        assert_eq!(
+            returns_with(
+                Isa::X86_64,
+                code,
+                &[(0, 0), (1, 3), (6, 0x1000), (7, 0x2000)],
+                &[(0x1000, bytes), (0x2000, bytes)]
+            ),
+            expected,
+            "{name}"
+        );
     }
 }
 
