@@ -867,7 +867,6 @@ dependencies = [
  "vlk-ir",
  "vlk-program",
  "vlk-render",
- "vlk-smt",
  "vlk-types",
  "yaxpeax-arch",
 ]

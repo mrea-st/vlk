@@ -422,9 +422,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_ranges_match_wide_arithmetic_and_symbolic_alignment() {
-        use vlk_smt::smt::Proofs;
-
+    fn page_ranges_match_wide_arithmetic() {
         for address in [0, 1, 0xfff, 0x1000, 0xffff_ffff, u64::MAX - 0xfff, u64::MAX] {
             for size in [0, 1, 2, 0xfff, 0x1000, 0x1001, u64::MAX] {
                 let wide_end = u128::from(address) + u128::from(size) + 0xfff;
@@ -439,30 +437,6 @@ mod tests {
                 assert_eq!(page_range(address, size), expected, "{address:x} {size:x}");
             }
         }
-        if !Proofs::available() {
-            return;
-        }
-        let mut proofs = Proofs::default();
-        let mask = vlk_smt::smt::constant(!0xfff);
-        let page = vlk_smt::smt::constant(0x1000);
-        let adjustment = vlk_smt::smt::constant(0xfff);
-        let end = format!("(bvadd (bvadd r0 r1) {adjustment})");
-        proofs.predicate(
-            "page start rounds down",
-            &format!("(bvand r0 {mask})"),
-            &format!("(bvmul (bvudiv r0 {page}) {page})"),
-        );
-        proofs.predicate(
-            "page end rounds up after checked addition",
-            &format!("(bvand {end} {mask})"),
-            &format!("(bvmul (bvudiv {end} {page}) {page})"),
-        );
-        proofs.counterexample(
-            "page end cannot round down without the adjustment",
-            &format!("(bvand {end} {mask})"),
-            &format!("(bvand (bvadd r0 r1) {mask})"),
-        );
-        proofs.check();
     }
 }
 

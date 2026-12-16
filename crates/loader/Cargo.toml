@@ -35,7 +35,6 @@ vlk-ir = { path = "../ir" }
 vlk-analysis = { path = "../analysis" }
 vlk-program = { path = "../program" }
 vlk-render = { path = "../render" }
-vlk-smt = { path = "../smt" }
 vlk = { path = "../.." }
 
 [target.'cfg(target_os = "linux")'.dependencies]

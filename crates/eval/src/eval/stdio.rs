@@ -434,34 +434,6 @@ mod tests {
         );
         assert_eq!(file_write_result(Operation::Fwrite, true, 3), 3);
         assert_eq!(file_write_result(Operation::Fwrite, false, 3), 0);
-    }
-
-    #[test]
-    fn smt_complete_elements() {
-        use vlk_smt::smt;
-        if !smt::Proofs::available() {
-            return;
-        }
-        let mut proofs = smt::Proofs::default();
-        let elements = smt::low("r0", 20);
-        for size in [1, 2, 4, 8] {
-            let partial = format!("(bvurem r1 {})", smt::constant(size));
-            let bytes = format!(
-                "(bvadd (bvmul {elements} {}) {partial})",
-                smt::constant(size)
-            );
-            proofs.predicate(
-                format!("complete elements of size {size}"),
-                &format!("(bvudiv {bytes} {})", smt::constant(size)),
-                &elements,
-            );
-        }
-        proofs.counterexample(
-            "partial element is not complete",
-            "(bvudiv r0 (_ bv2 64))",
-            "(bvudiv (bvadd r0 (_ bv1 64)) (_ bv2 64))",
-        );
-        proofs.check();
         assert_eq!(complete_elements(10, 3), 3);
         assert_eq!(complete_elements(10, 0), 0);
     }

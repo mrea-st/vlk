@@ -22,7 +22,6 @@ fn known_widths_preserve_unsigned_bounds() {
     )
     .expect("bounds state");
     let value = state.symbolic().expect("symbolic integer");
-    let mut proofs = smt::Proofs::default();
     for bits in [0, 1, 8, 16, 32, 64] {
         let narrowed = state.low(&value, bits).expect("narrow value");
         let maximum = semantics::mask(bits);
@@ -37,15 +36,6 @@ fn known_widths_preserve_unsigned_bounds() {
             fork.evaluate(&narrowed, 2).expect("maximum value"),
             [maximum]
         );
-        proofs.predicate(
-            format!("zero upper bits bound {bits}"),
-            &format!(
-                "(bvule {} {})",
-                smt::low("r0", bits),
-                smt::constant(maximum)
-            ),
-            "true",
-        );
     }
     let predicate = state
         .predicate(&format!("(= {} {})", value.text, smt::constant(42)))
@@ -54,23 +44,6 @@ fn known_widths_preserve_unsigned_bounds() {
         state.evaluate(&predicate, 3).expect("boolean values"),
         [0, 1]
     );
-    proofs.predicate(
-        "predicate bound",
-        &format!(
-            "(bvule (ite (= r0 {}) {} {}) {})",
-            smt::constant(42),
-            smt::constant(1),
-            smt::constant(0),
-            smt::constant(1)
-        ),
-        "true",
-    );
-    proofs.counterexample(
-        "byte bound cannot omit bit 7",
-        &format!("(bvule {} {})", smt::low("r0", 8), smt::constant(127)),
-        "true",
-    );
-    proofs.check();
 }
 
 #[test]

@@ -57,45 +57,6 @@ pub(super) fn decode(bytes: &mut [u8], filter: u8, target: u8) -> Result<(), Dec
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use vlk_smt::smt::Proofs;
-
-    #[test]
-    fn smt_modular_branch_targets_round_trip() {
-        if !Proofs::available() {
-            return;
-        }
-        let mut proofs = Proofs::default();
-        for bits in [24, 26] {
-            let mask = (1u64 << bits) - 1;
-            let field = format!("(bvand r0 (_ bv{mask} 64))");
-            let encoded = format!("(bvand (bvadd {field} r1) (_ bv{mask} 64))");
-            let decoded = format!("(bvand (bvsub {encoded} r1) (_ bv{mask} 64))");
-            let wrong = format!("(bvand (bvadd {encoded} r1) (_ bv{mask} 64))");
-            proofs.predicate(
-                format!("{bits}-bit branch target inverse"),
-                &field,
-                &decoded,
-            );
-            proofs.counterexample(format!("{bits}-bit wrong branch direction"), &field, &wrong);
-        }
-        let target = "(bvand r0 (_ bv16777215 64))";
-        let position = "(bvand r1 (_ bv16777215 64))";
-        let relative = format!("(bvand (bvsub {target} {position}) (_ bv4294967295 64))");
-        let encoded = format!("(bvand (bvadd {relative} {position}) (_ bv16777215 64))");
-        let decoded = format!("(bvand (bvsub {encoded} {position}) (_ bv4294967295 64))");
-        let wrong = format!("(bvand (bvadd {encoded} {position}) (_ bv4294967295 64))");
-        proofs.predicate(
-            "x86 24-bit target to 32-bit displacement",
-            &relative,
-            &decoded,
-        );
-        proofs.counterexample("x86 wrong branch direction", &relative, &wrong);
-        proofs.check();
-    }
-}
-
 #[cfg(kani)]
 mod proofs {
     fn decode_length<const N: usize>(filter: u8) {

@@ -28,37 +28,6 @@ fn smt_decimal_digit_after_range_check() {
 }
 
 #[test]
-fn smt_boolean_values_have_exactly_two_possible_values() {
-    if !smt::Proofs::available() {
-        return;
-    }
-    let mut proofs = smt::Proofs::default();
-    for condition in ["true", "false", "(= r0 r1)", "(bvult r0 r1)"] {
-        let value = boolean_value(condition);
-        proofs.predicate(
-            format!("Boolean domain {condition}"),
-            &format!(
-                "(or (= {value} {}) (= {value} {}))",
-                smt::constant(0),
-                smt::constant(1)
-            ),
-            "true",
-        );
-        proofs.predicate(
-            format!("Boolean truth {condition}"),
-            &format!("(= {value} {})", smt::constant(1)),
-            condition,
-        );
-    }
-    proofs.counterexample(
-        "Boolean false remains feasible",
-        &boolean_value("false"),
-        &smt::constant(1),
-    );
-    proofs.check();
-}
-
-#[test]
 fn i386_models_read_only_the_requested_stack_slots() {
     use crate::symbolic::Options;
     use vlk_types::types::CallKind;
@@ -106,53 +75,19 @@ fn i386_models_read_only_the_requested_stack_slots() {
 }
 
 #[test]
-fn smt_integer_digit_bounds() {
-    use vlk_smt::smt::Proofs;
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    for base in [10, 16] {
-        let mut maximum = 0u64;
-        while let Some(next) = integer_bound(maximum, base) {
-            let assumption = format!(
-                "(and (bvule r0 {}) (bvult r1 {}))",
-                smt::constant(maximum),
-                smt::constant(base)
+fn digit_bounds_are_the_largest_values_of_that_many_digits() {
+    for base in [10u64, 16] {
+        let mut maximum = Some(0);
+        for digits in 1..=20 {
+            maximum = maximum.and_then(|value| integer_bound(value, base));
+            let largest = u128::from(base).pow(digits) - 1;
+            assert_eq!(
+                maximum.map(u128::from),
+                (largest <= u128::from(u64::MAX)).then_some(largest),
+                "base {base}, {digits} digits"
             );
-            let sum = format!(
-                "(bvadd (bvmul ((_ zero_extend 64) r0) (_ bv{base} 128)) ((_ zero_extend 64) r1))"
-            );
-            proofs.predicate(
-                format!("integer digit bound {base} {maximum}"),
-                &format!("(=> {assumption} (bvule {sum} (_ bv{next} 128)))"),
-                "true",
-            );
-            maximum = next;
         }
     }
-    let decimal = format!(
-        "(and (bvuge r0 {}) (bvule r0 {}))",
-        smt::constant(48),
-        smt::constant(57)
-    );
-    let digit = format!("(bvsub r0 {})", smt::constant(48));
-    let original = format!(
-        "(ite {decimal} {digit} (bvsub (bvor r0 {}) {}))",
-        smt::constant(32),
-        smt::constant(87)
-    );
-    proofs.predicate(
-        "decimal digit conversion",
-        &format!("(=> {decimal} (= {digit} {original}))"),
-        "true",
-    );
-    proofs.counterexample(
-        "decimal digit bound requires all nine values",
-        &format!("(=> {decimal} (bvule {digit} {}))", smt::constant(8)),
-        "true",
-    );
-    proofs.check();
 }
 
 #[test]

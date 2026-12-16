@@ -254,9 +254,9 @@ UPX decoding and Windows page ranges:
 | `page_ranges_cover_the_request` | Every 64-bit address and size; a range is page aligned and covers exactly the pages of the request. |
 
 The NRV harnesses check single decoder steps, not whole streams. The x86 filter's call addresses
-are proved by the SMT test `smt_modular_branch_targets_round_trip` instead. The ELF header reader,
-LZMA decoding and whole-file reconstruction have no harness and are covered by the UPX regression
-tests.
+are checked instead by unpacking files packed with each filter and comparing them byte for byte
+([upx_builtin.rs](../tests/upx_builtin.rs)). The ELF header reader, LZMA decoding and whole-file
+reconstruction have no harness and are covered by the UPX regression tests.
 
 Jump tables, PLT slots and value ranges:
 

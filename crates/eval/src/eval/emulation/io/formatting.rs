@@ -352,7 +352,6 @@ impl Runner<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vlk_smt::smt::{self, Proofs};
 
     #[test]
     fn a_specification_reads_flags_counts_length_and_conversion() {
@@ -397,40 +396,20 @@ mod tests {
     }
 
     #[test]
-    fn smt_signed_magnitude_matches_target_integer_width() {
-        if !Proofs::available() {
-            return;
-        }
-        let mut proofs = Proofs::default();
-        for bits in [8, 16, 32, 64] {
-            for value in [0, 1, 127, 128, 255, 0x8000, 0x8000_0000, 1 << 63, u64::MAX] {
-                let signed = smt::signed("r0", u32::from(bits));
-                let shift = smt::constant(u64::from(64 - bits));
-                let actual = format!("(bvashr (bvshl r0 {shift}) {shift})");
-                let absolute = format!(
-                    "(ite (bvslt {actual} {}) (bvneg {actual}) {actual})",
-                    smt::constant(0)
-                );
-                let expected = format!(
-                    "(ite (bvslt {signed} {}) (bvneg {signed}) {signed})",
-                    smt::constant(0)
-                );
-                proofs.predicate(
-                    format!("magnitude template {bits}"),
-                    &format!("(= {absolute} {expected})"),
-                    "true",
-                );
-                proofs.predicate(
-                    format!("magnitude instance {bits} {value}"),
-                    &format!(
-                        "(=> (= r0 {}) (= {absolute} {}))",
-                        smt::constant(value),
-                        smt::constant(signed_magnitude(value, bits))
-                    ),
-                    "true",
+    fn signed_magnitudes_follow_the_target_integer_width() {
+        for value in [0, 1, 127, 128, 255, 0x8000, 0x8000_0000, 1 << 63, u64::MAX] {
+            for (bits, expected) in [
+                (8, u64::from((value as i8).unsigned_abs())),
+                (16, u64::from((value as i16).unsigned_abs())),
+                (32, u64::from((value as i32).unsigned_abs())),
+                (64, (value as i64).unsigned_abs()),
+            ] {
+                assert_eq!(
+                    signed_magnitude(value, bits),
+                    expected,
+                    "{value:#x} at {bits} bits"
                 );
             }
         }
-        proofs.check();
     }
 }

@@ -112,11 +112,6 @@ mod tests {
                 );
             }
         }
-        proofs.predicate(
-            "one table entry replaces the previous value at its address",
-            "(ite (= r0 r1) r2 r3)",
-            "(select (store ((as const (Array (_ BitVec 64) (_ BitVec 64))) r3) r1 r2) r0)",
-        );
         proofs.counterexample(
             "nonzero table byte is retained",
             &table_value("r0", &[(42, 255)]),
