@@ -202,46 +202,7 @@ fn scalar_stack_binding(adjustment: Option<Expr>, slots: i64) -> FunctionIr {
     ir
 }
 
-#[test]
-fn legacy_stack_binding_rejects_a_dynamic_sp_origin() {
-    let ir = scalar_stack_binding(
-        Some(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64))),
-        1,
-    );
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(&ir, 31);
-    let locals = stack_locals(&ir, &frames, &Default::default(), &Default::default());
-    assert!(locals.slots.is_empty(), "{:?}", locals.slots);
-    assert!(locals.parts.is_empty(), "{:?}", locals.parts);
-    assert!(locals.parameter_addresses.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_rejects_different_constant_sp_origins() {
-    let ir = scalar_stack_binding(
-        Some(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))),
-        3,
-    );
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(&ir, 31);
-    let locals = stack_locals(&ir, &frames, &Default::default(), &Default::default());
-    assert!(locals.slots.is_empty(), "{:?}", locals.slots);
-    assert!(locals.parts.is_empty(), "{:?}", locals.parts);
-    assert!(locals.parameter_addresses.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_keeps_a_stable_sp_origin() {
-    let ir = scalar_stack_binding(None, 1);
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(&ir, 31);
-    let locals = stack_locals(&ir, &frames, &Default::default(), &Default::default());
-    assert_eq!(locals.slots.len(), 1);
-    assert!(
-        locals.slots.values().any(|name| name == "incoming_0"),
-        "{:?}",
-        locals.slots
-    );
-    assert!(locals.parameter_addresses.is_empty());
-}
-fn set_access_widths(ir: &mut FunctionIr, first: u8, second: u8) {
+fn set_access_widths(mut ir: FunctionIr, first: u8, second: u8) -> FunctionIr {
     let Stmt::Assign {
         value: Expr::Load { width, .. },
         ..
@@ -261,52 +222,18 @@ fn set_access_widths(ir: &mut FunctionIr, first: u8, second: u8) {
         panic!("expected final load");
     };
     *width = second;
+    ir
 }
 
-#[test]
-fn legacy_stack_binding_keeps_a_compatible_partial_view() {
-    let mut ir = scalar_stack_binding(None, 1);
-    set_access_widths(&mut ir, 8, 4);
-    let locals = stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default());
-    assert!(locals.slots.values().any(|name| name == "incoming_0"));
-    assert_eq!(locals.widths.get("incoming_0"), Some(&8));
-    assert_eq!(locals.parameter_addresses.len(), 1);
-    assert!(
-        locals
-            .parameter_addresses
-            .keys()
-            .any(|(_, width)| *width == 4)
-    );
-}
-
-#[test]
-fn legacy_stack_binding_rejects_an_unsupported_same_address_width() {
-    let mut ir = scalar_stack_binding(None, 1);
-    set_access_widths(&mut ir, 8, 16);
-    let locals = stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default());
-    assert!(locals.slots.is_empty(), "{:?}", locals.slots);
-    assert!(locals.parts.is_empty());
-    assert!(locals.parameter_addresses.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_rejects_access_past_actual_scalar_storage() {
-    let mut ir = scalar_stack_binding(None, 1);
-    ir.stack_params[0].ty = CType::U32;
-    set_access_widths(&mut ir, 4, 8);
-    let locals = stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default());
-    assert!(locals.slots.is_empty(), "{:?}", locals.slots);
-    assert!(locals.parts.is_empty());
-    assert!(locals.parameter_addresses.is_empty());
-}
-#[derive(Clone, Copy)]
 enum FrameBase {
     Dynamic,
     Fixed,
 }
 
-fn address_value_binding(dynamic: FrameBase, indexed: bool) -> super::Locals {
-    let dynamic = matches!(dynamic, FrameBase::Dynamic);
+/// Reads `incoming_2` and returns its address, or an address indexed from
+/// four bytes past it.
+fn address_value_binding(base: FrameBase, indexed: bool) -> FunctionIr {
+    let dynamic = matches!(base, FrameBase::Dynamic);
     let mut ir = scalar_stack_binding(
         dynamic.then(|| Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64))),
         3,
@@ -332,52 +259,21 @@ fn address_value_binding(dynamic: FrameBase, indexed: bool) -> super::Locals {
         value: address,
         at: None,
     };
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(&ir, 31);
-    stack_locals(&ir, &frames, &Default::default(), &Default::default())
+    ir
 }
 
-#[test]
-fn legacy_stack_binding_rejects_a_dynamic_address_value_origin() {
-    let locals = address_value_binding(FrameBase::Dynamic, /* indexed */ false);
-    assert!(locals.slots.is_empty(), "{:?}", locals.slots);
-    assert!(locals.parts.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_keeps_a_stable_address_value_origin() {
-    let locals = address_value_binding(FrameBase::Fixed, /* indexed */ false);
-    assert!(locals.slots.values().any(|name| name == "incoming_2"));
-}
-
-#[test]
-fn legacy_stack_binding_rejects_a_dynamic_indexed_address_origin() {
-    let locals = address_value_binding(FrameBase::Dynamic, /* indexed */ true);
-    assert!(locals.slots.is_empty(), "{:?}", locals.slots);
-    assert!(locals.parts.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_keeps_a_stable_indexed_address_origin() {
-    let locals = address_value_binding(FrameBase::Fixed, /* indexed */ true);
-    assert!(locals.slots.values().any(|name| name == "incoming_2"));
-}
-
-#[test]
-fn legacy_stack_binding_keeps_invariant_sp_with_an_indirect_exit() {
+fn indirect_exit() -> FunctionIr {
     let mut ir = scalar_stack_binding(None, 1);
     *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::BrIndirect {
         target: Expr::reg(0, 64),
         at: None,
     };
-    let locals = stack_locals(&ir, &[Some(0)], &Default::default(), &Default::default());
-    assert!(locals.slots.values().any(|name| name == "incoming_0"));
+    ir
 }
+
+/// The indirect exit can reach a second block whose frame height is unknown.
 fn invariant_unknown_entry() -> FunctionIr {
-    let mut ir = scalar_stack_binding(None, 1);
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::BrIndirect {
-        target: Expr::reg(0, 64),
-        at: None,
-    };
+    let mut ir = indirect_exit();
     ir.blocks.push(vlk_ir::ir::Block {
         start: 8,
         stmts: vec![Stmt::Ret {
@@ -408,53 +304,35 @@ fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
     }
 }
 
-#[test]
-fn legacy_stack_binding_derives_an_invariant_unknown_entry() {
-    let ir = invariant_unknown_entry();
-    let locals = stack_locals(
-        &ir,
-        &[Some(0), None],
-        &Default::default(),
-        &Default::default(),
-    );
-    assert!(locals.slots.values().any(|name| name == "incoming_0"));
+enum Frames {
+    /// The frame heights the analysis derives at each block entry.
+    Derived,
+    Given(&'static [Option<i64>]),
 }
 
 #[test]
-fn legacy_stack_binding_derives_an_invariant_exception_entry() {
-    let mut ir = invariant_unknown_entry();
-    ir.blocks[0].stmts.insert(1, binding_call(None));
-    *ir.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
+fn legacy_stack_binding_requires_a_stable_frame_origin() {
+    let set_sp = |value| Stmt::Assign {
+        dest: RegRef {
+            index: 31,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    let mut narrower = scalar_stack_binding(None, 1);
+    narrower.stack_params[0].ty = CType::U32;
+    let mut exception_entry = invariant_unknown_entry();
+    exception_entry.blocks[0]
+        .stmts
+        .insert(1, binding_call(None));
+    *exception_entry.blocks[0].stmts.last_mut().unwrap() = Stmt::Ret {
         value: Expr::reg(VARIABLE_BASE, 64),
         at: None,
     };
-    ir.landing_pads = vec![(8, vec![(0, 4)])];
-    let locals = stack_locals(
-        &ir,
-        &[Some(0), None],
-        &Default::default(),
-        &Default::default(),
-    );
-    assert!(locals.slots.values().any(|name| name == "incoming_0"));
-}
-
-#[test]
-fn legacy_stack_binding_rejects_a_contradictory_known_entry() {
-    let ir = invariant_unknown_entry();
-    let locals = stack_locals(
-        &ir,
-        &[Some(0), Some(16)],
-        &Default::default(),
-        &Default::default(),
-    );
-    assert!(locals.slots.is_empty());
-    assert!(locals.parts.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_rejects_an_opaque_unknown_entry() {
-    let mut ir = invariant_unknown_entry();
-    ir.blocks[1].stmts.insert(
+    exception_entry.landing_pads = vec![(8, vec![(0, 4)])];
+    let mut opaque_entry = invariant_unknown_entry();
+    opaque_entry.blocks[1].stmts.insert(
         0,
         Stmt::Unsupported {
             at: None,
@@ -462,54 +340,167 @@ fn legacy_stack_binding_rejects_an_opaque_unknown_entry() {
             writes: Some(Vec::new()),
         },
     );
-    let locals = stack_locals(
-        &ir,
-        &[Some(0), None],
-        &Default::default(),
-        &Default::default(),
+    let mut transient_entry = invariant_unknown_entry();
+    transient_entry.blocks[1].stmts.splice(
+        0..0,
+        [
+            set_sp(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::Const(16))),
+            set_sp(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))),
+        ],
     );
-    assert!(locals.slots.is_empty());
-    assert!(locals.parts.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_rejects_a_transient_unknown_entry_adjustment() {
-    let mut ir = invariant_unknown_entry();
-    for (position, op) in [BinOp::Sub, BinOp::Add].into_iter().enumerate() {
-        ir.blocks[1].stmts.insert(
-            position,
-            Stmt::Assign {
-                dest: RegRef {
-                    index: 31,
-                    width: 64,
-                },
-                value: Expr::bin(op, Expr::reg(31, 64), Expr::Const(16)),
-                at: None,
-            },
-        );
-    }
-    let locals = stack_locals(
-        &ir,
-        &[Some(0), None],
-        &Default::default(),
-        &Default::default(),
-    );
-    assert!(locals.slots.is_empty());
-    assert!(locals.parts.is_empty());
-}
-
-#[test]
-fn legacy_stack_binding_rejects_a_call_that_clobbers_sp() {
-    let mut ir = invariant_unknown_entry();
-    ir.blocks[1]
+    let mut clobbering_entry = invariant_unknown_entry();
+    clobbering_entry.blocks[1]
         .stmts
         .insert(0, binding_call(Some([31].into_iter().collect())));
-    let locals = stack_locals(
-        &ir,
-        &[Some(0), None],
-        &Default::default(),
-        &Default::default(),
-    );
-    assert!(locals.slots.is_empty());
-    assert!(locals.parts.is_empty());
+    let one = &[Some(0)][..];
+    let unknown = &[Some(0), None][..];
+    // The slot kept, and the widths its parameter addresses are read at.
+    let kept = |slot, widths: &'static [u8]| Some((slot, widths));
+    for (case, ir, frames, expected) in [
+        (
+            "a dynamic sp origin",
+            scalar_stack_binding(
+                Some(Expr::bin(BinOp::Sub, Expr::reg(31, 64), Expr::reg(0, 64))),
+                1,
+            ),
+            Frames::Derived,
+            None,
+        ),
+        (
+            "different constant sp origins",
+            scalar_stack_binding(
+                Some(Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(16))),
+                3,
+            ),
+            Frames::Derived,
+            None,
+        ),
+        (
+            "a stable sp origin",
+            scalar_stack_binding(None, 1),
+            Frames::Derived,
+            kept("incoming_0", &[]),
+        ),
+        (
+            "a compatible partial view",
+            set_access_widths(scalar_stack_binding(None, 1), 8, 4),
+            Frames::Given(one),
+            kept("incoming_0", &[4]),
+        ),
+        (
+            "an unsupported width at the same address",
+            set_access_widths(scalar_stack_binding(None, 1), 8, 16),
+            Frames::Given(one),
+            None,
+        ),
+        (
+            "an access past the scalar's storage",
+            set_access_widths(narrower, 4, 8),
+            Frames::Given(one),
+            None,
+        ),
+        (
+            "a dynamic address value origin",
+            address_value_binding(FrameBase::Dynamic, /* indexed */ false),
+            Frames::Derived,
+            None,
+        ),
+        (
+            "a stable address value origin",
+            address_value_binding(FrameBase::Fixed, /* indexed */ false),
+            Frames::Derived,
+            kept("incoming_2", &[]),
+        ),
+        (
+            "a dynamic indexed address origin",
+            address_value_binding(FrameBase::Dynamic, /* indexed */ true),
+            Frames::Derived,
+            None,
+        ),
+        (
+            "a stable indexed address origin",
+            address_value_binding(FrameBase::Fixed, /* indexed */ true),
+            Frames::Derived,
+            kept("incoming_2", &[]),
+        ),
+        (
+            "an invariant sp with an indirect exit",
+            indirect_exit(),
+            Frames::Given(one),
+            kept("incoming_0", &[]),
+        ),
+        (
+            "an invariant unknown entry",
+            invariant_unknown_entry(),
+            Frames::Given(unknown),
+            kept("incoming_0", &[]),
+        ),
+        (
+            "an invariant exception entry",
+            exception_entry,
+            Frames::Given(unknown),
+            kept("incoming_0", &[]),
+        ),
+        (
+            "a contradictory known entry",
+            invariant_unknown_entry(),
+            Frames::Given(&[Some(0), Some(16)]),
+            None,
+        ),
+        (
+            "an opaque unknown entry",
+            opaque_entry,
+            Frames::Given(unknown),
+            None,
+        ),
+        (
+            "a transient adjustment at an unknown entry",
+            transient_entry,
+            Frames::Given(unknown),
+            None,
+        ),
+        (
+            "a call that clobbers sp",
+            clobbering_entry,
+            Frames::Given(unknown),
+            None,
+        ),
+    ] {
+        let frames = match frames {
+            Frames::Derived => {
+                vlk_analysis::passes::frame_slots::block_entry_frame_offsets(&ir, 31)
+            }
+            Frames::Given(frames) => frames.to_vec(),
+        };
+        let locals = stack_locals(&ir, &frames, &Default::default(), &Default::default());
+        let slots: Vec<_> = locals
+            .slots
+            .values()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut widths: Vec<_> = locals
+            .parameter_addresses
+            .keys()
+            .map(|(_, width)| *width)
+            .collect();
+        widths.sort_unstable();
+        let found = format!(
+            "slots {:?}, parts {:?}, parameter widths {widths:?}",
+            locals.slots, locals.parts
+        );
+        match expected {
+            Some((slot, expected_widths)) => {
+                assert_eq!(slots, [slot], "{case}: {found}");
+                assert_eq!(locals.widths.get(slot), Some(&8), "{case}: {found}");
+                assert_eq!(widths, expected_widths, "{case}: {found}");
+            }
+            None => {
+                assert!(locals.slots.is_empty(), "{case}: {found}");
+                assert!(locals.parts.is_empty(), "{case}: {found}");
+                assert!(widths.is_empty(), "{case}: {found}");
+            }
+        }
+    }
 }
