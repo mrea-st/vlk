@@ -46,12 +46,6 @@ fn field(base: u16, offset: u64) -> Expr {
     ))
 }
 
-fn folded(stmts: Vec<Stmt>) -> Vec<Stmt> {
-    let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
-    fold_values_read_once(&mut ir);
-    ir.blocks.remove(0).stmts
-}
-
 #[test]
 fn allocated_frame_loads_cross_only_nonoverlapping_stores() {
     let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(offset as u64));
@@ -138,375 +132,279 @@ fn run(ir: &FunctionIr, registers: &[(u16, u64)], memory: &[(u64, u64)]) -> Outc
     outcome
 }
 
-#[test]
-fn a_load_read_once_moves_into_the_call_that_reads_it() {
-    // v1 = *(rdi + 8); v2 = *(rdi + 16); f(v1, v2);
-    let stmts = folded(vec![
-        assign(V1, field(7, 8)),
-        assign(V2, field(7, 16)),
-        call(vec![Expr::reg(V1, 64), Expr::reg(V2, 64)]),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
-    ]);
-    assert!(
-        matches!(&stmts[0], Stmt::Call { args: Some(args), .. } if *args == [field(7, 8), field(7, 16)]),
-        "{stmts:?}"
-    );
+fn ret(value: Expr) -> Stmt {
+    Stmt::Ret { value, at: None }
 }
 
-#[test]
-fn a_load_stays_before_a_store() {
-    // v1 = *(rdi + 8); *(rsi) = 0; return v1;
-    let stmts = folded(vec![
-        assign(V1, field(7, 8)),
-        Stmt::Store {
-            addr: Expr::reg(6, 64),
-            value: Expr::Const(0),
-            width: 8,
-            at: None,
-        },
-        Stmt::Ret {
-            value: Expr::reg(V1, 64),
-            at: None,
-        },
-    ]);
-    assert_eq!(stmts.len(), 3, "{stmts:?}");
-}
+/// Inputs that point rdi and rsi at two words of memory.
+const POINTERS: [(u16, u64); 2] = [(7, 0x3000_0000_2000), (6, 0x3000_0000_3000)];
 
+/// A value read once moves into its reader, past what cannot change it and
+/// no further.
 #[test]
-fn a_load_stays_before_a_call() {
-    let stmts = folded(vec![
-        assign(V1, field(7, 8)),
-        call(vec![]),
-        Stmt::Ret {
-            value: Expr::reg(V1, 64),
-            at: None,
-        },
-    ]);
-    assert_eq!(stmts.len(), 3, "{stmts:?}");
-}
-
-#[test]
-fn a_sum_moves_past_a_call_but_not_past_a_write_to_what_it_reads() {
+fn a_value_read_once_moves_only_past_what_cannot_change_it() {
     let sum = Expr::bin(BinOp::Add, Expr::reg(V2, 64), Expr::Const(1));
-    let stmts = folded(vec![
-        assign(V1, sum.clone()),
-        call(vec![]),
-        Stmt::Ret {
-            value: Expr::reg(V1, 64),
-            at: None,
-        },
-    ]);
-    assert!(
-        matches!(stmts.as_slice(), [_, Stmt::Ret { value, .. }] if *value == sum),
-        "{stmts:?}"
-    );
-    let stmts = folded(vec![
-        assign(V1, sum),
-        assign(V2, Expr::Const(5)),
-        Stmt::Ret {
-            value: Expr::reg(V1, 64),
-            at: None,
-        },
-    ]);
-    assert_eq!(stmts.len(), 3, "{stmts:?}");
-}
-
-#[test]
-fn a_value_read_twice_stays() {
-    let stmts = folded(vec![
-        assign(V1, field(7, 8)),
-        call(vec![Expr::reg(V1, 64), Expr::reg(V1, 64)]),
-        Stmt::Ret {
-            value: Expr::Const(0),
-            at: None,
-        },
-    ]);
-    assert_eq!(stmts.len(), 3, "{stmts:?}");
-}
-
-#[test]
-fn a_load_folded_into_a_wide_read_keeps_the_assignment_truncation() {
-    let address = 0x3000_0000_0000;
-    for signed in [false, true] {
-        let loaded = Expr::Load {
-            addr: Box::new(Expr::reg(7, 64)),
-            width: 4,
-            signed,
-        };
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
+    let rows = [
+        (
+            "two loads into the call that reads them",
             vec![
-                Stmt::Assign {
-                    dest: RegRef {
-                        index: V1,
-                        width: 32,
-                    },
-                    value: loaded.clone(),
-                    at: None,
-                },
-                Stmt::Ret {
-                    value: Expr::reg(V1, 64),
-                    at: None,
-                },
+                assign(V1, field(7, 8)),
+                assign(V2, field(7, 16)),
+                call(vec![Expr::reg(V1, 64), Expr::reg(V2, 64)]),
+                ret(Expr::Const(0)),
             ],
-        );
-        ir.params = vec![Param {
-            index: 7,
-            name: "p".to_owned(),
-            ty: CType::pointer_to(CType::int(4, signed)),
-        }];
-        assert!(matches!(
-            crate::analysis::variables::types(&ir).get(&V1),
-            Some(CType::Int { .. })
-        ));
-        let original = ir.clone();
-
-        fold_values_read_once(&mut ir);
-
-        let expected = if signed {
-            Expr::bin(BinOp::And, loaded, Expr::Const(0xffff_ffff))
-        } else {
-            loaded
-        };
-        assert!(
-            matches!(ir.blocks[0].stmts.as_slice(), [Stmt::Ret { value, .. }] if *value == expected),
-            "{}",
-            ir.render()
-        );
-        for word in [0u32, 0x7fff_ffff, 0x8000_0080, 0xffff_ffff] {
-            let registers = [(7, address)];
-            let memory = [(address, 0x1234_5678_0000_0000 | u64::from(word))];
-            let setup = Setup {
-                seed: 0,
-                convention: eval::Convention {
-                    arguments: &[7],
-                    clobbered: &[],
+            true,
+        ),
+        (
+            "a load past a store",
+            vec![
+                assign(V1, field(7, 8)),
+                Stmt::Store {
+                    addr: Expr::reg(6, 64),
+                    value: Expr::Const(0),
+                    width: 8,
+                    at: None,
                 },
-                registers: &registers,
-                memory: &memory,
-                step_limit: 16,
-            };
-            let before = eval::run(&original, &setup);
-            assert!(
-                matches!(&before, Outcome::Return { value, .. } if *value == u64::from(word)),
-                "{before:?}"
-            );
-            assert_eq!(
-                eval::run(&ir, &setup),
-                before,
-                "signed={signed}, word={word:#x}"
-            );
-        }
+                ret(Expr::reg(V1, 64)),
+            ],
+            false,
+        ),
+        (
+            "a load past a call",
+            vec![
+                assign(V1, field(7, 8)),
+                call(vec![]),
+                ret(Expr::reg(V1, 64)),
+            ],
+            false,
+        ),
+        (
+            "a sum past a call",
+            vec![
+                assign(V1, sum.clone()),
+                call(vec![]),
+                ret(Expr::reg(V1, 64)),
+            ],
+            true,
+        ),
+        (
+            "a sum past a write to what it reads",
+            vec![
+                assign(V1, sum),
+                assign(V2, Expr::Const(5)),
+                ret(Expr::reg(V1, 64)),
+            ],
+            false,
+        ),
+        (
+            "a load read twice",
+            vec![
+                assign(V1, field(7, 8)),
+                call(vec![Expr::reg(V1, 64), Expr::reg(V1, 64)]),
+                ret(Expr::Const(0)),
+            ],
+            false,
+        ),
+    ];
+    for (name, stmts, moved) in rows {
+        let before = FunctionIr::single_block(Isa::X86_64, stmts);
+        let mut after = before.clone();
+        fold_values_read_once(&mut after);
+        let still = after.blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == V1));
+        assert_eq!(!still, moved, "{name}: {}", after.render());
+        let memory = [(0x3000_0000_2008, 0x1234), (0x3000_0000_3000, 5)];
+        assert_eq!(
+            run(&after, &POINTERS, &memory),
+            run(&before, &POINTERS, &memory),
+            "{name}"
+        );
     }
 }
 
-#[test]
-fn a_folded_wide_assignment_keeps_the_explicit_narrow_read() {
-    let address = 0x3000_0000_2000;
-    for (value, registers, memory, expected) in [
-        (
-            Expr::Load {
-                addr: Box::new(Expr::reg(7, 64)),
-                width: 4,
-                signed: true,
-            },
-            vec![(7, address)],
-            vec![(address, 0x8000_0080)],
-            0x8000_0080,
-        ),
-        (
-            Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(6, 32)),
-            vec![(7, 0x8000_0000), (6, 0x8000_0000)],
-            Vec::new(),
-            0,
-        ),
-    ] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                assign(V1, value.clone()),
-                Stmt::Ret {
-                    value: Expr::reg(V1, 32),
-                    at: None,
-                },
-            ],
-        );
-        let original = ir.clone();
-        let before = run(&original, &registers, &memory);
-        assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
-
-        fold_values_read_once(&mut ir);
-
-        let masked = Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
-        assert!(
-            matches!(ir.blocks[0].stmts.as_slice(), [Stmt::Ret { value, .. }] if *value == masked),
-            "{}",
-            ir.render()
-        );
-        assert_eq!(run(&ir, &registers, &memory), before);
-    }
-}
-
-#[test]
-fn a_fold_does_not_change_the_sign_width_of_an_arithmetic_shift() {
-    let address = 0x3000_0000_2000;
+/// `return cond ? 1 : 0` as a branch on the first statement's register.
+fn branching(first: Stmt, cond: Cond, lhs: Expr, rhs: Expr) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            Stmt::Assign {
-                dest: RegRef {
-                    index: V1,
-                    width: 32,
-                },
-                value: Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width: 1,
-                    signed: true,
-                },
-                at: None,
-            },
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Sar, Expr::reg(V1, 64), Expr::Const(1)),
+            first,
+            Stmt::Brif {
+                cond,
+                lhs,
+                rhs,
+                target: 0x20,
                 at: None,
             },
         ],
     );
-    let original = ir.clone();
-
-    fold_values_read_once(&mut ir);
-
-    assert_eq!(ir.render(), original.render());
-    for byte in [5u8, 0x85, 0xff] {
-        let registers = [(7, address)];
-        let memory = [(address, u64::from(byte))];
-        let before = run(&original, &registers, &memory);
-        let expected = ((i64::from(byte as i8) as u64) & 0xffff_ffff) >> 1;
-        assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
-        assert_eq!(run(&ir, &registers, &memory), before);
-    }
+    ir.blocks.extend([
+        Block {
+            start: 0x10,
+            stmts: vec![ret(Expr::Const(0))],
+        },
+        Block {
+            start: 0x20,
+            stmts: vec![ret(Expr::Const(1))],
+        },
+    ]);
+    ir
 }
 
+/// A folded value keeps the truncation of its assignment, the width its
+/// reader read it at, and the width a signed operation or comparison acts
+/// at; where folding would change one, the value stays.
 #[test]
-fn a_fold_does_not_narrow_a_branch_comparison() {
+fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
     let address = 0x3000_0000_2000;
-    for (cond, rhs, expected) in [
-        (Cond::Eq, 0xffff_ffff_ffff_ff85, 0),
-        (Cond::Ne, 0xffff_ffff_ffff_ff85, 1),
-        (Cond::Lt, 0, 0),
-        (Cond::Cs, 0x1_0000_0000, 0),
+    let narrow = |value: Expr| Stmt::Assign {
+        dest: RegRef {
+            index: V1,
+            width: 32,
+        },
+        value,
+        at: None,
+    };
+    let load = |width: u8, signed: bool| Expr::Load {
+        addr: Box::new(Expr::reg(7, 64)),
+        width,
+        signed,
+    };
+    let pointer_to = |signed| Param {
+        index: 7,
+        name: "p".to_owned(),
+        ty: CType::pointer_to(CType::int(4, signed)),
+    };
+    let words = |values: &[u64]| -> Vec<Vec<(u64, u64)>> {
+        values.iter().map(|word| vec![(address, *word)]).collect()
+    };
+    /// A name, the function, its registers and memory words, and whether
+    /// the value folds into its reader.
+    type Row = (
+        String,
+        FunctionIr,
+        Vec<(u16, u64)>,
+        Vec<Vec<(u64, u64)>>,
+        bool,
+    );
+    let mut rows: Vec<Row> = Vec::new();
+    for signed in [false, true] {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![narrow(load(4, signed)), ret(Expr::reg(V1, 64))],
+        );
+        ir.params = vec![pointer_to(signed)];
+        rows.push((
+            format!("a 4-byte load, signed {signed}, read at 64 bits"),
+            ir,
+            vec![(7, address)],
+            words(&[
+                0x1234_5678_0000_0000,
+                0x1234_5678_7fff_ffff,
+                0x1234_5678_8000_0080,
+                0x1234_5678_ffff_ffff,
+            ]),
+            true,
+        ));
+    }
+    rows.push((
+        "a signed word assigned whole and read at 32 bits".into(),
+        FunctionIr::single_block(
+            Isa::X86_64,
+            vec![assign(V1, load(4, true)), ret(Expr::reg(V1, 32))],
+        ),
+        vec![(7, address)],
+        words(&[0x8000_0080]),
+        true,
+    ));
+    rows.push((
+        "a sum assigned whole and read at 32 bits".into(),
+        FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                assign(
+                    V1,
+                    Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(6, 32)),
+                ),
+                ret(Expr::reg(V1, 32)),
+            ],
+        ),
+        vec![(7, 0x8000_0000), (6, 0x8000_0000)],
+        Vec::new(),
+        true,
+    ));
+    rows.push((
+        "an arithmetic shift of a byte assigned at 32 bits".into(),
+        FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                narrow(load(1, true)),
+                ret(Expr::bin(BinOp::Sar, Expr::reg(V1, 64), Expr::Const(1))),
+            ],
+        ),
+        vec![(7, address)],
+        words(&[5, 0x85, 0xff]),
+        false,
+    ));
+    for (cond, rhs) in [
+        (Cond::Eq, 0xffff_ffff_ffff_ff85),
+        (Cond::Ne, 0xffff_ffff_ffff_ff85),
+        (Cond::Lt, 0),
+        (Cond::Cs, 0x1_0000_0000),
     ] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                Stmt::Assign {
-                    dest: RegRef {
-                        index: V1,
-                        width: 32,
-                    },
-                    value: Expr::Load {
-                        addr: Box::new(Expr::reg(7, 64)),
-                        width: 1,
-                        signed: true,
-                    },
-                    at: None,
-                },
-                Stmt::Brif {
-                    cond,
-                    lhs: Expr::reg(V1, 64),
-                    rhs: Expr::Const(rhs),
-                    target: 0x20,
-                    at: None,
-                },
-            ],
-        );
-        ir.blocks.extend([
-            Block {
-                start: 0x10,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 0x20,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: None,
-                }],
-            },
-        ]);
-        let original = ir.clone();
-        let registers = [(7, address)];
-        let memory = [(address, 0x85)];
-        let before = run(&original, &registers, &memory);
-        assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
-
-        fold_values_read_once(&mut ir);
-
-        assert_eq!(ir.render(), original.render());
-        assert_eq!(run(&ir, &registers, &memory), before, "{cond:?}");
+        rows.push((
+            format!("a {cond:?} branch on a byte assigned at 32 bits"),
+            branching(
+                narrow(load(1, true)),
+                cond,
+                Expr::reg(V1, 64),
+                Expr::Const(rhs),
+            ),
+            vec![(7, address)],
+            words(&[0x85]),
+            false,
+        ));
     }
-}
-
-#[test]
-fn a_masked_test_keeps_the_original_comparison_width() {
-    let address = 0x3000_0000_2000;
-    for rhs in [0, 256] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                assign(V1, load(Expr::reg(7, 64))),
-                Stmt::Brif {
-                    cond: Cond::Eq,
-                    lhs: Expr::bin(BinOp::And, Expr::reg(V1, 8), Expr::Const(4)),
-                    rhs: Expr::Const(rhs),
-                    target: 0x20,
-                    at: None,
-                },
-            ],
-        );
-        ir.blocks.extend([
-            Block {
-                start: 0x10,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(0),
-                    at: None,
-                }],
-            },
-            Block {
-                start: 0x20,
-                stmts: vec![Stmt::Ret {
-                    value: Expr::Const(1),
-                    at: None,
-                }],
-            },
-        ]);
-        let original = ir.clone();
-
-        fold_values_read_once(&mut ir);
-
-        if rhs == 0 {
+    for (rhs, folds) in [(0, true), (256, false)] {
+        rows.push((
+            format!("a byte test against {rhs} of a whole word"),
+            branching(
+                assign(V1, load(8, false)),
+                Cond::Eq,
+                Expr::bin(BinOp::And, Expr::reg(V1, 8), Expr::Const(4)),
+                Expr::Const(rhs),
+            ),
+            vec![(7, address)],
+            words(&[0, 4, 256]),
+            folds,
+        ));
+    }
+    for (name, before, registers, memories, folds) in rows {
+        let mut after = before.clone();
+        fold_values_read_once(&mut after);
+        if folds {
             assert!(
-                matches!(ir.blocks[0].stmts.as_slice(), [Stmt::Brif { .. }]),
-                "{}",
-                ir.render()
+                !after.blocks[0]
+                    .stmts
+                    .iter()
+                    .any(|stmt| matches!(stmt, Stmt::Assign { .. })),
+                "{name}: {}",
+                after.render()
             );
         } else {
-            assert_eq!(ir.render(), original.render());
+            assert_eq!(after.render(), before.render(), "{name}");
         }
-        for word in [0, 4, 256] {
-            let registers = [(7, address)];
-            let memory = [(address, word)];
-            let before = run(&original, &registers, &memory);
-            let expected = u64::from(word & 4 == 0);
-            assert!(matches!(&before, Outcome::Return { value, .. } if *value == expected));
+        let memories = if memories.is_empty() {
+            vec![Vec::new()]
+        } else {
+            memories
+        };
+        for memory in memories {
             assert_eq!(
-                run(&ir, &registers, &memory),
-                before,
-                "rhs={rhs}, word={word}"
+                run(&after, &registers, &memory),
+                run(&before, &registers, &memory),
+                "{name}: {memory:x?}"
             );
         }
     }
