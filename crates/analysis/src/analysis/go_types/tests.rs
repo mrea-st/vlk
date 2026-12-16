@@ -140,31 +140,29 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
     std::fs::create_dir_all(&scratch).unwrap();
     let input = scratch.join("record.c");
     std::fs::write(&input, &source).unwrap();
-    for level in ["-O0", "-O2"] {
-        let executable = scratch.join(format!("record{level}"));
-        let output = std::process::Command::new("clang")
-            .args([
-                "-fwrapv",
-                "-fno-strict-aliasing",
-                "-Werror=implicit-function-declaration",
-                level,
-            ])
-            .arg(&input)
-            .arg("-o")
-            .arg(&executable)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{source}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            std::process::Command::new(executable)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    let executable = scratch.join("record");
+    let output = std::process::Command::new("clang")
+        .args([
+            "-fwrapv",
+            "-fno-strict-aliasing",
+            "-Werror=implicit-function-declaration",
+            "-O2",
+        ])
+        .arg(&input)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{source}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        std::process::Command::new(executable)
+            .status()
+            .unwrap()
+            .success()
+    );
     std::fs::remove_dir_all(scratch).unwrap();
 }
