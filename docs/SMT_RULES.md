@@ -221,7 +221,11 @@ a time, the application is checked as a whole:
 - The functions before and after the pass run side by side, block by block. Assignments are
   private to each side. Stores, branches, switches, returns, traps, calls and unmodeled
   instructions are paired in order. Each pair must agree wherever the original is defined, and the
-  rewritten side must be defined there too.
+  rewritten side must be defined there too. Two paired calls may leave their outputs in different
+  registers, each side writing its own; and one may name its arguments where the other reads the
+  convention's argument registers, when they all travel in registers one each: each named argument
+  is compared with the register the other call reads it from, and every other register either call
+  reads is compared as it is.
 - Both sides enter each block with one memory and go on with one: past a pair of stores, the
   original's store alone. The pair's obligations, that the addresses and the stored bytes are
   equal, make that the rewritten side's memory as well. Each obligation is checked given the ones

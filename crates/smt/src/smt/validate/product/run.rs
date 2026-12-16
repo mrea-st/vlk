@@ -180,6 +180,92 @@ pub(super) fn instantiate(
     script.define("Bool", format!("(= {} {})", old.term, new.term))
 }
 
+/// Whether two statements at one place are of one kind: a call may name the
+/// destinations of its outputs differently on the two sides, and name its arguments on
+/// one side only.
+pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
+    fn kind(stmt: &Stmt) -> Stmt {
+        let mut kind = stmt.clone();
+        if let Stmt::Call { args, outputs, .. } = &mut kind {
+            *args = None;
+            for output in outputs {
+                output.dest = RegRef { index: 0, width: 0 };
+            }
+        }
+        kind
+    }
+    shape(&kind(old)) == shape(&kind(new))
+}
+
+/// A value a call hands its callee on each side, and the low bits the callee reads.
+type Input = (Expr, Expr, u32);
+
+/// The values two calls of one kind hand their callees, original side first, each with
+/// the low bits the callee reads; and the registers whose values are compared so, as
+/// an argument one side names and the other reads where the convention passes it.
+/// An error for arguments that do not pair so: a different number named on each side,
+/// or more named than travel in registers one each.
+fn call_inputs(
+    old: &Stmt,
+    new: &Stmt,
+    pointer_bits: u32,
+) -> Result<(Vec<Input>, Vec<u16>), &'static str> {
+    let (
+        Stmt::Call {
+            through: old_through,
+            args: old_args,
+            convention,
+            ..
+        },
+        Stmt::Call {
+            through: new_through,
+            args: new_args,
+            ..
+        },
+    ) = (old, new)
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let mut inputs: Vec<Input> = old_through
+        .iter()
+        .zip(new_through)
+        .map(|(old, new)| (old.clone(), new.clone(), 64))
+        .collect();
+    let named = match (old_args, new_args) {
+        (Some(old), Some(new)) if old.len() == new.len() => {
+            inputs.extend(
+                old.iter()
+                    .zip(new)
+                    .map(|(old, new)| (old.clone(), new.clone(), 64)),
+            );
+            return Ok((inputs, Vec::new()));
+        }
+        (None, None) => return Ok((inputs, Vec::new())),
+        (Some(_), Some(_)) => return Err("a call names another number of arguments"),
+        (Some(named), None) | (None, Some(named)) => named,
+    };
+    let registers = convention.arguments();
+    if named.len() > convention.register_arguments() {
+        return Err("a call names arguments on one side only, past those in registers");
+    }
+    let mut paired = Vec::new();
+    for (arg, &register) in named.iter().zip(registers) {
+        let bits = match vlk_ir::ir::semantics::width(arg) {
+            0 => pointer_bits,
+            bits if bits <= pointer_bits => bits,
+            _ => return Err("a call names arguments on one side only, wider than a register"),
+        };
+        let read = Expr::reg(register, 64);
+        inputs.push(if old_args.is_some() {
+            (arg.clone(), read, bits)
+        } else {
+            (read, arg.clone(), bits)
+        });
+        paired.push(register);
+    }
+    Ok((inputs, paired))
+}
+
 pub(super) fn observable(stmt: &Stmt) -> bool {
     !matches!(stmt, Stmt::Assign { .. })
 }
@@ -327,7 +413,7 @@ pub(super) fn run(
         );
         (next_old, next_new) = (at_old + 1, at_new + 1);
         let (old_stmt, new_stmt) = (&old[at_old], &new[at_new]);
-        if shape(old_stmt) != shape(new_stmt) {
+        if !same_kind(old_stmt, new_stmt) {
             return Err("a statement other than an assignment changed kind");
         }
         if expressions(old_stmt)
@@ -533,16 +619,15 @@ pub(super) fn run(
                 ended = true;
             }
             (Stmt::Call { .. }, Stmt::Call { .. }) => {
-                let old_inputs = expressions(old_stmt);
-                let new_inputs = expressions(new_stmt);
-                for (old, new) in old_inputs.into_iter().zip(new_inputs) {
+                let (inputs, paired) = call_inputs(old_stmt, new_stmt, u32::from(pointer_bits))?;
+                for (old, new, bits) in &inputs {
                     let (a, b) = compare(
                         &mut script,
                         &mut before,
                         &mut after,
                         old,
                         new,
-                        64,
+                        *bits,
                         true,
                         &mut obligations,
                     );
@@ -555,6 +640,9 @@ pub(super) fn run(
                     new_stmt.unnamed_call_reads().into_iter().collect();
                 new_read.extend(new_stmt.declared_call_reads());
                 read.extend(new_read);
+                // An argument one side names is compared with the register the other
+                // side's call reads it from, above.
+                read.retain(|register| !paired.contains(register));
                 // A callee whose summary takes no result address does not
                 // read the register that would carry one.
                 if let Stmt::Call {
@@ -633,8 +721,8 @@ pub(super) fn run(
                     .iter()
                     .map(|output| output.register)
                     .collect();
-                for side in [&mut before, &mut after] {
-                    let outputs: Vec<(RegRef, String)> = old_stmt
+                for (side, stmt) in [(&mut before, old_stmt), (&mut after, new_stmt)] {
+                    let outputs: Vec<(RegRef, String)> = stmt
                         .call_outputs()
                         .iter()
                         .map(|output| {
@@ -659,6 +747,7 @@ pub(super) fn run(
                     old_stmt
                         .call_outputs()
                         .iter()
+                        .chain(new_stmt.call_outputs())
                         .map(|output| output.dest.index),
                 );
                 for register in written.filter(|register| masked.contains(register)) {

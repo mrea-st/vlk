@@ -237,6 +237,18 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
                     }
                     true
                 }
+                // A call may leave an output in another register on each side.
+                (Stmt::Call { .. }, Stmt::Call { .. }) => {
+                    for (a, b) in old_stmt.call_outputs().iter().zip(new_stmt.call_outputs()) {
+                        if a.register == b.register && a.dest.index != b.dest.index {
+                            let pair = (Expr::reg(a.dest.index, 64), Expr::reg(b.dest.index, 64));
+                            if seen.insert(format!("{pair:?}")) {
+                                found.push(pair);
+                            }
+                        }
+                    }
+                    false
+                }
                 _ => false,
             };
             if assignments || shape(old_stmt) == shape(new_stmt) {

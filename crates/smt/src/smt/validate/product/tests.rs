@@ -5597,3 +5597,70 @@ fn a_loop_counted_to_an_extended_argument_walks_as_its_pointer_does() {
         BTreeMap::new()
     )));
 }
+
+/// A call of the `SysV` convention leaving its result, in rax, in `dest`.
+fn call_into(dest: u16, args: Option<Vec<Expr>>) -> Stmt {
+    let mut call = call_of(Convention::SysV, args, None);
+    if let Stmt::Call { outputs, .. } = &mut call {
+        outputs.push(vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: dest,
+                width: 64,
+            },
+        });
+    }
+    call
+}
+
+#[test]
+fn a_call_may_leave_its_result_in_another_register_on_each_side() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let variable = vlk_ir::ir::VARIABLE_BASE;
+    let before = vec![block(0, vec![call_into(0, Some(Vec::new())), ret(r(0))])];
+    let renamed = vec![block(
+        0,
+        vec![call_into(variable, Some(Vec::new())), ret(r(variable))],
+    )];
+    assert_eq!(verdict(before.clone(), renamed), Verdict::Proved);
+    // The register the result came in keeps what it held on the rewritten side.
+    let stale = vec![block(
+        0,
+        vec![call_into(variable, Some(Vec::new())), ret(r(0))],
+    )];
+    assert!(not_proved(&verdict(before, stale)));
+}
+
+#[test]
+fn arguments_one_side_names_are_compared_with_the_registers_the_other_reads() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let before = vec![block(
+        0,
+        vec![assign(7, r(3)), call_into(0, None), ret(r(0))],
+    )];
+    let named = vec![block(
+        0,
+        vec![assign(7, r(3)), call_into(0, Some(vec![r(3)])), ret(r(0))],
+    )];
+    assert_eq!(verdict(before.clone(), named), Verdict::Proved);
+    let other = vec![block(
+        0,
+        vec![assign(7, r(3)), call_into(0, Some(vec![r(5)])), ret(r(0))],
+    )];
+    assert!(not_proved(&verdict(before.clone(), other)));
+    // The registers past the named arguments are still compared.
+    let dropped = vec![block(
+        0,
+        vec![
+            assign(7, r(3)),
+            assign(6, Expr::Const(0)),
+            call_into(0, Some(vec![r(3)])),
+            ret(r(0)),
+        ],
+    )];
+    assert!(not_proved(&verdict(before, dropped)));
+}
