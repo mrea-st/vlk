@@ -639,9 +639,11 @@ impl Solver {
             let Some(request) = request(query, rlimit, strategy) else {
                 return "no model".to_owned();
             };
+            self.satisfied = None;
             if !matches!(self.ask(&request, strategy, &[], &[]).0, Reply::Sat(_)) {
                 return "no model".to_owned();
             }
+            self.satisfied = Some(query.to_owned());
         }
         self.reply(&format!("(get-value ({}))", symbols.join(" ")))
             .unwrap_or_else(|printed| printed)

@@ -6330,3 +6330,35 @@ fn clauses_and_samples_are_kept_by_what_was_asked() {
     assert!(matches!(solver.horn(satisfiable, 1_000_000), Reply::Unsat));
     assert!(matches!(solver.horn(satisfiable, 2_000_000), Reply::Sat(_)));
 }
+
+#[test]
+fn a_model_asked_again_is_of_the_query_z3_holds() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let query = |name: &str| {
+        format!(
+            "(set-option :produce-models true)\n(declare-const {name} (_ BitVec 64))\n\
+             (assert (= {name} #x0000000000000007))\n"
+        )
+    };
+    let (first, second) = (query("x"), query("y"));
+    let mut solver = Solver::start().expect("z3");
+    for asked in [&first, &second] {
+        assert!(matches!(
+            solver.values(asked, 50_000_000, Strategy::WordLevel, &[]),
+            Reply::Sat(_)
+        ));
+    }
+    // The first query's model asks it again, after which z3 holds it, not the second.
+    assert!(
+        solver
+            .model(&first, &["x".to_owned()])
+            .contains("#x0000000000000007")
+    );
+    assert!(
+        solver
+            .model(&second, &["y".to_owned()])
+            .contains("#x0000000000000007")
+    );
+}
