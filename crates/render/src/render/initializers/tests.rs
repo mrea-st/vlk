@@ -47,30 +47,6 @@ fn initializers_preserve_order_and_prior_uses() {
 }
 
 #[test]
-fn declarations_keep_names_used_by_other_initializers_or_labels() {
-    for (original, body) in [
-        ("    int x;\n    int *p = &x;\n", "    x = 3;\n"),
-        (
-            "    int x;\n",
-            "    if (flag) goto later;\nlabel:\n    x = 3;\nlater:\n    use(x);\n",
-        ),
-        (
-            "    int x;\n",
-            "    if (flag) {\n        x = 3;\n    }\n    use(x);\n",
-        ),
-    ] {
-        let mut declarations = original.to_owned();
-        let actual = fold(
-            &mut declarations,
-            body,
-            std::iter::once(("x".into(), "int x".into())),
-        );
-        assert_eq!(declarations, original);
-        assert_eq!(actual, body);
-    }
-}
-
-#[test]
 fn nested_initializers_keep_uses_in_other_scopes_and_following_labels() {
     let body = "    if (flag) {\n        x = 3;\n        consume(x);\n        y = 4;\n    }\n    consume(y);\nlabel:\n    y = 5;\n    z = 6;\n    consume(z);\n";
     let mut declarations = "    int x;\n    int y;\n    int z;\n".to_owned();
@@ -90,24 +66,6 @@ fn nested_initializers_keep_uses_in_other_scopes_and_following_labels() {
 }
 
 #[test]
-fn nested_initializers_keep_escaping_addresses_and_reentered_values() {
-    for body in [
-        "    if (flag) {\n        x = 3;\n        save(&x);\n    }\n    use_saved();\n",
-        "    if (flag) {\n        x = 3;\n    inner:\n        consume(x);\n    }\n    goto inner;\n",
-        "    if (flag) {\n        x = 3;\n        if (other) {\n        inner:\n            consume(x);\n        }\n    }\n    goto inner;\n",
-    ] {
-        let mut declarations = "    int x;\n".to_owned();
-        let actual = fold(
-            &mut declarations,
-            body,
-            std::iter::once(("x".into(), "int x".into())),
-        );
-        assert_eq!(declarations, "    int x;\n");
-        assert_eq!(actual, body);
-    }
-}
-
-#[test]
 fn guards_allow_later_initializers_but_nested_uses_keep_declarations() {
     let body =
         "    if (flag) {\n        consume(&x);\n        return;\n    }\n    x = 3;\n    y = 4;\n";
@@ -124,110 +82,141 @@ fn guards_allow_later_initializers_but_nested_uses_keep_declarations() {
 }
 
 #[test]
-fn nested_initializers_stay_in_scope_and_cannot_be_bypassed() {
-    for (body, folded) in [
+fn one_variable_is_declared_at_its_assignment_only_when_every_use_stays_in_scope() {
+    for (name, declarations, body, folded) in [
         (
-            "    if (flag) {\n        x = 3;\n        pointer = &x;\n    }\n    use(*pointer);\n",
+            "an initializer of another declaration takes its address",
+            "    int x;\n    int *p = &x;\n",
+            "    x = 3;\n",
             false,
         ),
         (
-            "    if (flag) {\n        x = 3;\n        use(x);\n    }\n",
-            true,
+            "a jump past the assignment reaches a use",
+            "    int x;\n",
+            "    if (flag) goto later;\nlabel:\n    x = 3;\nlater:\n    use(x);\n",
+            false,
         ),
         (
-            "    while (flag) {\n        x = next();\n        use(x);\n    }\n",
-            true,
-        ),
-        (
+            "a use follows the block of the assignment",
+            "    int x;\n",
             "    if (flag) {\n        x = 3;\n    }\n    use(x);\n",
             false,
         ),
         (
+            "an address escapes the block",
+            "    int x;\n",
+            "    if (flag) {\n        x = 3;\n        save(&x);\n    }\n    use_saved();\n",
+            false,
+        ),
+        (
+            "a jump reenters the block at a use",
+            "    int x;\n",
+            "    if (flag) {\n        x = 3;\n    inner:\n        consume(x);\n    }\n    goto inner;\n",
+            false,
+        ),
+        (
+            "a jump reenters a nested block at a use",
+            "    int x;\n",
+            "    if (flag) {\n        x = 3;\n        if (other) {\n        inner:\n            consume(x);\n        }\n    }\n    goto inner;\n",
+            false,
+        ),
+        (
+            "a pointer to it is read after the block",
+            "    int x;\n",
+            "    if (flag) {\n        x = 3;\n        pointer = &x;\n    }\n    use(*pointer);\n",
+            false,
+        ),
+        (
+            "every use is inside the if block",
+            "    int x;\n",
+            "    if (flag) {\n        x = 3;\n        use(x);\n    }\n",
+            true,
+        ),
+        (
+            "every use is inside the while block",
+            "    int x;\n",
+            "    while (flag) {\n        x = next();\n        use(x);\n    }\n",
+            true,
+        ),
+        (
+            "a goto bypasses the assignment",
+            "    int x;\n",
             "    if (flag) goto label;\n    x = 3;\nlabel:\n    use(x);\n",
             false,
         ),
         (
+            "a case label bypasses the assignment",
+            "    int x;\n",
             "    switch (flag) {\n    case 1:\n        x = 3;\n    case 2:\n        use(x);\n    }\n",
             false,
         ),
         (
+            "a backward goto stays after the assignment",
+            "    int x;\n",
             "    x = 3;\nlabel:\n    use(x);\n    if (flag) goto label;\n",
             true,
         ),
-    ] {
-        let mut declarations = "    int x;\n".to_owned();
-        let actual = fold(
-            &mut declarations,
-            body,
-            std::iter::once(("x".into(), "int x".into())),
-        );
-        let expected = if folded {
-            body.replace("x = ", "int x = ")
-        } else {
-            body.to_owned()
-        };
-        assert_eq!(actual, expected, "{body}");
-        assert_eq!(declarations.is_empty(), folded, "{body}");
-    }
-    let body = "    if (flag) {\n        x = object;\n        pointer = &x->field;\n    }\n    use(pointer);\n";
-    let mut declarations = "    struct item *x;\n".to_owned();
-    let actual = fold(
-        &mut declarations,
-        body,
-        std::iter::once(("x".into(), "struct item *x".into())),
-    );
-    assert!(declarations.is_empty());
-    assert_eq!(
-        actual,
-        body.replace("x = object", "struct item *x = object")
-    );
-}
-
-#[test]
-fn output_comments_allow_an_initializer() {
-    let body = "    x = result; /* also returned by the call */\n    use(x);\n";
-    let mut declarations = "    int x;\n".to_owned();
-    let actual = fold(
-        &mut declarations,
-        body,
-        std::iter::once(("x".into(), "int x".into())),
-    );
-    assert!(declarations.is_empty());
-    assert_eq!(actual, body.replace("x = result", "int x = result"));
-}
-
-#[test]
-fn for_initializers_keep_uses_inside_the_loop() {
-    for (body, folded) in [
         (
+            "a member address through the pointer does not take its address",
+            "    struct item *x;\n",
+            "    if (flag) {\n        x = object;\n        pointer = &x->field;\n    }\n    use(pointer);\n",
+            true,
+        ),
+        (
+            "an output comment follows the assignment",
+            "    int x;\n",
+            "    x = result; /* also returned by the call */\n    use(x);\n",
+            true,
+        ),
+        (
+            "every use is inside the for loop",
+            "    int x;\n",
             "    for (x = 0; x < n; ++x) {\n        use(x);\n    }\n",
             true,
         ),
         (
+            "a use follows the for loop",
+            "    int x;\n",
             "    for (x = 0; x < n; ++x) {\n        use(x);\n    }\n    use(x);\n",
             false,
         ),
         (
+            "the for initializer reads the variable",
+            "    int x;\n",
             "    for (x = x + 1; x < n; ++x) {\n        use(x);\n    }\n",
             false,
         ),
         (
+            "a jump enters the for loop",
+            "    int x;\n",
             "    if (flag) goto loop_body;\n    for (x = 0; x < n; ++x) {\nloop_body:\n        use(x);\n    }\n",
             false,
         ),
     ] {
-        let mut declarations = "    int x;\n".to_owned();
+        let declaration = declarations
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .trim_end_matches(';');
+        let mut actual_declarations = declarations.to_owned();
         let actual = fold(
-            &mut declarations,
+            &mut actual_declarations,
             body,
-            std::iter::once(("x".into(), "int x".into())),
+            std::iter::once(("x".into(), declaration.into())),
         );
-        assert_eq!(declarations.is_empty(), folded, "{body}");
-        let expected = if folded {
-            body.replace("for (x =", "for (int x =")
+        let (expected_declarations, expected) = if folded {
+            (
+                String::new(),
+                body.replacen("x = ", &format!("{declaration} = "), 1),
+            )
         } else {
-            body.to_owned()
+            (declarations.to_owned(), body.to_owned())
         };
-        assert_eq!(actual, expected);
+        assert_eq!(
+            actual_declarations, expected_declarations,
+            "{name}: {actual}"
+        );
+        assert_eq!(actual, expected, "{name}");
     }
 }
