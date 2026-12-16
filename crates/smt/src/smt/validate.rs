@@ -70,9 +70,40 @@ pub struct Obligation {
 
 pub type Digest = [u8; 32];
 
-/// A digest of the source the checks are built from and read the IR
-/// through: an answer kept from a build of other source is not reused.
+/// A digest of the source the checks are built from and read the IR through. A whole
+/// check's verdict depends on that code, so a verdict is reused only by a build of the
+/// same source; the solver's replies, which do not, are kept by [`Replies`].
 pub const SOURCE: &str = env!("VLK_CHECK_SOURCE");
+
+/// Replies of the solver kept across runs, each under a digest of everything that was
+/// asked: the request as z3 is sent it, with the query, the strategy's tactics and the
+/// work limit, and the values asked of a model. Only z3 itself is not in the key, so a
+/// store holds the replies of one z3 version. The checks run whole every time and take
+/// no verdict of their own from the store, so a change to them can only change what
+/// they ask, never what a reply they get means.
+pub trait Replies: Send + Sync {
+    fn recall(&self, key: &Digest) -> Option<String>;
+    fn keep(&self, key: &Digest, reply: &str);
+}
+
+/// Whether `obligation` is proved, as [`solve`] would find it from `replies`
+/// alone; none when one it would ask is not kept.
+#[must_use]
+pub fn recalled(
+    replies: &dyn Replies,
+    obligation: &Obligation,
+    rlimit: u64,
+    strategies: &[Strategy],
+) -> Option<bool> {
+    for &strategy in strategies {
+        match product::recalled(replies, &obligation.query, rlimit, strategy)? {
+            product::Reply::Unsat => return Some(true),
+            product::Reply::Sat(_) => return Some(false),
+            product::Reply::Unknown(_) => {}
+        }
+    }
+    Some(false)
+}
 
 /// A rewritten statement whose query is one recorded before since the last
 /// [`take`]: its application is proved or deferred as that query is.
@@ -1404,7 +1435,8 @@ pub enum Answer {
 }
 
 /// Answers each obligation with `workers` solver processes, each query
-/// bounded by `rlimit` units of solver work rather than by elapsed time,
+/// bounded by `rlimit` units of solver work rather than by elapsed time and its
+/// reply taken from `replies` when kept there,
 /// telling `answered` each answer and the seconds it took. Once an
 /// obligation of an application is not proved, the application is checked
 /// as a whole, so its later obligations are left unanswered; which ones
@@ -1419,6 +1451,7 @@ pub fn solve(
     workers: usize,
     rlimit: u64,
     strategies: &[Strategy],
+    replies: Option<&std::sync::Arc<dyn Replies>>,
     answered: &(dyn Fn(usize, &Answer, f64) + Sync),
 ) -> Vec<Option<Answer>> {
     let next = AtomicUsize::new(0);
@@ -1434,7 +1467,9 @@ pub fn solve(
     std::thread::scope(|scope| {
         for _ in 0..workers.max(1) {
             scope.spawn(|| {
-                let mut solver = product::Solver::start().expect("start z3");
+                let mut solver = product::Solver::start()
+                    .expect("start z3")
+                    .keeping(replies.cloned());
                 loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(obligation) = obligations.get(index) else {

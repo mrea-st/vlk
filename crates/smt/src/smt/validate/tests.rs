@@ -42,6 +42,7 @@ fn answer(prefix: &[Stmt], before: &Stmt, after: &Stmt) -> Option<Answer> {
         1,
         50_000_000,
         &[Strategy::WordLevel, Strategy::Integer],
+        None,
         &|_, _, _| {},
     );
     assert!(answers.len() <= 1, "one rewrite records one obligation");
@@ -583,4 +584,69 @@ fn a_changed_result_alone_goes_to_the_whole_check() {
     let recorded = take();
     assert!(recorded.unchecked.contains(&1), "{:?}", recorded.skipped);
     assert!(recorded.fingerprints.contains_key(&1));
+}
+
+#[derive(Default)]
+struct Kept(Mutex<BTreeMap<Digest, String>>);
+
+impl Replies for Kept {
+    fn recall(&self, key: &Digest) -> Option<String> {
+        self.0.lock().expect("kept replies").get(key).cloned()
+    }
+
+    fn keep(&self, key: &Digest, reply: &str) {
+        self.0
+            .lock()
+            .expect("kept replies")
+            .insert(*key, reply.to_owned());
+    }
+}
+
+#[test]
+fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
+    if !crate::smt::z3_available("kept statement replies") {
+        return;
+    }
+    let _serial = SERIAL.lock().expect("serial validation tests");
+    let x = Expr::reg(0, 64);
+    let doubled = raw_bin(BinOp::Add, x.clone(), x.clone());
+    let shifted = raw_bin(BinOp::Shl, x.clone(), Expr::Const(1));
+    let tripled = raw_bin(BinOp::Mul, x, Expr::Const(3));
+    begin("test");
+    Block::after(&[]).rewrite(
+        "test",
+        0,
+        &assign(1, 64, doubled.clone()),
+        &assign(1, 64, shifted),
+    );
+    Block::after(&[]).rewrite("test", 1, &assign(1, 64, doubled), &assign(1, 64, tripled));
+    let recorded = take();
+    assert_eq!(recorded.obligations.len(), 2);
+    let strategies = [Strategy::WordLevel, Strategy::Integer];
+    let kept: std::sync::Arc<dyn Replies> = std::sync::Arc::new(Kept::default());
+    for obligation in &recorded.obligations {
+        assert_eq!(recalled(&*kept, obligation, 50_000_000, &strategies), None);
+    }
+    let answers = solve(
+        &recorded.obligations,
+        1,
+        50_000_000,
+        &strategies,
+        Some(&kept),
+        &|_, _, _| {},
+    );
+    for (obligation, answer) in recorded.obligations.iter().zip(answers) {
+        assert_eq!(
+            recalled(&*kept, obligation, 50_000_000, &strategies),
+            Some(answer == Some(Answer::Proved))
+        );
+    }
+    assert_eq!(
+        recalled(&*kept, &recorded.obligations[0], 50_000_000, &strategies),
+        Some(true)
+    );
+    assert_eq!(
+        recalled(&*kept, &recorded.obligations[0], 60_000_000, &strategies),
+        None
+    );
 }

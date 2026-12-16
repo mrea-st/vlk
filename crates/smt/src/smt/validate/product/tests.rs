@@ -2110,7 +2110,7 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
         )
     };
     let limited = |application: &Application, seconds| {
-        check_measured(application, 50_000_000, 1_000_000_000, seconds).0
+        check_measured(application, 50_000_000, 1_000_000_000, seconds, None).0
     };
     for seconds in [None, Some(600)] {
         assert_eq!(limited(&renamed(1), seconds), Verdict::Proved);
@@ -2180,7 +2180,7 @@ fn the_work_counted_for_a_check_is_the_same_each_time() {
         ],
     );
     let counted = || {
-        check_measured(&changed, 50_000_000, 1_000_000_000, None)
+        check_measured(&changed, 50_000_000, 1_000_000_000, None, None)
             .1
             .units
     };
@@ -5920,4 +5920,154 @@ fn the_private_frame_is_slots_where_every_access_is_one_whole() {
     let kept = vec![entered(), narrow.clone(), ret(Expr::Const(0))];
     let leaked = vec![entered(), narrow, store(r(2), r(4)), ret(Expr::Const(0))];
     assert!(separated(kept, leaked).is_none());
+}
+
+/// Replies kept in memory, as a run keeps them in a file.
+#[derive(Default)]
+struct Kept(std::sync::Mutex<BTreeMap<super::super::Digest, String>>);
+
+impl super::super::Replies for Kept {
+    fn recall(&self, key: &super::super::Digest) -> Option<String> {
+        self.0.lock().expect("kept replies").get(key).cloned()
+    }
+
+    fn keep(&self, key: &super::super::Digest, reply: &str) {
+        self.0
+            .lock()
+            .expect("kept replies")
+            .insert(*key, reply.to_owned());
+    }
+}
+
+impl Kept {
+    fn replies(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .expect("kept replies")
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Every kept reply replaced by `reply`, so that a recalled one tells itself apart
+    /// from one z3 gives.
+    fn forge(&self, reply: &str) {
+        for kept in self.0.lock().expect("kept replies").values_mut() {
+            reply.clone_into(kept);
+        }
+    }
+}
+
+#[test]
+fn a_kept_reply_answers_the_same_request_and_no_other() {
+    if !crate::smt::z3_available("kept replies") {
+        return;
+    }
+    let kept = std::sync::Arc::new(Kept::default());
+    let held = "(declare-const p Bool)\n(declare-const x (_ BitVec 8))\n(assert p)\n";
+    let mut solver = Solver::start().expect("z3").keeping(Some(kept.clone()));
+    assert!(matches!(
+        solver.answer(held, 1_000_000, Strategy::WordLevel, &["p"]),
+        Reply::Sat(values) if values == [true]
+    ));
+    assert_eq!(kept.replies(), ["sat 1"]);
+    kept.forge("unsat");
+    let mut solver = Solver::start().expect("z3").keeping(Some(kept.clone()));
+    assert!(matches!(
+        solver.answer(held, 1_000_000, Strategy::WordLevel, &["p"]),
+        Reply::Unsat
+    ));
+    // The limit, the strategy's tactics and translation, and the values asked for
+    // are all part of what was asked.
+    for (rlimit, strategy, names) in [
+        (2_000_000, Strategy::WordLevel, &["p"][..]),
+        (1_000_000, Strategy::Bounded, &["p"]),
+        (1_000_000, Strategy::WordLevel, &[]),
+    ] {
+        assert!(matches!(
+            solver.answer(held, rlimit, strategy, names),
+            Reply::Sat(_)
+        ));
+    }
+    assert!(matches!(
+        solver.answer(held, 1_000_000, Strategy::Integer, &[]),
+        Reply::Unknown(reason) if reason == "a model over integers is not taken"
+    ));
+    assert_eq!(kept.replies().len(), 5);
+}
+
+#[test]
+fn only_replies_the_request_alone_decides_are_kept() {
+    if !crate::smt::z3_available("kept replies") {
+        return;
+    }
+    let kept = std::sync::Arc::new(Kept::default());
+    // A product of two factors of a large odd number: z3 runs out of a small
+    // work limit before it finds them.
+    let factored = "(declare-const a (_ BitVec 64))\n(declare-const b (_ BitVec 64))\n\
+        (assert (= (bvmul a b) #x00f1a2b3c4d5e6f7))\n\
+        (assert (bvugt a #x0000000000000001))\n(assert (bvugt b #x0000000000000001))\n\
+        (assert (bvult a #x00000000ffffffff))\n(assert (bvult b #x00000000ffffffff))\n";
+    let mut solver = Solver::start().expect("z3").keeping(Some(kept.clone()));
+    assert!(matches!(
+        solver.answer(factored, 20_000, Strategy::WordLevel, &[]),
+        Reply::Unknown(_)
+    ));
+    assert_eq!(
+        kept.replies(),
+        ["unknown unknown (:reason-unknown \"canceled\")"]
+    );
+    // Neither a reply cut short by memory nor one after the time limit is.
+    let mut solver = Solver::start_within(None, Some(20))
+        .expect("z3")
+        .keeping(Some(kept.clone()));
+    let hard = "(declare-const a (_ BitVec 64))\n(declare-const b (_ BitVec 64))\n\
+        (declare-const c (_ BitVec 64))\n\
+        (assert (distinct (bvurem (bvmul (bvurem a c) (bvurem b c)) c) (bvurem (bvmul a b) c)))\n";
+    assert!(matches!(
+        solver.answer(hard, u64::from(u32::MAX), Strategy::WordLevel, &[]),
+        Reply::Unknown(_)
+    ));
+    let past = std::time::Instant::now();
+    let mut solver = Solver::start_until(Some(past))
+        .expect("z3")
+        .keeping(Some(kept.clone()));
+    let easy = "(declare-const x (_ BitVec 8))\n(assert (= x (bvadd x #x01)))\n";
+    assert!(matches!(
+        solver.answer(easy, 1_000_000, Strategy::WordLevel, &[]),
+        Reply::Unknown(_)
+    ));
+    assert_eq!(kept.replies().len(), 1);
+}
+
+#[test]
+fn clauses_and_samples_are_kept_by_what_was_asked() {
+    if !crate::smt::z3_available("kept replies") {
+        return;
+    }
+    let kept = std::sync::Arc::new(Kept::default());
+    let satisfiable = "(set-logic HORN)\n(declare-fun p (Int) Bool)\n\
+                       (assert (forall ((x Int)) (=> (= x 0) (p x))))\n\
+                       (assert (forall ((x Int)) (=> (and (p x) (< x 0)) false)))\n(check-sat)\n";
+    let sampled = "(declare-const a0 (_ BitVec 8))\n(declare-const p Bool)\n\
+                   (assert (= p (= a0 #x00)))\n";
+    let mut solver = Solver::start().expect("z3").keeping(Some(kept.clone()));
+    assert!(matches!(solver.horn(satisfiable, 1_000_000), Reply::Sat(_)));
+    assert!(solver.sample(sampled, 1_000_000, &["p"], 7).is_some());
+    assert_eq!(kept.replies().len(), 2);
+    kept.forge("sat 1");
+    let mut solver = Solver::start().expect("z3").keeping(Some(kept.clone()));
+    // Clauses asked ahead and found kept are settled at once.
+    solver.horn_ahead(satisfiable, 1_000_000);
+    assert!(solver.horn_settled());
+    assert_eq!(solver.stats.queries[2], 0);
+    assert_eq!(
+        solver.sample(sampled, 1_000_000, &["p"], 7),
+        Some(vec![true])
+    );
+    assert_eq!(solver.stats.queries[4], 0);
+    kept.forge("unsat");
+    let mut solver = Solver::start().expect("z3").keeping(Some(kept));
+    assert!(matches!(solver.horn(satisfiable, 1_000_000), Reply::Unsat));
+    assert!(matches!(solver.horn(satisfiable, 2_000_000), Reply::Sat(_)));
 }

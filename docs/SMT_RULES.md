@@ -159,19 +159,31 @@ control it:
 | `VLK_VALIDATE_RETRY` | When set, checks again the applications an earlier checker left undecided. |
 | `VLK_VALIDATE_APPLICATIONS` | Checks only the listed application numbers, which a run prints, and reuses no saved answers. |
 
-Answers are kept in `target/validate-kept/` and reused by later runs, so after a change to the
-passes a run repeats only the checks whose queries changed. They are filed under a digest of the
-checker's and the IR's source, the Z3 version and the solver limits, and a change to any of these
-discards them. A proved application is reused; an undecided one only when the run allows no more
-time than the one that left it undecided; an application not proved is always checked again.
+Answers are kept in `target/validate-kept/` at two levels, each under everything it depends on.
+A proved application is filed under its inputs, a digest of the checker's and the IR's source,
+the Z3 version and the limits, and is reused only by a build of the same source. Below that, Z3's
+replies are filed under a digest of everything a reply depends on: the request as Z3 receives it,
+which holds the query after any translation, the strategy's tactic and the work limit; the values
+asked of a model; and, for Horn clauses and samples, the clauses or the seed. That file is named by
+the Z3 version alone. After a change to the checker, every check runs again in full, and takes
+the replies to what it asks again: a change to the checker changes what it asks, never what a
+kept reply says, so it needs no version to bump by hand. Only a reply the request alone
+decides is kept: unsat, sat with the values asked for, and undecided when Z3 used up the request's
+own work limit or found a model over integers; one cut short by the elapsed time, memory, an error
+or a stopped process is not. A proof rests only on unsat replies and on satisfiable Horn clauses,
+and a model only drops candidate invariants, so any model serves as well as another. The first run
+after a change to the checker asks everything and writes only the replies it used, so the store
+then holds what the checker asks; a run that reuses proofs keeps every reply as well.
 
-An undecided application is also filed apart from the source digest, under the solver versions and
-limits alone. A run after the checker changed does not check it again: it took the whole time
-limit and proved nothing, and such checks were two fifths of the checking time of one large
-fixture measured without kept answers. `VLK_VALIDATE_RETRY=1` checks them again, as the workflow does once a week and when started by
+An application left undecided is filed under its inputs, the Z3 version and the limits. A later
+run does not check it again, even after the checker changed, while it allows no more time than the
+run that left it undecided: it took the whole time limit and proved nothing, and such checks were
+two fifths of the checking time of one large fixture measured without kept answers. This never
+keeps a proof; it only delays finding a check a changed checker would refute.
+`VLK_VALIDATE_RETRY=1` checks them again, as the workflow does once a week and when started by
 hand; a run by hand is the one to make after a change meant to decide more of them. Started with
-`-f again=all`, the workflow instead drops the kept answers and checks everything but the undecided
-ones again, which measures the checks as a change to them would.
+`-f again=all`, the workflow instead drops the kept replies and checks everything but the undecided
+ones again, which measures the checks without kept replies.
 
 A check that takes close to the time limit is proved by one run and left undecided by another:
 between two runs of the same checks on the workflow's machines, a check of twenty seconds or more

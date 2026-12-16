@@ -35,7 +35,7 @@ use candidates::{candidates, unread};
 use horn::horn;
 use run::{Run, left_on_entry, run, start, starting};
 use solver::Stats;
-pub(super) use solver::{Reply, Solver};
+pub(super) use solver::{Reply, Solver, recalled};
 
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -347,17 +347,21 @@ pub fn private_frame(
 pub use facts::scratch_reads;
 
 /// An application the time runs out on is undecided unless proved or refuted by then: a
-/// query cut short says nothing about the rewrite.
+/// query cut short says nothing about the rewrite. The solver's replies are taken from
+/// `replies` where kept there, and kept there otherwise.
 #[must_use]
 pub fn check_measured(
     application: &Application,
     rlimit: u64,
     bounded_rlimit: u64,
     seconds: Option<u64>,
+    replies: Option<&std::sync::Arc<dyn super::Replies>>,
 ) -> (Verdict, Stats) {
     let deadline =
         seconds.map(|seconds| std::time::Instant::now() + std::time::Duration::from_secs(seconds));
-    let Some(mut solver) = Solver::start_until(deadline) else {
+    let Some(mut solver) =
+        Solver::start_until(deadline).map(|solver| solver.keeping(replies.cloned()))
+    else {
         return (
             Verdict::Unknown {
                 what: String::new(),

@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use super::horn::{Asked, HORN_SECONDS};
-use crate::smt::validate::Strategy;
+use crate::smt::validate::{Replies, Strategy};
 
 #[derive(Clone)]
 pub(crate) enum Reply {
@@ -48,6 +48,8 @@ pub(crate) struct Solver {
     held: Option<(Digest, usize)>,
     /// The work z3 had counted at the last check since its last reset.
     counted: u64,
+    /// Where replies are recalled from and kept.
+    kept: Option<std::sync::Arc<dyn Replies>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -70,6 +72,12 @@ pub struct Stats {
 impl Solver {
     pub(crate) fn start() -> Option<Self> {
         Self::start_until(None)
+    }
+
+    /// The solver, recalling the replies `kept` holds and keeping its own there.
+    pub(crate) fn keeping(mut self, kept: Option<std::sync::Arc<dyn Replies>>) -> Self {
+        self.kept = kept;
+        self
     }
 
     /// A process that answers until `deadline` and exits soon after it,
@@ -115,6 +123,7 @@ impl Solver {
             settled: false,
             held: None,
             counted: 0,
+            kept: None,
         })
     }
 
@@ -135,6 +144,7 @@ impl Solver {
             self.wholly = old.wholly;
             self.ahead = old.ahead.take();
             self.settled = old.settled;
+            self.kept = old.kept.take();
         }
         lines
     }
@@ -213,11 +223,17 @@ impl Solver {
             && let Some(abstracted) = super::abstraction::abstracted(query)
         {
             let started = Instant::now();
-            let reply = match self.answer(&abstracted, rlimit, strategy, names) {
-                Reply::Unsat => Some((Reply::Unsat, true)),
-                Reply::Sat(guess) if !names.is_empty() => {
-                    match self
-                        .pinned(query)
+            let constants = if names.is_empty() {
+                Vec::new()
+            } else {
+                bit_vector_constants(query)
+            };
+            let reply = match self.answer_pinning(&abstracted, rlimit, strategy, names, &constants)
+            {
+                (Reply::Unsat, _) => Some((Reply::Unsat, true)),
+                (Reply::Sat(guess), values) if !names.is_empty() => {
+                    match values
+                        .and_then(|values| pinned(query, &constants, &values))
                         .map(|pinned| self.answer(&pinned, rlimit, strategy, names))
                     {
                         Some(reply @ Reply::Sat(_)) => Some((reply, true)),
@@ -270,35 +286,6 @@ impl Solver {
         reply
     }
 
-    fn pinned(&mut self, query: &str) -> Option<String> {
-        let constants: Vec<&str> = query
-            .lines()
-            .filter_map(|line| {
-                let rest = line.strip_prefix("(declare-const ")?;
-                let (name, sort) = rest.split_once(' ')?;
-                sort.starts_with("(_ BitVec").then_some(name)
-            })
-            .collect();
-        if constants.is_empty() {
-            return None;
-        }
-        let text = self
-            .reply(&format!("(get-value ({}))", constants.join(" ")))
-            .ok()?;
-        let values: Vec<&str> = text
-            .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
-            .filter(|token| token.starts_with('#'))
-            .collect();
-        if values.len() != constants.len() {
-            return None;
-        }
-        let mut pinned = query.to_owned();
-        for (constant, value) in constants.iter().zip(values) {
-            pinned.push_str(&format!("(assert (= {constant} {value}))\n"));
-        }
-        Some(pinned)
-    }
-
     /// Whether the Horn clauses `text` are satisfiable. Clauses solved
     /// already, such as when equations checked again keep the same ones,
     /// get the reply they got.
@@ -306,6 +293,9 @@ impl Solver {
         let key = (digest(text, ""), rlimit);
         if let Some(reply) = self.horns.get(&key) {
             return reply.clone();
+        }
+        if let Some(reply) = self.recalled_horn(key) {
+            return reply;
         }
         self.horn_ahead(text, rlimit);
         match self.ahead.take() {
@@ -320,6 +310,12 @@ impl Solver {
         if self.horns.contains_key(&key) {
             return;
         }
+        // Kept clauses are settled at once, as though z3 had answered them.
+        if let Some(reply) = self.recalled_horn(key) {
+            self.ahead = None;
+            self.settled = matches!(reply, Reply::Sat(_));
+            return;
+        }
         let seconds = match self.deadline {
             None => HORN_SECONDS,
             Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
@@ -330,6 +326,13 @@ impl Solver {
             },
         };
         self.ahead = Asked::start(text, rlimit, seconds).map(|asked| (key, Instant::now(), asked));
+    }
+
+    fn recalled_horn(&mut self, key: (Digest, u64)) -> Option<Reply> {
+        let kept = self.kept.as_ref()?.recall(&horn_key(key))?;
+        let (reply, _) = decoded(&kept)?;
+        self.horns.insert(key, reply.clone());
+        Some(reply)
     }
 
     /// Whether clauses asked ahead have been found satisfiable, without waiting for z3.
@@ -363,6 +366,10 @@ impl Solver {
         self.stats.seconds[2] += started.elapsed().as_secs_f64();
         if matches!(reply, Reply::Unknown(_)) {
             self.stats.undecided[2] += 1;
+        } else if let Some(kept) = &self.kept
+            && let Some(text) = encoded(&reply, None)
+        {
+            kept.keep(&horn_key(key), &text);
         }
         self.horns.insert(key, reply.clone());
         reply
@@ -375,46 +382,74 @@ impl Solver {
         strategy: Strategy,
         names: &[&str],
     ) -> Reply {
+        self.answer_pinning(query, rlimit, strategy, names, &[]).0
+    }
+
+    /// The reply to `query`, and with a model the text of the values `constants` take
+    /// in it. A reply an earlier run kept for the same request is taken as it is.
+    fn answer_pinning(
+        &mut self,
+        query: &str,
+        rlimit: u64,
+        strategy: Strategy,
+        names: &[&str],
+        constants: &[&str],
+    ) -> (Reply, Option<String>) {
         if self.expired() {
-            return Reply::Unknown(EXPIRED.to_owned());
+            return (Reply::Unknown(EXPIRED.to_owned()), None);
         }
-        let original = query;
-        let Some(query) = strategy.query(query) else {
-            return Reply::Unknown(format!("no {strategy:?} form"));
+        let Some(request) = request(query, rlimit, strategy) else {
+            return (Reply::Unknown(format!("no {strategy:?} form")), None);
         };
         self.satisfied = None;
-        // z3's handler of Diophantine equations can run for hours on the
-        // large constants of an integer query without counting the work
-        // against the limit; it is left out of the integer strategy.
-        let answer = match self.checked(&format!(
-            "(reset)\n(set-option :rlimit {rlimit})\n(set-option :lp.dio {})\n{query}{}",
-            strategy != Strategy::Integer,
-            strategy.check()
-        )) {
+        let key = kept_key(&["answer", &request, &names.join(" "), &constants.join(" ")]);
+        if let Some(kept) = self.kept.as_ref().and_then(|kept| kept.recall(&key))
+            && let Some(kept) = decoded(&kept)
+        {
+            return kept;
+        }
+        let (reply, values) = self.ask(&request, strategy, names, constants);
+        // z3 may say it gave up rather than stop when the time runs out.
+        let cut_short = matches!(reply, Reply::Unknown(_)) && self.expired();
+        if let Some(kept) = &self.kept
+            && !cut_short
+            && let Some(text) = encoded(&reply, values.as_deref())
+        {
+            kept.keep(&key, &text);
+        }
+        if matches!(reply, Reply::Sat(_)) {
+            self.satisfied = Some(query.to_owned());
+        }
+        (reply, values)
+    }
+
+    /// Asks z3 itself, which then holds the model of a satisfiable request.
+    fn ask(
+        &mut self,
+        request: &str,
+        strategy: Strategy,
+        names: &[&str],
+        constants: &[&str],
+    ) -> (Reply, Option<String>) {
+        let answer = match self.checked(request) {
             Ok(answer) => answer,
-            Err(printed) => return Reply::Unknown(printed),
+            Err(printed) => return (Reply::Unknown(printed), None),
         };
-        match answer.as_str() {
+        let reply = match answer.as_str() {
             "unsat" => Reply::Unsat,
-            "sat" if strategy == Strategy::Integer => {
-                Reply::Unknown("a model over integers is not taken".to_owned())
-            }
-            "sat" => {
-                self.satisfied = Some(original.to_owned());
-                if names.is_empty() {
-                    return Reply::Sat(Vec::new());
+            "sat" if strategy == Strategy::Integer => Reply::Unknown(INTEGER_MODEL.to_owned()),
+            "sat" if names.is_empty() => Reply::Sat(Vec::new()),
+            "sat" => match self.reply(&format!("(get-value ({}))", names.join(" "))) {
+                Ok(text) => {
+                    let values = booleans(&text);
+                    if values.len() == names.len() {
+                        Reply::Sat(values)
+                    } else {
+                        Reply::Unknown(format!("no values: {text}"))
+                    }
                 }
-                let text = match self.reply(&format!("(get-value ({}))", names.join(" "))) {
-                    Ok(text) => text,
-                    Err(printed) => return Reply::Unknown(printed),
-                };
-                let values = booleans(&text);
-                if values.len() == names.len() {
-                    Reply::Sat(values)
-                } else {
-                    Reply::Unknown(format!("no values: {text}"))
-                }
-            }
+                Err(printed) => Reply::Unknown(printed),
+            },
             answer => {
                 let answer = answer.to_owned();
                 let reason = self
@@ -422,7 +457,14 @@ impl Solver {
                     .unwrap_or_else(|printed| printed);
                 Reply::Unknown(format!("{answer} {reason}"))
             }
-        }
+        };
+        let values = (matches!(reply, Reply::Sat(_)) && !constants.is_empty())
+            .then(|| {
+                self.reply(&format!("(get-value ({}))", constants.join(" ")))
+                    .ok()
+            })
+            .flatten();
+        (reply, values)
     }
 
     /// A model of `query` with the first side's bit-vector inputs assumed to hold values drawn
@@ -438,6 +480,19 @@ impl Solver {
         if self.expired() || names.is_empty() {
             return None;
         }
+        // A sample is any model of the query, so one an earlier run found serves as well.
+        let key = kept_key(&[
+            "sample",
+            query,
+            &rlimit.to_string(),
+            &names.join(" "),
+            &seed.to_string(),
+        ]);
+        if let Some(kept) = self.kept.as_ref().and_then(|kept| kept.recall(&key))
+            && let Some((Reply::Sat(values), _)) = decoded(&kept)
+        {
+            return Some(values);
+        }
         let mut sampler = match self.sampler.take() {
             Some(sampler) => sampler,
             None => Box::new(Self::start_within(self.deadline, self.megabytes)?),
@@ -446,6 +501,12 @@ impl Solver {
         let values = sampler.sample_here(query, rlimit, names, seed);
         self.stats.units += std::mem::take(&mut sampler.stats.units);
         self.sampler = Some(sampler);
+        if let Some(kept) = &self.kept
+            && let Some(values) = &values
+            && let Some(text) = encoded(&Reply::Sat(values.clone()), None)
+        {
+            kept.keep(&key, &text);
+        }
         self.stats.queries[4] += 1;
         self.stats.seconds[4] += started.elapsed().as_secs_f64();
         if values.is_none() {
@@ -575,7 +636,10 @@ impl Solver {
             let Some((strategy, rlimit)) = asked else {
                 return "no model".to_owned();
             };
-            if !matches!(self.answer(query, rlimit, strategy, &[]), Reply::Sat(_)) {
+            let Some(request) = request(query, rlimit, strategy) else {
+                return "no model".to_owned();
+            };
+            if !matches!(self.ask(&request, strategy, &[], &[]).0, Reply::Sat(_)) {
                 return "no model".to_owned();
             }
         }
@@ -595,6 +659,133 @@ fn digest(query: &str, names: &str) -> Digest {
 }
 
 const EXPIRED: &str = "time limit";
+
+const INTEGER_MODEL: &str = "a model over integers is not taken";
+
+/// What z3 is sent for `query` with `strategy`, everything its reply depends on but the
+/// solver itself. z3's handler of Diophantine equations can run for hours on the large
+/// constants of an integer query without counting the work against the limit; it is
+/// left out of the integer strategy.
+fn request(query: &str, rlimit: u64, strategy: Strategy) -> Option<String> {
+    let query = strategy.query(query)?;
+    Some(format!(
+        "(reset)\n(set-option :rlimit {rlimit})\n(set-option :lp.dio {})\n{query}{}",
+        strategy != Strategy::Integer,
+        strategy.check()
+    ))
+}
+
+/// The reply [`Solver::answer`] would take from `replies` for `query`, asking for no
+/// values; none when it would ask z3.
+pub(crate) fn recalled(
+    replies: &dyn Replies,
+    query: &str,
+    rlimit: u64,
+    strategy: Strategy,
+) -> Option<Reply> {
+    let Some(request) = request(query, rlimit, strategy) else {
+        return Some(Reply::Unknown(format!("no {strategy:?} form")));
+    };
+    let kept = replies.recall(&kept_key(&["answer", &request, "", ""]))?;
+    decoded(&kept).map(|(reply, _)| reply)
+}
+
+fn horn_key((digest, rlimit): (Digest, u64)) -> Digest {
+    kept_key(&["horn", &format!("{digest:?}"), &rlimit.to_string()])
+}
+
+/// The key of a reply kept across runs: a digest of the parts of what was asked.
+fn kept_key(parts: &[&str]) -> Digest {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hasher.finalize().into()
+}
+
+/// A reply as it is kept: one that any run asking the same would get. An undecided
+/// reply is kept only when z3 ran out of the request's own work limit or found a model
+/// over integers, which the request alone decides; one cut short by the time limit,
+/// memory, an error or a stopped process is not.
+fn encoded(reply: &Reply, values: Option<&str>) -> Option<String> {
+    Some(match reply {
+        Reply::Unsat => "unsat".to_owned(),
+        Reply::Sat(found) => {
+            let bits: String = found
+                .iter()
+                .map(|&bit| if bit { '1' } else { '0' })
+                .collect();
+            match values {
+                Some(values) => format!("sat {bits} {values}"),
+                None => format!("sat {bits}"),
+            }
+        }
+        Reply::Unknown(reason)
+            if reason == INTEGER_MODEL || reason == "unknown (:reason-unknown \"canceled\")" =>
+        {
+            format!("unknown {reason}")
+        }
+        Reply::Unknown(_) => return None,
+    })
+}
+
+fn decoded(text: &str) -> Option<(Reply, Option<String>)> {
+    let (kind, rest) = text.split_once(' ').unwrap_or((text, ""));
+    Some(match kind {
+        "unsat" => (Reply::Unsat, None),
+        "sat" => {
+            let (bits, values) = match rest.split_once(' ') {
+                Some((bits, values)) => (bits, Some(values.to_owned())),
+                None => (rest, None),
+            };
+            let found = bits
+                .chars()
+                .map(|bit| match bit {
+                    '1' => Some(true),
+                    '0' => Some(false),
+                    _ => None,
+                })
+                .collect::<Option<Vec<bool>>>()?;
+            (Reply::Sat(found), values)
+        }
+        "unknown" => (Reply::Unknown(rest.to_owned()), None),
+        _ => return None,
+    })
+}
+
+/// The bit-vector constants `query` declares.
+fn bit_vector_constants(query: &str) -> Vec<&str> {
+    query
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("(declare-const ")?;
+            let (name, sort) = rest.split_once(' ')?;
+            sort.starts_with("(_ BitVec").then_some(name)
+        })
+        .collect()
+}
+
+/// `query` with each of `constants` fixed to its value in `values`, z3's reply to
+/// getting their values in a model.
+fn pinned(query: &str, constants: &[&str], values: &str) -> Option<String> {
+    if constants.is_empty() {
+        return None;
+    }
+    let values: Vec<&str> = values
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .filter(|token| token.starts_with('#'))
+        .collect();
+    if values.len() != constants.len() {
+        return None;
+    }
+    let mut pinned = query.to_owned();
+    for (constant, value) in constants.iter().zip(values) {
+        pinned.push_str(&format!("(assert (= {constant} {value}))\n"));
+    }
+    Some(pinned)
+}
 
 /// z3 stops on a query that takes more, and the query is undecided. One query of the
 /// Rust fixtures took five gigabytes within its minute.

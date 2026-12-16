@@ -3,7 +3,7 @@ name: Validate
 # Checks every rewrite with z3 (tests/validate.rs), and decompiles every
 # function of the Go and Rust fixtures alone (tests/single_request.rs). It finds bugs
 # and gates nothing, so on main it starts once CI has finished there and leaves
-# the runners to CI meanwhile; a newer commit cancels the run, and answers kept
+# the runners to CI meanwhile; a newer commit cancels the run, and solver replies kept
 # from earlier runs make the next one shorter. Once a week it checks again what
 # earlier runs left undecided, which a later fix to the checks may now decide.
 on:
@@ -196,13 +196,17 @@ jobs:
         with:
           pattern: validate-kept-*
           path: shards
-      # Only the files this run's shards wrote: one of another name answers
-      # other checks, another solver or other limits.
+      # Only the files this run's shards wrote: one of another name holds the
+      # replies of another solver, or checks undecided under other limits. Each
+      # shard writes the replies its checks still ask, so their union replaces the
+      # older replies; the proved and undecided checks carry over.
       - run: |
           mkdir -p merged target/validate-kept-shared
           if [ -n "$RETRY" ]; then rm -f target/validate-kept-shared/undecided-*; fi
           for name in $(find shards -mindepth 2 -maxdepth 2 -name '*.jsonl' -exec basename {} \; | sort -u); do
-            for file in shards/*/"$name" target/validate-kept-shared/"$name"; do
+            older=target/validate-kept-shared/"$name"
+            case "$name" in replies-*) older= ;; esac
+            for file in shards/*/"$name" $older; do
               if [ -f "$file" ]; then awk 1 "$file"; fi
             done | grep '}$' | sort -u > merged/"$name"
           done
