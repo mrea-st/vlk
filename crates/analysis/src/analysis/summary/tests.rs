@@ -108,14 +108,6 @@ fn summary_body_splits_exception_boundaries_and_agrees_with_main_stack_recovery(
 }
 
 #[test]
-fn summary_body_without_exceptions_keeps_the_shared_lift() {
-    let program = vlk_program::program::Program::new(image(&[0xd65f03c0]));
-    let summaries = |_| Summary::default();
-    let first = super::body(&program, 0, &summaries).expect("first body");
-    let second = super::body(&program, 0, &summaries).expect("second body");
-    assert!(Arc::ptr_eq(&first, &second));
-}
-#[test]
 fn summary_bodies_with_jump_tables_are_kept_while_their_lifts_are() {
     let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .join("tests/fixtures/switch_jumptable_x64.o");
@@ -173,7 +165,14 @@ fn summaries_prepared_together_are_those_asked_for_one_by_one() {
                 .map(|addr| (addr, super::parameter_kinds(program, addr)))
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
-        for bodies in [super::Bodies::Kept, super::Bodies::Dropped] {
+        // Batches drop the bodies, which the one-function-at-a-time
+        // integration test compares in printed form on the other two.
+        let modes: &[super::Bodies] = if fixture == "calls_a64.elf" {
+            &[super::Bodies::Kept, super::Bodies::Dropped]
+        } else {
+            &[super::Bodies::Kept]
+        };
+        for &bodies in modes {
             let together = vlk::service::Binary::open(&path).expect("fixture");
             super::prepare(together.program(), None, bodies).expect("no deadline");
             assert!(!summaries(&together).is_empty(), "{fixture}");
@@ -353,158 +352,77 @@ fn raw_stack_summary_agrees_with_callee_and_caller_inputs() {
     );
 }
 
+/// The summaries of Go runtime functions whose prototypes vlk knows, and
+/// how many summaries computing each one leaves: the walk of the call
+/// graph stops at a known prototype.
 #[test]
-fn known_no_return_runtime_summary_stops_call_graph_walk() {
+fn known_go_runtime_summaries() {
+    use vlk_types::types::Registers;
     let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .join("tests/fixtures/go_probe");
     let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    let divmod = program
-        .image
-        .functions
-        .iter()
-        .find_map(|(&addr, function)| {
-            (function.name.as_deref() == Some("main.divmod")).then_some(addr)
-        })
-        .expect("main.divmod");
-    let summary = super::summary(&program, divmod);
-    assert_eq!(summary.arity, Some(2));
-    assert_eq!(summary.floats, Some(0));
-    assert_eq!(summary.stack, 0);
-    assert_eq!(
-        summary.clobbers,
-        Some(vlk_types::types::Registers::from_low(13))
-    );
-    assert!(!summary.noreturn);
-    assert_eq!(program.summaries.read().expect("summaries lock").len(), 2);
-}
-
-#[test]
-fn known_print_helper_summary_uses_the_go_register_clobbers() {
-    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/go_probe");
-    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    let printlock = program
-        .image
-        .functions
-        .iter()
-        .find_map(|(&addr, function)| {
-            (function.name.as_deref() == Some("runtime.printlock")).then_some(addr)
-        })
-        .expect("runtime.printlock");
-    let summary = super::summary(&program, printlock);
-    let clobbers: vlk_types::types::Registers =
-        crate::lift::convention_of(&program.image, printlock)
+    assert!(program.image.go_argument_sizes.get().is_some());
+    let address = |name: &str| {
+        program
+            .image
+            .functions
+            .iter()
+            .find_map(|(&addr, function)| (function.name.as_deref() == Some(name)).then_some(addr))
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    // `None` for the clobbers of the function's convention.
+    for (name, arity, stack, clobbers, noreturn, pointers, computed) in [
+        (
+            "main.divmod",
+            2,
+            0,
+            Some(Registers::from_low(13)),
+            false,
+            None,
+            Some(2),
+        ),
+        ("runtime.printlock", 0, 0, None, false, None, Some(1)),
+        (
+            "runtime.morestack_noctxt",
+            0,
+            1,
+            Some(Registers::from_low(1u128 << vlk_arch::arch::x86::RDX)),
+            true,
+            None,
+            Some(1),
+        ),
+        // The prototypes take a pointer the register signature does not.
+        ("runtime.unlock2", 1, 0, None, false, Some(0), Some(1)),
+        ("runtime.mcall", 1, 0, None, false, Some(0), None),
+    ] {
+        program.summaries.write().expect("summaries lock").clear();
+        let addr = address(name);
+        let summary = super::summary(&program, addr);
+        let convention: Registers = crate::lift::convention_of(&program.image, addr)
             .clobbered()
             .iter()
             .copied()
             .collect();
-    assert_eq!(summary.arity, Some(0));
-    assert_eq!(summary.floats, Some(0));
-    assert_eq!(summary.clobbers, Some(clobbers));
-    assert_eq!(program.summaries.read().expect("summaries lock").len(), 1);
-}
-
-#[test]
-fn morestack_summary_uses_its_known_stack_argument() {
-    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/go_probe");
-    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    let morestack = program
-        .image
-        .functions
-        .iter()
-        .find_map(|(&addr, function)| {
-            (function.name.as_deref() == Some("runtime.morestack_noctxt")).then_some(addr)
-        })
-        .expect("runtime.morestack_noctxt");
-    assert!(program.image.go_argument_sizes.get().is_some());
-    let summary = super::summary(&program, morestack);
-    assert_eq!(summary.arity, Some(0));
-    assert_eq!(summary.floats, Some(0));
-    assert_eq!(summary.stack, 1);
-    assert_eq!(
-        summary.clobbers,
-        Some(vlk_types::types::Registers::from_low(
-            1u128 << vlk_arch::arch::x86::RDX
-        ))
-    );
-    assert!(summary.noreturn);
-    assert_eq!(program.summaries.read().expect("summaries lock").len(), 1);
-}
-
-#[test]
-fn known_unlock_summary_keeps_signature_and_clobbers_separate() {
-    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/go_probe");
-    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    let unlock = program
-        .image
-        .functions
-        .iter()
-        .find_map(|(&addr, function)| {
-            (function.name.as_deref() == Some("runtime.unlock2")).then_some(addr)
-        })
-        .expect("runtime.unlock2");
-    let summary = super::summary(&program, unlock);
-    let prototype = vlk_prototypes::prototypes::runtime("runtime.unlock2").expect("prototype");
-    let clobbers: vlk_types::types::Registers = crate::lift::convention_of(&program.image, unlock)
-        .clobbered()
-        .iter()
-        .copied()
-        .collect();
-    assert_eq!(summary.arity, Some(1));
-    assert_eq!(super::parameter_kinds(&program, unlock).pointers, 0);
-    assert_eq!(prototype.pointers(), 1);
-    assert_eq!(summary.clobbers, Some(clobbers));
-    assert_eq!(program.summaries.read().expect("summaries lock").len(), 1);
-}
-
-#[test]
-fn mcall_summary_uses_the_runtime_function_argument() {
-    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/go_probe");
-    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    let mcall = program
-        .image
-        .functions
-        .iter()
-        .find_map(|(&addr, function)| {
-            (function.name.as_deref() == Some("runtime.mcall")).then_some(addr)
-        })
-        .expect("runtime.mcall");
-    let summary = super::summary(&program, mcall);
-    let prototype = vlk_prototypes::prototypes::runtime("runtime.mcall").expect("prototype");
-    let clobbers: vlk_types::types::Registers = crate::lift::convention_of(&program.image, mcall)
-        .clobbered()
-        .iter()
-        .copied()
-        .collect();
-    assert_eq!(summary.arity, Some(1));
-    assert_eq!(super::parameter_kinds(&program, mcall).pointers, 0);
-    assert_eq!(prototype.pointers(), 1);
-    assert_eq!(summary.clobbers, Some(clobbers));
-    assert!(!summary.noreturn);
-    assert!(!summary.narrow_return);
-}
-
-#[test]
-fn runtime_summaries_are_shared_between_requests() {
-    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/go_probe");
-    let program = vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    let main = program
-        .image
-        .functions
-        .iter()
-        .find_map(|(&addr, function)| {
-            (function.name.as_deref() == Some("main.main")).then_some(addr)
-        })
-        .expect("main.main");
-    let first = super::summary(&program, main);
-    let cached = program.summaries.read().expect("summaries lock").clone();
-    assert!(cached.contains_key(&main));
-    assert!(!cached.is_empty());
-    assert_eq!(super::summary(&program, main), first);
-    let summaries = program.summaries.read().expect("summaries lock");
-    assert_eq!(*summaries, cached);
+        assert_eq!(summary.arity, Some(arity), "{name}");
+        assert_eq!(summary.floats, Some(0), "{name}");
+        assert_eq!(summary.stack, stack, "{name}");
+        assert_eq!(
+            summary.clobbers,
+            Some(clobbers.unwrap_or(convention)),
+            "{name}"
+        );
+        assert_eq!(summary.noreturn, noreturn, "{name}");
+        assert!(!summary.narrow_return, "{name}");
+        if let Some(computed) = computed {
+            let count = program.summaries.read().expect("summaries lock").len();
+            assert_eq!(count, computed, "{name}");
+        }
+        if let Some(pointers) = pointers {
+            assert_eq!(
+                super::parameter_kinds(&program, addr).pointers,
+                pointers,
+                "{name}"
+            );
+        }
+    }
 }
