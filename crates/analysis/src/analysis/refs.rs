@@ -732,81 +732,6 @@ mod tests {
     }
 
     #[test]
-    fn a_string_and_its_tail_end_at_their_shared_zero_byte() {
-        let data = 0x20000;
-        let program = program(data);
-        let found = texts(
-            &program,
-            vec![
-                call(
-                    UNKNOWN_IMPORT,
-                    vec![Expr::Const(0), Expr::Const(data), Expr::Const(5)],
-                ),
-                call(
-                    UNKNOWN_IMPORT,
-                    vec![Expr::Const(data + TAIL), Expr::Const(6)],
-                ),
-            ],
-        );
-        assert_eq!(
-            found,
-            [
-                (data, Some("%s: failed to unlock %s\n".to_owned())),
-                (data + TAIL, Some("unlock %s\n".to_owned())),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_number_after_text_passed_to_an_unknown_import_is_no_length() {
-        // Read-only data low enough that its addresses are not guessed at.
-        let data = 0x2000;
-        let program = program(data);
-        let found = texts(
-            &program,
-            vec![
-                call(
-                    UNKNOWN_IMPORT,
-                    vec![Expr::Const(0), Expr::Const(data), Expr::Const(5)],
-                ),
-                call(
-                    UNKNOWN_IMPORT,
-                    vec![Expr::Const(data + TAIL), Expr::Const(10)],
-                ),
-            ],
-        );
-        assert_eq!(
-            found,
-            [(data + TAIL, Some("unlock %s\n".to_owned()))],
-            "only a length the zero byte follows names the string"
-        );
-    }
-
-    #[test]
-    fn a_pointer_passed_with_its_length_names_that_many_bytes() {
-        // Go and Rust pass a string as a pointer and a length, and the bytes
-        // after it are often the next string rather than a zero byte.
-        for data in [0x2000, 0x20000] {
-            let found = texts(
-                &program(data),
-                vec![call(INTERNAL, vec![Expr::Const(data), Expr::Const(5)])],
-            );
-            assert_eq!(found, [(data, Some("%s: f".to_owned()))]);
-        }
-        // A prototype's C string keeps its zero byte whatever a later call
-        // passes beside it.
-        let data = 0x20000;
-        let found = texts(
-            &program(data),
-            vec![
-                call(SETLOCALE, vec![Expr::Const(6), Expr::Const(data + TAIL)]),
-                call(INTERNAL, vec![Expr::Const(data + TAIL), Expr::Const(6)]),
-            ],
-        );
-        assert_eq!(found, [(data + TAIL, Some("unlock %s\n".to_owned()))]);
-    }
-
-    #[test]
     fn a_length_chosen_with_its_pointer_names_that_many_bytes() {
         let data = 0x20000;
         let program = program(data);
@@ -892,131 +817,6 @@ mod tests {
         program
     }
 
-    #[test]
-    fn c_reads_a_literal_to_its_zero_byte_whatever_length_follows() {
-        use vlk_loader::loader::language::Language;
-        for language in [Language::C, Language::Cpp] {
-            // A length short of the zero byte is no length of the literal,
-            // whether a function of the program or an import takes it.
-            for target in [INTERNAL, UNKNOWN_IMPORT] {
-                let data = 0x20000;
-                let found = texts(
-                    &in_language(data, language),
-                    vec![call(target, vec![Expr::Const(data), Expr::Const(5)])],
-                );
-                assert_eq!(
-                    found,
-                    [(data, Some("%s: failed to unlock %s\n".to_owned()))],
-                    "{language:?}"
-                );
-                // Low data is named only where the zero byte follows.
-                let data = 0x2000;
-                let found = texts(
-                    &in_language(data, language),
-                    vec![
-                        call(target, vec![Expr::Const(data), Expr::Const(5)]),
-                        call(target, vec![Expr::Const(data + TAIL), Expr::Const(10)]),
-                    ],
-                );
-                assert_eq!(
-                    found,
-                    [(data + TAIL, Some("unlock %s\n".to_owned()))],
-                    "{language:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn rust_and_go_read_a_literal_to_its_length_whatever_the_callee() {
-        use vlk_loader::loader::language::Language;
-        for language in [Language::Rust, Language::Go] {
-            for target in [INTERNAL, UNKNOWN_IMPORT] {
-                for data in [0x2000, 0x20000] {
-                    let found = texts(
-                        &in_language(data, language),
-                        vec![call(target, vec![Expr::Const(data), Expr::Const(5)])],
-                    );
-                    assert_eq!(
-                        found,
-                        [(data, Some("%s: f".to_owned()))],
-                        "{language:?} {target:#x} {data:#x}"
-                    );
-                }
-            }
-        }
-        // A language whose strings vlk does not know keeps the rule that
-        // follows the callee.
-        let data = 0x2000;
-        let found = texts(
-            &in_language(data, Language::Other),
-            vec![
-                call(UNKNOWN_IMPORT, vec![Expr::Const(data), Expr::Const(5)]),
-                call(INTERNAL, vec![Expr::Const(data + TAIL), Expr::Const(3)]),
-            ],
-        );
-        assert_eq!(found, [(data + TAIL, Some("unl".to_owned()))]);
-    }
-
-    #[test]
-    fn strings_returned_with_their_length_follow_the_language() {
-        use vlk_loader::loader::language::Language;
-        let data = 0x20000;
-        let returned = || {
-            vec![Stmt::Ret {
-                at: None,
-                value: Expr::Apply {
-                    op: vlk_ir::ir::Operation::Results,
-                    args: vec![Expr::Const(data), Expr::Const(5)],
-                },
-            }]
-        };
-        for (language, text) in [
-            (Language::Go, "%s: f"),
-            (Language::C, "%s: failed to unlock %s\n"),
-        ] {
-            assert_eq!(
-                texts(&in_language(data, language), returned()),
-                [(data, Some(text.to_owned()))],
-                "{language:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_declared_c_string_may_be_short_or_empty() {
-        for data in [0x2000, 0x20000] {
-            let program = program(data);
-            let found = texts(
-                &program,
-                vec![
-                    call(
-                        SETLOCALE,
-                        vec![Expr::Const(6), Expr::Const(data + ONE_CHARACTER)],
-                    ),
-                    call(SETLOCALE, vec![Expr::Const(6), Expr::Const(data + EMPTY)]),
-                ],
-            );
-            assert_eq!(
-                found,
-                [
-                    (data + ONE_CHARACTER, Some("C".to_owned())),
-                    (data + EMPTY, Some(String::new())),
-                ]
-            );
-        }
-        // Without a declaration, a short run of text is as likely other data.
-        let data = 0x20000;
-        let found = texts(
-            &program(data),
-            vec![call(
-                UNKNOWN_IMPORT,
-                vec![Expr::Const(data + ONE_CHARACTER)],
-            )],
-        );
-        assert_eq!(found, [(data + ONE_CHARACTER, None)]);
-    }
-
     fn assign(value: u64) -> Stmt {
         Stmt::Assign {
             dest: vlk_ir::ir::RegRef {
@@ -1028,52 +828,248 @@ mod tests {
         }
     }
 
+    /// The read-only text from `RODATA` at each address.
+    fn at(data: u64, texts: &[(u64, Option<&str>)]) -> Vec<(u64, Option<String>)> {
+        texts
+            .iter()
+            .map(|(offset, text)| (data + offset, text.map(str::to_owned)))
+            .collect()
+    }
+
     #[test]
-    fn rust_and_go_name_no_text_without_its_end() {
+    fn the_text_a_reference_names_follows_its_language_and_its_uses() {
         use vlk_loader::loader::language::Language;
-        let data = 0x20000;
-        // Code of C ends a literal at its zero byte.
-        assert_eq!(
-            texts(&in_language(data, Language::C), vec![assign(data)]),
-            [(data, Some("%s: failed to unlock %s\n".to_owned()))]
+        const FULL: Option<&str> = Some("%s: failed to unlock %s\n");
+        const UNLOCK: Option<&str> = Some("unlock %s\n");
+        const FIVE: Option<&str> = Some("%s: f");
+        type Row = (
+            &'static str,
+            &'static [Option<Language>],
+            &'static [u64],
+            fn(u64) -> Vec<Stmt>,
+            &'static [(u64, Option<&'static str>)],
         );
-        for language in [Language::Rust, Language::Go] {
-            // The bytes after a literal of Rust or Go are the next one's:
-            // without a length the constant stays an address.
-            assert_eq!(
-                texts(&in_language(data, language), vec![assign(data)]),
-                [(data, None)],
-                "{language:?}"
-            );
-            // Nor is a pointer an internal function takes a string.
-            assert_eq!(
-                texts(
-                    &in_language(data, language),
-                    vec![call(INTERNAL, vec![Expr::Const(data + TAIL)])]
-                ),
-                [(data + TAIL, None)],
-                "{language:?}"
-            );
-            // A length passed with it ends it, and a parameter declared a
-            // C string reads it to its zero byte.
-            assert_eq!(
-                texts(
-                    &in_language(data, language),
+        let (c, rust_go) = (
+            &[Some(Language::C), Some(Language::Cpp)],
+            &[Some(Language::Rust), Some(Language::Go)],
+        );
+        // Below 0x10000 an address is not guessed at without other evidence.
+        let (low, high, both) = (&[0x2000], &[0x20000], &[0x2000, 0x20000]);
+        let rows: &[Row] = &[
+            (
+                "a string and its tail end at their shared zero byte",
+                &[None],
+                high,
+                |d| {
                     vec![
-                        assign(data),
-                        call(INTERNAL, vec![Expr::Const(data), Expr::Const(5)]),
+                        call(
+                            UNKNOWN_IMPORT,
+                            vec![Expr::Const(0), Expr::Const(d), Expr::Const(5)],
+                        ),
+                        call(UNKNOWN_IMPORT, vec![Expr::Const(d + TAIL), Expr::Const(6)]),
+                    ]
+                },
+                &[(0, FULL), (TAIL, UNLOCK)],
+            ),
+            (
+                "a number after text passed to an unknown import is no length",
+                &[None],
+                low,
+                |d| {
+                    vec![
+                        call(
+                            UNKNOWN_IMPORT,
+                            vec![Expr::Const(0), Expr::Const(d), Expr::Const(5)],
+                        ),
+                        call(UNKNOWN_IMPORT, vec![Expr::Const(d + TAIL), Expr::Const(10)]),
+                    ]
+                },
+                &[(TAIL, UNLOCK)],
+            ),
+            // Go and Rust pass a string as a pointer and a length, and the
+            // bytes after it are often the next string rather than a zero byte.
+            (
+                "a pointer passed with its length names that many bytes",
+                &[None],
+                both,
+                |d| vec![call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)])],
+                &[(0, FIVE)],
+            ),
+            (
+                "a prototype's C string keeps its zero byte whatever a later call passes",
+                &[None],
+                high,
+                |d| {
+                    vec![
+                        call(SETLOCALE, vec![Expr::Const(6), Expr::Const(d + TAIL)]),
+                        call(INTERNAL, vec![Expr::Const(d + TAIL), Expr::Const(6)]),
+                    ]
+                },
+                &[(TAIL, UNLOCK)],
+            ),
+            (
+                "C reads a literal a function takes to its zero byte",
+                c,
+                high,
+                |d| vec![call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)])],
+                &[(0, FULL)],
+            ),
+            (
+                "C reads a literal an import takes to its zero byte",
+                c,
+                high,
+                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)])],
+                &[(0, FULL)],
+            ),
+            (
+                "C names low data a function takes only where the zero byte follows",
+                c,
+                low,
+                |d| {
+                    vec![
+                        call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)]),
+                        call(INTERNAL, vec![Expr::Const(d + TAIL), Expr::Const(10)]),
+                    ]
+                },
+                &[(TAIL, UNLOCK)],
+            ),
+            (
+                "C names low data an import takes only where the zero byte follows",
+                c,
+                low,
+                |d| {
+                    vec![
+                        call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)]),
+                        call(UNKNOWN_IMPORT, vec![Expr::Const(d + TAIL), Expr::Const(10)]),
+                    ]
+                },
+                &[(TAIL, UNLOCK)],
+            ),
+            (
+                "Rust and Go read a literal a function takes to its length",
+                rust_go,
+                both,
+                |d| vec![call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)])],
+                &[(0, FIVE)],
+            ),
+            (
+                "Rust and Go read a literal an import takes to its length",
+                rust_go,
+                both,
+                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)])],
+                &[(0, FIVE)],
+            ),
+            (
+                "a language of unknown strings follows the callee",
+                &[Some(Language::Other)],
+                low,
+                |d| {
+                    vec![
+                        call(UNKNOWN_IMPORT, vec![Expr::Const(d), Expr::Const(5)]),
+                        call(INTERNAL, vec![Expr::Const(d + TAIL), Expr::Const(3)]),
+                    ]
+                },
+                &[(TAIL, Some("unl"))],
+            ),
+            (
+                "Go returns a string with its length",
+                &[Some(Language::Go)],
+                high,
+                |d| vec![returned(d, 5)],
+                &[(0, FIVE)],
+            ),
+            (
+                "C returns a string that ends at its zero byte",
+                &[Some(Language::C)],
+                high,
+                |d| vec![returned(d, 5)],
+                &[(0, FULL)],
+            ),
+            (
+                "a declared C string may be short or empty",
+                &[None],
+                both,
+                |d| {
+                    vec![
                         call(
                             SETLOCALE,
-                            vec![Expr::Const(6), Expr::Const(data + ONE_CHARACTER)]
+                            vec![Expr::Const(6), Expr::Const(d + ONE_CHARACTER)],
+                        ),
+                        call(SETLOCALE, vec![Expr::Const(6), Expr::Const(d + EMPTY)]),
+                    ]
+                },
+                &[(ONE_CHARACTER, Some("C")), (EMPTY, Some(""))],
+            ),
+            (
+                "an undeclared short run of text is as likely other data",
+                &[None],
+                high,
+                |d| vec![call(UNKNOWN_IMPORT, vec![Expr::Const(d + ONE_CHARACTER)])],
+                &[(ONE_CHARACTER, None)],
+            ),
+            (
+                "C ends a constant address at its zero byte",
+                &[Some(Language::C)],
+                high,
+                |d| vec![assign(d)],
+                &[(0, FULL)],
+            ),
+            // The bytes after a literal of Rust or Go are the next one's.
+            (
+                "Rust and Go keep a constant without a length an address",
+                rust_go,
+                high,
+                |d| vec![assign(d)],
+                &[(0, None)],
+            ),
+            (
+                "Rust and Go keep a pointer a function takes alone an address",
+                rust_go,
+                high,
+                |d| vec![call(INTERNAL, vec![Expr::Const(d + TAIL)])],
+                &[(TAIL, None)],
+            ),
+            (
+                "Rust and Go end a literal at a length or a declared C string",
+                rust_go,
+                high,
+                |d| {
+                    vec![
+                        assign(d),
+                        call(INTERNAL, vec![Expr::Const(d), Expr::Const(5)]),
+                        call(
+                            SETLOCALE,
+                            vec![Expr::Const(6), Expr::Const(d + ONE_CHARACTER)],
                         ),
                     ]
-                ),
-                [
-                    (data, Some("%s: f".to_owned())),
-                    (data + ONE_CHARACTER, Some("C".to_owned())),
-                ],
-                "{language:?}"
-            );
+                },
+                &[(0, FIVE), (ONE_CHARACTER, Some("C"))],
+            ),
+        ];
+        for (name, languages, bases, stmts, expected) in rows {
+            for language in *languages {
+                for data in *bases {
+                    let program = match language {
+                        Some(language) => in_language(*data, *language),
+                        None => program(*data),
+                    };
+                    assert_eq!(
+                        texts(&program, stmts(*data)),
+                        at(*data, expected),
+                        "{name}: {language:?} {data:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn returned(data: u64, length: u64) -> Stmt {
+        Stmt::Ret {
+            at: None,
+            value: Expr::Apply {
+                op: vlk_ir::ir::Operation::Results,
+                args: vec![Expr::Const(data), Expr::Const(length)],
+            },
         }
     }
 
