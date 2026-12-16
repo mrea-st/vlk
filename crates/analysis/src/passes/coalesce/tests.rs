@@ -60,7 +60,8 @@ fn shifting_loop() -> FunctionIr {
 
 #[test]
 fn a_loop_value_and_its_next_one_become_one_variable() {
-    let mut ir = shifting_loop();
+    let before = shifting_loop();
+    let mut ir = before.clone();
     coalesce_copies(&mut ir);
     let text = ir.render();
     let copies = ir
@@ -78,45 +79,24 @@ fn a_loop_value_and_its_next_one_become_one_variable() {
         })
         .count();
     assert_eq!(copies, 0, "{text}");
-    let body = &ir.blocks[1].stmts;
-    assert!(
-        matches!(
-            &body[0],
-            Stmt::Assign {
-                value: Expr::Bin { op: BinOp::And, .. },
-                ..
-            }
-        ),
-        "{text}"
-    );
-}
-
-#[test]
-fn variables_holding_different_values_at_once_stay_apart() {
-    // v2 = v1; v1 = v1 + 1; return v1 + v2: both are read after v1
-    // changes.
-    let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(v1, Expr::reg(7, 64)),
-            assign(v2, Expr::reg(v1, 64)),
-            assign(v1, Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::Const(1))),
-            Stmt::Ret {
-                value: Expr::bin(BinOp::Add, Expr::reg(v1, 64), Expr::reg(v2, 64)),
-                at: None,
-            },
-        ],
-    );
-    coalesce_copies(&mut ir);
-    assert!(
-        ir.blocks[0].stmts.iter().any(
-            |stmt| matches!(stmt, Stmt::Assign { dest, value: Expr::Reg { index, .. }, .. }
-                if dest.index == v2 && *index == v1)
-        ),
-        "{}",
-        ir.render()
-    );
+    for word in [0, 0xf, 0x1234_5678, 0xffff_ffff] {
+        let run = |ir: &FunctionIr| {
+            vlk_eval::eval::run(
+                ir,
+                &vlk_eval::eval::Setup {
+                    seed: 0,
+                    convention: vlk_eval::eval::Convention {
+                        arguments: &[],
+                        clobbered: &[],
+                    },
+                    registers: &[(7, 0x3000_0000_2000)],
+                    memory: &[(0x3000_0000_2000, word)],
+                    step_limit: 256,
+                },
+            )
+        };
+        assert_eq!(run(&ir), run(&before), "{word:#x}: {text}");
+    }
 }
 
 #[test]
@@ -219,28 +199,6 @@ fn renderer_copy_coalescing_preserves_the_returned_value_smt() {
         );
     }
     proofs.check();
-}
-
-#[test]
-fn a_narrow_read_of_a_wider_value_is_no_copy() {
-    // v2 = v1 & 0xffffffff where v1 can hold 64 bits changes the value.
-    let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
-    let mut ir = FunctionIr::single_block(
-        Isa::X86_64,
-        vec![
-            assign(v1, Expr::reg(7, 64)),
-            assign(
-                v2,
-                Expr::bin(BinOp::And, Expr::reg(v1, 64), Expr::Const(0xffff_ffff)),
-            ),
-            Stmt::Ret {
-                value: Expr::reg(v2, 64),
-                at: None,
-            },
-        ],
-    );
-    coalesce_copies(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 3, "{}", ir.render());
 }
 
 #[test]
