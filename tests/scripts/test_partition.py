@@ -1,12 +1,14 @@
 """Print the nextest filter of one partition of the tests.
 
-    test_partition.py INDEX COUNT [TABLE]
+    test_partition.py INDEX COUNT TABLE BINARIES
     test_partition.py --seconds JUNIT
     test_partition.py --table SECONDS...
 
-INDEX counts from 1. The tests listed in tests/test_seconds.tsv, and the rest
-of each test binary it lists with `*`, go largest first to the partition with
-the least seconds so far. The last partition also runs everything the table
+INDEX counts from 1. The tests listed in TABLE, and the rest of each test
+binary it lists with `*`, go largest first to the partition with the least
+seconds so far. BINARIES is the binaries-metadata.json of the build: a table
+from an older run may list a binary since removed, which a filter must not
+name. The last partition also runs everything the table
 does not list, so a new test runs before it is listed; the row `* *` gives the
 seconds of that, and the last partition starts with them.
 
@@ -18,6 +20,7 @@ CI run.
 import collections
 import datetime
 import itertools
+import json
 import pathlib
 import sys
 import xml.etree.ElementTree as ET
@@ -128,7 +131,8 @@ def main():
         print(table(sys.argv[2:]))
         return
     index, count = int(sys.argv[1]), int(sys.argv[2])
-    rows = read(sys.argv[3] if len(sys.argv) > 3 else "tests/test_seconds.tsv")
+    built = json.loads(pathlib.Path(sys.argv[4]).read_text())["rust-binaries"]
+    rows = [row for row in read(sys.argv[3]) if row[0] == "*" or row[0] in built]
     parts, _ = partitions(rows, count)
     if index < count:
         print(expression(rows, parts[index - 1]))
