@@ -113,6 +113,7 @@ def main():
         parser.error("time limits and round counts must be positive")
     os.environ.setdefault("CARGO_BUILD_JOBS", "5")
     os.environ.setdefault("CARGO_PROFILE_RELEASE_INCREMENTAL", "true")
+    os.environ.setdefault("LSAN_OPTIONS", f"suppressions={ROOT / 'fuzz/lsan.supp'}")
     seed()
     if args.seed_only:
         return 0

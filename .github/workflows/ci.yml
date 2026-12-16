@@ -231,7 +231,12 @@ jobs:
           rustup toolchain install nightly --profile minimal
           cargo +nightly install cargo-fuzz --locked
       - run: python3 -I tests/scripts/fuzz.py --seed-only
-      - run: |
+      # Leak suppressions match function names, so the sanitizer needs the
+      # symbolizer of the runner's clang.
+      - env:
+          LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
+        run: |
+          PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
           for target in elf pe macho functions decompile script_request mcp_request; do
             cargo +nightly fuzz run --target-dir target/fuzz "$target" -- \
               -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048 || exit 1

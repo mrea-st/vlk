@@ -1,0 +1,3 @@
+# The x86 decoder builds its opcode tables once per process and drops some
+# boxed handlers it built along the way; the loss does not grow with inputs.
+leak:iced_x86::decoder::table_de

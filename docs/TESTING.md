@@ -297,13 +297,15 @@ sh tests/scripts/verify.sh fuzz elf --seconds 60 --quiet 120 --rounds 20
 cargo +nightly fuzz build --target-dir target/fuzz
 ```
 
-Seeds come from ELF, PE and Mach-O fixtures of at most 65536 bytes, plus JSON request examples.
-Each target runs in 60-second rounds with a 10-second input timeout, a 2048 MiB memory limit,
-AddressSanitizer, debug assertions and overflow checks. The runner stops after 120 seconds of
-rounds without new coverage, then minimizes the corpus; reaching 20 rounds without that fails the
-run. Per-round coverage is recorded under `target/verification/fuzz/`. Inputs that crash or time
-out stay in `fuzz/artifacts/`; replay one with `cargo +nightly fuzz run TARGET ARTIFACT` and add a
-normal regression test before fixing the cause.
+Seeds come from ELF, PE and Mach-O fixtures of at most 65536 bytes, plus JSON request examples. Each
+target runs in 60-second rounds with a 10-second input timeout, a 2048 MiB memory limit,
+AddressSanitizer, debug assertions and overflow checks. The leak check skips the one-time
+allocations named in [fuzz/lsan.supp](../fuzz/lsan.supp), which needs `llvm-symbolizer` on `PATH`.
+The runner stops after 120 seconds of rounds without new coverage, then minimizes the corpus;
+reaching 20 rounds without that fails the run. Per-round coverage is recorded under
+`target/verification/fuzz/`. Inputs that crash or time out stay in `fuzz/artifacts/`; replay one
+with `cargo +nightly fuzz run TARGET ARTIFACT` and add a normal regression test before fixing the
+cause.
 
 ### Unsafe blocks and Miri
 
