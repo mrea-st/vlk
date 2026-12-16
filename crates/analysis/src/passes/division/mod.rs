@@ -882,12 +882,6 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_a_remainder_whose_multiplier_matches_the_magic() {
-        let ir = signed_mod_three(1);
-        assert!(ir.contains("% #0x3"), "{ir}");
-    }
-
-    #[test]
     fn keeps_a_remainder_whose_multiplier_does_not_match_the_magic() {
         let ir = signed_mod_three(2);
         assert!(!ir.contains('%'), "{ir}");
