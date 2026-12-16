@@ -253,10 +253,7 @@ fn fixed_width_indirect_register_operands_are_preserved() {
 
 #[test]
 fn short_callees_confirm_callers_without_receiving_names() {
-    let bytes = branch_object(-4, object::SymbolKind::Text);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
-    let mut entries = Vec::new();
-    object_entries(&file, &mut entries, None).unwrap();
+    let (_, mut entries) = branch_entries(-4, object::SymbolKind::Text);
     let mut bytes = vec![0xb8, 7, 0, 0, 0, 0xc3];
     let leaf = normalize(Isa::X86_64, &bytes, 0, &FxHashSet::default()).unwrap();
     assert!(!leaf.name_eligible);
@@ -479,15 +476,50 @@ fn branch_object(addend: i64, kind: object::SymbolKind) -> Vec<u8> {
     object.write().unwrap()
 }
 
-#[test]
-fn object_branch_relocations_preserve_destination_names() {
-    let bytes = branch_object(-4, object::SymbolKind::Text);
+/// The object `branch_object` builds and the signature entries read from it.
+fn branch_entries(addend: i64, kind: object::SymbolKind) -> (Vec<u8>, Vec<Entry>) {
+    let bytes = branch_object(addend, kind);
     let file = object::File::parse(bytes.as_slice()).unwrap();
     let mut entries = Vec::new();
     object_entries(&file, &mut entries, None).unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[1].calls, vec!["leaf"]);
-    assert_eq!(&entries[1].bytes[..5], &[0xe8, 0, 0, 0, 0]);
+    (bytes, entries)
+}
+
+/// The image of an object written to its own scratch directory.
+fn loaded(bytes: &[u8], directory: &str) -> vlk_loader::loader::Image {
+    let directory = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).join(directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("calls.o");
+    std::fs::write(&path, bytes).unwrap();
+    vlk_analysis::lift::load(&path).unwrap()
+}
+
+#[test]
+fn a_branch_relocation_names_the_call_only_at_the_start_of_a_function() {
+    use object::SymbolKind::{Data, Text};
+    // A rel32 call field four bytes before the next instruction needs an
+    // addend of -4 to reach the symbol itself.
+    for (row, addend, kind, names, calls) in [
+        (
+            "to a function",
+            -4,
+            Text,
+            &["leaf", "caller"][..],
+            &["leaf"][..],
+        ),
+        ("two bytes into a function", -2, Text, &["leaf"], &[]),
+        ("four bytes into a function", 0, Text, &["leaf"], &[]),
+        ("eight bytes into a function", 4, Text, &["leaf"], &[]),
+        ("to data", -4, Data, &[], &[]),
+    ] {
+        let (_, entries) = branch_entries(addend, kind);
+        let found: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(found, names, "{row}");
+        if let Some(caller) = entries.iter().find(|entry| entry.name == "caller") {
+            assert_eq!(caller.calls, calls, "{row}");
+            assert_eq!(&caller.bytes[..5], &[0xe8, 0, 0, 0, 0], "{row}");
+        }
+    }
 }
 
 #[test]
@@ -574,27 +606,6 @@ fn alignment_padding_does_not_make_short_functions_matchable() {
             .unwrap()
             .name_eligible
     );
-}
-
-#[test]
-fn relocations_into_a_symbol_are_not_calls_to_its_start() {
-    for addend in [-2, 0, 4] {
-        let bytes = branch_object(addend, object::SymbolKind::Text);
-        let file = object::File::parse(bytes.as_slice()).unwrap();
-        let mut entries = Vec::new();
-        object_entries(&file, &mut entries, None).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].name, "leaf");
-    }
-}
-
-#[test]
-fn branch_relocations_to_data_are_rejected() {
-    let bytes = branch_object(-4, object::SymbolKind::Data);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
-    let mut entries = Vec::new();
-    object_entries(&file, &mut entries, None).unwrap();
-    assert!(entries.is_empty());
 }
 
 fn constant_object(value: u32) -> Vec<u8> {
@@ -687,10 +698,7 @@ fn pc_relative_reads_require_exact_read_only_constants() {
 
 #[test]
 fn call_destinations_distinguish_identical_normalized_callers() {
-    let bytes = branch_object(-4, object::SymbolKind::Text);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
-    let mut entries = Vec::new();
-    object_entries(&file, &mut entries, None).unwrap();
+    let (bytes, mut entries) = branch_entries(-4, object::SymbolKind::Text);
     let mut alternative = entries
         .iter()
         .find(|entry| entry.name == "caller")
@@ -699,14 +707,7 @@ fn call_destinations_distinguish_identical_normalized_callers() {
     alternative.name = "other_caller".into();
     alternative.calls = vec!["other_leaf".into()];
     entries.push(alternative);
-    let directory = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../target/signature-graph-test"
-    ));
-    std::fs::create_dir_all(directory).unwrap();
-    let path = directory.join("calls.o");
-    std::fs::write(&path, bytes).unwrap();
-    let image = vlk_analysis::lift::load(&path).unwrap();
+    let image = loaded(&bytes, "signature-graph-test");
     let matches = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     let caller = matches.iter().find(|(addr, _)| *addr == 40).unwrap();
     assert_eq!(
@@ -725,10 +726,7 @@ fn branches_into_an_instruction_are_rejected() {
 
 #[test]
 fn a_name_at_an_ambiguous_address_is_not_unique_elsewhere() {
-    let bytes = branch_object(-4, object::SymbolKind::Text);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
-    let mut entries = Vec::new();
-    object_entries(&file, &mut entries, None).unwrap();
+    let (bytes, mut entries) = branch_entries(-4, object::SymbolKind::Text);
     let mut duplicate = entries
         .iter()
         .find(|entry| entry.name == "caller")
@@ -736,14 +734,7 @@ fn a_name_at_an_ambiguous_address_is_not_unique_elsewhere() {
         .clone();
     duplicate.name = "leaf".into();
     entries.push(duplicate);
-    let directory = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../target/signature-duplicate-test"
-    ));
-    std::fs::create_dir_all(directory).unwrap();
-    let path = directory.join("calls.o");
-    std::fs::write(&path, bytes).unwrap();
-    let image = vlk_analysis::lift::load(&path).unwrap();
+    let image = loaded(&bytes, "signature-duplicate-test");
     let results = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     assert!(
         results.iter().all(
@@ -754,10 +745,7 @@ fn a_name_at_an_ambiguous_address_is_not_unique_elsewhere() {
 
 #[test]
 fn provenance_excludes_sets_with_unconfirmed_destinations() {
-    let bytes = branch_object(-4, object::SymbolKind::Text);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
-    let mut entries = Vec::new();
-    object_entries(&file, &mut entries, None).unwrap();
+    let (bytes, mut entries) = branch_entries(-4, object::SymbolKind::Text);
     let mut alternate_leaf = entries
         .iter()
         .find(|entry| entry.name == "leaf")
@@ -773,14 +761,7 @@ fn provenance_excludes_sets_with_unconfirmed_destinations() {
     alternate_caller.calls = vec!["other_leaf".into()];
     alternate_caller.set = Some("unconfirmed".into());
     entries.extend([alternate_leaf, alternate_caller]);
-    let directory = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../target/signature-provenance-test"
-    ));
-    std::fs::create_dir_all(directory).unwrap();
-    let path = directory.join("calls.o");
-    std::fs::write(&path, bytes).unwrap();
-    let image = vlk_analysis::lift::load(&path).unwrap();
+    let image = loaded(&bytes, "signature-provenance-test");
     let results = identify(&image, &Database::new(entries), None, MatchScope::All).unwrap();
     let caller = results.iter().find(|(addr, _)| *addr == 40).unwrap();
     assert_eq!(
@@ -841,20 +822,10 @@ fn unaligned_arm_function_addresses_are_rejected() {
 
 #[test]
 fn an_existing_symbol_at_another_address_prevents_a_duplicate_name() {
-    let bytes = branch_object(-4, object::SymbolKind::Text);
-    let file = object::File::parse(bytes.as_slice()).unwrap();
-    let mut entries = Vec::new();
-    object_entries(&file, &mut entries, None).unwrap();
+    let (bytes, mut entries) = branch_entries(-4, object::SymbolKind::Text);
     entries.retain(|entry| entry.name == "leaf");
     entries[0].name = "caller".into();
-    let directory = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../target/signature-symbol-collision-test"
-    ));
-    std::fs::create_dir_all(directory).unwrap();
-    let path = directory.join("calls.o");
-    std::fs::write(&path, bytes).unwrap();
-    let mut image = vlk_analysis::lift::load(&path).unwrap();
+    let mut image = loaded(&bytes, "signature-symbol-collision-test");
     image.functions.get_mut(&0).unwrap().name = None;
     let results = identify(&image, &Database::new(entries), None, MatchScope::Unnamed).unwrap();
     assert_eq!(results.len(), 1);
