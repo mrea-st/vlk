@@ -18,12 +18,27 @@ RUST=(1.66.1 1.75.0 1.83.0 1.92.0 1.100.1)
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
+# Builds whose machine code, debug information and printed C equal, once
+# addresses are set aside, those of an older release of the same compiler:
+# they reach nothing that build does not, so they are not kept.
+SAME=(
+  calls.clang19 calls.clang20 calls.gcc13 calls.gcc16 control.gcc14
+  float.clang17 float.clang19 float.clang20 float.clang21 float.clang23
+  integers.clang17 integers.clang18 integers.clang19 integers.clang20
+  integers.clang21 integers.clang22 integers.gcc13 loops.clang17
+  loops.clang18 loops.clang19 loops.clang20 loops.clang21 memory.clang17
+  memory.gcc13 memory.gcc14 structs.clang20 structs.clang21 structs.gcc13
+  switch_jumptable.clang17 switch_jumptable.clang19 switch_jumptable.clang20
+  switch_jumptable.clang21 switch_jumptable.clang22 switch_jumptable.gcc13
+)
+
 # C at -O2 with debug information, which the tests use as ground truth. The
 # cases are C17, and GCC 15 onwards defaults to C23, so the standard is fixed.
 c_fixture() {
   local name=$1
   shift
   for case in calls control float integers loops memory structs switch_jumptable; do
+    [[ " ${SAME[*]} " == *" $case.$name "* ]] && continue
     "$@" "-ffile-prefix-map=$ROOT=." -std=gnu17 -g -O2 -fno-inline -fno-pie -c "$CASES/c/$case.c" -o "$OUT/$case.$name.o"
     ld.lld -m elf_x86_64 --entry=0 --unresolved-symbols=ignore-all -o "$OUT/$case.$name.elf" "$OUT/$case.$name.o"
     rm "$OUT/$case.$name.o"

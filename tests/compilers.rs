@@ -63,12 +63,13 @@ fn rust_names_are_demangled_from_every_release() {
 
 #[test]
 fn c_functions_decompile_from_every_compiler() {
-    // Eight cases from five GCC and nine clang releases.
-    let fixtures: Vec<_> = compiled("", 9 + 5 + 8 * 14)
+    // Eight cases from five GCC and nine clang releases, less the builds
+    // that equal an older release's.
+    let fixtures: Vec<_> = compiled("", 9 + 5 + 78)
         .into_iter()
         .filter(|path| path.extension().is_some_and(|extension| extension == "elf"))
         .collect();
-    assert_eq!(fixtures.len(), 8 * 14);
+    assert_eq!(fixtures.len(), 78);
     common::in_parallel(&fixtures, |fixture| {
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let functions: Vec<_> = binary.image().functions.keys().copied().collect();
