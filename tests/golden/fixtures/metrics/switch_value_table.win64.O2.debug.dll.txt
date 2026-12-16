@@ -17,19 +17,5 @@ int dispatch(int x) {
     }
     return g_180002000[v1];
 }
--- signature
-int (int x)
 -- references
 0x180002000 .rdata
--- ir
-fn dispatch @ 0x180001000 (size 24)
-  blk0 @ 0x180001000:
-    v1 = (((rcx & #0xffffffff) + #0xfffffffffffffff6) & #0xffffffff)
-    v2 = #0x0
-    brif hi (v1 & #0xffffffff), #0x4 -> 0x180001017
-  blk1 @ 0x18000100a:
-    v2 = (load8(((v1 & #0xffffffff) + #0x180002000)) & #0xffffffff)
-  blk2 @ 0x180001017:
-    ret v2
--- card
-{"addr":"0x180001000","approxTokens":144,"blocks":3,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}

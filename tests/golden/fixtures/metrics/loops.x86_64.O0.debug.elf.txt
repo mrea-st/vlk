@@ -18,25 +18,6 @@ int count_bits(unsigned int x) {
     }
     return result;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn count_bits @ 0x2011c0 (size 54)
-  blk0 @ 0x2011c0:
-    v1 = edi
-    v2 = #0x0
-  blk1 @ 0x2011ce:
-    brif eq v1, #0x0 -> 0x2011f1
-  blk2 @ 0x2011d8:
-    v2 = (((v1 & #0x1) + v2) & #0xffffffff)
-    v1 = (v1 >> #0x1)
-    br 0x2011ce
-  blk3 @ 0x2011f1:
-    ret v2
--- card
-{"addr":"0x2011c0","approxTokens":180,"blocks":4,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":54,"unsupported":0}
 
 == 0x201200 sum_until
 -- decompile
@@ -48,26 +29,6 @@ int sum_until(int limit) {
     }
     return result;
 }
--- signature
-int (int limit)
--- references
-
--- ir
-fn sum_until @ 0x201200 (size 61)
-  blk0 @ 0x201200:
-    v1 = edi
-    v2 = #0x0
-    v3 = #0x1
-  blk1 @ 0x201215:
-    brif gt v3, v1 -> 0x201238
-  blk2 @ 0x201221:
-    v2 = ((v3 + v2) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x201215
-  blk3 @ 0x201238:
-    ret v2
--- card
-{"addr":"0x201200","approxTokens":186,"blocks":4,"hardReasons":[],"name":"sum_until","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":61,"unsupported":0}
 
 == 0x201240 sum_till_neg
 -- decompile
@@ -87,33 +48,6 @@ int sum_till_neg(int *p, int n) {
     }
     return total;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_till_neg @ 0x201240 (size 94)
-  blk0 @ 0x201240:
-    store64(rdi, (rsp + #0xfffffffffffffff0))
-    store32(esi, (rsp + #0xffffffffffffffec))
-    store32(#0x0, (rsp + #0xffffffffffffffe8))
-    store32(#0x0, (rsp + #0xffffffffffffffe4))
-  blk1 @ 0x201259:
-    brif ge load32((rsp + #0xffffffffffffffe4)), load32((rsp + #0xffffffffffffffec)) -> 0x201299
-  blk2 @ 0x201265:
-    v1 = load32((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x4)))
-    store32(v1, (rsp + #0xffffffffffffffe0))
-    brif ge (v1 & #0xffffffff), #0x0 -> 0x201282
-  blk3 @ 0x20127d:
-    br 0x201299
-  blk4 @ 0x201282:
-    store32((load32((rsp + #0xffffffffffffffe0)) + load32((rsp + #0xffffffffffffffe8))), (rsp + #0xffffffffffffffe8))
-    store32((load32((rsp + #0xffffffffffffffe4)) + #0x1), (rsp + #0xffffffffffffffe4))
-    br 0x201259
-  blk5 @ 0x201299:
-    ret load32((rsp + #0xffffffffffffffe8))
--- card
-{"addr":"0x201240","approxTokens":192,"blocks":6,"hardReasons":[],"name":"sum_till_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":94,"unsupported":0}
 
 == 0x2012a0 sum_until_zero
 -- decompile
@@ -133,33 +67,3 @@ int sum_until_zero(int *p, int n) {
     }
     return total;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_until_zero @ 0x2012a0 (size 119)
-  blk0 @ 0x2012a0:
-    store64(rdi, (rsp + #0xfffffffffffffff0))
-    store32(esi, (rsp + #0xffffffffffffffec))
-    store32(#0x0, (rsp + #0xffffffffffffffe8))
-    store32(#0x0, (rsp + #0xffffffffffffffe4))
-  blk1 @ 0x2012b9:
-    brif ge load32((rsp + #0xffffffffffffffe4)), load32((rsp + #0xffffffffffffffec)) -> 0x201312
-  blk2 @ 0x2012c5:
-    brif ne load32((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x4))), #0x0 -> 0x2012dc
-  blk3 @ 0x2012d7:
-    br 0x201312
-  blk4 @ 0x2012dc:
-    brif ge load32((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x4))), #0x0 -> 0x2012f3
-  blk5 @ 0x2012ee:
-    br 0x201304
-  blk6 @ 0x2012f3:
-    store32((load32((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x4))) + load32((rsp + #0xffffffffffffffe8))), (rsp + #0xffffffffffffffe8))
-  blk7 @ 0x201304:
-    store32((load32((rsp + #0xffffffffffffffe4)) + #0x1), (rsp + #0xffffffffffffffe4))
-    br 0x2012b9
-  blk8 @ 0x201312:
-    ret load32((rsp + #0xffffffffffffffe8))
--- card
-{"addr":"0x2012a0","approxTokens":180,"blocks":9,"hardReasons":[],"name":"sum_until_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":119,"unsupported":0}

@@ -21,16 +21,6 @@ extern uint64_t kMsg; /* address: 0xb0 */
 int32_t reg_add(uint32_t a0, uint32_t a1) {
     return a0 + a1;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn reg_add @ 0x0 (size 16)
-  blk0 @ 0x0:
-    ret ((rcx + rdx) & #0xffffffff)
--- card
-{"addr":"0x0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"reg_add","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x10 reg_mul
 -- decompile
@@ -38,16 +28,6 @@ fn reg_add @ 0x0 (size 16)
 int32_t reg_mul(uint32_t a0, uint32_t a1) {
     return a0 * a1;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn reg_mul @ 0x10 (size 16)
-  blk0 @ 0x10:
-    ret ((ecx * edx) & #0xffffffff)
--- card
-{"addr":"0x10","approxTokens":114,"blocks":1,"hardReasons":[],"name":"reg_mul","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x20 reg_sign
 -- decompile
@@ -55,16 +35,6 @@ fn reg_mul @ 0x10 (size 16)
 int32_t reg_sign(int32_t a0, int32_t a1) {
     return (int16_t)a1 + (int8_t)a0;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn reg_sign @ 0x20 (size 16)
-  blk0 @ 0x20:
-    ret ((sext16(rdx) + sext8(rcx)) & #0xffffffff)
--- card
-{"addr":"0x20","approxTokens":120,"blocks":1,"hardReasons":[],"name":"reg_sign","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x30 reg_max
 -- decompile
@@ -72,16 +42,6 @@ fn reg_sign @ 0x20 (size 16)
 int32_t reg_max(int32_t a0, int32_t a1) {
     return (a0 > a1 ? a0 : a1);
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn reg_max @ 0x30 (size 16)
-  blk0 @ 0x30:
-    ret select gt ecx, edx ? ecx, edx
--- card
-{"addr":"0x30","approxTokens":120,"blocks":1,"hardReasons":[],"name":"reg_max","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x40 reg_negative
 -- decompile
@@ -89,16 +49,6 @@ fn reg_max @ 0x30 (size 16)
 int32_t reg_negative(int32_t a0) {
     return (uint32_t)a0 >> 31;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn reg_negative @ 0x40 (size 16)
-  blk0 @ 0x40:
-    ret (ecx >> #0x1f)
--- card
-{"addr":"0x40","approxTokens":114,"blocks":1,"hardReasons":[],"name":"reg_negative","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x50 reg_abs
 -- decompile
@@ -106,16 +56,6 @@ fn reg_negative @ 0x40 (size 16)
 int32_t reg_abs(int32_t a0) {
     return ((int32_t)-(uint32_t)a0 < 0 ? a0 : -(uint32_t)a0);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn reg_abs @ 0x50 (size 16)
-  blk0 @ 0x50:
-    ret select lt ((#0x0 - ecx) & #0xffffffff), #0x0 ? ecx, ((#0x0 - ecx) & #0xffffffff)
--- card
-{"addr":"0x50","approxTokens":120,"blocks":1,"hardReasons":[],"name":"reg_abs","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x60 msg_first
 -- decompile
@@ -123,16 +63,6 @@ fn reg_abs @ 0x50 (size 16)
 int32_t msg_first(void) {
     return *(int8_t *)(kMsg + 0x1);
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn msg_first @ 0x60 (size 16)
-  blk0 @ 0x60:
-    ret (sext8(load8((load64(#0xb0) + #0x1))) & #0xffffffff)
--- card
-{"addr":"0x60","approxTokens":114,"blocks":1,"hardReasons":[],"name":"msg_first","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x70 reg_div
 -- decompile
@@ -140,16 +70,6 @@ fn msg_first @ 0x60 (size 16)
 int32_t reg_div(int32_t a0, int32_t a1) {
     return (int64_t)a0 / a1;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn reg_div @ 0x70 (size 16)
-  blk0 @ 0x70:
-    ret (ecx / edx)
--- card
-{"addr":"0x70","approxTokens":126,"blocks":1,"hardReasons":[],"name":"reg_div","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x80 reg_mod
 -- decompile
@@ -157,16 +77,6 @@ fn reg_div @ 0x70 (size 16)
 int32_t reg_mod(int32_t a0, int32_t a1) {
     return (int64_t)a0 % a1;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn reg_mod @ 0x80 (size 16)
-  blk0 @ 0x80:
-    ret (ecx % edx)
--- card
-{"addr":"0x80","approxTokens":132,"blocks":1,"hardReasons":[],"name":"reg_mod","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x90 entry
 -- decompile
@@ -178,15 +88,3 @@ int64_t entry(void) {
     *(uint32_t *)&local_0 = 35;
     return local_0;
 }
--- signature
-int64_t ()
--- references
-
--- ir
-fn entry @ 0x90 (size 30)
-  blk0 @ 0x90:
-    store32(#0x5, (rsp + #0xfffffffffffffffc))
-    store32(#0x23, (rsp + #0xfffffffffffffff8))
-    ret load64((rsp + #0xfffffffffffffff8))
--- card
-{"addr":"0x90","approxTokens":150,"blocks":1,"hardReasons":[],"name":"entry","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":30,"sizeEstimated":true,"unsupported":0}

@@ -35,28 +35,6 @@ double average(double *values, int n) {
     } while ((uintptr_t)values != v2);
     return v1 / (uint32_t)n;
 }
--- signature
-double (double * values, int n)
--- references
-
--- ir
-fn average @ 0x111d4 (size 42)
-  blk0 @ 0x111d4:
-    brif ge #0x0, a1 -> 0x111f8
-  blk1 @ 0x111d8:
-    v1 = #0x0
-    v2 = ((a1 << #0x3) + a0)
-  blk2 @ 0x111e2:
-    v3 = load64(a0)
-    v1 = fadd.d(v1, v3)
-    a0 = (a0 + #0x8)
-    brif ne a0, v2 -> 0x111e2
-  blk3 @ 0x111ee:
-    ret fdiv.d(v1, u32tof.d((a1 & #0xffffffff)))
-  blk4 @ 0x111f8:
-    ret #0x0
--- card
-{"addr":"0x111d4","approxTokens":162,"blocks":5,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}
 
 == 0x111fe lerp
 -- decompile
@@ -64,16 +42,6 @@ fn average @ 0x111d4 (size 42)
 float lerp(float a, float b, float t) {
     return fmaf(b - a, t, a);
 }
--- signature
-float (float a, float b, float t)
--- references
-
--- ir
-fn lerp @ 0x111fe (size 10)
-  blk0 @ 0x111fe:
-    ret (fma.s(fsub.s(fa1, (fa0 & #0xffffffff)), fa2, (fa0 & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x111fe","approxTokens":114,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x11208 truncate_to_int
 -- decompile
@@ -81,16 +49,6 @@ fn lerp @ 0x111fe (size 10)
 int truncate_to_int(double x) {
     return vlk_int32_from_double_sat_nan_max(x);
 }
--- signature
-int (double x)
--- references
-
--- ir
-fn truncate_to_int @ 0x11208 (size 6)
-  blk0 @ 0x11208:
-    ret sext32(f.dtos32.sat.nan_max(fa0))
--- card
-{"addr":"0x11208","approxTokens":108,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x1120e widen
 -- decompile
@@ -98,16 +56,6 @@ fn truncate_to_int @ 0x11208 (size 6)
 double widen(float x) {
     return x + (double)x;
 }
--- signature
-double (float x)
--- references
-
--- ir
-fn widen @ 0x1120e (size 10)
-  blk0 @ 0x1120e:
-    ret fadd.d(f.stof.d((fa0 & #0xffffffff)), f.stof.d((fa0 & #0xffffffff)))
--- card
-{"addr":"0x1120e","approxTokens":114,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x11218 compare_doubles
 -- decompile
@@ -115,13 +63,3 @@ fn widen @ 0x1120e (size 10)
 int compare_doubles(double a, double b) {
     return -(uint32_t)(a < b) | (b < a);
 }
--- signature
-int (double a, double b)
--- references
-
--- ir
-fn compare_doubles @ 0x11218 (size 16)
-  blk0 @ 0x11218:
-    ret ((#0x0 - flt.d(fa0, fa1)) | flt.d(fa1, fa0))
--- card
-{"addr":"0x11218","approxTokens":126,"blocks":1,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}

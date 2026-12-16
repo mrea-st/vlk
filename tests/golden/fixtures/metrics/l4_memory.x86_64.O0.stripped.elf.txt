@@ -18,16 +18,6 @@ extern uint64_t g_2022c0; /* address: 0x2022c0 */
 int32_t sub_201210(struct S1 *a0, struct S1 *a1) {
     return a0->f_0 * a1->f_0 + a0->f_4 * a1->f_4;
 }
--- signature
-int32_t (struct S1 * a0, struct S1 * a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201210 (size 44)
-  blk0 @ 0x201210:
-    ret (((load32(rdi) * load32(rsi)) + (load32((rdi + #0x4)) * load32((rsi + #0x4)))) & #0xffffffff)
--- card
-{"addr":"0x201210","approxTokens":186,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"}],"minimumSize":8,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; };"],"unsupported":0}
 
 == 0x201240 -
 -- decompile
@@ -42,27 +32,6 @@ int32_t sub_201240(uint32_t *a0, int32_t a1) {
     }
     return result;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201240 (size 73)
-  blk0 @ 0x201240:
-    store64(rdi, (rsp + #0xfffffffffffffff0))
-    store32(esi, (rsp + #0xffffffffffffffec))
-    store32(#0x0, (rsp + #0xffffffffffffffe8))
-    store32(#0x0, (rsp + #0xffffffffffffffe4))
-  blk1 @ 0x201259:
-    brif ge load32((rsp + #0xffffffffffffffe4)), load32((rsp + #0xffffffffffffffec)) -> 0x201284
-  blk2 @ 0x201265:
-    store32((load32((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x4))) + load32((rsp + #0xffffffffffffffe8))), (rsp + #0xffffffffffffffe8))
-    store32((load32((rsp + #0xffffffffffffffe4)) + #0x1), (rsp + #0xffffffffffffffe4))
-    br 0x201259
-  blk3 @ 0x201284:
-    ret load32((rsp + #0xffffffffffffffe8))
--- card
-{"addr":"0x201240","approxTokens":204,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":73,"unsupported":0}
 
 == 0x201290 -
 -- decompile
@@ -73,18 +42,8 @@ int32_t sub_201290(void) {
     g_2022c8 = v1;
     return v1;
 }
--- signature
-int32_t ()
 -- references
 0x2022c8 .bss
--- ir
-fn <unnamed> @ 0x201290 (size 21)
-  blk0 @ 0x201290:
-    v1 = (load32(#0x2022c8) + #0x1)
-    store32(v1, #0x2022c8)
-    ret v1
--- card
-{"addr":"0x201290","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2012b0 -
 -- decompile
@@ -93,13 +52,5 @@ fn <unnamed> @ 0x201290 (size 21)
 int32_t sub_2012b0(void) {
     return *(int8_t *)(g_2022c0);
 }
--- signature
-int32_t ()
 -- references
 0x2022c0 -> 0x200158 "test ladder"
--- ir
-fn <unnamed> @ 0x2012b0 (size 16)
-  blk0 @ 0x2012b0:
-    ret (sext8(load8(load64(#0x2022c0))) & #0xffffffff)
--- card
-{"addr":"0x2012b0","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameHints":["test_ladder"],"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"strings":["test ladder"],"unsupported":0}

@@ -28,17 +28,8 @@ void f();
 void a(void) {
     g += 1;
 }
--- signature
-void ()
 -- references
 0x402314 .bss
--- ir
-fn a @ 0x401260 (size 7)
-  blk0 @ 0x401260:
-    store32((load32(#0x402314) + #0x1), #0x402314)
-    ret #0x0
--- card
-{"addr":"0x401260","approxTokens":108,"blocks":1,"hardReasons":[],"name":"a","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x401270 b
 -- decompile
@@ -48,18 +39,8 @@ void b(void) {
     uint32_t v1 = g;
     g = v1 + v1 * 2;
 }
--- signature
-void ()
 -- references
 0x402314 .bss
--- ir
-fn b @ 0x401270 (size 14)
-  blk0 @ 0x401270:
-    v1 = load32(#0x402314)
-    store32(((v1 & #0xffffffff) + ((v1 & #0xffffffff) * #0x2)), #0x402314)
-    ret #0x0
--- card
-{"addr":"0x401270","approxTokens":120,"blocks":1,"hardReasons":[],"name":"b","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x401280 c
 -- decompile
@@ -68,17 +49,8 @@ fn b @ 0x401270 (size 14)
 void c(void) {
     g ^= 7;
 }
--- signature
-void ()
 -- references
 0x402314 .bss
--- ir
-fn c @ 0x401280 (size 8)
-  blk0 @ 0x401280:
-    store32((load32(#0x402314) ^ #0x7), #0x402314)
-    ret #0x0
--- card
-{"addr":"0x401280","approxTokens":108,"blocks":1,"hardReasons":[],"name":"c","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x401288 d
 -- decompile
@@ -87,17 +59,8 @@ fn c @ 0x401280 (size 8)
 void d(void) {
     g += -9;
 }
--- signature
-void ()
 -- references
 0x402314 .bss
--- ir
-fn d @ 0x401288 (size 8)
-  blk0 @ 0x401288:
-    store32((load32(#0x402314) + #0xfffffffffffffff7), #0x402314)
-    ret #0x0
--- card
-{"addr":"0x401288","approxTokens":108,"blocks":1,"hardReasons":[],"name":"d","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x401290 e
 -- decompile
@@ -106,17 +69,8 @@ fn d @ 0x401288 (size 8)
 void e(void) {
     g = g << 1;
 }
--- signature
-void ()
 -- references
 0x402314 .bss
--- ir
-fn e @ 0x401290 (size 7)
-  blk0 @ 0x401290:
-    store32((load32(#0x402314) << #0x1), #0x402314)
-    ret #0x0
--- card
-{"addr":"0x401290","approxTokens":108,"blocks":1,"hardReasons":[],"name":"e","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x401298 f
 -- decompile
@@ -125,17 +79,8 @@ fn e @ 0x401290 (size 7)
 void f(void) {
     g |= 5;
 }
--- signature
-void ()
 -- references
 0x402314 .bss
--- ir
-fn f @ 0x401298 (size 8)
-  blk0 @ 0x401298:
-    store32((load32(#0x402314) | #0x5), #0x402314)
-    ret #0x0
--- card
-{"addr":"0x401298","approxTokens":108,"blocks":1,"hardReasons":[],"name":"f","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x4012a0 sw
 -- decompile
@@ -171,41 +116,8 @@ int32_t sw(uint32_t a0) {
     }
     return g;
 }
--- signature
-int32_t ()
 -- references
 0x402314 .bss
--- ir
-fn sw @ 0x4012a0 (size 83)
-  blk0 @ 0x4012a0:
-    v1 = ((load32((esp + #0x4)) + #0xfffffffffffffffb) & #0xffffffff)
-    brif hi (v1 & #0xffffffff), #0x5 -> 0x4012e0
-  blk1 @ 0x4012af:
-    switch ((v1 & #0xffffffff) + #0x5) [5->0x4012b6, 6->0x4012d2, 7->0x4012c4, 8->0x4012cb, 9->0x4012bd, 10->0x4012d9] default <none>
-  blk2 @ 0x4012b6:
-    call 0x401260()
-    br 0x4012ea
-  blk3 @ 0x4012bd:
-    call 0x401290()
-    br 0x4012ea
-  blk4 @ 0x4012c4:
-    call 0x401280()
-    br 0x4012ea
-  blk5 @ 0x4012cb:
-    call 0x401288()
-    br 0x4012ea
-  blk6 @ 0x4012d2:
-    eax = call 0x401270()
-    br 0x4012ea
-  blk7 @ 0x4012d9:
-    call 0x401298()
-    br 0x4012ea
-  blk8 @ 0x4012e0:
-    store32(#0x0, #0x402314)
-  blk9 @ 0x4012ea:
-    ret load32(#0x402314)
--- card
-{"addr":"0x4012a0","approxTokens":144,"blocks":10,"hardReasons":[],"name":"sw","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":83,"unsupported":0}
 
 == 0x401300 main
 -- decompile
@@ -214,14 +126,5 @@ fn sw @ 0x4012a0 (size 83)
 int main(void) {
     return ((int32_t)(sw(g)));
 }
--- signature
-int32_t ()
 -- references
 0x402314 .bss
--- ir
-fn main @ 0x401300 (size 20)
-  blk0 @ 0x401300:
-    v2:eax = call 0x4012a0((load32(#0x402314) & #0xffffffff))
-    ret (v2 & #0xffffffff)
--- card
-{"addr":"0x401300","approxTokens":132,"blocks":1,"hardReasons":[],"name":"main","nameSources":["symtab","entry","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}

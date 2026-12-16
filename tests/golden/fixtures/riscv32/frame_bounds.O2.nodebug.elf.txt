@@ -33,34 +33,3 @@ int32_t frame_bounds(uint32_t a0, uint32_t a1) {
     } while ((uint32_t)v10 != (uint32_t)v2);
     return result;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn frame_bounds @ 0x11108 (size 84)
-  blk0 @ 0x11108:
-    v1 = (sp + #0xfffffffffffffe00)
-    v2 = sp
-  blk1 @ 0x1111e:
-    v5 = ((a0 * #0x19660d) >> #0x20)
-    v6 = (a0 * #0x19660d)
-    store32(a0, v1)
-    store32(a1, ((v1 + #0x4) & #0xffffffff))
-    a0 = ((v6 + #0x3c6ef35f) & #0xffffffff)
-    v1 = (v1 + #0x8)
-    a1 = (((v5 + (a1 * #0x19660d)) + select cc a0, v6 ? #0x1, #0x0) & #0xffffffff)
-    brif ne v1, v2 -> 0x1111e
-  blk2 @ 0x11142:
-    v8 = #0x0
-    v10 = (sp + #0xfffffffffffffe00)
-  blk3 @ 0x11148:
-    v11 = load32(v10)
-    v12 = load32(((v10 + #0x4) & #0xffffffff))
-    v10 = (v10 + #0x8)
-    v8 = (v8 ^ v11)
-    brif ne v10, v2 -> 0x11148
-  blk4 @ 0x11156:
-    ret v8
--- card
-{"addr":"0x11108","approxTokens":240,"blocks":5,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

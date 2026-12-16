@@ -21,24 +21,6 @@ int count_bits(unsigned int x) {
     }
     return result;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn count_bits @ 0x100101e0 (size 52)
-  blk0 @ 0x100101e0:
-    v2 = #0x0
-    brif ne select eq r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010200
-  blk1 @ 0x100101f0:
-    v3 = (r3 & #0x1)
-    r3 = (r3 >> #0x1)
-    v2 = (v2 + v3)
-    brif eq select eq r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x100101f0
-  blk2 @ 0x10010200:
-    ret sext32(v2)
--- card
-{"addr":"0x100101e0","approxTokens":156,"blocks":3,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x10010220 sum_until
 -- decompile
@@ -49,20 +31,6 @@ int sum_until(int limit) {
     }
     return ((uint64_t)limit << 1 & 0xfffffffe) + ((uint64_t)((uint32_t)limit - 1) * ((uint32_t)limit - 2) >> 1) - 1;
 }
--- signature
-int (int limit)
--- references
-
--- ir
-fn sum_until @ 0x10010220 (size 76)
-  blk0 @ 0x10010220:
-    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010254
-  blk1 @ 0x10010228:
-    ret sext32(((((r3 << #0x1) & #0xfffffffe) + ((((r3 + #0xffffffffffffffff) & #0xffffffff) * ((r3 + #0xfffffffffffffffe) & #0xffffffff)) >> #0x1)) + #0xffffffffffffffff))
-  blk2 @ 0x10010254:
-    ret #0x0
--- card
-{"addr":"0x10010220","approxTokens":174,"blocks":3,"hardReasons":[],"name":"sum_until","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x10010270 sum_till_neg
 -- decompile
@@ -85,32 +53,6 @@ int sum_till_neg(int *p, int n) {
     } while (i != 0);
     return v4;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_till_neg @ 0x10010270 (size 100)
-  blk0 @ 0x10010270:
-    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102bc
-  blk1 @ 0x10010278:
-    v3 = (r3 + #0xfffffffffffffffc)
-    v4 = #0x0
-    v2 = ((r4 & ((r4 >>> #0x1f) ^ #0xffffffffffffffff)) & #0xffffffff)
-  blk2 @ 0x100102a0:
-    v6 = load32((v3 + #0x4))
-    v3 = (v3 + #0x4)
-    brif eq select gt sext32(v6), #0xffffffffffffffff ? #0x1, #0x0, #0x0 -> 0x100102b4
-  blk3 @ 0x100102ac:
-    v4 = (v6 + v4)
-    v2 = (v2 - #0x1)
-    brif ne v2, #0x0 -> 0x100102a0
-  blk4 @ 0x100102b4:
-    ret sext32(v4)
-  blk5 @ 0x100102bc:
-    ret #0x0
--- card
-{"addr":"0x10010270","approxTokens":210,"blocks":6,"hardReasons":[],"name":"sum_till_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x100102e0 sum_until_zero
 -- decompile
@@ -133,29 +75,3 @@ int sum_until_zero(int *p, int n) {
     } while (i != 0);
     return v3;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_until_zero @ 0x100102e0 (size 92)
-  blk0 @ 0x100102e0:
-    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010324
-  blk1 @ 0x100102e8:
-    v2 = (r3 + #0xfffffffffffffffc)
-    v3 = #0x0
-    v4 = (r4 & #0xffffffff)
-  blk2 @ 0x10010300:
-    v5 = load32((v2 + #0x4))
-    v2 = (v2 + #0x4)
-    brif ne select eq v5, #0x0 ? #0x1, #0x0, #0x0 -> 0x1001031c
-  blk3 @ 0x1001030c:
-    v3 = ((v5 & ((sext32(v5) >>> #0x1f) ^ #0xffffffffffffffff)) + v3)
-    v4 = (v4 - #0x1)
-    brif ne v4, #0x0 -> 0x10010300
-  blk4 @ 0x1001031c:
-    ret sext32(v3)
-  blk5 @ 0x10010324:
-    ret #0x0
--- card
-{"addr":"0x100102e0","approxTokens":198,"blocks":6,"hardReasons":[],"name":"sum_until_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}

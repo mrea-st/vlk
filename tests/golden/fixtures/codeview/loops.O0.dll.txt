@@ -19,25 +19,6 @@ int32_t count_bits(uint32_t x) {
     }
     return result;
 }
--- signature
-int32_t (uint32_t x)
--- references
-
--- ir
-fn count_bits @ 0x180001000 (size 49)
-  blk0 @ 0x180001000:
-    v2 = (rcx & #0xffffffff)
-    v3 = #0x0
-  blk1 @ 0x18000100c:
-    brif eq v2, #0x0 -> 0x18000102c
-  blk2 @ 0x180001013:
-    v3 = (((v2 & #0x1) + v3) & #0xffffffff)
-    v2 = (v2 >> #0x1)
-    br 0x18000100c
-  blk3 @ 0x18000102c:
-    ret v3
--- card
-{"addr":"0x180001000","approxTokens":174,"blocks":4,"hardReasons":[],"name":"count_bits","nameSources":["dynamic","codeview"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":49,"unsupported":0}
 
 == 0x180001040 sum_until
 -- decompile
@@ -49,25 +30,6 @@ int32_t sum_until(int32_t limit) {
     }
     return result;
 }
--- signature
-int32_t (int32_t limit)
--- references
-
--- ir
-fn sum_until @ 0x180001040 (size 68)
-  blk0 @ 0x180001040:
-    v2 = #0x0
-    v3 = #0x1
-  blk1 @ 0x180001058:
-    brif gt v3, ecx -> 0x18000107b
-  blk2 @ 0x180001062:
-    v2 = ((v3 + v2) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x180001058
-  blk3 @ 0x18000107b:
-    ret v2
--- card
-{"addr":"0x180001040","approxTokens":180,"blocks":4,"hardReasons":[],"name":"sum_until","nameSources":["dynamic","codeview"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x180001090 sum_till_neg
 -- decompile
@@ -86,30 +48,6 @@ int32_t sum_till_neg(int32_t *p, int32_t n) {
     }
     return total;
 }
--- signature
-int32_t (int32_t * p, int32_t n)
--- references
-
--- ir
-fn sum_till_neg @ 0x180001090 (size 99)
-  blk0 @ 0x180001090:
-    store32(#0x0, (rsp + #0xffffffffffffffec))
-    store32(#0x0, (rsp + #0xffffffffffffffe8))
-  blk1 @ 0x1800010ad:
-    brif ge load32((rsp + #0xffffffffffffffe8)), edx -> 0x1800010ea
-  blk2 @ 0x1800010b7:
-    v2 = load32((rcx + (sext32(load32((rsp + #0xffffffffffffffe8))) * #0x4)))
-    brif ge (v2 & #0xffffffff), #0x0 -> 0x1800010d1
-  blk3 @ 0x1800010cf:
-    br 0x1800010ea
-  blk4 @ 0x1800010d1:
-    store32((v2 + load32((rsp + #0xffffffffffffffec))), (rsp + #0xffffffffffffffec))
-    store32((load32((rsp + #0xffffffffffffffe8)) + #0x1), (rsp + #0xffffffffffffffe8))
-    br 0x1800010ad
-  blk5 @ 0x1800010ea:
-    ret load32((rsp + #0xffffffffffffffec))
--- card
-{"addr":"0x180001090","approxTokens":186,"blocks":6,"hardReasons":[],"name":"sum_till_neg","nameSources":["dynamic","codeview"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":99,"unsupported":0}
 
 == 0x180001100 sum_until_zero
 -- decompile
@@ -129,31 +67,3 @@ int32_t sum_until_zero(int32_t *p, int32_t n) {
     }
     return total;
 }
--- signature
-int32_t (int32_t * p, int32_t n)
--- references
-
--- ir
-fn sum_until_zero @ 0x180001100 (size 111)
-  blk0 @ 0x180001100:
-    store32(#0x0, (rsp + #0xffffffffffffffec))
-    store32(#0x0, (rsp + #0xffffffffffffffe8))
-  blk1 @ 0x18000111c:
-    brif ge load32((rsp + #0xffffffffffffffe8)), edx -> 0x180001166
-  blk2 @ 0x180001125:
-    brif ne load32((rcx + (sext32(load32((rsp + #0xffffffffffffffe8))) * #0x4))), #0x0 -> 0x180001136
-  blk3 @ 0x180001134:
-    br 0x180001166
-  blk4 @ 0x180001136:
-    brif ge load32((rcx + (sext32(load32((rsp + #0xffffffffffffffe8))) * #0x4))), #0x0 -> 0x180001147
-  blk5 @ 0x180001145:
-    br 0x18000115b
-  blk6 @ 0x180001147:
-    store32((load32((rcx + (sext32(load32((rsp + #0xffffffffffffffe8))) * #0x4))) + load32((rsp + #0xffffffffffffffec))), (rsp + #0xffffffffffffffec))
-  blk7 @ 0x18000115b:
-    store32((load32((rsp + #0xffffffffffffffe8)) + #0x1), (rsp + #0xffffffffffffffe8))
-    br 0x18000111c
-  blk8 @ 0x180001166:
-    ret load32((rsp + #0xffffffffffffffec))
--- card
-{"addr":"0x180001100","approxTokens":174,"blocks":9,"hardReasons":[],"name":"sum_until_zero","nameSources":["dynamic","codeview"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":111,"unsupported":0}

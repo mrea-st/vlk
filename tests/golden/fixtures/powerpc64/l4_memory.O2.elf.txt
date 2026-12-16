@@ -35,17 +35,6 @@ int point_dot(struct point *a, struct point *b) {
     int32_t v5 = (uint32_t)b->y * a->y;
     return v5 + (uint32_t)b->x * a->x;
 }
--- signature
-int (struct point * a, struct point * b)
--- references
-
--- ir
-fn point_dot @ 0x10010260 (size 48)
-  blk0 @ 0x10010260:
-    v5 = (sext32(load32((r4 + #0x4))) * sext32(load32((r3 + #0x4))))
-    ret sext32((v5 + (sext32(load32(r4)) * sext32(load32(r3)))))
--- card
-{"addr":"0x10010260","approxTokens":150,"blocks":1,"hardReasons":[],"name":"point_dot","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x10010290 array_sum
 -- decompile
@@ -151,122 +140,6 @@ L_10010454:;
     } while (v94 != 0);
     return v3;
 }
--- signature
-int (int * a, int n)
--- references
-
--- ir
-fn array_sum @ 0x10010290 (size 516)
-  blk0 @ 0x10010290:
-    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102b4
-  blk1 @ 0x10010298:
-    v2 = (r4 & #0xffffffff)
-    brif eq select cc r4, #0x4 ? #0x1, #0x0, #0x0 -> 0x100102c0
-  blk2 @ 0x100102a8:
-    v3 = #0x0
-    v4 = #0x0
-    br 0x10010454
-  blk3 @ 0x100102b4:
-    ret #0x0
-  blk4 @ 0x100102c0:
-    v4 = #0x0
-    v3 = #0x0
-    brif ne select cc r4, #0x20 ? #0x1, #0x0, #0x0 -> 0x100103dc
-  blk5 @ 0x100102d4:
-    v4 = (v2 & #0x7fffffe0)
-    v7 = (r3 + #0x70)
-    v8 = #0x0
-    v9 = #0x0
-    v10 = #0x0
-    v11 = #0x0
-    v12 = #0x0
-    v13 = #0x0
-    v14 = #0x0
-    v15 = #0x0
-    v16 = #0x0
-    v17 = #0x0
-    v18 = #0x0
-    v19 = #0x0
-    v20 = #0x0
-    v21 = #0x0
-    v22 = #0x0
-    v23 = #0x0
-    v24 = (((v4 + #0xffffffffffffffe0) >> #0x5) + #0x1)
-  blk6 @ 0x10010330:
-    v26 = load64((v7 + #0xffffffffffffffa0))
-    v27 = load64((v7 + #0xffffffffffffffa8))
-    v28 = load64((v7 + #0xffffffffffffffb0))
-    v29 = load64((v7 + #0xffffffffffffffb8))
-    v30 = load64((v7 + #0xffffffffffffffc0))
-    v31 = load64((v7 + #0xffffffffffffffc8))
-    v32 = load64((v7 + #0xffffffffffffffd0))
-    v33 = load64((v7 + #0xffffffffffffffd8))
-    v34 = load64((v7 + #0xffffffffffffffe0))
-    v35 = load64((v7 + #0xffffffffffffffe8))
-    v36 = load64((v7 + #0xfffffffffffffff0))
-    v37 = load64((v7 + #0xfffffffffffffff8))
-    v38 = load64((v7 + #0xffffffffffffff98))
-    v39 = load64((v7 + #0xffffffffffffff90))
-    v40 = load64(v7)
-    v41 = load64((v7 + #0x8))
-    v8 = add_lanes32(v38, v8)
-    v9 = add_lanes32(v39, v9)
-    v10 = add_lanes32(v27, v10)
-    v11 = add_lanes32(v26, v11)
-    v12 = add_lanes32(v29, v12)
-    v13 = add_lanes32(v28, v13)
-    v14 = add_lanes32(v31, v14)
-    v15 = add_lanes32(v30, v15)
-    v16 = add_lanes32(v33, v16)
-    v17 = add_lanes32(v32, v17)
-    v18 = add_lanes32(v35, v18)
-    v19 = add_lanes32(v34, v19)
-    v20 = add_lanes32(v37, v20)
-    v21 = add_lanes32(v36, v21)
-    v7 = (v7 + #0x80)
-    v22 = add_lanes32(v41, v22)
-    v23 = add_lanes32(v40, v23)
-    v24 = (v24 - #0x1)
-    brif ne v24, #0x0 -> 0x10010330
-  blk7 @ 0x10010398:
-    v9 = add_lanes32(v17, add_lanes32(v15, add_lanes32(v13, add_lanes32(v11, v9))))
-    v9 = add_lanes32(add_lanes32(v23, add_lanes32(v21, add_lanes32(v19, v9))), add_lanes32(v22, add_lanes32(v20, add_lanes32(v18, add_lanes32(v16, add_lanes32(v14, add_lanes32(v12, add_lanes32(v10, v8))))))))
-    v3 = (add_lanes32(v9, ((v9 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select eq v4, v2 ? #0x1, #0x0, #0x0 -> 0x1001047c
-  blk8 @ 0x100103d4:
-    brif ne select eq (v2 & #0x1c), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010454
-  blk9 @ 0x100103dc:
-    v64 = v4
-    v4 = (v2 & #0x7ffffffc)
-    v7 = (r3 + (v64 << #0x2))
-    v24 = ((((v4 - v64) + #0xfffffffffffffffc) >> #0x2) + #0x1)
-    v8 = #0x0
-    v9 = (v3 & #0xffffffff)
-  blk10 @ 0x10010420:
-    v40 = load64(v7)
-    v41 = load64((v7 + #0x8))
-    v7 = (v7 + #0x10)
-    v8 = add_lanes32(v41, v8)
-    v9 = add_lanes32(v40, v9)
-    v24 = (v24 - #0x1)
-    brif ne v24, #0x0 -> 0x10010420
-  blk11 @ 0x10010434:
-    v9 = add_lanes32(v9, v8)
-    v3 = (add_lanes32(v9, ((v9 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select eq v4, v2 ? #0x1, #0x0, #0x0 -> 0x1001047c
-  blk12 @ 0x10010454:
-    v24 = (v2 - v4)
-    v82 = (((v4 << #0x2) + r3) + #0xfffffffffffffffc)
-  blk13 @ 0x10010470:
-    v2 = load32((v82 + #0x4))
-    v82 = (v82 + #0x4)
-    v3 = (v2 + v3)
-    v24 = (v24 - #0x1)
-    brif ne v24, #0x0 -> 0x10010470
-  blk14 @ 0x1001047c:
-    ret sext32(v3)
--- card
-{"addr":"0x10010290","approxTokens":150,"blocks":15,"hardReasons":[],"name":"array_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":516,"unsupported":0}
 
 == 0x100104a0 bump
 -- decompile
@@ -275,17 +148,8 @@ fn array_sum @ 0x10010290 (size 516)
 void bump(void) {
     g_counter += 1;
 }
--- signature
-void ()
 -- references
 0x10030508 .bss
--- ir
-fn bump @ 0x100104a0 (size 40)
-  blk0 @ 0x100104a0:
-    store32((load32(#0x10030508) + #0x1), #0x10030508)
-    ret #0x0
--- card
-{"addr":"0x100104a0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"bump","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x100104d0 banner_first
 -- decompile
@@ -294,13 +158,5 @@ fn bump @ 0x100104a0 (size 40)
 int banner_first(void) {
     return *(uint8_t *)(banner);
 }
--- signature
-int ()
 -- references
 0x10030500 -> 0x100001c8 "test ladder"
--- ir
-fn banner_first @ 0x100104d0 (size 36)
-  blk0 @ 0x100104d0:
-    ret (load8(load64(#0x10030500)) & #0xffffffff)
--- card
-{"addr":"0x100104d0","approxTokens":132,"blocks":1,"hardReasons":[],"name":"banner_first","nameHints":["test_ladder"],"nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"strings":["test ladder"],"unsupported":0}

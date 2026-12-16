@@ -12,16 +12,6 @@
 int64_t classify(int64_t a0) {
     return ((int32_t)a0 < 0 ? -1 : -(uint64_t)a0 >> 63);
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn classify @ 0x100101b0 (size 36)
-  blk0 @ 0x100101b0:
-    ret select ne select lt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 ? #0xffffffffffffffff, ((#0x0 - r3) >> #0x3f)
--- card
-{"addr":"0x100101b0","approxTokens":132,"blocks":1,"hardReasons":[],"name":"classify","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x100101e0 clamp
 -- decompile
@@ -29,16 +19,6 @@ fn classify @ 0x100101b0 (size 36)
 int64_t clamp(int64_t a0, int64_t a1, int64_t a2) {
     return ((int32_t)a0 < (int32_t)a1 ? a1 : ((int32_t)a0 < (int32_t)a2 ? a0 : a2));
 }
--- signature
-int64_t (int64_t a0, int64_t a1, int64_t a2)
--- references
-
--- ir
-fn clamp @ 0x100101e0 (size 32)
-  blk0 @ 0x100101e0:
-    ret select ne select lt sext32(r3), sext32(r4) ? #0x1, #0x0, #0x0 ? r4, select ne select lt sext32(r3), sext32(r5) ? #0x1, #0x0, #0x0 ? r3, r5
--- card
-{"addr":"0x100101e0","approxTokens":126,"blocks":1,"hardReasons":[],"name":"clamp","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x10010200 sign_of
 -- decompile
@@ -46,13 +26,3 @@ fn clamp @ 0x100101e0 (size 32)
 int64_t sign_of(int64_t a0) {
     return ((int32_t)a0 < 0 ? -1 : -(uint64_t)a0 >> 63);
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn sign_of @ 0x10010200 (size 36)
-  blk0 @ 0x10010200:
-    ret select ne select lt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 ? #0xffffffffffffffff, ((#0x0 - r3) >> #0x3f)
--- card
-{"addr":"0x10010200","approxTokens":132,"blocks":1,"hardReasons":[],"name":"sign_of","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

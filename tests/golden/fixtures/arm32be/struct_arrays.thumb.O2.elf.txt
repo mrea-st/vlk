@@ -21,17 +21,6 @@ int item_weight(struct item *items, int i) {
     v1 = (uint32_t)(uintptr_t)items + ((uint32_t)i * 3 << 2);
     return *(int16_t *)((v1 + 8) & 0xffffffff) * *(uint32_t *)((v1 + 4) & 0xffffffff);
 }
--- signature
-int (struct item * items, int i)
--- references
-
--- ir
-fn item_weight @ 0x200f4 (size 18)
-  blk0 @ 0x200f4:
-    v1 = ((r0 + (((r1 * #0x3) & #0xffffffff) << #0x2)) & #0xffffffff)
-    ret ((load16(((v1 + #0x8) & #0xffffffff))s * load32(((v1 + #0x4) & #0xffffffff))) & #0xffffffff)
--- card
-{"addr":"0x200f4","approxTokens":132,"blocks":1,"hardReasons":[],"name":"item_weight","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x20108 cell_set
 -- decompile
@@ -42,19 +31,6 @@ void cell_set(struct cell *cells, int32_t i, int v) {
     *(uint32_t *)((uint32_t)(uintptr_t)cells + (v1 << 2)) = v;
     *(uint32_t *)((uint32_t)(uintptr_t)cells + (v1 << 2) + 8) = (uint32_t)v + 1;
 }
--- signature
-void (struct cell * cells, int32_t i, int v)
--- references
-
--- ir
-fn cell_set @ 0x20108 (size 18)
-  blk0 @ 0x20108:
-    v1 = (r1 * #0x3)
-    store32(r2, ((r0 + (v1 << #0x2)) & #0xffffffff))
-    store32((r2 + #0x1), (((r0 + (v1 << #0x2)) + #0x8) & #0xffffffff))
-    ret #0x0
--- card
-{"addr":"0x20108","approxTokens":132,"blocks":1,"hardReasons":[],"name":"cell_set","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x2011c item_last_key
 -- decompile
@@ -126,80 +102,3 @@ int32_t item_last_key(struct item *items, int n) {
     }
     return 0;
 }
--- signature
-int32_t (struct item * items, int n)
--- references
-
--- ir
-fn item_last_key @ 0x2011c (size 160)
-  blk0 @ 0x2011c:
-    brif ge r1, #0x1 -> 0x20124
-  blk1 @ 0x20121:
-    ret #0x0
-  blk2 @ 0x20124:
-    v1 = r0
-    v2 = (r1 & #0x3)
-    brif cc r1, #0x4 -> 0x20130
-  blk3 @ 0x2012f:
-    br 0x20136
-  blk4 @ 0x20130:
-    v3 = #0x0
-    v4 = #0x0
-    br 0x2018c
-  blk5 @ 0x20136:
-    v5 = (r1 & #0x7ffffffc)
-    v6 = ((v1 + #0x28) & #0xffffffff)
-    v3 = #0x0
-    v4 = #0x0
-  blk6 @ 0x2014c:
-    v3 = ((v3 + #0x4) & #0xffffffff)
-    brif lt load32(((v6 - #0x24) & #0xffffffff)), #0x1 -> 0x2015a
-  blk7 @ 0x20157:
-    v4 = load32(((v6 - #0x28) & #0xffffffff))
-  blk8 @ 0x2015a:
-    brif lt load32(((v6 - #0x18) & #0xffffffff)), #0x1 -> 0x20166
-  blk9 @ 0x20163:
-    v4 = load32(((v6 - #0x1c) & #0xffffffff))
-  blk10 @ 0x20166:
-    brif lt load32(((v6 - #0xc) & #0xffffffff)), #0x1 -> 0x20174
-  blk11 @ 0x20171:
-    v4 = load32(((v6 - #0x10) & #0xffffffff))
-  blk12 @ 0x20174:
-    v9 = ((v6 + #0x30) & #0xffffffff)
-    brif lt load32(v6), #0x1 -> 0x20180
-  blk13 @ 0x2017d:
-    v4 = load32(((v6 - #0x4) & #0xffffffff))
-  blk14 @ 0x20180:
-    v6 = v9
-    brif eq v5, v3 -> 0x20186
-  blk15 @ 0x20185:
-    br 0x2014c
-  blk16 @ 0x20186:
-    brif ne v2, #0x0 -> 0x2018c
-  blk17 @ 0x2018b:
-    br 0x201ba
-  blk18 @ 0x2018c:
-    v11 = ((v1 + (((v3 * #0x3) & #0xffffffff) << #0x2)) & #0xffffffff)
-    brif lt load32(((v11 + #0x4) & #0xffffffff)), #0x1 -> 0x2019c
-  blk19 @ 0x2019b:
-    v4 = load32(v11)
-  blk20 @ 0x2019c:
-    brif ne v2, #0x1 -> 0x201a2
-  blk21 @ 0x201a1:
-    br 0x201ba
-  blk22 @ 0x201a2:
-    brif lt load32(((v11 + #0x10) & #0xffffffff)), #0x1 -> 0x201aa
-  blk23 @ 0x201a9:
-    v4 = load32(((v11 + #0xc) & #0xffffffff))
-  blk24 @ 0x201aa:
-    brif ne v2, #0x2 -> 0x201b2
-  blk25 @ 0x201b1:
-    ret v4
-  blk26 @ 0x201b2:
-    brif lt load32(((v11 + #0x1c) & #0xffffffff)), #0x1 -> 0x201ba
-  blk27 @ 0x201b9:
-    v4 = load32(((v11 + #0x18) & #0xffffffff))
-  blk28 @ 0x201ba:
-    ret v4
--- card
-{"addr":"0x2011c","approxTokens":240,"blocks":29,"hardReasons":[],"name":"item_last_key","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":160,"unsupported":0}

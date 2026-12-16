@@ -106,75 +106,9 @@ int32_t sub_210334(int32_t a0) {
     g_2205e8 = 0;
     return g_2205e8;
 }
--- signature
-int32_t (int32_t a0)
 -- references
 0x200158 .rodata
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210334 (size 228)
-  blk0 @ 0x210334:
-    store32(w0, (sp + #0xffffffffffffffec))
-    v1 = ((load32((sp + #0xffffffffffffffec)) - #0xa) & #0xffffffff)
-    store64(v1, (sp + #0xffffffffffffffe0))
-    brif hi v1, #0xf -> 0x2103f8
-  blk1 @ 0x21035c:
-    switch (load64((sp + #0xffffffffffffffe0)) + #0xa) [10->0x210378, 11->0x210380, 12->0x210388, 13->0x210390, 14->0x210398, 15->0x2103a0, 16->0x2103a8, 17->0x2103b0, 18->0x2103b8, 19->0x2103c0, 20->0x2103c8, 21->0x2103d0, 22->0x2103d8, 23->0x2103e0, 24->0x2103e8, 25->0x2103f0] default 0x2103f8
-  blk2 @ 0x210378:
-    call 0x210418()
-    br 0x210404
-  blk3 @ 0x210380:
-    call 0x21042c()
-    br 0x210404
-  blk4 @ 0x210388:
-    call 0x210444()
-    br 0x210404
-  blk5 @ 0x210390:
-    call 0x210458()
-    br 0x210404
-  blk6 @ 0x210398:
-    call 0x21046c()
-    br 0x210404
-  blk7 @ 0x2103a0:
-    call 0x210480()
-    br 0x210404
-  blk8 @ 0x2103a8:
-    call 0x210498()
-    br 0x210404
-  blk9 @ 0x2103b0:
-    call 0x2104ac()
-    br 0x210404
-  blk10 @ 0x2103b8:
-    call 0x2104c0()
-    br 0x210404
-  blk11 @ 0x2103c0:
-    call 0x2104d4()
-    br 0x210404
-  blk12 @ 0x2103c8:
-    call 0x2104ec()
-    br 0x210404
-  blk13 @ 0x2103d0:
-    call 0x210500()
-    br 0x210404
-  blk14 @ 0x2103d8:
-    call 0x210518()
-    br 0x210404
-  blk15 @ 0x2103e0:
-    call 0x21052c()
-    br 0x210404
-  blk16 @ 0x2103e8:
-    call 0x210544()
-    br 0x210404
-  blk17 @ 0x2103f0:
-    call 0x210558()
-    br 0x210404
-  blk18 @ 0x2103f8:
-    store32(#0x0, #0x2205e8)
-    br 0x210404
-  blk19 @ 0x210404:
-    ret load32(#0x2205e8)
--- card
-{"addr":"0x210334","approxTokens":240,"blocks":20,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":228,"unsupported":0}
 
 == 0x210418 -
 -- decompile
@@ -183,17 +117,8 @@ fn <unnamed> @ 0x210334 (size 228)
 void sub_210418(void) {
     g_2205e8 += 11;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210418 (size 20)
-  blk0 @ 0x210418:
-    store32((load32(#0x2205e8) + #0xb), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210418","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x21042c -
 -- decompile
@@ -202,17 +127,8 @@ fn <unnamed> @ 0x210418 (size 20)
 void sub_21042c(void) {
     g_2205e8 ^= 18;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x21042c (size 24)
-  blk0 @ 0x21042c:
-    store32((load32(#0x2205e8) ^ #0x12), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x21042c","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x210444 -
 -- decompile
@@ -221,17 +137,8 @@ fn <unnamed> @ 0x21042c (size 24)
 void sub_210444(void) {
     g_2205e8 -= 25;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210444 (size 20)
-  blk0 @ 0x210444:
-    store32((load32(#0x2205e8) - #0x19), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210444","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210458 -
 -- decompile
@@ -240,17 +147,8 @@ fn <unnamed> @ 0x210444 (size 20)
 void sub_210458(void) {
     g_2205e8 |= 32;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210458 (size 20)
-  blk0 @ 0x210458:
-    store32((load32(#0x2205e8) | #0x20), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210458","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x21046c -
 -- decompile
@@ -259,17 +157,8 @@ fn <unnamed> @ 0x210458 (size 20)
 void sub_21046c(void) {
     g_2205e8 += 39;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x21046c (size 20)
-  blk0 @ 0x21046c:
-    store32((load32(#0x2205e8) + #0x27), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x21046c","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210480 -
 -- decompile
@@ -278,17 +167,8 @@ fn <unnamed> @ 0x21046c (size 20)
 void sub_210480(void) {
     g_2205e8 ^= 46;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210480 (size 24)
-  blk0 @ 0x210480:
-    store32((load32(#0x2205e8) ^ #0x2e), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210480","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x210498 -
 -- decompile
@@ -297,17 +177,8 @@ fn <unnamed> @ 0x210480 (size 24)
 void sub_210498(void) {
     g_2205e8 -= 53;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210498 (size 20)
-  blk0 @ 0x210498:
-    store32((load32(#0x2205e8) - #0x35), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210498","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2104ac -
 -- decompile
@@ -316,17 +187,8 @@ fn <unnamed> @ 0x210498 (size 20)
 void sub_2104ac(void) {
     g_2205e8 |= 60;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x2104ac (size 20)
-  blk0 @ 0x2104ac:
-    store32((load32(#0x2205e8) | #0x3c), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x2104ac","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2104c0 -
 -- decompile
@@ -335,17 +197,8 @@ fn <unnamed> @ 0x2104ac (size 20)
 void sub_2104c0(void) {
     g_2205e8 += 67;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x2104c0 (size 20)
-  blk0 @ 0x2104c0:
-    store32((load32(#0x2205e8) + #0x43), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x2104c0","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2104d4 -
 -- decompile
@@ -354,17 +207,8 @@ fn <unnamed> @ 0x2104c0 (size 20)
 void sub_2104d4(void) {
     g_2205e8 ^= 74;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x2104d4 (size 24)
-  blk0 @ 0x2104d4:
-    store32((load32(#0x2205e8) ^ #0x4a), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x2104d4","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x2104ec -
 -- decompile
@@ -373,17 +217,8 @@ fn <unnamed> @ 0x2104d4 (size 24)
 void sub_2104ec(void) {
     g_2205e8 -= 81;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x2104ec (size 20)
-  blk0 @ 0x2104ec:
-    store32((load32(#0x2205e8) - #0x51), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x2104ec","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210500 -
 -- decompile
@@ -392,17 +227,8 @@ fn <unnamed> @ 0x2104ec (size 20)
 void sub_210500(void) {
     g_2205e8 |= 88;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210500 (size 24)
-  blk0 @ 0x210500:
-    store32((load32(#0x2205e8) | #0x58), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210500","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x210518 -
 -- decompile
@@ -411,17 +237,8 @@ fn <unnamed> @ 0x210500 (size 24)
 void sub_210518(void) {
     g_2205e8 += 95;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210518 (size 20)
-  blk0 @ 0x210518:
-    store32((load32(#0x2205e8) + #0x5f), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210518","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x21052c -
 -- decompile
@@ -430,17 +247,8 @@ fn <unnamed> @ 0x210518 (size 20)
 void sub_21052c(void) {
     g_2205e8 ^= 102;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x21052c (size 24)
-  blk0 @ 0x21052c:
-    store32((load32(#0x2205e8) ^ #0x66), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x21052c","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x210544 -
 -- decompile
@@ -449,17 +257,8 @@ fn <unnamed> @ 0x21052c (size 24)
 void sub_210544(void) {
     g_2205e8 -= 109;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210544 (size 20)
-  blk0 @ 0x210544:
-    store32((load32(#0x2205e8) - #0x6d), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210544","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210558 -
 -- decompile
@@ -468,17 +267,8 @@ fn <unnamed> @ 0x210544 (size 20)
 void sub_210558(void) {
     g_2205e8 |= 116;
 }
--- signature
-void ()
 -- references
 0x2205e8 .bss
--- ir
-fn <unnamed> @ 0x210558 (size 24)
-  blk0 @ 0x210558:
-    store32((load32(#0x2205e8) | #0x74), #0x2205e8)
-    ret #0x0
--- card
-{"addr":"0x210558","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x210570 -
 -- decompile
@@ -495,38 +285,3 @@ int32_t sub_210570(int32_t a0) {
     }
     return -1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210570 (size 120)
-  blk0 @ 0x210570:
-    v1 = w0
-    brif eq (((v1 & #0xffffffff) - #0x1) & #0xffffffff), #0x0 -> 0x2105ac
-  blk1 @ 0x210588:
-    br 0x21058c
-  blk2 @ 0x21058c:
-    brif eq ((v1 - #0x32) & #0xffffffff), #0x0 -> 0x2105b8
-  blk3 @ 0x210598:
-    br 0x21059c
-  blk4 @ 0x21059c:
-    brif eq ((v1 - #0x12c) & #0xffffffff), #0x0 -> 0x2105c4
-  blk5 @ 0x2105a8:
-    br 0x2105d0
-  blk6 @ 0x2105ac:
-    v3 = #0x64
-    br 0x2105dc
-  blk7 @ 0x2105b8:
-    v3 = #0x7
-    br 0x2105dc
-  blk8 @ 0x2105c4:
-    v3 = #0x12c
-    br 0x2105dc
-  blk9 @ 0x2105d0:
-    v3 = #0xffffffff
-    br 0x2105dc
-  blk10 @ 0x2105dc:
-    ret v3
--- card
-{"addr":"0x210570","approxTokens":240,"blocks":11,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}

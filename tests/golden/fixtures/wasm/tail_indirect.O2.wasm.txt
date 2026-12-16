@@ -11,16 +11,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001b6 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001b6 (size 3)
-  blk0 @ 0x1000001b6:
-    ret #0x0
--- card
-{"addr":"0x1000001b6","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001b9 via_ptr
 -- decompile
@@ -28,17 +18,6 @@ fn __wasm_call_ctors @ 0x1000001b6 (size 3)
 int32_t via_ptr(void *a0, uint32_t a1) {
     return ((uint32_t (*)())(uint32_t)(uintptr_t)a0)(a1 + 1);
 }
--- signature
-int32_t (void * a0, uint32_t a1)
--- references
-
--- ir
-fn via_ptr @ 0x1000001b9 (size 21)
-  blk0 @ 0x1000001b9:
-    v1:x0 = call *x0(((x1 + #0x1) & #0xffffffff))
-    ret v1
--- card
-{"addr":"0x1000001b9","approxTokens":132,"blocks":1,"hardReasons":[],"name":"via_ptr","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x1000001ce after_ptr
 -- decompile
@@ -46,13 +25,3 @@ fn via_ptr @ 0x1000001b9 (size 21)
 int32_t after_ptr(uint32_t a0) {
     return a0 + 5;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn after_ptr @ 0x1000001ce (size 29)
-  blk0 @ 0x1000001ce:
-    ret ((x0 + #0x5) & #0xffffffff)
--- card
-{"addr":"0x1000001ce","approxTokens":168,"blocks":1,"hardReasons":[],"name":"after_ptr","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":29,"unsupported":0}

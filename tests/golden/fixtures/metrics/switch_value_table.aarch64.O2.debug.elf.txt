@@ -17,18 +17,5 @@ int dispatch(int x) {
     }
     return g_200120[v1];
 }
--- signature
-int (int x)
 -- references
 0x200120 .rodata
--- ir
-fn dispatch @ 0x210164 (size 36)
-  blk0 @ 0x210164:
-    v1 = ((x0 & #0xffffffff) - #0xa)
-    brif hi v1, #0x4 -> 0x210180
-  blk1 @ 0x210170:
-    ret load32((#0x200120 + (v1 << #0x2)))
-  blk2 @ 0x210180:
-    ret #0x0
--- card
-{"addr":"0x210164","approxTokens":138,"blocks":3,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

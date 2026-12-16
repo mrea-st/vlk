@@ -15,18 +15,5 @@ int32_t dispatch(uint32_t a0) {
     int32_t v3 = *(uint8_t *)(0x100000d4 + a0 - 10);
     return v3;
 }
--- signature
-int32_t (uint32_t a0)
 -- references
 0x100000d4 .rodata
--- ir
-fn dispatch @ 0x10010114 (size 84)
-  blk0 @ 0x10010114:
-    v2 = #0x0
-    brif ne select hi ((r3 - #0xa) & #0xffffffff), #0x4 ? #0x1, #0x0, #0x0 -> 0x10010150
-  blk1 @ 0x10010144:
-    v2 = load8((((#0x100000d4 + r3) - #0xa) & #0xffffffff))
-  blk2 @ 0x10010150:
-    ret v2
--- card
-{"addr":"0x10010114","approxTokens":222,"blocks":3,"hardReasons":[],"name":"dispatch","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

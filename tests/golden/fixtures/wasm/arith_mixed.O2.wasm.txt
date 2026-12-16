@@ -13,16 +13,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001ac */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001ac (size 3)
-  blk0 @ 0x1000001ac:
-    ret #0x0
--- card
-{"addr":"0x1000001ac","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001af sum3
 -- decompile
@@ -30,16 +20,6 @@ fn __wasm_call_ctors @ 0x1000001ac (size 3)
 int32_t sum3(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a1 + a0 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn sum3 @ 0x1000001af (size 11)
-  blk0 @ 0x1000001af:
-    ret (((x1 + x0) + x2) & #0xffffffff)
--- card
-{"addr":"0x1000001af","approxTokens":132,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}
 
 == 0x1000001ba helper
 -- decompile
@@ -53,24 +33,6 @@ int32_t helper(int32_t a0) {
     }
     return 0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn helper @ 0x1000001ba (size 67)
-  blk0 @ 0x1000001ba:
-    v1 = x0
-    brif ne select ge v1, #0x1 ? #0x1, #0x0, #0x0 -> 0x1000001ca
-  blk1 @ 0x1000001c7:
-    ret #0x0
-  blk2 @ 0x1000001ca:
-    v3 = (((v1 + #0xffffffff) & #0xffffffff) * ((v1 + #0xfffffffe) & #0xffffffff))
-    v5 = (v3 * ((v1 + #0xfffffffd) & #0xffffffff))
-    v3 = (v3 >> #0x1)
-    ret (((((v1 + ((v5 >> #0x1) * #0x55555556)) & #0xffffffff) + (v3 * #0x3)) + #0xffffffff) & #0xffffffff)
--- card
-{"addr":"0x1000001ba","approxTokens":144,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":67,"unsupported":0}
 
 == 0x1000001fd pair_sum
 -- decompile
@@ -78,16 +40,6 @@ fn helper @ 0x1000001ba (size 67)
 int32_t pair_sum(uint32_t *a0) {
     return *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)a0 + 0x4) + *(uint32_t *)((uint32_t)(uintptr_t)a0);
 }
--- signature
-int32_t (uint32_t * a0)
--- references
-
--- ir
-fn pair_sum @ 0x1000001fd (size 14)
-  blk0 @ 0x1000001fd:
-    ret ((load32((x0 + #0x4)) + load32(x0)) & #0xffffffff)
--- card
-{"addr":"0x1000001fd","approxTokens":132,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x10000020b sum_arr
 -- decompile
@@ -126,44 +78,3 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
     }
     return 0;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn sum_arr @ 0x10000020b (size 175)
-  blk0 @ 0x10000020b:
-    v1 = x0
-    v2 = x1
-    brif ne select ge v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x10000021c
-  blk1 @ 0x100000219:
-    ret #0x0
-  blk2 @ 0x10000021c:
-    v4 = (v2 & #0x3)
-    v5 = #0x0
-    v6 = #0x0
-    brif ne select cc v2, #0x4 ? #0x1, #0x0, #0x0 -> 0x10000028e
-  blk3 @ 0x100000237:
-    v8 = (v2 & #0x7ffffffc)
-    v5 = #0x0
-    v9 = v1
-    v6 = #0x0
-  blk4 @ 0x10000024e:
-    v12 = (load32(((v9 + #0x4) & #0xffffffff)) + ((load32(v9) + v6) & #0xffffffff))
-    v6 = (load32(((v9 + #0xc) & #0xffffffff)) + ((load32(((v9 + #0x8) & #0xffffffff)) + v12) & #0xffffffff))
-    v9 = ((v9 + #0x10) & #0xffffffff)
-    v5 = (v5 + #0x4)
-    brif ne select ne v8, v5 ? #0x1, #0x0, #0x0 -> 0x10000024e
-  blk5 @ 0x100000288:
-    brif ne select eq v4, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002b6
-  blk6 @ 0x10000028e:
-    v18 = ((v1 + (v5 << #0x2)) & #0xffffffff)
-  blk7 @ 0x100000299:
-    v6 = (load32(v18) + v6)
-    v18 = ((v18 + #0x4) & #0xffffffff)
-    v4 = (v4 + #0xffffffff)
-    brif ne v4, #0x0 -> 0x100000299
-  blk8 @ 0x1000002b6:
-    ret v6
--- card
-{"addr":"0x10000020b","approxTokens":144,"blocks":9,"hardReasons":[],"name":"sum_arr","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":175,"unsupported":0}

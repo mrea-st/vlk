@@ -19,17 +19,8 @@ uint64_t address_effect();
 void address_effect(int32_t a0) {
     address_effect_value = a0;
 }
--- signature
-void (int32_t a0)
 -- references
 0x10020214 .bss
--- ir
-fn address_effect @ 0x10010164 (size 60)
-  blk0 @ 0x10010164:
-    store32(r3, #0x10020214)
-    ret #0x0
--- card
-{"addr":"0x10010164","approxTokens":186,"blocks":1,"hardReasons":[],"name":"address_effect","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x100101a0 address_add
 -- decompile
@@ -37,16 +28,6 @@ fn address_effect @ 0x10010164 (size 60)
 int32_t address_add(uint32_t a0) {
     return a0 + 7;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn address_add @ 0x100101a0 (size 8)
-  blk0 @ 0x100101a0:
-    ret ((r3 + #0x7) & #0xffffffff)
--- card
-{"addr":"0x100101a0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"address_add","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x100101a8 address_store
 -- decompile
@@ -56,18 +37,6 @@ int32_t address_store(int32_t a0, uint32_t a1) {
     *(uint32_t *)((uint32_t)a0) = v1;
     return v1;
 }
--- signature
-int32_t (int32_t a0, uint32_t a1)
--- references
-
--- ir
-fn address_store @ 0x100101a8 (size 20)
-  blk0 @ 0x100101a8:
-    v1 = (r4 + #0x3)
-    store32(v1, r3)
-    ret v1
--- card
-{"addr":"0x100101a8","approxTokens":126,"blocks":1,"hardReasons":[],"name":"address_store","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x100101bc address_branch
 -- decompile
@@ -83,25 +52,6 @@ int32_t address_branch(int32_t a0, int32_t a1) {
     *(uint32_t *)((uint32_t)a0) = v2;
     return v2 + 7;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn address_branch @ 0x100101bc (size 36)
-  blk0 @ 0x100101bc:
-    v1 = r3
-    brif ne select gt (r4 & #0x1), #0x0 ? #0x1, #0x0, #0x0 -> 0x100101d0
-  blk1 @ 0x100101c8:
-    v2 = (r4 ^ #0x55)
-    br 0x100101d4
-  blk2 @ 0x100101d0:
-    v2 = (r4 + #0x3)
-  blk3 @ 0x100101d4:
-    store32(v2, v1)
-    ret ((v2 + #0x7) & #0xffffffff)
--- card
-{"addr":"0x100101bc","approxTokens":126,"blocks":4,"hardReasons":[],"name":"address_branch","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x100101e0 address_call
 -- decompile
@@ -110,14 +60,3 @@ int32_t address_call(uint32_t a0) {
     address_effect(a0);
     return a0 + 7;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn address_call @ 0x100101e0 (size 48)
-  blk0 @ 0x100101e0:
-    r4 = call 0x10010164(r3)
-    ret ((r3 + #0x7) & #0xffffffff)
--- card
-{"addr":"0x100101e0","approxTokens":168,"blocks":1,"hardReasons":[],"name":"address_call","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}

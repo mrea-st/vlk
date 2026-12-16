@@ -34,27 +34,6 @@ int32_t abi_pair_adjust(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32
     *(uint32_t *)(a0 + 8) = v4 ^ v2;
     return result;
 }
--- signature
-int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_pair_adjust @ 0x20150 (size 152)
-  blk0 @ 0x20150:
-    v1 = load32((sp + #0x1c))
-    v2 = load32((sp + #0x18))
-    v3 = load32((sp + #0x14))
-    v4 = load32((sp + #0x10))
-    v5 = a3
-    v7 = (v5 + v1)
-    store32(v7, ((a0 + #0x4) & #0xffffffff))
-    store32(((a2 + v2) + select cc v7, v5 ? #0x1, #0x0), a0)
-    v1 = (v3 ^ v1)
-    store32(v1, ((a0 + #0xc) & #0xffffffff))
-    store32((v4 ^ v2), ((a0 + #0x8) & #0xffffffff))
-    ret v1
--- card
-{"addr":"0x20150","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_pair_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":152,"unsupported":0}
 
 == 0x201e8 abi_mixed_adjust
 -- decompile
@@ -75,26 +54,6 @@ int32_t abi_mixed_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32
     *(uint32_t *)(a0 + 8) = v5 ^ v2;
     return result;
 }
--- signature
-int32_t (uint32_t a0, int32_t a1, int32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_mixed_adjust @ 0x201e8 (size 132)
-  blk0 @ 0x201e8:
-    v1 = load32((sp + #0x1c))
-    v2 = load32((sp + #0x18))
-    v4 = load32((sp + #0x14))
-    v5 = load32((sp + #0x10))
-    store32(a2, (sp + #0xffffffffffffffe8))
-    store32(a3, (sp + #0xffffffffffffffec))
-    store64(fadd.d(load64((sp + #0xffffffffffffffe8)), load64((sp + #0x20))), a0)
-    v1 = (v4 ^ v1)
-    store32(v1, ((a0 + #0xc) & #0xffffffff))
-    store32((v5 ^ v2), ((a0 + #0x8) & #0xffffffff))
-    ret v1
--- card
-{"addr":"0x201e8","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_mixed_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":132,"unsupported":0}
 
 == 0x2026c abi_hfa1_adjust
 -- decompile
@@ -110,21 +69,8 @@ int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     int32_t v4 = g_31158;
     return ((uint32_t (*)())(uint32_t)v4)((uint32_t)a0, &local_0.f_0.as_i64, 8);
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
--- ir
-fn abi_hfa1_adjust @ 0x2026c (size 100)
-  blk0 @ 0x2026c:
-    store32(a2, (sp + #0xfffffffffffffff0))
-    store32(a3, (sp + #0xfffffffffffffff4))
-    store64(fadd.d(load64((sp + #0xfffffffffffffff0)), load64((sp + #0x10))), (sp + #0xfffffffffffffff0))
-    v4 = load32(#0x31158)
-    v5:v0, v1, f0, f2 = call *v4(a0, (sp + #0xfffffffffffffff0), #0x8)
-    ret v5
--- card
-{"addr":"0x2026c","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_hfa1_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x202d0 abi_hfa2_adjust
 -- decompile
@@ -144,25 +90,8 @@ int32_t abi_hfa2_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     int32_t v6 = g_31158;
     return ((uint32_t (*)())(uint32_t)v6)((uint32_t)a0, &local_0.f_0, 16);
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
--- ir
-fn abi_hfa2_adjust @ 0x202d0 (size 116)
-  blk0 @ 0x202d0:
-    v2 = load32((sp + #0x14))
-    v3 = load32((sp + #0x10))
-    store32(a2, (sp + #0xffffffffffffffe8))
-    store32(a3, (sp + #0xffffffffffffffec))
-    store32(v3, (sp + #0xfffffffffffffff0))
-    store32(v2, (sp + #0xfffffffffffffff4))
-    store64(fadd.d(load64((sp + #0xfffffffffffffff0)), load64((sp + #0x18))), (sp + #0xfffffffffffffff0))
-    v6 = load32(#0x31158)
-    v2:v0, v1, f0, f2 = call *v6(a0, (sp + #0xffffffffffffffe8), #0x10)
-    ret v2
--- card
-{"addr":"0x202d0","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_hfa2_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}
 
 == 0x20344 abi_hfa3_adjust
 -- decompile
@@ -186,29 +115,8 @@ int32_t abi_hfa3_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     int32_t v9 = g_31158;
     return ((uint32_t (*)())(uint32_t)v9)((uint32_t)a0, &local_0.f_0, 24);
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
--- ir
-fn abi_hfa3_adjust @ 0x20344 (size 136)
-  blk0 @ 0x20344:
-    v3 = load32((sp + #0x1c))
-    v4 = load32((sp + #0x18))
-    v5 = load32((sp + #0x14))
-    v6 = load32((sp + #0x10))
-    store32(a2, (sp + #0xffffffffffffffe0))
-    store32(a3, (sp + #0xffffffffffffffe4))
-    store32(v6, (sp + #0xffffffffffffffe8))
-    store32(v5, (sp + #0xffffffffffffffec))
-    store32(v4, (sp + #0xfffffffffffffff0))
-    store32(v3, (sp + #0xfffffffffffffff4))
-    store64(fadd.d(load64((sp + #0xfffffffffffffff0)), load64((sp + #0x20))), (sp + #0xfffffffffffffff0))
-    v9 = load32(#0x31158)
-    v3:v0, v1, f0, f2 = call *v9(a0, (sp + #0xffffffffffffffe0), #0x18)
-    ret v3
--- card
-{"addr":"0x20344","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_hfa3_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":136,"unsupported":0}
 
 == 0x203cc abi_hfa4_adjust
 -- decompile
@@ -236,33 +144,8 @@ int32_t abi_hfa4_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     int32_t v12 = g_31158;
     return ((uint32_t (*)())(uint32_t)v12)((uint32_t)a0, &local_0.f_0, 32);
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
 -- references
 0x31158 .got
--- ir
-fn abi_hfa4_adjust @ 0x203cc (size 156)
-  blk0 @ 0x203cc:
-    v4 = load32((sp + #0x24))
-    v5 = load32((sp + #0x20))
-    v6 = load32((sp + #0x1c))
-    v7 = load32((sp + #0x18))
-    v8 = load32((sp + #0x14))
-    v9 = load32((sp + #0x10))
-    store32(a2, (sp + #0xffffffffffffffd8))
-    store32(a3, (sp + #0xffffffffffffffdc))
-    store32(v9, (sp + #0xffffffffffffffe0))
-    store32(v8, (sp + #0xffffffffffffffe4))
-    store32(v7, (sp + #0xffffffffffffffe8))
-    store32(v6, (sp + #0xffffffffffffffec))
-    store32(v5, (sp + #0xfffffffffffffff0))
-    store32(v4, (sp + #0xfffffffffffffff4))
-    store64(fadd.d(load64((sp + #0xfffffffffffffff0)), load64((sp + #0x28))), (sp + #0xfffffffffffffff0))
-    v12 = load32(#0x31158)
-    v4:v0, v1, f0, f2 = call *v12(a0, (sp + #0xffffffffffffffd8), #0x20)
-    ret v4
--- card
-{"addr":"0x203cc","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_hfa4_adjust","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":156,"unsupported":0}
 
 == 0x20468 abi_exhaust_five
 -- decompile
@@ -322,69 +205,6 @@ uint32_t abi_exhaust_five(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32
     uint32_t v138 = v132 + v137;
     return v138 | (uint64_t)(v131 + (v132 < v128) + ((v6 << 4 | v5 >> 28) + v135 + (v137 < v136)) + (v138 < v132)) << 32;
 }
--- signature
-uint32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_exhaust_five @ 0x20468 (size 664)
-  blk0 @ 0x20468:
-    v1 = a3
-    v2 = a2
-    v3 = a1
-    v5 = load32((sp + #0x3c))
-    v6 = load32((sp + #0x38))
-    v7 = load32((sp + #0x24))
-    v8 = load32((sp + #0x20))
-    v9 = load32((sp + #0x1c))
-    v10 = load32((sp + #0x18))
-    v11 = load32((sp + #0x14))
-    v12 = load32((sp + #0x10))
-    v13 = load32((sp + #0x34))
-    v14 = load32((sp + #0x30))
-    v15 = load32((sp + #0x2c))
-    v16 = load32((sp + #0x28))
-    v19 = (v1 << #0x1)
-    v20 = (v19 + v1)
-    v1 = ((((((v2 << #0x1) & #0xffffffff) | (v1 >> #0x1f)) + v2) & #0xffffffff) + select cc v20, v19 ? #0x1, #0x0)
-    v20 = (v3 + v20)
-    v26 = (((a0 + v1) & #0xffffffff) + select cc v20, v3 ? #0x1, #0x0)
-    v19 = (v11 << #0x2)
-    v3 = (v19 + v11)
-    v1 = ((((((v12 << #0x2) & #0xffffffff) | (v11 >> #0x1e)) + v12) & #0xffffffff) + select cc v3, v19 ? #0x1, #0x0)
-    v3 = (v20 + v3)
-    v26 = (((v26 + v1) & #0xffffffff) + select cc v3, v20 ? #0x1, #0x0)
-    v20 = (v9 << #0x3)
-    v43 = (v3 + ((v20 - v9) & #0xffffffff))
-    v26 = (v26 + ((((((v10 << #0x3) & #0xffffffff) | (v9 >> #0x1d)) - v10) - select cc v20, v9 ? #0x1, #0x0) & #0xffffffff))
-    v9 = (v7 << #0x1)
-    v50 = (v9 + v7)
-    v9 = ((((((v8 << #0x1) & #0xffffffff) | (v7 >> #0x1f)) + v8) & #0xffffffff) + select cc v50, v9 ? #0x1, #0x0)
-    v1 = (((v8 << #0x3) & #0xffffffff) | (v7 >> #0x1d))
-    v10 = (v7 << #0x3)
-    v50 = (v10 + v50)
-    v26 = (((v26 + select cc v43, v3 ? #0x1, #0x0) & #0xffffffff) + (((v1 + v9) + select cc v50, v10 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v43 + v50)
-    v9 = (v15 << #0x1)
-    v10 = (v9 + v15)
-    v9 = ((((((v16 << #0x1) & #0xffffffff) | (v15 >> #0x1f)) + v16) & #0xffffffff) + select cc v10, v9 ? #0x1, #0x0)
-    v8 = (v15 << #0x4)
-    v7 = ((((((v16 << #0x4) & #0xffffffff) | (v15 >> #0x1c)) - v9) & #0xffffffff) - select cc v8, v10 ? #0x1, #0x0)
-    v26 = (((v26 + select cc v3, v43 ? #0x1, #0x0) & #0xffffffff) + v7)
-    v8 = (v3 + ((v8 - v10) & #0xffffffff))
-    v10 = (v13 << #0x4)
-    v50 = (v10 + v13)
-    v26 = (((v26 + select cc v8, v3 ? #0x1, #0x0) & #0xffffffff) + ((((((v14 << #0x4) & #0xffffffff) | (v13 >> #0x1c)) + v14) + select cc v50, v10 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v8 + v50)
-    v9 = (v5 << #0x1)
-    v20 = (v9 + v5)
-    v9 = ((((((v6 << #0x1) & #0xffffffff) | (v5 >> #0x1f)) + v6) & #0xffffffff) + select cc v20, v9 ? #0x1, #0x0)
-    v10 = (v5 << #0x4)
-    v20 = (v10 + v20)
-    v43 = (v3 + v20)
-    ret (v43 | ((((((v26 + select cc v3, v8 ? #0x1, #0x0) & #0xffffffff) + ((((((v6 << #0x4) & #0xffffffff) | (v5 >> #0x1c)) + v9) & #0xffffffff) + select cc v20, v10 ? #0x1, #0x0)) + select cc v43, v3 ? #0x1, #0x0) & #0xffffffff) << #0x20))
--- card
-{"addr":"0x20468","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":664,"unsupported":0}
 
 == 0x20700 abi_exhaust_seven
 -- decompile
@@ -457,83 +277,6 @@ uint32_t abi_exhaust_seven(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint3
     uint32_t v172 = a1 + (v171 - v170);
     return v172 | (uint64_t)(v168 + (a1 < v163) + ((v6 << 5 | v5 >> 27) - ((v6 << 1 | v5 >> 31) + v6 + (v170 < v169)) - (v171 < v170)) + (v172 < a1)) << 32;
 }
--- signature
-uint32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_exhaust_seven @ 0x20700 (size 888)
-  blk0 @ 0x20700:
-    v1 = a3
-    v2 = a2
-    v3 = a1
-    v5 = load32((sp + #0x4c))
-    v6 = load32((sp + #0x48))
-    v7 = load32((sp + #0x34))
-    v8 = load32((sp + #0x30))
-    v9 = load32((sp + #0x2c))
-    v10 = load32((sp + #0x28))
-    v11 = load32((sp + #0x24))
-    v12 = load32((sp + #0x20))
-    v13 = load32((sp + #0x1c))
-    v14 = load32((sp + #0x18))
-    v15 = load32((sp + #0x14))
-    v16 = load32((sp + #0x10))
-    v17 = load32((sp + #0x44))
-    v18 = load32((sp + #0x3c))
-    v19 = load32((sp + #0x38))
-    v22 = (v1 << #0x1)
-    v23 = (v22 + v1)
-    v1 = (((((v2 << #0x1) | (v1 >> #0x1f)) + v2) + select cc v23, v22 ? #0x1, #0x0) & #0xffffffff)
-    v23 = (v3 + v23)
-    v29 = (((a0 + v1) & #0xffffffff) + select cc v23, v3 ? #0x1, #0x0)
-    v22 = (v15 << #0x2)
-    v3 = (v22 + v15)
-    v1 = (((((v16 << #0x2) | (v15 >> #0x1e)) + v16) + select cc v3, v22 ? #0x1, #0x0) & #0xffffffff)
-    v3 = (v23 + v3)
-    v29 = (((v29 + v1) & #0xffffffff) + select cc v3, v23 ? #0x1, #0x0)
-    v23 = (v13 << #0x3)
-    v44 = (v3 + ((v23 - v13) & #0xffffffff))
-    v29 = (v29 + (((((v14 << #0x3) | (v13 >> #0x1d)) - v14) - select cc v23, v13 ? #0x1, #0x0) & #0xffffffff))
-    v50 = ((v11 << #0x1) & #0xffffffff)
-    v51 = (v50 + v11)
-    v50 = (((((v12 << #0x1) | (v11 >> #0x1f)) + v12) + select cc v51, v50 ? #0x1, #0x0) & #0xffffffff)
-    v22 = (v11 << #0x3)
-    v51 = (v22 + v51)
-    v29 = (((v29 + select cc v44, v3 ? #0x1, #0x0) & #0xffffffff) + ((((((v12 << #0x3) | (v11 >> #0x1d)) & #0xffffffff) + v50) + select cc v51, v22 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v44 + v51)
-    v50 = ((v9 << #0x1) & #0xffffffff)
-    v22 = (v50 + v9)
-    v50 = (((((v10 << #0x1) | (v9 >> #0x1f)) + v10) + select cc v22, v50 ? #0x1, #0x0) & #0xffffffff)
-    v23 = (v9 << #0x4)
-    v1 = ((((((v10 << #0x4) | (v9 >> #0x1c)) & #0xffffffff) - v50) - select cc v23, v22 ? #0x1, #0x0) & #0xffffffff)
-    v29 = (((v29 + select cc v3, v44 ? #0x1, #0x0) & #0xffffffff) + v1)
-    v23 = (v3 + ((v23 - v22) & #0xffffffff))
-    v10 = (v7 << #0x4)
-    v51 = (v10 + v7)
-    v29 = (((v29 + select cc v23, v3 ? #0x1, #0x0) & #0xffffffff) + (((((v8 << #0x4) | (v7 >> #0x1c)) + v8) + select cc v51, v10 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v23 + v51)
-    v9 = ((v18 << #0x1) & #0xffffffff)
-    v8 = (v9 + v18)
-    v9 = (((((v19 << #0x1) | (v18 >> #0x1f)) + v19) + select cc v8, v9 ? #0x1, #0x0) & #0xffffffff)
-    v10 = (v18 << #0x4)
-    v8 = (v10 + v8)
-    v7 = ((((((v19 << #0x4) | (v18 >> #0x1c)) & #0xffffffff) + v9) + select cc v8, v10 ? #0x1, #0x0) & #0xffffffff)
-    v29 = (((v29 + select cc v3, v23 ? #0x1, #0x0) & #0xffffffff) + v7)
-    v8 = (v3 + v8)
-    v51 = (v17 << #0x3)
-    v9 = (((#0x1c8a00 | (v17 >> #0x1d)) - #0x39140) - select cc v51, v17 ? #0x1, #0x0)
-    v10 = (v17 << #0x4)
-    v51 = (v10 + ((v51 - v17) & #0xffffffff))
-    v29 = (((v29 + select cc v8, v3 ? #0x1, #0x0) & #0xffffffff) + (((#0x391400 | (v17 >> #0x1c)) + v9) + select cc v51, v10 ? #0x1, #0x0))
-    v3 = (v8 + v51)
-    v9 = ((v5 << #0x1) & #0xffffffff)
-    v10 = (v9 + v5)
-    v23 = (v5 << #0x5)
-    v44 = (v3 + ((v23 - v10) & #0xffffffff))
-    ret (v44 | ((((((v29 + select cc v3, v8 ? #0x1, #0x0) & #0xffffffff) + (((((v6 << #0x5) | (v5 >> #0x1b)) - ((((v6 << #0x1) | (v5 >> #0x1f)) + v6) + select cc v10, v9 ? #0x1, #0x0)) & #0xffffffff) - select cc v23, v10 ? #0x1, #0x0)) + select cc v44, v3 ? #0x1, #0x0) & #0xffffffff) << #0x20))
--- card
-{"addr":"0x20700","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":888,"unsupported":0}
 
 == 0x20a78 abi_indirect_make
 -- decompile
@@ -560,33 +303,6 @@ int32_t abi_indirect_make(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint
     *(uint32_t *)(a0 + 16) = a2 - v4 - (v17 < v3);
     return v15;
 }
--- signature
-int32_t (uint32_t a0, int32_t a1, uint32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_indirect_make @ 0x20a78 (size 192)
-  blk0 @ 0x20a78:
-    v1 = load32((sp + #0x1c))
-    v2 = load32((sp + #0x18))
-    v3 = load32((sp + #0x14))
-    v4 = load32((sp + #0x10))
-    store32(v3, (sp + #0xfffffffffffffff4))
-    store32(v1, (sp + #0xffffffffffffffe4))
-    v5 = a3
-    v1 = (v5 + v1)
-    v9 = (((a2 + v2) & #0xffffffff) + select cc v1, v5 ? #0x1, #0x0)
-    store32(v1, ((a0 + #0x4) & #0xffffffff))
-    store32(v9, a0)
-    store32((load32((sp + #0xfffffffffffffff4)) ^ load32((sp + #0xffffffffffffffe4))), ((a0 + #0xc) & #0xffffffff))
-    store32((v4 ^ v2), ((a0 + #0x8) & #0xffffffff))
-    v1 = a3
-    v15 = (v1 - v3)
-    store32(v15, ((a0 + #0x14) & #0xffffffff))
-    store32((((a2 - v4) & #0xffffffff) - select cc v1, v3 ? #0x1, #0x0), ((a0 + #0x10) & #0xffffffff))
-    ret v15
--- card
-{"addr":"0x20a78","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_indirect_make","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":192,"unsupported":0}
 
 == 0x20b38 abi_exhaust_five_aligned
 -- decompile
@@ -646,69 +362,6 @@ uint32_t abi_exhaust_five_aligned(int32_t a0, int32_t a1, int32_t a2, int32_t a3
     uint32_t v138 = v132 + v137;
     return v138 | (uint64_t)(v131 + (v132 < v128) + ((v6 << 4 | v5 >> 28) + v135 + (v137 < v136)) + (v138 < v132)) << 32;
 }
--- signature
-uint32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_exhaust_five_aligned @ 0x20b38 (size 664)
-  blk0 @ 0x20b38:
-    v1 = a3
-    v2 = a2
-    v3 = a1
-    v5 = load32((sp + #0x3c))
-    v6 = load32((sp + #0x38))
-    v7 = load32((sp + #0x24))
-    v8 = load32((sp + #0x20))
-    v9 = load32((sp + #0x1c))
-    v10 = load32((sp + #0x18))
-    v11 = load32((sp + #0x14))
-    v12 = load32((sp + #0x10))
-    v13 = load32((sp + #0x34))
-    v14 = load32((sp + #0x30))
-    v15 = load32((sp + #0x2c))
-    v16 = load32((sp + #0x28))
-    v19 = (v1 << #0x1)
-    v20 = (v19 + v1)
-    v1 = ((((((v2 << #0x1) & #0xffffffff) | (v1 >> #0x1f)) + v2) & #0xffffffff) + select cc v20, v19 ? #0x1, #0x0)
-    v20 = (v3 + v20)
-    v26 = (((a0 + v1) & #0xffffffff) + select cc v20, v3 ? #0x1, #0x0)
-    v19 = (v11 << #0x2)
-    v3 = (v19 + v11)
-    v1 = ((((((v12 << #0x2) & #0xffffffff) | (v11 >> #0x1e)) + v12) & #0xffffffff) + select cc v3, v19 ? #0x1, #0x0)
-    v3 = (v20 + v3)
-    v26 = (((v26 + v1) & #0xffffffff) + select cc v3, v20 ? #0x1, #0x0)
-    v20 = (v9 << #0x3)
-    v43 = (v3 + ((v20 - v9) & #0xffffffff))
-    v26 = (v26 + ((((((v10 << #0x3) & #0xffffffff) | (v9 >> #0x1d)) - v10) - select cc v20, v9 ? #0x1, #0x0) & #0xffffffff))
-    v9 = (v7 << #0x1)
-    v50 = (v9 + v7)
-    v9 = ((((((v8 << #0x1) & #0xffffffff) | (v7 >> #0x1f)) + v8) & #0xffffffff) + select cc v50, v9 ? #0x1, #0x0)
-    v1 = (((v8 << #0x3) & #0xffffffff) | (v7 >> #0x1d))
-    v10 = (v7 << #0x3)
-    v50 = (v10 + v50)
-    v26 = (((v26 + select cc v43, v3 ? #0x1, #0x0) & #0xffffffff) + (((v1 + v9) + select cc v50, v10 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v43 + v50)
-    v9 = (v15 << #0x1)
-    v10 = (v9 + v15)
-    v9 = ((((((v16 << #0x1) & #0xffffffff) | (v15 >> #0x1f)) + v16) & #0xffffffff) + select cc v10, v9 ? #0x1, #0x0)
-    v8 = (v15 << #0x4)
-    v7 = ((((((v16 << #0x4) & #0xffffffff) | (v15 >> #0x1c)) - v9) & #0xffffffff) - select cc v8, v10 ? #0x1, #0x0)
-    v26 = (((v26 + select cc v3, v43 ? #0x1, #0x0) & #0xffffffff) + v7)
-    v8 = (v3 + ((v8 - v10) & #0xffffffff))
-    v10 = (v13 << #0x4)
-    v50 = (v10 + v13)
-    v26 = (((v26 + select cc v8, v3 ? #0x1, #0x0) & #0xffffffff) + ((((((v14 << #0x4) & #0xffffffff) | (v13 >> #0x1c)) + v14) + select cc v50, v10 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v8 + v50)
-    v9 = (v5 << #0x1)
-    v20 = (v9 + v5)
-    v9 = ((((((v6 << #0x1) & #0xffffffff) | (v5 >> #0x1f)) + v6) & #0xffffffff) + select cc v20, v9 ? #0x1, #0x0)
-    v10 = (v5 << #0x4)
-    v20 = (v10 + v20)
-    v43 = (v3 + v20)
-    ret (v43 | ((((((v26 + select cc v3, v8 ? #0x1, #0x0) & #0xffffffff) + ((((((v6 << #0x4) & #0xffffffff) | (v5 >> #0x1c)) + v9) & #0xffffffff) + select cc v20, v10 ? #0x1, #0x0)) + select cc v43, v3 ? #0x1, #0x0) & #0xffffffff) << #0x20))
--- card
-{"addr":"0x20b38","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five_aligned","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":664,"unsupported":0}
 
 == 0x20dd0 abi_exhaust_seven_aligned
 -- decompile
@@ -781,80 +434,3 @@ uint32_t abi_exhaust_seven_aligned(int32_t a0, int32_t a1, int32_t a2, int32_t a
     uint32_t v172 = a1 + (v171 - v170);
     return v172 | (uint64_t)(v168 + (a1 < v163) + ((v6 << 5 | v5 >> 27) - ((v6 << 1 | v5 >> 31) + v6 + (v170 < v169)) - (v171 < v170)) + (v172 < a1)) << 32;
 }
--- signature
-uint32_t (int32_t a0, int32_t a1, int32_t a2, int32_t a3)
--- references
-
--- ir
-fn abi_exhaust_seven_aligned @ 0x20dd0 (size 888)
-  blk0 @ 0x20dd0:
-    v1 = a3
-    v2 = a2
-    v3 = a1
-    v5 = load32((sp + #0x4c))
-    v6 = load32((sp + #0x48))
-    v7 = load32((sp + #0x34))
-    v8 = load32((sp + #0x30))
-    v9 = load32((sp + #0x2c))
-    v10 = load32((sp + #0x28))
-    v11 = load32((sp + #0x24))
-    v12 = load32((sp + #0x20))
-    v13 = load32((sp + #0x1c))
-    v14 = load32((sp + #0x18))
-    v15 = load32((sp + #0x14))
-    v16 = load32((sp + #0x10))
-    v17 = load32((sp + #0x44))
-    v18 = load32((sp + #0x3c))
-    v19 = load32((sp + #0x38))
-    v22 = (v1 << #0x1)
-    v23 = (v22 + v1)
-    v1 = (((((v2 << #0x1) | (v1 >> #0x1f)) + v2) + select cc v23, v22 ? #0x1, #0x0) & #0xffffffff)
-    v23 = (v3 + v23)
-    v29 = (((a0 + v1) & #0xffffffff) + select cc v23, v3 ? #0x1, #0x0)
-    v22 = (v15 << #0x2)
-    v3 = (v22 + v15)
-    v1 = (((((v16 << #0x2) | (v15 >> #0x1e)) + v16) + select cc v3, v22 ? #0x1, #0x0) & #0xffffffff)
-    v3 = (v23 + v3)
-    v29 = (((v29 + v1) & #0xffffffff) + select cc v3, v23 ? #0x1, #0x0)
-    v23 = (v13 << #0x3)
-    v44 = (v3 + ((v23 - v13) & #0xffffffff))
-    v29 = (v29 + (((((v14 << #0x3) | (v13 >> #0x1d)) - v14) - select cc v23, v13 ? #0x1, #0x0) & #0xffffffff))
-    v50 = ((v11 << #0x1) & #0xffffffff)
-    v51 = (v50 + v11)
-    v50 = (((((v12 << #0x1) | (v11 >> #0x1f)) + v12) + select cc v51, v50 ? #0x1, #0x0) & #0xffffffff)
-    v22 = (v11 << #0x3)
-    v51 = (v22 + v51)
-    v29 = (((v29 + select cc v44, v3 ? #0x1, #0x0) & #0xffffffff) + ((((((v12 << #0x3) | (v11 >> #0x1d)) & #0xffffffff) + v50) + select cc v51, v22 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v44 + v51)
-    v50 = ((v9 << #0x1) & #0xffffffff)
-    v22 = (v50 + v9)
-    v50 = (((((v10 << #0x1) | (v9 >> #0x1f)) + v10) + select cc v22, v50 ? #0x1, #0x0) & #0xffffffff)
-    v23 = (v9 << #0x4)
-    v1 = ((((((v10 << #0x4) | (v9 >> #0x1c)) & #0xffffffff) - v50) - select cc v23, v22 ? #0x1, #0x0) & #0xffffffff)
-    v29 = (((v29 + select cc v3, v44 ? #0x1, #0x0) & #0xffffffff) + v1)
-    v23 = (v3 + ((v23 - v22) & #0xffffffff))
-    v10 = (v7 << #0x4)
-    v51 = (v10 + v7)
-    v29 = (((v29 + select cc v23, v3 ? #0x1, #0x0) & #0xffffffff) + (((((v8 << #0x4) | (v7 >> #0x1c)) + v8) + select cc v51, v10 ? #0x1, #0x0) & #0xffffffff))
-    v3 = (v23 + v51)
-    v9 = ((v18 << #0x1) & #0xffffffff)
-    v8 = (v9 + v18)
-    v9 = (((((v19 << #0x1) | (v18 >> #0x1f)) + v19) + select cc v8, v9 ? #0x1, #0x0) & #0xffffffff)
-    v10 = (v18 << #0x4)
-    v8 = (v10 + v8)
-    v7 = ((((((v19 << #0x4) | (v18 >> #0x1c)) & #0xffffffff) + v9) + select cc v8, v10 ? #0x1, #0x0) & #0xffffffff)
-    v29 = (((v29 + select cc v3, v23 ? #0x1, #0x0) & #0xffffffff) + v7)
-    v8 = (v3 + v8)
-    v51 = (v17 << #0x3)
-    v9 = (((#0x1c8a00 | (v17 >> #0x1d)) - #0x39140) - select cc v51, v17 ? #0x1, #0x0)
-    v10 = (v17 << #0x4)
-    v51 = (v10 + ((v51 - v17) & #0xffffffff))
-    v29 = (((v29 + select cc v8, v3 ? #0x1, #0x0) & #0xffffffff) + (((#0x391400 | (v17 >> #0x1c)) + v9) + select cc v51, v10 ? #0x1, #0x0))
-    v3 = (v8 + v51)
-    v9 = ((v5 << #0x1) & #0xffffffff)
-    v10 = (v9 + v5)
-    v23 = (v5 << #0x5)
-    v44 = (v3 + ((v23 - v10) & #0xffffffff))
-    ret (v44 | ((((((v29 + select cc v3, v8 ? #0x1, #0x0) & #0xffffffff) + (((((v6 << #0x5) | (v5 >> #0x1b)) - ((((v6 << #0x1) | (v5 >> #0x1f)) + v6) + select cc v10, v9 ? #0x1, #0x0)) & #0xffffffff) - select cc v23, v10 ? #0x1, #0x0)) + select cc v44, v3 ? #0x1, #0x0) & #0xffffffff) << #0x20))
--- card
-{"addr":"0x20dd0","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven_aligned","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":888,"unsupported":0}

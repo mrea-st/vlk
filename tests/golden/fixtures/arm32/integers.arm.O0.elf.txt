@@ -18,16 +18,6 @@
 signed char narrow_add(signed char a, signed char b) {
     return a + b;
 }
--- signature
-signed char (signed char a, signed char b)
--- references
-
--- ir
-fn narrow_add @ 0x20124 (size 44)
-  blk0 @ 0x20124:
-    ret (sext8(((sext8(r0) + sext8(r1)) & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x20124","approxTokens":162,"blocks":1,"hardReasons":[],"name":"narrow_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x20150 widen_mul
 -- decompile
@@ -35,16 +25,6 @@ fn narrow_add @ 0x20124 (size 44)
 unsigned short widen_mul(unsigned char a, unsigned char b) {
     return a * b;
 }
--- signature
-unsigned short (unsigned char a, unsigned char b)
--- references
-
--- ir
-fn widen_mul @ 0x20150 (size 44)
-  blk0 @ 0x20150:
-    ret (((r0 & #0xff) * (r1 & #0xff)) & #0xffff)
--- card
-{"addr":"0x20150","approxTokens":162,"blocks":1,"hardReasons":[],"name":"widen_mul","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x2017c mixed_sign
 -- decompile
@@ -52,16 +32,6 @@ fn widen_mul @ 0x20150 (size 44)
 long long mixed_sign(int a, unsigned int b) {
     return a - b | (uint64_t)((uint32_t)(a >> 31) - ((a >= b) ^ 0x1)) << 32;
 }
--- signature
-long long (int a, unsigned int b)
--- references
-
--- ir
-fn mixed_sign @ 0x2017c (size 48)
-  blk0 @ 0x2017c:
-    ret (((r0 - r1) & #0xffffffff) | ((((sext32(r0) >>> #0x1f) - (select cs r0, r1 ? #0x1, #0x0 ^ #0x1)) & #0xffffffff) << #0x20))
--- card
-{"addr":"0x2017c","approxTokens":168,"blocks":1,"hardReasons":[],"name":"mixed_sign","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x201ac in_range
 -- decompile
@@ -74,23 +44,6 @@ _Bool in_range(int x, int lo, int hi) {
     }
     return v1;
 }
--- signature
-_Bool (int x, int lo, int hi)
--- references
-
--- ir
-fn in_range @ 0x201ac (size 88)
-  blk0 @ 0x201ac:
-    v1 = #0x0
-    brif ge r0, r1 -> 0x201dc
-  blk1 @ 0x201d9:
-    br 0x201f4
-  blk2 @ 0x201dc:
-    v1 = select le r0, r2 ? #0x1, #0x0
-  blk3 @ 0x201f4:
-    ret v1
--- card
-{"addr":"0x201ac","approxTokens":228,"blocks":4,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x20204 rotate_left
 -- decompile
@@ -98,16 +51,6 @@ fn in_range @ 0x201ac (size 88)
 unsigned int rotate_left(unsigned int x, unsigned int k) {
     return x << (k & 0x1f) | x >> (32 - k & 0x1f);
 }
--- signature
-unsigned int (unsigned int x, unsigned int k)
--- references
-
--- ir
-fn rotate_left @ 0x20204 (size 72)
-  blk0 @ 0x20204:
-    ret (((r0 << (r1 & #0x1f)) & #0xffffffff) | (r0 >> ((#0x20 - r1) & #0x1f)))
--- card
-{"addr":"0x20204","approxTokens":204,"blocks":1,"hardReasons":[],"name":"rotate_left","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x2024c popcount
 -- decompile
@@ -120,27 +63,6 @@ int popcount(unsigned int x) {
     }
     return result;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn popcount @ 0x2024c (size 84)
-  blk0 @ 0x2024c:
-    v1 = r0
-    v2 = #0x0
-  blk1 @ 0x20264:
-    brif ne v1, #0x0 -> 0x20270
-  blk2 @ 0x2026d:
-    br 0x20294
-  blk3 @ 0x20270:
-    v1 = (v1 & (v1 - #0x1))
-    v2 = ((v2 + #0x1) & #0xffffffff)
-    br 0x20264
-  blk4 @ 0x20294:
-    ret v2
--- card
-{"addr":"0x2024c","approxTokens":222,"blocks":5,"hardReasons":[],"name":"popcount","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x202a0 byte_swap
 -- decompile
@@ -148,16 +70,6 @@ fn popcount @ 0x2024c (size 84)
 unsigned int byte_swap(unsigned int x) {
     return x >> 24 | x >> 8 & 0xff00 | x << 8 & 0xff0000 | x << 24;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn byte_swap @ 0x202a0 (size 76)
-  blk0 @ 0x202a0:
-    ret ((((r0 >> #0x18) | ((r0 >> #0x8) & #0xff00)) | ((r0 << #0x8) & #0xff0000)) | ((r0 << #0x18) & #0xffffffff))
--- card
-{"addr":"0x202a0","approxTokens":210,"blocks":1,"hardReasons":[],"name":"byte_swap","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x202ec min3
 -- decompile
@@ -175,33 +87,6 @@ int min3(int a, int b, int c) {
     }
     return result;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn min3 @ 0x202ec (size 116)
-  blk0 @ 0x202ec:
-    brif lt r0, r1 -> 0x20314
-  blk1 @ 0x20311:
-    br 0x20320
-  blk2 @ 0x20314:
-    v1 = r0
-    br 0x20328
-  blk3 @ 0x20320:
-    v1 = r1
-  blk4 @ 0x20328:
-    brif lt v1, r2 -> 0x20340
-  blk5 @ 0x2033d:
-    br 0x2034c
-  blk6 @ 0x20340:
-    br 0x20354
-  blk7 @ 0x2034c:
-    v1 = r2
-  blk8 @ 0x20354:
-    ret v1
--- card
-{"addr":"0x202ec","approxTokens":240,"blocks":9,"hardReasons":[],"name":"min3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}
 
 == 0x20360 labs_value
 -- decompile
@@ -212,22 +97,3 @@ int32_t labs_value(int32_t x) {
     }
     return x;
 }
--- signature
-int32_t (int32_t x)
--- references
-
--- ir
-fn labs_value @ 0x20360 (size 68)
-  blk0 @ 0x20360:
-    brif lt r0, #0x0 -> 0x2037c
-  blk1 @ 0x20379:
-    br 0x20390
-  blk2 @ 0x2037c:
-    v1 = ((#0x0 - r0) & #0xffffffff)
-    br 0x20398
-  blk3 @ 0x20390:
-    v1 = r0
-  blk4 @ 0x20398:
-    ret v1
--- card
-{"addr":"0x20360","approxTokens":198,"blocks":5,"hardReasons":[],"name":"labs_value","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

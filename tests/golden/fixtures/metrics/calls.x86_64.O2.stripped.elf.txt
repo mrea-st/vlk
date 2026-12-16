@@ -67,16 +67,6 @@ uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 int32_t sub_2012f0(uint32_t a0) {
     return a0 * 2;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2012f0 (size 4)
-  blk0 @ 0x2012f0:
-    ret ((rdi * #0x2) & #0xffffffff)
--- card
-{"addr":"0x2012f0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
 == 0x201300 -
 -- decompile
@@ -84,16 +74,6 @@ fn <unnamed> @ 0x2012f0 (size 4)
 int32_t sub_201300(uint32_t a0) {
     return a0 * a0;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201300 (size 6)
-  blk0 @ 0x201300:
-    ret ((edi * edi) & #0xffffffff)
--- card
-{"addr":"0x201300","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201310 -
 -- decompile
@@ -101,16 +81,6 @@ fn <unnamed> @ 0x201300 (size 6)
 int32_t sub_201310(int32_t a0) {
     return (a0 == 0 ? 2102000 : 0x201300);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201310 (size 21)
-  blk0 @ 0x201310:
-    ret select eq edi, #0x0 ? #0x2012f0, #0x201300
--- card
-{"addr":"0x201310","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201330 -
 -- decompile
@@ -121,19 +91,8 @@ int32_t sub_201330(uint32_t a0, int32_t a1) {
     int64_t v2 = a0 - (uint32_t)v1 * 3;
     return ((uint64_t (*)())g_202610[v2])(a1 & 0xffffffff);
 }
--- signature
-int32_t (uint32_t a0, int32_t a1)
 -- references
 0x202610 .data.rel.ro
--- ir
-fn <unnamed> @ 0x201330 (size 34)
-  blk0 @ 0x201330:
-    v1 = ((#0xaaaaaaab * (rdi & #0xffffffff)) >> #0x21)
-    v2 = (((rdi & #0xffffffff) - (v1 * #0x3)) & #0xffffffff)
-    v4:rax, rdx, xmm0, xmm1 = call *load64((#0x202610 + (v2 * #0x8)))((rsi & #0xffffffff))
-    ret v4
--- card
-{"addr":"0x201330","approxTokens":156,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":34,"unsupported":0}
 
 == 0x201360 -
 -- decompile
@@ -141,17 +100,6 @@ fn <unnamed> @ 0x201330 (size 34)
 int32_t sub_201360(void *a0, int32_t a1) {
     return ((uint32_t)(((uint64_t (*)())a0)(a1 & 0xffffffff))) + 1;
 }
--- signature
-int32_t (void * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201360 (size 12)
-  blk0 @ 0x201360:
-    v3:rax, rdx, xmm0, xmm1 = call *rdi((rsi & #0xffffffff))
-    ret (((v3 & #0xffffffff) + #0x1) & #0xffffffff)
--- card
-{"addr":"0x201360","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x201370 -
 -- decompile
@@ -208,66 +156,6 @@ int32_t sub_201370(int32_t a0) {
     } while (v43 > 2);
     return v1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201370 (size 238)
-  blk0 @ 0x201370:
-    v1 = #0x1
-    brif lt (rdi & #0xffffffff), #0x2 -> 0x20145d
-  blk1 @ 0x20137e:
-    brif cc (rdi & #0xffffffff), #0x9 -> 0x201450
-  blk2 @ 0x201387:
-    v2 = (rdi + #0xffffffffffffffff)
-    v3 = (v2 & #0xfffffffffffffff8)
-    v4 = (rdi & #0xffffffff)
-    rdi = (((rdi & #0xffffffff) - v3) & #0xffffffff)
-    v6 = add_lanes32(((v4 & #0xffffffff) | ((v4 & #0xffffffff) << #0x20)), #0xffffffff00000000)
-    v8 = add_lanes32(((v4 & #0xffffffff) | ((v4 & #0xffffffff) << #0x20)), #0xfffffffdfffffffe)
-    v11 = #0xfffffffcfffffffc
-    v12 = #0xfffffffcfffffffc
-    v13 = #0xfffffff8fffffff8
-    v14 = #0xfffffff8fffffff8
-    v1 = v3
-    v9 = #0x100000001
-    v16 = #0x100000001
-    v10 = #0x100000001
-    v17 = #0x100000001
-  blk3 @ 0x2013c0:
-    v18 = add_lanes32(v6, v11)
-    v19 = add_lanes32(v8, v12)
-    v20 = ((v6 & #0xffffffff) * (v9 & #0xffffffff))
-    v24 = (((v8 >> #0x20) & #0xffffffff) * ((v10 >> #0x20) & #0xffffffff))
-    v25 = ((((v6 >> #0x20) * (v9 >> #0x20)) & #0xffffffff) | ((v24 & #0xffffffff) << #0x20))
-    v26 = ((v20 & #0xffffffff) | ((((v8 & #0xffffffff) * (v10 & #0xffffffff)) & #0xffffffff) << #0x20))
-    v9 = interleave_low32(v26, v25)
-    v10 = interleave_high32(v26, v25)
-    t1 = ((v18 >> #0x20) & #0xffffffff)
-    v20 = (t1 | (t1 << #0x20))
-    v18 = ((v18 & #0xffffffff) * (v16 & #0xffffffff))
-    t1 = ((v16 >> #0x20) & #0xffffffff)
-    v20 = (((t1 * (v20 & #0xffffffff)) & #0xffffffff) | ((((v17 >> #0x20) * (v19 >> #0x20)) & #0xffffffff) << #0x20))
-    v36 = ((v18 & #0xffffffff) | ((((v19 & #0xffffffff) * (v17 & #0xffffffff)) & #0xffffffff) << #0x20))
-    v16 = interleave_low32(v36, v20)
-    v17 = interleave_high32(v36, v20)
-    v6 = add_lanes32(v6, v13)
-    v8 = add_lanes32(v8, v14)
-    v1 = (((v1 & #0xffffffff) + #0xfffffffffffffff8) & #0xffffffff)
-    brif ne v1, #0x0 -> 0x2013c0
-  blk4 @ 0x20141d:
-    v1 = ((((((v17 >> #0x20) * (v10 >> #0x20)) & #0xffffffff) * (((v16 >> #0x20) * (v9 >> #0x20)) & #0xffffffff)) * (((v17 & #0xffffffff) * (v10 & #0xffffffff)) * (((v16 & #0xffffffff) * (v9 & #0xffffffff)) & #0xffffffff))) & #0xffffffff)
-    brif eq v2, v3 -> 0x20145d
-  blk5 @ 0x201450:
-    v1 = (((v1 & #0xffffffff) * (rdi & #0xffffffff)) & #0xffffffff)
-    v43 = (rdi & #0xffffffff)
-    rdi = ((rdi + #0xffffffffffffffff) & #0xffffffff)
-    brif hi v43, #0x2 -> 0x201450
-  blk6 @ 0x20145d:
-    ret v1
--- card
-{"addr":"0x201370","approxTokens":240,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":238,"unsupported":0}
 
 == 0x201460 -
 -- decompile
@@ -278,21 +166,6 @@ int32_t sub_201460(uint32_t a0) {
     }
     return sub_201470(a0 - 1);
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201460 (size 14)
-  blk0 @ 0x201460:
-    brif eq (rdi & #0xffffffff), #0x0 -> 0x20146b
-  blk1 @ 0x201464:
-    v2:rax = call 0x201470((((rdi & #0xffffffff) - #0x1) & #0xffffffff))
-    ret v2
-  blk2 @ 0x20146b:
-    ret #0x0
--- card
-{"addr":"0x201460","approxTokens":120,"blocks":3,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x201470 -
 -- decompile
@@ -303,21 +176,6 @@ int32_t sub_201470(uint32_t a0) {
     }
     return sub_201460(a0 - 1);
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201470 (size 17)
-  blk0 @ 0x201470:
-    brif eq (rdi & #0xffffffff), #0x0 -> 0x20147b
-  blk1 @ 0x201474:
-    v2:rax = call 0x201460((((rdi & #0xffffffff) - #0x1) & #0xffffffff))
-    ret v2
-  blk2 @ 0x20147b:
-    ret #0x1
--- card
-{"addr":"0x201470","approxTokens":120,"blocks":3,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":17,"unsupported":0}
 
 == 0x201490 -
 -- decompile
@@ -325,16 +183,6 @@ fn <unnamed> @ 0x201470 (size 17)
 int64_t sub_201490(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int64_t a6, int64_t a7, int64_t a8) {
     return a2 + a3 + (a1 + a0) + a4 + a5 + a6 + a7 + a8;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5)
--- references
-
--- ir
-fn <unnamed> @ 0x201490 (size 32)
-  blk0 @ 0x201490:
-    ret (((((((rdx + rcx) + (rsi + rdi)) + r8) + r9) + load64((rsp + #0x8))) + load64((rsp + #0x10))) + load64((rsp + #0x18)))
--- card
-{"addr":"0x201490","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x2014b0 -
 -- decompile
@@ -342,17 +190,6 @@ fn <unnamed> @ 0x201490 (size 32)
 int64_t sub_2014b0(int64_t a0) {
     return sub_201490(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2014b0 (size 49)
-  blk0 @ 0x2014b0:
-    v1:rax = call 0x201490(rdi, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v1
--- card
-{"addr":"0x2014b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":49,"unsupported":0}
 
 == 0x2014f0 -
 -- decompile
@@ -415,94 +252,3 @@ int32_t sub_2014f0(int32_t a0, ...) {
     }
     return v4;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2014f0 (size 283)
-  blk0 @ 0x2014f0:
-    store64(rsi, (rsp + #0xffffffffffffff50))
-    store64(rdx, (rsp + #0xffffffffffffff58))
-    store64(rcx, (rsp + #0xffffffffffffff60))
-    store64(r8, (rsp + #0xffffffffffffff68))
-    store64(r9, (rsp + #0xffffffffffffff70))
-    brif eq (rax & #0xff), #0x0 -> 0x201538
-  blk1 @ 0x201511:
-    store64(xmm0, (rsp + #0xffffffffffffff78))
-    store64(xmm0_hi, (rsp + #0xffffffffffffff80))
-    store64(xmm1, (rsp + #0xffffffffffffff88))
-    store64(xmm1_hi, (rsp + #0xffffffffffffff90))
-    store64(xmm2, (rsp + #0xffffffffffffff98))
-    store64(xmm2_hi, (rsp + #0xffffffffffffffa0))
-    store64(xmm3, (rsp + #0xffffffffffffffa8))
-    store64(xmm3_hi, (rsp + #0xffffffffffffffb0))
-    store64(xmm4, (rsp + #0xffffffffffffffb8))
-    store64(xmm4_hi, (rsp + #0xffffffffffffffc0))
-    store64(xmm5, (rsp + #0xffffffffffffffc8))
-    store64(xmm5_hi, (rsp + #0xffffffffffffffd0))
-    store64(xmm6, (rsp + #0xffffffffffffffd8))
-    store64(xmm6_hi, (rsp + #0xffffffffffffffe0))
-    store64(xmm7, (rsp + #0xffffffffffffffe8))
-    store64(xmm7_hi, (rsp + #0xfffffffffffffff0))
-  blk2 @ 0x201538:
-    store64((rsp + #0xffffffffffffff48), (rsp + #0xffffffffffffff38))
-    store64((rsp + #0x8), (rsp + #0xffffffffffffff30))
-    store64(#0x3000000008, (rsp + #0xffffffffffffff28))
-    brif le (rdi & #0xffffffff), #0x0 -> 0x201594
-  blk3 @ 0x20155f:
-    v1 = load32((rsp + #0xffffffffffffff28))
-    v2 = load64((rsp + #0xffffffffffffff38))
-    v3 = load64((rsp + #0xffffffffffffff30))
-    brif ne (rdi & #0xffffffff), #0x1 -> 0x20159b
-  blk4 @ 0x201572:
-    v4 = #0x0
-  blk5 @ 0x201574:
-    brif eq (rdi & #0x1), #0x0 -> 0x201606
-  blk6 @ 0x20157e:
-    brif cs (v1 & #0xffffffff), #0x29 -> 0x2015fb
-  blk7 @ 0x201583:
-    store32(((v1 & #0xffffffff) + #0x8), (rsp + #0xffffffffffffff28))
-    v3 = (v2 + (v1 & #0xffffffff))
-    br 0x201604
-  blk8 @ 0x201594:
-    ret #0x0
-  blk9 @ 0x20159b:
-    v6 = (rdi & #0x7ffffffe)
-    v4 = #0x0
-    br 0x2015c9
-  blk10 @ 0x2015b0:
-    v3 = v7
-    v7 = ((v1 & #0xffffffff) + v2)
-    v1 = (((v1 & #0xffffffff) + #0x8) & #0xffffffff)
-    store32(v1, (rsp + #0xffffffffffffff28))
-  blk11 @ 0x2015c0:
-    v4 = (((v4 & #0xffffffff) + load32(v7)) & #0xffffffff)
-    v6 = (((v6 & #0xffffffff) + #0xfffffffffffffffe) & #0xffffffff)
-    brif eq v6, #0x0 -> 0x201574
-  blk12 @ 0x2015c9:
-    brif hi (v1 & #0xffffffff), #0x28 -> 0x2015e0
-  blk13 @ 0x2015ce:
-    v7 = v3
-    v3 = ((v1 & #0xffffffff) + v2)
-    v1 = (((v1 & #0xffffffff) + #0x8) & #0xffffffff)
-    store32(v1, (rsp + #0xffffffffffffff28))
-    br 0x2015e9
-  blk14 @ 0x2015e0:
-    v7 = (v3 + #0x8)
-    store64(v7, (rsp + #0xffffffffffffff30))
-  blk15 @ 0x2015e9:
-    v4 = (((v4 & #0xffffffff) + load32(v3)) & #0xffffffff)
-    brif cc (v1 & #0xffffffff), #0x29 -> 0x2015b0
-  blk16 @ 0x2015f0:
-    v3 = (v7 + #0x8)
-    store64(v3, (rsp + #0xffffffffffffff30))
-    br 0x2015c0
-  blk17 @ 0x2015fb:
-    store64((v3 + #0x8), (rsp + #0xffffffffffffff30))
-  blk18 @ 0x201604:
-    v4 = (((v4 & #0xffffffff) + load32(v3)) & #0xffffffff)
-  blk19 @ 0x201606:
-    ret v4
--- card
-{"addr":"0x2014f0","approxTokens":240,"blocks":20,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":283,"unsupported":0}

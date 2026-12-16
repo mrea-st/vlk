@@ -1091,19 +1091,6 @@ void runtime_printstring(const void *a0, int64_t a1) {
 
     runtime_gwrite(string.ptr, string.len, string.len);
 }
--- signature
-void (const void * a0, int64_t a1)
--- references
-
--- ir
-fn runtime.printstring @ 0x42eca0 (size 128)
-  blk0 @ 0x42eca0:
-    br 0x42eca6
-  blk1 @ 0x42eca6:
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e480(rax, rbx, rbx)
-    ret #0x0
--- card
-{"addr":"0x42eca0","approxTokens":222,"blocks":2,"hardReasons":[],"name":"runtime.printstring","nameSources":["pclntab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
 
 == 0x4585c0 main.add
 -- decompile
@@ -1111,16 +1098,6 @@ fn runtime.printstring @ 0x42eca0 (size 128)
 int64_t main_add(uint64_t a0, uint64_t a1) {
     return a0 + a1;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1)
--- references
-
--- ir
-fn main.add @ 0x4585c0 (size 32)
-  blk0 @ 0x4585c0:
-    ret (rax + rbx)
--- card
-{"addr":"0x4585c0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"main.add","nameSources":["pclntab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x4585e0 main.divmod
 -- decompile
@@ -1139,30 +1116,6 @@ struct vlk_results2 main_divmod(int64_t a0, int64_t a1) {
         return (struct vlk_results2){ v4, v3 };
     }
 }
--- signature
-int64_t (int64_t a0, int64_t a1)
--- references
-
--- ir
-fn main.divmod @ 0x4585e0 (size 64)
-  blk0 @ 0x4585e0:
-    brif eq rbx, #0x0 -> 0x45860f
-  blk1 @ 0x4585f1:
-    brif eq rbx, #0xffffffffffffffff -> 0x4585fe
-  blk2 @ 0x4585f7:
-    v1 = (rax % rbx)
-    v2 = (rax / rbx)
-    br 0x458603
-  blk3 @ 0x4585fe:
-    v2 = (#0x0 - rax)
-    v1 = #0x0
-  blk4 @ 0x458603:
-    ret results(v2, v1)
-  blk5 @ 0x45860f:
-    call 0x42afe0()
-    trap
--- card
-{"addr":"0x4585e0","approxTokens":156,"blocks":6,"hardReasons":[],"name":"main.divmod","nameSources":["pclntab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 
 == 0x458620 main.sumSlice
 -- decompile
@@ -1177,26 +1130,6 @@ int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
     }
     return result;
 }
--- signature
-int64_t (uint64_t * a0, int64_t a1)
--- references
-
--- ir
-fn main.sumSlice @ 0x458620 (size 32)
-  blk0 @ 0x458620:
-    v1 = #0x0
-    v2 = #0x0
-    br 0x458635
-  blk1 @ 0x45862b:
-    v3 = load64((rax + (v1 * #0x8)))
-    v1 = (v1 + #0x1)
-    v2 = (v2 + v3)
-  blk2 @ 0x458635:
-    brif gt rbx, v1 -> 0x45862b
-  blk3 @ 0x45863a:
-    ret v2
--- card
-{"addr":"0x458620","approxTokens":120,"blocks":4,"hardReasons":[],"name":"main.sumSlice","nameSources":["pclntab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x458640 main.kindName
 -- decompile
@@ -1219,32 +1152,9 @@ int32_t main_kindName(uint32_t *a0, int64_t a1) {
     }
     return 2;
 }
--- signature
-int32_t (uint32_t * a0, int64_t a1)
 -- references
 0x45d2e0 .rodata
 0x45d6a0 .rodata
--- ir
-fn main.kindName @ 0x458640 (size 96)
-  blk0 @ 0x458640:
-    brif eq rax, #0x0 -> 0x45868b
-  blk1 @ 0x45864f:
-    v1 = load32((rax + #0x10))
-    brif ne (v1 & #0xffffffff), #0x778cdb8 -> 0x45866c
-  blk2 @ 0x45865a:
-    brif ne rax, #0x45d6a0 -> 0x45868b
-  blk3 @ 0x458666:
-    ret #0x2
-  blk4 @ 0x45866c:
-    brif ne (v1 & #0xffffffff), #0xcb735792 -> 0x45868b
-  blk5 @ 0x458674:
-    brif ne rax, #0x45d2e0 -> 0x45868b
-  blk6 @ 0x458685:
-    ret #0x1
-  blk7 @ 0x45868b:
-    ret #0x0
--- card
-{"accesses":["a0 +0x10:uint32_t"],"addr":"0x458640","approxTokens":168,"blocks":8,"hardReasons":[],"name":"main.kindName","nameSources":["pclntab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}
 
 == 0x4586a0 main.main
 -- decompile
@@ -1287,46 +1197,6 @@ void main_main(void) {
     runtime_printnl();
     runtime_printunlock();
 }
--- signature
-void ()
 -- references
 0x45d2e0 .rodata
 0x47c758 .rodata
--- ir
-fn main.main @ 0x4586a0 (size 281)
-  blk0 @ 0x4586a0:
-    br 0x4586aa
-  blk1 @ 0x4586aa:
-    v1:rax, v2:rbx = call 0x4585e0(#0x7, #0x3)
-    store64(v1, (rsp + #0xffffffffffffffc8))
-    store64(v2, (rsp + #0xffffffffffffffc0))
-    store64(#0x0, (rsp + #0xffffffffffffffe0))
-    store64(#0x0, (rsp + #0xffffffffffffffe8))
-    store64(#0x0, (rsp + #0xffffffffffffffe8))
-    store64(#0x0, (rsp + #0xfffffffffffffff0))
-    store64(#0x1, (rsp + #0xffffffffffffffe0))
-    store64(#0x2, (rsp + #0xffffffffffffffe8))
-    store64(#0x3, (rsp + #0xfffffffffffffff0))
-    v1:rax, rcx, rsi = call 0x458620((rsp + #0xffffffffffffffe0), #0x3)
-    store64(v1, (rsp + #0xffffffffffffffd0))
-    v1:rax = call 0x4585c0(#0x1, #0x2)
-    store64(v1, (rsp + #0xffffffffffffffd8))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e3a0()
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42eaa0(load64((rsp + #0xffffffffffffffd0)))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e5c0()
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42eaa0(load64((rsp + #0xffffffffffffffd8)))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e5c0()
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42eaa0(load64((rsp + #0xffffffffffffffc8)))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e5c0()
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42eaa0(load64((rsp + #0xffffffffffffffc0)))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e600()
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e420()
-    v1:rax, rcx = call 0x458640(#0x45d2e0, #0x47c758)
-    store64(v1, (rsp + #0xffffffffffffffd0))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e3a0()
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42eaa0(load64((rsp + #0xffffffffffffffd0)))
-    rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e600()
-    v1:rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11, xmm0, xmm1, xmm2, xmm3 = call 0x42e420()
-    ret #0x0
--- card
-{"addr":"0x4586a0","approxTokens":240,"blocks":2,"hardReasons":[],"name":"main.main","nameSources":["pclntab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":281,"sizeEstimated":true,"unsupported":0}

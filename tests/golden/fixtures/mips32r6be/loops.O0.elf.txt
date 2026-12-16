@@ -18,28 +18,6 @@ int count_bits(unsigned int x) {
     }
     return result;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn count_bits @ 0x20150 (size 104)
-  blk0 @ 0x20150:
-    v1 = a0
-    v2 = #0x0
-    br 0x2016c
-  blk1 @ 0x2016c:
-    brif eq v1, #0x0 -> 0x201a0
-  blk2 @ 0x20174:
-    br 0x2017c
-  blk3 @ 0x2017c:
-    v2 = ((v2 + (v1 & #0x1)) & #0xffffffff)
-    v1 = (v1 >> #0x1)
-    br 0x2016c
-  blk4 @ 0x201a0:
-    ret v2
--- card
-{"addr":"0x20150","approxTokens":240,"blocks":5,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
 
 == 0x201b8 sum_until
 -- decompile
@@ -51,31 +29,6 @@ int sum_until(int limit) {
     }
     return result;
 }
--- signature
-int (int limit)
--- references
-
--- ir
-fn sum_until @ 0x201b8 (size 116)
-  blk0 @ 0x201b8:
-    v1 = a0
-    v2 = #0x0
-    v3 = #0x1
-    br 0x201dc
-  blk1 @ 0x201dc:
-    brif lt v1, v3 -> 0x20214
-  blk2 @ 0x201e8:
-    br 0x201f0
-  blk3 @ 0x201f0:
-    v2 = ((v2 + v3) & #0xffffffff)
-    br 0x20204
-  blk4 @ 0x20204:
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x201dc
-  blk5 @ 0x20214:
-    ret v2
--- card
-{"addr":"0x201b8","approxTokens":240,"blocks":6,"hardReasons":[],"name":"sum_until","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}
 
 == 0x2022c sum_till_neg
 -- decompile
@@ -97,38 +50,6 @@ int sum_till_neg(int *p, int n) {
     }
     return result;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_till_neg @ 0x2022c (size 156)
-  blk0 @ 0x2022c:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    store32(a1, (sp + #0xfffffffffffffff0))
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    br 0x20250
-  blk1 @ 0x20250:
-    brif ge load32((sp + #0xffffffffffffffe8)), load32((sp + #0xfffffffffffffff0)) -> 0x202b0
-  blk2 @ 0x2025c:
-    br 0x20264
-  blk3 @ 0x20264:
-    v1 = load32(((load32((sp + #0xfffffffffffffff4)) + (load32((sp + #0xffffffffffffffe8)) << #0x2)) & #0xffffffff))
-    store32(v1, (sp + #0xffffffffffffffe4))
-    brif ge v1, #0x0 -> 0x20290
-  blk4 @ 0x20284:
-    br 0x2028c
-  blk5 @ 0x2028c:
-    br 0x202b0
-  blk6 @ 0x20290:
-    store32((load32((sp + #0xffffffffffffffec)) + load32((sp + #0xffffffffffffffe4))), (sp + #0xffffffffffffffec))
-    store32((load32((sp + #0xffffffffffffffe8)) + #0x1), (sp + #0xffffffffffffffe8))
-    br 0x20250
-  blk7 @ 0x202b0:
-    ret load32((sp + #0xffffffffffffffec))
--- card
-{"addr":"0x2022c","approxTokens":240,"blocks":8,"hardReasons":[],"name":"sum_till_neg","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":156,"unsupported":0}
 
 == 0x202c8 sum_until_zero
 -- decompile
@@ -150,41 +71,3 @@ int sum_until_zero(int *p, int n) {
     }
     return result;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_until_zero @ 0x202c8 (size 204)
-  blk0 @ 0x202c8:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    store32(a1, (sp + #0xfffffffffffffff0))
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    br 0x202ec
-  blk1 @ 0x202ec:
-    brif ge load32((sp + #0xffffffffffffffe8)), load32((sp + #0xfffffffffffffff0)) -> 0x2037c
-  blk2 @ 0x202f8:
-    br 0x20300
-  blk3 @ 0x20300:
-    brif ne load32(((load32((sp + #0xfffffffffffffff4)) + (load32((sp + #0xffffffffffffffe8)) << #0x2)) & #0xffffffff)), #0x0 -> 0x20324
-  blk4 @ 0x20318:
-    br 0x20320
-  blk5 @ 0x20320:
-    br 0x2037c
-  blk6 @ 0x20324:
-    brif ge load32(((load32((sp + #0xfffffffffffffff4)) + (load32((sp + #0xffffffffffffffe8)) << #0x2)) & #0xffffffff)), #0x0 -> 0x20348
-  blk7 @ 0x2033c:
-    br 0x20344
-  blk8 @ 0x20344:
-    br 0x2036c
-  blk9 @ 0x20348:
-    store32((load32((sp + #0xffffffffffffffec)) + load32(((load32((sp + #0xfffffffffffffff4)) + (load32((sp + #0xffffffffffffffe8)) << #0x2)) & #0xffffffff))), (sp + #0xffffffffffffffec))
-    br 0x2036c
-  blk10 @ 0x2036c:
-    store32((load32((sp + #0xffffffffffffffe8)) + #0x1), (sp + #0xffffffffffffffe8))
-    br 0x202ec
-  blk11 @ 0x2037c:
-    ret load32((sp + #0xffffffffffffffec))
--- card
-{"addr":"0x202c8","approxTokens":240,"blocks":12,"hardReasons":[],"name":"sum_until_zero","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":204,"unsupported":0}

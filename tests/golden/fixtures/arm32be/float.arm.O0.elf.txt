@@ -34,37 +34,6 @@ double average(double *values, int n) {
     }
     return 0.0;
 }
--- signature
-double (double * values, int n)
--- references
-
--- ir
-fn average @ 0x20108 (size 168)
-  blk0 @ 0x20108:
-    store64(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-  blk1 @ 0x2012c:
-    brif lt load32((sp + #0xffffffffffffffe4)), r1 -> 0x2013c
-  blk2 @ 0x20139:
-    br 0x20168
-  blk3 @ 0x2013c:
-    store64(fadd.d(load64((sp + #0xffffffffffffffe8)), load64(((r0 + (load32((sp + #0xffffffffffffffe4)) << #0x3)) & #0xffffffff))), (sp + #0xffffffffffffffe8))
-    store32((load32((sp + #0xffffffffffffffe4)) + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x2012c
-  blk4 @ 0x20168:
-    brif gt r1, #0x0 -> 0x20174
-  blk5 @ 0x20171:
-    br 0x20190
-  blk6 @ 0x20174:
-    store64(fdiv.d(load64((sp + #0xffffffffffffffe8)), s32tof.d(r1)), (sp + #0xffffffffffffffd8))
-    br 0x2019c
-  blk7 @ 0x20190:
-    store64(#0x0, (sp + #0xffffffffffffffd8))
-    br 0x2019c
-  blk8 @ 0x2019c:
-    ret load64((sp + #0xffffffffffffffd8))
--- card
-{"addr":"0x20108","approxTokens":240,"blocks":9,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":168,"unsupported":0}
 
 == 0x201b0 lerp
 -- decompile
@@ -72,16 +41,6 @@ fn average @ 0x20108 (size 168)
 float lerp(float a, float b, float t) {
     return a + (b - a) * t;
 }
--- signature
-float (float a, float b, float t)
--- references
-
--- ir
-fn lerp @ 0x201b0 (size 56)
-  blk0 @ 0x201b0:
-    ret fadd.s((t225 & #0xffffffff), fmul.s((fsub.s((t226 & #0xffffffff), (t225 & #0xffffffff)) & #0xffffffff), (d1 & #0xffffffff)))
--- card
-{"addr":"0x201b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x201e8 truncate_to_int
 -- decompile
@@ -89,16 +48,6 @@ fn lerp @ 0x201b0 (size 56)
 int truncate_to_int(double x) {
     return vlk_int32_from_double_sat(x);
 }
--- signature
-int (double x)
--- references
-
--- ir
-fn truncate_to_int @ 0x201e8 (size 36)
-  blk0 @ 0x201e8:
-    ret f.dtos32.sat(d0)
--- card
-{"addr":"0x201e8","approxTokens":150,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x2020c widen
 -- decompile
@@ -106,16 +55,6 @@ fn truncate_to_int @ 0x201e8 (size 36)
 double widen(float x) {
     return x * 2.0;
 }
--- signature
-double (float x)
--- references
-
--- ir
-fn widen @ 0x2020c (size 40)
-  blk0 @ 0x2020c:
-    ret fmul.d(f.stof.d((d0 & #0xffffffff)), #0x4000000000000000)
--- card
-{"addr":"0x2020c","approxTokens":156,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x20234 compare_doubles
 -- decompile
@@ -128,23 +67,3 @@ int compare_doubles(double a, double b) {
     int32_t v2 = v1 != 0;
     return v2;
 }
--- signature
-int (double a, double b)
--- references
-
--- ir
-fn compare_doubles @ 0x20234 (size 104)
-  blk0 @ 0x20234:
-    brif ne flt.d(d0, d1), #0x0 -> 0x2025c
-  blk1 @ 0x20259:
-    br 0x20268
-  blk2 @ 0x2025c:
-    v2 = #0xffffffff
-    br 0x20290
-  blk3 @ 0x20268:
-    v1 = select ne flt.d(d1, d0), #0x0 ? #0x1, #0x0
-    v2 = select eq v1, #0x0 ? #0x0, #0x1
-  blk4 @ 0x20290:
-    ret v2
--- card
-{"addr":"0x20234","approxTokens":240,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}

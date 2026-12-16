@@ -14,17 +14,6 @@ int item_weight(struct item *items, int i) {
     int64_t v1 = (uint64_t)i << 4;
     return (uint32_t)items[v1 / 16].kind * items[v1 / 16].count;
 }
--- signature
-int (struct item * items, int i)
--- references
-
--- ir
-fn item_weight @ 0x201180 (size 18)
-  blk0 @ 0x201180:
-    v1 = (sext32(esi) << #0x4)
-    ret ((sext16(load16(((rdi + v1) + #0xc))) * load32(((rdi + v1) + #0x8))) & #0xffffffff)
--- card
-{"addr":"0x201180","approxTokens":126,"blocks":1,"hardReasons":[],"name":"item_weight","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x2011a0 cell_set
 -- decompile
@@ -35,19 +24,6 @@ void cell_set(struct cell *cells, long i, int v) {
     *(uint32_t *)((uint8_t *)cells + (int64_t)((uint64_t)v1 * 0x4)) = v;
     *(uint32_t *)((uint8_t *)cells + (int64_t)((uint64_t)v1 * 0x4) + 0x8) = (uint32_t)v + 1;
 }
--- signature
-void (struct cell * cells, long i, int v)
--- references
-
--- ir
-fn cell_set @ 0x2011a0 (size 14)
-  blk0 @ 0x2011a0:
-    v1 = (rsi * #0x3)
-    store32(edx, (rdi + (v1 * #0x4)))
-    store32((edx + #0x1), ((rdi + (v1 * #0x4)) + #0x8))
-    ret #0x0
--- card
-{"addr":"0x2011a0","approxTokens":126,"blocks":1,"hardReasons":[],"name":"cell_set","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x2011b0 item_last_key
 -- decompile
@@ -88,49 +64,3 @@ long item_last_key(struct item *items, int n) {
     }
     return v3;
 }
--- signature
-long (struct item * items, int n)
--- references
-
--- ir
-fn item_last_key @ 0x2011b0 (size 100)
-  blk0 @ 0x2011b0:
-    brif le (rsi & #0xffffffff), #0x0 -> 0x2011d4
-  blk1 @ 0x2011b4:
-    v1 = (rsi & #0xffffffff)
-    brif ne (rsi & #0xffffffff), #0x1 -> 0x2011d7
-  blk2 @ 0x2011bb:
-    v2 = #0x0
-    v3 = #0x0
-  blk3 @ 0x2011bf:
-    brif eq (v1 & #0x1), #0x0 -> 0x2011d3
-  blk4 @ 0x2011c4:
-    v4 = (v2 << #0x4)
-    brif le load32(((rdi + v4) + #0x8)), #0x0 -> 0x2011d3
-  blk5 @ 0x2011cf:
-    v3 = load64((rdi + v4))
-  blk6 @ 0x2011d3:
-    ret v3
-  blk7 @ 0x2011d4:
-    ret #0x0
-  blk8 @ 0x2011d7:
-    v5 = (v1 & #0x7ffffffe)
-    v6 = (rdi + #0x18)
-    v2 = #0x0
-    v3 = #0x0
-    br 0x2011fd
-  blk9 @ 0x2011f0:
-    v2 = (v2 + #0x2)
-    v6 = (v6 + #0x20)
-    brif eq v5, v2 -> 0x2011bf
-  blk10 @ 0x2011fd:
-    brif le load32((v6 + #0xfffffffffffffff0)), #0x0 -> 0x201208
-  blk11 @ 0x201204:
-    v3 = load64((v6 + #0xffffffffffffffe8))
-  blk12 @ 0x201208:
-    brif le load32(v6), #0x0 -> 0x2011f0
-  blk13 @ 0x20120e:
-    v3 = load64((v6 + #0xfffffffffffffff8))
-    br 0x2011f0
--- card
-{"addr":"0x2011b0","approxTokens":180,"blocks":14,"hardReasons":[],"name":"item_last_key","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}

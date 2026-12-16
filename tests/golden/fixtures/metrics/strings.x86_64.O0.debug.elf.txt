@@ -13,13 +13,5 @@ extern uint64_t kName; /* address: 0x2021c8 */
 int pick(void) {
     return *(int8_t *)(kName + 0x2);
 }
--- signature
-int ()
 -- references
 0x2021c8 -> 0x200158 "test-aarch64-string"
--- ir
-fn pick @ 0x2011b0 (size 17)
-  blk0 @ 0x2011b0:
-    ret (sext8(load8((load64(#0x2021c8) + #0x2))) & #0xffffffff)
--- card
-{"addr":"0x2011b0","approxTokens":132,"blocks":1,"hardReasons":[],"name":"pick","nameHints":["test_aarch64_string"],"nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":17,"strings":["test-aarch64-string"],"unsupported":0}

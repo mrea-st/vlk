@@ -16,16 +16,6 @@ struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };
 int sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn sum3 @ 0x200fc (size 6)
-  blk0 @ 0x200fc:
-    ret (((r0 + r1) + r2) & #0xffffffff)
--- card
-{"addr":"0x200fc","approxTokens":114,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x20104 helper
 -- decompile
@@ -39,23 +29,6 @@ int helper(int x) {
     }
     return 0;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn helper @ 0x20104 (size 56)
-  blk0 @ 0x20104:
-    brif ge r0, #0x1 -> 0x2010c
-  blk1 @ 0x20109:
-    ret #0x0
-  blk2 @ 0x2010c:
-    v1 = ((r0 - #0x1) * ((r0 - #0x2) & #0xffffffff))
-    v2 = (v1 & #0xffffffff)
-    v3 = (v1 >> #0x20)
-    ret (((((r0 + ((((v2 * (r0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556)) & #0xffffffff) + (((v2 >> #0x1) | (select ne (v3 & #0x1), #0x0 ? #0x1, #0x0 << #0x1f)) * #0x3)) - #0x1) & #0xffffffff)
--- card
-{"addr":"0x20104","approxTokens":216,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x2013c pair_sum
 -- decompile
@@ -64,16 +37,6 @@ struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
     return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)p + 0x4);
 }
--- signature
-int (struct pair * p)
--- references
-
--- ir
-fn pair_sum @ 0x2013c (size 6)
-  blk0 @ 0x2013c:
-    ret ((load32(r0) + load32((r0 + #0x4))) & #0xffffffff)
--- card
-{"accesses":["p +0x0:uint32_t, +0x4:uint32_t"],"addr":"0x2013c","approxTokens":114,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x20144 sum_arr
 -- decompile
@@ -122,60 +85,3 @@ int sum_arr(int *p, int n) {
     }
     return 0;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_arr @ 0x20144 (size 108)
-  blk0 @ 0x20144:
-    brif ge r1, #0x1 -> 0x2014c
-  blk1 @ 0x20149:
-    ret #0x0
-  blk2 @ 0x2014c:
-    v1 = (r1 & #0x3)
-    v3 = (r1 >> #0x2)
-    v4 = #0x0
-    brif ne (r1 >> #0x2), #0x0 -> 0x20158
-  blk3 @ 0x20157:
-    br 0x2018c
-  blk4 @ 0x20158:
-    v5 = (r0 - #0x10)
-    v6 = ((#0x0 - (v3 << #0x2)) & #0xffffffff)
-    v3 = #0x0
-  blk5 @ 0x20168:
-    v8 = load32(((v5 + #0x10) & #0xffffffff))
-    v5 = (v5 + #0x10)
-    v4 = ((v4 - #0x4) & #0xffffffff)
-    v3 = ((v3 + v8) & #0xffffffff)
-    v10 = ((v5 + #0x4) & #0xffffffff)
-    v3 = ((v3 + load32(v10)) & #0xffffffff)
-    v3 = ((v3 + load32((v10 + #0x4))) & #0xffffffff)
-    v3 = ((v3 + load32((v10 + #0x8))) & #0xffffffff)
-    brif eq v6, v4 -> 0x2017e
-  blk6 @ 0x2017d:
-    br 0x20168
-  blk7 @ 0x2017e:
-    brif ne v1, #0x0 -> 0x20188
-  blk8 @ 0x20187:
-    br 0x201ac
-  blk9 @ 0x20188:
-    v4 = ((#0x0 - v4) & #0xffffffff)
-    br 0x2018e
-  blk10 @ 0x2018c:
-    v3 = #0x0
-  blk11 @ 0x2018e:
-    v3 = ((v3 + load32(((r0 + (v4 << #0x2)) & #0xffffffff))) & #0xffffffff)
-    brif ne v1, #0x1 -> 0x2019a
-  blk12 @ 0x20199:
-    br 0x201ac
-  blk13 @ 0x2019a:
-    v13 = ((r0 + (v4 << #0x2)) & #0xffffffff)
-    v3 = ((v3 + load32(((v13 + #0x4) & #0xffffffff))) & #0xffffffff)
-    brif eq v1, #0x2 -> 0x201ac
-  blk14 @ 0x201a9:
-    v3 = ((v3 + load32(((v13 + #0x8) & #0xffffffff))) & #0xffffffff)
-  blk15 @ 0x201ac:
-    ret v3
--- card
-{"addr":"0x20144","approxTokens":240,"blocks":16,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };"],"unsupported":0}

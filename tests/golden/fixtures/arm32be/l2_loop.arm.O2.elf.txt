@@ -28,33 +28,8 @@ int sum_while(int n) {
     }
     return 0;
 }
--- signature
-int (int n)
 -- references
 0x30210 .bss
--- ir
-fn sum_while @ 0x2011c (size 64)
-  blk0 @ 0x2011c:
-    brif ge r0, #0x1 -> 0x20124
-  blk1 @ 0x20121:
-    br 0x20150
-  blk2 @ 0x20124:
-    v1 = r0
-    v2 = #0x0
-    v3 = #0x0
-  blk3 @ 0x20138:
-    v2 = ((v3 + v2) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    store32(v2, #0x30210)
-    brif eq v1, v3 -> 0x2014c
-  blk4 @ 0x20149:
-    br 0x20138
-  blk5 @ 0x2014c:
-    ret v2
-  blk6 @ 0x20150:
-    ret #0x0
--- card
-{"addr":"0x2011c","approxTokens":186,"blocks":7,"hardReasons":[],"name":"sum_while","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 
 == 0x2015c count_down
 -- decompile
@@ -70,25 +45,8 @@ int count_down(int n) {
     }
     return v1;
 }
--- signature
-int (int n)
 -- references
 0x30210 .bss
--- ir
-fn count_down @ 0x2015c (size 44)
-  blk0 @ 0x2015c:
-    v1 = select le r0, #0x1 ? #0x1, r0
-    v2 = #0x0
-  blk1 @ 0x20170:
-    v2 = ((v2 + #0x1) & #0xffffffff)
-    store32(v2, #0x30210)
-    brif eq v1, v2 -> 0x20180
-  blk2 @ 0x2017d:
-    br 0x20170
-  blk3 @ 0x20180:
-    ret v1
--- card
-{"addr":"0x2015c","approxTokens":156,"blocks":4,"hardReasons":[],"name":"count_down","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x20188 sum_skip_odd
 -- decompile
@@ -112,37 +70,8 @@ int sum_skip_odd(int n) {
     }
     return 0;
 }
--- signature
-int (int n)
 -- references
 0x30210 .bss
--- ir
-fn sum_skip_odd @ 0x20188 (size 68)
-  blk0 @ 0x20188:
-    brif ge r0, #0x1 -> 0x20190
-  blk1 @ 0x2018d:
-    br 0x201c0
-  blk2 @ 0x20190:
-    v1 = r0
-    v2 = #0x0
-    v3 = #0x0
-  blk3 @ 0x201a4:
-    v2 = select ne (v3 & #0x1), #0x0 ? ((v2 + v3) & #0xffffffff), v2
-    v4 = (v3 & #0x1)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    brif eq v4, #0x0 -> 0x201b4
-  blk4 @ 0x201b1:
-    store32(v2, #0x30210)
-  blk5 @ 0x201b4:
-    brif ne v1, v3 -> 0x201bc
-  blk6 @ 0x201b9:
-    ret v2
-  blk7 @ 0x201bc:
-    br 0x201a4
-  blk8 @ 0x201c0:
-    ret #0x0
--- card
-{"addr":"0x20188","approxTokens":192,"blocks":9,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x201cc find_first
 -- decompile
@@ -163,31 +92,3 @@ int find_first(int *p, int n, int v) {
     }
     return -1;
 }
--- signature
-int (int * p, int n, int v)
--- references
-
--- ir
-fn find_first @ 0x201cc (size 68)
-  blk0 @ 0x201cc:
-    v1 = r0
-    brif ge r1, #0x1 -> 0x201dc
-  blk1 @ 0x201d9:
-    ret #0xffffffff
-  blk2 @ 0x201dc:
-    v2 = #0x0
-  blk3 @ 0x201e4:
-    brif ne load32(((v1 + (v2 << #0x2)) & #0xffffffff)), r2 -> 0x201f0
-  blk4 @ 0x201ed:
-    br 0x20204
-  blk5 @ 0x201f0:
-    v2 = ((v2 + #0x1) & #0xffffffff)
-    brif eq r1, v2 -> 0x201fc
-  blk6 @ 0x201f9:
-    br 0x201e4
-  blk7 @ 0x201fc:
-    ret #0xffffffff
-  blk8 @ 0x20204:
-    ret v2
--- card
-{"addr":"0x201cc","approxTokens":198,"blocks":9,"hardReasons":[],"name":"find_first","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

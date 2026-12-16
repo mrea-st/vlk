@@ -12,16 +12,6 @@
 int classify(int x) {
     return (0 < x) - ((uint64_t)x >> 63);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn classify @ 0x111ac (size 12)
-  blk0 @ 0x111ac:
-    ret (select lt #0x0, a0 ? #0x1, #0x0 - (a0 >> #0x3f))
--- card
-{"addr":"0x111ac","approxTokens":120,"blocks":1,"hardReasons":[],"name":"classify","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x111b8 clamp
 -- decompile
@@ -38,26 +28,6 @@ int clamp(int x, int lo, int hi) {
     }
     return lo;
 }
--- signature
-int (int x, int lo, int hi)
--- references
-
--- ir
-fn clamp @ 0x111b8 (size 24)
-  blk0 @ 0x111b8:
-    v1 = a0
-    brif ge a0, a2 -> 0x111c6
-  blk1 @ 0x111be:
-    brif ge a0, a1 -> 0x111cc
-  blk2 @ 0x111c2:
-    ret a1
-  blk3 @ 0x111c6:
-    v1 = a2
-    brif lt a0, a1 -> 0x111c2
-  blk4 @ 0x111cc:
-    ret v1
--- card
-{"addr":"0x111b8","approxTokens":126,"blocks":5,"hardReasons":[],"name":"clamp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x111d0 sign_of
 -- decompile
@@ -65,13 +35,3 @@ fn clamp @ 0x111b8 (size 24)
 int sign_of(int x) {
     return (0 < x) - ((uint64_t)x >> 63);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sign_of @ 0x111d0 (size 12)
-  blk0 @ 0x111d0:
-    ret (select lt #0x0, a0 ? #0x1, #0x0 - (a0 >> #0x3f))
--- card
-{"addr":"0x111d0","approxTokens":120,"blocks":1,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}

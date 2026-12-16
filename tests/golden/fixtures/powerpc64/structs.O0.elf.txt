@@ -21,17 +21,6 @@ struct rect { struct point min; struct point max; };
 int rect_area(struct rect *r) {
     return (uint32_t)(int32_t)((uint32_t)r->max.x - r->min.x) * (int32_t)((uint32_t)r->max.y - r->min.y);
 }
--- signature
-int (struct rect * r)
--- references
-
--- ir
-fn rect_area @ 0x10010220 (size 56)
-  blk0 @ 0x10010220:
-    v1 = r3
-    ret sext32((sext32((load32((v1 + #0x8)) - load32(v1))) * sext32((load32((v1 + #0xc)) - load32((v1 + #0x4))))))
--- card
-{"addr":"0x10010220","approxTokens":162,"blocks":1,"hardReasons":[],"name":"rect_area","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };"],"unsupported":0}
 
 == 0x10010260 record_total
 -- decompile
@@ -49,30 +38,6 @@ long record_total(struct record *items, int n) {
     }
     return result;
 }
--- signature
-long (struct record * items, int n)
--- references
-
--- ir
-fn record_total @ 0x10010260 (size 144)
-  blk0 @ 0x10010260:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store32(r4, (sp + #0xffffffffffffffec))
-    store64(#0x0, (sp + #0xffffffffffffffe0))
-    store32(#0x0, (sp + #0xffffffffffffffdc))
-  blk1 @ 0x10010284:
-    brif eq select lt sext32(load32((sp + #0xffffffffffffffdc))), sext32(load32((sp + #0xffffffffffffffec))) ? #0x1, #0x0, #0x0 -> 0x100102dc
-  blk2 @ 0x10010294:
-    v3 = (load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffdc))s * #0x18))
-    v4 = (load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffdc))s * #0x18))
-    v5 = load16((v4 + #0x10))s
-    store64((load64((sp + #0xffffffffffffffe0)) + (load64((v3 + #0x8)) * v5)), (sp + #0xffffffffffffffe0))
-    store32((load32((sp + #0xffffffffffffffdc)) + #0x1), (sp + #0xffffffffffffffdc))
-    br 0x10010284
-  blk3 @ 0x100102dc:
-    ret load64((sp + #0xffffffffffffffe0))
--- card
-{"addr":"0x10010260","approxTokens":240,"blocks":4,"hardReasons":[],"name":"record_total","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":144,"unsupported":0}
 
 == 0x100102f0 point_add
 -- decompile
@@ -88,20 +53,6 @@ int64_t point_add(int64_t a0, int64_t a1) {
     *(uint32_t *)((uint8_t *)&local_2 + 0x4) = *(uint32_t *)((uint8_t *)&local_0 + 0x4) + *(uint32_t *)((uint8_t *)&local_1 + 0x4);
     return local_2;
 }
--- signature
-int64_t (int64_t a0, int64_t a1)
--- references
-
--- ir
-fn point_add @ 0x100102f0 (size 60)
-  blk0 @ 0x100102f0:
-    store64(r3, (sp + #0xffffffffffffffe8))
-    store64(r4, (sp + #0xffffffffffffffe0))
-    store32((load32((sp + #0xffffffffffffffe8)) + load32((sp + #0xffffffffffffffe0))), (sp + #0xfffffffffffffff0))
-    store32((load32((sp + #0xffffffffffffffec)) + load32((sp + #0xffffffffffffffe4))), (sp + #0xfffffffffffffff4))
-    ret load64((sp + #0xfffffffffffffff0))
--- card
-{"addr":"0x100102f0","approxTokens":168,"blocks":1,"hardReasons":[],"name":"point_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x10010330 big_make
 -- decompile
@@ -118,24 +69,6 @@ int64_t big_make(struct S1 *a0, int64_t a1) {
     a0->f_18 = v2;
     return v2;
 }
--- signature
-int64_t (struct S1 * a0, int64_t a1)
--- references
-
--- ir
-fn big_make @ 0x10010330 (size 76)
-  blk0 @ 0x10010330:
-    store64(r4, (sp + #0xffffffffffffffe8))
-    v1 = r3
-    store64(load64((sp + #0xffffffffffffffe8)), (sp + #0xfffffffffffffff0))
-    store64(load64((sp + #0xfffffffffffffff0)), v1)
-    store64((load64((sp + #0xfffffffffffffff0)) + #0x1), (v1 + #0x8))
-    store64((load64((sp + #0xfffffffffffffff0)) << #0x1), (v1 + #0x10))
-    v2 = (load64((sp + #0xfffffffffffffff0)) * #0x3)
-    store64(v2, (v1 + #0x18))
-    ret v2
--- card
-{"accesses":["a1 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x10010330","approxTokens":192,"blocks":1,"hardReasons":[],"name":"big_make","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":8,"type":"uint64_t"}],"minimumSize":32,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };"],"unsupported":0}
 
 == 0x10010380 big_sum
 -- decompile
@@ -143,16 +76,6 @@ fn big_make @ 0x10010330 (size 76)
 int64_t big_sum(int64_t a0, int64_t a1, int64_t a2, uint64_t a3) {
     return (int64_t)((uint64_t)a0 + a1 + a2) + a3;
 }
--- signature
-int64_t (int64_t a0, int64_t a1, int64_t a2, uint64_t a3)
--- references
-
--- ir
-fn big_sum @ 0x10010380 (size 60)
-  blk0 @ 0x10010380:
-    ret (((r3 + r4) + r5) + r6)
--- card
-{"addr":"0x10010380","approxTokens":168,"blocks":1,"hardReasons":[],"name":"big_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x100103c0 word_low_byte
 -- decompile
@@ -160,17 +83,6 @@ fn big_sum @ 0x10010380 (size 60)
 int32_t word_low_byte(int32_t a0) {
     return (uint8_t)a0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn word_low_byte @ 0x100103c0 (size 24)
-  blk0 @ 0x100103c0:
-    store32(r3, (sp + #0xfffffffffffffff4))
-    ret (load8((sp + #0xfffffffffffffff4)) & #0xffffffff)
--- card
-{"addr":"0x100103c0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"word_low_byte","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x100103e0 flags_level
 -- decompile
@@ -184,27 +96,6 @@ int32_t flags_level(int32_t a0) {
     uint16_t v9 = (uint8_t)a0;
     return v9 >> 4 & 0xff;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn flags_level @ 0x100103e0 (size 84)
-  blk0 @ 0x100103e0:
-    store32(r3, (sp + #0xfffffffffffffff4))
-    v1 = load8((sp + #0xfffffffffffffff4))
-    brif ne select eq sext32((v1 & #0x1)), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001040c
-  blk1 @ 0x100103f8:
-    v1 = load8((sp + #0xfffffffffffffff4))
-    v7 = ((v1 >> #0x4) & #0xff)
-    br 0x1001041c
-  blk2 @ 0x1001040c:
-    v1 = load8((sp + #0xfffffffffffffff4))
-    v7 = ((v1 >> #0x1) & #0x7)
-  blk3 @ 0x1001041c:
-    ret v7
--- card
-{"addr":"0x100103e0","approxTokens":162,"blocks":4,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x10010440 flags_set_mode
 -- decompile
@@ -216,20 +107,3 @@ void flags_set_mode(struct flags *f, unsigned int mode) {
     uint8_t v8 = ((uint64_t)v6 << 32 | v6) & 0xfffffffffffffff1 | v3 << 1 & 0xe;
     *(uint8_t *)(f) = v8;
 }
--- signature
-void (struct flags * f, unsigned int mode)
--- references
-
--- ir
-fn flags_set_mode @ 0x10010440 (size 68)
-  blk0 @ 0x10010440:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store32(r4, (sp + #0xffffffffffffffec))
-    v3 = load8((sp + #0xffffffffffffffec))
-    v4 = load64((sp + #0xfffffffffffffff0))
-    v6 = load8(v4)
-    v8 = ((((v6 << #0x20) | v6) & #0xfffffffffffffff1) | ((v3 << #0x1) & #0xe))
-    store8(v8, v4)
-    ret #0x0
--- card
-{"accesses":["mode +0x0:uint8_t"],"addr":"0x10010440","approxTokens":180,"blocks":1,"hardReasons":[],"name":"flags_set_mode","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}

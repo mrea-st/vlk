@@ -41,16 +41,6 @@ static inline uint64_t vlk_sum_lanes32(uint64_t a, uint64_t b) {
 int32_t sum3(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a1 + a0 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn sum3 @ 0x0 (size 12)
-  blk0 @ 0x0:
-    ret (((w1 + w0) + w2) & #0xffffffff)
--- card
-{"addr":"0x0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0xc helper
 -- decompile
@@ -65,24 +55,6 @@ int32_t helper(int32_t a0) {
     uint32_t v8 = v2 >> 1;
     return (v3 >> 1) * 0x55555556 + a0 + (v8 + (v8 << 1)) - 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn helper @ 0xc (size 68)
-  blk0 @ 0xc:
-    v1 = (((x0 & #0xffffffff) - #0x1) & #0xffffffff)
-    brif lt (x0 & #0xffffffff), #0x1 -> 0x48
-  blk1 @ 0x14:
-    v2 = ((v1 & #0xffffffff) * (((x0 & #0xffffffff) - #0x2) & #0xffffffff))
-    v3 = (v2 * (((x0 & #0xffffffff) - #0x3) & #0xffffffff))
-    v2 = (v2 >> #0x1)
-    ret ((((((((v3 >> #0x1) & #0xffffffff) * #0x55555556) + (x0 & #0xffffffff)) & #0xffffffff) + (((v2 & #0xffffffff) + ((v2 & #0xffffffff) << #0x1)) & #0xffffffff)) - #0x1) & #0xffffffff)
-  blk2 @ 0x48:
-    ret #0x0
--- card
-{"addr":"0xc","approxTokens":186,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x50 pair_sum
 -- decompile
@@ -90,16 +62,6 @@ fn helper @ 0xc (size 68)
 int32_t pair_sum(struct S1 *a0) {
     return a0->f_4 + a0->f_0;
 }
--- signature
-int32_t (struct S1 * a0)
--- references
-
--- ir
-fn pair_sum @ 0x50 (size 12)
-  blk0 @ 0x50:
-    ret ((load32((x0 + #0x4)) + load32(x0)) & #0xffffffff)
--- card
-{"accesses":["a0 +0x0:uint32_t, +0x4:uint32_t"],"addr":"0x50","approxTokens":114,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"}],"minimumSize":8,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; };"],"unsupported":0}
 
 == 0x5c sum_arr
 -- decompile
@@ -147,56 +109,3 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
     } while (v16 != 0);
     return v3;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn sum_arr @ 0x5c (size 140)
-  blk0 @ 0x5c:
-    brif lt w1, #0x1 -> 0x7c
-  blk1 @ 0x64:
-    v1 = w1
-    brif cs w1, #0x8 -> 0x88
-  blk2 @ 0x70:
-    v2 = #0x0
-    v3 = #0x0
-    br 0xc8
-  blk3 @ 0x7c:
-    ret #0x0
-  blk4 @ 0x88:
-    v4 = #0x0
-    v5 = #0x0
-    v6 = #0x0
-    v7 = #0x0
-    v8 = (x0 + #0x10)
-    v2 = (v1 & #0x7ffffff8)
-    v9 = v2
-  blk5 @ 0x9c:
-    v10 = load64((v8 + #0xfffffffffffffff0))
-    v11 = load64((v8 + #0xfffffffffffffff8))
-    v12 = load64(v8)
-    v13 = load64((v8 + #0x8))
-    v9 = (v9 - #0x8)
-    v8 = (v8 + #0x20)
-    v4 = add_lanes32(v10, v4)
-    v5 = add_lanes32(v11, v5)
-    v6 = add_lanes32(v12, v6)
-    v7 = add_lanes32(v13, v7)
-    brif ne v9, #0x0 -> 0x9c
-  blk6 @ 0xb4:
-    v3 = (sum_lanes32(add_lanes32(v6, v4), add_lanes32(v7, v5)) & #0xffffffff)
-    brif eq v2, v1 -> 0xe0
-  blk7 @ 0xc8:
-    v15 = (x0 + (v2 << #0x2))
-    v16 = (v1 - v2)
-  blk8 @ 0xd0:
-    v2 = load32(v15)
-    v15 = (v15 + #0x4)
-    v16 = (v16 - #0x1)
-    v3 = (((v2 & #0xffffffff) + (v3 & #0xffffffff)) & #0xffffffff)
-    brif ne v16, #0x0 -> 0xd0
-  blk9 @ 0xe0:
-    ret (v3 & #0xffffffff)
--- card
-{"addr":"0x5c","approxTokens":162,"blocks":10,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}

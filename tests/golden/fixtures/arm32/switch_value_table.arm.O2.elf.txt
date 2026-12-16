@@ -24,28 +24,3 @@ int dispatch(int x) {
     }
     return result;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn dispatch @ 0x200ec (size 32)
-  blk0 @ 0x200ec:
-    v2 = #0x0
-    v1 = (r0 - #0xa)
-    v4 = #0x4
-    brif hi v1, #0x4 -> 0x200fc
-  blk1 @ 0x200f9:
-    v2 = #0xfffeffe0
-  blk2 @ 0x200fc:
-    brif hi v1, v4 -> 0x20100
-  blk3 @ 0x200fd:
-    v2 = ((#0x20104 + v2) & #0xffffffff)
-  blk4 @ 0x20100:
-    brif hi v1, v4 -> 0x20104
-  blk5 @ 0x20101:
-    v2 = load8((v2 + v1))
-  blk6 @ 0x20104:
-    ret v2
--- card
-{"addr":"0x200ec","approxTokens":138,"blocks":7,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

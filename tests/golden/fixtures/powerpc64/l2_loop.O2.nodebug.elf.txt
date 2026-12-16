@@ -63,64 +63,8 @@ int64_t sum_while(int32_t a0) {
     } while (i_2 != 0);
     return v3;
 }
--- signature
-int64_t (int32_t a0)
 -- references
 0x10030560 .bss
--- ir
-fn sum_while @ 0x10010240 (size 240)
-  blk0 @ 0x10010240:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010318
-  blk1 @ 0x10010250:
-    v1 = (r3 & #0x7)
-    v2 = #0x0
-    v3 = #0x0
-    brif ne select cc r3, #0x8 ? #0x1, #0x0, #0x0 -> 0x100102ec
-  blk2 @ 0x10010264:
-    v7 = (((((r3 & #0x7ffffff8) + #0xfffffffffffffff8) & #0xffffffff) >> #0x3) + #0x1)
-  blk3 @ 0x10010280:
-    v3 = (v2 + v3)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v3 = (v3 + #0x1)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v3 = (v3 + #0x2)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v3 = (v3 + #0x3)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v3 = (v3 + #0x4)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v3 = (v3 + #0x5)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v3 = (v3 + #0x6)
-    store32(v3, #0x10030560)
-    v3 = (v2 + v3)
-    v2 = (v2 + #0x8)
-    v3 = (v3 + #0x7)
-    store32(v3, #0x10030560)
-    v7 = (v7 - #0x1)
-    brif ne v7, #0x0 -> 0x10010280
-  blk4 @ 0x100102e4:
-    brif ne select eq v1, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010310
-  blk5 @ 0x100102ec:
-    v7 = (((v1 + #0xffffffffffffffff) & #0xffffffff) + #0x1)
-  blk6 @ 0x10010300:
-    v3 = (v2 + v3)
-    v2 = (v2 + #0x1)
-    store32(v3, #0x10030560)
-    v7 = (v7 - #0x1)
-    brif ne v7, #0x0 -> 0x10010300
-  blk7 @ 0x10010310:
-    ret sext32(v3)
-  blk8 @ 0x10010318:
-    ret #0x0
--- card
-{"addr":"0x10010240","approxTokens":240,"blocks":9,"hardReasons":[],"name":"sum_while","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":240,"unsupported":0}
 
 == 0x10010330 count_down
 -- decompile
@@ -159,50 +103,8 @@ int64_t count_down(int64_t a0) {
     } while (i != 0);
     return v3;
 }
--- signature
-int64_t (int64_t a0)
 -- references
 0x10030560 .bss
--- ir
-fn count_down @ 0x10010330 (size 220)
-  blk0 @ 0x10010330:
-    v1 = r3
-    v2 = #0x0
-    v3 = select ne select gt sext32(v1), #0x1 ? #0x1, #0x0, #0x0 ? v1, #0x1
-    v4 = (v3 & #0x7)
-    brif ne select lt sext32(v1), #0x8 ? #0x1, #0x0, #0x0 -> 0x100103cc
-  blk1 @ 0x10010358:
-    v5 = (((((v3 & #0x7ffffff8) + #0xfffffffffffffff8) & #0xffffffff) >> #0x3) + #0x1)
-    v1 = #0x4
-  blk2 @ 0x10010380:
-    store32((v1 + #0xfffffffffffffffd), #0x10030560)
-    store32((v1 + #0xfffffffffffffffe), #0x10030560)
-    store32((v1 + #0xffffffffffffffff), #0x10030560)
-    store32(v1, #0x10030560)
-    store32((v1 + #0x1), #0x10030560)
-    store32((v1 + #0x2), #0x10030560)
-    store32((v1 + #0x3), #0x10030560)
-    v2 = (v1 + #0x4)
-    v1 = (v1 + #0x8)
-    store32(v2, #0x10030560)
-    v5 = (v5 - #0x1)
-    brif ne v5, #0x0 -> 0x10010380
-  blk3 @ 0x100103c4:
-    brif eq select eq v4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100103cc
-  blk4 @ 0x100103c9:
-    ret v3
-  blk5 @ 0x100103cc:
-    v1 = (v2 + #0x1)
-    v5 = (((v4 + #0xffffffffffffffff) & #0xffffffff) + #0x1)
-  blk6 @ 0x100103f0:
-    store32(v1, #0x10030560)
-    v1 = (v1 + #0x1)
-    v5 = (v5 - #0x1)
-    brif ne v5, #0x0 -> 0x100103f0
-  blk7 @ 0x100103fc:
-    ret v3
--- card
-{"addr":"0x10010330","approxTokens":240,"blocks":8,"hardReasons":[],"name":"count_down","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":220,"unsupported":0}
 
 == 0x10010410 sum_skip_odd
 -- decompile
@@ -248,58 +150,8 @@ int64_t sum_skip_odd(int32_t a0) {
     } while (i_2 != 0);
     return v4;
 }
--- signature
-int64_t (int32_t a0)
 -- references
 0x10030560 .bss
--- ir
-fn sum_skip_odd @ 0x10010410 (size 236)
-  blk0 @ 0x10010410:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x100104e4
-  blk1 @ 0x10010420:
-    v2 = (r3 & #0x7)
-    v3 = #0x0
-    v4 = #0x0
-    brif ne select cc r3, #0x8 ? #0x1, #0x0, #0x0 -> 0x10010490
-  blk2 @ 0x10010434:
-    v8 = (((((r3 & #0x7ffffff8) + #0xfffffffffffffff8) & #0xffffffff) >> #0x3) + #0x1)
-  blk3 @ 0x10010450:
-    v4 = (v3 + v4)
-    v4 = (v4 + #0x1)
-    store32(v4, #0x10030560)
-    v4 = (v3 + v4)
-    v4 = (v4 + #0x3)
-    store32(v4, #0x10030560)
-    v4 = (v3 + v4)
-    v4 = (v4 + #0x5)
-    store32(v4, #0x10030560)
-    v4 = (v3 + v4)
-    v3 = (v3 + #0x8)
-    v4 = (v4 + #0x7)
-    store32(v4, #0x10030560)
-    v8 = (v8 - #0x1)
-    brif ne v8, #0x0 -> 0x10010450
-  blk4 @ 0x10010488:
-    brif ne select eq v2, #0x0 ? #0x1, #0x0, #0x0 -> 0x100104dc
-  blk5 @ 0x10010490:
-    v8 = (((v2 + #0xffffffffffffffff) & #0xffffffff) + #0x1)
-    br 0x100104c8
-  blk6 @ 0x100104c0:
-    v3 = (v3 + #0x1)
-    v8 = (v8 - #0x1)
-    brif eq v8, #0x0 -> 0x100104dc
-  blk7 @ 0x100104c8:
-    brif eq select gt (v3 & #0x1), #0x0 ? #0x1, #0x0, #0x0 -> 0x100104c0
-  blk8 @ 0x100104d0:
-    v4 = (v4 + v3)
-    store32(v4, #0x10030560)
-    br 0x100104c0
-  blk9 @ 0x100104dc:
-    ret sext32(v4)
-  blk10 @ 0x100104e4:
-    ret #0x0
--- card
-{"addr":"0x10010410","approxTokens":240,"blocks":11,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":236,"unsupported":0}
 
 == 0x10010500 find_first
 -- decompile
@@ -323,29 +175,3 @@ int64_t find_first(uint32_t *a0, int32_t a1, int32_t a2) {
     }
     return v4;
 }
--- signature
-int64_t (uint32_t * a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn find_first @ 0x10010500 (size 84)
-  blk0 @ 0x10010500:
-    brif eq select gt sext32(r4), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010534
-  blk1 @ 0x1001050c:
-    v3 = (r3 + #0xfffffffffffffffc)
-    v4 = #0x0
-    v5 = (r4 & #0xffffffff)
-  blk2 @ 0x10010520:
-    v6 = load32((v3 + #0x4))
-    v3 = (v3 + #0x4)
-    brif ne select eq v6, r5 ? #0x1, #0x0, #0x0 -> 0x1001053c
-  blk3 @ 0x1001052c:
-    v4 = (v4 + #0x1)
-    v5 = (v5 - #0x1)
-    brif ne v5, #0x0 -> 0x10010520
-  blk4 @ 0x10010534:
-    ret #0xffffffffffffffff
-  blk5 @ 0x1001053c:
-    ret sext32(v4)
--- card
-{"addr":"0x10010500","approxTokens":186,"blocks":6,"hardReasons":[],"name":"find_first","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

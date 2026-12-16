@@ -11,16 +11,6 @@
 int alt_sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn alt_sum3 @ 0x11114 (size 6)
-  blk0 @ 0x11114:
-    ret (((a0 + a1) + a2) & #0xffffffff)
--- card
-{"addr":"0x11114","approxTokens":114,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x1111a alt_helper
 -- decompile
@@ -34,20 +24,3 @@ int alt_helper(int x) {
     uint32_t v3 = v1 * v2;
     return x + (((uint64_t)v1 * v2 >> 32 << 31 | v3 >> 1) + (v3 & 0xfffffffe)) + (v3 * ((uint32_t)x - 3) >> 1) * 0x55555556 - 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn alt_helper @ 0x1111a (size 66)
-  blk0 @ 0x1111a:
-    brif ge #0x0, a0 -> 0x11158
-  blk1 @ 0x1111e:
-    v1 = (a0 - #0x1)
-    v2 = ((a0 - #0x2) & #0xffffffff)
-    v3 = (v1 * v2)
-    ret (((((a0 + ((((((v1 * v2) >> #0x20) << #0x1f) & #0xffffffff) | (v3 >> #0x1)) + (v3 & #0xfffffffe))) & #0xffffffff) + (((((v3 * (a0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556) & #0xffffffff)) - #0x1) & #0xffffffff)
-  blk2 @ 0x11158:
-    ret #0x0
--- card
-{"addr":"0x1111a","approxTokens":216,"blocks":3,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":66,"unsupported":0}

@@ -61,57 +61,6 @@ double average(double *values, int n) {
     local_7 = 0;
     return ((union { uint64_t bits; double value; }){ .bits = local_7 | (uint64_t)local_6 << 32 }).value;
 }
--- signature
-double (double * values, int n)
--- references
-
--- ir
-fn average @ 0x20104 (size 122)
-  blk0 @ 0x20104:
-    store32(r0, (sp + #0xfffffffffffffff4))
-    store32(r1, (sp + #0xfffffffffffffff0))
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-    br 0x20116
-  blk1 @ 0x20116:
-    brif lt load32((sp + #0xffffffffffffffe4)), load32((sp + #0xfffffffffffffff0)) -> 0x2011e
-  blk2 @ 0x2011d:
-    br 0x20144
-  blk3 @ 0x2011e:
-    br 0x20120
-  blk4 @ 0x20120:
-    v2 = load32((sp + #0xfffffffffffffff4))
-    v3 = load32((sp + #0xffffffffffffffe4))
-    v9:r0, v10:r1 = call 0x20136(load32((sp + #0xffffffffffffffe8)), load32((sp + #0xffffffffffffffec)), load32(((v2 + (v3 << #0x3)) & #0xffffffff)), load32((((v2 + (v3 << #0x3)) + #0x4) & #0xffffffff)))
-    store32(v10, (sp + #0xffffffffffffffec))
-    store32(v9, (sp + #0xffffffffffffffe8))
-    br 0x2013c
-  blk5 @ 0x2013c:
-    store32((load32((sp + #0xffffffffffffffe4)) + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x20116
-  blk6 @ 0x20144:
-    brif ge load32((sp + #0xfffffffffffffff0)), #0x1 -> 0x2014a
-  blk7 @ 0x20149:
-    br 0x2016c
-  blk8 @ 0x2014a:
-    br 0x2014c
-  blk9 @ 0x2014c:
-    store32(load32((sp + #0xffffffffffffffe8)), (sp + #0xffffffffffffffd4))
-    store32(load32((sp + #0xffffffffffffffec)), (sp + #0xffffffffffffffd8))
-    v9:r0, v10:r1 = call 0x2015a(load32((sp + #0xfffffffffffffff0)))
-    v9:r0, v10:r1 = call 0x20166(load32((sp + #0xffffffffffffffd4)), load32((sp + #0xffffffffffffffd8)), v9, v10)
-    store32(v9, (sp + #0xffffffffffffffdc))
-    store32(v10, (sp + #0xffffffffffffffe0))
-    br 0x20176
-  blk10 @ 0x2016c:
-    store32(#0x0, (sp + #0xffffffffffffffdc))
-    store32(#0x0, (sp + #0xffffffffffffffe0))
-    br 0x20176
-  blk11 @ 0x20176:
-    ret (load32((sp + #0xffffffffffffffe0)) | (load32((sp + #0xffffffffffffffdc)) << #0x20))
--- card
-{"addr":"0x20104","approxTokens":240,"blocks":12,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":122,"unsupported":0}
 
 == 0x20180 lerp
 -- decompile
@@ -127,21 +76,6 @@ float lerp(float a, float b, float t) {
     float v9 = ((union { uint32_t bits; float value; }){ .bits = (uint32_t)(sub_201a0((uint32_t)v8, *(uint32_t *)&local_1)) }).value;
     return v9;
 }
--- signature
-float (float a, float b, float t)
--- references
-
--- ir
-fn lerp @ 0x20180 (size 36)
-  blk0 @ 0x20180:
-    store32(r2, (sp + #0xffffffffffffffec))
-    store32(r0, (sp + #0xffffffffffffffe8))
-    v3:r0, r1 = call 0x20194(r1)
-    v3:r0, r1 = call 0x2019a(v3, load32((sp + #0xffffffffffffffec)))
-    v3:r0, r1 = call 0x201a0(v3, load32((sp + #0xffffffffffffffe8)))
-    ret v3
--- card
-{"addr":"0x20180","approxTokens":186,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x201a4 truncate_to_int
 -- decompile
@@ -154,19 +88,6 @@ int truncate_to_int(double x) {
     v1 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
     return sub_201b4((uint32_t)v1, v2);
 }
--- signature
-int (double x)
--- references
-
--- ir
-fn truncate_to_int @ 0x201a4 (size 20)
-  blk0 @ 0x201a4:
-    r1 = (t193 & #0xffffffff)
-    r0 = (t193 >> #0x20)
-    v3:r0, r1 = call 0x201b4(r0, r1)
-    ret v3
--- card
-{"addr":"0x201a4","approxTokens":150,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x201b8 widen
 -- decompile
@@ -180,18 +101,6 @@ double widen(float x) {
     int32_t v11 = (uint32_t)(v4); /* also returned by the call */
     return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v11 | (uint64_t)v10 << 32 }).value;
 }
--- signature
-double (float x)
--- references
-
--- ir
-fn widen @ 0x201b8 (size 28)
-  blk0 @ 0x201b8:
-    v2:r0, v3:r1 = call 0x201c4(r0)
-    v2:r0, v3:r1 = call 0x201d0(v2, v3)
-    ret (v3 | (v2 << #0x20))
--- card
-{"addr":"0x201b8","approxTokens":168,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x201d4 compare_doubles
 -- decompile
@@ -219,33 +128,3 @@ int compare_doubles(double a, double b) {
     }
     return -1;
 }
--- signature
-int (double a, double b)
--- references
-
--- ir
-fn compare_doubles @ 0x201d4 (size 64)
-  blk0 @ 0x201d4:
-    r1 = (t193 & #0xffffffff)
-    r0 = (t193 >> #0x20)
-    r3 = (t195 & #0xffffffff)
-    r2 = (t195 >> #0x20)
-    store32(r1, (sp + #0xfffffffffffffff4))
-    store32(r0, (sp + #0xfffffffffffffff0))
-    store32(r3, (sp + #0xffffffffffffffec))
-    store32(r2, (sp + #0xffffffffffffffe8))
-    v5:r0, r1 = call 0x201ec(r0, r1, r2, r3)
-    brif eq v5, #0x0 -> 0x201f8
-  blk1 @ 0x201ee:
-    br 0x201f0
-  blk2 @ 0x201f0:
-    store32(#0xffffffff, (sp + #0xffffffffffffffe4))
-    br 0x2020e
-  blk3 @ 0x201f8:
-    v5:r0, r1 = call 0x20204(load32((sp + #0xfffffffffffffff0)), load32((sp + #0xfffffffffffffff4)), load32((sp + #0xffffffffffffffe8)), load32((sp + #0xffffffffffffffec)))
-    store32(select ne v5, #0x0 ? #0x1, v5, (sp + #0xffffffffffffffe4))
-    br 0x2020e
-  blk4 @ 0x2020e:
-    ret load32((sp + #0xffffffffffffffe4))
--- card
-{"addr":"0x201d4","approxTokens":240,"blocks":5,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}

@@ -29,16 +29,6 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
         return result;
     }
 }
--- signature
-int64_t (uint64_t a0, int64_t a1, uint64_t a2)
--- references
-
--- ir
-fn abi_pair_adjust @ 0x210214 (size 12)
-  blk0 @ 0x210214:
-    ret results((x0 + x2), (x1 ^ x2))
--- card
-{"addr":"0x210214","approxTokens":114,"blocks":1,"hardReasons":[],"name":"abi_pair_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x210220 abi_mixed_adjust
 -- decompile
@@ -58,16 +48,6 @@ struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long del
         return result;
     }
 }
--- signature
-int64_t (int64_t a0, int64_t a1, int64_t a2, double a3)
--- references
-
--- ir
-fn abi_mixed_adjust @ 0x210220 (size 20)
-  blk0 @ 0x210220:
-    ret results(fadd.d(x0, d0), (x1 ^ x2))
--- card
-{"addr":"0x210220","approxTokens":126,"blocks":1,"hardReasons":[],"name":"abi_mixed_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210234 abi_hfa1_adjust
 -- decompile
@@ -85,16 +65,6 @@ struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
         return result;
     }
 }
--- signature
-int64_t (double a0, double a1)
--- references
-
--- ir
-fn abi_hfa1_adjust @ 0x210234 (size 8)
-  blk0 @ 0x210234:
-    ret results(fadd.d(d0, d1))
--- card
-{"addr":"0x210234","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa1_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x21023c abi_hfa2_adjust
 -- decompile
@@ -115,16 +85,6 @@ struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
         return result;
     }
 }
--- signature
-int64_t (double a0, double a1, double a2)
--- references
-
--- ir
-fn abi_hfa2_adjust @ 0x21023c (size 8)
-  blk0 @ 0x21023c:
-    ret results(d0, fadd.d(d1, d2))
--- card
-{"addr":"0x21023c","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa2_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x210244 abi_hfa3_adjust
 -- decompile
@@ -148,16 +108,6 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
         return result;
     }
 }
--- signature
-int64_t (double a0, float a1, double a2, double a3)
--- references
-
--- ir
-fn abi_hfa3_adjust @ 0x210244 (size 8)
-  blk0 @ 0x210244:
-    ret results(d0, d1, fadd.d(d2, d3))
--- card
-{"addr":"0x210244","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa3_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x21024c abi_hfa4_adjust
 -- decompile
@@ -184,16 +134,6 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
         return result;
     }
 }
--- signature
-int64_t (double a0, float a1, float a2, double a3, double a4)
--- references
-
--- ir
-fn abi_hfa4_adjust @ 0x21024c (size 8)
-  blk0 @ 0x21024c:
-    ret results(d0, d1, d2, fadd.d(d3, d4))
--- card
-{"addr":"0x21024c","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa4_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x210254 abi_exhaust_five
 -- decompile
@@ -202,16 +142,6 @@ struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned l
 unsigned long long abi_exhaust_five(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, struct abi_pair value, unsigned long long tail) {
     return tail * 19 + (value.low * 13 + (e * 11 + (b * 3 + a + c * 5 - d + (d << 3))) + value.high * 17);
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn abi_exhaust_five @ 0x210254 (size 60)
-  blk0 @ 0x210254:
-    ret results(((x7 * #0x13) + (((x5 * #0xd) + ((x4 * #0xb) + (((((x1 * #0x3) + x0) + (x2 * #0x5)) - x3) + (x3 << #0x3)))) + (x6 * #0x11))))
--- card
-{"addr":"0x210254","approxTokens":186,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x210290 abi_exhaust_seven
 -- decompile
@@ -220,16 +150,6 @@ struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned l
 unsigned long long abi_exhaust_seven(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f, unsigned long long g, struct abi_pair value, unsigned long long tail) {
     return tail * 29 + (value.high * 23 + (value.low * 19 + (f * 13 + (e * 11 + (b * 3 + a + c * 5 - d + (d << 3))) + g * 17)));
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
--- references
-
--- ir
-fn abi_exhaust_seven @ 0x210290 (size 84)
-  blk0 @ 0x210290:
-    ret results(((load64((sp + #0x10)) * #0x1d) + ((load64((sp + #0x8)) * #0x17) + ((load64(sp) * #0x13) + (((x5 * #0xd) + ((x4 * #0xb) + (((((x1 * #0x3) + x0) + (x2 * #0x5)) - x3) + (x3 << #0x3)))) + (x6 * #0x11))))))
--- card
-{"addr":"0x210290","approxTokens":222,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x2102e4 abi_indirect_make
 -- decompile
@@ -248,19 +168,6 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
     result.third = value.low - value.high;
     return result;
 }
--- signature
-void (uint64_t a0, uint64_t a1, uint64_t a2, struct S1 * a3)
--- references
-
--- ir
-fn abi_indirect_make @ 0x2102e4 (size 24)
-  blk0 @ 0x2102e4:
-    store64((x0 + x2), x8)
-    store64((x1 ^ x2), (x8 + #0x8))
-    store64((x0 - x1), (x8 + #0x10))
-    ret #0x0
--- card
-{"addr":"0x2102e4","approxTokens":132,"blocks":1,"hardReasons":[],"name":"abi_indirect_make","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };"],"unsupported":0}
 
 == 0x2102fc abi_exhaust_five_aligned
 -- decompile
@@ -272,16 +179,6 @@ struct abi_pair_aligned {
 unsigned long long abi_exhaust_five_aligned(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, struct abi_pair_aligned value, unsigned long long tail) {
     return tail * 19 + (value.low * 13 + (e * 11 + (b * 3 + a + c * 5 - d + (d << 3))) + value.high * 17);
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn abi_exhaust_five_aligned @ 0x2102fc (size 60)
-  blk0 @ 0x2102fc:
-    ret results(((x7 * #0x13) + (((x5 * #0xd) + ((x4 * #0xb) + (((((x1 * #0x3) + x0) + (x2 * #0x5)) - x3) + (x3 << #0x3)))) + (x6 * #0x11))))
--- card
-{"addr":"0x2102fc","approxTokens":186,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five_aligned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x210338 abi_exhaust_seven_aligned
 -- decompile
@@ -293,13 +190,3 @@ struct abi_pair_aligned {
 unsigned long long abi_exhaust_seven_aligned(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f, unsigned long long g, struct abi_pair_aligned value, unsigned long long tail) {
     return tail * 29 + (value.high * 23 + (value.low * 19 + (f * 13 + (e * 11 + (b * 3 + a + c * 5 - d + (d << 3))) + g * 17)));
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
--- references
-
--- ir
-fn abi_exhaust_seven_aligned @ 0x210338 (size 84)
-  blk0 @ 0x210338:
-    ret results(((load64((sp + #0x10)) * #0x1d) + ((load64((sp + #0x8)) * #0x17) + ((load64(sp) * #0x13) + (((x5 * #0xd) + ((x4 * #0xb) + (((((x1 * #0x3) + x0) + (x2 * #0x5)) - x3) + (x3 << #0x3)))) + (x6 * #0x11))))))
--- card
-{"addr":"0x210338","approxTokens":222,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven_aligned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

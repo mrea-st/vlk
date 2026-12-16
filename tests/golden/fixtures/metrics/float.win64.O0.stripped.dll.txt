@@ -34,33 +34,6 @@ double sub_180001000(double *a0, int32_t a1) {
     }
     return local_0 / a1;
 }
--- signature
-double (double * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x180001000 (size 130)
-  blk0 @ 0x180001000:
-    store64(#0x0, (rsp + #0xffffffffffffffe8))
-    store32(#0x0, (rsp + #0xffffffffffffffe4))
-  blk1 @ 0x18000101e:
-    brif ge load32((rsp + #0xffffffffffffffe4)), edx -> 0x180001050
-  blk2 @ 0x180001028:
-    store64(fadd.d(load64((rcx + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x8))), load64((rsp + #0xffffffffffffffe8))), (rsp + #0xffffffffffffffe8))
-    store32((load32((rsp + #0xffffffffffffffe4)) + #0x1), (rsp + #0xffffffffffffffe4))
-    br 0x18000101e
-  blk3 @ 0x180001050:
-    brif le edx, #0x0 -> 0x18000106e
-  blk4 @ 0x180001057:
-    store64(fdiv.d(load64((rsp + #0xffffffffffffffe8)), s32tof.d(edx)), (rsp + #0xffffffffffffffd8))
-    br 0x180001078
-  blk5 @ 0x18000106e:
-    store64(#0x0, (rsp + #0xffffffffffffffd8))
-    br 0x180001078
-  blk6 @ 0x180001078:
-    ret load64((rsp + #0xffffffffffffffd8))
--- card
-{"addr":"0x180001000","approxTokens":204,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":130,"unsupported":0}
 
 == 0x180001090 -
 -- decompile
@@ -68,16 +41,6 @@ fn <unnamed> @ 0x180001000 (size 130)
 float sub_180001090(float a0, float a1, float a2) {
     return (a1 - a0) * a2 + a0;
 }
--- signature
-float (float a0, float a1, float a2)
--- references
-
--- ir
-fn <unnamed> @ 0x180001090 (size 59)
-  blk0 @ 0x180001090:
-    ret fadd.s((fmul.s(fsub.s((xmm1 & #0xffffffff), (xmm0 & #0xffffffff)), (xmm2 & #0xffffffff)) & #0xffffffff), (xmm0 & #0xffffffff))
--- card
-{"addr":"0x180001090","approxTokens":168,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":59,"unsupported":0}
 
 == 0x1800010d0 -
 -- decompile
@@ -85,16 +48,6 @@ fn <unnamed> @ 0x180001090 (size 59)
 int32_t sub_1800010d0(double a0) {
     return vlk_int32_from_double_or_min(a0);
 }
--- signature
-int32_t (double a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800010d0 (size 13)
-  blk0 @ 0x1800010d0:
-    ret (f.dtos32(xmm0) & #0xffffffff)
--- card
-{"addr":"0x1800010d0","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":13,"unsupported":0}
 
 == 0x1800010e0 -
 -- decompile
@@ -102,16 +55,6 @@ fn <unnamed> @ 0x1800010d0 (size 13)
 double sub_1800010e0(float a0) {
     return a0 * 2.0;
 }
--- signature
-double (float a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800010e0 (size 31)
-  blk0 @ 0x1800010e0:
-    ret fmul.d(f.stof.d((xmm0 & #0xffffffff)), #0x4000000000000000)
--- card
-{"addr":"0x1800010e0","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":31,"unsupported":0}
 
 == 0x180001100 -
 -- decompile
@@ -122,20 +65,3 @@ int32_t sub_180001100(double a0, double a1) {
     }
     return -1;
 }
--- signature
-int32_t (double a0, double a1)
--- references
-
--- ir
-fn <unnamed> @ 0x180001100 (size 84)
-  blk0 @ 0x180001100:
-    brif eq flt.d(xmm0, xmm1), #0x0 -> 0x18000112d
-  blk1 @ 0x180001122:
-    v2 = #0xffffffff
-    br 0x18000114b
-  blk2 @ 0x18000112d:
-    v2 = select ne flt.d(xmm1, xmm0), #0x0 ? #0x1, #0x0
-  blk3 @ 0x18000114b:
-    ret v2
--- card
-{"addr":"0x180001100","approxTokens":156,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

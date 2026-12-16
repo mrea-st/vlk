@@ -24,16 +24,6 @@ uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 int32_t sub_201240(struct S1 *a0) {
     return (a0->f_8 - a0->f_0) * (a0->f_c - a0->f_4);
 }
--- signature
-int32_t (struct S1 * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201240 (size 40)
-  blk0 @ 0x201240:
-    ret (((load32((rdi + #0x8)) - load32(rdi)) * (load32((rdi + #0xc)) - load32((rdi + #0x4)))) & #0xffffffff)
--- card
-{"addr":"0x201240","approxTokens":180,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };"],"unsupported":0}
 
 == 0x201270 -
 -- decompile
@@ -48,27 +38,6 @@ int64_t sub_201270(struct S2 *a0, int32_t a1) {
     }
     return result;
 }
--- signature
-int64_t (struct S1 * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201270 (size 109)
-  blk0 @ 0x201270:
-    store64(rdi, (rsp + #0xfffffffffffffff0))
-    store32(esi, (rsp + #0xffffffffffffffec))
-    store64(#0x0, (rsp + #0xffffffffffffffe0))
-    store32(#0x0, (rsp + #0xffffffffffffffdc))
-  blk1 @ 0x20128a:
-    brif ge load32((rsp + #0xffffffffffffffdc)), load32((rsp + #0xffffffffffffffec)) -> 0x2012d7
-  blk2 @ 0x201296:
-    store64(((load64(((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffdc))) * #0x18)) + #0x8)) * sext16(load16(((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffdc))) * #0x18)) + #0x10)))) + load64((rsp + #0xffffffffffffffe0))), (rsp + #0xffffffffffffffe0))
-    store32((load32((rsp + #0xffffffffffffffdc)) + #0x1), (rsp + #0xffffffffffffffdc))
-    br 0x20128a
-  blk3 @ 0x2012d7:
-    ret load64((rsp + #0xffffffffffffffe0))
--- card
-{"addr":"0x201270","approxTokens":240,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":109,"structureLayouts":[{"elementSize":24,"fields":[{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":2,"type":"int16_t"}],"minimumSize":18,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };"],"unsupported":0}
 
 == 0x2012e0 -
 -- decompile
@@ -84,20 +53,6 @@ int64_t sub_2012e0(int64_t a0, int64_t a1) {
     *(uint32_t *)((uint8_t *)&local_2 + 0x4) = *(uint32_t *)((uint8_t *)&local_0 + 0x4) + *(uint32_t *)((uint8_t *)&local_1 + 0x4);
     return local_2;
 }
--- signature
-int64_t (int64_t a0, int64_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2012e0 (size 36)
-  blk0 @ 0x2012e0:
-    store64(rdi, (rsp + #0xffffffffffffffe8))
-    store64(rsi, (rsp + #0xffffffffffffffe0))
-    store32((load32((rsp + #0xffffffffffffffe8)) + load32((rsp + #0xffffffffffffffe0))), (rsp + #0xfffffffffffffff0))
-    store32((load32((rsp + #0xffffffffffffffec)) + load32((rsp + #0xffffffffffffffe4))), (rsp + #0xfffffffffffffff4))
-    ret load64((rsp + #0xfffffffffffffff0))
--- card
-{"addr":"0x2012e0","approxTokens":174,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x201310 -
 -- decompile
@@ -109,20 +64,6 @@ struct S3 *sub_201310(struct S3 *result, uint64_t a1) {
     result->f_18 = a1 * 3;
     return result;
 }
--- signature
-struct S1 * (struct S1 * result, uint64_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201310 (size 52)
-  blk0 @ 0x201310:
-    store64(rsi, rdi)
-    store64((rsi + #0x1), (rdi + #0x8))
-    store64((rsi << #0x1), (rdi + #0x10))
-    store64((rsi * #0x3), (rdi + #0x18))
-    ret rdi
--- card
-{"accesses":["result +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t"],"addr":"0x201310","approxTokens":192,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":8,"type":"uint64_t"}],"minimumSize":32,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };"],"unsupported":0}
 
 == 0x201350 -
 -- decompile
@@ -133,17 +74,6 @@ int64_t sub_201350(struct sub_201350_a0 a0) {
     struct S3 *v1 = (struct S3 *)(rsp + 8);
     return v1->f_0 + v1->f_8 + v1->f_10 + v1->f_18;
 }
--- signature
-int64_t ()
--- references
-
--- ir
-fn <unnamed> @ 0x201350 (size 25)
-  blk0 @ 0x201350:
-    v1 = (rsp + #0x8)
-    ret (((load64(v1) + load64((v1 + #0x8))) + load64((v1 + #0x10))) + load64((v1 + #0x18)))
--- card
-{"addr":"0x201350","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"int64_t"},{"offset":"0x8","size":8,"type":"int64_t"},{"offset":"0x10","size":8,"type":"int64_t"},{"offset":"0x18","size":8,"type":"int64_t"}],"minimumSize":32,"name":"sub_201350_a0","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"},{"offset":"0x18","size":8,"type":"uint64_t"}],"minimumSize":32,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct sub_201350_a0 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };","struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };"],"unsupported":0}
 
 == 0x201370 -
 -- decompile
@@ -151,17 +81,6 @@ fn <unnamed> @ 0x201350 (size 25)
 int32_t sub_201370(int32_t a0) {
     return (uint8_t)a0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201370 (size 13)
-  blk0 @ 0x201370:
-    store32(edi, (rsp + #0xfffffffffffffff4))
-    ret (load8((rsp + #0xfffffffffffffff4)) & #0xffffffff)
--- card
-{"addr":"0x201370","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":13,"unsupported":0}
 
 == 0x201380 -
 -- decompile
@@ -172,24 +91,6 @@ int32_t sub_201380(int32_t a0) {
     }
     return (a0 & 0xff) >> 4 & 0xff;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201380 (size 59)
-  blk0 @ 0x201380:
-    store32(edi, (rsp + #0xfffffffffffffff4))
-    brif eq (load8((rsp + #0xfffffffffffffff4)) & #0x1), #0x0 -> 0x2013a9
-  blk1 @ 0x201398:
-    v9 = (((load8((rsp + #0xfffffffffffffff4)) & #0xff) >> #0x4) & #0xff)
-    br 0x2013b6
-  blk2 @ 0x2013a9:
-    v9 = (((load8((rsp + #0xfffffffffffffff4)) & #0xff) >> #0x1) & #0x7)
-  blk3 @ 0x2013b6:
-    ret v9
--- card
-{"addr":"0x201380","approxTokens":174,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":59,"unsupported":0}
 
 == 0x2013c0 -
 -- decompile
@@ -198,15 +99,3 @@ uint8_t *sub_2013c0(uint8_t *a0, int32_t a1) {
     *a0 = *a0 & 0xf1 | (a1 & 0x7) << 1;
     return a0;
 }
--- signature
-uint8_t * (uint8_t * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2013c0 (size 36)
-  blk0 @ 0x2013c0:
-    v2 = rdi
-    store8((((load8(v2) & #0xffffffff) & #0xf1) | ((esi & #0x7) << #0x1)), v2)
-    ret v2
--- card
-{"addr":"0x2013c0","approxTokens":186,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

@@ -15,16 +15,6 @@ uint64_t ns__mul();
 int32_t ns__add(uint32_t a0, uint32_t a1) {
     return a1 + a0;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn ns::add(int, int) @ 0x0 (size 8)
-  blk0 @ 0x0:
-    ret ((w1 + w0) & #0xffffffff)
--- card
-{"addr":"0x0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"ns::add(int, int)","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x8 ns::mul(int, int)
 -- decompile
@@ -32,16 +22,6 @@ fn ns::add(int, int) @ 0x0 (size 8)
 int32_t ns__mul(uint32_t a0, uint32_t a1) {
     return a1 * a0;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn ns::mul(int, int) @ 0x8 (size 8)
-  blk0 @ 0x8:
-    ret ((w1 * w0) & #0xffffffff)
--- card
-{"addr":"0x8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"ns::mul(int, int)","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x10 use(int)
 -- decompile
@@ -50,15 +30,3 @@ int32_t use(int32_t a0) {
     int32_t v4 = ns__add(a0 & 0xffffffff, ((uint32_t)(ns__mul(a0, 2))));
     return v4;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn use(int) @ 0x10 (size 44)
-  blk0 @ 0x10:
-    v2:x0 = call 0x8(x0, #0x2)
-    v2:x0 = call 0x0((x0 & #0xffffffff), (v2 & #0xffffffff))
-    ret v2
--- card
-{"addr":"0x10","approxTokens":162,"blocks":1,"hardReasons":[],"name":"use(int)","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}

@@ -19,17 +19,8 @@ uint64_t imported_value();
 int call_import(int value) {
     return ((uint32_t)(imported_value(value))) + 3;
 }
--- signature
-int (int value)
 -- references
 0x1800020a0 .rdata
--- ir
-fn call_import @ 0x180001000 (size 18)
-  blk0 @ 0x180001000:
-    v1:rax, xmm0 = call *load64(#0x1800020a0)(rcx)
-    ret (((v1 & #0xffffffff) + #0x3) & #0xffffffff)
--- card
-{"addr":"0x180001000","approxTokens":126,"blocks":1,"hardReasons":[],"name":"call_import","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x180001020 large_frame
 -- decompile
@@ -40,18 +31,6 @@ int large_frame(int index) {
     *(uint8_t *)((uintptr_t)(local_0) + (index & 0x1fff)) = index;
     return (int8_t)index;
 }
--- signature
-int (int index)
--- references
-
--- ir
-fn large_frame @ 0x180001020 (size 39)
-  blk0 @ 0x180001020:
-    v1 = (rcx & #0xffffffff)
-    store8(v1, ((rsp + #0xffffffffffffe000) + (rcx & #0x1fff)))
-    ret (sext8(v1) & #0xffffffff)
--- card
-{"addr":"0x180001020","approxTokens":156,"blocks":1,"hardReasons":[],"name":"large_frame","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":39,"unsupported":0}
 
 == 0x180001050 saved_xmm
 -- decompile
@@ -64,18 +43,8 @@ double saved_xmm(double value) {
     uint32_t v3 = imported_value(7);
     return v1 + (int32_t)v3;
 }
--- signature
-double (double value)
 -- references
 0x1800020a0 .rdata
--- ir
-fn saved_xmm @ 0x180001050 (size 49)
-  blk0 @ 0x180001050:
-    v1 = xmm0
-    v3:rax, xmm0 = call *load64(#0x1800020a0)(#0x7)
-    ret fadd.d(v1, s32tof.d((v3 & #0xffffffff)))
--- card
-{"addr":"0x180001050","approxTokens":168,"blocks":1,"hardReasons":[],"name":"saved_xmm","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":49,"unsupported":0}
 
 == 0x180001090 make_triple
 -- decompile
@@ -93,20 +62,6 @@ struct triple make_triple(unsigned long long value) {
     result.c = value ^ 0x9;
     return result;
 }
--- signature
-int64_t (struct S1 * a0, uint64_t a1)
--- references
-
--- ir
-fn make_triple @ 0x180001090 (size 23)
-  blk0 @ 0x180001090:
-    v1 = rcx
-    store64(rdx, rcx)
-    store64((rdx + #0x1), (v1 + #0x8))
-    store64((rdx ^ #0x9), (v1 + #0x10))
-    ret v1
--- card
-{"addr":"0x180001090","approxTokens":138,"blocks":1,"hardReasons":[],"name":"make_triple","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":23,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };"],"unsupported":0}
 
 == 0x1800010b0 stack_arguments
 -- decompile
@@ -114,40 +69,11 @@ fn make_triple @ 0x180001090 (size 23)
 unsigned long long stack_arguments(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f) {
     return f * 13 + (e * 11 + (c * 5 + (b * 3 + a) + d * 8 - d));
 }
--- signature
-unsigned long long (unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d)
--- references
-
--- ir
-fn stack_arguments @ 0x1800010b0 (size 54)
-  blk0 @ 0x1800010b0:
-    ret ((load64((rsp + #0x30)) * #0xd) + ((load64((rsp + #0x28)) * #0xb) + ((((r8 * #0x5) + ((rdx * #0x3) + rcx)) + (r9 * #0x8)) - r9)))
--- card
-{"addr":"0x1800010b0","approxTokens":186,"blocks":1,"hardReasons":[],"name":"stack_arguments","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":54,"unsupported":0}
 
 == 0x1800010f0 __chkstk
 -- decompile
--- signature
-void ()
--- references
-
--- ir
-fn __chkstk @ 0x1800010f0 (size 16)
-  blk0 @ 0x1800010f0:
-    ret rax
--- card
-{"addr":"0x1800010f0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"__chkstk","nameSources":["symtab","plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001100 imported_value
 -- decompile
--- signature
-int32_t ()
 -- references
 0x1800020a0 .rdata
--- ir
-fn imported_value @ 0x180001100 (size 6)
-  blk0 @ 0x180001100:
-    v1:rax, xmm0 = call *load64(#0x1800020a0)
-    ret v1
--- card
-{"addr":"0x180001100","approxTokens":102,"blocks":1,"hardReasons":[],"name":"imported_value","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"sizeEstimated":true,"unsupported":0}

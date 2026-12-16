@@ -11,16 +11,6 @@
 int64_t alt_sum3(int32_t a0, int32_t a1, int32_t a2) {
     return (int32_t)((uint32_t)a1 + a0 + a2);
 }
--- signature
-int64_t (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn alt_sum3 @ 0x100101a0 (size 28)
-  blk0 @ 0x100101a0:
-    ret sext32(((r4 + r3) + r5))
--- card
-{"addr":"0x100101a0","approxTokens":120,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x100101c0 alt_helper
 -- decompile
@@ -34,20 +24,3 @@ int64_t alt_helper(int64_t a0) {
     int32_t v12 = v1 >> 1;
     return (int32_t)((int64_t)((uint64_t)a0 + (uint32_t)(int32_t)((uint32_t)v2 >> 1) * 0x55555556) + (v12 + ((uint64_t)v12 << 1 & 0xfffffffe)) - 1);
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn alt_helper @ 0x100101c0 (size 108)
-  blk0 @ 0x100101c0:
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010214
-  blk1 @ 0x100101c8:
-    v1 = (((r3 + #0xffffffffffffffff) & #0xffffffff) * ((r3 + #0xfffffffffffffffe) & #0xffffffff))
-    v2 = (v1 * (r3 + #0xfffffffffffffffd))
-    v1 = (v1 >> #0x1)
-    ret sext32((((r3 + (sext32((v2 >> #0x1)) * sext32(#0x55555556))) + (v1 + ((v1 << #0x1) & #0xfffffffe))) + #0xffffffffffffffff))
-  blk2 @ 0x10010214:
-    ret #0x0
--- card
-{"addr":"0x100101c0","approxTokens":222,"blocks":3,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}

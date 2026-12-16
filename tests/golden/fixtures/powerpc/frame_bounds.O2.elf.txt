@@ -38,39 +38,3 @@ unsigned long long frame_bounds(unsigned long long seed) {
     } while ((uint32_t)v12 != (uint32_t)v2);
     return (uint32_t)v13 | (uint64_t)v19 << 32;
 }
--- signature
-unsigned long long (unsigned long long seed)
--- references
-
--- ir
-fn frame_bounds @ 0x10010104 (size 116)
-  blk0 @ 0x10010104:
-    r4 = (t193 & #0xffffffff)
-    r3 = (t193 >> #0x20)
-    v1 = (sp + #0xfffffffffffffe00)
-    v2 = sp
-    v4 = #0x3c6ef35f
-  blk1 @ 0x10010120:
-    store32(r3, v1)
-    store32(r4, ((v1 + #0x4) & #0xffffffff))
-    v6 = ((r4 * #0x19660d) & #0xffffffff)
-    v1 = (v1 + #0x8)
-    v8 = ((r4 * #0x19660d) >> #0x20)
-    r4 = ((v6 + #0x3c6ef35f) & #0xffffffff)
-    r3 = (((v8 + ((r3 * #0x19660d) & #0xffffffff)) + select hi v6, (v4 ^ #0xffffffff) ? #0x1, #0x0) & #0xffffffff)
-    brif eq select eq v1, v2 ? #0x1, #0x0, #0x0 -> 0x10010120
-  blk2 @ 0x10010148:
-    v6 = #0x0
-    v12 = (sp + #0xfffffffffffffe00)
-    v13 = #0x0
-  blk3 @ 0x10010154:
-    v14 = load32(v12)
-    v4 = load32(((v12 + #0x4) & #0xffffffff))
-    v12 = (v12 + #0x8)
-    v13 = (v4 ^ v13)
-    v6 = (v14 ^ v6)
-    brif eq select eq v12, v2 ? #0x1, #0x0, #0x0 -> 0x10010154
-  blk4 @ 0x10010170:
-    ret (v13 | (v6 << #0x20))
--- card
-{"addr":"0x10010104","approxTokens":240,"blocks":5,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}

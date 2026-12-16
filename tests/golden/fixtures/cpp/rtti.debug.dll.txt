@@ -94,19 +94,8 @@ void __0Root__QEAA_H_Z(struct Root *this, int value) {
     *(uint64_t *)(this) = (uintptr_t)(&___7Root__6B_);
     this->number = value;
 }
--- signature
-void (struct Root * this, int value)
 -- references
 0x180002008 .rdata
--- ir
-fn ??0Root@@QEAA@H@Z @ 0x180001000 (size 32)
-  blk0 @ 0x180001000:
-    v1 = rcx
-    store64(#0x180002008, v1)
-    store32(edx, (v1 + #0x8))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x180001000","approxTokens":126,"blocks":1,"hardReasons":[],"name":"??0Root@@QEAA@H@Z","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"sizeEstimated":true,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x180001020 ?value@Root@@UEBAHXZ
 -- decompile
@@ -115,32 +104,12 @@ struct Root { uint8_t gap_0x0[0x8]; int number; uint8_t gap_0xc[0x4]; };
 int _value_Root__UEBAHXZ(struct Root *this) {
     return this->number;
 }
--- signature
-int (struct Root * this)
--- references
-
--- ir
-fn ?value@Root@@UEBAHXZ @ 0x180001020 (size 16)
-  blk0 @ 0x180001020:
-    ret load32((rcx + #0x8))
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x180001020","approxTokens":108,"blocks":1,"hardReasons":[],"name":"?value@Root@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001030 ??1Root@@UEAA@XZ
 -- decompile
 /* vlk pseudo-C: ??1Root@@UEAA@XZ @ 0x180001030 */
 void __1Root__UEAA_XZ(struct Root *this) {
 }
--- signature
-void (struct Root * this)
--- references
-
--- ir
-fn ??1Root@@UEAA@XZ @ 0x180001030 (size 16)
-  blk0 @ 0x180001030:
-    ret #0x0
--- card
-{"addr":"0x180001030","approxTokens":102,"blocks":1,"hardReasons":[],"name":"??1Root@@UEAA@XZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001040 ??0Single@@QEAA@H@Z
 -- decompile
@@ -151,19 +120,8 @@ void __0Single__QEAA_H_Z(struct Single *this, int value) {
     __0Root__QEAA_H_Z(this, value);
     *(uint64_t *)(this) = (uintptr_t)(&___7Single__6B_);
 }
--- signature
-void (struct Single * this, int value)
 -- references
 0x180002028 .rdata
--- ir
-fn ??0Single@@QEAA@H@Z @ 0x180001040 (size 32)
-  blk0 @ 0x180001040:
-    v1 = rcx
-    rax = call 0x180001000(rcx, rdx)
-    store64(#0x180002028, v1)
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t"],"addr":"0x180001040","approxTokens":156,"blocks":1,"hardReasons":[],"name":"??0Single@@QEAA@H@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x180001060 ?value@Single@@UEBAHXZ
 -- decompile
@@ -171,16 +129,6 @@ fn ??0Single@@QEAA@H@Z @ 0x180001040 (size 32)
 int _value_Single__UEBAHXZ(struct Single *this) {
     return *(uint32_t *)((uint8_t *)this + 0x8) + 1;
 }
--- signature
-int (struct Single * this)
--- references
-
--- ir
-fn ?value@Single@@UEBAHXZ @ 0x180001060 (size 16)
-  blk0 @ 0x180001060:
-    ret ((load32((rcx + #0x8)) + #0x1) & #0xffffffff)
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x180001060","approxTokens":114,"blocks":1,"hardReasons":[],"name":"?value@Single@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001070 ??1Single@@UEAA@XZ
 -- decompile
@@ -192,19 +140,9 @@ void __1Single__UEAA_XZ(struct Single *this) {
     *(uint64_t *)(this) = (uintptr_t)(&___7Single__6B_);
     destroyed += 1;
 }
--- signature
-void (struct Single * this)
 -- references
 0x180002028 .rdata
 0x1800030e0 .data
--- ir
-fn ??1Single@@UEAA@XZ @ 0x180001070 (size 32)
-  blk0 @ 0x180001070:
-    store64(#0x180002028, rcx)
-    store32((load32(#0x1800030e0) + #0x1), #0x1800030e0)
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t"],"addr":"0x180001070","approxTokens":120,"blocks":1,"hardReasons":[],"name":"??1Single@@UEAA@XZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001090 ?other@Other@@UEBAHXZ
 -- decompile
@@ -212,32 +150,12 @@ fn ??1Single@@UEAA@XZ @ 0x180001070 (size 32)
 int _other_Other__UEBAHXZ(struct Other *this) {
     return 7;
 }
--- signature
-int (struct Other * this)
--- references
-
--- ir
-fn ?other@Other@@UEBAHXZ @ 0x180001090 (size 16)
-  blk0 @ 0x180001090:
-    ret #0x7
--- card
-{"addr":"0x180001090","approxTokens":108,"blocks":1,"hardReasons":[],"name":"?other@Other@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x1800010a0 ??1Other@@UEAA@XZ
 -- decompile
 /* vlk pseudo-C: ??1Other@@UEAA@XZ @ 0x1800010a0 */
 void __1Other__UEAA_XZ(struct Other *this) {
 }
--- signature
-void (struct Other * this)
--- references
-
--- ir
-fn ??1Other@@UEAA@XZ @ 0x1800010a0 (size 16)
-  blk0 @ 0x1800010a0:
-    ret #0x0
--- card
-{"addr":"0x1800010a0","approxTokens":102,"blocks":1,"hardReasons":[],"name":"??1Other@@UEAA@XZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x1800010b0 ??0Multiple@@QEAA@H@Z
 -- decompile
@@ -252,22 +170,9 @@ void __0Multiple__QEAA_H_Z(struct Multiple *this, int value) {
     *(uint64_t *)(this) = (uintptr_t)(&___7Multiple__6BRoot___);
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)(&___7Multiple__6BOther___);
 }
--- signature
-void (struct Multiple * this, int value)
 -- references
 0x180002048 .rdata
 0x180002068 .rdata
--- ir
-fn ??0Multiple@@QEAA@H@Z @ 0x1800010b0 (size 52)
-  blk0 @ 0x1800010b0:
-    v1 = rcx
-    rax = call 0x180001000(rcx, rdx)
-    rax = call 0x180001520((v1 + #0x10))
-    store64(#0x180002048, v1)
-    store64(#0x180002068, (v1 + #0x10))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x10:uint64_t"],"addr":"0x1800010b0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"??0Multiple@@QEAA@H@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S2 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x1800010f0 ?value@Multiple@@UEBAHXZ
 -- decompile
@@ -275,16 +180,6 @@ fn ??0Multiple@@QEAA@H@Z @ 0x1800010b0 (size 52)
 int _value_Multiple__UEBAHXZ(struct Multiple *this) {
     return *(uint32_t *)((uint8_t *)this + 0x8) + 2;
 }
--- signature
-int (struct Multiple * this)
--- references
-
--- ir
-fn ?value@Multiple@@UEBAHXZ @ 0x1800010f0 (size 16)
-  blk0 @ 0x1800010f0:
-    ret ((load32((rcx + #0x8)) + #0x2) & #0xffffffff)
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x1800010f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"?value@Multiple@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001100 ?other@Multiple@@UEBAHXZ
 -- decompile
@@ -292,32 +187,12 @@ fn ?value@Multiple@@UEBAHXZ @ 0x1800010f0 (size 16)
 int _other_Multiple__UEBAHXZ(struct Multiple *this) {
     return *(uint32_t *)((uint8_t *)this - 0x8) + 3;
 }
--- signature
-int (struct Multiple * this)
--- references
-
--- ir
-fn ?other@Multiple@@UEBAHXZ @ 0x180001100 (size 16)
-  blk0 @ 0x180001100:
-    ret ((load32((rcx + #0xfffffffffffffff8)) + #0x3) & #0xffffffff)
--- card
-{"accesses":["this +0xfffffffffffffff8:uint32_t"],"addr":"0x180001100","approxTokens":114,"blocks":1,"hardReasons":[],"name":"?other@Multiple@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001110 ??1Multiple@@UEAA@XZ
 -- decompile
 /* vlk pseudo-C: ??1Multiple@@UEAA@XZ @ 0x180001110 */
 void __1Multiple__UEAA_XZ(struct Multiple *this) {
 }
--- signature
-void (struct Multiple * this)
--- references
-
--- ir
-fn ??1Multiple@@UEAA@XZ @ 0x180001110 (size 16)
-  blk0 @ 0x180001110:
-    ret #0x0
--- card
-{"addr":"0x180001110","approxTokens":102,"blocks":1,"hardReasons":[],"name":"??1Multiple@@UEAA@XZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001120 ??0Virtual@@QEAA@H@Z
 -- decompile
@@ -335,27 +210,9 @@ void __0Virtual__QEAA_H_Z(struct Virtual *this, int value, int is_most_derived) 
     *(uint32_t *)((uint8_t *)this + v2 - 0x4) = (uint64_t)v2 - 24;
     this->extra = 4;
 }
--- signature
-void (struct Virtual * this, int value, int is_most_derived)
 -- references
 0x180002078 .rdata
 0x180002088 .rdata
--- ir
-fn ??0Virtual@@QEAA@H@Z @ 0x180001120 (size 80)
-  blk0 @ 0x180001120:
-    v1 = rcx
-    brif eq r8d, #0x0 -> 0x180001140
-  blk1 @ 0x18000112d:
-    store64(#0x180002078, v1)
-    rax = call 0x180001000((v1 + #0x18), rdx)
-  blk2 @ 0x180001140:
-    store64(#0x180002088, (v1 + sext32(load32((load64(v1) + #0x4)))))
-    v2 = sext32(load32((load64(v1) + #0x4)))
-    store32((v2 + #0xffffffffffffffe8), ((v1 + v2) + #0xfffffffffffffffc))
-    store32(#0x4, (v1 + #0x8))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x180001120","approxTokens":228,"blocks":3,"hardReasons":[],"name":"??0Virtual@@QEAA@H@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x180001170 ?value@Virtual@@UEBAHXZ
 -- decompile
@@ -363,32 +220,12 @@ fn ??0Virtual@@QEAA@H@Z @ 0x180001120 (size 80)
 int _value_Virtual__UEBAHXZ(struct Virtual *this) {
     return *(uint32_t *)((uint8_t *)this - 0x10) + *(uint32_t *)((uint8_t *)this + *(int32_t *)(*(uint64_t *)((uint8_t *)this - 0x18) + 0x4) - 0x10);
 }
--- signature
-int (struct Virtual * this)
--- references
-
--- ir
-fn ?value@Virtual@@UEBAHXZ @ 0x180001170 (size 16)
-  blk0 @ 0x180001170:
-    ret ((load32((rcx + #0xfffffffffffffff0)) + load32(((rcx + sext32(load32((load64((rcx + #0xffffffffffffffe8)) + #0x4)))) + #0xfffffffffffffff0))) & #0xffffffff)
--- card
-{"accesses":["this +0xffffffffffffffe8:uint64_t, +0xfffffffffffffff0:uint32_t"],"addr":"0x180001170","approxTokens":126,"blocks":1,"hardReasons":[],"name":"?value@Virtual@@UEBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001180 ??1Virtual@@UEAA@XZ
 -- decompile
 /* vlk pseudo-C: ??1Virtual@@UEAA@XZ @ 0x180001180 */
 void __1Virtual__UEAA_XZ(struct Virtual *this) {
 }
--- signature
-void (struct Virtual * this)
--- references
-
--- ir
-fn ??1Virtual@@UEAA@XZ @ 0x180001180 (size 16)
-  blk0 @ 0x180001180:
-    ret #0x0
--- card
-{"addr":"0x180001180","approxTokens":102,"blocks":1,"hardReasons":[],"name":"??1Virtual@@UEAA@XZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001190 dispatch
 -- decompile
@@ -398,18 +235,6 @@ struct Root_2 { struct Root_vtable *vtable; };
 int dispatch(struct Root *object) {
     return ((struct Root_2 *)(object))->vtable->value(object); /* vtable slot 0: _value_Root__UEBAHXZ, _value_Single__UEBAHXZ, _value_Multiple__UEBAHXZ, _value_Virtual___4PPPPPPPM_A_EBAHXZ */
 }
--- signature
-int (struct Root * object)
--- references
-
--- ir
-fn dispatch @ 0x180001190 (size 6)
-  blk0 @ 0x180001190:
-    v1 = load64(rcx)
-    v2:rax, xmm0 = call *load64(v1)(rcx)
-    ret v2
--- card
-{"accesses":["object +0x0:uint64_t"],"addr":"0x180001190","approxTokens":108,"blocks":1,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dynamic","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x1800011a0 dispatch_multiple
 -- decompile
@@ -417,18 +242,6 @@ fn dispatch @ 0x180001190 (size 6)
 int dispatch_multiple(struct Multiple *object) {
     return ((uint64_t (*)())(*(uint64_t *)(*(uint64_t *)((uint8_t *)object + 0x10))))((uint8_t *)object + 0x10);
 }
--- signature
-int (struct Multiple * object)
--- references
-
--- ir
-fn dispatch_multiple @ 0x1800011a0 (size 11)
-  blk0 @ 0x1800011a0:
-    v1 = load64((rcx + #0x10))
-    v3:rax, xmm0 = call *load64(v1)((rcx + #0x10))
-    ret v3
--- card
-{"addr":"0x1800011a0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"dispatch_multiple","nameSources":["symtab","dynamic","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}
 
 == 0x1800011b0 single
 -- decompile
@@ -444,21 +257,6 @@ int single(int value) {
     __1Single__UEAA_XZ(local_0.gap_0);
     return v3;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn single @ 0x1800011b0 (size 63)
-  blk0 @ 0x1800011b0:
-    store64(#0xfffffffffffffffe, (rsp + #0xffffffffffffffe8))
-    v2 = (rsp + #0xffffffffffffffd8)
-    rax = call 0x180001040(v2, (rcx & #0xffffffff))
-    v3:rax, xmm0 = call 0x180001190(v2)
-    rax = call 0x180001070((rsp + #0xffffffffffffffd8))
-    ret (v3 & #0xffffffff)
--- card
-{"addr":"0x1800011b0","approxTokens":222,"blocks":1,"hardReasons":[],"name":"single","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":63,"unsupported":0}
 
 == 0x1800011f0 ?dtor$2@?0?single@4HA
 -- decompile
@@ -466,17 +264,6 @@ fn single @ 0x1800011b0 (size 63)
 void _dtor_2__0_single_4HA(int64_t a0, uint64_t a1) {
     __1Single__UEAA_XZ(a1 + 32);
 }
--- signature
-void (int64_t a0, uint64_t a1)
--- references
-
--- ir
-fn ?dtor$2@?0?single@4HA @ 0x1800011f0 (size 32)
-  blk0 @ 0x1800011f0:
-    v1:rax = call 0x180001070((rdx + #0x20))
-    ret #0x0
--- card
-{"addr":"0x1800011f0","approxTokens":168,"blocks":1,"hardReasons":[],"name":"?dtor$2@?0?single@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x180001210 multiple
 -- decompile
@@ -489,20 +276,6 @@ int multiple(int value) {
     uint32_t v3 = dispatch(local_0);
     return ((uint32_t)(_other_Multiple__UEBAHXZ(local_1))) + v3;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn multiple @ 0x180001210 (size 48)
-  blk0 @ 0x180001210:
-    v2 = (rsp + #0xffffffffffffffe0)
-    rax = call 0x1800010b0(v2, (rcx & #0xffffffff))
-    v3:rax, xmm0 = call 0x180001190(v2)
-    v5:rax = call 0x180001100((rsp + #0xfffffffffffffff0))
-    ret (((v5 & #0xffffffff) + (v3 & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x180001210","approxTokens":186,"blocks":1,"hardReasons":[],"name":"multiple","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x180001240 virtual_base
 -- decompile
@@ -518,20 +291,6 @@ int virtual_base(int value) {
     ___DVirtual__QEAAXXZ();
     return v2;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn virtual_base @ 0x180001240 (size 78)
-  blk0 @ 0x180001240:
-    store64(#0xfffffffffffffffe, (rsp + #0xffffffffffffffe8))
-    rax = call 0x180001120((rsp + #0xffffffffffffffc0), (rcx & #0xffffffff), #0x1)
-    v2:rax, xmm0 = call 0x180001190(((sext32(load32((load64((rsp + #0xffffffffffffffc0)) + #0x4))) + (rsp + #0xffffffffffffffe8)) + #0xffffffffffffffd8))
-    call 0x180001540()
-    ret (v2 & #0xffffffff)
--- card
-{"addr":"0x180001240","approxTokens":234,"blocks":1,"hardReasons":[],"name":"virtual_base","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":78,"unsupported":0}
 
 == 0x180001290 ?dtor$2@?0?virtual_base@4HA
 -- decompile
@@ -539,17 +298,6 @@ fn virtual_base @ 0x180001240 (size 78)
 void _dtor_2__0_virtual_base_4HA(int64_t a0, int64_t a1) {
     ___DVirtual__QEAAXXZ();
 }
--- signature
-void (int64_t a0, int64_t a1)
--- references
-
--- ir
-fn ?dtor$2@?0?virtual_base@4HA @ 0x180001290 (size 32)
-  blk0 @ 0x180001290:
-    call 0x180001540()
-    ret #0x0
--- card
-{"addr":"0x180001290","approxTokens":168,"blocks":1,"hardReasons":[],"name":"?dtor$2@?0?virtual_base@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1800012b0 catch_one
 -- decompile
@@ -564,17 +312,8 @@ fn ?dtor$2@?0?virtual_base@4HA @ 0x180001290 (size 32)
 int catch_one(int value) {
     return _imported_value__YAHH_Z(value);
 }
--- signature
-int (int value)
 -- references
 0x180002488 .rdata
--- ir
-fn catch_one @ 0x1800012b0 (size 36)
-  blk0 @ 0x1800012b0:
-    v1:rax, xmm0 = call *load64(#0x180002488)(rcx)
-    ret (v1 & #0xffffffff)
--- card
-{"addr":"0x1800012b0","approxTokens":156,"blocks":1,"hardReasons":[],"name":"catch_one","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x1800012e0 ?catch$2@?0?catch_one@4HA
 -- decompile
@@ -586,18 +325,6 @@ int64_t _catch_2__0_catch_one_4HA(int64_t a0, struct S1 *a1) {
     a1->f_2c = *(uint32_t *)(a1->f_38);
     return 0x1800012cb;
 }
--- signature
-int64_t (int64_t a0, struct S1 * a1)
--- references
-
--- ir
-fn ?catch$2@?0?catch_one@4HA @ 0x1800012e0 (size 36)
-  blk0 @ 0x1800012e0:
-    v1 = rdx
-    store32(load32(load64((v1 + #0x38))), (v1 + #0x2c))
-    ret #0x1800012cb
--- card
-{"addr":"0x1800012e0","aliases":["catch_one__catch_0"],"approxTokens":162,"blocks":1,"hardReasons":[],"name":"?catch$2@?0?catch_one@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x2c","size":4,"type":"uint32_t"},{"offset":"0x38","size":8,"type":"uint64_t"}],"minimumSize":64,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x2c]; uint32_t f_2c; uint8_t gap_0x30[0x8]; uint64_t f_38; };"],"unsupported":0}
 
 == 0x180001310 catch_many
 -- decompile
@@ -616,17 +343,8 @@ fn ?catch$2@?0?catch_one@4HA @ 0x1800012e0 (size 36)
 int catch_many(int value) {
     return _imported_value__YAHH_Z(value);
 }
--- signature
-int (int value)
 -- references
 0x180002488 .rdata
--- ir
-fn catch_many @ 0x180001310 (size 36)
-  blk0 @ 0x180001310:
-    v1:rax, xmm0 = call *load64(#0x180002488)(rcx)
-    ret (v1 & #0xffffffff)
--- card
-{"addr":"0x180001310","approxTokens":156,"blocks":1,"hardReasons":[],"name":"catch_many","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x180001340 ?catch$2@?0?catch_many@4HA
 -- decompile
@@ -640,18 +358,6 @@ int64_t _catch_2__0_catch_many_4HA(int64_t a0, struct S2 *a1) {
     a1->f_24 = *(uint32_t *)(a1->f_38) + 1;
     return 0x18000132b;
 }
--- signature
-int64_t (int64_t a0, struct S1 * a1)
--- references
-
--- ir
-fn ?catch$2@?0?catch_many@4HA @ 0x180001340 (size 38)
-  blk0 @ 0x180001340:
-    v1 = rdx
-    store32((load32(load64((v1 + #0x38))) + #0x1), (v1 + #0x24))
-    ret #0x18000132b
--- card
-{"addr":"0x180001340","aliases":["catch_many__catch_0","?catch$3@?0?catch_many@4HA__catch_0","?catch$4@?0?catch_many@4HA__catch_0"],"approxTokens":168,"blocks":1,"hardReasons":[],"name":"?catch$2@?0?catch_many@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":38,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x24","size":4,"type":"uint32_t"},{"offset":"0x38","size":8,"type":"uint64_t"}],"minimumSize":64,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x10]; uint64_t f_38; };"],"unsupported":0}
 
 == 0x180001370 ?catch$3@?0?catch_many@4HA
 -- decompile
@@ -665,18 +371,6 @@ int64_t _catch_3__0_catch_many_4HA(int64_t a0, struct S3 *a1) {
     a1->f_24 = a1->f_34 + 2;
     return 0x18000132b;
 }
--- signature
-int64_t (int64_t a0, struct S1 * a1)
--- references
-
--- ir
-fn ?catch$3@?0?catch_many@4HA @ 0x180001370 (size 36)
-  blk0 @ 0x180001370:
-    v1 = rdx
-    store32((load32((v1 + #0x34)) + #0x2), (v1 + #0x24))
-    ret #0x18000132b
--- card
-{"addr":"0x180001370","aliases":["catch_many__catch_1","?catch$2@?0?catch_many@4HA__catch_1","?catch$4@?0?catch_many@4HA__catch_1"],"approxTokens":162,"blocks":1,"hardReasons":[],"name":"?catch$3@?0?catch_many@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x24","size":4,"type":"uint32_t"},{"offset":"0x34","size":4,"type":"uint32_t"}],"minimumSize":56,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0xc]; uint32_t f_34; };"],"unsupported":0}
 
 == 0x1800013a0 ?catch$4@?0?catch_many@4HA
 -- decompile
@@ -690,17 +384,6 @@ int64_t _catch_4__0_catch_many_4HA(int64_t a0, uint32_t *a1) {
     a1[9] = 0xffffffff;
     return 0x18000132b;
 }
--- signature
-int64_t (int64_t a0, uint32_t * a1)
--- references
-
--- ir
-fn ?catch$4@?0?catch_many@4HA @ 0x1800013a0 (size 34)
-  blk0 @ 0x1800013a0:
-    store32(#0xffffffff, (rdx + #0x24))
-    ret #0x18000132b
--- card
-{"addr":"0x1800013a0","aliases":["catch_many__catch_2","?catch$2@?0?catch_many@4HA__catch_2","?catch$3@?0?catch_many@4HA__catch_2"],"approxTokens":150,"blocks":1,"hardReasons":[],"name":"?catch$4@?0?catch_many@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":34,"unsupported":0}
 
 == 0x1800013d0 catch_nested
 -- decompile
@@ -720,17 +403,8 @@ fn ?catch$4@?0?catch_many@4HA @ 0x1800013a0 (size 34)
 int catch_nested(int value) {
     return _imported_value__YAHH_Z(value);
 }
--- signature
-int (int value)
 -- references
 0x180002488 .rdata
--- ir
-fn catch_nested @ 0x1800013d0 (size 36)
-  blk0 @ 0x1800013d0:
-    v1:rax, xmm0 = call *load64(#0x180002488)(rcx)
-    ret (v1 & #0xffffffff)
--- card
-{"addr":"0x1800013d0","approxTokens":156,"blocks":1,"hardReasons":[],"name":"catch_nested","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x180001400 ?catch$2@?0?catch_nested@4HA
 -- decompile
@@ -743,18 +417,6 @@ int64_t _catch_2__0_catch_nested_4HA(int64_t a0, struct S4 *a1) {
     a1->f_24 = *(uint32_t *)(a1->f_30) + 3;
     return 0x1800013eb;
 }
--- signature
-int64_t (int64_t a0, struct S1 * a1)
--- references
-
--- ir
-fn ?catch$2@?0?catch_nested@4HA @ 0x180001400 (size 39)
-  blk0 @ 0x180001400:
-    v1 = rdx
-    store32((load32(load64((v1 + #0x30))) + #0x3), (v1 + #0x24))
-    ret #0x1800013eb
--- card
-{"addr":"0x180001400","aliases":["catch_nested__catch_1","?catch$3@?0?catch_nested@4HA__catch_1"],"approxTokens":168,"blocks":1,"hardReasons":[],"name":"?catch$2@?0?catch_nested@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":39,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x24","size":4,"type":"uint32_t"},{"offset":"0x30","size":8,"type":"uint64_t"}],"minimumSize":56,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x8]; uint64_t f_30; };"],"unsupported":0}
 
 == 0x180001430 ?catch$3@?0?catch_nested@4HA
 -- decompile
@@ -768,19 +430,8 @@ int64_t _catch_3__0_catch_nested_4HA(int64_t a0, struct S5 *a1) {
     a1->f_24 = _imported_value__YAHH_Z(a1->f_3c);
     return 0x1800013eb;
 }
--- signature
-int64_t (int64_t a0, struct S1 * a1)
 -- references
 0x180002488 .rdata
--- ir
-fn ?catch$3@?0?catch_nested@4HA @ 0x180001430 (size 39)
-  blk0 @ 0x180001430:
-    v1 = rdx
-    v3:rax, xmm0 = call *load64(#0x180002488)(load32((v1 + #0x3c)))
-    store32(v3, (v1 + #0x24))
-    ret #0x1800013eb
--- card
-{"addr":"0x180001430","aliases":["catch_nested__catch_0","?catch$2@?0?catch_nested@4HA__catch_0"],"approxTokens":162,"blocks":1,"hardReasons":[],"name":"?catch$3@?0?catch_nested@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":39,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x24","size":4,"type":"uint32_t"},{"offset":"0x3c","size":4,"type":"uint32_t"}],"minimumSize":64,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x14]; uint32_t f_3c; };"],"unsupported":0}
 
 == 0x180001460 catch_cleanup
 -- decompile
@@ -802,23 +453,8 @@ int catch_cleanup(int value) {
     __1Single__UEAA_XZ(local_0.gap_0);
     return local_0.f_14;
 }
--- signature
-int (int value)
 -- references
 0x180002488 .rdata
--- ir
-fn catch_cleanup @ 0x180001460 (size 72)
-  blk0 @ 0x180001460:
-    store64(#0xfffffffffffffffe, (rsp + #0xffffffffffffffe8))
-    v2 = (rsp + #0xffffffffffffffd0)
-    rax = call 0x180001040(v2, (rcx & #0xffffffff))
-    v3:rax = call 0x180001060(v2)
-    v3:rax, xmm0 = call *load64(#0x180002488)((v3 & #0xffffffff))
-    store32(v3, (rsp + #0xffffffffffffffe4))
-    rax = call 0x180001070((rsp + #0xffffffffffffffd0))
-    ret load32((rsp + #0xffffffffffffffe4))
--- card
-{"addr":"0x180001460","approxTokens":228,"blocks":1,"hardReasons":[],"name":"catch_cleanup","nameSources":["symtab","dynamic","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x1800014b0 ?dtor$3@?0?catch_cleanup@4HA
 -- decompile
@@ -826,17 +462,6 @@ fn catch_cleanup @ 0x180001460 (size 72)
 void _dtor_3__0_catch_cleanup_4HA(int64_t a0, uint64_t a1) {
     __1Single__UEAA_XZ(a1 + 40);
 }
--- signature
-void (int64_t a0, uint64_t a1)
--- references
-
--- ir
-fn ?dtor$3@?0?catch_cleanup@4HA @ 0x1800014b0 (size 32)
-  blk0 @ 0x1800014b0:
-    v1:rax = call 0x180001070((rdx + #0x28))
-    ret #0x0
--- card
-{"addr":"0x1800014b0","approxTokens":168,"blocks":1,"hardReasons":[],"name":"?dtor$3@?0?catch_cleanup@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1800014d0 ?catch$4@?0?catch_cleanup@4HA
 -- decompile
@@ -848,79 +473,18 @@ int64_t _catch_4__0_catch_cleanup_4HA(int64_t a0, uint32_t *a1) {
     a1[15] = 0xfffffffe;
     return 0x18000149e;
 }
--- signature
-int64_t (int64_t a0, uint32_t * a1)
--- references
-
--- ir
-fn ?catch$4@?0?catch_cleanup@4HA @ 0x1800014d0 (size 36)
-  blk0 @ 0x1800014d0:
-    store32(#0xfffffffe, (rdx + #0x3c))
-    ret #0x18000149e
--- card
-{"addr":"0x1800014d0","aliases":["catch_cleanup__catch_0"],"approxTokens":162,"blocks":1,"hardReasons":[],"name":"?catch$4@?0?catch_cleanup@4HA","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x180001500 ??3@YAXPEAX@Z
 -- decompile
 /* vlk pseudo-C: ??3@YAXPEAX@Z @ 0x180001500 */
 void __3_YAXPEAX_Z(void *a0) {
 }
--- signature
-void (void * a0)
--- references
-
--- ir
-fn ??3@YAXPEAX@Z @ 0x180001500 (size 16)
-  blk0 @ 0x180001500:
-    ret #0x0
--- card
-{"addr":"0x180001500","approxTokens":102,"blocks":1,"hardReasons":[],"name":"??3@YAXPEAX@Z","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001510 ??3@YAXPEAX_K@Z
 -- decompile
 /* vlk pseudo-C: ??3@YAXPEAX_K@Z @ 0x180001510 */
 void __3_YAXPEAX_K_Z(void *a0, unsigned long long a1) {
 }
--- signature
-void (void * a0, unsigned long long a1)
--- references
-
--- ir
-fn ??3@YAXPEAX_K@Z @ 0x180001510 (size 16)
-  blk0 @ 0x180001510:
-    ret #0x0
-  blk1 @ 0x180001511:
-    trap
-  blk2 @ 0x180001512:
-    trap
-  blk3 @ 0x180001513:
-    trap
-  blk4 @ 0x180001514:
-    trap
-  blk5 @ 0x180001515:
-    trap
-  blk6 @ 0x180001516:
-    trap
-  blk7 @ 0x180001517:
-    trap
-  blk8 @ 0x180001518:
-    trap
-  blk9 @ 0x180001519:
-    trap
-  blk10 @ 0x18000151a:
-    trap
-  blk11 @ 0x18000151b:
-    trap
-  blk12 @ 0x18000151c:
-    trap
-  blk13 @ 0x18000151d:
-    trap
-  blk14 @ 0x18000151e:
-    trap
-  blk15 @ 0x18000151f:
-    trap
--- card
-{"addr":"0x180001510","approxTokens":102,"blocks":16,"hardReasons":[],"name":"??3@YAXPEAX_K@Z","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001520 ??0Other@@QEAA@XZ
 -- decompile
@@ -930,21 +494,8 @@ fn ??3@YAXPEAX_K@Z @ 0x180001510 (size 16)
 void __0Other__QEAA_XZ(struct Other *this) {
     *(uint64_t *)(this) = (uintptr_t)(&___7Other__6B_);
 }
--- signature
-void (struct Other * this)
 -- references
 0x1800022b8 .rdata
--- ir
-fn ??0Other@@QEAA@XZ @ 0x180001520 (size 16)
-  blk0 @ 0x180001520:
-    store64(#0x1800022b8, rcx)
-    ret #0x0
-  blk1 @ 0x18000152e:
-    trap
-  blk2 @ 0x18000152f:
-    trap
--- card
-{"accesses":["this +0x0:uint64_t"],"addr":"0x180001520","approxTokens":120,"blocks":3,"hardReasons":[],"name":"??0Other@@QEAA@XZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001530 ?value@Virtual@@$4PPPPPPPM@A@EBAHXZ
 -- decompile
@@ -952,65 +503,12 @@ fn ??0Other@@QEAA@XZ @ 0x180001520 (size 16)
 void _value_Virtual___4PPPPPPPM_A_EBAHXZ(uint32_t *a0) {
     _value_Virtual__UEBAHXZ((uint8_t *)a0 + (int32_t)-a0[-1]);
 }
--- signature
-void (uint32_t * a0)
--- references
-
--- ir
-fn ?value@Virtual@@$4PPPPPPPM@A@EBAHXZ @ 0x180001530 (size 16)
-  blk0 @ 0x180001530:
-    rax = call 0x180001170((rcx + sext32((#0x0 - load32((rcx + #0xfffffffffffffffc))))))
-    ret #0x0
-  blk1 @ 0x18000153f:
-    trap
--- card
-{"addr":"0x180001530","approxTokens":126,"blocks":2,"hardReasons":[],"name":"?value@Virtual@@$4PPPPPPPM@A@EBAHXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001540 ??_DVirtual@@QEAAXXZ
 -- decompile
 /* vlk pseudo-C: ??_DVirtual@@QEAAXXZ @ 0x180001540 */
 void ___DVirtual__QEAAXXZ(struct Virtual *this) {
 }
--- signature
-void (struct Virtual * this)
--- references
-
--- ir
-fn ??_DVirtual@@QEAAXXZ @ 0x180001540 (size 16)
-  blk0 @ 0x180001540:
-    ret #0x0
-  blk1 @ 0x180001541:
-    trap
-  blk2 @ 0x180001542:
-    trap
-  blk3 @ 0x180001543:
-    trap
-  blk4 @ 0x180001544:
-    trap
-  blk5 @ 0x180001545:
-    trap
-  blk6 @ 0x180001546:
-    trap
-  blk7 @ 0x180001547:
-    trap
-  blk8 @ 0x180001548:
-    trap
-  blk9 @ 0x180001549:
-    trap
-  blk10 @ 0x18000154a:
-    trap
-  blk11 @ 0x18000154b:
-    trap
-  blk12 @ 0x18000154c:
-    trap
-  blk13 @ 0x18000154d:
-    trap
-  blk14 @ 0x18000154e:
-    trap
-  blk15 @ 0x18000154f:
-    trap
--- card
-{"addr":"0x180001540","approxTokens":102,"blocks":16,"hardReasons":[],"name":"??_DVirtual@@QEAAXXZ","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001550 ??_EMultiple@@WBA@EAAPEAXI@Z
 -- decompile
@@ -1018,31 +516,6 @@ fn ??_DVirtual@@QEAAXXZ @ 0x180001540 (size 16)
 void ___EMultiple__WBA_EAAPEAXI_Z(uint64_t a0, int64_t a1) {
     ___GMultiple__UEAAPEAXI_Z(a0 - 16, a1);
 }
--- signature
-void (uint64_t a0, int64_t a1)
--- references
-
--- ir
-fn ??_EMultiple@@WBA@EAAPEAXI@Z @ 0x180001550 (size 16)
-  blk0 @ 0x180001550:
-    rax = call 0x180001600((rcx + #0xfffffffffffffff0), rdx)
-    ret #0x0
-  blk1 @ 0x180001559:
-    trap
-  blk2 @ 0x18000155a:
-    trap
-  blk3 @ 0x18000155b:
-    trap
-  blk4 @ 0x18000155c:
-    trap
-  blk5 @ 0x18000155d:
-    trap
-  blk6 @ 0x18000155e:
-    trap
-  blk7 @ 0x18000155f:
-    trap
--- card
-{"addr":"0x180001550","approxTokens":108,"blocks":8,"hardReasons":[],"name":"??_EMultiple@@WBA@EAAPEAXI@Z","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001560 ??_EVirtual@@$4PPPPPPPM@A@EAAPEAXI@Z
 -- decompile
@@ -1050,19 +523,6 @@ fn ??_EMultiple@@WBA@EAAPEAXI@Z @ 0x180001550 (size 16)
 void ___EVirtual___4PPPPPPPM_A_EAAPEAXI_Z(uint32_t *a0, int64_t a1) {
     ___GVirtual__UEAAPEAXI_Z((uint8_t *)a0 + (int32_t)-a0[-1], a1);
 }
--- signature
-void (uint32_t * a0, int64_t a1)
--- references
-
--- ir
-fn ??_EVirtual@@$4PPPPPPPM@A@EAAPEAXI@Z @ 0x180001560 (size 16)
-  blk0 @ 0x180001560:
-    rax = call 0x180001630((rcx + sext32((#0x0 - load32((rcx + #0xfffffffffffffffc))))), rdx)
-    ret #0x0
-  blk1 @ 0x18000156f:
-    trap
--- card
-{"addr":"0x180001560","approxTokens":126,"blocks":2,"hardReasons":[],"name":"??_EVirtual@@$4PPPPPPPM@A@EAAPEAXI@Z","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001570 ??_GOther@@UEAAPEAXI@Z
 -- decompile
@@ -1073,21 +533,6 @@ void *___GOther__UEAAPEAXI_Z(struct Other *this, int should_call_delete) {
     }
     return this;
 }
--- signature
-void * (struct Other * this, int should_call_delete)
--- references
-
--- ir
-fn ??_GOther@@UEAAPEAXI@Z @ 0x180001570 (size 35)
-  blk0 @ 0x180001570:
-    v1 = rcx
-    brif eq (rdx & #0x1), #0x0 -> 0x18000158a
-  blk1 @ 0x18000157d:
-    call 0x180001510()
-  blk2 @ 0x18000158a:
-    ret v1
--- card
-{"addr":"0x180001570","aliases":["??_EOther@@UEAAPEAXI@Z"],"approxTokens":168,"blocks":3,"hardReasons":[],"name":"??_GOther@@UEAAPEAXI@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":35,"unsupported":0}
 
 == 0x1800015a0 ??_GRoot@@UEAAPEAXI@Z
 -- decompile
@@ -1098,21 +543,6 @@ void *___GRoot__UEAAPEAXI_Z(struct Root *this, int should_call_delete) {
     }
     return this;
 }
--- signature
-void * (struct Root * this, int should_call_delete)
--- references
-
--- ir
-fn ??_GRoot@@UEAAPEAXI@Z @ 0x1800015a0 (size 35)
-  blk0 @ 0x1800015a0:
-    v1 = rcx
-    brif eq (rdx & #0x1), #0x0 -> 0x1800015ba
-  blk1 @ 0x1800015ad:
-    call 0x180001510()
-  blk2 @ 0x1800015ba:
-    ret v1
--- card
-{"addr":"0x1800015a0","aliases":["??_ERoot@@UEAAPEAXI@Z"],"approxTokens":168,"blocks":3,"hardReasons":[],"name":"??_GRoot@@UEAAPEAXI@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":35,"unsupported":0}
 
 == 0x1800015d0 ??_GSingle@@UEAAPEAXI@Z
 -- decompile
@@ -1124,22 +554,6 @@ void *___GSingle__UEAAPEAXI_Z(struct Single *this, int should_call_delete) {
     }
     return this;
 }
--- signature
-void * (struct Single * this, int should_call_delete)
--- references
-
--- ir
-fn ??_GSingle@@UEAAPEAXI@Z @ 0x1800015d0 (size 45)
-  blk0 @ 0x1800015d0:
-    v1 = rcx
-    rax = call 0x180001070(rcx)
-    brif eq (rdx & #0x1), #0x0 -> 0x1800015f3
-  blk1 @ 0x1800015e6:
-    call 0x180001510()
-  blk2 @ 0x1800015f3:
-    ret v1
--- card
-{"addr":"0x1800015d0","aliases":["??_ESingle@@UEAAPEAXI@Z"],"approxTokens":192,"blocks":3,"hardReasons":[],"name":"??_GSingle@@UEAAPEAXI@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":45,"unsupported":0}
 
 == 0x180001600 ??_GMultiple@@UEAAPEAXI@Z
 -- decompile
@@ -1150,21 +564,6 @@ void *___GMultiple__UEAAPEAXI_Z(struct Multiple *this, int should_call_delete) {
     }
     return this;
 }
--- signature
-void * (struct Multiple * this, int should_call_delete)
--- references
-
--- ir
-fn ??_GMultiple@@UEAAPEAXI@Z @ 0x180001600 (size 35)
-  blk0 @ 0x180001600:
-    v1 = rcx
-    brif eq (rdx & #0x1), #0x0 -> 0x18000161a
-  blk1 @ 0x18000160d:
-    call 0x180001510()
-  blk2 @ 0x18000161a:
-    ret v1
--- card
-{"addr":"0x180001600","aliases":["??_EMultiple@@UEAAPEAXI@Z"],"approxTokens":168,"blocks":3,"hardReasons":[],"name":"??_GMultiple@@UEAAPEAXI@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":35,"unsupported":0}
 
 == 0x180001630 ??_GVirtual@@UEAAPEAXI@Z
 -- decompile
@@ -1177,61 +576,18 @@ void *___GVirtual__UEAAPEAXI_Z(struct Virtual *this, int should_call_delete) {
     }
     return v1;
 }
--- signature
-void * (struct Virtual * this, int should_call_delete)
--- references
-
--- ir
-fn ??_GVirtual@@UEAAPEAXI@Z @ 0x180001630 (size 52)
-  blk0 @ 0x180001630:
-    v1 = (rcx + #0xffffffffffffffe8)
-    call 0x180001540()
-    brif eq (rdx & #0x1), #0x0 -> 0x18000165a
-  blk1 @ 0x18000164d:
-    call 0x180001510()
-  blk2 @ 0x18000165a:
-    ret v1
--- card
-{"addr":"0x180001630","aliases":["??_EVirtual@@UEAAPEAXI@Z"],"approxTokens":204,"blocks":3,"hardReasons":[],"name":"??_GVirtual@@UEAAPEAXI@Z","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x180001670 ??_7type_info@@6B@
 -- decompile
--- signature
-int32_t ()
 -- references
 0x180002480 .rdata
--- ir
-fn ??_7type_info@@6B@ @ 0x180001670 (size 16)
-  blk0 @ 0x180001670:
-    v1:rax, xmm0 = call *load64(#0x180002480)
-    ret v1
--- card
-{"addr":"0x180001670","approxTokens":108,"blocks":1,"hardReasons":[],"name":"??_7type_info@@6B@","nameSources":["symtab","plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001680 __CxxFrameHandler3
 -- decompile
--- signature
-int32_t ()
 -- references
 0x180002490 .rdata
--- ir
-fn __CxxFrameHandler3 @ 0x180001680 (size 16)
-  blk0 @ 0x180001680:
-    v1:rax, xmm0 = call *load64(#0x180002490)
-    ret v1
--- card
-{"addr":"0x180001680","approxTokens":108,"blocks":1,"hardReasons":[],"name":"__CxxFrameHandler3","nameSources":["symtab","plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001690 ?imported_value@@YAHH@Z
 -- decompile
--- signature
-int32_t ()
 -- references
 0x180002488 .rdata
--- ir
-fn ?imported_value@@YAHH@Z @ 0x180001690 (size 6)
-  blk0 @ 0x180001690:
-    v1:rax, xmm0 = call *load64(#0x180002488)
-    ret v1
--- card
-{"addr":"0x180001690","approxTokens":102,"blocks":1,"hardReasons":[],"name":"?imported_value@@YAHH@Z","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"sizeEstimated":true,"unsupported":0}

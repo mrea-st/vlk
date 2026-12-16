@@ -11,16 +11,6 @@
 int alt_sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn alt_sum3 @ 0x1113c (size 32)
-  blk0 @ 0x1113c:
-    ret (((a0 + a1) + a2) & #0xffffffff)
--- card
-{"addr":"0x1113c","approxTokens":192,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1115c alt_helper
 -- decompile
@@ -32,27 +22,3 @@ int alt_helper(int x) {
     }
     return result;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn alt_helper @ 0x1115c (size 60)
-  blk0 @ 0x1115c:
-    v2 = #0x0
-    v3 = #0x0
-    br 0x1116e
-  blk1 @ 0x1116e:
-    brif ge v3, a0 -> 0x1118e
-  blk2 @ 0x11176:
-    br 0x11178
-  blk3 @ 0x11178:
-    v2 = ((v2 + (v3 * v3)) & #0xffffffff)
-    br 0x11186
-  blk4 @ 0x11186:
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x1116e
-  blk5 @ 0x1118e:
-    ret v2
--- card
-{"addr":"0x1115c","approxTokens":240,"blocks":6,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}

@@ -19,16 +19,6 @@
 signed char narrow_add(signed char a, signed char b) {
     return a + b;
 }
--- signature
-signed char (signed char a, signed char b)
--- references
-
--- ir
-fn narrow_add @ 0x201280 (size 31)
-  blk0 @ 0x201280:
-    ret (sext8(((sext8(rdi) + sext8(rsi)) & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x201280","approxTokens":168,"blocks":1,"hardReasons":[],"name":"narrow_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":31,"unsupported":0}
 
 == 0x2012a0 widen_mul
 -- decompile
@@ -36,16 +26,6 @@ fn narrow_add @ 0x201280 (size 31)
 unsigned short widen_mul(unsigned char a, unsigned char b) {
     return a * b;
 }
--- signature
-unsigned short (unsigned char a, unsigned char b)
--- references
-
--- ir
-fn widen_mul @ 0x2012a0 (size 32)
-  blk0 @ 0x2012a0:
-    ret (((rdi & #0xff) * (rsi & #0xff)) & #0xffff)
--- card
-{"addr":"0x2012a0","approxTokens":168,"blocks":1,"hardReasons":[],"name":"widen_mul","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x2012c0 mixed_sign
 -- decompile
@@ -53,16 +33,6 @@ fn widen_mul @ 0x2012a0 (size 32)
 long long mixed_sign(int a, unsigned int b) {
     return (int64_t)a - b;
 }
--- signature
-long long (int a, unsigned int b)
--- references
-
--- ir
-fn mixed_sign @ 0x2012c0 (size 22)
-  blk0 @ 0x2012c0:
-    ret (sext32(edi) - esi)
--- card
-{"addr":"0x2012c0","approxTokens":150,"blocks":1,"hardReasons":[],"name":"mixed_sign","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":22,"unsupported":0}
 
 == 0x2012e0 in_range
 -- decompile
@@ -74,23 +44,6 @@ _Bool in_range(int x, int lo, int hi) {
     }
     return result;
 }
--- signature
-_Bool (int x, int lo, int hi)
--- references
-
--- ir
-fn in_range @ 0x2012e0 (size 52)
-  blk0 @ 0x2012e0:
-    v7 = edi
-    v8 = edx
-    v5 = #0x0
-    brif lt edi, esi -> 0x20130a
-  blk1 @ 0x2012fe:
-    v5 = (select le v7, v8 ? #0x1, #0x0 & #0xff)
-  blk2 @ 0x20130a:
-    ret v5
--- card
-{"addr":"0x2012e0","approxTokens":210,"blocks":3,"hardReasons":[],"name":"in_range","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x201320 rotate_left
 -- decompile
@@ -98,16 +51,6 @@ fn in_range @ 0x2012e0 (size 52)
 unsigned int rotate_left(unsigned int x, unsigned int k) {
     return x << (k & 0x1f) | x >> (32 - k & 0x1f);
 }
--- signature
-unsigned int (unsigned int x, unsigned int k)
--- references
-
--- ir
-fn rotate_left @ 0x201320 (size 43)
-  blk0 @ 0x201320:
-    ret (((edi << (esi & #0x1f)) & #0xffffffff) | (edi >> ((#0x20 - esi) & #0x1f)))
--- card
-{"addr":"0x201320","approxTokens":198,"blocks":1,"hardReasons":[],"name":"rotate_left","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":43,"unsupported":0}
 
 == 0x201350 popcount
 -- decompile
@@ -120,25 +63,6 @@ int popcount(unsigned int x) {
     }
     return result;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn popcount @ 0x201350 (size 55)
-  blk0 @ 0x201350:
-    v1 = edi
-    v2 = #0x0
-  blk1 @ 0x20135e:
-    brif eq v1, #0x0 -> 0x201382
-  blk2 @ 0x201368:
-    v1 = ((v1 - #0x1) & v1)
-    v2 = ((v2 + #0x1) & #0xffffffff)
-    br 0x20135e
-  blk3 @ 0x201382:
-    ret v2
--- card
-{"addr":"0x201350","approxTokens":180,"blocks":4,"hardReasons":[],"name":"popcount","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":55,"unsupported":0}
 
 == 0x201390 byte_swap
 -- decompile
@@ -146,16 +70,6 @@ fn popcount @ 0x201350 (size 55)
 unsigned int byte_swap(unsigned int x) {
     return x >> 24 | x >> 8 & 0xff00 | x << 8 & 0xff0000 | x << 24;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn byte_swap @ 0x201390 (size 51)
-  blk0 @ 0x201390:
-    ret ((((edi >> #0x18) | ((edi >> #0x8) & #0xff00)) | ((edi << #0x8) & #0xff0000)) | ((edi << #0x18) & #0xffffffff))
--- card
-{"addr":"0x201390","approxTokens":204,"blocks":1,"hardReasons":[],"name":"byte_swap","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":51,"unsupported":0}
 
 == 0x2013d0 min3
 -- decompile
@@ -170,31 +84,6 @@ int min3(int a, int b, int c) {
     }
     return v1;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn min3 @ 0x2013d0 (size 82)
-  blk0 @ 0x2013d0:
-    v1 = edi
-    v3 = esi
-    v4 = edx
-    brif ge edi, esi -> 0x2013f4
-  blk1 @ 0x2013e9:
-    br 0x2013fa
-  blk2 @ 0x2013f4:
-    v1 = v3
-  blk3 @ 0x2013fa:
-    brif ge v1, v4 -> 0x201417
-  blk4 @ 0x20140c:
-    br 0x20141d
-  blk5 @ 0x201417:
-    v1 = v4
-  blk6 @ 0x20141d:
-    ret v1
--- card
-{"addr":"0x2013d0","approxTokens":162,"blocks":7,"hardReasons":[],"name":"min3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":82,"unsupported":0}
 
 == 0x201430 labs_value
 -- decompile
@@ -206,23 +95,6 @@ long labs_value(long x) {
     }
     return result;
 }
--- signature
-long (long x)
--- references
-
--- ir
-fn labs_value @ 0x201430 (size 48)
-  blk0 @ 0x201430:
-    v1 = rdi
-    brif ge rdi, #0x0 -> 0x201452
-  blk1 @ 0x201443:
-    v1 = (#0x0 - v1)
-    br 0x20145a
-  blk2 @ 0x201452:
-  blk3 @ 0x20145a:
-    ret v1
--- card
-{"addr":"0x201430","approxTokens":150,"blocks":4,"hardReasons":[],"name":"labs_value","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x201460 mul_high
 -- decompile
@@ -230,13 +102,3 @@ fn labs_value @ 0x201430 (size 48)
 unsigned long long mul_high(unsigned long long a, unsigned long long b) {
     return ((unsigned __int128)a * b) >> 64;
 }
--- signature
-unsigned long long (unsigned long long a, unsigned long long b)
--- references
-
--- ir
-fn mul_high @ 0x201460 (size 28)
-  blk0 @ 0x201460:
-    ret (rdi hi128 rsi)
--- card
-{"addr":"0x201460","approxTokens":156,"blocks":1,"hardReasons":[],"name":"mul_high","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}

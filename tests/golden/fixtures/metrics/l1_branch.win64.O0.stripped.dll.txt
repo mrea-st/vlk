@@ -23,30 +23,6 @@ int32_t sub_180001000(int32_t a0) {
     }
     return -1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001000 (size 50)
-  blk0 @ 0x180001000:
-    store64(rax, (rsp + #0xfffffffffffffff8))
-    store32(rcx, (rsp + #0xfffffffffffffff8))
-    brif ge (rcx & #0xffffffff), #0x0 -> 0x180001014
-  blk1 @ 0x18000100a:
-    store32(#0xffffffff, (rsp + #0xfffffffffffffffc))
-    br 0x18000102c
-  blk2 @ 0x180001014:
-    brif ne load32((rsp + #0xfffffffffffffff8)), #0x0 -> 0x180001024
-  blk3 @ 0x18000101a:
-    store32(#0x0, (rsp + #0xfffffffffffffffc))
-    br 0x18000102c
-  blk4 @ 0x180001024:
-    store32(#0x1, (rsp + #0xfffffffffffffffc))
-  blk5 @ 0x18000102c:
-    ret load32((rsp + #0xfffffffffffffffc))
--- card
-{"addr":"0x180001000","approxTokens":132,"blocks":6,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":0}
 
 == 0x180001040 -
 -- decompile
@@ -60,28 +36,6 @@ int32_t sub_180001040(int32_t a0, int32_t a1, int32_t a2) {
     }
     return a1;
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn <unnamed> @ 0x180001040 (size 70)
-  blk0 @ 0x180001040:
-    brif ge ecx, edx -> 0x180001063
-  blk1 @ 0x180001059:
-    v1 = edx
-    br 0x18000107d
-  blk2 @ 0x180001063:
-    brif le ecx, r8d -> 0x180001076
-  blk3 @ 0x18000106c:
-    v1 = r8d
-    br 0x18000107d
-  blk4 @ 0x180001076:
-    v1 = ecx
-  blk5 @ 0x18000107d:
-    ret v1
--- card
-{"addr":"0x180001040","approxTokens":156,"blocks":6,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":70,"unsupported":0}
 
 == 0x180001090 -
 -- decompile
@@ -97,22 +51,3 @@ int32_t sub_180001090(int32_t a0) {
     }
     return 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001090 (size 47)
-  blk0 @ 0x180001090:
-    store64(rax, (rsp + #0xfffffffffffffff8))
-    store32(rcx, (rsp + #0xfffffffffffffffc))
-    brif le (rcx & #0xffffffff), #0x0 -> 0x1800010a6
-  blk1 @ 0x18000109c:
-    store32(#0x1, (rsp + #0xfffffffffffffff8))
-    br 0x1800010ba
-  blk2 @ 0x1800010a6:
-    store32(select lt load32((rsp + #0xfffffffffffffffc)), #0x0 ? #0xffffffff, #0x0, (rsp + #0xfffffffffffffff8))
-  blk3 @ 0x1800010ba:
-    ret load32((rsp + #0xfffffffffffffff8))
--- card
-{"addr":"0x180001090","approxTokens":138,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":47,"unsupported":0}

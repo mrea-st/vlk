@@ -26,27 +26,6 @@ int32_t sub_201190(int32_t a0) {
     } while (v4 > 1);
     return v1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201190 (size 33)
-  blk0 @ 0x201190:
-    v1 = #0x0
-    brif eq edi, #0x0 -> 0x2011b0
-  blk1 @ 0x201196:
-    v2 = edi
-  blk2 @ 0x2011a0:
-    v1 = (((v1 & #0xffffffff) + (edi & #0x1)) & #0xffffffff)
-    v2 = (v2 >> #0x1)
-    v4 = edi
-    edi = v2
-    brif hi v4, #0x1 -> 0x2011a0
-  blk3 @ 0x2011b0:
-    ret v1
--- card
-{"addr":"0x201190","approxTokens":174,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":33,"unsupported":0}
 
 == 0x2011c0 -
 -- decompile
@@ -57,20 +36,6 @@ int32_t sub_2011c0(int32_t a0) {
     }
     return ((uint64_t)((uint32_t)a0 - 2) * ((uint32_t)a0 - 1) >> 1) + (uint32_t)a0 * 2 - 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2011c0 (size 26)
-  blk0 @ 0x2011c0:
-    brif le (rdi & #0xffffffff), #0x0 -> 0x2011d7
-  blk1 @ 0x2011c4:
-    ret (((((((rdi + #0xfffffffffffffffe) & #0xffffffff) * ((rdi + #0xffffffffffffffff) & #0xffffffff)) >> #0x1) + (rdi * #0x2)) - #0x1) & #0xffffffff)
-  blk2 @ 0x2011d7:
-    ret #0x0
--- card
-{"addr":"0x2011c0","approxTokens":150,"blocks":3,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"unsupported":0}
 
 == 0x2011e0 -
 -- decompile
@@ -93,28 +58,6 @@ int32_t sub_2011e0(uint32_t *a0, int32_t a1) {
     } while (v5 >= 0);
     return v4;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2011e0 (size 40)
-  blk0 @ 0x2011e0:
-    v1 = #0x0
-    v2 = (select le (rsi & #0xffffffff), #0x0 ? #0x0, (rsi & #0xffffffff) & #0xffffffff)
-    v3 = #0x0
-  blk1 @ 0x2011f0:
-    v4 = (v3 & #0xffffffff)
-    brif eq v2, v1 -> 0x201207
-  blk2 @ 0x2011f7:
-    v5 = load32((rdi + (v1 * #0x4)))
-    v3 = ((v5 + v4) & #0xffffffff)
-    v1 = (v1 + #0x1)
-    brif ge (v5 & #0xffffffff), #0x0 -> 0x2011f0
-  blk3 @ 0x201207:
-    ret v4
--- card
-{"addr":"0x2011e0","approxTokens":180,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x201210 -
 -- decompile
@@ -133,28 +76,3 @@ int32_t sub_201210(uint32_t *a0, int32_t a1) {
     }
     return v3;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201210 (size 44)
-  blk0 @ 0x201210:
-    brif le (rsi & #0xffffffff), #0x0 -> 0x201239
-  blk1 @ 0x201214:
-    v1 = (rsi & #0xffffffff)
-    v2 = #0x0
-    v3 = #0x0
-  blk2 @ 0x201220:
-    v4 = load32((rdi + (v2 * #0x4)))
-    brif eq v4, #0x0 -> 0x201238
-  blk3 @ 0x201229:
-    v3 = (((v3 & #0xffffffff) + select le v4, #0x0 ? #0x0, v4) & #0xffffffff)
-    v2 = (v2 + #0x1)
-    brif ne v1, v2 -> 0x201220
-  blk4 @ 0x201238:
-    ret v3
-  blk5 @ 0x201239:
-    ret #0x0
--- card
-{"addr":"0x201210","approxTokens":192,"blocks":6,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}

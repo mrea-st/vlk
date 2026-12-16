@@ -14,16 +14,6 @@ uint64_t vlk_dynamic_call_target(void);
 int32_t sub_0(uint32_t a0) {
     return a0 * 3 + 1;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x0 (size 28)
-  blk0 @ 0x0:
-    ret (((w0 * #0x3) + #0x1) & #0xffffffff)
--- card
-{"addr":"0x0","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"sizeEstimated":true,"unsupported":0}
 
 == 0x1c -
 -- decompile
@@ -31,18 +21,6 @@ fn <unnamed> @ 0x0 (size 28)
 int32_t sub_1c(uint32_t a0) {
     return ((uint64_t (*)())(uintptr_t)vlk_dynamic_call_target())(a0 + 2);
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1c (size 8)
-  blk0 @ 0x1c:
-  blk1 @ 0x20:
-    v2:x0, x1, d0, d1 = call <dynamic>((((x0 & #0xffffffff) + #0x2) & #0xffffffff))
-    ret v2
--- card
-{"addr":"0x1c","approxTokens":108,"blocks":2,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x24 -
 -- decompile
@@ -50,13 +28,3 @@ fn <unnamed> @ 0x1c (size 8)
 int32_t sub_24(uint32_t a0) {
     return a0 - 7;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x24 (size 24)
-  blk0 @ 0x24:
-    ret ((w0 - #0x7) & #0xffffffff)
--- card
-{"addr":"0x24","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"sizeEstimated":true,"unsupported":0}

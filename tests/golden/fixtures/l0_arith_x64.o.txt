@@ -13,16 +13,6 @@
 int32_t add3(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn add3 @ 0x0 (size 6)
-  blk0 @ 0x0:
-    ret (((rdi + rsi) + edx) & #0xffffffff)
--- card
-{"addr":"0x0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"add3","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x10 scale
 -- decompile
@@ -30,16 +20,6 @@ fn add3 @ 0x0 (size 6)
 int32_t scale(uint32_t a0) {
     return a0 * 8 - a0 + 3;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn scale @ 0x10 (size 13)
-  blk0 @ 0x10:
-    ret ((((rdi * #0x8) - (rdi & #0xffffffff)) + #0x3) & #0xffffffff)
--- card
-{"addr":"0x10","approxTokens":120,"blocks":1,"hardReasons":[],"name":"scale","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":13,"unsupported":0}
 
 == 0x20 pick
 -- decompile
@@ -47,16 +27,6 @@ fn scale @ 0x10 (size 13)
 int32_t pick(int32_t a0, int32_t a1) {
     return (a0 > a1 ? a0 : a1);
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn pick @ 0x20 (size 8)
-  blk0 @ 0x20:
-    ret select gt edi, esi ? edi, esi
--- card
-{"addr":"0x20","approxTokens":120,"blocks":1,"hardReasons":[],"name":"pick","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x30 negate
 -- decompile
@@ -64,13 +34,3 @@ fn pick @ 0x20 (size 8)
 int32_t negate(uint32_t a0) {
     return -a0;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn negate @ 0x30 (size 5)
-  blk0 @ 0x30:
-    ret ((#0x0 - edi) & #0xffffffff)
--- card
-{"addr":"0x30","approxTokens":114,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":5,"unsupported":0}

@@ -16,19 +16,6 @@ int32_t via_ptr(int32_t a0, uint32_t a1) {
     a0 = a1;
     return vlk_jump_target(v1);
 }
--- signature
-int32_t (int32_t a0, uint32_t a1)
--- references
-
--- ir
-fn via_ptr @ 0x11118 (size 8)
-  blk0 @ 0x11118:
-    a1 = (a1 + #0x1)
-    t1 = a0
-    a0 = a1
-    br t1
--- card
-{"addr":"0x11118","approxTokens":120,"blocks":1,"hardReasons":[],"name":"via_ptr","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x11120 after_ptr
 -- decompile
@@ -36,13 +23,3 @@ fn via_ptr @ 0x11118 (size 8)
 int32_t after_ptr(uint32_t a0) {
     return a0 + 5;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn after_ptr @ 0x11120 (size 12)
-  blk0 @ 0x11120:
-    ret ((a0 + #0x5) & #0xffffffff)
--- card
-{"addr":"0x11120","approxTokens":132,"blocks":1,"hardReasons":[],"name":"after_ptr","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}

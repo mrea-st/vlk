@@ -11,16 +11,6 @@
 int32_t sub_180001000(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn <unnamed> @ 0x180001000 (size 34)
-  blk0 @ 0x180001000:
-    ret (((ecx + edx) + r8d) & #0xffffffff)
--- card
-{"addr":"0x180001000","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":34,"unsupported":0}
 
 == 0x180001030 -
 -- decompile
@@ -32,22 +22,3 @@ int32_t sub_180001030(int32_t a0) {
     }
     return result;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001030 (size 73)
-  blk0 @ 0x180001030:
-    v2 = #0x0
-    v3 = #0x0
-  blk1 @ 0x180001048:
-    brif ge v3, ecx -> 0x180001070
-  blk2 @ 0x180001052:
-    v2 = (((v3 * v3) + v2) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x180001048
-  blk3 @ 0x180001070:
-    ret v2
--- card
-{"addr":"0x180001030","approxTokens":186,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":73,"unsupported":0}

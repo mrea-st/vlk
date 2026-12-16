@@ -96,16 +96,6 @@ void twice();
 int twice(int x) {
     return (uint64_t)x << 1 & 0xfffffffe;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn twice @ 0x10010300 (size 24)
-  blk0 @ 0x10010300:
-    ret sext32(((r3 << #0x1) & #0xfffffffe))
--- card
-{"addr":"0x10010300","approxTokens":114,"blocks":1,"hardReasons":[],"name":"twice","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10010320 square
 -- decompile
@@ -114,17 +104,6 @@ int square(int x) {
     uint32_t t1 = x;
     return t1 * t1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn square @ 0x10010320 (size 24)
-  blk0 @ 0x10010320:
-    t1 = r3
-    ret ((t1 * t1) & #0xffffffff)
--- card
-{"addr":"0x10010320","approxTokens":114,"blocks":1,"hardReasons":[],"name":"square","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10010340 pick_op
 -- decompile
@@ -132,17 +111,6 @@ fn square @ 0x10010320 (size 24)
 void *pick_op(int which) {
     return (void *)(which == 0 ? twice : square);
 }
--- signature
-void * (int which)
--- references
-
--- ir
-fn pick_op @ 0x10010340 (size 48)
-  blk0 @ 0x10010340:
-    v1 = select ne select eq r3, #0x0 ? #0x1, #0x0, #0x0 ? #0x10010300, #0x10010320
-    ret v1
--- card
-{"addr":"0x10010340","approxTokens":150,"blocks":1,"hardReasons":[],"name":"pick_op","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x10010370 apply_table
 -- decompile
@@ -155,26 +123,6 @@ int apply_table(unsigned int index, int x) {
     }
     return twice(x);
 }
--- signature
-int (unsigned int index, int x)
--- references
-
--- ir
-fn apply_table @ 0x10010370 (size 88)
-  blk0 @ 0x10010370:
-    v1 = ((r3 * #0xaaaaaaab) >> #0x20)
-    v4 = (r3 - ((v1 >> #0x1) + (v1 & #0xfffffffe)))
-    brif ne select eq v4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100103b0
-  blk1 @ 0x1001039c:
-    brif eq select eq v4, #0x1 ? #0x1, #0x0, #0x0 -> 0x100103b0
-  blk2 @ 0x100103a4:
-    v4:r3 = call 0x10010320(r4)
-    ret v4
-  blk3 @ 0x100103b0:
-    v4:r3 = call 0x10010300(r4)
-    ret v4
--- card
-{"addr":"0x10010370","approxTokens":186,"blocks":4,"hardReasons":[],"name":"apply_table","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x100103d0 apply_pointer
 -- decompile
@@ -183,17 +131,6 @@ int apply_pointer(void *f, int x) {
     int32_t v3 = ((uint64_t (*)())f)(x);
     return (uint32_t)v3 + 1;
 }
--- signature
-int (void * f, int x)
--- references
-
--- ir
-fn apply_pointer @ 0x100103d0 (size 80)
-  blk0 @ 0x100103d0:
-    v3:r3, r4, f1, f2 = call *r3(r4)
-    ret sext32((v3 + #0x1))
--- card
-{"addr":"0x100103d0","approxTokens":198,"blocks":1,"hardReasons":[],"name":"apply_pointer","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x10010420 factorial
 -- decompile
@@ -289,113 +226,6 @@ L_1001060c:;
     } while (i != 0);
     return v88;
 }
--- signature
-int (int n)
--- references
-
--- ir
-fn factorial @ 0x10010420 (size 592)
-  blk0 @ 0x10010420:
-    v2 = #0x1
-    brif ne select lt r3, #0x2 ? #0x1, #0x0, #0x0 -> 0x1001065c
-  blk1 @ 0x10010434:
-    v2 = #0x1
-    brif eq select cc r3, #0x5 ? #0x1, #0x0, #0x0 -> 0x10010468
-  blk2 @ 0x10010460:
-    v4 = r3
-    br 0x1001060c
-  blk3 @ 0x10010468:
-    v6 = (r3 + #0xffffffffffffffff)
-    v9 = #0x0
-    v4 = r3
-    v2 = #0x1
-    brif ne select cc r3, #0x21 ? #0x1, #0x0, #0x0 -> 0x10010588
-  blk4 @ 0x10010488:
-    v9 = (v6 & #0xffffffe0)
-    v10 = #0x100000001
-    v11 = #0x100000001
-    v2 = (v9 + #0xffffffffffffffe0)
-    v15 = #0x100000001
-    v16 = #0x100000001
-    v17 = #0x100000001
-    v18 = #0x100000001
-    v19 = #0x100000001
-    v20 = #0x100000001
-    v21 = (((r3 << #0x20) >> #0x20) * #0x100000001)
-    v22 = ((v2 >> #0x5) + #0x1)
-    v4 = (r3 - v9)
-    v23 = #0x100000001
-    v24 = #0x100000001
-    v25 = #0x100000001
-    v26 = #0x100000001
-    v27 = #0x100000001
-    v28 = #0x100000001
-    v29 = add_lanes32(v21, #0xfffffffdfffffffe)
-    v30 = add_lanes32(v21, #0xffffffff00000000)
-    v31 = #0x100000001
-    v32 = #0x100000001
-  blk5 @ 0x10010500:
-    v10 = mul_lanes32(v29, v10)
-    v11 = mul_lanes32(v30, v11)
-    v15 = mul_lanes32(add_lanes32(v29, #0xfffffffcfffffffc), v15)
-    v16 = mul_lanes32(add_lanes32(v30, #0xfffffffcfffffffc), v16)
-    v17 = mul_lanes32(add_lanes32(v29, #0xfffffff8fffffff8), v17)
-    v18 = mul_lanes32(add_lanes32(v30, #0xfffffff8fffffff8), v18)
-    v19 = mul_lanes32(add_lanes32(v29, #0xfffffff4fffffff4), v19)
-    v20 = mul_lanes32(add_lanes32(v30, #0xfffffff4fffffff4), v20)
-    v31 = mul_lanes32(add_lanes32(v29, #0xfffffff0fffffff0), v31)
-    v32 = mul_lanes32(add_lanes32(v30, #0xfffffff0fffffff0), v32)
-    v23 = mul_lanes32(add_lanes32(v29, #0xffffffecffffffec), v23)
-    v24 = mul_lanes32(add_lanes32(v30, #0xffffffecffffffec), v24)
-    v25 = mul_lanes32(add_lanes32(v29, #0xffffffe8ffffffe8), v25)
-    v26 = mul_lanes32(add_lanes32(v30, #0xffffffe8ffffffe8), v26)
-    v27 = mul_lanes32(add_lanes32(v29, #0xffffffe4ffffffe4), v27)
-    v28 = mul_lanes32(add_lanes32(v30, #0xffffffe4ffffffe4), v28)
-    v29 = add_lanes32(v29, #0xffffffe0ffffffe0)
-    v30 = add_lanes32(v30, #0xffffffe0ffffffe0)
-    v22 = (v22 - #0x1)
-    brif ne v22, #0x0 -> 0x10010500
-  blk6 @ 0x10010544:
-    v11 = mul_lanes32(v32, mul_lanes32(v20, mul_lanes32(v18, mul_lanes32(v16, v11))))
-    v11 = mul_lanes32(mul_lanes32(v28, mul_lanes32(v26, mul_lanes32(v24, v11))), mul_lanes32(v27, mul_lanes32(v25, mul_lanes32(v23, mul_lanes32(v31, mul_lanes32(v19, mul_lanes32(v17, mul_lanes32(v15, v10))))))))
-    v2 = (mul_lanes32(v11, ((v11 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select eq v6, v9 ? #0x1, #0x0, #0x0 -> 0x1001063c
-  blk7 @ 0x10010580:
-    brif ne select eq (v6 & #0x1c), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001060c
-  blk8 @ 0x10010588:
-    v70 = (v6 & #0xfffffffc)
-    v21 = (((v4 << #0x20) >> #0x20) * #0x100000001)
-    v4 = (r3 - v70)
-    v72 = ((v70 - v9) + #0xfffffffffffffffc)
-    v22 = ((v72 >> #0x2) + #0x1)
-    v75 = add_lanes32(v21, #0xfffffffdfffffffe)
-    v76 = add_lanes32(v21, #0xffffffff00000000)
-    v10 = #0x100000001
-    v11 = (#0x100000000 | (v2 & #0xffffffff))
-  blk9 @ 0x100105e0:
-    v10 = mul_lanes32(v75, v10)
-    v11 = mul_lanes32(v76, v11)
-    v75 = add_lanes32(v75, #0xfffffffcfffffffc)
-    v76 = add_lanes32(v76, #0xfffffffcfffffffc)
-    v22 = (v22 - #0x1)
-    brif ne v22, #0x0 -> 0x100105e0
-  blk10 @ 0x100105ec:
-    v80 = mul_lanes32(v11, v10)
-    v2 = (mul_lanes32(v80, ((v80 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select eq v6, v70 ? #0x1, #0x0, #0x0 -> 0x1001063c
-  blk11 @ 0x1001060c:
-    v72 = (v4 + #0xfffffffffffffffe)
-    v22 = ((select ne select hi v72, v4 ? #0x1, #0x0, #0x0 ? #0x0, v72 & #0xffffffff) + #0x1)
-  blk12 @ 0x10010630:
-    v2 = (sext32(v4) * sext32(v2))
-    v4 = (v4 + #0xffffffffffffffff)
-    v22 = (v22 - #0x1)
-    brif ne v22, #0x0 -> 0x10010630
-  blk13 @ 0x1001063c:
-  blk14 @ 0x1001065c:
-    ret sext32(v2)
--- card
-{"addr":"0x10010420","approxTokens":204,"blocks":15,"hardReasons":[],"name":"factorial","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":592,"unsupported":0}
 
 == 0x10010670 is_odd
 -- decompile
@@ -406,21 +236,6 @@ int is_odd(int n) {
     }
     return is_even((int32_t)((uint32_t)n - 1));
 }
--- signature
-int (int n)
--- references
-
--- ir
-fn is_odd @ 0x10010670 (size 52)
-  blk0 @ 0x10010670:
-    brif ne select eq r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010690
-  blk1 @ 0x10010680:
-    v3:r3 = call 0x100106b0(sext32((r3 + #0xffffffffffffffff)))
-    ret v3
-  blk2 @ 0x10010690:
-    ret #0x0
--- card
-{"addr":"0x10010670","approxTokens":138,"blocks":3,"hardReasons":[],"name":"is_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x100106b0 is_even
 -- decompile
@@ -431,21 +246,6 @@ int is_even(int n) {
     }
     return is_odd((int32_t)((uint32_t)n - 1));
 }
--- signature
-int (int n)
--- references
-
--- ir
-fn is_even @ 0x100106b0 (size 52)
-  blk0 @ 0x100106b0:
-    brif ne select eq r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x100106d0
-  blk1 @ 0x100106c0:
-    v3:r3 = call 0x10010670(sext32((r3 + #0xffffffffffffffff)))
-    ret v3
-  blk2 @ 0x100106d0:
-    ret #0x1
--- card
-{"addr":"0x100106b0","approxTokens":138,"blocks":3,"hardReasons":[],"name":"is_even","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x100106f0 sum9
 -- decompile
@@ -453,16 +253,6 @@ fn is_even @ 0x100106b0 (size 52)
 long sum9(long a, long b, long c, long d, long e, long f, long g, long h, long i) {
     return (int64_t)((uint64_t)b + a + c + d + e + f + g + h) + i;
 }
--- signature
-long (long a, long b, long c, long d, long e, long f, long g, long h)
--- references
-
--- ir
-fn sum9 @ 0x100106f0 (size 52)
-  blk0 @ 0x100106f0:
-    ret ((((((((r4 + r3) + r5) + r6) + r7) + r8) + r9) + r10) + load64((sp + #0x60)))
--- card
-{"addr":"0x100106f0","approxTokens":156,"blocks":1,"hardReasons":[],"name":"sum9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x10010730 call_sum9
 -- decompile
@@ -470,17 +260,6 @@ fn sum9 @ 0x100106f0 (size 52)
 long call_sum9(long x) {
     return sum9(x, 1, 2, 3, 4, 5, 6, 7, 8);
 }
--- signature
-long (long x)
--- references
-
--- ir
-fn call_sum9 @ 0x10010730 (size 88)
-  blk0 @ 0x10010730:
-    v1:r3 = call 0x100106f0(r3, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v1
--- card
-{"addr":"0x10010730","approxTokens":210,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x10010790 sum_varargs
 -- decompile
@@ -647,186 +426,3 @@ L_10010a38:;
     }
     return v8;
 }
--- signature
-int (int count)
--- references
-
--- ir
-fn sum_varargs @ 0x10010790 (size 976)
-  blk0 @ 0x10010790:
-    store64(r4, (sp + #0x28))
-    store64(r5, (sp + #0x30))
-    store64(r6, (sp + #0x38))
-    store64(r7, (sp + #0x40))
-    store64(r8, (sp + #0x48))
-    store64(r9, (sp + #0x50))
-    store64(r10, (sp + #0x58))
-    store64((sp + #0x28), (sp + #0xffffffffffffffc8))
-    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1001081c
-  blk1 @ 0x100107d8:
-    v3 = load64((sp + #0xffffffffffffffc8))
-    v4 = #0x0
-    brif ne select cc r3, #0x3 ? #0x1, #0x0, #0x0 -> 0x10010810
-  blk2 @ 0x100107e8:
-    v5 = (sp + #0xffffffffffffffd0)
-    v6 = select cc (sp + #0xffffffffffffffc8), ((v3 + (((r3 + #0xffffffffffffffff) << #0x3) & #0x7fffffff8)) + #0x4) ? #0x1, #0x0
-    brif eq v6, #0x0 -> 0x10010824
-  blk3 @ 0x10010808:
-    brif eq select cc v3, v5 ? #0x1, #0x0, #0x0 -> 0x10010824
-  blk4 @ 0x10010810:
-    v8 = #0x0
-    v5 = v3
-    br 0x10010a38
-  blk5 @ 0x1001081c:
-    v8 = #0x0
-    br 0x10010b38
-  blk6 @ 0x10010824:
-    v11 = (r3 & #0xffffffff)
-    v4 = #0x0
-    v8 = #0x0
-    v5 = v3
-    brif ne select cc r3, #0x11 ? #0x1, #0x0, #0x0 -> 0x10010998
-  blk7 @ 0x10010840:
-    v12 = (v11 & #0xf)
-    v15 = #0x0
-    v16 = #0x0
-    v17 = #0x0
-    v18 = #0x0
-    v19 = #0x0
-    v20 = #0x0
-    v21 = #0x0
-    v22 = #0x0
-    v23 = select ne select eq v12, #0x0 ? #0x1, #0x0, #0x0 ? #0x10, v12
-    v24 = #0x0
-    v25 = #0x0
-    v26 = #0x0
-    v27 = #0x0
-    v28 = #0x0
-    v29 = #0x0
-    v30 = #0x0
-    v31 = #0x0
-    v32 = v3
-    v4 = (v11 - v23)
-    v5 = (v3 + (v4 << #0x3))
-    v33 = (((v4 + #0xfffffffffffffff0) >> #0x4) + #0x1)
-    v35 = #0x8
-  blk8 @ 0x100108c0:
-    v37 = v32
-    v38 = load64((v32 + #0x8))
-    v39 = load64(v32)
-    v15 = add_lanes32(narrow_lanes64(v39, v38), v15)
-    v16 = add_lanes32(narrow_lanes64(v39, v38), v16)
-    v43 = load64((v32 + #0x18))
-    v44 = load64((v32 + #0x10))
-    v17 = add_lanes32(narrow_lanes64(v44, v43), v17)
-    v18 = add_lanes32(narrow_lanes64(v44, v43), v18)
-    v48 = load64((v32 + #0x28))
-    v49 = load64((v32 + #0x20))
-    v19 = add_lanes32(narrow_lanes64(v49, v48), v19)
-    v20 = add_lanes32(narrow_lanes64(v49, v48), v20)
-    v53 = load64((v32 + #0x38))
-    v54 = load64((v32 + #0x30))
-    v21 = add_lanes32(narrow_lanes64(v54, v53), v21)
-    v22 = add_lanes32(narrow_lanes64(v54, v53), v22)
-    v58 = load64((v32 + #0x48))
-    v59 = load64((v32 + #0x40))
-    v24 = add_lanes32(narrow_lanes64(v59, v58), v24)
-    v25 = add_lanes32(narrow_lanes64(v59, v58), v25)
-    v63 = load64((v32 + #0x58))
-    v64 = load64((v32 + #0x50))
-    v26 = add_lanes32(narrow_lanes64(v64, v63), v26)
-    v27 = add_lanes32(narrow_lanes64(v64, v63), v27)
-    v68 = load64((v32 + #0x68))
-    v69 = load64((v32 + #0x60))
-    v70 = load64((v32 + #0x70))
-    v71 = load64((v32 + #0x78))
-    v32 = (v32 + #0x80)
-    v28 = add_lanes32(narrow_lanes64(v69, v68), v28)
-    v29 = add_lanes32(narrow_lanes64(v69, v68), v29)
-    v30 = add_lanes32(narrow_lanes64(v70, v71), v30)
-    v31 = add_lanes32(narrow_lanes64(v70, v71), v31)
-    v33 = (v33 - #0x1)
-    brif ne v33, #0x0 -> 0x100108c0
-  blk9 @ 0x1001094c:
-    v16 = add_lanes32(v25, add_lanes32(v22, add_lanes32(v20, add_lanes32(v18, v16))))
-    v16 = add_lanes32(v31, add_lanes32(v29, add_lanes32(v27, v16)))
-    store64(((v37 + v35) + #0x78), (sp + #0xffffffffffffffc8))
-    v8 = (add_lanes32(v16, ((v16 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select cc v23, #0x3 ? #0x1, #0x0, #0x0 -> 0x10010a38
-  blk10 @ 0x10010998:
-    v99 = v4
-    v23 = v5
-    v101 = v8
-    v4 = ((v11 | #0xfffffffffffffffe) + v11)
-    v5 = (v3 + (v4 << #0x3))
-    v33 = ((((v4 - v99) + #0xfffffffffffffffe) >> #0x1) + #0x1)
-    v35 = interleave_high32(v101, #0x0)
-    v36 = interleave_low32(v101, #0x0)
-    v15 = #0x8
-    v16 = #0x0
-  blk11 @ 0x100109f0:
-    v70 = v23
-    v23 = (v23 + #0x10)
-    v17 = (v70 + v15)
-    v110 = (v70 + v16)
-    v19 = load64((v110 + #0x8))
-    v20 = load64(v110)
-    v35 = add_lanes32(narrow_lanes64(v20, v19), v35)
-    v36 = add_lanes32(narrow_lanes64(v20, v19), v36)
-    v33 = (v33 - #0x1)
-    brif ne v33, #0x0 -> 0x100109f0
-  blk12 @ 0x10010a1c:
-    store64((v17 + #0x8), (sp + #0xffffffffffffffc8))
-    v8 = (add_lanes32(v36, ((v36 >> #0x20) * #0x100000001)) & #0xffffffff)
-  blk13 @ 0x10010a38:
-    v3 = (r3 - v4)
-    v118 = (v3 & #0x7)
-    brif ne select eq v118, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010a74
-  blk14 @ 0x10010a44:
-    v120 = (v5 + #0xfffffffffffffff8)
-    v33 = (((v118 + #0xffffffffffffffff) & #0xffffffff) + #0x1)
-  blk15 @ 0x10010a60:
-    v5 = (v120 + #0x10)
-    store64(v5, (sp + #0xffffffffffffffc8))
-    v122 = load32((v120 + #0x8))
-    v120 = (v120 + #0x8)
-    v8 = (v122 + v8)
-    v33 = (v33 - #0x1)
-    brif ne v33, #0x0 -> 0x10010a60
-  blk16 @ 0x10010a74:
-    v123 = (v4 - r3)
-    brif ne select hi v123, #0xfffffff8 ? #0x1, #0x0, #0x0 -> 0x10010b38
-  blk17 @ 0x10010a84:
-    v123 = (v5 + #0x40)
-    v4 = ((v3 - v118) + #0xfffffffffffffff8)
-    v33 = ((v4 >> #0x3) + #0x1)
-    v126 = (v5 + #0xffffffffffffffc0)
-    v130 = v126
-  blk18 @ 0x10010ab0:
-    store64((v126 + #0x48), (sp + #0xffffffffffffffc8))
-    v131 = load32((v130 + #0x40))
-    v130 = (v130 + #0x40)
-    store64((v130 + #0x10), (sp + #0xffffffffffffffc8))
-    v132 = load32((v126 + #0x48))
-    store64((v130 + #0x18), (sp + #0xffffffffffffffc8))
-    v5 = (v132 + (v131 + v8))
-    v131 = load32((v130 + #0x10))
-    store64((v130 + #0x20), (sp + #0xffffffffffffffc8))
-    v136 = load32((v130 + #0x18))
-    store64((v130 + #0x28), (sp + #0xffffffffffffffc8))
-    v122 = load32((v130 + #0x20))
-    store64((v130 + #0x30), (sp + #0xffffffffffffffc8))
-    v139 = load32((v130 + #0x28))
-    store64((v130 + #0x38), (sp + #0xffffffffffffffc8))
-    v5 = (v139 + (v122 + (v136 + (v131 + v5))))
-    v131 = load32((v130 + #0x30))
-    store64(v123, (sp + #0xffffffffffffffc8))
-    v123 = (v123 + #0x40)
-    v126 = v130
-    v8 = (load32((v130 + #0x38)) + (v131 + v5))
-    v33 = (v33 - #0x1)
-    brif ne v33, #0x0 -> 0x10010ab0
-  blk19 @ 0x10010b38:
-    ret sext32(v8)
--- card
-{"addr":"0x10010790","approxTokens":240,"blocks":20,"hardReasons":[],"name":"sum_varargs","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":976,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; };"],"unsupported":0}

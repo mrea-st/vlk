@@ -30,16 +30,6 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 int sum3(int a, int b, int c) {
     return (uint32_t)b + a + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn sum3 @ 0x100101e0 (size 28)
-  blk0 @ 0x100101e0:
-    ret sext32(((r4 + r3) + r5))
--- card
-{"addr":"0x100101e0","approxTokens":120,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x10010200 helper
 -- decompile
@@ -53,23 +43,6 @@ int helper(int x) {
     int32_t v12 = v1 >> 1;
     return x + (uint32_t)(int32_t)((uint32_t)v2 >> 1) * 0x55555556 + (v12 + ((uint64_t)v12 << 1 & 0xfffffffe)) - 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn helper @ 0x10010200 (size 108)
-  blk0 @ 0x10010200:
-    brif eq select gt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010254
-  blk1 @ 0x10010208:
-    v1 = (((r3 + #0xffffffffffffffff) & #0xffffffff) * ((r3 + #0xfffffffffffffffe) & #0xffffffff))
-    v2 = (v1 * (r3 + #0xfffffffffffffffd))
-    v1 = (v1 >> #0x1)
-    ret sext32((((r3 + (sext32((v2 >> #0x1)) * sext32(#0x55555556))) + (v1 + ((v1 << #0x1) & #0xfffffffe))) + #0xffffffffffffffff))
-  blk2 @ 0x10010254:
-    ret #0x0
--- card
-{"addr":"0x10010200","approxTokens":222,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
 
 == 0x10010270 pair_sum
 -- decompile
@@ -78,16 +51,6 @@ struct pair { int a; int b; };
 int pair_sum(struct pair *p) {
     return (uint32_t)p->b + p->a;
 }
--- signature
-int (struct pair * p)
--- references
-
--- ir
-fn pair_sum @ 0x10010270 (size 32)
-  blk0 @ 0x10010270:
-    ret sext32((load32((r3 + #0x4)) + load32(r3)))
--- card
-{"addr":"0x10010270","approxTokens":126,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x10010290 sum_arr
 -- decompile
@@ -193,119 +156,3 @@ L_10010454:;
     } while (v94 != 0);
     return v3;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_arr @ 0x10010290 (size 516)
-  blk0 @ 0x10010290:
-    brif eq select gt r4, #0x0 ? #0x1, #0x0, #0x0 -> 0x100102b4
-  blk1 @ 0x10010298:
-    v2 = (r4 & #0xffffffff)
-    brif eq select cc r4, #0x4 ? #0x1, #0x0, #0x0 -> 0x100102c0
-  blk2 @ 0x100102a8:
-    v3 = #0x0
-    v4 = #0x0
-    br 0x10010454
-  blk3 @ 0x100102b4:
-    ret #0x0
-  blk4 @ 0x100102c0:
-    v4 = #0x0
-    v3 = #0x0
-    brif ne select cc r4, #0x20 ? #0x1, #0x0, #0x0 -> 0x100103dc
-  blk5 @ 0x100102d4:
-    v4 = (v2 & #0x7fffffe0)
-    v7 = (r3 + #0x70)
-    v8 = #0x0
-    v9 = #0x0
-    v10 = #0x0
-    v11 = #0x0
-    v12 = #0x0
-    v13 = #0x0
-    v14 = #0x0
-    v15 = #0x0
-    v16 = #0x0
-    v17 = #0x0
-    v18 = #0x0
-    v19 = #0x0
-    v20 = #0x0
-    v21 = #0x0
-    v22 = #0x0
-    v23 = #0x0
-    v24 = (((v4 + #0xffffffffffffffe0) >> #0x5) + #0x1)
-  blk6 @ 0x10010330:
-    v26 = load64((v7 + #0xffffffffffffffa0))
-    v27 = load64((v7 + #0xffffffffffffffa8))
-    v28 = load64((v7 + #0xffffffffffffffb0))
-    v29 = load64((v7 + #0xffffffffffffffb8))
-    v30 = load64((v7 + #0xffffffffffffffc0))
-    v31 = load64((v7 + #0xffffffffffffffc8))
-    v32 = load64((v7 + #0xffffffffffffffd0))
-    v33 = load64((v7 + #0xffffffffffffffd8))
-    v34 = load64((v7 + #0xffffffffffffffe0))
-    v35 = load64((v7 + #0xffffffffffffffe8))
-    v36 = load64((v7 + #0xfffffffffffffff0))
-    v37 = load64((v7 + #0xfffffffffffffff8))
-    v38 = load64((v7 + #0xffffffffffffff98))
-    v39 = load64((v7 + #0xffffffffffffff90))
-    v40 = load64(v7)
-    v41 = load64((v7 + #0x8))
-    v8 = add_lanes32(v38, v8)
-    v9 = add_lanes32(v39, v9)
-    v10 = add_lanes32(v27, v10)
-    v11 = add_lanes32(v26, v11)
-    v12 = add_lanes32(v29, v12)
-    v13 = add_lanes32(v28, v13)
-    v14 = add_lanes32(v31, v14)
-    v15 = add_lanes32(v30, v15)
-    v16 = add_lanes32(v33, v16)
-    v17 = add_lanes32(v32, v17)
-    v18 = add_lanes32(v35, v18)
-    v19 = add_lanes32(v34, v19)
-    v20 = add_lanes32(v37, v20)
-    v21 = add_lanes32(v36, v21)
-    v7 = (v7 + #0x80)
-    v22 = add_lanes32(v41, v22)
-    v23 = add_lanes32(v40, v23)
-    v24 = (v24 - #0x1)
-    brif ne v24, #0x0 -> 0x10010330
-  blk7 @ 0x10010398:
-    v9 = add_lanes32(v17, add_lanes32(v15, add_lanes32(v13, add_lanes32(v11, v9))))
-    v9 = add_lanes32(add_lanes32(v23, add_lanes32(v21, add_lanes32(v19, v9))), add_lanes32(v22, add_lanes32(v20, add_lanes32(v18, add_lanes32(v16, add_lanes32(v14, add_lanes32(v12, add_lanes32(v10, v8))))))))
-    v3 = (add_lanes32(v9, ((v9 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select eq v4, v2 ? #0x1, #0x0, #0x0 -> 0x1001047c
-  blk8 @ 0x100103d4:
-    brif ne select eq (v2 & #0x1c), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010454
-  blk9 @ 0x100103dc:
-    v64 = v4
-    v4 = (v2 & #0x7ffffffc)
-    v7 = (r3 + (v64 << #0x2))
-    v24 = ((((v4 - v64) + #0xfffffffffffffffc) >> #0x2) + #0x1)
-    v8 = #0x0
-    v9 = (v3 & #0xffffffff)
-  blk10 @ 0x10010420:
-    v40 = load64(v7)
-    v41 = load64((v7 + #0x8))
-    v7 = (v7 + #0x10)
-    v8 = add_lanes32(v41, v8)
-    v9 = add_lanes32(v40, v9)
-    v24 = (v24 - #0x1)
-    brif ne v24, #0x0 -> 0x10010420
-  blk11 @ 0x10010434:
-    v9 = add_lanes32(v9, v8)
-    v3 = (add_lanes32(v9, ((v9 >> #0x20) * #0x100000001)) & #0xffffffff)
-    brif ne select eq v4, v2 ? #0x1, #0x0, #0x0 -> 0x1001047c
-  blk12 @ 0x10010454:
-    v24 = (v2 - v4)
-    v82 = (((v4 << #0x2) + r3) + #0xfffffffffffffffc)
-  blk13 @ 0x10010470:
-    v2 = load32((v82 + #0x4))
-    v82 = (v82 + #0x4)
-    v3 = (v2 + v3)
-    v24 = (v24 - #0x1)
-    brif ne v24, #0x0 -> 0x10010470
-  blk14 @ 0x1001047c:
-    ret sext32(v3)
--- card
-{"addr":"0x10010290","approxTokens":150,"blocks":15,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":516,"unsupported":0}

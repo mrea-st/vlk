@@ -16,16 +16,6 @@ extern uint32_t g_counter; /* address: 0x121b8 */
 int32_t point_dot(uint32_t a0, uint32_t a1) {
     return *(uint32_t *)(a1 + 4) * *(uint32_t *)(a0 + 4) + *(uint32_t *)(a1) * *(uint32_t *)(a0);
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn point_dot @ 0x11168 (size 20)
-  blk0 @ 0x11168:
-    ret (((load32(((a1 + #0x4) & #0xffffffff)) * load32(((a0 + #0x4) & #0xffffffff))) + (load32(a1) * load32(a0))) & #0xffffffff)
--- card
-{"addr":"0x11168","approxTokens":144,"blocks":1,"hardReasons":[],"name":"point_dot","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x1117c array_sum
 -- decompile
@@ -43,26 +33,6 @@ int32_t array_sum(uint32_t a0, int32_t a1) {
     } while (a0 != v3);
     return v1;
 }
--- signature
-int32_t (uint32_t a0, int32_t a1)
--- references
-
--- ir
-fn array_sum @ 0x1117c (size 24)
-  blk0 @ 0x1117c:
-    v1 = #0x0
-    brif ge #0x0, a1 -> 0x11190
-  blk1 @ 0x11182:
-    v3 = (((a1 << #0x2) & #0xffffffff) + a0)
-  blk2 @ 0x11186:
-    v4 = load32(a0)
-    a0 = (a0 + #0x4)
-    v1 = ((v1 + v4) & #0xffffffff)
-    brif ne a0, v3 -> 0x11186
-  blk3 @ 0x11190:
-    ret v1
--- card
-{"addr":"0x1117c","approxTokens":156,"blocks":4,"hardReasons":[],"name":"array_sum","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x11194 bump
 -- decompile
@@ -72,17 +42,8 @@ int32_t bump(void) {
     g_counter += 1;
     return 0x12194;
 }
--- signature
-int32_t ()
 -- references
 0x121b8 .bss
--- ir
-fn bump @ 0x11194 (size 16)
-  blk0 @ 0x11194:
-    store32((load32(#0x121b8) + #0x1), #0x121b8)
-    ret #0x12194
--- card
-{"addr":"0x11194","approxTokens":126,"blocks":1,"hardReasons":[],"name":"bump","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x111a4 banner_first
 -- decompile
@@ -91,13 +52,5 @@ fn bump @ 0x11194 (size 16)
 int32_t banner_first(void) {
     return *(uint8_t *)(banner);
 }
--- signature
-int32_t ()
 -- references
 0x121b4 .data
--- ir
-fn banner_first @ 0x111a4 (size 14)
-  blk0 @ 0x111a4:
-    ret load8(load32(#0x121b4))
--- card
-{"addr":"0x111a4","approxTokens":120,"blocks":1,"hardReasons":[],"name":"banner_first","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}

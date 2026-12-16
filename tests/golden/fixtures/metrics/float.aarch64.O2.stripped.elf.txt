@@ -58,52 +58,6 @@ double sub_21019c(double *a0, int32_t a1) {
     } while (v14 != 0);
     return v1 / a1;
 }
--- signature
-double (double * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x21019c (size 144)
-  blk0 @ 0x21019c:
-    brif lt w1, #0x1 -> 0x210224
-  blk1 @ 0x2101a4:
-    v1 = #0x0
-    v2 = w1
-    brif cs w1, #0x4 -> 0x2101bc
-  blk2 @ 0x2101b4:
-    v3 = #0x0
-    br 0x2101f8
-  blk3 @ 0x2101bc:
-    v4 = (x0 + #0x10)
-    v3 = (v2 & #0x7ffffffc)
-    v5 = v3
-  blk4 @ 0x2101c8:
-    v6 = load64((v4 + #0xfffffffffffffff0))
-    v7 = load64((v4 + #0xfffffffffffffff8))
-    v8 = load64(v4)
-    v9 = load64((v4 + #0x8))
-    v5 = (v5 - #0x4)
-    v4 = (v4 + #0x20)
-    v1 = fadd.d(fadd.d(fadd.d(fadd.d(v1, v6), v7), v8), v9)
-    brif ne v5, #0x0 -> 0x2101c8
-  blk5 @ 0x2101f0:
-    brif eq v3, v2 -> 0x210210
-  blk6 @ 0x2101f8:
-    v4 = (x0 + (v3 << #0x3))
-    v14 = (v2 - v3)
-  blk7 @ 0x210200:
-    v6 = load64(v4)
-    v4 = (v4 + #0x8)
-    v14 = (v14 - #0x1)
-    v1 = fadd.d(v1, v6)
-    brif ne v14, #0x0 -> 0x210200
-  blk8 @ 0x210210:
-  blk9 @ 0x210218:
-    ret fdiv.d(v1, s32tof.d(w1))
-  blk10 @ 0x210224:
-    ret #0x0
--- card
-{"addr":"0x21019c","approxTokens":240,"blocks":11,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":1,"simplified":true},"size":144,"unsupported":0}
 
 == 0x21022c -
 -- decompile
@@ -111,16 +65,6 @@ fn <unnamed> @ 0x21019c (size 144)
 float sub_21022c(float a0, float a1, float a2) {
     return fmaf(a1 - a0, a2, a0);
 }
--- signature
-float (float a0, float a1, float a2)
--- references
-
--- ir
-fn <unnamed> @ 0x21022c (size 12)
-  blk0 @ 0x21022c:
-    ret fma.s(fsub.s(s1, s0), s2, s0)
--- card
-{"addr":"0x21022c","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x210238 -
 -- decompile
@@ -128,16 +72,6 @@ fn <unnamed> @ 0x21022c (size 12)
 int32_t sub_210238(double a0) {
     return vlk_int32_from_double_sat(a0);
 }
--- signature
-int32_t (double a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210238 (size 8)
-  blk0 @ 0x210238:
-    ret f.dtos32.sat(d0)
--- card
-{"addr":"0x210238","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x210240 -
 -- decompile
@@ -146,17 +80,6 @@ double sub_210240(float a0) {
     double v1 = a0;
     return v1 + v1;
 }
--- signature
-double (float a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210240 (size 12)
-  blk0 @ 0x210240:
-    v1 = f.stof.d((d0 & #0xffffffff))
-    ret fadd.d(v1, v1)
--- card
-{"addr":"0x210240","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x21024c -
 -- decompile
@@ -164,14 +87,3 @@ fn <unnamed> @ 0x210240 (size 12)
 int32_t sub_21024c(double a0, double a1) {
     return (!(a0 < a1) ? a1 < a0 : 0xffffffff);
 }
--- signature
-int32_t (double a0, double a1)
--- references
-
--- ir
-fn <unnamed> @ 0x21024c (size 16)
-  blk0 @ 0x21024c:
-    v1 = select eq flt.d(d0, d1), #0x0 ? select ne flt.d(d1, d0), #0x0 ? #0x1, #0x0, #0xffffffff
-    ret v1
--- card
-{"addr":"0x21024c","approxTokens":120,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}

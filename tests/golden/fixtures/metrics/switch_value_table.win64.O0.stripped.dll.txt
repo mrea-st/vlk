@@ -31,37 +31,5 @@ int32_t sub_180001000(int32_t a0) {
     }
     return 0;
 }
--- signature
-int32_t (int32_t a0)
 -- references
 0x180002000 .rdata
--- ir
-fn <unnamed> @ 0x180001000 (size 113)
-  blk0 @ 0x180001000:
-    store32(rcx, (rsp + #0xfffffffffffffff8))
-    v1 = ((load32((rsp + #0xfffffffffffffff8)) + #0xfffffffffffffff6) & #0xffffffff)
-    store64((v1 & #0xffffffff), (rsp + #0xfffffffffffffff0))
-    brif hi (v1 & #0xffffffff), #0x4 -> 0x180001060
-  blk1 @ 0x18000101a:
-    switch (load64((rsp + #0xfffffffffffffff0)) + #0xfffffffffffffffc) [-4->0x18000102e, -3->0x180001038, -2->0x180001042, -1->0x18000104c, 0->0x180001056] default 0x180001060
-  blk2 @ 0x18000102e:
-    store32(#0x1, (rsp + #0xfffffffffffffffc))
-    br 0x180001068
-  blk3 @ 0x180001038:
-    store32(#0x3, (rsp + #0xfffffffffffffffc))
-    br 0x180001068
-  blk4 @ 0x180001042:
-    store32(#0x7, (rsp + #0xfffffffffffffffc))
-    br 0x180001068
-  blk5 @ 0x18000104c:
-    store32(#0x9, (rsp + #0xfffffffffffffffc))
-    br 0x180001068
-  blk6 @ 0x180001056:
-    store32(#0xb, (rsp + #0xfffffffffffffffc))
-    br 0x180001068
-  blk7 @ 0x180001060:
-    store32(#0x0, (rsp + #0xfffffffffffffffc))
-  blk8 @ 0x180001068:
-    ret load32((rsp + #0xfffffffffffffffc))
--- card
-{"addr":"0x180001000","approxTokens":186,"blocks":9,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":113,"unsupported":0}

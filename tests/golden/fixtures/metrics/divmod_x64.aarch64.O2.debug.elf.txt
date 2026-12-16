@@ -27,16 +27,6 @@
 long long l3(long long x) {
     return x / 3;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn l3 @ 0x2102a4 (size 20)
-  blk0 @ 0x2102a4:
-    ret (x0 / #0x3)
--- card
-{"addr":"0x2102a4","approxTokens":126,"blocks":1,"hardReasons":[],"name":"l3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2102b8 l10
 -- decompile
@@ -44,16 +34,6 @@ fn l3 @ 0x2102a4 (size 20)
 long long l10(long long x) {
     return x / 10;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn l10 @ 0x2102b8 (size 24)
-  blk0 @ 0x2102b8:
-    ret (x0 / #0xa)
--- card
-{"addr":"0x2102b8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"l10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x2102d0 h3
 -- decompile
@@ -61,16 +41,6 @@ fn l10 @ 0x2102b8 (size 24)
 unsigned long long h3(unsigned long long x) {
     return x / 3;
 }
--- signature
-unsigned long long (unsigned long long x)
--- references
-
--- ir
-fn h3 @ 0x2102d0 (size 20)
-  blk0 @ 0x2102d0:
-    ret (x0 / #0x3)
--- card
-{"addr":"0x2102d0","approxTokens":126,"blocks":1,"hardReasons":[],"name":"h3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2102e4 h10
 -- decompile
@@ -78,16 +48,6 @@ fn h3 @ 0x2102d0 (size 20)
 unsigned long long h10(unsigned long long x) {
     return x / 10;
 }
--- signature
-unsigned long long (unsigned long long x)
--- references
-
--- ir
-fn h10 @ 0x2102e4 (size 20)
-  blk0 @ 0x2102e4:
-    ret (x0 / #0xa)
--- card
-{"addr":"0x2102e4","approxTokens":126,"blocks":1,"hardReasons":[],"name":"h10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2102f8 u64
 -- decompile
@@ -95,16 +55,6 @@ fn h10 @ 0x2102e4 (size 20)
 unsigned int u64(unsigned int x) {
     return x / 3;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn u64 @ 0x2102f8 (size 20)
-  blk0 @ 0x2102f8:
-    ret (w0 / #0x3)
--- card
-{"addr":"0x2102f8","approxTokens":126,"blocks":1,"hardReasons":[],"name":"u64","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x21030c sdiv16x
 -- decompile
@@ -112,16 +62,6 @@ fn u64 @ 0x2102f8 (size 20)
 int sdiv16x(int x) {
     return x / 16;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sdiv16x @ 0x21030c (size 20)
-  blk0 @ 0x21030c:
-    ret ((x0 & #0xffffffff) / #0x10)
--- card
-{"addr":"0x21030c","approxTokens":126,"blocks":1,"hardReasons":[],"name":"sdiv16x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210320 ldiv16x
 -- decompile
@@ -129,16 +69,6 @@ fn sdiv16x @ 0x21030c (size 20)
 long long ldiv16x(long long x) {
     return x / 16;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn ldiv16x @ 0x210320 (size 20)
-  blk0 @ 0x210320:
-    ret (x0 / #0x10)
--- card
-{"addr":"0x210320","approxTokens":126,"blocks":1,"hardReasons":[],"name":"ldiv16x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210334 umod3x
 -- decompile
@@ -146,16 +76,6 @@ fn ldiv16x @ 0x210320 (size 20)
 int umod3x(unsigned int x) {
     return x % 3;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn umod3x @ 0x210334 (size 28)
-  blk0 @ 0x210334:
-    ret (w0 % #0x3)
--- card
-{"addr":"0x210334","approxTokens":138,"blocks":1,"hardReasons":[],"name":"umod3x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x210350 smod3x
 -- decompile
@@ -163,16 +83,6 @@ fn umod3x @ 0x210334 (size 28)
 int smod3x(int x) {
     return x % 3;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn smod3x @ 0x210350 (size 36)
-  blk0 @ 0x210350:
-    ret (w0 % #0x3)
--- card
-{"addr":"0x210350","approxTokens":150,"blocks":1,"hardReasons":[],"name":"smod3x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x210374 pmod8x
 -- decompile
@@ -180,16 +90,6 @@ fn smod3x @ 0x210350 (size 36)
 unsigned int pmod8x(unsigned int x) {
     return x & 0x7;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn pmod8x @ 0x210374 (size 8)
-  blk0 @ 0x210374:
-    ret (w0 & #0x7)
--- card
-{"addr":"0x210374","approxTokens":108,"blocks":1,"hardReasons":[],"name":"pmod8x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x21037c pmod8s
 -- decompile
@@ -197,16 +97,6 @@ fn pmod8x @ 0x210374 (size 8)
 int pmod8s(int x) {
     return x % 8;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn pmod8s @ 0x21037c (size 20)
-  blk0 @ 0x21037c:
-    ret (w0 % #0x8)
--- card
-{"addr":"0x21037c","approxTokens":126,"blocks":1,"hardReasons":[],"name":"pmod8s","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210390 pmod16l
 -- decompile
@@ -214,16 +104,6 @@ fn pmod8s @ 0x21037c (size 20)
 long long pmod16l(long long x) {
     return x % 16;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn pmod16l @ 0x210390 (size 20)
-  blk0 @ 0x210390:
-    ret (x0 % #0x10)
--- card
-{"addr":"0x210390","approxTokens":126,"blocks":1,"hardReasons":[],"name":"pmod16l","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2103a4 pdiv16l
 -- decompile
@@ -231,16 +111,6 @@ fn pmod16l @ 0x210390 (size 20)
 long long pdiv16l(long long x) {
     return x / 16;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn pdiv16l @ 0x2103a4 (size 20)
-  blk0 @ 0x2103a4:
-    ret (x0 / #0x10)
--- card
-{"addr":"0x2103a4","approxTokens":126,"blocks":1,"hardReasons":[],"name":"pdiv16l","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x2103b8 lmod10x
 -- decompile
@@ -248,16 +118,6 @@ fn pdiv16l @ 0x2103a4 (size 20)
 long long lmod10x(long long x) {
     return x % 10;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn lmod10x @ 0x2103b8 (size 32)
-  blk0 @ 0x2103b8:
-    ret (x0 % #0xa)
--- card
-{"addr":"0x2103b8","approxTokens":144,"blocks":1,"hardReasons":[],"name":"lmod10x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x2103d8 umod10x
 -- decompile
@@ -265,16 +125,6 @@ fn lmod10x @ 0x2103b8 (size 32)
 unsigned long long umod10x(unsigned long long x) {
     return x % 10;
 }
--- signature
-unsigned long long (unsigned long long x)
--- references
-
--- ir
-fn umod10x @ 0x2103d8 (size 28)
-  blk0 @ 0x2103d8:
-    ret (x0 % #0xa)
--- card
-{"addr":"0x2103d8","approxTokens":138,"blocks":1,"hardReasons":[],"name":"umod10x","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x2103f4 pdiv64
 -- decompile
@@ -282,16 +132,6 @@ fn umod10x @ 0x2103d8 (size 28)
 int pdiv64(int x) {
     return x / 64;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn pdiv64 @ 0x2103f4 (size 20)
-  blk0 @ 0x2103f4:
-    ret ((x0 & #0xffffffff) / #0x40)
--- card
-{"addr":"0x2103f4","approxTokens":126,"blocks":1,"hardReasons":[],"name":"pdiv64","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x210408 qdiv64
 -- decompile
@@ -299,16 +139,6 @@ fn pdiv64 @ 0x2103f4 (size 20)
 long long qdiv64(long long x) {
     return x / 64;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn qdiv64 @ 0x210408 (size 20)
-  blk0 @ 0x210408:
-    ret (x0 / #0x40)
--- card
-{"addr":"0x210408","approxTokens":126,"blocks":1,"hardReasons":[],"name":"qdiv64","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x21041c pdiv10
 -- decompile
@@ -316,13 +146,3 @@ fn qdiv64 @ 0x210408 (size 20)
 int pdiv10(int x) {
     return x / 10;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn pdiv10 @ 0x21041c (size 28)
-  blk0 @ 0x21041c:
-    ret (w0 / #0xa)
--- card
-{"addr":"0x21041c","approxTokens":138,"blocks":1,"hardReasons":[],"name":"pdiv10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}

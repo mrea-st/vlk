@@ -35,34 +35,3 @@ unsigned long long frame_bounds(unsigned long long seed) {
     } while (v9 != (uintptr_t)(&local_0.f_200));
     return result;
 }
--- signature
-unsigned long long (unsigned long long seed)
--- references
-
--- ir
-fn frame_bounds @ 0x10010190 (size 212)
-  blk0 @ 0x10010190:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store64((sp + #0xfffffffffffffdf0), (sp + #0xfffffffffffffde8))
-  blk1 @ 0x100101a8:
-    store64(load64((sp + #0xfffffffffffffff0)), load64((sp + #0xfffffffffffffde8)))
-    store64(((load64((sp + #0xfffffffffffffff0)) * #0x19660d) + #0x3c6ef35f), (sp + #0xfffffffffffffff0))
-    v1 = load64((sp + #0xfffffffffffffde8))
-    store64(v1, (sp + #0xfffffffffffffde8))
-    v1 = (v1 + #0x8)
-    store64(v1, (sp + #0xfffffffffffffde8))
-    brif eq select eq v1, (sp + #0xfffffffffffffff0) ? #0x1, #0x0, #0x0 -> 0x100101a8
-  blk2 @ 0x100101fc:
-    store64(#0x0, (sp + #0xfffffffffffffde0))
-    store64((sp + #0xfffffffffffffdf0), (sp + #0xfffffffffffffde8))
-  blk3 @ 0x1001020c:
-    store64((load64((sp + #0xfffffffffffffde0)) ^ load64(load64((sp + #0xfffffffffffffde8)))), (sp + #0xfffffffffffffde0))
-    v1 = load64((sp + #0xfffffffffffffde8))
-    store64(v1, (sp + #0xfffffffffffffde8))
-    v1 = (v1 + #0x8)
-    store64(v1, (sp + #0xfffffffffffffde8))
-    brif eq select eq v1, (sp + #0xfffffffffffffff0) ? #0x1, #0x0, #0x0 -> 0x1001020c
-  blk4 @ 0x10010248:
-    ret load64((sp + #0xfffffffffffffde0))
--- card
-{"addr":"0x10010190","approxTokens":240,"blocks":5,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":212,"unsupported":0}

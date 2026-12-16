@@ -28,20 +28,6 @@ int32_t report(const char *__s) {
     uint32_t len = (uint32_t)(strlen((const char *)(uint32_t)s));
     return ((uint32_t)(sub_139c((uint32_t)s, 3))) + len;
 }
--- signature
-int32_t (const char * a0)
--- references
-
--- ir
-fn report @ 0x1378 (size 36)
-  blk0 @ 0x1378:
-    v1 = a0
-    a0, a1, fa0, fa1 = call 0x1430(a0)
-    v2:a0, a1, fa0, fa1 = call 0x1440(v1)
-    v4:a0 = call 0x139c(v1, #0x3)
-    ret ((v4 + v2) & #0xffffffff)
--- card
-{"addr":"0x1378","approxTokens":204,"blocks":1,"hardReasons":[],"name":"report","nameSources":["dynamic","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x139c -
 -- decompile
@@ -65,31 +51,6 @@ int32_t sub_139c(uint32_t a0, uint32_t a1) {
     } while (v1 != 0);
     return v3;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x139c (size 42)
-  blk0 @ 0x139c:
-    v1 = load8(a0)
-    brif eq v1, #0x0 -> 0x13c2
-  blk1 @ 0x13a2:
-    v3 = #0x0
-    v4 = load32(#0x24d4)
-    v5 = (a0 + #0x1)
-  blk2 @ 0x13b0:
-    v3 = ((v3 + (a1 * v1)) & #0xffffffff)
-    store32(v3, v4)
-    v1 = load8(v5)
-    v5 = (v5 + #0x1)
-    brif ne v1, #0x0 -> 0x13b0
-  blk3 @ 0x13c0:
-    ret v3
-  blk4 @ 0x13c2:
-    ret #0x0
--- card
-{"addr":"0x139c","approxTokens":180,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}
 
 == 0x13c6 forward
 -- decompile
@@ -97,17 +58,6 @@ fn <unnamed> @ 0x139c (size 42)
 int forward(const char *__s) {
     return puts(__s);
 }
--- signature
-int (const char * a0)
--- references
-
--- ir
-fn forward @ 0x13c6 (size 2)
-  blk0 @ 0x13c6:
-    v1:a0, a1, fa0, fa1 = call 0x1430(a0)
-    ret v1
--- card
-{"addr":"0x13c6","approxTokens":102,"blocks":1,"hardReasons":[],"name":"forward","nameSources":["dynamic","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":2,"unsupported":0}
 
 == 0x13c8 chain
 -- decompile
@@ -115,17 +65,6 @@ fn forward @ 0x13c6 (size 2)
 int32_t chain(uint32_t a0) {
     return sub_13cc(a0 << 1);
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn chain @ 0x13c8 (size 4)
-  blk0 @ 0x13c8:
-    v2:a0, a1 = call 0x13cc(((a0 << #0x1) & #0xffffffff))
-    ret v2
--- card
-{"addr":"0x13c8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"chain","nameSources":["dynamic","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
 == 0x13cc -
 -- decompile
@@ -134,17 +73,6 @@ int32_t sub_13cc(uint32_t a0) {
     *(uint32_t *)(g_24d4) = a0;
     return a0 + 1;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x13cc (size 16)
-  blk0 @ 0x13cc:
-    store32(a0, load32(#0x24d4))
-    ret ((a0 + #0x1) & #0xffffffff)
--- card
-{"addr":"0x13cc","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x13dc copy
 -- decompile
@@ -156,63 +84,12 @@ int32_t copy(void *a0, const char *s) {
     memcpy((void *)(uint32_t)dst, (const void *)(uint32_t)src, len + 1);
     return sub_139c((uint32_t)dst, 1);
 }
--- signature
-int32_t (void * a0, const char * a1)
--- references
-
--- ir
-fn copy @ 0x13dc (size 40)
-  blk0 @ 0x13dc:
-    v1 = a1
-    v2 = a0
-    v3:a0, a1, fa0, fa1 = call 0x1440(a1)
-    a0, a1, fa0, fa1 = call 0x1450(v2, v1, ((v3 + #0x1) & #0xffffffff))
-    v3:a0 = call 0x139c(v2, #0x1)
-    ret v3
--- card
-{"addr":"0x13dc","approxTokens":210,"blocks":1,"hardReasons":[],"name":"copy","nameSources":["dynamic","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x1430 puts
 -- decompile
--- signature
-int32_t ()
--- references
-
--- ir
-fn puts @ 0x1430 (size 16)
-  blk0 @ 0x1430:
-    v1 = load32(#0x34e0)
-    a0, a1, fa0, fa1 = call *v1()
-    trap
--- card
-{"addr":"0x1430","approxTokens":120,"blocks":1,"hardReasons":[],"name":"puts","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x1440 strlen
 -- decompile
--- signature
-int32_t ()
--- references
-
--- ir
-fn strlen @ 0x1440 (size 16)
-  blk0 @ 0x1440:
-    v1 = load32(#0x34e4)
-    a0, a1, fa0, fa1 = call *v1()
-    trap
--- card
-{"addr":"0x1440","approxTokens":120,"blocks":1,"hardReasons":[],"name":"strlen","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x1450 memcpy
 -- decompile
--- signature
-int32_t ()
--- references
-
--- ir
-fn memcpy @ 0x1450 (size 16)
-  blk0 @ 0x1450:
-    v1 = load32(#0x34e8)
-    a0, a1, fa0, fa1 = call *v1()
-    trap
--- card
-{"addr":"0x1450","approxTokens":120,"blocks":1,"hardReasons":[],"name":"memcpy","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}

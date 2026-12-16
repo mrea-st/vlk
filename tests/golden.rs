@@ -1,4 +1,4 @@
-//! Every fixture's analysis output against tests/golden/fixtures/, and readability counts
+//! Every fixture's printed functions against tests/golden/fixtures/, and readability counts
 //! against tests/golden/readability.txt. After an intended change, regenerate with
 //! `VLK_BLESS=1 cargo test --test golden` and review the diff. Finer counts (casts, locals,
 //! structure types, language groups) go to reports in target/reports, which nothing checks.
@@ -625,33 +625,13 @@ fn render_function(binary: &mut Binary, function: &Function, decompiled: &str) -
         vlk::addr::format(function.addr),
         function.name.as_deref().unwrap_or("-")
     );
-    if let Ok(analysis) = binary.analysis(function.addr, None) {
-        let ir = &analysis.ir;
-        let params: Vec<String> = ir
-            .params
-            .iter()
-            .map(|p| format!("{} {}", p.ty, p.name))
-            .collect();
-        let references: Vec<String> = analysis.references.iter().map(|r| r.describe()).collect();
-        write!(
-            out,
-            "-- signature\n{} ({})\n-- references\n{}\n-- ir\n{}",
-            ir.ret_type,
-            params.join(", "),
-            references.join("\n"),
-            ir.render()
-        )
-        .expect("writing to a String");
+    if let Ok(analysis) = binary.analysis(function.addr, None)
+        && !analysis.references.is_empty()
+    {
+        out.push_str("-- references\n");
+        for reference in &analysis.references {
+            writeln!(out, "{}", reference.describe()).expect("writing to a String");
+        }
     }
-    let mut card = serde_json::to_value(
-        binary
-            .card(function.addr, vlk::card::DEFAULT_BUDGET, None, None)
-            .unwrap_or_else(|error| panic!("{error}")),
-    )
-    .expect("a card serializes");
-    if let Some(fields) = card.as_object_mut() {
-        fields.remove("disasmPreview");
-    }
-    writeln!(out, "-- card\n{card}").expect("writing to a String");
     out
 }

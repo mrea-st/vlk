@@ -13,16 +13,6 @@
 int sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn sum3 @ 0x2011c0 (size 24)
-  blk0 @ 0x2011c0:
-    ret (((edi + esi) + edx) & #0xffffffff)
--- card
-{"addr":"0x2011c0","approxTokens":156,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x2011e0 helper
 -- decompile
@@ -34,26 +24,6 @@ int helper(int x) {
     }
     return result;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn helper @ 0x2011e0 (size 65)
-  blk0 @ 0x2011e0:
-    v1 = edi
-    v2 = #0x0
-    v3 = #0x0
-  blk1 @ 0x2011f5:
-    brif ge v3, v1 -> 0x20121c
-  blk2 @ 0x201201:
-    v2 = (((v3 * v3) + v2) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x2011f5
-  blk3 @ 0x20121c:
-    ret v2
--- card
-{"addr":"0x2011e0","approxTokens":192,"blocks":4,"hardReasons":[],"name":"helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":65,"unsupported":0}
 
 == 0x201230 pair_sum
 -- decompile
@@ -62,16 +32,6 @@ struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
     return (uint32_t)p->a + p->b;
 }
--- signature
-int (struct pair * p)
--- references
-
--- ir
-fn pair_sum @ 0x201230 (size 23)
-  blk0 @ 0x201230:
-    ret ((load32(rdi) + load32((rdi + #0x4))) & #0xffffffff)
--- card
-{"addr":"0x201230","approxTokens":150,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":23,"unsupported":0}
 
 == 0x201250 sum_arr
 -- decompile
@@ -86,24 +46,3 @@ int sum_arr(int *p, int n) {
     }
     return total;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_arr @ 0x201250 (size 73)
-  blk0 @ 0x201250:
-    store64(rdi, (rsp + #0xfffffffffffffff0))
-    store32(esi, (rsp + #0xffffffffffffffec))
-    store32(#0x0, (rsp + #0xffffffffffffffe8))
-    store32(#0x0, (rsp + #0xffffffffffffffe4))
-  blk1 @ 0x201269:
-    brif ge load32((rsp + #0xffffffffffffffe4)), load32((rsp + #0xffffffffffffffec)) -> 0x201294
-  blk2 @ 0x201275:
-    store32((load32((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffe4))) * #0x4))) + load32((rsp + #0xffffffffffffffe8))), (rsp + #0xffffffffffffffe8))
-    store32((load32((rsp + #0xffffffffffffffe4)) + #0x1), (rsp + #0xffffffffffffffe4))
-    br 0x201269
-  blk3 @ 0x201294:
-    ret load32((rsp + #0xffffffffffffffe8))
--- card
-{"addr":"0x201250","approxTokens":204,"blocks":4,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":73,"unsupported":0}

@@ -15,16 +15,6 @@ struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
 int32_t sub_201180(struct S1 *a0, int32_t a1) {
     return a0[a1].f_c * a0[a1].f_8;
 }
--- signature
-int32_t (struct S1 * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201180 (size 18)
-  blk0 @ 0x201180:
-    ret ((sext16(load16(((rdi + (sext32(esi) * #0x10)) + #0xc))) * load32(((rdi + (sext32(esi) * #0x10)) + #0x8))) & #0xffffffff)
--- card
-{"addr":"0x201180","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"structureLayouts":[{"elementSize":16,"fields":[{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":2,"type":"int16_t"}],"minimumSize":14,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x8]; uint32_t f_8; int16_t f_c; uint8_t gap_0xe[0x2]; };"],"unsupported":0}
 
 == 0x2011a0 -
 -- decompile
@@ -34,18 +24,6 @@ int64_t sub_2011a0(struct S2 *a0, uint64_t a1, uint32_t a2) {
     a0[a1].f_8 = a2 + 1;
     return a1 * 3;
 }
--- signature
-int64_t (struct S1 * a0, uint64_t a1, uint32_t a2)
--- references
-
--- ir
-fn <unnamed> @ 0x2011a0 (size 14)
-  blk0 @ 0x2011a0:
-    store32(edx, (rdi + (rsi * #0xc)))
-    store32((edx + #0x1), ((rdi + (rsi * #0xc)) + #0x8))
-    ret (rsi * #0x3)
--- card
-{"addr":"0x2011a0","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"structureLayouts":[{"elementSize":12,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };"],"unsupported":0}
 
 == 0x2011b0 -
 -- decompile
@@ -85,49 +63,3 @@ int64_t sub_2011b0(uint32_t *a0, int32_t a1) {
     }
     return v3;
 }
--- signature
-int64_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2011b0 (size 100)
-  blk0 @ 0x2011b0:
-    brif le (rsi & #0xffffffff), #0x0 -> 0x2011d4
-  blk1 @ 0x2011b4:
-    v1 = (rsi & #0xffffffff)
-    brif ne (rsi & #0xffffffff), #0x1 -> 0x2011d7
-  blk2 @ 0x2011bb:
-    v2 = #0x0
-    v3 = #0x0
-  blk3 @ 0x2011bf:
-    brif eq (v1 & #0x1), #0x0 -> 0x2011d3
-  blk4 @ 0x2011c4:
-    v4 = (v2 << #0x4)
-    brif le load32(((rdi + v4) + #0x8)), #0x0 -> 0x2011d3
-  blk5 @ 0x2011cf:
-    v3 = load64((rdi + v4))
-  blk6 @ 0x2011d3:
-    ret v3
-  blk7 @ 0x2011d4:
-    ret #0x0
-  blk8 @ 0x2011d7:
-    v5 = (v1 & #0x7ffffffe)
-    v6 = (rdi + #0x18)
-    v2 = #0x0
-    v3 = #0x0
-    br 0x2011fd
-  blk9 @ 0x2011f0:
-    v2 = (v2 + #0x2)
-    v6 = (v6 + #0x20)
-    brif eq v5, v2 -> 0x2011bf
-  blk10 @ 0x2011fd:
-    brif le load32((v6 + #0xfffffffffffffff0)), #0x0 -> 0x201208
-  blk11 @ 0x201204:
-    v3 = load64((v6 + #0xffffffffffffffe8))
-  blk12 @ 0x201208:
-    brif le load32(v6), #0x0 -> 0x2011f0
-  blk13 @ 0x20120e:
-    v3 = load64((v6 + #0xfffffffffffffff8))
-    br 0x2011f0
--- card
-{"addr":"0x2011b0","approxTokens":180,"blocks":14,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}

@@ -14,16 +14,6 @@ uint64_t tail_one();
 /* vlk pseudo-C: __wasm_call_ctors @ 0x10000019b */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x10000019b (size 3)
-  blk0 @ 0x10000019b:
-    ret #0x0
--- card
-{"addr":"0x10000019b","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x10000019e tail_one
 -- decompile
@@ -31,16 +21,6 @@ fn __wasm_call_ctors @ 0x10000019b (size 3)
 int32_t tail_one(uint32_t a0) {
     return a0 * 3 + 1;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn tail_one @ 0x10000019e (size 32)
-  blk0 @ 0x10000019e:
-    ret (((x0 * #0x3) + #0x1) & #0xffffffff)
--- card
-{"addr":"0x10000019e","approxTokens":180,"blocks":1,"hardReasons":[],"name":"tail_one","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000001be tail_two
 -- decompile
@@ -48,17 +28,6 @@ fn tail_one @ 0x10000019e (size 32)
 int32_t tail_two(uint32_t a0) {
     return tail_one(a0 + 2);
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn tail_two @ 0x1000001be (size 14)
-  blk0 @ 0x1000001be:
-    v1:x0 = call 0x10000019e(((x0 + #0x2) & #0xffffffff))
-    ret v1
--- card
-{"addr":"0x1000001be","approxTokens":126,"blocks":1,"hardReasons":[],"name":"tail_two","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x1000001cc tail_three
 -- decompile
@@ -66,13 +35,3 @@ fn tail_two @ 0x1000001be (size 14)
 int32_t tail_three(uint32_t a0) {
     return a0 - 7;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn tail_three @ 0x1000001cc (size 29)
-  blk0 @ 0x1000001cc:
-    ret ((x0 + #0xfffffff9) & #0xffffffff)
--- card
-{"addr":"0x1000001cc","approxTokens":168,"blocks":1,"hardReasons":[],"name":"tail_three","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":29,"unsupported":0}

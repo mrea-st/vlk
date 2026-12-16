@@ -12,16 +12,6 @@
 int32_t classify(int64_t a0) {
     return (0 < a0) - (a0 < 0);
 }
--- signature
-int32_t (int64_t a0)
--- references
-
--- ir
-fn classify @ 0x20210 (size 16)
-  blk0 @ 0x20210:
-    ret sext32((select lt #0x0, a0 ? #0x1, #0x0 - select lt a0, #0x0 ? #0x1, #0x0))
--- card
-{"addr":"0x20210","approxTokens":120,"blocks":1,"hardReasons":[],"name":"classify","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20220 clamp
 -- decompile
@@ -29,16 +19,6 @@ fn classify @ 0x20210 (size 16)
 int32_t clamp(int64_t a0, int64_t a1, int64_t a2) {
     return (a0 < a1 ? a1 : (a0 < a2 ? a0 : a2));
 }
--- signature
-int32_t (int64_t a0, int64_t a1, int64_t a2)
--- references
-
--- ir
-fn clamp @ 0x20220 (size 24)
-  blk0 @ 0x20220:
-    ret sext32(select ne select lt a0, a1 ? #0x1, #0x0, #0x0 ? a1, select ne select lt a0, a2 ? #0x1, #0x0, #0x0 ? a0, a2)
--- card
-{"addr":"0x20220","approxTokens":132,"blocks":1,"hardReasons":[],"name":"clamp","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x20238 sign_of
 -- decompile
@@ -46,13 +26,3 @@ fn clamp @ 0x20220 (size 24)
 int32_t sign_of(int64_t a0) {
     return (0 < a0) - (a0 < 0);
 }
--- signature
-int32_t (int64_t a0)
--- references
-
--- ir
-fn sign_of @ 0x20238 (size 16)
-  blk0 @ 0x20238:
-    ret sext32((select lt #0x0, a0 ? #0x1, #0x0 - select lt a0, #0x0 ? #0x1, #0x0))
--- card
-{"addr":"0x20238","approxTokens":120,"blocks":1,"hardReasons":[],"name":"sign_of","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}

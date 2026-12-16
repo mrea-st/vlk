@@ -11,16 +11,6 @@
 int32_t sub_201180(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn <unnamed> @ 0x201180 (size 24)
-  blk0 @ 0x201180:
-    ret (((edi + esi) + edx) & #0xffffffff)
--- card
-{"addr":"0x201180","approxTokens":156,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x2011a0 -
 -- decompile
@@ -32,23 +22,3 @@ int32_t sub_2011a0(int32_t a0) {
     }
     return result;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2011a0 (size 65)
-  blk0 @ 0x2011a0:
-    v1 = edi
-    v2 = #0x0
-    v3 = #0x0
-  blk1 @ 0x2011b5:
-    brif ge v3, v1 -> 0x2011dc
-  blk2 @ 0x2011c1:
-    v2 = (((v3 * v3) + v2) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x2011b5
-  blk3 @ 0x2011dc:
-    ret v2
--- card
-{"addr":"0x2011a0","approxTokens":192,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":65,"unsupported":0}

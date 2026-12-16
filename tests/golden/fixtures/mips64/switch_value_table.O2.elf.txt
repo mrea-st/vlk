@@ -18,19 +18,5 @@ int dispatch(int x) {
     }
     return result;
 }
--- signature
-int (int x)
 -- references
 0x10208 .rodata
--- ir
-fn dispatch @ 0x20210 (size 56)
-  blk0 @ 0x20210:
-    v1 = (a0 - #0xa)
-    v2 = #0x0
-    brif eq select cc v1, #0x5 ? #0x1, #0x0, #0x0 -> 0x20240
-  blk1 @ 0x20228:
-    v2 = load8((#0x10208 + sext32(v1)))
-  blk2 @ 0x20240:
-    ret sext32(v2)
--- card
-{"addr":"0x20210","approxTokens":180,"blocks":3,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}

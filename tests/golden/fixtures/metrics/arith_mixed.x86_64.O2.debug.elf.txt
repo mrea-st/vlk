@@ -30,16 +30,6 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 int sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn sum3 @ 0x201190 (size 6)
-  blk0 @ 0x201190:
-    ret (((rdi + rsi) + edx) & #0xffffffff)
--- card
-{"addr":"0x201190","approxTokens":114,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x2011a0 helper
 -- decompile
@@ -52,22 +42,6 @@ int helper(int x) {
     uint32_t v2 = ((uint32_t)x - 3) * v1 >> 1;
     return v2 * 0x55555556 + x + (v1 >> 1) * 3 - 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn helper @ 0x2011a0 (size 46)
-  blk0 @ 0x2011a0:
-    brif le (rdi & #0xffffffff), #0x0 -> 0x2011cb
-  blk1 @ 0x2011a4:
-    v1 = (((rdi + #0xfffffffffffffffe) & #0xffffffff) * ((rdi + #0xffffffffffffffff) & #0xffffffff))
-    v2 = ((((rdi + #0xfffffffffffffffd) & #0xffffffff) * v1) >> #0x1)
-    ret ((((((v2 & #0xffffffff) * #0x55555556) + (rdi & #0xffffffff)) + ((v1 >> #0x1) * #0x3)) - #0x1) & #0xffffffff)
-  blk2 @ 0x2011cb:
-    ret #0x0
--- card
-{"addr":"0x2011a0","approxTokens":186,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"unsupported":0}
 
 == 0x2011d0 pair_sum
 -- decompile
@@ -76,16 +50,6 @@ struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
     return (uint32_t)p->b + p->a;
 }
--- signature
-int (struct pair * p)
--- references
-
--- ir
-fn pair_sum @ 0x2011d0 (size 6)
-  blk0 @ 0x2011d0:
-    ret ((load32((rdi + #0x4)) + load32(rdi)) & #0xffffffff)
--- card
-{"accesses":["p +0x4:uint32_t"],"addr":"0x2011d0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x2011e0 sum_arr
 -- decompile
@@ -125,47 +89,3 @@ int sum_arr(int *p, int n) {
     } while ((uint32_t)n != v2);
     return v3;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_arr @ 0x2011e0 (size 140)
-  blk0 @ 0x2011e0:
-    brif le (rsi & #0xffffffff), #0x0 -> 0x2011f1
-  blk1 @ 0x2011e4:
-    v1 = (rsi & #0xffffffff)
-    brif cs (rsi & #0xffffffff), #0x8 -> 0x2011f4
-  blk2 @ 0x2011eb:
-    v2 = #0x0
-    v3 = #0x0
-    br 0x201260
-  blk3 @ 0x2011f1:
-    ret #0x0
-  blk4 @ 0x2011f4:
-    v2 = (v1 & #0x7ffffff8)
-    v4 = (((v1 & #0xffffffff) >> #0x3) << #0x5)
-    v5 = #0x0
-    v6 = #0x0
-    v7 = #0x0
-    v8 = #0x0
-    v9 = #0x0
-  blk5 @ 0x201220:
-    v5 = add_lanes32(v5, load64((rdi + v7)))
-    v6 = add_lanes32(v6, load64(((rdi + v7) + #0x8)))
-    v8 = add_lanes32(v8, load64(((rdi + v7) + #0x10)))
-    v9 = add_lanes32(v9, load64(((rdi + v7) + #0x18)))
-    v7 = (v7 + #0x20)
-    brif ne v4, v7 -> 0x201220
-  blk6 @ 0x20123c:
-    v5 = add_lanes32(add_lanes32(v9, v6), add_lanes32(v8, v5))
-    v3 = (add_lanes32((((v5 >> #0x20) & #0xffffffff) | (((v5 >> #0x20) & #0xffffffff) << #0x20)), v5) & #0xffffffff)
-    brif eq v2, v1 -> 0x20126b
-  blk7 @ 0x201260:
-    v3 = (((v3 & #0xffffffff) + load32((rdi + (v2 * #0x4)))) & #0xffffffff)
-    v2 = (v2 + #0x1)
-    brif ne v1, v2 -> 0x201260
-  blk8 @ 0x20126b:
-    ret v3
--- card
-{"addr":"0x2011e0","approxTokens":144,"blocks":9,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}

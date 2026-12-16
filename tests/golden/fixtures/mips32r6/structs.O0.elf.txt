@@ -20,17 +20,6 @@ int rect_area(struct rect *r) {
     v1 = (uint32_t)(uintptr_t)r;
     return (*(uint32_t *)((v1 + 8) & 0xffffffff) - *(uint32_t *)(v1)) * (*(uint32_t *)((v1 + 12) & 0xffffffff) - *(uint32_t *)((v1 + 4) & 0xffffffff));
 }
--- signature
-int (struct rect * r)
--- references
-
--- ir
-fn rect_area @ 0x20150 (size 72)
-  blk0 @ 0x20150:
-    v1 = a0
-    ret (((load32(((v1 + #0x8) & #0xffffffff)) - load32(v1)) * (load32(((v1 + #0xc) & #0xffffffff)) - load32(((v1 + #0x4) & #0xffffffff)))) & #0xffffffff)
--- card
-{"addr":"0x20150","approxTokens":204,"blocks":1,"hardReasons":[],"name":"rect_area","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x20198 record_total
 -- decompile
@@ -50,34 +39,6 @@ int32_t record_total(struct record *items, int n) {
     }
     return result;
 }
--- signature
-int32_t (struct record * items, int n)
--- references
-
--- ir
-fn record_total @ 0x20198 (size 148)
-  blk0 @ 0x20198:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    store32(a1, (sp + #0xfffffffffffffff0))
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    br 0x201bc
-  blk1 @ 0x201bc:
-    brif ge load32((sp + #0xffffffffffffffe8)), load32((sp + #0xfffffffffffffff0)) -> 0x20214
-  blk2 @ 0x201c8:
-    br 0x201d0
-  blk3 @ 0x201d0:
-    v1 = load32((sp + #0xffffffffffffffe8))
-    v5 = (load32((sp + #0xfffffffffffffff4)) + (((v1 << #0x3) + (v1 << #0x2)) & #0xffffffff))
-    store32((load32((sp + #0xffffffffffffffec)) + ((load32(((v5 + #0x4) & #0xffffffff)) * load16(((v5 + #0x8) & #0xffffffff))s) & #0xffffffff)), (sp + #0xffffffffffffffec))
-    br 0x20204
-  blk4 @ 0x20204:
-    store32((load32((sp + #0xffffffffffffffe8)) + #0x1), (sp + #0xffffffffffffffe8))
-    br 0x201bc
-  blk5 @ 0x20214:
-    ret load32((sp + #0xffffffffffffffec))
--- card
-{"addr":"0x20198","approxTokens":240,"blocks":6,"hardReasons":[],"name":"record_total","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x2022c point_add
 -- decompile
@@ -90,19 +51,6 @@ int32_t point_add(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a
     *(uint32_t *)(a0 + 4) = a2 + local_0;
     return a0;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
--- references
-
--- ir
-fn point_add @ 0x2022c (size 92)
-  blk0 @ 0x2022c:
-    store32(load32((sp + #0x10)), (sp + #0xffffffffffffffec))
-    store32((a1 + a3), a0)
-    store32((a2 + load32((sp + #0xffffffffffffffec))), ((a0 + #0x4) & #0xffffffff))
-    ret a0
--- card
-{"addr":"0x2022c","approxTokens":234,"blocks":1,"hardReasons":[],"name":"point_add","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x20288 big_make
 -- decompile
@@ -114,20 +62,6 @@ int32_t big_make(uint32_t a0, uint32_t a1) {
     *(uint32_t *)(a0 + 12) = a1 * 3;
     return a0;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn big_make @ 0x20288 (size 92)
-  blk0 @ 0x20288:
-    store32(a1, a0)
-    store32((a1 + #0x1), ((a0 + #0x4) & #0xffffffff))
-    store32((a1 << #0x1), ((a0 + #0x8) & #0xffffffff))
-    store32((a1 * #0x3), ((a0 + #0xc) & #0xffffffff))
-    ret a0
--- card
-{"addr":"0x20288","approxTokens":234,"blocks":1,"hardReasons":[],"name":"big_make","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x202e4 big_sum
 -- decompile
@@ -135,16 +69,6 @@ fn big_make @ 0x20288 (size 92)
 int32_t big_sum(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     return a0 + a1 + a2 + a3;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
--- references
-
--- ir
-fn big_sum @ 0x202e4 (size 80)
-  blk0 @ 0x202e4:
-    ret ((((a0 + a1) + a2) + a3) & #0xffffffff)
--- card
-{"addr":"0x202e4","approxTokens":216,"blocks":1,"hardReasons":[],"name":"big_sum","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x20334 word_low_byte
 -- decompile
@@ -152,17 +76,6 @@ fn big_sum @ 0x202e4 (size 80)
 int32_t word_low_byte(int32_t a0) {
     return (uint8_t)a0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn word_low_byte @ 0x20334 (size 44)
-  blk0 @ 0x20334:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    ret (load8((sp + #0xfffffffffffffff4)) & #0xffffffff)
--- card
-{"addr":"0x20334","approxTokens":162,"blocks":1,"hardReasons":[],"name":"word_low_byte","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x20360 flags_level
 -- decompile
@@ -175,29 +88,6 @@ int32_t flags_level(int32_t a0) {
     uint32_t v5 = (uint8_t)a0;
     return v5 >> 4;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn flags_level @ 0x20360 (size 96)
-  blk0 @ 0x20360:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    brif eq (load8((sp + #0xfffffffffffffff4)) & #0x1), #0x0 -> 0x20398
-  blk1 @ 0x20380:
-    br 0x20388
-  blk2 @ 0x20388:
-    v1 = load8((sp + #0xfffffffffffffff4))
-    v4 = (v1 >> #0x4)
-    br 0x203a8
-  blk3 @ 0x20398:
-    v1 = load8((sp + #0xfffffffffffffff4))
-    v4 = ((v1 >> #0x1) & #0x7)
-    br 0x203a8
-  blk4 @ 0x203a8:
-    ret v4
--- card
-{"addr":"0x20360","approxTokens":240,"blocks":5,"hardReasons":[],"name":"flags_level","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}
 
 == 0x203c0 flags_set_mode
 -- decompile
@@ -208,16 +98,3 @@ void flags_set_mode(struct flags *f, unsigned int mode) {
     v2 = (uint32_t)(uintptr_t)f;
     *(uint8_t *)(v2) = *(uint8_t *)(v2) & 0xf1 | (mode & 0x7) << 1;
 }
--- signature
-void (struct flags * f, unsigned int mode)
--- references
-
--- ir
-fn flags_set_mode @ 0x203c0 (size 76)
-  blk0 @ 0x203c0:
-    store32(a1, (sp + #0xfffffffffffffff0))
-    v2 = a0
-    store8((((load8(v2) & #0xffffffff) & #0xf1) | (((load8((sp + #0xfffffffffffffff0)) & #0xffffffff) & #0x7) << #0x1)), v2)
-    ret #0x0
--- card
-{"addr":"0x203c0","approxTokens":210,"blocks":1,"hardReasons":[],"name":"flags_set_mode","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}

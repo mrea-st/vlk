@@ -22,16 +22,6 @@ struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 int64_t abi_pair_adjust(uint64_t a0, int64_t a1, uint64_t a2) {
     return a0 + a2;
 }
--- signature
-int64_t (uint64_t a0, int64_t a1, uint64_t a2)
--- references
-
--- ir
-fn abi_pair_adjust @ 0x10010250 (size 24)
-  blk0 @ 0x10010250:
-    ret (r3 + r5)
--- card
-{"addr":"0x10010250","approxTokens":114,"blocks":1,"hardReasons":[],"name":"abi_pair_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10010270 abi_mixed_adjust
 -- decompile
@@ -39,16 +29,6 @@ fn abi_pair_adjust @ 0x10010250 (size 24)
 int64_t abi_mixed_adjust(int64_t a0, int64_t a1, int64_t a2, double a3) {
     return ((union { double value; uint64_t bits; }){ .value = a3 + ((union { uint64_t bits; double value; }){ .bits = a0 }).value }).bits;
 }
--- signature
-int64_t (int64_t a0, int64_t a1, int64_t a2, double a3)
--- references
-
--- ir
-fn abi_mixed_adjust @ 0x10010270 (size 32)
-  blk0 @ 0x10010270:
-    ret fadd.d(f1, r3)
--- card
-{"addr":"0x10010270","approxTokens":126,"blocks":1,"hardReasons":[],"name":"abi_mixed_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x10010290 abi_hfa1_adjust
 -- decompile
@@ -56,16 +36,6 @@ fn abi_mixed_adjust @ 0x10010270 (size 32)
 int64_t abi_hfa1_adjust(int64_t a0, double a1, double a2) {
     return a0;
 }
--- signature
-int64_t (int64_t a0, double a1, double a2)
--- references
-
--- ir
-fn abi_hfa1_adjust @ 0x10010290 (size 20)
-  blk0 @ 0x10010290:
-    ret r3
--- card
-{"addr":"0x10010290","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa1_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x100102b0 abi_hfa2_adjust
 -- decompile
@@ -73,16 +43,6 @@ fn abi_hfa1_adjust @ 0x10010290 (size 20)
 int64_t abi_hfa2_adjust(int64_t a0, float a1, double a2, double a3) {
     return a0;
 }
--- signature
-int64_t (int64_t a0, float a1, double a2, double a3)
--- references
-
--- ir
-fn abi_hfa2_adjust @ 0x100102b0 (size 20)
-  blk0 @ 0x100102b0:
-    ret r3
--- card
-{"addr":"0x100102b0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa2_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x100102d0 abi_hfa3_adjust
 -- decompile
@@ -90,16 +50,6 @@ fn abi_hfa2_adjust @ 0x100102b0 (size 20)
 int64_t abi_hfa3_adjust(int64_t a0, float a1, float a2, double a3, double a4) {
     return a0;
 }
--- signature
-int64_t (int64_t a0, float a1, float a2, double a3, double a4)
--- references
-
--- ir
-fn abi_hfa3_adjust @ 0x100102d0 (size 20)
-  blk0 @ 0x100102d0:
-    ret r3
--- card
-{"addr":"0x100102d0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa3_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x100102f0 abi_hfa4_adjust
 -- decompile
@@ -107,16 +57,6 @@ fn abi_hfa3_adjust @ 0x100102d0 (size 20)
 int64_t abi_hfa4_adjust(int64_t a0, float a1, float a2, float a3, double a4, double a5) {
     return a0;
 }
--- signature
-int64_t (int64_t a0, float a1, float a2, float a3, double a4, double a5)
--- references
-
--- ir
-fn abi_hfa4_adjust @ 0x100102f0 (size 20)
-  blk0 @ 0x100102f0:
-    ret r3
--- card
-{"addr":"0x100102f0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"abi_hfa4_adjust","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x10010310 abi_exhaust_five
 -- decompile
@@ -124,16 +64,6 @@ fn abi_hfa4_adjust @ 0x100102f0 (size 20)
 int64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a7 * 19;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn abi_exhaust_five @ 0x10010310 (size 88)
-  blk0 @ 0x10010310:
-    ret ((((((((r4 * #0x3) + r3) + (r5 * #0x5)) + (r6 * #0x7)) + (r7 * #0xb)) + (r8 * #0xd)) + (r9 * #0x11)) + (r10 * #0x13))
--- card
-{"addr":"0x10010310","approxTokens":210,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x10010370 abi_exhaust_seven
 -- decompile
@@ -141,16 +71,6 @@ fn abi_exhaust_five @ 0x10010310 (size 88)
 int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8, int64_t a9) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a7 * 19 + a8 * 23 + a9 * 29;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn abi_exhaust_seven @ 0x10010370 (size 112)
-  blk0 @ 0x10010370:
-    ret ((((((((((r4 * #0x3) + r3) + (r5 * #0x5)) + (r6 * #0x7)) + (r7 * #0xb)) + (r8 * #0xd)) + (r9 * #0x11)) + (r10 * #0x13)) + (load64((sp + #0x60)) * #0x17)) + (load64((sp + #0x68)) * #0x1d))
--- card
-{"addr":"0x10010370","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
 
 == 0x100103e0 abi_indirect_make
 -- decompile
@@ -161,19 +81,6 @@ int64_t abi_indirect_make(struct S1 *a0, uint64_t a1, uint64_t a2, uint64_t a3) 
     a0->f_10 = a1 - a2;
     return (uintptr_t)a0;
 }
--- signature
-int64_t (struct S1 * a0, uint64_t a1, uint64_t a2, uint64_t a3)
--- references
-
--- ir
-fn abi_indirect_make @ 0x100103e0 (size 40)
-  blk0 @ 0x100103e0:
-    store64((r4 + r6), r3)
-    store64((r5 ^ r6), (r3 + #0x8))
-    store64((r4 - r5), (r3 + #0x10))
-    ret r3
--- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t"],"addr":"0x100103e0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"abi_indirect_make","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };"],"unsupported":0}
 
 == 0x10010410 abi_exhaust_five_aligned
 -- decompile
@@ -181,16 +88,6 @@ fn abi_indirect_make @ 0x100103e0 (size 40)
 int64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a7 * 19;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn abi_exhaust_five_aligned @ 0x10010410 (size 88)
-  blk0 @ 0x10010410:
-    ret ((((((((r4 * #0x3) + r3) + (r5 * #0x5)) + (r6 * #0x7)) + (r7 * #0xb)) + (r8 * #0xd)) + (r9 * #0x11)) + (r10 * #0x13))
--- card
-{"addr":"0x10010410","approxTokens":210,"blocks":1,"hardReasons":[],"name":"abi_exhaust_five_aligned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x10010470 abi_exhaust_seven_aligned
 -- decompile
@@ -198,13 +95,3 @@ fn abi_exhaust_five_aligned @ 0x10010410 (size 88)
 int64_t abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8, int64_t a9) {
     return a1 * 3 + a0 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a7 * 19 + a8 * 23 + a9 * 29;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn abi_exhaust_seven_aligned @ 0x10010470 (size 112)
-  blk0 @ 0x10010470:
-    ret ((((((((((r4 * #0x3) + r3) + (r5 * #0x5)) + (r6 * #0x7)) + (r7 * #0xb)) + (r8 * #0xd)) + (r9 * #0x11)) + (r10 * #0x13)) + (load64((sp + #0x60)) * #0x17)) + (load64((sp + #0x68)) * #0x1d))
--- card
-{"addr":"0x10010470","approxTokens":240,"blocks":1,"hardReasons":[],"name":"abi_exhaust_seven_aligned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}

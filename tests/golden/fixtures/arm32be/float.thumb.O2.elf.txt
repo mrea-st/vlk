@@ -117,79 +117,6 @@ double average(double *values, int n) {
     int32_t v60 = (uint32_t)(v2); /* also returned by the call */
     return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : (uint32_t)v60) | (uint64_t)(n <= 0 ? 0x0 : v59) << 32 }).value;
 }
--- signature
-double (double * values, int n)
--- references
-
--- ir
-fn average @ 0x20104 (size 206)
-  blk0 @ 0x20104:
-    v1 = r1
-    brif ge r1, #0x1 -> 0x20114
-  blk1 @ 0x20113:
-    br 0x20128
-  blk2 @ 0x20114:
-    v3 = r0
-    v4 = (v1 & #0x3)
-    brif cc v1, #0x4 -> 0x20120
-  blk3 @ 0x2011f:
-    br 0x2012e
-  blk4 @ 0x20120:
-    v5 = #0x0
-    v6 = #0x0
-    v7 = #0x0
-    br 0x20182
-  blk5 @ 0x20128:
-    v6 = #0x0
-    v7 = #0x0
-    br 0x201ac
-  blk6 @ 0x2012e:
-    v8 = (v1 & #0x7ffffffc)
-    v9 = ((v3 - #0x20) & #0xffffffff)
-    v5 = #0x0
-    v6 = #0x0
-    v7 = #0x0
-    store32(v3, (sp + #0xffffffffffffffd8))
-  blk7 @ 0x20148:
-    v10 = load32(((v9 + #0x20) & #0xffffffff))
-    v9 = ((v9 + #0x20) & #0xffffffff)
-    v11 = ((v9 + #0x4) & #0xffffffff)
-    v12 = load32(v11)
-    v13 = load32((v11 + #0x4))
-    v14 = load32((v11 + #0x8))
-    v15 = load32((v11 + #0xc))
-    v6:r0, v7:r1 = call 0x20156(v6, v7, v10, v12)
-    v6:r0, v7:r1 = call 0x2015e(v6, v7, v13, v14)
-    v6:r0, v7:r1 = call 0x20168(v6, v7, v15, load32(((v9 + #0x14) & #0xffffffff)))
-    v6:r0, v7:r1 = call 0x20170(v6, v7, load32(((v9 + #0x18) & #0xffffffff)), load32((((v9 + #0x18) & #0xffffffff) + #0x4)))
-    v5 = ((v5 + #0x4) & #0xffffffff)
-    brif eq v8, v5 -> 0x20176
-  blk8 @ 0x20175:
-    br 0x20148
-  blk9 @ 0x20176:
-    v3 = load32((sp + #0xffffffffffffffd8))
-    brif ne v4, #0x0 -> 0x20182
-  blk10 @ 0x20181:
-    br 0x201ac
-  blk11 @ 0x20182:
-    v29 = ((v3 + (v5 << #0x3)) & #0xffffffff)
-    v6:r0, v7:r1 = call 0x20190(v6, v7, load32(((v3 + (v5 << #0x3)) & #0xffffffff)), load32(((v29 + #0x4) & #0xffffffff)))
-    brif ne v4, #0x1 -> 0x20196
-  blk12 @ 0x20195:
-    br 0x201ac
-  blk13 @ 0x20196:
-    v6:r0, v7:r1 = call 0x2019e(v6, v7, load32(((v29 + #0x8) & #0xffffffff)), load32((((v29 + #0x8) & #0xffffffff) + #0x4)))
-    brif ne v4, #0x2 -> 0x201a4
-  blk14 @ 0x201a3:
-    br 0x201ac
-  blk15 @ 0x201a4:
-    v6:r0, v7:r1 = call 0x201ac(v6, v7, load32(((v29 + #0x10) & #0xffffffff)), load32((((v29 + #0x10) & #0xffffffff) + #0x4)))
-  blk16 @ 0x201ac:
-    v39:r0, v40:r1 = call 0x201b6(v1)
-    v6:r0, v7:r1 = call 0x201c2(v6, v7, v39, v40)
-    ret (select le v1, #0x0 ? #0x0, v7 | (select le v1, #0x0 ? #0x0, v6 << #0x20))
--- card
-{"addr":"0x20104","approxTokens":240,"blocks":17,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":206,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0xc","size":4,"type":"uint32_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };"],"unsupported":0}
 
 == 0x201d4 lerp
 -- decompile
@@ -202,22 +129,6 @@ float lerp(float a, float b, float t) {
     float v12 = ((union { uint32_t bits; float value; }){ .bits = (uint32_t)(sub_201ee((uint32_t)v11, (uint32_t)v1)) }).value;
     return v12;
 }
--- signature
-float (float a, float b, float t)
--- references
-
--- ir
-fn lerp @ 0x201d4 (size 28)
-  blk0 @ 0x201d4:
-    v1 = r0
-    v2 = r1
-    v4 = r2
-    v2:r0, r1 = call 0x201e2(v2, v1)
-    v2:r0, r1 = call 0x201e8(v2, v4)
-    v2:r0, r1 = call 0x201ee(v2, v1)
-    ret v2
--- card
-{"addr":"0x201d4","approxTokens":162,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x201f0 truncate_to_int
 -- decompile
@@ -236,21 +147,6 @@ int truncate_to_int(double x) {
     local_1 = v5;
     return sub_201f6();
 }
--- signature
-int (double x)
--- references
-
--- ir
-fn truncate_to_int @ 0x201f0 (size 8)
-  blk0 @ 0x201f0:
-    r1 = (t193 & #0xffffffff)
-    r0 = (t193 >> #0x20)
-    store32(r7, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    v1:r0, r1 = call 0x201f6
-    ret v1
--- card
-{"addr":"0x201f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201f8 widen
 -- decompile
@@ -270,20 +166,6 @@ double widen(float x) {
     int32_t v8 = (uint32_t)(v6); /* also returned by the call */
     return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v8 | (uint64_t)v7 << 32 }).value;
 }
--- signature
-double (float x)
--- references
-
--- ir
-fn widen @ 0x201f8 (size 16)
-  blk0 @ 0x201f8:
-    store32(r7, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    v1:r0, v2:r1 = call 0x201fe
-    v1:r0, v2:r1 = call 0x20206(v1, v2, v1, v2)
-    ret (v2 | (v1 << #0x20))
--- card
-{"addr":"0x201f8","approxTokens":132,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20208 compare_doubles
 -- decompile
@@ -321,28 +203,3 @@ int compare_doubles(double a, double b) {
     int32_t v13 = (uint32_t)(sub_2022c((uint32_t)v4, (uint32_t)v3, (uint32_t)v2, (uint32_t)v1));
     return (v13 != 0 ? 0xffffffff : (v5 != 0 ? 1 : v5));
 }
--- signature
-int (double a, double b)
--- references
-
--- ir
-fn compare_doubles @ 0x20208 (size 50)
-  blk0 @ 0x20208:
-    r1 = (t193 & #0xffffffff)
-    r0 = (t193 >> #0x20)
-    r3 = (t195 & #0xffffffff)
-    r2 = (t195 >> #0x20)
-    store32(r4, (sp + #0xffffffffffffffe8))
-    store32(r5, (sp + #0xffffffffffffffec))
-    store32(r6, (sp + #0xfffffffffffffff0))
-    store32(r7, (sp + #0xfffffffffffffff4))
-    store32(r8, (sp + #0xfffffffffffffff8))
-    store32(lr, (sp + #0xfffffffffffffffc))
-    v1 = r3
-    v2 = r2
-    v3 = r1
-    v5:r0, r1 = call 0x20218
-    v13:r0, r1 = call 0x2022c(r0, v3, v2, v1)
-    ret select ne v13, #0x0 ? #0xffffffff, select ne v5, #0x0 ? #0x1, v5
--- card
-{"addr":"0x20208","approxTokens":216,"blocks":1,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":0}

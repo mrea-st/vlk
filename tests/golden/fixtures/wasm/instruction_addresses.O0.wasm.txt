@@ -16,16 +16,6 @@ uint64_t address_effect();
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001ee */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001ee (size 3)
-  blk0 @ 0x1000001ee:
-    ret #0x0
--- card
-{"addr":"0x1000001ee","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001f1 address_effect
 -- decompile
@@ -34,18 +24,6 @@ int32_t address_effect(int32_t a0) {
     *(uint32_t *)(0x10000) = a0;
     return a0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn address_effect @ 0x1000001f1 (size 47)
-  blk0 @ 0x1000001f1:
-    store32(x0, (sp + #0xfffffffffffffffc))
-    store32(load32((sp + #0xfffffffffffffffc)), #0x10000)
-    ret x0
--- card
-{"addr":"0x1000001f1","approxTokens":198,"blocks":1,"hardReasons":[],"name":"address_effect","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":47,"unsupported":0}
 
 == 0x100000220 address_add
 -- decompile
@@ -53,16 +31,6 @@ fn address_effect @ 0x1000001f1 (size 47)
 int32_t address_add(uint32_t a0) {
     return a0 + 7;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn address_add @ 0x100000220 (size 32)
-  blk0 @ 0x100000220:
-    ret ((x0 + #0x7) & #0xffffffff)
--- card
-{"addr":"0x100000220","approxTokens":174,"blocks":1,"hardReasons":[],"name":"address_add","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000240 address_store
 -- decompile
@@ -71,19 +39,6 @@ int32_t address_store(int32_t a0, uint32_t a1) {
     *(uint32_t *)((uint32_t)a0) = a1 + 3;
     return a1 + 3;
 }
--- signature
-int32_t (int32_t a0, uint32_t a1)
--- references
-
--- ir
-fn address_store @ 0x100000240 (size 59)
-  blk0 @ 0x100000240:
-    store32(x0, (sp + #0xfffffffffffffffc))
-    store32(x1, (sp + #0xfffffffffffffff8))
-    store32((load32((sp + #0xfffffffffffffff8)) + #0x3), load32((sp + #0xfffffffffffffffc)))
-    ret ((x1 + #0x3) & #0xffffffff)
--- card
-{"addr":"0x100000240","approxTokens":240,"blocks":1,"hardReasons":[],"name":"address_store","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":59,"unsupported":0}
 
 == 0x10000027b address_branch
 -- decompile
@@ -96,24 +51,6 @@ int32_t address_branch(int32_t a0, uint32_t a1) {
     *(uint32_t *)((uint32_t)a0) = a1 + 3;
     return *(uint32_t *)((uint32_t)a0) + 7;
 }
--- signature
-int32_t (int32_t a0, uint32_t a1)
--- references
-
--- ir
-fn address_branch @ 0x10000027b (size 102)
-  blk0 @ 0x10000027b:
-    store32(x0, (sp + #0xfffffffffffffffc))
-    brif ne select eq (x1 & #0x1), #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002bd
-  blk1 @ 0x1000002a7:
-    store32((x1 + #0x3), x0)
-    br 0x1000002d3
-  blk2 @ 0x1000002bd:
-    store32((x1 ^ #0x55), x0)
-  blk3 @ 0x1000002d3:
-    ret ((load32(load32((sp + #0xfffffffffffffffc))) + #0x7) & #0xffffffff)
--- card
-{"addr":"0x10000027b","approxTokens":240,"blocks":4,"hardReasons":[],"name":"address_branch","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":102,"unsupported":0}
 
 == 0x1000002e1 address_call
 -- decompile
@@ -125,16 +62,3 @@ int32_t address_call(int32_t a0) {
     address_effect(local_0);
     return local_0 + 7;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn address_call @ 0x1000002e1 (size 67)
-  blk0 @ 0x1000002e1:
-    v1 = x0
-    store32(v1, (sp + #0xfffffffffffffffc))
-    x0 = call 0x1000001f1(v1)
-    ret ((load32((sp + #0xfffffffffffffffc)) + #0x7) & #0xffffffff)
--- card
-{"addr":"0x1000002e1","approxTokens":240,"blocks":1,"hardReasons":[],"name":"address_call","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":67,"unsupported":0}

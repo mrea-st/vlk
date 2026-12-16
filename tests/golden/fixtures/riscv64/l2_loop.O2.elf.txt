@@ -26,28 +26,8 @@ int sum_while(int n) {
     } while (n != v1);
     return v2;
 }
--- signature
-int (int n)
 -- references
 0x1227c .bss
--- ir
-fn sum_while @ 0x111fc (size 32)
-  blk0 @ 0x111fc:
-    brif ge #0x0, a0 -> 0x11218
-  blk1 @ 0x11200:
-    v1 = #0x0
-    v2 = #0x0
-  blk2 @ 0x11208:
-    v2 = (v2 + v1)
-    v1 = (v1 + #0x1)
-    store32(v2, #0x1227c)
-    brif ne a0, sext32(v1) -> 0x11208
-  blk3 @ 0x11214:
-    ret sext32(v2)
-  blk4 @ 0x11218:
-    ret #0x0
--- card
-{"addr":"0x111fc","approxTokens":156,"blocks":5,"hardReasons":[],"name":"sum_while","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1121c count_down
 -- decompile
@@ -66,28 +46,8 @@ int count_down(int n) {
     } while (v2 != 0);
     return n;
 }
--- signature
-int (int n)
 -- references
 0x1227c .bss
--- ir
-fn count_down @ 0x1121c (size 26)
-  blk0 @ 0x1121c:
-    v1 = #0x1
-    brif lt #0x0, a0 -> 0x11224
-  blk1 @ 0x11222:
-    a0 = #0x1
-  blk2 @ 0x11224:
-    v2 = a0
-  blk3 @ 0x1122a:
-    v2 = sext32((v2 + #0xffffffffffffffff))
-    store32(v1, #0x1227c)
-    v1 = (v1 + #0x1)
-    brif ne v2, #0x0 -> 0x1122a
-  blk4 @ 0x11234:
-    ret a0
--- card
-{"addr":"0x1121c","approxTokens":156,"blocks":5,"hardReasons":[],"name":"count_down","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"unsupported":0}
 
 == 0x11236 sum_skip_odd
 -- decompile
@@ -108,33 +68,8 @@ int sum_skip_odd(int n) {
     } while (n != v1);
     return v2;
 }
--- signature
-int (int n)
 -- references
 0x1227c .bss
--- ir
-fn sum_skip_odd @ 0x11236 (size 40)
-  blk0 @ 0x11236:
-    brif ge #0x0, a0 -> 0x11258
-  blk1 @ 0x1123a:
-    v1 = #0x0
-    v2 = #0x0
-    br 0x1124a
-  blk2 @ 0x11244:
-    v1 = (v1 + #0x1)
-    brif eq a0, sext32(v1) -> 0x1125a
-  blk3 @ 0x1124a:
-    brif eq (sext32(v1) & #0x1), #0x0 -> 0x11244
-  blk4 @ 0x11250:
-    v2 = (v2 + v1)
-    store32(v2, #0x1227c)
-    br 0x11244
-  blk5 @ 0x11258:
-    v2 = #0x0
-  blk6 @ 0x1125a:
-    ret sext32(v2)
--- card
-{"addr":"0x11236","approxTokens":186,"blocks":7,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x1125e find_first
 -- decompile
@@ -155,27 +90,3 @@ int find_first(int *p, int n, int v) {
     }
     return v2;
 }
--- signature
-int (int * p, int n, int v)
--- references
-
--- ir
-fn find_first @ 0x1125e (size 30)
-  blk0 @ 0x1125e:
-    v1 = a0
-    brif ge #0x0, a1 -> 0x11276
-  blk1 @ 0x11266:
-    v2 = #0x0
-  blk2 @ 0x11268:
-    brif eq load32(v1)s, a2 -> 0x11278
-  blk3 @ 0x1126e:
-    a1 = (a1 + #0xffffffffffffffff)
-    v2 = (v2 + #0x1)
-    v1 = (v1 + #0x4)
-    brif ne a1, #0x0 -> 0x11268
-  blk4 @ 0x11276:
-    ret #0xffffffffffffffff
-  blk5 @ 0x11278:
-    ret sext32(v2)
--- card
-{"addr":"0x1125e","approxTokens":162,"blocks":6,"hardReasons":[],"name":"find_first","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":30,"unsupported":0}

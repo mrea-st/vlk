@@ -27,16 +27,6 @@
 int64_t sub_180001000(int64_t a0) {
     return a0 / 3;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001000 (size 21)
-  blk0 @ 0x180001000:
-    ret (rcx / #0x3)
--- card
-{"addr":"0x180001000","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001020 -
 -- decompile
@@ -44,16 +34,6 @@ fn <unnamed> @ 0x180001000 (size 21)
 int64_t sub_180001020(int64_t a0) {
     return a0 / 10;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001020 (size 21)
-  blk0 @ 0x180001020:
-    ret (rcx / #0xa)
--- card
-{"addr":"0x180001020","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001040 -
 -- decompile
@@ -61,16 +41,6 @@ fn <unnamed> @ 0x180001020 (size 21)
 uint64_t sub_180001040(uint64_t a0) {
     return a0 / 3;
 }
--- signature
-uint64_t (uint64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001040 (size 21)
-  blk0 @ 0x180001040:
-    ret (rcx / #0x3)
--- card
-{"addr":"0x180001040","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001060 -
 -- decompile
@@ -78,16 +48,6 @@ fn <unnamed> @ 0x180001040 (size 21)
 uint64_t sub_180001060(uint64_t a0) {
     return a0 / 10;
 }
--- signature
-uint64_t (uint64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001060 (size 21)
-  blk0 @ 0x180001060:
-    ret (rcx / #0xa)
--- card
-{"addr":"0x180001060","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001080 -
 -- decompile
@@ -95,16 +55,6 @@ fn <unnamed> @ 0x180001060 (size 21)
 uint32_t sub_180001080(uint32_t a0) {
     return a0 / 3;
 }
--- signature
-uint32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001080 (size 20)
-  blk0 @ 0x180001080:
-    ret (((rcx & #0xffffffff) / #0x3) & #0xffffffff)
--- card
-{"addr":"0x180001080","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x1800010a0 -
 -- decompile
@@ -112,16 +62,6 @@ fn <unnamed> @ 0x180001080 (size 20)
 int32_t sub_1800010a0(int32_t a0) {
     return a0 / 16;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800010a0 (size 19)
-  blk0 @ 0x1800010a0:
-    ret (((rcx & #0xffffffff) / #0x10) & #0xffffffff)
--- card
-{"addr":"0x1800010a0","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":19,"unsupported":0}
 
 == 0x1800010c0 -
 -- decompile
@@ -129,16 +69,6 @@ fn <unnamed> @ 0x1800010a0 (size 19)
 int64_t sub_1800010c0(int64_t a0) {
     return a0 / 16;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800010c0 (size 21)
-  blk0 @ 0x1800010c0:
-    ret (rcx / #0x10)
--- card
-{"addr":"0x1800010c0","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x1800010e0 -
 -- decompile
@@ -146,16 +76,6 @@ fn <unnamed> @ 0x1800010c0 (size 21)
 uint32_t sub_1800010e0(uint32_t a0) {
     return a0 % 3;
 }
--- signature
-uint32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800010e0 (size 22)
-  blk0 @ 0x1800010e0:
-    ret (((rcx & #0xffffffff) % #0x3) & #0xffffffff)
--- card
-{"addr":"0x1800010e0","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":22,"unsupported":0}
 
 == 0x180001100 -
 -- decompile
@@ -163,16 +83,6 @@ fn <unnamed> @ 0x1800010e0 (size 22)
 int32_t sub_180001100(int32_t a0) {
     return a0 % 3;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001100 (size 21)
-  blk0 @ 0x180001100:
-    ret ((rcx & #0xffffffff) % #0x3)
--- card
-{"addr":"0x180001100","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001120 -
 -- decompile
@@ -180,16 +90,6 @@ fn <unnamed> @ 0x180001100 (size 21)
 int32_t sub_180001120(int32_t a0) {
     return a0 & 0x7;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001120 (size 14)
-  blk0 @ 0x180001120:
-    ret (rcx & #0x7)
--- card
-{"addr":"0x180001120","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x180001130 -
 -- decompile
@@ -197,16 +97,6 @@ fn <unnamed> @ 0x180001120 (size 14)
 int32_t sub_180001130(int32_t a0) {
     return a0 % 8;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001130 (size 21)
-  blk0 @ 0x180001130:
-    ret ((rcx & #0xffffffff) % #0x8)
--- card
-{"addr":"0x180001130","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001150 -
 -- decompile
@@ -214,16 +104,6 @@ fn <unnamed> @ 0x180001130 (size 21)
 int64_t sub_180001150(int64_t a0) {
     return a0 % 16;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001150 (size 24)
-  blk0 @ 0x180001150:
-    ret (rcx % #0x10)
--- card
-{"addr":"0x180001150","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x180001170 -
 -- decompile
@@ -231,16 +111,6 @@ fn <unnamed> @ 0x180001150 (size 24)
 int64_t sub_180001170(int64_t a0) {
     return a0 / 16;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001170 (size 21)
-  blk0 @ 0x180001170:
-    ret (rcx / #0x10)
--- card
-{"addr":"0x180001170","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001190 -
 -- decompile
@@ -248,16 +118,6 @@ fn <unnamed> @ 0x180001170 (size 21)
 int64_t sub_180001190(int64_t a0) {
     return a0 % 10;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001190 (size 24)
-  blk0 @ 0x180001190:
-    ret (rcx % #0xa)
--- card
-{"addr":"0x180001190","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x1800011b0 -
 -- decompile
@@ -265,16 +125,6 @@ fn <unnamed> @ 0x180001190 (size 24)
 uint64_t sub_1800011b0(uint64_t a0) {
     return a0 % 10;
 }
--- signature
-uint64_t (uint64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800011b0 (size 24)
-  blk0 @ 0x1800011b0:
-    ret (rcx % #0xa)
--- card
-{"addr":"0x1800011b0","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x1800011d0 -
 -- decompile
@@ -282,16 +132,6 @@ fn <unnamed> @ 0x1800011b0 (size 24)
 int32_t sub_1800011d0(int32_t a0) {
     return a0 / 64;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800011d0 (size 19)
-  blk0 @ 0x1800011d0:
-    ret (((rcx & #0xffffffff) / #0x40) & #0xffffffff)
--- card
-{"addr":"0x1800011d0","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":19,"unsupported":0}
 
 == 0x1800011f0 -
 -- decompile
@@ -299,16 +139,6 @@ fn <unnamed> @ 0x1800011d0 (size 19)
 int64_t sub_1800011f0(int64_t a0) {
     return a0 / 64;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x1800011f0 (size 21)
-  blk0 @ 0x1800011f0:
-    ret (rcx / #0x40)
--- card
-{"addr":"0x1800011f0","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x180001210 -
 -- decompile
@@ -316,13 +146,3 @@ fn <unnamed> @ 0x1800011f0 (size 21)
 int32_t sub_180001210(int32_t a0) {
     return a0 / 10;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x180001210 (size 19)
-  blk0 @ 0x180001210:
-    ret (((rcx & #0xffffffff) / #0xa) & #0xffffffff)
--- card
-{"addr":"0x180001210","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":19,"unsupported":0}

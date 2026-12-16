@@ -10,16 +10,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x100000182 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x100000182 (size 3)
-  blk0 @ 0x100000182:
-    ret #0x0
--- card
-{"addr":"0x100000182","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x100000185 dispatch
 -- decompile
@@ -40,32 +30,3 @@ int32_t dispatch(uint32_t a0) {
         return 0;
     }
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn dispatch @ 0x100000185 (size 128)
-  blk0 @ 0x100000185:
-    switch ((x0 + #0xfffffff6) & #0xffffffff) [0->0x1000001c3, 1->0x1000001cd, 2->0x1000001d7, 3->0x1000001e1, 4->0x1000001eb] default 0x1000001f5
-  blk1 @ 0x1000001c3:
-    v2 = #0x1
-    br 0x1000001fd
-  blk2 @ 0x1000001cd:
-    v2 = #0x3
-    br 0x1000001fd
-  blk3 @ 0x1000001d7:
-    v2 = #0x7
-    br 0x1000001fd
-  blk4 @ 0x1000001e1:
-    v2 = #0x9
-    br 0x1000001fd
-  blk5 @ 0x1000001eb:
-    v2 = #0xb
-    br 0x1000001fd
-  blk6 @ 0x1000001f5:
-    v2 = #0x0
-  blk7 @ 0x1000001fd:
-    ret v2
--- card
-{"addr":"0x100000185","approxTokens":240,"blocks":8,"hardReasons":[],"name":"dispatch","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}

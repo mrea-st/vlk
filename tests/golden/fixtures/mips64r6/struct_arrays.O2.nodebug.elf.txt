@@ -17,17 +17,6 @@ int32_t item_weight(struct S1 *a0, uint64_t a1) {
     struct S1 *v1 = a0 + a1;
     return (uint32_t)v1->f_8 * v1->f_c;
 }
--- signature
-int32_t (struct S1 * a0, uint64_t a1)
--- references
-
--- ir
-fn item_weight @ 0x20210 (size 24)
-  blk0 @ 0x20210:
-    v1 = (a0 + (a1 << #0x4))
-    ret sext32((load32((v1 + #0x8))s * (load16((v1 + #0xc))s & #0xffffffff)))
--- card
-{"addr":"0x20210","approxTokens":132,"blocks":1,"hardReasons":[],"name":"item_weight","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"structureLayouts":[{"elementSize":16,"fields":[{"offset":"0x8","size":4,"type":"int32_t"},{"offset":"0xc","size":2,"type":"int16_t"}],"minimumSize":14,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x8]; int32_t f_8; int16_t f_c; uint8_t gap_0xe[0x2]; };"],"unsupported":0}
 
 == 0x20228 cell_set
 -- decompile
@@ -39,20 +28,6 @@ int32_t cell_set(struct S2 *a0, uint64_t a1, uint32_t a2) {
     v1->f_0 = a2;
     return v2;
 }
--- signature
-int32_t (struct S1 * a0, uint64_t a1, uint32_t a2)
--- references
-
--- ir
-fn cell_set @ 0x20228 (size 32)
-  blk0 @ 0x20228:
-    v1 = (a0 + (a1 * #0xc))
-    v2 = (a2 + #0x1)
-    store32(v2, (v1 + #0x8))
-    store32(a2, v1)
-    ret sext32(v2)
--- card
-{"addr":"0x20228","approxTokens":144,"blocks":1,"hardReasons":[],"name":"cell_set","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"structureLayouts":[{"elementSize":12,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };"],"unsupported":0}
 
 == 0x20248 item_last_key
 -- decompile
@@ -71,29 +46,3 @@ int64_t item_last_key(struct S3 *a0, int64_t a1) {
     } while (i != ((int64_t)(int32_t)a1 - 1 & 0xfffffffffffffff) + 1);
     return v3;
 }
--- signature
-int64_t (struct S1 * a0, int64_t a1)
--- references
-
--- ir
-fn item_last_key @ 0x20248 (size 60)
-  blk0 @ 0x20248:
-    brif le a1, #0x0 -> 0x2027c
-  blk1 @ 0x2024c:
-    v3 = #0x0
-    v4 = #0x0
-    br 0x2026c
-  blk2 @ 0x20264:
-    v4 = (v4 + #0x1)
-    brif eq v4, (((sext32(a1) - #0x1) & #0xfffffffffffffff) + #0x1) -> 0x20280
-  blk3 @ 0x2026c:
-    brif le load32(((a0 + (v4 << #0x4)) + #0x8))s, #0x0 -> 0x20264
-  blk4 @ 0x20274:
-    v3 = load64((a0 + (v4 << #0x4)))
-    br 0x20264
-  blk5 @ 0x2027c:
-    v3 = #0x0
-  blk6 @ 0x20280:
-    ret v3
--- card
-{"addr":"0x20248","approxTokens":186,"blocks":7,"hardReasons":[],"name":"item_last_key","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"structureLayouts":[{"elementSize":16,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"int32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; int32_t f_8; uint8_t gap_0xc[0x4]; };"],"unsupported":0}

@@ -11,16 +11,6 @@
 int alt_sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn alt_sum3 @ 0x10010124 (size 56)
-  blk0 @ 0x10010124:
-    ret (((r3 + r4) + r5) & #0xffffffff)
--- card
-{"addr":"0x10010124","approxTokens":180,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x1001015c alt_helper
 -- decompile
@@ -32,28 +22,3 @@ int alt_helper(int x) {
     }
     return result;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn alt_helper @ 0x1001015c (size 108)
-  blk0 @ 0x1001015c:
-    v2 = r3
-    v3 = #0x0
-    v4 = #0x0
-    br 0x1001017c
-  blk1 @ 0x1001017c:
-    brif eq select lt v4, v2 ? #0x1, #0x0, #0x0 -> 0x100101b8
-  blk2 @ 0x1001018c:
-    br 0x10010190
-  blk3 @ 0x10010190:
-    v3 = ((v3 + (v4 * v4)) & #0xffffffff)
-    br 0x100101a8
-  blk4 @ 0x100101a8:
-    v4 = ((v4 + #0x1) & #0xffffffff)
-    br 0x1001017c
-  blk5 @ 0x100101b8:
-    ret v3
--- card
-{"addr":"0x1001015c","approxTokens":144,"blocks":6,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}

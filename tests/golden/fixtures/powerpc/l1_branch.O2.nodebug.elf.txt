@@ -16,21 +16,6 @@ int32_t classify(int32_t a0) {
     int32_t v2 = (-(uint32_t)a0 & ((uint32_t)a0 ^ 0xffffffff)) >> 31;
     return v2;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn classify @ 0x10010128 (size 32)
-  blk0 @ 0x10010128:
-    v1 = #0xffffffff
-    brif ne select lt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010140
-  blk1 @ 0x10010134:
-    v1 = ((((#0x0 - r3) & #0xffffffff) & (r3 ^ #0xffffffff)) >> #0x1f)
-  blk2 @ 0x10010140:
-    ret v1
--- card
-{"addr":"0x10010128","approxTokens":144,"blocks":3,"hardReasons":[],"name":"classify","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x10010148 clamp
 -- decompile
@@ -47,26 +32,6 @@ int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
     }
     return a1;
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn clamp @ 0x10010148 (size 52)
-  blk0 @ 0x10010148:
-    v2 = r3
-    brif eq select lt r3, r5 ? #0x1, #0x0, #0x0 -> 0x10010164
-  blk1 @ 0x10010154:
-    brif eq select lt r3, r4 ? #0x1, #0x0, #0x0 -> 0x10010170
-  blk2 @ 0x1001015c:
-    ret r4
-  blk3 @ 0x10010164:
-    v2 = r5
-    brif ne select lt r3, r4 ? #0x1, #0x0, #0x0 -> 0x1001015c
-  blk4 @ 0x10010170:
-    ret v2
--- card
-{"addr":"0x10010148","approxTokens":138,"blocks":5,"hardReasons":[],"name":"clamp","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x1001017c sign_of
 -- decompile
@@ -78,18 +43,3 @@ int32_t sign_of(int32_t a0) {
     int32_t v2 = (-(uint32_t)a0 & ((uint32_t)a0 ^ 0xffffffff)) >> 31;
     return v2;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sign_of @ 0x1001017c (size 32)
-  blk0 @ 0x1001017c:
-    v1 = #0xffffffff
-    brif ne select lt r3, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010194
-  blk1 @ 0x10010188:
-    v1 = ((((#0x0 - r3) & #0xffffffff) & (r3 ^ #0xffffffff)) >> #0x1f)
-  blk2 @ 0x10010194:
-    ret v1
--- card
-{"addr":"0x1001017c","approxTokens":144,"blocks":3,"hardReasons":[],"name":"sign_of","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

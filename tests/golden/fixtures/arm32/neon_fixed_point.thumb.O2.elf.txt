@@ -352,32 +352,6 @@ void q31_to_q15(short *out, int *a, int n) {
         return;
     }
 }
--- signature
-void (short * out, int * a, int n)
--- references
-
--- ir
-fn q31_to_q15 @ 0x20124 (size 28)
-  blk0 @ 0x20124:
-    brif ge r2, #0x4 -> 0x2012a
-  blk1 @ 0x20129:
-    ret #0x0
-  blk2 @ 0x2012a:
-    v1 = #0x4
-  blk3 @ 0x2012c:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    v1 = ((v1 + #0x4) & #0xffffffff)
-    store64(pack_lanes32(add_lanes32(shift_right_lanes_s32(v2, #0x10), (shift_right_lanes32(v2, #0xf) & #0x100000001)), add_lanes32(shift_right_lanes_s32(v3, #0x10), (shift_right_lanes32(v3, #0xf) & #0x100000001))), r0)
-    r0 = (r0 + #0x8)
-    brif gt v1, r2 -> 0x2013e
-  blk4 @ 0x2013d:
-    br 0x2012c
-  blk5 @ 0x2013e:
-    ret #0x0
--- card
-{"addr":"0x20124","approxTokens":162,"blocks":6,"hardReasons":[],"name":"q31_to_q15","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x20140 pixels_to_bytes
 -- decompile
@@ -397,32 +371,6 @@ void pixels_to_bytes(unsigned char *out, short *a, int n) {
         return;
     }
 }
--- signature
-void (unsigned char * out, short * a, int n)
--- references
-
--- ir
-fn pixels_to_bytes @ 0x20140 (size 48)
-  blk0 @ 0x20140:
-    brif ge r2, #0x8 -> 0x20146
-  blk1 @ 0x20145:
-    ret #0x0
-  blk2 @ 0x20146:
-    v1 = #0x0
-  blk3 @ 0x2014c:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    store64(pack_lanes16_u(add_lanes16(shift_right_lanes_s16(v2, #0x6), (shift_right_lanes16(v2, #0x5) & #0x1000100010001)), add_lanes16(shift_right_lanes_s16(v3, #0x6), (shift_right_lanes16(v3, #0x5) & #0x1000100010001))), ((r0 + v1) & #0xffffffff))
-    v4 = (v1 + #0x10)
-    v1 = ((v1 + #0x8) & #0xffffffff)
-    brif gt v4, r2 -> 0x2016a
-  blk4 @ 0x20169:
-    br 0x2014c
-  blk5 @ 0x2016a:
-    ret #0x0
--- card
-{"addr":"0x20140","approxTokens":192,"blocks":6,"hardReasons":[],"name":"pixels_to_bytes","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x20170 scaled_unsigned
 -- decompile
@@ -442,32 +390,6 @@ void scaled_unsigned(unsigned short *out, unsigned int *a, int n) {
         return;
     }
 }
--- signature
-void (unsigned short * out, unsigned int * a, int n)
--- references
-
--- ir
-fn scaled_unsigned @ 0x20170 (size 28)
-  blk0 @ 0x20170:
-    brif ge r2, #0x4 -> 0x20176
-  blk1 @ 0x20175:
-    ret #0x0
-  blk2 @ 0x20176:
-    v1 = #0x4
-  blk3 @ 0x20178:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    v1 = ((v1 + #0x4) & #0xffffffff)
-    store64(narrow_lanes32(min_lanes_u32(shift_right_lanes32(v2, #0x4), #0xffff0000ffff), min_lanes_u32(shift_right_lanes32(v3, #0x4), #0xffff0000ffff)), r0)
-    r0 = (r0 + #0x8)
-    brif gt v1, r2 -> 0x2018a
-  blk4 @ 0x20189:
-    br 0x20178
-  blk5 @ 0x2018a:
-    ret #0x0
--- card
-{"addr":"0x20170","approxTokens":162,"blocks":6,"hardReasons":[],"name":"scaled_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x2018c scaled_to_unsigned
 -- decompile
@@ -487,32 +409,6 @@ void scaled_to_unsigned(unsigned short *out, int *a, int n) {
         return;
     }
 }
--- signature
-void (unsigned short * out, int * a, int n)
--- references
-
--- ir
-fn scaled_to_unsigned @ 0x2018c (size 28)
-  blk0 @ 0x2018c:
-    brif ge r2, #0x4 -> 0x20192
-  blk1 @ 0x20191:
-    ret #0x0
-  blk2 @ 0x20192:
-    v1 = #0x4
-  blk3 @ 0x20194:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    v1 = ((v1 + #0x4) & #0xffffffff)
-    store64(pack_lanes32_u(shift_right_lanes_s32(v2, #0xc), shift_right_lanes_s32(v3, #0xc)), r0)
-    r0 = (r0 + #0x8)
-    brif gt v1, r2 -> 0x201a6
-  blk4 @ 0x201a5:
-    br 0x20194
-  blk5 @ 0x201a6:
-    ret #0x0
--- card
-{"addr":"0x2018c","approxTokens":162,"blocks":6,"hardReasons":[],"name":"scaled_to_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x201a8 rounded_unsigned
 -- decompile
@@ -532,32 +428,6 @@ void rounded_unsigned(unsigned char *out, unsigned short *a, int n) {
         return;
     }
 }
--- signature
-void (unsigned char * out, unsigned short * a, int n)
--- references
-
--- ir
-fn rounded_unsigned @ 0x201a8 (size 48)
-  blk0 @ 0x201a8:
-    brif ge r2, #0x8 -> 0x201ae
-  blk1 @ 0x201ad:
-    ret #0x0
-  blk2 @ 0x201ae:
-    v1 = #0x0
-  blk3 @ 0x201b4:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    store64(narrow_lanes16(min_lanes_u16(add_lanes16(shift_right_lanes16(v2, #0x3), (shift_right_lanes16(v2, #0x2) & #0x1000100010001)), #0xff00ff00ff00ff), min_lanes_u16(add_lanes16(shift_right_lanes16(v3, #0x3), (shift_right_lanes16(v3, #0x2) & #0x1000100010001)), #0xff00ff00ff00ff)), ((r0 + v1) & #0xffffffff))
-    v4 = (v1 + #0x10)
-    v1 = ((v1 + #0x8) & #0xffffffff)
-    brif gt v4, r2 -> 0x201d2
-  blk4 @ 0x201d1:
-    br 0x201b4
-  blk5 @ 0x201d2:
-    ret #0x0
--- card
-{"addr":"0x201a8","approxTokens":192,"blocks":6,"hardReasons":[],"name":"rounded_unsigned","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x201d8 gain
 -- decompile
@@ -580,36 +450,6 @@ void gain(short *out, short *a, int n) {
         return;
     }
 }
--- signature
-void (short * out, short * a, int n)
--- references
-
--- ir
-fn gain @ 0x201d8 (size 28)
-  blk0 @ 0x201d8:
-    brif ge r2, #0x8 -> 0x201de
-  blk1 @ 0x201dd:
-    ret #0x0
-  blk2 @ 0x201de:
-    v1 = #0x8
-  blk3 @ 0x201e0:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    v1 = ((v1 + #0x8) & #0xffffffff)
-    t1 = shift_right_lanes_s16(v2, #0xf)
-    t2 = equal_lanes16(shift_right_lanes16((v2 ^ t1), #0xc), #0x0)
-    store64(((shift_left_lanes16(v2, #0x3) & t2) | ((#0x7fff7fff7fff7fff ^ t1) & (t2 ^ #0xffffffffffffffff))), r0)
-    t1 = shift_right_lanes_s16(v3, #0xf)
-    store64(((shift_left_lanes16(v3, #0x3) & equal_lanes16(shift_right_lanes16((v3 ^ t1), #0xc), #0x0)) | ((#0x7fff7fff7fff7fff ^ t1) & (equal_lanes16(shift_right_lanes16((v3 ^ t1), #0xc), #0x0) ^ #0xffffffffffffffff))), ((r0 + #0x8) & #0xffffffff))
-    r0 = (r0 + #0x10)
-    brif gt v1, r2 -> 0x201f2
-  blk4 @ 0x201f1:
-    br 0x201e0
-  blk5 @ 0x201f2:
-    ret #0x0
--- card
-{"addr":"0x201d8","approxTokens":162,"blocks":6,"hardReasons":[],"name":"gain","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x201f4 unsigned_gain
 -- decompile
@@ -627,30 +467,6 @@ void unsigned_gain(unsigned char *out, unsigned char *a, int n) {
         return;
     }
 }
--- signature
-void (unsigned char * out, unsigned char * a, int n)
--- references
-
--- ir
-fn unsigned_gain @ 0x201f4 (size 52)
-  blk0 @ 0x201f4:
-    brif ge r2, #0x8 -> 0x201fa
-  blk1 @ 0x201f9:
-    ret #0x0
-  blk2 @ 0x201fa:
-    v1 = #0x0
-  blk3 @ 0x20200:
-    v2 = load64(((r1 + v1) & #0xffffffff))
-    store64(((shift_left_lanes8(v2, #0x2) & equal_lanes8(shift_right_lanes8(v2, #0x6), #0x0)) | (#0xffffffffffffffff & (equal_lanes8(shift_right_lanes8(v2, #0x6), #0x0) ^ #0xffffffffffffffff))), ((r0 + v1) & #0xffffffff))
-    v3 = (v1 + #0x10)
-    v1 = ((v1 + #0x8) & #0xffffffff)
-    brif gt v3, r2 -> 0x20222
-  blk4 @ 0x20221:
-    br 0x20200
-  blk5 @ 0x20222:
-    ret #0x0
--- card
-{"addr":"0x201f4","approxTokens":198,"blocks":6,"hardReasons":[],"name":"unsigned_gain","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x20228 positive_gain
 -- decompile
@@ -670,33 +486,6 @@ void positive_gain(unsigned int *out, int *a, int n) {
         return;
     }
 }
--- signature
-void (unsigned int * out, int * a, int n)
--- references
-
--- ir
-fn positive_gain @ 0x20228 (size 28)
-  blk0 @ 0x20228:
-    brif ge r2, #0x4 -> 0x2022e
-  blk1 @ 0x2022d:
-    ret #0x0
-  blk2 @ 0x2022e:
-    v1 = #0x4
-  blk3 @ 0x20230:
-    v2 = load64(r1)
-    v3 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    v1 = ((v1 + #0x4) & #0xffffffff)
-    store64(((shift_left_lanes32(v2, #0x5) & equal_lanes32(shift_right_lanes32(v2, #0x1b), #0x0)) | ((shift_right_lanes_s32(v2, #0x1f) ^ #0xffffffffffffffff) & (equal_lanes32(shift_right_lanes32(v2, #0x1b), #0x0) ^ #0xffffffffffffffff))), r0)
-    store64(((shift_left_lanes32(v3, #0x5) & equal_lanes32(shift_right_lanes32(v3, #0x1b), #0x0)) | ((shift_right_lanes_s32(v3, #0x1f) ^ #0xffffffffffffffff) & (equal_lanes32(shift_right_lanes32(v3, #0x1b), #0x0) ^ #0xffffffffffffffff))), ((r0 + #0x8) & #0xffffffff))
-    r0 = (r0 + #0x10)
-    brif gt v1, r2 -> 0x20242
-  blk4 @ 0x20241:
-    br 0x20230
-  blk5 @ 0x20242:
-    ret #0x0
--- card
-{"addr":"0x20228","approxTokens":162,"blocks":6,"hardReasons":[],"name":"positive_gain","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x20244 narrowed
 -- decompile
@@ -724,35 +513,3 @@ int narrowed(signed char *out, short *a, int n) {
     __asm__ volatile ("vmrs %0, fpscr" : "=r"(t95));
     return (t95 & 0x7ffffff | v1 << 27) >> 27;
 }
--- signature
-int (signed char * out, short * a, int n)
--- references
-
--- ir
-fn narrowed @ 0x20244 (size 56)
-  blk0 @ 0x20244:
-    ArmFloatStatus { write: true } [] (#0x0)
-    v1 = #0x0
-    brif ge r2, #0x8 -> 0x20250
-  blk1 @ 0x2024f:
-    br 0x20272
-  blk2 @ 0x20250:
-    v2 = #0x0
-  blk3 @ 0x20254:
-    v3 = load64(r1)
-    v4 = load64(((r1 + #0x8) & #0xffffffff))
-    r1 = (r1 + #0x10)
-    t1 = shift_right_lanes_s16(v3, #0x2)
-    t2 = shift_right_lanes_s16(v4, #0x2)
-    v1 = (v1 | select ne ((widen_low8_s(pack_lanes16(t1, t2)) ^ t1) | (widen_high8_s(pack_lanes16(t1, t2)) ^ t2)), #0x0 ? #0x1, #0x0)
-    store64(pack_lanes16(shift_right_lanes_s16(v3, #0x2), shift_right_lanes_s16(v4, #0x2)), ((r0 + v2) & #0xffffffff))
-    v5 = ((v2 + #0x10) & #0xffffffff)
-    v2 = ((v2 + #0x8) & #0xffffffff)
-    brif gt v5, r2 -> 0x20272
-  blk4 @ 0x20271:
-    br 0x20254
-  blk5 @ 0x20272:
-    ArmFloatStatus { write: false } [RegRef { index: 4190, width: 64 }] ()
-    ret (((t95 & #0x7ffffff) | (v1 << #0x1b)) >> #0x1b)
--- card
-{"addr":"0x20244","approxTokens":204,"blocks":6,"hardReasons":[],"name":"narrowed","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}

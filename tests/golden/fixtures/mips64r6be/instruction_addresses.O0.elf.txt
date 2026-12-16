@@ -20,17 +20,8 @@ unsigned long address_effect(unsigned long value) {
     address_effect_value = value;
     return value;
 }
--- signature
-unsigned long (unsigned long value)
 -- references
 0x303d0 .bss
--- ir
-fn address_effect @ 0x20210 (size 68)
-  blk0 @ 0x20210:
-    store32(a0, #0x303d0)
-    ret a0
--- card
-{"addr":"0x20210","approxTokens":198,"blocks":1,"hardReasons":[],"name":"address_effect","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x20258 address_add
 -- decompile
@@ -38,16 +29,6 @@ fn address_effect @ 0x20210 (size 68)
 unsigned int address_add(unsigned int value) {
     return value + 7;
 }
--- signature
-unsigned int (unsigned int value)
--- references
-
--- ir
-fn address_add @ 0x20258 (size 56)
-  blk0 @ 0x20258:
-    ret sext32((a0 + #0x7))
--- card
-{"addr":"0x20258","approxTokens":180,"blocks":1,"hardReasons":[],"name":"address_add","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x20290 address_store
 -- decompile
@@ -56,17 +37,6 @@ unsigned int address_store(unsigned int *pointer, unsigned int value) {
     *pointer = value + 3;
     return value + 3;
 }
--- signature
-unsigned int (unsigned int * pointer, unsigned int value)
--- references
-
--- ir
-fn address_store @ 0x20290 (size 72)
-  blk0 @ 0x20290:
-    store32((a1 + #0x3), a0)
-    ret sext32((a1 + #0x3))
--- card
-{"addr":"0x20290","approxTokens":204,"blocks":1,"hardReasons":[],"name":"address_store","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x202d8 address_branch
 -- decompile
@@ -80,28 +50,6 @@ unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     *pointer = (uint32_t)(int32_t)value + 3;
     return *pointer + 7;
 }
--- signature
-unsigned int (unsigned int * pointer, unsigned int value)
--- references
-
--- ir
-fn address_branch @ 0x202d8 (size 124)
-  blk0 @ 0x202d8:
-    store64(a0, (sp + #0xffffffffffffffe8))
-    store32(a1, (sp + #0xffffffffffffffe4))
-    brif eq (a1 & #0x1), #0x0 -> 0x2031c
-  blk1 @ 0x20300:
-    br 0x20308
-  blk2 @ 0x20308:
-    store32((load32((sp + #0xffffffffffffffe4))s + #0x3), load64((sp + #0xffffffffffffffe8)))
-    br 0x20330
-  blk3 @ 0x2031c:
-    store32((load32((sp + #0xffffffffffffffe4))s ^ #0x55), load64((sp + #0xffffffffffffffe8)))
-    br 0x20330
-  blk4 @ 0x20330:
-    ret sext32((load32(load64((sp + #0xffffffffffffffe8)))s + #0x7))
--- card
-{"accesses":["value +0x0:uint32_t"],"addr":"0x202d8","approxTokens":240,"blocks":5,"hardReasons":[],"name":"address_branch","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x20358 address_call
 -- decompile
@@ -110,15 +58,3 @@ unsigned int address_call(unsigned int value) {
     address_effect(value);
     return value + 7;
 }
--- signature
-unsigned int (unsigned int value)
--- references
-
--- ir
-fn address_call @ 0x20358 (size 88)
-  blk0 @ 0x20358:
-    v1 = a0
-    v0 = call 0x20210((v1 & #0xffffffff))
-    ret sext32(((v1 & #0xffffffff) + #0x7))
--- card
-{"addr":"0x20358","approxTokens":228,"blocks":1,"hardReasons":[],"name":"address_call","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}

@@ -34,35 +34,6 @@ double sub_2011f0(double *a0, int32_t a1) {
     }
     return local_0 / a1;
 }
--- signature
-double (double * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2011f0 (size 129)
-  blk0 @ 0x2011f0:
-    store64(rdi, (rsp + #0xfffffffffffffff0))
-    store32(esi, (rsp + #0xffffffffffffffec))
-    store64(#0x0, (rsp + #0xffffffffffffffe0))
-    store32(#0x0, (rsp + #0xffffffffffffffdc))
-  blk1 @ 0x20120a:
-    brif ge load32((rsp + #0xffffffffffffffdc)), load32((rsp + #0xffffffffffffffec)) -> 0x20123b
-  blk2 @ 0x201216:
-    store64(fadd.d(load64((load64((rsp + #0xfffffffffffffff0)) + (sext32(load32((rsp + #0xffffffffffffffdc))) * #0x8))), load64((rsp + #0xffffffffffffffe0))), (rsp + #0xffffffffffffffe0))
-    store32((load32((rsp + #0xffffffffffffffdc)) + #0x1), (rsp + #0xffffffffffffffdc))
-    br 0x20120a
-  blk3 @ 0x20123b:
-    brif le load32((rsp + #0xffffffffffffffec)), #0x0 -> 0x20125d
-  blk4 @ 0x201245:
-    store64(fdiv.d(load64((rsp + #0xffffffffffffffe0)), s32tof.d(load32((rsp + #0xffffffffffffffec)))), (rsp + #0xffffffffffffffd0))
-    br 0x20126a
-  blk5 @ 0x20125d:
-    store64(#0x0, (rsp + #0xffffffffffffffd0))
-    br 0x20126a
-  blk6 @ 0x20126a:
-    ret load64((rsp + #0xffffffffffffffd0))
--- card
-{"addr":"0x2011f0","approxTokens":210,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":129,"unsupported":0}
 
 == 0x201280 -
 -- decompile
@@ -70,16 +41,6 @@ fn <unnamed> @ 0x2011f0 (size 129)
 float sub_201280(float a0, float a1, float a2) {
     return (a1 - a0) * a2 + a0;
 }
--- signature
-float (float a0, float a1, float a2)
--- references
-
--- ir
-fn <unnamed> @ 0x201280 (size 49)
-  blk0 @ 0x201280:
-    ret fadd.s(fmul.s(fsub.s((xmm1 & #0xffffffff), (xmm0 & #0xffffffff)), (xmm2 & #0xffffffff)), (xmm0 & #0xffffffff))
--- card
-{"addr":"0x201280","approxTokens":174,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":49,"unsupported":0}
 
 == 0x2012c0 -
 -- decompile
@@ -87,16 +48,6 @@ fn <unnamed> @ 0x201280 (size 49)
 int32_t sub_2012c0(double a0) {
     return vlk_int32_from_double_or_min(a0);
 }
--- signature
-int32_t (double a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2012c0 (size 16)
-  blk0 @ 0x2012c0:
-    ret f.dtos32(xmm0)
--- card
-{"addr":"0x2012c0","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x2012d0 -
 -- decompile
@@ -104,16 +55,6 @@ fn <unnamed> @ 0x2012c0 (size 16)
 double sub_2012d0(float a0) {
     return a0 * 2.0;
 }
--- signature
-double (float a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2012d0 (size 32)
-  blk0 @ 0x2012d0:
-    ret fmul.d(f.stof.d((xmm0 & #0xffffffff)), #0x4000000000000000)
--- card
-{"addr":"0x2012d0","approxTokens":150,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x2012f0 -
 -- decompile
@@ -124,22 +65,3 @@ int32_t sub_2012f0(double a0, double a1) {
     }
     return -1;
 }
--- signature
-int32_t (double a0, double a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2012f0 (size 79)
-  blk0 @ 0x2012f0:
-    v1 = xmm0
-    v2 = xmm1
-    brif eq flt.d(xmm0, xmm1), #0x0 -> 0x20131f
-  blk1 @ 0x201312:
-    v3 = #0xffffffff
-    br 0x20133a
-  blk2 @ 0x20131f:
-    v3 = select ne flt.d(v2, v1), #0x0 ? #0x1, #0x0
-  blk3 @ 0x20133a:
-    ret v3
--- card
-{"addr":"0x2012f0","approxTokens":162,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":79,"unsupported":0}

@@ -44,16 +44,6 @@ void sub_100000401();
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001a9 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001a9 (size 3)
-  blk0 @ 0x1000001a9:
-    ret #0x0
--- card
-{"addr":"0x1000001a9","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001ac dense
 -- decompile
@@ -113,68 +103,6 @@ int32_t dense(uint32_t a0) {
         return *(uint32_t *)(0x10000);
     }
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn dense @ 0x1000001ac (size 230)
-  blk0 @ 0x1000001ac:
-    switch ((x0 + #0xfffffff6) & #0xffffffff) [0->0x1000001eb, 1->0x1000001f4, 2->0x1000001fd, 3->0x100000206, 4->0x10000020f, 5->0x100000218, 6->0x100000221, 7->0x10000022a, 8->0x100000233, 9->0x10000023c, 10->0x100000245, 11->0x10000024e, 12->0x100000257, 13->0x100000260, 14->0x100000269, 15->0x100000272] default 0x10000027b
-  blk1 @ 0x1000001eb:
-    call 0x100000292()
-    br 0x100000287
-  blk2 @ 0x1000001f4:
-    call 0x1000002aa()
-    br 0x100000287
-  blk3 @ 0x1000001fd:
-    call 0x1000002c2()
-    br 0x100000287
-  blk4 @ 0x100000206:
-    call 0x1000002da()
-    br 0x100000287
-  blk5 @ 0x10000020f:
-    call 0x1000002f2()
-    br 0x100000287
-  blk6 @ 0x100000218:
-    call 0x10000030a()
-    br 0x100000287
-  blk7 @ 0x100000221:
-    call 0x100000322()
-    br 0x100000287
-  blk8 @ 0x10000022a:
-    call 0x10000033a()
-    br 0x100000287
-  blk9 @ 0x100000233:
-    call 0x100000352()
-    br 0x100000287
-  blk10 @ 0x10000023c:
-    call 0x10000036b()
-    br 0x100000287
-  blk11 @ 0x100000245:
-    call 0x100000384()
-    br 0x100000287
-  blk12 @ 0x10000024e:
-    call 0x10000039d()
-    br 0x100000287
-  blk13 @ 0x100000257:
-    call 0x1000003b6()
-    br 0x100000287
-  blk14 @ 0x100000260:
-    call 0x1000003cf()
-    br 0x100000287
-  blk15 @ 0x100000269:
-    call 0x1000003e8()
-    br 0x100000287
-  blk16 @ 0x100000272:
-    call 0x100000401()
-    br 0x100000287
-  blk17 @ 0x10000027b:
-    store32(#0x0, #0x10000)
-  blk18 @ 0x100000287:
-    ret load32(#0x10000)
--- card
-{"addr":"0x1000001ac","approxTokens":228,"blocks":19,"hardReasons":[],"name":"dense","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":230,"unsupported":0}
 
 == 0x100000292 -
 -- decompile
@@ -182,17 +110,6 @@ fn dense @ 0x1000001ac (size 230)
 void sub_100000292(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 11;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x100000292 (size 24)
-  blk0 @ 0x100000292:
-    store32((load32(#0x10000) + #0xb), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x100000292","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x1000002aa -
 -- decompile
@@ -200,17 +117,6 @@ fn <unnamed> @ 0x100000292 (size 24)
 void sub_1000002aa(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x12;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000002aa (size 24)
-  blk0 @ 0x1000002aa:
-    store32((load32(#0x10000) ^ #0x12), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000002aa","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x1000002c2 -
 -- decompile
@@ -218,17 +124,6 @@ fn <unnamed> @ 0x1000002aa (size 24)
 void sub_1000002c2(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 25;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000002c2 (size 24)
-  blk0 @ 0x1000002c2:
-    store32((load32(#0x10000) + #0xffffffe7), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000002c2","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x1000002da -
 -- decompile
@@ -236,17 +131,6 @@ fn <unnamed> @ 0x1000002c2 (size 24)
 void sub_1000002da(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x20;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000002da (size 24)
-  blk0 @ 0x1000002da:
-    store32((load32(#0x10000) | #0x20), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000002da","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x1000002f2 -
 -- decompile
@@ -254,17 +138,6 @@ fn <unnamed> @ 0x1000002da (size 24)
 void sub_1000002f2(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 39;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000002f2 (size 24)
-  blk0 @ 0x1000002f2:
-    store32((load32(#0x10000) + #0x27), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000002f2","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10000030a -
 -- decompile
@@ -272,17 +145,6 @@ fn <unnamed> @ 0x1000002f2 (size 24)
 void sub_10000030a(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x2e;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x10000030a (size 24)
-  blk0 @ 0x10000030a:
-    store32((load32(#0x10000) ^ #0x2e), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x10000030a","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x100000322 -
 -- decompile
@@ -290,17 +152,6 @@ fn <unnamed> @ 0x10000030a (size 24)
 void sub_100000322(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 53;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x100000322 (size 24)
-  blk0 @ 0x100000322:
-    store32((load32(#0x10000) + #0xffffffcb), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x100000322","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x10000033a -
 -- decompile
@@ -308,17 +159,6 @@ fn <unnamed> @ 0x100000322 (size 24)
 void sub_10000033a(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x3c;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x10000033a (size 24)
-  blk0 @ 0x10000033a:
-    store32((load32(#0x10000) | #0x3c), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x10000033a","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x100000352 -
 -- decompile
@@ -326,17 +166,6 @@ fn <unnamed> @ 0x10000033a (size 24)
 void sub_100000352(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 67;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x100000352 (size 25)
-  blk0 @ 0x100000352:
-    store32((load32(#0x10000) + #0x43), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x100000352","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x10000036b -
 -- decompile
@@ -344,17 +173,6 @@ fn <unnamed> @ 0x100000352 (size 25)
 void sub_10000036b(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x4a;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x10000036b (size 25)
-  blk0 @ 0x10000036b:
-    store32((load32(#0x10000) ^ #0x4a), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x10000036b","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x100000384 -
 -- decompile
@@ -362,17 +180,6 @@ fn <unnamed> @ 0x10000036b (size 25)
 void sub_100000384(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 81;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x100000384 (size 25)
-  blk0 @ 0x100000384:
-    store32((load32(#0x10000) + #0xffffffaf), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x100000384","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x10000039d -
 -- decompile
@@ -380,17 +187,6 @@ fn <unnamed> @ 0x100000384 (size 25)
 void sub_10000039d(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x58;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x10000039d (size 25)
-  blk0 @ 0x10000039d:
-    store32((load32(#0x10000) | #0x58), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x10000039d","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x1000003b6 -
 -- decompile
@@ -398,17 +194,6 @@ fn <unnamed> @ 0x10000039d (size 25)
 void sub_1000003b6(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 95;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000003b6 (size 25)
-  blk0 @ 0x1000003b6:
-    store32((load32(#0x10000) + #0x5f), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000003b6","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x1000003cf -
 -- decompile
@@ -416,17 +201,6 @@ fn <unnamed> @ 0x1000003b6 (size 25)
 void sub_1000003cf(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x66;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000003cf (size 25)
-  blk0 @ 0x1000003cf:
-    store32((load32(#0x10000) ^ #0x66), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000003cf","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x1000003e8 -
 -- decompile
@@ -434,17 +208,6 @@ fn <unnamed> @ 0x1000003cf (size 25)
 void sub_1000003e8(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 109;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1000003e8 (size 25)
-  blk0 @ 0x1000003e8:
-    store32((load32(#0x10000) + #0xffffff93), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x1000003e8","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x100000401 -
 -- decompile
@@ -452,17 +215,6 @@ fn <unnamed> @ 0x1000003e8 (size 25)
 void sub_100000401(void) {
     *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x74;
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x100000401 (size 25)
-  blk0 @ 0x100000401:
-    store32((load32(#0x10000) | #0x74), #0x10000)
-    ret #0x0
--- card
-{"addr":"0x100000401","approxTokens":138,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x10000041a sparse
 -- decompile
@@ -479,27 +231,3 @@ int32_t sparse(int32_t a0) {
     }
     return 100;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sparse @ 0x10000041a (size 54)
-  blk0 @ 0x10000041a:
-    v1 = x0
-    brif ne select ne v1, #0x1 ? #0x1, #0x0, #0x0 -> 0x10000042b
-  blk1 @ 0x100000427:
-    ret #0x64
-  blk2 @ 0x10000042b:
-    v3 = #0x12c
-    brif ne select eq v1, #0x12c ? #0x1, #0x0, #0x0 -> 0x10000044c
-  blk3 @ 0x10000043b:
-    brif ne select ne v1, #0x32 ? #0x1, #0x0, #0x0 -> 0x100000447
-  blk4 @ 0x100000444:
-    ret #0x7
-  blk5 @ 0x100000447:
-    v3 = #0xffffffff
-  blk6 @ 0x10000044c:
-    ret v3
--- card
-{"addr":"0x10000041a","approxTokens":144,"blocks":7,"hardReasons":[],"name":"sparse","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":54,"unsupported":0}

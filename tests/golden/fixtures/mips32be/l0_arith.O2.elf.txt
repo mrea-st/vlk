@@ -13,16 +13,6 @@
 int add3(int a, int b, int c) {
     return (uint32_t)b + a + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn add3 @ 0x20150 (size 12)
-  blk0 @ 0x20150:
-    ret (((a1 + a0) + a2) & #0xffffffff)
--- card
-{"addr":"0x20150","approxTokens":114,"blocks":1,"hardReasons":[],"name":"add3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x2015c scale
 -- decompile
@@ -30,16 +20,6 @@ fn add3 @ 0x20150 (size 12)
 int scale(int x) {
     return (uint32_t)x * 7 + 3;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn scale @ 0x2015c (size 16)
-  blk0 @ 0x2015c:
-    ret (((a0 * #0x7) + #0x3) & #0xffffffff)
--- card
-{"addr":"0x2015c","approxTokens":120,"blocks":1,"hardReasons":[],"name":"scale","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x2016c pick
 -- decompile
@@ -47,16 +27,6 @@ fn scale @ 0x2015c (size 16)
 int pick(int a, int b) {
     return (b < a ? a : b);
 }
--- signature
-int (int a, int b)
--- references
-
--- ir
-fn pick @ 0x2016c (size 16)
-  blk0 @ 0x2016c:
-    ret select ne select lt a1, a0 ? #0x1, #0x0, #0x0 ? a0, a1
--- card
-{"addr":"0x2016c","approxTokens":120,"blocks":1,"hardReasons":[],"name":"pick","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x2017c negate
 -- decompile
@@ -64,13 +34,3 @@ fn pick @ 0x2016c (size 16)
 int negate(int x) {
     return -(uint32_t)x;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn negate @ 0x2017c (size 8)
-  blk0 @ 0x2017c:
-    ret ((#0x0 - a0) & #0xffffffff)
--- card
-{"addr":"0x2017c","approxTokens":108,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}

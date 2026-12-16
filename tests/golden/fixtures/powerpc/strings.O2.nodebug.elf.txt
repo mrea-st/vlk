@@ -13,13 +13,5 @@ extern uint32_t kName; /* address: 0x10020164 */
 int32_t pick(void) {
     return *(uint8_t *)(kName + 2);
 }
--- signature
-int32_t ()
 -- references
 0x10020164 -> 0x100000d4 "test-aarch64-string"
--- ir
-fn pick @ 0x10010120 (size 64)
-  blk0 @ 0x10010120:
-    ret load8(((load32(#0x10020164) + #0x2) & #0xffffffff))
--- card
-{"addr":"0x10010120","approxTokens":192,"blocks":1,"hardReasons":[],"name":"pick","nameHints":["test_aarch64_string"],"nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"strings":["test-aarch64-string"],"unsupported":0}

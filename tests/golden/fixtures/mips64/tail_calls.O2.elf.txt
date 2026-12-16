@@ -14,16 +14,6 @@ uint64_t tail_one();
 int tail_one(int x) {
     return (uint32_t)x * 3 + 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn tail_one @ 0x20210 (size 32)
-  blk0 @ 0x20210:
-    ret sext32(((a0 * #0x3) + #0x1))
--- card
-{"addr":"0x20210","approxTokens":144,"blocks":1,"hardReasons":[],"name":"tail_one","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x20230 tail_two
 -- decompile
@@ -32,17 +22,6 @@ int tail_two(int x) {
     int32_t v2 = tail_one((int32_t)((uint32_t)x + 2));
     return v2;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn tail_two @ 0x20230 (size 56)
-  blk0 @ 0x20230:
-    v2:v0 = call 0x20210(sext32((a0 + #0x2)))
-    ret sext32(v2)
--- card
-{"addr":"0x20230","approxTokens":180,"blocks":1,"hardReasons":[],"name":"tail_two","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x20268 tail_three
 -- decompile
@@ -50,13 +29,3 @@ fn tail_two @ 0x20230 (size 56)
 int tail_three(int x) {
     return (uint32_t)x - 7;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn tail_three @ 0x20268 (size 28)
-  blk0 @ 0x20268:
-    ret sext32((a0 - #0x7))
--- card
-{"addr":"0x20268","approxTokens":138,"blocks":1,"hardReasons":[],"name":"tail_three","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}

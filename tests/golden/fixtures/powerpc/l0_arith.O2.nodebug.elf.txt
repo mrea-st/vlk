@@ -13,16 +13,6 @@
 int32_t add3(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a1 + a0 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn add3 @ 0x1001013c (size 12)
-  blk0 @ 0x1001013c:
-    ret (((r4 + r3) + r5) & #0xffffffff)
--- card
-{"addr":"0x1001013c","approxTokens":114,"blocks":1,"hardReasons":[],"name":"add3","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x10010148 scale
 -- decompile
@@ -30,16 +20,6 @@ fn add3 @ 0x1001013c (size 12)
 int32_t scale(uint32_t a0) {
     return a0 * 7 + 3;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn scale @ 0x10010148 (size 12)
-  blk0 @ 0x10010148:
-    ret (((r3 * #0x7) + #0x3) & #0xffffffff)
--- card
-{"addr":"0x10010148","approxTokens":114,"blocks":1,"hardReasons":[],"name":"scale","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x10010154 pick
 -- decompile
@@ -50,20 +30,6 @@ int32_t pick(int32_t a0, int32_t a1) {
     }
     return a0;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn pick @ 0x10010154 (size 16)
-  blk0 @ 0x10010154:
-    brif eq select gt r3, r4 ? #0x1, #0x0, #0x0 -> 0x1001015c
-  blk1 @ 0x10010159:
-    ret r3
-  blk2 @ 0x1001015c:
-    ret r4
--- card
-{"addr":"0x10010154","approxTokens":120,"blocks":3,"hardReasons":[],"name":"pick","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x10010164 negate
 -- decompile
@@ -71,13 +37,3 @@ fn pick @ 0x10010154 (size 16)
 int32_t negate(uint32_t a0) {
     return -a0;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn negate @ 0x10010164 (size 8)
-  blk0 @ 0x10010164:
-    ret ((#0x0 - r3) & #0xffffffff)
--- card
-{"addr":"0x10010164","approxTokens":108,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}

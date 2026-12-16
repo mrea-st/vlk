@@ -30,38 +30,3 @@ int dispatch(int x) {
     }
     return 0;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn dispatch @ 0x20160 (size 212)
-  blk0 @ 0x20160:
-    store32(a0, (sp + #0xfffffffffffffff0))
-    v3 = ((load32((sp + #0xfffffffffffffff0)) - #0xa) & #0xffffffff)
-    store32(v3, (sp + #0xffffffffffffffec))
-    brif eq select cc v3, #0x5 ? #0x1, #0x0, #0x0 -> 0x20210
-  blk1 @ 0x2019c:
-    v7 = load32(((((load32((sp + #0xffffffffffffffec)) << #0x2) + #0x10000) + #0x148) & #0xffffffff))
-    switch (load32((sp + #0xffffffffffffffec)) + #0xa) [10->0x201c0, 11->0x201d0, 12->0x201e0, 13->0x201f0, 14->0x20200] default 0x20210
-  blk2 @ 0x201c0:
-    store32(#0x1, (sp + #0xfffffffffffffff4))
-    br 0x20218
-  blk3 @ 0x201d0:
-    store32(#0x3, (sp + #0xfffffffffffffff4))
-    br 0x20218
-  blk4 @ 0x201e0:
-    store32(#0x7, (sp + #0xfffffffffffffff4))
-    br 0x20218
-  blk5 @ 0x201f0:
-    store32(#0x9, (sp + #0xfffffffffffffff4))
-    br 0x20218
-  blk6 @ 0x20200:
-    store32(#0xb, (sp + #0xfffffffffffffff4))
-    br 0x20218
-  blk7 @ 0x20210:
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-  blk8 @ 0x20218:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x20160","approxTokens":240,"blocks":9,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":212,"unsupported":0}

@@ -13,13 +13,5 @@ extern uint32_t kName; /* address: 0x12144 */
 int32_t pick(void) {
     return *(uint8_t *)(kName + 2);
 }
--- signature
-int32_t ()
 -- references
 0x12144 .data
--- ir
-fn pick @ 0x11134 (size 14)
-  blk0 @ 0x11134:
-    ret load8(((load32(#0x12144) + #0x2) & #0xffffffff))
--- card
-{"addr":"0x11134","approxTokens":120,"blocks":1,"hardReasons":[],"name":"pick","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}

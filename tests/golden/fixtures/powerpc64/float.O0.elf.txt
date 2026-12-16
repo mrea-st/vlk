@@ -38,37 +38,6 @@ double average(double *values, int n) {
     local_2 = n;
     return v3 / (int64_t)*(int32_t *)&local_2;
 }
--- signature
-double (double * values, int n)
--- references
-
--- ir
-fn average @ 0x10010260 (size 204)
-  blk0 @ 0x10010260:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store32(r4, (sp + #0xffffffffffffffec))
-    store64(#0x0, (sp + #0xffffffffffffffe0))
-    store32(#0x0, (sp + #0xffffffffffffffdc))
-  blk1 @ 0x10010290:
-    brif eq select lt sext32(load32((sp + #0xffffffffffffffdc))), sext32(load32((sp + #0xffffffffffffffec))) ? #0x1, #0x0, #0x0 -> 0x100102cc
-  blk2 @ 0x100102a0:
-    store64(fadd.d(load64((sp + #0xffffffffffffffe0)), load64((load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffdc))s << #0x3)))), (sp + #0xffffffffffffffe0))
-    store32((load32((sp + #0xffffffffffffffdc)) + #0x1), (sp + #0xffffffffffffffdc))
-    br 0x10010290
-  blk3 @ 0x100102cc:
-    brif eq select gt sext32(load32((sp + #0xffffffffffffffec))), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010300
-  blk4 @ 0x100102d8:
-    v3 = load64((sp + #0xffffffffffffffe0))
-    store64(load32((sp + #0xffffffffffffffec))s, (sp + #0xffffffffffffffd0))
-    store64(fdiv.d(v3, s64tof.d(load32((sp + #0xffffffffffffffd0))s)), (sp + #0xffffffffffffffc0))
-    br 0x10010314
-  blk5 @ 0x10010300:
-    store64(#0x0, (sp + #0xffffffffffffffc0))
-    br 0x10010314
-  blk6 @ 0x10010314:
-    ret load64((sp + #0xffffffffffffffc0))
--- card
-{"addr":"0x10010260","approxTokens":240,"blocks":7,"hardReasons":[],"name":"average","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":204,"unsupported":0}
 
 == 0x10010330 lerp
 -- decompile
@@ -77,17 +46,6 @@ double lerp(double a, double b, double t) {
     float v1 = a;
     return fmaf((float)b - v1, (float)t, (float)(double)v1);
 }
--- signature
-double (double a, double b, double t)
--- references
-
--- ir
-fn lerp @ 0x10010330 (size 52)
-  blk0 @ 0x10010330:
-    v1 = f.dtof.s(f1)
-    ret f.stof.d(fma.s(fsub.s(f.dtof.s(f2), v1), f.dtof.s(f3), f.dtof.s(f.stof.d(v1))))
--- card
-{"addr":"0x10010330","approxTokens":156,"blocks":1,"hardReasons":[],"name":"lerp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x10010370 truncate_to_int
 -- decompile
@@ -95,16 +53,6 @@ fn lerp @ 0x10010330 (size 52)
 int truncate_to_int(double x) {
     return vlk_int32_from_double_sat_nan_min(x);
 }
--- signature
-int (double x)
--- references
-
--- ir
-fn truncate_to_int @ 0x10010370 (size 36)
-  blk0 @ 0x10010370:
-    ret sext32(f.dtos32.sat.nan_min(f1))
--- card
-{"addr":"0x10010370","approxTokens":132,"blocks":1,"hardReasons":[],"name":"truncate_to_int","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x100103a0 widen
 -- decompile
@@ -112,16 +60,6 @@ fn truncate_to_int @ 0x10010370 (size 36)
 double widen(double x) {
     return (float)x * 2.0;
 }
--- signature
-double (double x)
--- references
-
--- ir
-fn widen @ 0x100103a0 (size 44)
-  blk0 @ 0x100103a0:
-    ret fmul.d(f.stof.d(f.dtof.s(f1)), #0x4000000000000000)
--- card
-{"addr":"0x100103a0","approxTokens":144,"blocks":1,"hardReasons":[],"name":"widen","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x100103d0 compare_doubles
 -- decompile
@@ -133,22 +71,3 @@ int compare_doubles(double a, double b) {
     }
     return -1;
 }
--- signature
-int (double a, double b)
--- references
-
--- ir
-fn compare_doubles @ 0x100103d0 (size 96)
-  blk0 @ 0x100103d0:
-    v3 = f1
-    v4 = f2
-    brif eq flt.d(v3, f2), #0x0 -> 0x100103f8
-  blk1 @ 0x100103e8:
-    v5 = #0xffffffff
-    br 0x10010418
-  blk2 @ 0x100103f8:
-    v5 = (select ne flt.d(v4, v3), #0x0 ? #0x1, #0x0 & #0xffffffff)
-  blk3 @ 0x10010418:
-    ret sext32(v5)
--- card
-{"addr":"0x100103d0","approxTokens":156,"blocks":4,"hardReasons":[],"name":"compare_doubles","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}

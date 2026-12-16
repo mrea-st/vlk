@@ -18,29 +18,6 @@ int classify(int x) {
     }
     return -1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn classify @ 0x2011a0 (size 63)
-  blk0 @ 0x2011a0:
-    v1 = edi
-    brif ge edi, #0x0 -> 0x2011bd
-  blk1 @ 0x2011b1:
-    v2 = #0xffffffff
-    br 0x2011da
-  blk2 @ 0x2011bd:
-    brif ne v1, #0x0 -> 0x2011d3
-  blk3 @ 0x2011c7:
-    v2 = #0x0
-    br 0x2011da
-  blk4 @ 0x2011d3:
-    v2 = #0x1
-  blk5 @ 0x2011da:
-    ret v2
--- card
-{"addr":"0x2011a0","approxTokens":138,"blocks":6,"hardReasons":[],"name":"classify","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":63,"unsupported":0}
 
 == 0x2011e0 clamp
 -- decompile
@@ -54,30 +31,6 @@ int clamp(int x, int lo, int hi) {
     }
     return lo;
 }
--- signature
-int (int x, int lo, int hi)
--- references
-
--- ir
-fn clamp @ 0x2011e0 (size 70)
-  blk0 @ 0x2011e0:
-    v1 = edi
-    v2 = esi
-    v3 = edx
-    brif ge edi, esi -> 0x201204
-  blk1 @ 0x2011f9:
-    br 0x201221
-  blk2 @ 0x201204:
-    brif le v1, v3 -> 0x20121b
-  blk3 @ 0x201210:
-    v2 = v3
-    br 0x201221
-  blk4 @ 0x20121b:
-    v2 = v1
-  blk5 @ 0x201221:
-    ret v2
--- card
-{"addr":"0x2011e0","approxTokens":162,"blocks":6,"hardReasons":[],"name":"clamp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":70,"unsupported":0}
 
 == 0x201230 sign_of
 -- decompile
@@ -88,21 +41,3 @@ int sign_of(int x) {
     }
     return 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sign_of @ 0x201230 (size 54)
-  blk0 @ 0x201230:
-    v1 = edi
-    brif le edi, #0x0 -> 0x20124e
-  blk1 @ 0x201241:
-    v2 = #0x1
-    br 0x201261
-  blk2 @ 0x20124e:
-    v2 = select lt v1, #0x0 ? #0xffffffff, #0x0
-  blk3 @ 0x201261:
-    ret v2
--- card
-{"addr":"0x201230","approxTokens":144,"blocks":4,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":54,"unsupported":0}

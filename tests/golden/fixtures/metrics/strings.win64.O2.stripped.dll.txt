@@ -13,13 +13,5 @@ extern uint64_t g_180003000; /* address: 0x180003000 */
 int32_t sub_180001000(void) {
     return *(int8_t *)(g_180003000 + 0x2);
 }
--- signature
-int32_t ()
 -- references
 0x180003000 -> 0x180002000 "test-aarch64-string"
--- ir
-fn <unnamed> @ 0x180001000 (size 12)
-  blk0 @ 0x180001000:
-    ret (sext8(load8((load64(#0x180003000) + #0x2))) & #0xffffffff)
--- card
-{"addr":"0x180001000","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameHints":["test_aarch64_string"],"nameSources":["prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"sizeEstimated":true,"strings":["test-aarch64-string"],"unsupported":0}

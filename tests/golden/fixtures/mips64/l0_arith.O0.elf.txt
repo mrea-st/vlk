@@ -13,16 +13,6 @@
 int add3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn add3 @ 0x20210 (size 88)
-  blk0 @ 0x20210:
-    ret sext32(((a0 + a1) + a2))
--- card
-{"addr":"0x20210","approxTokens":228,"blocks":1,"hardReasons":[],"name":"add3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x20268 scale
 -- decompile
@@ -30,16 +20,6 @@ fn add3 @ 0x20210 (size 88)
 int scale(int x) {
     return (uint32_t)x * 7 + 3;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn scale @ 0x20268 (size 68)
-  blk0 @ 0x20268:
-    ret sext32((((a0 & #0xffffffff) * #0x7) + #0x3))
--- card
-{"addr":"0x20268","approxTokens":198,"blocks":1,"hardReasons":[],"name":"scale","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x202b0 pick
 -- decompile
@@ -52,28 +32,6 @@ int pick(int a, int b) {
     int32_t v6 = a;
     return v6;
 }
--- signature
-int (int a, int b)
--- references
-
--- ir
-fn pick @ 0x202b0 (size 124)
-  blk0 @ 0x202b0:
-    v3 = (a0 & #0xffffffff)
-    v4 = (a1 & #0xffffffff)
-    brif eq select lt (a1 & #0xffffffff), (a0 & #0xffffffff) ? #0x1, #0x0, #0x0 -> 0x202fc
-  blk1 @ 0x202e4:
-    br 0x202ec
-  blk2 @ 0x202ec:
-    v5 = (sext32(v3) & #0xffffffff)
-    br 0x2030c
-  blk3 @ 0x202fc:
-    v5 = (sext32(v4) & #0xffffffff)
-    br 0x2030c
-  blk4 @ 0x2030c:
-    ret sext32(v5)
--- card
-{"addr":"0x202b0","approxTokens":240,"blocks":5,"hardReasons":[],"name":"pick","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x20330 negate
 -- decompile
@@ -81,13 +39,3 @@ fn pick @ 0x202b0 (size 124)
 int negate(int x) {
     return -(uint32_t)x;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn negate @ 0x20330 (size 64)
-  blk0 @ 0x20330:
-    ret sext32((#0x0 - a0))
--- card
-{"addr":"0x20330","approxTokens":192,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}

@@ -16,16 +16,6 @@ uint64_t tail_target();
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001f6 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001f6 (size 3)
-  blk0 @ 0x1000001f6:
-    ret #0x0
--- card
-{"addr":"0x1000001f6","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001f9 tail_target
 -- decompile
@@ -33,16 +23,6 @@ fn __wasm_call_ctors @ 0x1000001f6 (size 3)
 int32_t tail_target(uint32_t a0) {
     return a0 * 3 + 1;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn tail_target @ 0x1000001f9 (size 45)
-  blk0 @ 0x1000001f9:
-    ret (((x0 * #0x3) + #0x1) & #0xffffffff)
--- card
-{"addr":"0x1000001f9","approxTokens":210,"blocks":1,"hardReasons":[],"name":"tail_target","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":45,"unsupported":0}
 
 == 0x100000226 tail_direct
 -- decompile
@@ -50,17 +30,6 @@ fn tail_target @ 0x1000001f9 (size 45)
 int32_t tail_direct(int32_t a0) {
     return tail_target((uint32_t)a0 + 2);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn tail_direct @ 0x100000226 (size 61)
-  blk0 @ 0x100000226:
-    v2:x0 = call 0x1000001f9(((x0 + #0x2) & #0xffffffff))
-    ret v2
--- card
-{"addr":"0x100000226","approxTokens":228,"blocks":1,"hardReasons":[],"name":"tail_direct","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":61,"unsupported":0}
 
 == 0x100000263 tail_indirect
 -- decompile
@@ -68,18 +37,6 @@ fn tail_direct @ 0x100000226 (size 61)
 int32_t tail_indirect(int32_t a0, int32_t a1) {
     return ((uint32_t (*)())(uint32_t)a0)((uint32_t)a1 + 1);
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn tail_indirect @ 0x100000263 (size 82)
-  blk0 @ 0x100000263:
-    v1 = x0
-    v3:x0 = call *v1(((x1 + #0x1) & #0xffffffff))
-    ret v3
--- card
-{"addr":"0x100000263","approxTokens":240,"blocks":1,"hardReasons":[],"name":"tail_indirect","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":82,"unsupported":0}
 
 == 0x1000002b5 six_args
 -- decompile
@@ -87,16 +44,6 @@ fn tail_indirect @ 0x100000263 (size 82)
 int32_t six_args(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5) {
     return a0 + a1 + a2 + a3 + a4 + a5;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5)
--- references
-
--- ir
-fn six_args @ 0x1000002b5 (size 94)
-  blk0 @ 0x1000002b5:
-    ret ((((((x0 + x1) + x2) + x3) + x4) + x5) & #0xffffffff)
--- card
-{"addr":"0x1000002b5","approxTokens":240,"blocks":1,"hardReasons":[],"name":"six_args","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":94,"unsupported":0}
 
 == 0x100000313 wide_add
 -- decompile
@@ -104,13 +51,3 @@ fn six_args @ 0x1000002b5 (size 94)
 int64_t wide_add(uint64_t a0, uint64_t a1) {
     return a0 + a1;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1)
--- references
-
--- ir
-fn wide_add @ 0x100000313 (size 42)
-  blk0 @ 0x100000313:
-    ret (x0 + x1)
--- card
-{"addr":"0x100000313","approxTokens":198,"blocks":1,"hardReasons":[],"name":"wide_add","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}

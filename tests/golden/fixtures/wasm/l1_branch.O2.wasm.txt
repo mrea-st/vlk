@@ -12,16 +12,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x10000019c */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x10000019c (size 3)
-  blk0 @ 0x10000019c:
-    ret #0x0
--- card
-{"addr":"0x10000019c","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x10000019f classify
 -- decompile
@@ -29,16 +19,6 @@ fn __wasm_call_ctors @ 0x10000019c (size 3)
 int32_t classify(int32_t a0) {
     return (a0 > 0) - (a0 < 0);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn classify @ 0x10000019f (size 14)
-  blk0 @ 0x10000019f:
-    ret ((select gt x0, #0x0 ? #0x1, #0x0 - select lt x0, #0x0 ? #0x1, #0x0) & #0xffffffff)
--- card
-{"addr":"0x10000019f","approxTokens":144,"blocks":1,"hardReasons":[],"name":"classify","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x1000001ad clamp
 -- decompile
@@ -46,16 +26,6 @@ fn classify @ 0x10000019f (size 14)
 int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
     return (a0 < a1 ? a1 : (a0 < a2 ? a0 : a2));
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn clamp @ 0x1000001ad (size 21)
-  blk0 @ 0x1000001ad:
-    ret select ne select lt x0, x1 ? #0x1, #0x0, #0x0 ? x1, select ne select lt x0, x2 ? #0x1, #0x0, #0x0 ? x0, x2
--- card
-{"addr":"0x1000001ad","approxTokens":168,"blocks":1,"hardReasons":[],"name":"clamp","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x1000001c2 sign_of
 -- decompile
@@ -63,13 +33,3 @@ fn clamp @ 0x1000001ad (size 21)
 int32_t sign_of(int32_t a0) {
     return (a0 > 0) - (a0 < 0);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sign_of @ 0x1000001c2 (size 14)
-  blk0 @ 0x1000001c2:
-    ret ((select gt x0, #0x0 ? #0x1, #0x0 - select lt x0, #0x0 ? #0x1, #0x0) & #0xffffffff)
--- card
-{"addr":"0x1000001c2","approxTokens":144,"blocks":1,"hardReasons":[],"name":"sign_of","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}

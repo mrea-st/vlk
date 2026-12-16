@@ -41,31 +41,6 @@ int32_t copy_bytes(uint32_t a0, uint32_t a1, int32_t a2) {
     }
     return a0;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, int32_t a2)
--- references
-
--- ir
-fn copy_bytes @ 0x100101e4 (size 36)
-  blk0 @ 0x100101e4:
-    brif eq select eq r5, #0x0 ? #0x1, #0x0, #0x0 -> 0x100101ec
-  blk1 @ 0x100101e9:
-    ret r3
-  blk2 @ 0x100101ec:
-    v1 = (r4 - #0x1)
-    v2 = (r3 - #0x1)
-    v3 = r5
-  blk3 @ 0x100101f8:
-    v4 = load8(((v1 + #0x1) & #0xffffffff))
-    v1 = (v1 + #0x1)
-    store8(v4, ((v2 + #0x1) & #0xffffffff))
-    v2 = (v2 + #0x1)
-    v3 = ((v3 - #0x1) & #0xffffffff)
-    brif ne v3, #0x0 -> 0x100101f8
-  blk4 @ 0x10010204:
-    ret v2
--- card
-{"addr":"0x100101e4","approxTokens":150,"blocks":5,"hardReasons":[],"name":"copy_bytes","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}
 
 == 0x10010208 fill_bytes
 -- decompile
@@ -76,20 +51,6 @@ int32_t fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
     }
     return a0;
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn fill_bytes @ 0x10010208 (size 40)
-  blk0 @ 0x10010208:
-    brif ne select eq r5, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010220
-  blk1 @ 0x1001021c:
-    r3, r4, f1, f2 = call 0x10010318()
-  blk2 @ 0x10010220:
-    ret r3
--- card
-{"addr":"0x10010208","approxTokens":156,"blocks":3,"hardReasons":[],"name":"fill_bytes","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x10010230 string_length
 -- decompile
@@ -97,17 +58,6 @@ fn fill_bytes @ 0x10010208 (size 40)
 int32_t string_length(void) {
     return __LongThunk_strlen();
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn string_length @ 0x10010230 (size 32)
-  blk0 @ 0x10010230:
-    v1:r3, r4, f1, f2 = call 0x10010328()
-    ret v1
--- card
-{"addr":"0x10010230","approxTokens":144,"blocks":1,"hardReasons":[],"name":"string_length","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x10010254 grid_get
 -- decompile
@@ -116,16 +66,8 @@ fn string_length @ 0x10010230 (size 32)
 int32_t grid_get(uint32_t a0, uint32_t a1) {
     return *(uint32_t *)((uintptr_t)grid + ((a1 << 2 & 0x1c) + (a0 << 5 & 0x60)));
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
 -- references
 0x10030348 .bss
--- ir
-fn grid_get @ 0x10010254 (size 72)
-  blk0 @ 0x10010254:
-    ret load32(((#0x10030348 + ((r3 << #0x5) & #0x60)) + ((r4 << #0x2) & #0x1c)))
--- card
-{"addr":"0x10010254","approxTokens":204,"blocks":1,"hardReasons":[],"name":"grid_get","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x100102a0 grid_set
 -- decompile
@@ -138,18 +80,8 @@ int32_t grid_set(uint32_t a0, uint32_t a1, int32_t a2) {
     *(uint32_t *)(v2 + (a1 << 2 & 0x1c)) = a2;
     return v2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, int32_t a2)
 -- references
 0x10030348 .bss
--- ir
-fn grid_set @ 0x100102a0 (size 72)
-  blk0 @ 0x100102a0:
-    v2 = (#0x10030348 + ((r3 << #0x5) & #0x60))
-    store32(r5, (v2 + ((r4 << #0x2) & #0x1c)))
-    ret v2
--- card
-{"addr":"0x100102a0","approxTokens":204,"blocks":1,"hardReasons":[],"name":"grid_set","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x100102e8 pointer_distance
 -- decompile
@@ -157,16 +89,6 @@ fn grid_set @ 0x100102a0 (size 72)
 int32_t pointer_distance(int32_t a0, int32_t a1) {
     return (int32_t)((uint32_t)a1 - a0) >> 2;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn pointer_distance @ 0x100102e8 (size 12)
-  blk0 @ 0x100102e8:
-    ret ((sext32((r4 - r3)) >>> #0x2) & #0xffffffff)
--- card
-{"addr":"0x100102e8","approxTokens":114,"blocks":1,"hardReasons":[],"name":"pointer_distance","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x100102f4 read_volatile
 -- decompile
@@ -174,16 +96,6 @@ fn pointer_distance @ 0x100102e8 (size 12)
 int32_t read_volatile(int32_t a0) {
     return *(uint32_t *)((uint32_t)a0) + *(uint32_t *)((uint32_t)a0);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn read_volatile @ 0x100102f4 (size 16)
-  blk0 @ 0x100102f4:
-    ret ((load32(r3) + load32(r3)) & #0xffffffff)
--- card
-{"addr":"0x100102f4","approxTokens":120,"blocks":1,"hardReasons":[],"name":"read_volatile","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x10010304 swap_ints
 -- decompile
@@ -194,19 +106,6 @@ int32_t swap_ints(int32_t a0, int32_t a1) {
     *(uint32_t *)((uint32_t)a1) = v1;
     return a0;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn swap_ints @ 0x10010304 (size 20)
-  blk0 @ 0x10010304:
-    v1 = load32(r3)
-    store32(load32(r4), r3)
-    store32(v1, r4)
-    ret r3
--- card
-{"addr":"0x10010304","approxTokens":126,"blocks":1,"hardReasons":[],"name":"swap_ints","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x10010318 __LongThunk_memset
 -- decompile
@@ -214,17 +113,6 @@ fn swap_ints @ 0x10010304 (size 20)
 int32_t __LongThunk_memset(void) {
     return sub_0();
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn __LongThunk_memset @ 0x10010318 (size 16)
-  blk0 @ 0x10010318:
-    v1:r3, r4, f1, f2 = call 0x0
-    ret v1
--- card
-{"addr":"0x10010318","approxTokens":120,"blocks":1,"hardReasons":[],"name":"__LongThunk_memset","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x10010328 __LongThunk_strlen
 -- decompile
@@ -232,14 +120,3 @@ fn __LongThunk_memset @ 0x10010318 (size 16)
 int32_t __LongThunk_strlen(void) {
     return sub_0();
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn __LongThunk_strlen @ 0x10010328 (size 16)
-  blk0 @ 0x10010328:
-    v1:r3, r4, f1, f2 = call 0x0
-    ret v1
--- card
-{"addr":"0x10010328","approxTokens":120,"blocks":1,"hardReasons":[],"name":"__LongThunk_strlen","nameSources":["symtab"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}

@@ -34,16 +34,6 @@
 unsigned int udiv3(unsigned int x) {
     return ((int32_t)((uint64_t)((int32_t)x & 0xffffffff) * 0xaaaaaaab >> 32) & 0xffffffff) >> 1;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn udiv3 @ 0x20210 (size 76)
-  blk0 @ 0x20210:
-    ret sext32(((sext32((((sext32(a0) & #0xffffffff) * #0xaaaaaaab) >> #0x20)) & #0xffffffff) >> #0x1))
--- card
-{"addr":"0x20210","approxTokens":210,"blocks":1,"hardReasons":[],"name":"udiv3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x20260 udiv10
 -- decompile
@@ -51,16 +41,6 @@ fn udiv3 @ 0x20210 (size 76)
 unsigned int udiv10(unsigned int x) {
     return ((int32_t)((uint64_t)((int32_t)x & 0xffffffff) * 0xcccccccd >> 32) & 0xffffffff) >> 3;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn udiv10 @ 0x20260 (size 76)
-  blk0 @ 0x20260:
-    ret sext32(((sext32((((sext32(a0) & #0xffffffff) * #0xcccccccd) >> #0x20)) & #0xffffffff) >> #0x3))
--- card
-{"addr":"0x20260","approxTokens":210,"blocks":1,"hardReasons":[],"name":"udiv10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x202b0 udiv64
 -- decompile
@@ -68,16 +48,6 @@ fn udiv10 @ 0x20260 (size 76)
 unsigned int udiv64(unsigned int x) {
     return ((int32_t)x & 0xffffffff) >> 6;
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn udiv64 @ 0x202b0 (size 60)
-  blk0 @ 0x202b0:
-    ret sext32(((sext32(a0) & #0xffffffff) >> #0x6))
--- card
-{"addr":"0x202b0","approxTokens":186,"blocks":1,"hardReasons":[],"name":"udiv64","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x202f0 hdiv3
 -- decompile
@@ -85,16 +55,6 @@ fn udiv64 @ 0x202b0 (size 60)
 unsigned long long hdiv3(unsigned long long x) {
     return (uint64_t)(((unsigned __int128)x * 0xaaaaaaaaaaaaaaab) >> 64) >> 1;
 }
--- signature
-unsigned long long (unsigned long long x)
--- references
-
--- ir
-fn hdiv3 @ 0x202f0 (size 84)
-  blk0 @ 0x202f0:
-    ret ((a0 hi128 #0xaaaaaaaaaaaaaaab) >> #0x1)
--- card
-{"addr":"0x202f0","approxTokens":222,"blocks":1,"hardReasons":[],"name":"hdiv3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x20348 hdiv10
 -- decompile
@@ -102,16 +62,6 @@ fn hdiv3 @ 0x202f0 (size 84)
 unsigned long long hdiv10(unsigned long long x) {
     return (uint64_t)(((unsigned __int128)x * 0xcccccccccccccccd) >> 64) >> 3;
 }
--- signature
-unsigned long long (unsigned long long x)
--- references
-
--- ir
-fn hdiv10 @ 0x20348 (size 84)
-  blk0 @ 0x20348:
-    ret ((a0 hi128 #0xcccccccccccccccd) >> #0x3)
--- card
-{"addr":"0x20348","approxTokens":222,"blocks":1,"hardReasons":[],"name":"hdiv10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x203a0 sdiv3
 -- decompile
@@ -120,17 +70,6 @@ int sdiv3(int x) {
     int32_t v1 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
     return v1 + ((v1 & 0xffffffff) >> 31);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sdiv3 @ 0x203a0 (size 80)
-  blk0 @ 0x203a0:
-    v1 = ((sext32(a0) * sext32(#0x55555556)) >> #0x20)
-    ret sext32((v1 + ((sext32(v1) & #0xffffffff) >> #0x1f)))
--- card
-{"addr":"0x203a0","approxTokens":216,"blocks":1,"hardReasons":[],"name":"sdiv3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x203f0 sdiv10
 -- decompile
@@ -139,17 +78,6 @@ int sdiv10(int x) {
     int32_t v1 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
     return (v1 >> 2) + ((v1 & 0xffffffff) >> 31);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sdiv10 @ 0x203f0 (size 84)
-  blk0 @ 0x203f0:
-    v1 = ((sext32(a0) * sext32(#0x66666667)) >> #0x20)
-    ret sext32(((sext32(v1) >>> #0x2) + ((sext32(v1) & #0xffffffff) >> #0x1f)))
--- card
-{"addr":"0x203f0","approxTokens":222,"blocks":1,"hardReasons":[],"name":"sdiv10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x20448 sdiv16
 -- decompile
@@ -157,17 +85,6 @@ fn sdiv10 @ 0x203f0 (size 84)
 int sdiv16(int x) {
     return (int32_t)(x + (((x >> 31) & 0xffffffff) >> 28)) >> 4;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sdiv16 @ 0x20448 (size 72)
-  blk0 @ 0x20448:
-    v1 = a0
-    ret sext32((sext32((v1 + ((sext32((sext32(v1) >>> #0x1f)) & #0xffffffff) >> #0x1c))) >>> #0x4))
--- card
-{"addr":"0x20448","approxTokens":204,"blocks":1,"hardReasons":[],"name":"sdiv16","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x20490 ldiv16
 -- decompile
@@ -175,16 +92,6 @@ fn sdiv16 @ 0x20448 (size 72)
 long long ldiv16(long long x) {
     return (int64_t)(x + ((uint64_t)(x >> 63) >> 60)) >> 4;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn ldiv16 @ 0x20490 (size 64)
-  blk0 @ 0x20490:
-    ret ((a0 + ((a0 >>> #0x3f) >> #0x3c)) >>> #0x4)
--- card
-{"addr":"0x20490","approxTokens":192,"blocks":1,"hardReasons":[],"name":"ldiv16","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 
 == 0x204d0 smod3
 -- decompile
@@ -193,18 +100,6 @@ int smod3(int x) {
     int32_t v3 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
     return x - (v3 + ((v3 & 0xffffffff) >> 31)) * 3;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn smod3 @ 0x204d0 (size 92)
-  blk0 @ 0x204d0:
-    v1 = a0
-    v3 = ((sext32(v1) * sext32(#0x55555556)) >> #0x20)
-    ret sext32((v1 - (((v3 + ((sext32(v3) & #0xffffffff) >> #0x1f)) & #0xffffffff) * #0x3)))
--- card
-{"addr":"0x204d0","approxTokens":234,"blocks":1,"hardReasons":[],"name":"smod3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x20530 umod3
 -- decompile
@@ -213,18 +108,6 @@ unsigned int umod3(unsigned int x) {
     int32_t v3 = (uint64_t)((int32_t)x & 0xffffffff) * 0xaaaaaaab >> 32;
     return x - ((v3 & 0xfffffffffffffffe) + ((v3 & 0xffffffff) >> 1));
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn umod3 @ 0x20530 (size 92)
-  blk0 @ 0x20530:
-    v1 = a0
-    v3 = (((sext32(v1) & #0xffffffff) * #0xaaaaaaab) >> #0x20)
-    ret sext32((v1 - ((v3 & #0xfffffffffffffffe) + ((sext32(v3) & #0xffffffff) >> #0x1))))
--- card
-{"addr":"0x20530","approxTokens":234,"blocks":1,"hardReasons":[],"name":"umod3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x20590 umod10
 -- decompile
@@ -233,18 +116,6 @@ unsigned int umod10(unsigned int x) {
     int32_t v3 = (uint64_t)((int32_t)x & 0xffffffff) * 0xcccccccd >> 32;
     return x - ((v3 & 0xfffffffffffffff8) + (v3 >> 2 & 0x3ffffffe));
 }
--- signature
-unsigned int (unsigned int x)
--- references
-
--- ir
-fn umod10 @ 0x20590 (size 104)
-  blk0 @ 0x20590:
-    v1 = a0
-    v3 = (((sext32(v1) & #0xffffffff) * #0xcccccccd) >> #0x20)
-    ret sext32((v1 - ((v3 & #0xfffffffffffffff8) + (((sext32(v3) & #0xffffffff) >> #0x2) & #0x3ffffffe))))
--- card
-{"addr":"0x20590","approxTokens":240,"blocks":1,"hardReasons":[],"name":"umod10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
 
 == 0x205f8 smod10
 -- decompile
@@ -253,18 +124,6 @@ int smod10(int x) {
     int32_t v3 = (uint64_t)((int64_t)x * 0x66666667) >> 32;
     return x - ((v3 >> 2) + ((v3 & 0xffffffff) >> 31)) * 10;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn smod10 @ 0x205f8 (size 100)
-  blk0 @ 0x205f8:
-    v1 = a0
-    v3 = ((sext32(v1) * sext32(#0x66666667)) >> #0x20)
-    ret sext32((v1 - ((((sext32(v3) >>> #0x2) + ((sext32(v3) & #0xffffffff) >> #0x1f)) & #0xffffffff) * #0xa)))
--- card
-{"addr":"0x205f8","approxTokens":240,"blocks":1,"hardReasons":[],"name":"smod10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x20660 lmod10
 -- decompile
@@ -273,18 +132,6 @@ long long lmod10(long long x) {
     int64_t v2 = ((__int128)x * 0x6666666666666667) >> 64;
     return x - ((v2 >> 2) + ((uint64_t)v2 >> 63)) * 10;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn lmod10 @ 0x20660 (size 108)
-  blk0 @ 0x20660:
-    v1 = a0
-    v2 = (v1 hi128s #0x6666666666666667)
-    ret (v1 - (((v2 >>> #0x2) + (v2 >> #0x3f)) * #0xa))
--- card
-{"addr":"0x20660","approxTokens":240,"blocks":1,"hardReasons":[],"name":"lmod10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
 
 == 0x206d0 umod10b
 -- decompile
@@ -293,18 +140,6 @@ unsigned long long umod10b(unsigned long long x) {
     uint64_t v2 = ((unsigned __int128)x * 0xcccccccccccccccd) >> 64;
     return x - ((v2 & 0xfffffffffffffff8) + (v2 >> 2 & 0x3ffffffffffffffe));
 }
--- signature
-unsigned long long (unsigned long long x)
--- references
-
--- ir
-fn umod10b @ 0x206d0 (size 116)
-  blk0 @ 0x206d0:
-    v1 = a0
-    v2 = (v1 hi128 #0xcccccccccccccccd)
-    ret (v1 - ((v2 & #0xfffffffffffffff8) + ((v2 >> #0x2) & #0x3ffffffffffffffe)))
--- card
-{"addr":"0x206d0","approxTokens":240,"blocks":1,"hardReasons":[],"name":"umod10b","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}
 
 == 0x20748 lmod16
 -- decompile
@@ -312,16 +147,6 @@ fn umod10b @ 0x206d0 (size 116)
 long long lmod16(long long x) {
     return x - (x + ((uint64_t)(x >> 63) >> 60) & 0xfffffffffffffff0);
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn lmod16 @ 0x20748 (size 72)
-  blk0 @ 0x20748:
-    ret (a0 - ((a0 + ((a0 >>> #0x3f) >> #0x3c)) & #0xfffffffffffffff0))
--- card
-{"addr":"0x20748","approxTokens":204,"blocks":1,"hardReasons":[],"name":"lmod16","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x20790 smod4
 -- decompile
@@ -330,18 +155,6 @@ int smod4(int x) {
     int32_t v2 = (int32_t)(x + (((x >> 31) & 0xffffffff) >> 30)) & 0xfffffffffffffffc;
     return (uint32_t)x - v2;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn smod4 @ 0x20790 (size 80)
-  blk0 @ 0x20790:
-    v1 = a0
-    v2 = (sext32((v1 + ((sext32((sext32(v1) >>> #0x1f)) & #0xffffffff) >> #0x1e))) & #0xfffffffffffffffc)
-    ret sext32((v1 - v2))
--- card
-{"addr":"0x20790","approxTokens":216,"blocks":1,"hardReasons":[],"name":"smod4","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x207e0 negate
 -- decompile
@@ -349,16 +162,6 @@ fn smod4 @ 0x20790 (size 80)
 int negate(int x) {
     return -(uint32_t)x;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn negate @ 0x207e0 (size 64)
-  blk0 @ 0x207e0:
-    ret sext32((#0x0 - a0))
--- card
-{"addr":"0x207e0","approxTokens":192,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 
 == 0x20820 is_neg
 -- decompile
@@ -366,16 +169,6 @@ fn negate @ 0x207e0 (size 64)
 int is_neg(int x) {
     return (x & 0xffffffff) >> 31;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn is_neg @ 0x20820 (size 60)
-  blk0 @ 0x20820:
-    ret (sext32(((sext32(a0) & #0xffffffff) >> #0x1f)) & #0xffffffff)
--- card
-{"addr":"0x20820","approxTokens":186,"blocks":1,"hardReasons":[],"name":"is_neg","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x20860 is_zero
 -- decompile
@@ -383,16 +176,6 @@ fn is_neg @ 0x20820 (size 60)
 int is_zero(int x) {
     return x == 0;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn is_zero @ 0x20860 (size 60)
-  blk0 @ 0x20860:
-    ret (select eq (a0 & #0xffffffff), #0x0 ? #0x1, #0x0 & #0xffffffff)
--- card
-{"addr":"0x20860","approxTokens":186,"blocks":1,"hardReasons":[],"name":"is_zero","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x208a0 is_pos
 -- decompile
@@ -400,16 +183,6 @@ fn is_zero @ 0x20860 (size 60)
 int is_pos(int x) {
     return 0 < x;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn is_pos @ 0x208a0 (size 64)
-  blk0 @ 0x208a0:
-    ret (select lt #0x0, (a0 & #0xffffffff) ? #0x1, #0x0 & #0xffffffff)
--- card
-{"addr":"0x208a0","approxTokens":192,"blocks":1,"hardReasons":[],"name":"is_pos","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 
 == 0x208e0 lnegate
 -- decompile
@@ -417,16 +190,6 @@ fn is_pos @ 0x208a0 (size 64)
 long lnegate(long x) {
     return -(uint64_t)x;
 }
--- signature
-long (long x)
--- references
-
--- ir
-fn lnegate @ 0x208e0 (size 56)
-  blk0 @ 0x208e0:
-    ret (#0x0 - a0)
--- card
-{"addr":"0x208e0","approxTokens":180,"blocks":1,"hardReasons":[],"name":"lnegate","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x20918 lmod3
 -- decompile
@@ -435,18 +198,6 @@ long long lmod3(long long x) {
     uint64_t v2 = ((__int128)x * 0x5555555555555556) >> 64;
     return x - (v2 + (v2 >> 63)) * 3;
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn lmod3 @ 0x20918 (size 100)
-  blk0 @ 0x20918:
-    v1 = a0
-    v2 = (v1 hi128s #0x5555555555555556)
-    ret (v1 - ((v2 + (v2 >> #0x3f)) * #0x3))
--- card
-{"addr":"0x20918","approxTokens":240,"blocks":1,"hardReasons":[],"name":"lmod3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x20980 ldiv3
 -- decompile
@@ -455,17 +206,6 @@ long long ldiv3(long long x) {
     uint64_t v1 = ((__int128)x * 0x5555555555555556) >> 64;
     return v1 + (v1 >> 63);
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn ldiv3 @ 0x20980 (size 88)
-  blk0 @ 0x20980:
-    v1 = (a0 hi128s #0x5555555555555556)
-    ret (v1 + (v1 >> #0x3f))
--- card
-{"addr":"0x20980","approxTokens":228,"blocks":1,"hardReasons":[],"name":"ldiv3","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x209d8 ldiv10
 -- decompile
@@ -474,14 +214,3 @@ long long ldiv10(long long x) {
     int64_t v1 = ((__int128)x * 0x6666666666666667) >> 64;
     return (v1 >> 2) + ((uint64_t)v1 >> 63);
 }
--- signature
-long long (long long x)
--- references
-
--- ir
-fn ldiv10 @ 0x209d8 (size 92)
-  blk0 @ 0x209d8:
-    v1 = (a0 hi128s #0x6666666666666667)
-    ret ((v1 >>> #0x2) + (v1 >> #0x3f))
--- card
-{"addr":"0x209d8","approxTokens":234,"blocks":1,"hardReasons":[],"name":"ldiv10","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}

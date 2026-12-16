@@ -24,16 +24,6 @@ uint64_t sub_1800011c0();
 int32_t choose_filter(int32_t a0) {
     return a0 & 0x1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn choose_filter @ 0x180001000 (size 14)
-  blk0 @ 0x180001000:
-    ret (rcx & #0x1)
--- card
-{"addr":"0x180001000","approxTokens":132,"blocks":1,"hardReasons":[],"name":"choose_filter","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x180001010 seh_except
 -- decompile
@@ -58,29 +48,8 @@ L_18000102f:
 L_18000104b:
     return local_1;
 }
--- signature
-int32_t (int32_t a0)
 -- references
 0x1800020f0 .rdata
--- ir
-fn seh_except @ 0x180001010 (size 68)
-  blk0 @ 0x180001010:
-    v2:rax, xmm0 = call *load64(#0x1800020f0)((rcx & #0xffffffff))
-    store32(v2, (rsp + #0xffffffffffffffe8))
-    br 0x180001045
-  blk1 @ 0x18000102f:
-    store64(rax, (rbp + #0xffffffffffffffe8))
-    br 0x180001035
-  blk2 @ 0x180001035:
-    store32(load64((rbp + #0xffffffffffffffe8)), (rbp + #0xfffffffffffffff4))
-    store32(#0xfffffff9, (rbp + #0xfffffffffffffffc))
-    br 0x18000104b
-  blk3 @ 0x180001045:
-    store32(load32((rsp + #0xffffffffffffffe8)), (rsp + #0xfffffffffffffff4))
-  blk4 @ 0x18000104b:
-    ret load32((rsp + #0xfffffffffffffff4))
--- card
-{"addr":"0x180001010","approxTokens":156,"blocks":5,"hardReasons":[],"name":"seh_except","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x180001060 seh_except__except_filter_0
 -- decompile
@@ -89,18 +58,6 @@ int32_t seh_except__except_filter_0(uint64_t *a0, uint32_t *a1) {
     int32_t v1 = *a0;
     return choose_filter(a1[14]);
 }
--- signature
-int32_t (uint64_t * a0, uint32_t * a1)
--- references
-
--- ir
-fn seh_except__except_filter_0 @ 0x180001060 (size 50)
-  blk0 @ 0x180001060:
-    v1 = load64(rcx)
-    v3:rax = call 0x180001000(load32((rdx + #0x38)))
-    ret v3
--- card
-{"addr":"0x180001060","approxTokens":174,"blocks":1,"hardReasons":[],"name":"seh_except__except_filter_0","nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":50,"unsupported":0}
 
 == 0x1800010a0 seh_finally
 -- decompile
@@ -122,24 +79,8 @@ int32_t seh_finally(int32_t a0) {
     sub_180001100(0 /* undefined */, local_3);
     return result;
 }
--- signature
-int32_t (int32_t a0)
 -- references
 0x1800020f0 .rdata
--- ir
-fn seh_finally @ 0x1800010a0 (size 64)
-  blk0 @ 0x1800010a0:
-    store32(rcx, (rsp + #0xfffffffffffffff4))
-    store32((rcx & #0xffffffff), (rsp + #0xfffffffffffffff0))
-    v3:rax, xmm0 = call *load64(#0x1800020f0)((rcx & #0xffffffff))
-    store32(v3, (rsp + #0xffffffffffffffec))
-    br 0x1800010c5
-  blk1 @ 0x1800010c5:
-    store32(load32((rsp + #0xffffffffffffffec)), (rsp + #0xfffffffffffffff0))
-    rax = call 0x180001100(undefined(), (rsp + #0xfffffffffffffff8))
-    ret load32((rsp + #0xfffffffffffffff0))
--- card
-{"addr":"0x1800010a0","approxTokens":168,"blocks":2,"hardReasons":[],"name":"seh_finally","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}
 
 == 0x1800010e0 seh_finally__finally_0
 -- decompile
@@ -147,17 +88,6 @@ fn seh_finally @ 0x1800010a0 (size 64)
 int32_t seh_finally__finally_0(int64_t a0, uint64_t a1) {
     return sub_180001100(a0 & 0xffffffffffffff00 | 0x1, a1 + 48);
 }
--- signature
-int32_t (int64_t a0, uint64_t a1)
--- references
-
--- ir
-fn seh_finally__finally_0 @ 0x1800010e0 (size 31)
-  blk0 @ 0x1800010e0:
-    v3:rax = call 0x180001100(((rcx & #0xffffffffffffff00) | #0x1), (rdx + #0x30))
-    ret v3
--- card
-{"addr":"0x1800010e0","approxTokens":162,"blocks":1,"hardReasons":[],"name":"seh_finally__finally_0","nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":31,"unsupported":0}
 
 == 0x180001100 -
 -- decompile
@@ -167,18 +97,6 @@ int32_t sub_180001100(int32_t a0, uint32_t *a1) {
     a1[-2] = v1;
     return v1;
 }
--- signature
-int32_t (int32_t a0, uint32_t * a1)
--- references
-
--- ir
-fn <unnamed> @ 0x180001100 (size 33)
-  blk0 @ 0x180001100:
-    v1 = (load32((rdx + #0xfffffffffffffff8)) + #0x3)
-    store32(v1, (rdx + #0xfffffffffffffff8))
-    ret v1
--- card
-{"accesses":["a1 +0xfffffffffffffff8:uint32_t"],"addr":"0x180001100","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":33,"unsupported":0}
 
 == 0x180001130 seh_nested
 -- decompile
@@ -210,34 +128,8 @@ L_180001171:
 L_180001185:
     return local_2;
 }
--- signature
-int32_t (int32_t a0)
 -- references
 0x1800020f0 .rdata
--- ir
-fn seh_nested @ 0x180001130 (size 94)
-  blk0 @ 0x180001130:
-    store32(rcx, (rsp + #0xfffffffffffffff0))
-    v2:rax, xmm0 = call *load64(#0x1800020f0)((rcx & #0xffffffff))
-    store32(v2, (rsp + #0xffffffffffffffe4))
-    br 0x18000114f
-  blk1 @ 0x18000114f:
-    store32(load32((rsp + #0xffffffffffffffe4)), (rsp + #0xfffffffffffffff4))
-    store32(#0x1, (rsp + #0xffffffffffffffe8))
-    rax, xmm0 = call 0x1800011c0(#0x1, (rsp + #0xfffffffffffffff8))
-    br 0x18000116f
-  blk2 @ 0x18000116f:
-    br 0x180001185
-  blk3 @ 0x180001171:
-    store64(rax, (rbp + #0xffffffffffffffe0))
-    br 0x180001177
-  blk4 @ 0x180001177:
-    store32(load64((rbp + #0xffffffffffffffe0)), (rbp + #0xfffffffffffffff4))
-    store32(#0xfffffff7, (rbp + #0xfffffffffffffffc))
-  blk5 @ 0x180001185:
-    ret load32((rsp + #0xfffffffffffffff4))
--- card
-{"addr":"0x180001130","approxTokens":156,"blocks":6,"hardReasons":[],"name":"seh_nested","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":94,"unsupported":0}
 
 == 0x180001190 seh_nested__finally_0
 -- decompile
@@ -245,19 +137,6 @@ fn seh_nested @ 0x180001130 (size 94)
 int64_t seh_nested__finally_0(int64_t a0, uint64_t a1) {
     return sub_1800011c0(a0 & 0xffffffffffffff00 | 0x1, a1 + 64);
 }
--- signature
-int64_t (int64_t a0, uint64_t a1)
--- references
-
--- ir
-fn seh_nested__finally_0 @ 0x180001190 (size 33)
-  blk0 @ 0x180001190:
-    v2:rax, xmm0 = call 0x1800011c0(((rcx & #0xffffffffffffff00) | #0x1), (rdx + #0x40))
-    br 0x1800011ab
-  blk1 @ 0x1800011ab:
-    ret v2
--- card
-{"addr":"0x180001190","approxTokens":150,"blocks":2,"hardReasons":[],"name":"seh_nested__finally_0","nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":33,"unsupported":0}
 
 == 0x1800011c0 -
 -- decompile
@@ -266,28 +145,10 @@ fn seh_nested__finally_0 @ 0x180001190 (size 33)
 int32_t sub_1800011c0(int32_t a0, int64_t a1) {
     return imported_value(9);
 }
--- signature
-int32_t (int32_t a0, int64_t a1)
 -- references
 0x1800020f0 .rdata
--- ir
-fn <unnamed> @ 0x1800011c0 (size 30)
-  blk0 @ 0x1800011c0:
-    v2:rax, xmm0 = call *load64(#0x1800020f0)(#0x9)
-    ret v2
--- card
-{"addr":"0x1800011c0","approxTokens":144,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":30,"unsupported":0}
 
 == 0x1800011e0 __C_specific_handler
 -- decompile
--- signature
-int32_t ()
 -- references
 0x1800020e8 .rdata
--- ir
-fn __C_specific_handler @ 0x1800011e0 (size 6)
-  blk0 @ 0x1800011e0:
-    v1:rax, xmm0 = call *load64(#0x1800020e8)
-    ret v1
--- card
-{"addr":"0x1800011e0","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__C_specific_handler","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"sizeEstimated":true,"unsupported":0}

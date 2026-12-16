@@ -15,16 +15,6 @@ extern uint64_t g_24b0; /* address: 0x24b0 */
 int32_t helper_one(uint32_t a0) {
     return a0 - 2;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn helper_one @ 0x13d0 (size 4)
-  blk0 @ 0x13d0:
-    ret ((rdi + #0xfffffffffffffffe) & #0xffffffff)
--- card
-{"addr":"0x13d0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"helper_one","nameSources":["symtab","dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
 == 0x13e0 helper_two
 -- decompile
@@ -32,16 +22,6 @@ fn helper_one @ 0x13d0 (size 4)
 int32_t helper_two(uint32_t a0) {
     return a0 * 2 ^ 0xa;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn helper_two @ 0x13e0 (size 7)
-  blk0 @ 0x13e0:
-    ret (((rdi * #0x2) & #0xffffffff) ^ #0xa)
--- card
-{"addr":"0x13e0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"helper_two","nameSources":["symtab","dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x13f0 target
 -- decompile
@@ -49,16 +29,6 @@ fn helper_two @ 0x13e0 (size 7)
 int32_t target(uint32_t a0) {
     return a0 * 8 - a0;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn target @ 0x13f0 (size 10)
-  blk0 @ 0x13f0:
-    ret (((rdi * #0x8) - (rdi & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x13f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"target","nameSources":["symtab","dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x1400 use_ptr
 -- decompile
@@ -66,15 +36,3 @@ fn target @ 0x13f0 (size 10)
 int32_t use_ptr(void) {
     return ((uint64_t (*)())(*(uint64_t *)(g_24b0)))();
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn use_ptr @ 0x1400 (size 9)
-  blk0 @ 0x1400:
-    v1 = load64(#0x24b0)
-    v2:rax, rdx, xmm0, xmm1 = call *load64(v1)()
-    ret v2
--- card
-{"addr":"0x1400","approxTokens":108,"blocks":1,"hardReasons":[],"name":"use_ptr","nameSources":["symtab","dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":9,"unsupported":0}

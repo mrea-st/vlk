@@ -16,17 +16,6 @@ int item_weight(struct item *items, int i) {
     struct S1 *v1 = (struct S1 *)((uint8_t *)items + ((uint64_t)i << 4));
     return (uint32_t)v1->f_8 * v1->f_c;
 }
--- signature
-int (struct item * items, int i)
--- references
-
--- ir
-fn item_weight @ 0x111ac (size 16)
-  blk0 @ 0x111ac:
-    v1 = (a0 + (a1 << #0x4))
-    ret sext32(((load32((v1 + #0x8))s & #0xffffffff) * (load16((v1 + #0xc))s & #0xffffffff)))
--- card
-{"addr":"0x111ac","approxTokens":132,"blocks":1,"hardReasons":[],"name":"item_weight","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x8","size":4,"type":"int32_t"},{"offset":"0xc","size":2,"type":"int16_t"}],"minimumSize":14,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint8_t gap_0x0[0x8]; int32_t f_8; int16_t f_c; };"],"unsupported":0}
 
 == 0x111bc cell_set
 -- decompile
@@ -36,19 +25,6 @@ void cell_set(struct cell *cells, long i, int v) {
     v3->f_0 = v;
     v3->f_8 = (uint32_t)v + 1;
 }
--- signature
-void (struct cell * cells, long i, int v)
--- references
-
--- ir
-fn cell_set @ 0x111bc (size 20)
-  blk0 @ 0x111bc:
-    v3 = (a0 + (a1 * #0xc))
-    store32(a2, v3)
-    store32((a2 + #0x1), (v3 + #0x8))
-    ret #0x0
--- card
-{"addr":"0x111bc","approxTokens":144,"blocks":1,"hardReasons":[],"name":"cell_set","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };"],"unsupported":0}
 
 == 0x111d0 item_last_key
 -- decompile
@@ -67,29 +43,3 @@ long item_last_key(struct item *items, int n) {
     } while (i != n);
     return v2;
 }
--- signature
-long (struct item * items, int n)
--- references
-
--- ir
-fn item_last_key @ 0x111d0 (size 38)
-  blk0 @ 0x111d0:
-    brif ge #0x0, a1 -> 0x111f2
-  blk1 @ 0x111d4:
-    v2 = #0x0
-    v6 = #0x0
-    br 0x111e6
-  blk2 @ 0x111e0:
-    v6 = (v6 + #0x1)
-    brif eq v6, a1 -> 0x111f4
-  blk3 @ 0x111e6:
-    brif ge #0x0, load32(((a0 + (v6 << #0x4)) + #0x8))s -> 0x111e0
-  blk4 @ 0x111ec:
-    v2 = load64((a0 + (v6 << #0x4)))
-    br 0x111e0
-  blk5 @ 0x111f2:
-    v2 = #0x0
-  blk6 @ 0x111f4:
-    ret v2
--- card
-{"addr":"0x111d0","approxTokens":186,"blocks":7,"hardReasons":[],"name":"item_last_key","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":38,"unsupported":0}

@@ -11,17 +11,6 @@
 int via_ptr(void *f, int x) {
     return ((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x + 1);
 }
--- signature
-int (void * f, int x)
--- references
-
--- ir
-fn via_ptr @ 0x10010118 (size 44)
-  blk0 @ 0x10010118:
-    v4:r3, r4, f1, f2 = call *r3(((r4 + #0x1) & #0xffffffff))
-    ret v4
--- card
-{"addr":"0x10010118","approxTokens":162,"blocks":1,"hardReasons":[],"name":"via_ptr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x10010144 after_ptr
 -- decompile
@@ -29,13 +18,3 @@ fn via_ptr @ 0x10010118 (size 44)
 int after_ptr(int x) {
     return (uint32_t)x + 5;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn after_ptr @ 0x10010144 (size 24)
-  blk0 @ 0x10010144:
-    ret ((r3 + #0x5) & #0xffffffff)
--- card
-{"addr":"0x10010144","approxTokens":132,"blocks":1,"hardReasons":[],"name":"after_ptr","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}

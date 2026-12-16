@@ -23,20 +23,6 @@ void state_tally(struct state *s, unsigned char symbol) {
     *(uint16_t *)((v3 + 24) & 0xffffffff) = *(uint16_t *)((v3 + 24) & 0xffffffff) + 1;
     *(uint32_t *)(local_0 + 8) = *(uint32_t *)(local_0 + 8) + 1;
 }
--- signature
-void (struct state * s, unsigned char symbol)
--- references
-
--- ir
-fn state_tally @ 0x200fc (size 40)
-  blk0 @ 0x200fc:
-    store32(r0, (sp + #0xfffffffffffffffc))
-    v3 = ((r0 + ((r1 & #0xf) << #0x2)) & #0xffffffff)
-    store16(((load16(((v3 + #0x18) & #0xffffffff)) & #0xffffffff) + #0x1), ((v3 + #0x18) & #0xffffffff))
-    store32((load32(((load32((sp + #0xfffffffffffffffc)) + #0x8) & #0xffffffff)) + #0x1), ((load32((sp + #0xfffffffffffffffc)) + #0x8) & #0xffffffff))
-    ret #0x0
--- card
-{"addr":"0x200fc","approxTokens":192,"blocks":1,"hardReasons":[],"name":"state_tally","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x20124 state_fill
 -- decompile
@@ -67,48 +53,6 @@ int state_fill(struct state *s, int flush) {
     }
     return 0;
 }
--- signature
-int (struct state * s, int flush)
--- references
-
--- ir
-fn state_fill @ 0x20124 (size 90)
-  blk0 @ 0x20124:
-    store32(r0, (sp + #0xfffffffffffffff8))
-    store32(r1, (sp + #0xfffffffffffffff4))
-    br 0x2012c
-  blk1 @ 0x2012c:
-    brif ls load32(((load32((sp + #0xfffffffffffffff8)) + #0x10) & #0xffffffff)), #0x3 -> 0x20134
-  blk2 @ 0x20133:
-    br 0x20172
-  blk3 @ 0x20134:
-    br 0x20136
-  blk4 @ 0x20136:
-    brif ne load32(((load32(load32((sp + #0xfffffffffffffff8))) + #0x4) & #0xffffffff)), #0x0 -> 0x20146
-  blk5 @ 0x2013e:
-    br 0x20140
-  blk6 @ 0x20140:
-    store32(load32((sp + #0xfffffffffffffff4)), (sp + #0xfffffffffffffffc))
-    br 0x20178
-  blk7 @ 0x20146:
-    v1 = load32(load32((sp + #0xfffffffffffffff8)))
-    v2 = load32(v1)
-    store32((v2 + #0x1), v1)
-    v4 = load8(v2)
-    v5 = load32((sp + #0xfffffffffffffff8))
-    store8(v4, ((load32(((v5 + #0x4) & #0xffffffff)) + (load32(((v5 + #0x14) & #0xffffffff)) + load32(((v5 + #0x10) & #0xffffffff)))) & #0xffffffff))
-    v8 = load32(load32((sp + #0xfffffffffffffff8)))
-    store32((load32(((v8 + #0x4) & #0xffffffff)) - #0x1), ((v8 + #0x4) & #0xffffffff))
-    v9 = load32((sp + #0xfffffffffffffff8))
-    store32((load32(((v9 + #0x10) & #0xffffffff)) + #0x1), ((v9 + #0x10) & #0xffffffff))
-    br 0x2012c
-  blk8 @ 0x20172:
-    store32(#0x0, (sp + #0xfffffffffffffffc))
-    br 0x20178
-  blk9 @ 0x20178:
-    ret load32((sp + #0xfffffffffffffffc))
--- card
-{"addr":"0x20124","approxTokens":240,"blocks":10,"hardReasons":[],"name":"state_fill","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":90,"unsupported":0}
 
 == 0x20180 state_step
 -- decompile
@@ -142,52 +86,6 @@ int state_step(struct state *s, int flush) {
     }
     return -1;
 }
--- signature
-int (struct state * s, int flush)
--- references
-
--- ir
-fn state_step @ 0x20180 (size 118)
-  blk0 @ 0x20180:
-    store32(r0, (sp + #0xfffffffffffffff0))
-    v1:r0, r1 = call 0x20124(r0, r1)
-    brif ne v1, #0x0 -> 0x2019c
-  blk1 @ 0x20192:
-    br 0x20194
-  blk2 @ 0x20194:
-    brif ne load32(((load32((sp + #0xfffffffffffffff0)) + #0x10) & #0xffffffff)), #0x0 -> 0x201a4
-  blk3 @ 0x2019a:
-    br 0x2019c
-  blk4 @ 0x2019c:
-    store32(#0xffffffff, (sp + #0xfffffffffffffff4))
-    br 0x201f0
-  blk5 @ 0x201a4:
-    v2 = load32((sp + #0xfffffffffffffff0))
-    v4 = load8(((load32(((v2 + #0x4) & #0xffffffff)) + load32(((v2 + #0x14) & #0xffffffff))) & #0xffffffff))
-    r0, r1 = call 0x200fc(v2, v4)
-    v5 = load32((sp + #0xfffffffffffffff0))
-    store32((load32(((v5 + #0x14) & #0xffffffff)) + #0x1), ((v5 + #0x14) & #0xffffffff))
-    v6 = load32((sp + #0xfffffffffffffff0))
-    store32((load32(((v6 + #0x10) & #0xffffffff)) - #0x1), ((v6 + #0x10) & #0xffffffff))
-    v7 = load32((sp + #0xfffffffffffffff0))
-    v8 = load16(((v7 + #0x58) & #0xffffffff))
-    store16(((load32(((v7 + #0xc) & #0xffffffff)) & #0x1) | (v8 << #0x1)), ((v7 + #0x58) & #0xffffffff))
-    brif le load32(((load32((sp + #0xfffffffffffffff0)) + #0x60) & #0xffffffff)), #0xffffffff -> 0x201de
-  blk6 @ 0x201dd:
-    br 0x201e8
-  blk7 @ 0x201de:
-    br 0x201e0
-  blk8 @ 0x201e0:
-    v9 = load32((sp + #0xfffffffffffffff0))
-    store32(load32(((v9 + #0x14) & #0xffffffff)), ((v9 + #0x60) & #0xffffffff))
-    br 0x201e8
-  blk9 @ 0x201e8:
-    store32(load32(((load32((sp + #0xfffffffffffffff0)) + #0x5c) & #0xffffffff)), (sp + #0xfffffffffffffff4))
-    br 0x201f0
-  blk10 @ 0x201f0:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x20180","approxTokens":240,"blocks":11,"hardReasons":[],"name":"state_step","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":118,"unsupported":0}
 
 == 0x201f8 stream_run
 -- decompile
@@ -208,35 +106,3 @@ int stream_run(struct stream *strm, int flush) {
     }
     return -2;
 }
--- signature
-int (struct stream * strm, int flush)
--- references
-
--- ir
-fn stream_run @ 0x201f8 (size 74)
-  blk0 @ 0x201f8:
-    store32(r0, (sp + #0xfffffffffffffff0))
-    store32(load32(((load32((sp + #0xfffffffffffffff0)) + #0x8) & #0xffffffff)), (sp + #0xffffffffffffffe8))
-    brif eq load32((sp + #0xffffffffffffffe8)), #0x0 -> 0x20218
-  blk1 @ 0x2020a:
-    br 0x2020c
-  blk2 @ 0x2020c:
-    brif ne load32(load32((sp + #0xffffffffffffffe8))), r0 -> 0x20216
-  blk3 @ 0x20215:
-    br 0x20220
-  blk4 @ 0x20216:
-    br 0x20218
-  blk5 @ 0x20218:
-    store32(#0xfffffffe, (sp + #0xfffffffffffffff4))
-    br 0x2023c
-  blk6 @ 0x20220:
-    v1:r0, r1 = call 0x20180(load32((sp + #0xffffffffffffffe8)), r1)
-    store32(v1, (sp + #0xffffffffffffffe4))
-    v2 = load32((sp + #0xfffffffffffffff0))
-    store32((load32(((v2 + #0xc) & #0xffffffff)) + load32(((load32((sp + #0xffffffffffffffe8)) + #0x8) & #0xffffffff))), ((v2 + #0xc) & #0xffffffff))
-    store32(load32((sp + #0xffffffffffffffe4)), (sp + #0xfffffffffffffff4))
-    br 0x2023c
-  blk7 @ 0x2023c:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x201f8","approxTokens":240,"blocks":8,"hardReasons":[],"name":"stream_run","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":74,"unsupported":0}

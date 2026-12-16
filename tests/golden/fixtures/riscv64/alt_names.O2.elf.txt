@@ -11,16 +11,6 @@
 int alt_sum3(int a, int b, int c) {
     return (uint32_t)a + b + c;
 }
--- signature
-int (int a, int b, int c)
--- references
-
--- ir
-fn alt_sum3 @ 0x1119c (size 6)
-  blk0 @ 0x1119c:
-    ret sext32(((a0 + a1) + a2))
--- card
-{"addr":"0x1119c","approxTokens":114,"blocks":1,"hardReasons":[],"name":"alt_sum3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x111a2 alt_helper
 -- decompile
@@ -33,19 +23,3 @@ int alt_helper(int x) {
     int32_t v2 = (uint32_t)(int32_t)(((int64_t)((uint64_t)v1 * ((uint32_t)x - 3)) & 0xffffffff) >> 1) * 0x55555556;
     return x + ((v1 >> 1) + (v1 & 0xfffffffffffffffe)) + v2 - 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn alt_helper @ 0x111a2 (size 64)
-  blk0 @ 0x111a2:
-    brif ge #0x0, a0 -> 0x111de
-  blk1 @ 0x111a6:
-    v1 = (((a0 + #0xffffffffffffffff) << #0x20) hi128 ((a0 + #0xfffffffffffffffe) << #0x20))
-    v2 = (sext32((((v1 * (a0 + #0xfffffffffffffffd)) & #0xffffffff) >> #0x1)) * #0x55555556)
-    ret sext32((((a0 + ((v1 >> #0x1) + (v1 & #0xfffffffffffffffe))) + v2) + #0xffffffffffffffff))
-  blk2 @ 0x111de:
-    ret #0x0
--- card
-{"addr":"0x111a2","approxTokens":210,"blocks":3,"hardReasons":[],"name":"alt_helper","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}

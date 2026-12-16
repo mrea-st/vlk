@@ -20,25 +20,6 @@ int count_bits(unsigned int x) {
     }
     return result;
 }
--- signature
-int (unsigned int x)
--- references
-
--- ir
-fn count_bits @ 0x100101d0 (size 88)
-  blk0 @ 0x100101d0:
-    v1 = (r3 & #0xffffffff)
-    v2 = #0x0
-  blk1 @ 0x100101dc:
-    brif ne select eq sext32(v1), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010214
-  blk2 @ 0x100101e8:
-    v2 = ((v2 + (v1 & #0x1)) & #0xffffffff)
-    v1 = (v1 >> #0x1)
-    br 0x100101dc
-  blk3 @ 0x10010214:
-    ret sext32(v2)
--- card
-{"addr":"0x100101d0","approxTokens":198,"blocks":4,"hardReasons":[],"name":"count_bits","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x10010230 sum_until
 -- decompile
@@ -50,26 +31,6 @@ int sum_until(int limit) {
     }
     return result;
 }
--- signature
-int (int limit)
--- references
-
--- ir
-fn sum_until @ 0x10010230 (size 88)
-  blk0 @ 0x10010230:
-    v1 = (r3 & #0xffffffff)
-    v2 = #0x0
-    v3 = #0x1
-  blk1 @ 0x10010244:
-    brif ne select gt sext32(v3), sext32(v1) ? #0x1, #0x0, #0x0 -> 0x10010274
-  blk2 @ 0x10010254:
-    v2 = ((v2 + v3) & #0xffffffff)
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x10010244
-  blk3 @ 0x10010274:
-    ret sext32(v2)
--- card
-{"addr":"0x10010230","approxTokens":198,"blocks":4,"hardReasons":[],"name":"sum_until","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":88,"unsupported":0}
 
 == 0x10010290 sum_till_neg
 -- decompile
@@ -93,34 +54,6 @@ int sum_till_neg(int *p, int n) {
     }
     return result;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_till_neg @ 0x10010290 (size 144)
-  blk0 @ 0x10010290:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store32(r4, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-  blk1 @ 0x100102b4:
-    v3 = select lt sext32(load32((sp + #0xffffffffffffffe4))), sext32(load32((sp + #0xffffffffffffffec))) ? #0x1, #0x0
-    brif eq v3, #0x0 -> 0x1001030c
-  blk2 @ 0x100102c4:
-    v4 = load32((load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffe4))s << #0x2)))
-    store32(v4, (sp + #0xffffffffffffffe0))
-    brif eq select lt sext32(v4), #0x0 ? #0x1, #0x0, #0x0 -> 0x100102ec
-  blk3 @ 0x100102e8:
-    br 0x1001030c
-  blk4 @ 0x100102ec:
-    store32((load32((sp + #0xffffffffffffffe8)) + load32((sp + #0xffffffffffffffe0))), (sp + #0xffffffffffffffe8))
-    store32((load32((sp + #0xffffffffffffffe4)) + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x100102b4
-  blk5 @ 0x1001030c:
-    ret load32((sp + #0xffffffffffffffe8))s
--- card
-{"addr":"0x10010290","approxTokens":234,"blocks":6,"hardReasons":[],"name":"sum_till_neg","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":144,"unsupported":0}
 
 == 0x10010320 sum_until_zero
 -- decompile
@@ -146,36 +79,3 @@ int sum_until_zero(int *p, int n) {
     }
     return result;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn sum_until_zero @ 0x10010320 (size 184)
-  blk0 @ 0x10010320:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store32(r4, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-  blk1 @ 0x10010344:
-    v3 = select lt sext32(load32((sp + #0xffffffffffffffe4))), sext32(load32((sp + #0xffffffffffffffec))) ? #0x1, #0x0
-    brif eq v3, #0x0 -> 0x100103c4
-  blk2 @ 0x10010354:
-    brif eq select eq sext32(load32((load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffe4))s << #0x2)))), #0x0 ? #0x1, #0x0, #0x0 -> 0x10010374
-  blk3 @ 0x10010370:
-    br 0x100103c4
-  blk4 @ 0x10010374:
-    v3 = select lt sext32(load32((load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffe4))s << #0x2)))), #0x0 ? #0x1, #0x0
-    brif eq v3, #0x0 -> 0x10010394
-  blk5 @ 0x10010390:
-    br 0x100103b4
-  blk6 @ 0x10010394:
-    v5 = (load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffe4))s << #0x2))
-    store32((load32((sp + #0xffffffffffffffe8)) + load32(v5)), (sp + #0xffffffffffffffe8))
-  blk7 @ 0x100103b4:
-    store32((load32((sp + #0xffffffffffffffe4)) + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x10010344
-  blk8 @ 0x100103c4:
-    ret load32((sp + #0xffffffffffffffe8))s
--- card
-{"addr":"0x10010320","approxTokens":222,"blocks":9,"hardReasons":[],"name":"sum_until_zero","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":184,"unsupported":0}

@@ -13,16 +13,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001a6 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001a6 (size 3)
-  blk0 @ 0x1000001a6:
-    ret #0x0
--- card
-{"addr":"0x1000001a6","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001a9 add3
 -- decompile
@@ -30,16 +20,6 @@ fn __wasm_call_ctors @ 0x1000001a6 (size 3)
 int32_t add3(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn add3 @ 0x1000001a9 (size 55)
-  blk0 @ 0x1000001a9:
-    ret (((x0 + x1) + x2) & #0xffffffff)
--- card
-{"addr":"0x1000001a9","approxTokens":234,"blocks":1,"hardReasons":[],"name":"add3","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":55,"unsupported":0}
 
 == 0x1000001e0 scale
 -- decompile
@@ -47,16 +27,6 @@ fn add3 @ 0x1000001a9 (size 55)
 int32_t scale(uint32_t a0) {
     return a0 * 7 + 3;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn scale @ 0x1000001e0 (size 35)
-  blk0 @ 0x1000001e0:
-    ret (((x0 * #0x7) + #0x3) & #0xffffffff)
--- card
-{"addr":"0x1000001e0","approxTokens":186,"blocks":1,"hardReasons":[],"name":"scale","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":35,"unsupported":0}
 
 == 0x100000203 pick
 -- decompile
@@ -68,24 +38,6 @@ int32_t pick(int32_t a0, int32_t a1) {
     }
     return a0;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn pick @ 0x100000203 (size 72)
-  blk0 @ 0x100000203:
-    v1 = select eq select gt x0, x1 ? #0x1, #0x0, #0x0 ? #0x1, #0x0
-    brif ne v1, #0x0 -> 0x10000023e
-  blk1 @ 0x100000235:
-    v2 = x0
-    br 0x100000246
-  blk2 @ 0x10000023e:
-    v2 = x1
-  blk3 @ 0x100000246:
-    ret v2
--- card
-{"addr":"0x100000203","approxTokens":240,"blocks":4,"hardReasons":[],"name":"pick","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x10000024b negate
 -- decompile
@@ -93,13 +45,3 @@ fn pick @ 0x100000203 (size 72)
 int32_t negate(uint32_t a0) {
     return -a0;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn negate @ 0x10000024b (size 36)
-  blk0 @ 0x10000024b:
-    ret ((#0x0 - x0) & #0xffffffff)
--- card
-{"addr":"0x10000024b","approxTokens":186,"blocks":1,"hardReasons":[],"name":"negate","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

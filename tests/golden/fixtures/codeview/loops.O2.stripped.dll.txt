@@ -21,23 +21,6 @@ int32_t count_bits(uint32_t a0) {
     } while (a0 != 0);
     return v1;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn count_bits @ 0x180001000 (size 32)
-  blk0 @ 0x180001000:
-    v1 = #0x0
-    brif eq ecx, #0x0 -> 0x18000101b
-  blk1 @ 0x180001010:
-    v1 = (((v1 & #0xffffffff) + (ecx & #0x1)) & #0xffffffff)
-    ecx = (ecx >> #0x1)
-    brif ne ecx, #0x0 -> 0x180001010
-  blk2 @ 0x18000101b:
-    ret v1
--- card
-{"addr":"0x180001000","approxTokens":156,"blocks":3,"hardReasons":[],"name":"count_bits","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001020 sum_until
 -- decompile
@@ -51,23 +34,6 @@ int32_t sum_until(int32_t a0) {
     uint32_t v4 = ((v2 - 3) & 0xffffffff) * (0x1fffffffe + v2) >> 1;
     return v4 + v2 * 2 - 3;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sum_until @ 0x180001020 (size 64)
-  blk0 @ 0x180001020:
-    brif le (rcx & #0xffffffff), #0x0 -> 0x18000104f
-  blk1 @ 0x180001024:
-    v1 = (((rcx & #0xffffffff) + #0x1) & #0xffffffff)
-    v2 = (select ge (v1 & #0xffffffff), #0x3 ? (v1 & #0xffffffff), #0x2 & #0xffffffff)
-    v4 = ((((v2 + #0xfffffffffffffffd) & #0xffffffff) * (#0x1fffffffe + v2)) >> #0x1)
-    ret (((v4 + (v2 * #0x2)) + #0xfffffffffffffffd) & #0xffffffff)
-  blk2 @ 0x18000104f:
-    ret #0x0
--- card
-{"addr":"0x180001020","approxTokens":180,"blocks":3,"hardReasons":[],"name":"sum_until","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001060 sum_till_neg
 -- decompile
@@ -89,30 +55,6 @@ int32_t sum_till_neg(uint32_t *a0, int32_t a1) {
     } while (v3 != i);
     return v6;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn sum_till_neg @ 0x180001060 (size 48)
-  blk0 @ 0x180001060:
-    v1 = #0x0
-    v3 = (select le (rdx & #0xffffffff), #0x0 ? #0x0, (rdx & #0xffffffff) & #0xffffffff)
-    brif le (rdx & #0xffffffff), #0x0 -> 0x180001084
-  blk1 @ 0x180001069:
-    v1 = #0x0
-    v4 = #0x0
-  blk2 @ 0x180001070:
-    v5 = load32((rcx + (v4 * #0x4)))
-    brif lt v5, #0x0 -> 0x180001084
-  blk3 @ 0x180001079:
-    v1 = (((v1 & #0xffffffff) + v5) & #0xffffffff)
-    v4 = (v4 + #0x1)
-    brif ne v3, v4 -> 0x180001070
-  blk4 @ 0x180001084:
-    ret v1
--- card
-{"addr":"0x180001060","approxTokens":186,"blocks":5,"hardReasons":[],"name":"sum_till_neg","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"sizeEstimated":true,"unsupported":0}
 
 == 0x180001090 sum_until_zero
 -- decompile
@@ -131,28 +73,3 @@ int32_t sum_until_zero(uint32_t *a0, int32_t a1) {
     }
     return v3;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn sum_until_zero @ 0x180001090 (size 44)
-  blk0 @ 0x180001090:
-    brif le (rdx & #0xffffffff), #0x0 -> 0x1800010b9
-  blk1 @ 0x180001094:
-    v1 = (rdx & #0xffffffff)
-    v2 = #0x0
-    v3 = #0x0
-  blk2 @ 0x1800010a0:
-    v4 = load32((rcx + (v2 * #0x4)))
-    brif eq v4, #0x0 -> 0x1800010b8
-  blk3 @ 0x1800010a9:
-    v3 = (((v3 & #0xffffffff) + select le v4, #0x0 ? #0x0, v4) & #0xffffffff)
-    v2 = (v2 + #0x1)
-    brif ne v1, v2 -> 0x1800010a0
-  blk4 @ 0x1800010b8:
-    ret v3
-  blk5 @ 0x1800010b9:
-    ret #0x0
--- card
-{"addr":"0x180001090","approxTokens":192,"blocks":6,"hardReasons":[],"name":"sum_until_zero","nameSources":["dynamic"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"sizeEstimated":true,"unsupported":0}

@@ -12,16 +12,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x10000019d */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x10000019d (size 3)
-  blk0 @ 0x10000019d:
-    ret #0x0
--- card
-{"addr":"0x10000019d","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001a0 classify
 -- decompile
@@ -36,29 +26,6 @@ int32_t classify(int32_t a0) {
     }
     return -1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn classify @ 0x1000001a0 (size 84)
-  blk0 @ 0x1000001a0:
-    v1 = select eq select lt x0, #0x0 ? #0x1, #0x0, #0x0 ? #0x1, #0x0
-    brif ne v1, #0x0 -> 0x1000001d1
-  blk1 @ 0x1000001c8:
-    v2 = #0xffffffff
-    br 0x1000001ec
-  blk2 @ 0x1000001d1:
-    brif ne x0, #0x0 -> 0x1000001e4
-  blk3 @ 0x1000001db:
-    v2 = #0x0
-    br 0x1000001ec
-  blk4 @ 0x1000001e4:
-    v2 = #0x1
-  blk5 @ 0x1000001ec:
-    ret v2
--- card
-{"addr":"0x1000001a0","approxTokens":228,"blocks":6,"hardReasons":[],"name":"classify","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x1000001f4 clamp
 -- decompile
@@ -73,29 +40,6 @@ int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
     }
     return a1;
 }
--- signature
-int32_t (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn clamp @ 0x1000001f4 (size 120)
-  blk0 @ 0x1000001f4:
-    v1 = select eq select lt x0, x1 ? #0x1, #0x0, #0x0 ? #0x1, #0x0
-    brif ne v1, #0x0 -> 0x100000239
-  blk1 @ 0x10000022d:
-    v4 = x1
-    br 0x100000264
-  blk2 @ 0x100000239:
-    brif ne select eq select gt x0, x2 ? #0x1, #0x0, #0x0 ? #0x1, #0x0, #0x0 -> 0x100000259
-  blk3 @ 0x10000024d:
-    v4 = x2
-    br 0x100000264
-  blk4 @ 0x100000259:
-    v4 = x0
-  blk5 @ 0x100000264:
-    ret v4
--- card
-{"addr":"0x1000001f4","approxTokens":240,"blocks":6,"hardReasons":[],"name":"clamp","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 
 == 0x10000026c sign_of
 -- decompile
@@ -107,21 +51,3 @@ int32_t sign_of(int32_t a0) {
     }
     return 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sign_of @ 0x10000026c (size 74)
-  blk0 @ 0x10000026c:
-    v1 = select eq select gt x0, #0x0 ? #0x1, #0x0, #0x0 ? #0x1, #0x0
-    brif ne v1, #0x0 -> 0x10000029a
-  blk1 @ 0x100000294:
-    v1 = #0x1
-    br 0x1000002b1
-  blk2 @ 0x10000029a:
-    v1 = select ne select lt x0, #0x0 ? #0x1, #0x0, #0x0 ? #0xffffffff, #0x0
-  blk3 @ 0x1000002b1:
-    ret v1
--- card
-{"addr":"0x10000026c","approxTokens":222,"blocks":4,"hardReasons":[],"name":"sign_of","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":74,"unsupported":0}

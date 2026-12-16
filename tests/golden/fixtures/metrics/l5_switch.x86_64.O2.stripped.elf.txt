@@ -105,72 +105,9 @@ int32_t sub_201330(uint32_t a0) {
     }
     return g_20250c;
 }
--- signature
-int32_t (uint32_t a0)
 -- references
 0x200158 .rodata
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201330 (size 167)
-  blk0 @ 0x201330:
-    v1 = (((rdi & #0xffffffff) + #0xfffffffffffffff6) & #0xffffffff)
-    brif hi (v1 & #0xffffffff), #0xf -> 0x2013c6
-  blk1 @ 0x20133c:
-    switch (v1 + #0xa) [10->0x20134d, 11->0x201393, 12->0x201377, 13->0x201385, 14->0x201362, 15->0x20139a, 16->0x2013a8, 17->0x20138c, 18->0x2013b6, 19->0x201370, 20->0x2013af, 21->0x20135b, 22->0x201369, 23->0x2013a1, 24->0x201354, 25->0x20137e] default <none>
-  blk2 @ 0x20134d:
-    call 0x2013e0()
-    br 0x2013bb
-  blk3 @ 0x201354:
-    call 0x2014c0()
-    br 0x2013bb
-  blk4 @ 0x20135b:
-    call 0x201490()
-    br 0x2013bb
-  blk5 @ 0x201362:
-    call 0x201420()
-    br 0x2013bb
-  blk6 @ 0x201369:
-    call 0x2014a0()
-    br 0x2013bb
-  blk7 @ 0x201370:
-    call 0x201470()
-    br 0x2013bb
-  blk8 @ 0x201377:
-    call 0x201400()
-    br 0x2013bb
-  blk9 @ 0x20137e:
-    call 0x2014d0()
-    br 0x2013bb
-  blk10 @ 0x201385:
-    call 0x201410()
-    br 0x2013bb
-  blk11 @ 0x20138c:
-    call 0x201450()
-    br 0x2013bb
-  blk12 @ 0x201393:
-    call 0x2013f0()
-    br 0x2013bb
-  blk13 @ 0x20139a:
-    call 0x201430()
-    br 0x2013bb
-  blk14 @ 0x2013a1:
-    call 0x2014b0()
-    br 0x2013bb
-  blk15 @ 0x2013a8:
-    call 0x201440()
-    br 0x2013bb
-  blk16 @ 0x2013af:
-    call 0x201480()
-    br 0x2013bb
-  blk17 @ 0x2013b6:
-    call 0x201460()
-  blk18 @ 0x2013bb:
-    ret load32(#0x20250c)
-  blk19 @ 0x2013c6:
-    store32(#0x0, #0x20250c)
-    ret load32(#0x20250c)
--- card
-{"addr":"0x201330","approxTokens":156,"blocks":20,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":167,"unsupported":0}
 
 == 0x2013e0 -
 -- decompile
@@ -179,17 +116,8 @@ fn <unnamed> @ 0x201330 (size 167)
 void sub_2013e0(void) {
     g_20250c += 11;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x2013e0 (size 8)
-  blk0 @ 0x2013e0:
-    store32((load32(#0x20250c) + #0xb), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x2013e0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x2013f0 -
 -- decompile
@@ -198,17 +126,8 @@ fn <unnamed> @ 0x2013e0 (size 8)
 void sub_2013f0(void) {
     g_20250c ^= 18;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x2013f0 (size 8)
-  blk0 @ 0x2013f0:
-    store32((load32(#0x20250c) ^ #0x12), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x2013f0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201400 -
 -- decompile
@@ -217,17 +136,8 @@ fn <unnamed> @ 0x2013f0 (size 8)
 void sub_201400(void) {
     g_20250c += -25;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201400 (size 8)
-  blk0 @ 0x201400:
-    store32((load32(#0x20250c) + #0xffffffffffffffe7), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201400","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201410 -
 -- decompile
@@ -236,17 +146,8 @@ fn <unnamed> @ 0x201400 (size 8)
 void sub_201410(void) {
     g_20250c |= 32;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201410 (size 8)
-  blk0 @ 0x201410:
-    store32((load32(#0x20250c) | #0x20), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201410","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201420 -
 -- decompile
@@ -255,17 +156,8 @@ fn <unnamed> @ 0x201410 (size 8)
 void sub_201420(void) {
     g_20250c += 39;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201420 (size 8)
-  blk0 @ 0x201420:
-    store32((load32(#0x20250c) + #0x27), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201420","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201430 -
 -- decompile
@@ -274,17 +166,8 @@ fn <unnamed> @ 0x201420 (size 8)
 void sub_201430(void) {
     g_20250c ^= 46;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201430 (size 8)
-  blk0 @ 0x201430:
-    store32((load32(#0x20250c) ^ #0x2e), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201430","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201440 -
 -- decompile
@@ -293,17 +176,8 @@ fn <unnamed> @ 0x201430 (size 8)
 void sub_201440(void) {
     g_20250c += -53;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201440 (size 8)
-  blk0 @ 0x201440:
-    store32((load32(#0x20250c) + #0xffffffffffffffcb), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201440","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201450 -
 -- decompile
@@ -312,17 +186,8 @@ fn <unnamed> @ 0x201440 (size 8)
 void sub_201450(void) {
     g_20250c |= 60;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201450 (size 8)
-  blk0 @ 0x201450:
-    store32((load32(#0x20250c) | #0x3c), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201450","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201460 -
 -- decompile
@@ -331,17 +196,8 @@ fn <unnamed> @ 0x201450 (size 8)
 void sub_201460(void) {
     g_20250c += 67;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201460 (size 8)
-  blk0 @ 0x201460:
-    store32((load32(#0x20250c) + #0x43), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201460","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201470 -
 -- decompile
@@ -350,17 +206,8 @@ fn <unnamed> @ 0x201460 (size 8)
 void sub_201470(void) {
     g_20250c ^= 74;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201470 (size 8)
-  blk0 @ 0x201470:
-    store32((load32(#0x20250c) ^ #0x4a), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201470","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201480 -
 -- decompile
@@ -369,17 +216,8 @@ fn <unnamed> @ 0x201470 (size 8)
 void sub_201480(void) {
     g_20250c += -81;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201480 (size 8)
-  blk0 @ 0x201480:
-    store32((load32(#0x20250c) + #0xffffffffffffffaf), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201480","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x201490 -
 -- decompile
@@ -388,17 +226,8 @@ fn <unnamed> @ 0x201480 (size 8)
 void sub_201490(void) {
     g_20250c |= 88;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x201490 (size 8)
-  blk0 @ 0x201490:
-    store32((load32(#0x20250c) | #0x58), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x201490","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x2014a0 -
 -- decompile
@@ -407,17 +236,8 @@ fn <unnamed> @ 0x201490 (size 8)
 void sub_2014a0(void) {
     g_20250c += 95;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x2014a0 (size 8)
-  blk0 @ 0x2014a0:
-    store32((load32(#0x20250c) + #0x5f), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x2014a0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x2014b0 -
 -- decompile
@@ -426,17 +246,8 @@ fn <unnamed> @ 0x2014a0 (size 8)
 void sub_2014b0(void) {
     g_20250c ^= 102;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x2014b0 (size 8)
-  blk0 @ 0x2014b0:
-    store32((load32(#0x20250c) ^ #0x66), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x2014b0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x2014c0 -
 -- decompile
@@ -445,17 +256,8 @@ fn <unnamed> @ 0x2014b0 (size 8)
 void sub_2014c0(void) {
     g_20250c += -109;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x2014c0 (size 8)
-  blk0 @ 0x2014c0:
-    store32((load32(#0x20250c) + #0xffffffffffffff93), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x2014c0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x2014d0 -
 -- decompile
@@ -464,17 +266,8 @@ fn <unnamed> @ 0x2014c0 (size 8)
 void sub_2014d0(void) {
     g_20250c |= 116;
 }
--- signature
-void ()
 -- references
 0x20250c .bss
--- ir
-fn <unnamed> @ 0x2014d0 (size 8)
-  blk0 @ 0x2014d0:
-    store32((load32(#0x20250c) | #0x74), #0x20250c)
-    ret #0x0
--- card
-{"addr":"0x2014d0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x2014e0 -
 -- decompile
@@ -491,25 +284,3 @@ uint32_t sub_2014e0(int32_t a0) {
         return 0xffffffff;
     }
 }
--- signature
-uint32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2014e0 (size 42)
-  blk0 @ 0x2014e0:
-    brif eq edi, #0x1 -> 0x2014fe
-  blk1 @ 0x2014e5:
-    brif eq edi, #0x12c -> 0x2014f8
-  blk2 @ 0x2014ed:
-    brif ne edi, #0x32 -> 0x201504
-  blk3 @ 0x2014f2:
-    ret #0x7
-  blk4 @ 0x2014f8:
-    ret #0x12c
-  blk5 @ 0x2014fe:
-    ret #0x64
-  blk6 @ 0x201504:
-    ret #0xffffffff
--- card
-{"addr":"0x2014e0","approxTokens":144,"blocks":7,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}

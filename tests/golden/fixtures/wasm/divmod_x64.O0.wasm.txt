@@ -27,16 +27,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x100000224 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x100000224 (size 3)
-  blk0 @ 0x100000224:
-    ret #0x0
--- card
-{"addr":"0x100000224","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x100000227 l3
 -- decompile
@@ -44,16 +34,6 @@ fn __wasm_call_ctors @ 0x100000224 (size 3)
 int64_t l3(int64_t a0) {
     return a0 / 3;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn l3 @ 0x100000227 (size 32)
-  blk0 @ 0x100000227:
-    ret (x0 / #0x3)
--- card
-{"addr":"0x100000227","approxTokens":174,"blocks":1,"hardReasons":[],"name":"l3","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000247 l10
 -- decompile
@@ -61,16 +41,6 @@ fn l3 @ 0x100000227 (size 32)
 int64_t l10(int64_t a0) {
     return a0 / 10;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn l10 @ 0x100000247 (size 32)
-  blk0 @ 0x100000247:
-    ret (x0 / #0xa)
--- card
-{"addr":"0x100000247","approxTokens":174,"blocks":1,"hardReasons":[],"name":"l10","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000267 h3
 -- decompile
@@ -78,16 +48,6 @@ fn l10 @ 0x100000247 (size 32)
 uint64_t h3(uint64_t a0) {
     return a0 / 3;
 }
--- signature
-uint64_t (uint64_t a0)
--- references
-
--- ir
-fn h3 @ 0x100000267 (size 32)
-  blk0 @ 0x100000267:
-    ret (x0 / #0x3)
--- card
-{"addr":"0x100000267","approxTokens":174,"blocks":1,"hardReasons":[],"name":"h3","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000287 h10
 -- decompile
@@ -95,16 +55,6 @@ fn h3 @ 0x100000267 (size 32)
 uint64_t h10(uint64_t a0) {
     return a0 / 10;
 }
--- signature
-uint64_t (uint64_t a0)
--- references
-
--- ir
-fn h10 @ 0x100000287 (size 32)
-  blk0 @ 0x100000287:
-    ret (x0 / #0xa)
--- card
-{"addr":"0x100000287","approxTokens":174,"blocks":1,"hardReasons":[],"name":"h10","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000002a7 u64
 -- decompile
@@ -112,16 +62,6 @@ fn h10 @ 0x100000287 (size 32)
 int32_t u64(uint32_t a0) {
     return a0 / 3;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn u64 @ 0x1000002a7 (size 32)
-  blk0 @ 0x1000002a7:
-    ret (x0 / #0x3)
--- card
-{"addr":"0x1000002a7","approxTokens":174,"blocks":1,"hardReasons":[],"name":"u64","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000002c7 sdiv16x
 -- decompile
@@ -129,16 +69,6 @@ fn u64 @ 0x1000002a7 (size 32)
 int32_t sdiv16x(int32_t a0) {
     return a0 / 16;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sdiv16x @ 0x1000002c7 (size 32)
-  blk0 @ 0x1000002c7:
-    ret (x0 / #0x10)
--- card
-{"addr":"0x1000002c7","approxTokens":174,"blocks":1,"hardReasons":[],"name":"sdiv16x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000002e7 ldiv16x
 -- decompile
@@ -146,16 +76,6 @@ fn sdiv16x @ 0x1000002c7 (size 32)
 int64_t ldiv16x(int64_t a0) {
     return a0 / 16;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn ldiv16x @ 0x1000002e7 (size 32)
-  blk0 @ 0x1000002e7:
-    ret (x0 / #0x10)
--- card
-{"addr":"0x1000002e7","approxTokens":174,"blocks":1,"hardReasons":[],"name":"ldiv16x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000307 umod3x
 -- decompile
@@ -163,16 +83,6 @@ fn ldiv16x @ 0x1000002e7 (size 32)
 int32_t umod3x(uint32_t a0) {
     return a0 % 3;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn umod3x @ 0x100000307 (size 32)
-  blk0 @ 0x100000307:
-    ret (x0 % #0x3)
--- card
-{"addr":"0x100000307","approxTokens":174,"blocks":1,"hardReasons":[],"name":"umod3x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000327 smod3x
 -- decompile
@@ -180,16 +90,6 @@ fn umod3x @ 0x100000307 (size 32)
 int32_t smod3x(int32_t a0) {
     return a0 % 3;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn smod3x @ 0x100000327 (size 32)
-  blk0 @ 0x100000327:
-    ret (x0 % #0x3)
--- card
-{"addr":"0x100000327","approxTokens":174,"blocks":1,"hardReasons":[],"name":"smod3x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000347 pmod8x
 -- decompile
@@ -197,16 +97,6 @@ fn smod3x @ 0x100000327 (size 32)
 int32_t pmod8x(int32_t a0) {
     return a0 & 0x7;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn pmod8x @ 0x100000347 (size 32)
-  blk0 @ 0x100000347:
-    ret (x0 & #0x7)
--- card
-{"addr":"0x100000347","approxTokens":174,"blocks":1,"hardReasons":[],"name":"pmod8x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000367 pmod8s
 -- decompile
@@ -214,16 +104,6 @@ fn pmod8x @ 0x100000347 (size 32)
 int32_t pmod8s(int32_t a0) {
     return a0 % 8;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn pmod8s @ 0x100000367 (size 32)
-  blk0 @ 0x100000367:
-    ret (x0 % #0x8)
--- card
-{"addr":"0x100000367","approxTokens":174,"blocks":1,"hardReasons":[],"name":"pmod8s","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000387 pmod16l
 -- decompile
@@ -231,16 +111,6 @@ fn pmod8s @ 0x100000367 (size 32)
 int64_t pmod16l(int64_t a0) {
     return a0 % 16;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn pmod16l @ 0x100000387 (size 32)
-  blk0 @ 0x100000387:
-    ret (x0 % #0x10)
--- card
-{"addr":"0x100000387","approxTokens":174,"blocks":1,"hardReasons":[],"name":"pmod16l","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000003a7 pdiv16l
 -- decompile
@@ -248,16 +118,6 @@ fn pmod16l @ 0x100000387 (size 32)
 int64_t pdiv16l(int64_t a0) {
     return a0 / 16;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn pdiv16l @ 0x1000003a7 (size 32)
-  blk0 @ 0x1000003a7:
-    ret (x0 / #0x10)
--- card
-{"addr":"0x1000003a7","approxTokens":174,"blocks":1,"hardReasons":[],"name":"pdiv16l","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000003c7 lmod10x
 -- decompile
@@ -265,16 +125,6 @@ fn pdiv16l @ 0x1000003a7 (size 32)
 int64_t lmod10x(int64_t a0) {
     return a0 % 10;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn lmod10x @ 0x1000003c7 (size 32)
-  blk0 @ 0x1000003c7:
-    ret (x0 % #0xa)
--- card
-{"addr":"0x1000003c7","approxTokens":174,"blocks":1,"hardReasons":[],"name":"lmod10x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x1000003e7 umod10x
 -- decompile
@@ -282,16 +132,6 @@ fn lmod10x @ 0x1000003c7 (size 32)
 uint64_t umod10x(uint64_t a0) {
     return a0 % 10;
 }
--- signature
-uint64_t (uint64_t a0)
--- references
-
--- ir
-fn umod10x @ 0x1000003e7 (size 32)
-  blk0 @ 0x1000003e7:
-    ret (x0 % #0xa)
--- card
-{"addr":"0x1000003e7","approxTokens":174,"blocks":1,"hardReasons":[],"name":"umod10x","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000407 pdiv64
 -- decompile
@@ -299,16 +139,6 @@ fn umod10x @ 0x1000003e7 (size 32)
 int32_t pdiv64(int32_t a0) {
     return a0 / 64;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn pdiv64 @ 0x100000407 (size 33)
-  blk0 @ 0x100000407:
-    ret (x0 / #0x40)
--- card
-{"addr":"0x100000407","approxTokens":174,"blocks":1,"hardReasons":[],"name":"pdiv64","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":33,"unsupported":0}
 
 == 0x100000428 qdiv64
 -- decompile
@@ -316,16 +146,6 @@ fn pdiv64 @ 0x100000407 (size 33)
 int64_t qdiv64(int64_t a0) {
     return a0 / 64;
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn qdiv64 @ 0x100000428 (size 33)
-  blk0 @ 0x100000428:
-    ret (x0 / #0x40)
--- card
-{"addr":"0x100000428","approxTokens":174,"blocks":1,"hardReasons":[],"name":"qdiv64","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":33,"unsupported":0}
 
 == 0x100000449 pdiv10
 -- decompile
@@ -333,13 +153,3 @@ fn qdiv64 @ 0x100000428 (size 33)
 int32_t pdiv10(int32_t a0) {
     return a0 / 10;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn pdiv10 @ 0x100000449 (size 32)
-  blk0 @ 0x100000449:
-    ret (x0 / #0xa)
--- card
-{"addr":"0x100000449","approxTokens":174,"blocks":1,"hardReasons":[],"name":"pdiv10","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}

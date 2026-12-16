@@ -12,16 +12,6 @@
 int classify(int x) {
     return (0 < x) - (x < 0);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn classify @ 0x20210 (size 16)
-  blk0 @ 0x20210:
-    ret sext32((select lt #0x0, a0 ? #0x1, #0x0 - select lt a0, #0x0 ? #0x1, #0x0))
--- card
-{"addr":"0x20210","approxTokens":120,"blocks":1,"hardReasons":[],"name":"classify","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}
 
 == 0x20220 clamp
 -- decompile
@@ -31,18 +21,6 @@ int clamp(int x, int lo, int hi) {
     int32_t v5 = x < lo;
     return (v5 != 0 ? lo : 0) | (v5 == 0 ? (v1 != 0 ? x : 0) | (v1 == 0 ? hi : 0) : 0);
 }
--- signature
-int (int x, int lo, int hi)
--- references
-
--- ir
-fn clamp @ 0x20220 (size 40)
-  blk0 @ 0x20220:
-    v1 = select lt a0, a2 ? #0x1, #0x0
-    v5 = select lt a0, a1 ? #0x1, #0x0
-    ret sext32((select ne v5, #0x0 ? a1, #0x0 | select eq v5, #0x0 ? (select ne v1, #0x0 ? a0, #0x0 | select eq v1, #0x0 ? a2, #0x0), #0x0))
--- card
-{"addr":"0x20220","approxTokens":156,"blocks":1,"hardReasons":[],"name":"clamp","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x20248 sign_of
 -- decompile
@@ -50,13 +28,3 @@ fn clamp @ 0x20220 (size 40)
 int sign_of(int x) {
     return (0 < x) - (x < 0);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sign_of @ 0x20248 (size 16)
-  blk0 @ 0x20248:
-    ret sext32((select lt #0x0, a0 ? #0x1, #0x0 - select lt a0, #0x0 ? #0x1, #0x0))
--- card
-{"addr":"0x20248","approxTokens":120,"blocks":1,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"unsupported":0}

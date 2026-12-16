@@ -30,34 +30,8 @@ int sum_while(int n) {
     }
     return result;
 }
--- signature
-int (int n)
 -- references
 0x30520 .bss
--- ir
-fn sum_while @ 0x20210 (size 172)
-  blk0 @ 0x20210:
-    store32(a0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-    br 0x20248
-  blk1 @ 0x20248:
-    v1 = select lt load32((sp + #0xffffffffffffffe4))s, load32((sp + #0xffffffffffffffec))s ? #0x1, #0x0
-    brif eq v1, #0x0 -> 0x202a0
-  blk2 @ 0x2025c:
-    br 0x20264
-  blk3 @ 0x20264:
-    v1 = (load32((sp + #0xffffffffffffffe8))s + load32((sp + #0xffffffffffffffe4))s)
-    store32(v1, (sp + #0xffffffffffffffe8))
-    store32(v1, #0x30520)
-    br 0x2028c
-  blk4 @ 0x2028c:
-    store32((load32((sp + #0xffffffffffffffe4))s + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x20248
-  blk5 @ 0x202a0:
-    ret load32((sp + #0xffffffffffffffe8))s
--- card
-{"addr":"0x20210","approxTokens":240,"blocks":6,"hardReasons":[],"name":"sum_while","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":172,"unsupported":0}
 
 == 0x202c0 count_down
 -- decompile
@@ -76,29 +50,8 @@ int count_down(int n) {
     } while (local_0 > 0);
     return result;
 }
--- signature
-int (int n)
 -- references
 0x30520 .bss
--- ir
-fn count_down @ 0x202c0 (size 148)
-  blk0 @ 0x202c0:
-    store32(a0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    br 0x202f4
-  blk1 @ 0x202f4:
-    store32((load32((sp + #0xffffffffffffffe8))s + #0x1), (sp + #0xffffffffffffffe8))
-    store32((load32((sp + #0xffffffffffffffec))s - #0x1), (sp + #0xffffffffffffffec))
-    store32(load32((sp + #0xffffffffffffffe8))s, #0x30520)
-    br 0x20324
-  blk2 @ 0x20324:
-    brif gt load32((sp + #0xffffffffffffffec))s, #0x0 -> 0x202f4
-  blk3 @ 0x20330:
-    br 0x20338
-  blk4 @ 0x20338:
-    ret load32((sp + #0xffffffffffffffe8))s
--- card
-{"addr":"0x202c0","approxTokens":240,"blocks":5,"hardReasons":[],"name":"count_down","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":148,"unsupported":0}
 
 == 0x20358 sum_skip_odd
 -- decompile
@@ -123,41 +76,8 @@ int sum_skip_odd(int n) {
     }
     return result;
 }
--- signature
-int (int n)
 -- references
 0x30520 .bss
--- ir
-fn sum_skip_odd @ 0x20358 (size 204)
-  blk0 @ 0x20358:
-    store32(a0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-    br 0x20390
-  blk1 @ 0x20390:
-    v1 = select lt load32((sp + #0xffffffffffffffe4))s, load32((sp + #0xffffffffffffffec))s ? #0x1, #0x0
-    brif eq v1, #0x0 -> 0x20408
-  blk2 @ 0x203a4:
-    br 0x203ac
-  blk3 @ 0x203ac:
-    v1 = load8((sp + #0xffffffffffffffe7))
-    brif ne (sext32(v1) & #0x1), #0x0 -> 0x203cc
-  blk4 @ 0x203bc:
-    br 0x203c4
-  blk5 @ 0x203c4:
-    br 0x203f4
-  blk6 @ 0x203cc:
-    v1 = (load32((sp + #0xffffffffffffffe8))s + load32((sp + #0xffffffffffffffe4))s)
-    store32(v1, (sp + #0xffffffffffffffe8))
-    store32(v1, #0x30520)
-    br 0x203f4
-  blk7 @ 0x203f4:
-    store32((load32((sp + #0xffffffffffffffe4))s + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x20390
-  blk8 @ 0x20408:
-    ret load32((sp + #0xffffffffffffffe8))s
--- card
-{"addr":"0x20358","approxTokens":240,"blocks":9,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":204,"unsupported":0}
 
 == 0x20428 find_first
 -- decompile
@@ -177,40 +97,3 @@ int find_first(int *p, int n, int v) {
     }
     return -1;
 }
--- signature
-int (int * p, int n, int v)
--- references
-
--- ir
-fn find_first @ 0x20428 (size 204)
-  blk0 @ 0x20428:
-    store64(a0, (sp + #0xffffffffffffffe0))
-    store32(a1, (sp + #0xffffffffffffffdc))
-    store32(a2, (sp + #0xffffffffffffffd8))
-    store32(#0x0, (sp + #0xffffffffffffffd4))
-    br 0x20458
-  blk1 @ 0x20458:
-    v1 = select lt load32((sp + #0xffffffffffffffd4))s, load32((sp + #0xffffffffffffffdc))s ? #0x1, #0x0
-    brif eq v1, #0x0 -> 0x204c8
-  blk2 @ 0x2046c:
-    br 0x20474
-  blk3 @ 0x20474:
-    v2 = (load64((sp + #0xffffffffffffffe0)) + (load32((sp + #0xffffffffffffffd4))s << #0x2))
-    brif ne load32(v2)s, load32((sp + #0xffffffffffffffd8))s -> 0x204ac
-  blk4 @ 0x20494:
-    br 0x2049c
-  blk5 @ 0x2049c:
-    store32(load32((sp + #0xffffffffffffffd4))s, (sp + #0xffffffffffffffec))
-    br 0x204d8
-  blk6 @ 0x204ac:
-    br 0x204b4
-  blk7 @ 0x204b4:
-    store32((load32((sp + #0xffffffffffffffd4))s + #0x1), (sp + #0xffffffffffffffd4))
-    br 0x20458
-  blk8 @ 0x204c8:
-    store32(#0xffffffffffffffff, (sp + #0xffffffffffffffec))
-    br 0x204d8
-  blk9 @ 0x204d8:
-    ret load32((sp + #0xffffffffffffffec))s
--- card
-{"addr":"0x20428","approxTokens":240,"blocks":10,"hardReasons":[],"name":"find_first","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":204,"unsupported":0}

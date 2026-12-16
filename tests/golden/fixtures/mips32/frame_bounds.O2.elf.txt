@@ -36,37 +36,3 @@ unsigned long long frame_bounds(unsigned long long seed) {
     } while ((uint32_t)v9 != (uint32_t)v2);
     return (uint32_t)v8 | (uint64_t)v10 << 32;
 }
--- signature
-unsigned long long (unsigned long long seed)
--- references
-
--- ir
-fn frame_bounds @ 0x20150 (size 128)
-  blk0 @ 0x20150:
-    a0 = (t195 & #0xffffffff)
-    a1 = (t195 >> #0x20)
-    v1 = (sp + #0xfffffffffffffe00)
-    v2 = sp
-  blk1 @ 0x2016c:
-    v4 = (a0 * #0x19660d)
-    v5 = (v4 >> #0x20)
-    v6 = (v4 & #0xffffffff)
-    store32(a0, v1)
-    store32(a1, ((v1 + #0x4) & #0xffffffff))
-    a0 = (v6 + #0x3c6ef35f)
-    a1 = (((v5 + (a1 * #0x19660d)) & #0xffffffff) + select cc a0, v6 ? #0x1, #0x0)
-    v1 = ((v1 + #0x8) & #0xffffffff)
-    brif ne v1, v2 -> 0x2016c
-  blk2 @ 0x201a0:
-    v8 = #0x0
-    v9 = (sp + #0xfffffffffffffe00)
-    v10 = #0x0
-  blk3 @ 0x201ac:
-    v10 = (load32(((v9 + #0x4) & #0xffffffff)) ^ v10)
-    v8 = (load32(v9) ^ v8)
-    v9 = (v9 + #0x8)
-    brif ne v9, v2 -> 0x201ac
-  blk4 @ 0x201c8:
-    ret (v8 | (v10 << #0x20))
--- card
-{"addr":"0x20150","approxTokens":240,"blocks":5,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}

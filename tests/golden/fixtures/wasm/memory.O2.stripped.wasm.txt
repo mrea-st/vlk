@@ -19,16 +19,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x10000021c */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x10000021c (size 3)
-  blk0 @ 0x10000021c:
-    ret #0x0
--- card
-{"addr":"0x10000021c","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x10000021f copy_bytes
 -- decompile
@@ -70,53 +60,6 @@ void copy_bytes(uint8_t *a0, uint8_t *a1, int32_t a2) {
         } while (v5 != 0);
     }
 }
--- signature
-void (uint8_t * a0, uint8_t * a1, int32_t a2)
--- references
-
--- ir
-fn copy_bytes @ 0x10000021f (size 184)
-  blk0 @ 0x10000021f:
-    v1 = x0
-    v2 = x1
-    v3 = x2
-    brif ne select eq v3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002d5
-  blk1 @ 0x10000022b:
-    v5 = (v3 & #0x3)
-    v6 = #0x0
-    brif ne select cc v3, #0x4 ? #0x1, #0x0, #0x0 -> 0x1000002a2
-  blk2 @ 0x10000023f:
-    v8 = (v3 & #0xfffffffc)
-    v6 = #0x0
-  blk3 @ 0x10000024a:
-    v9 = (v1 + v6)
-    v11 = (v2 + v6)
-    v13 = load8(v11)
-    store8(v13, v9)
-    v13 = load8(((v11 + #0x1) & #0xffffffff))
-    store8(v13, ((v9 + #0x1) & #0xffffffff))
-    v13 = load8(((v11 + #0x2) & #0xffffffff))
-    store8(v13, ((v9 + #0x2) & #0xffffffff))
-    v13 = load8(((v11 + #0x3) & #0xffffffff))
-    store8(v13, ((v9 + #0x3) & #0xffffffff))
-    v6 = (v6 + #0x4)
-    brif ne select ne v8, v6 ? #0x1, #0x0, #0x0 -> 0x10000024a
-  blk4 @ 0x10000029c:
-    brif ne select eq v5, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002d5
-  blk5 @ 0x1000002a2:
-    v20 = ((v2 + v6) & #0xffffffff)
-    v22 = ((v1 + v6) & #0xffffffff)
-  blk6 @ 0x1000002b1:
-    v13 = load8(v20)
-    store8(v13, v22)
-    v20 = ((v20 + #0x1) & #0xffffffff)
-    v22 = ((v22 + #0x1) & #0xffffffff)
-    v5 = (v5 + #0xffffffff)
-    brif ne v5, #0x0 -> 0x1000002b1
-  blk7 @ 0x1000002d5:
-    ret #0x0
--- card
-{"addr":"0x10000021f","approxTokens":240,"blocks":8,"hardReasons":[],"name":"copy_bytes","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":184,"unsupported":0}
 
 == 0x1000002d7 fill_bytes
 -- decompile
@@ -138,31 +81,6 @@ void fill_bytes(uint8_t *a0, int32_t a1, int32_t a2) {
         --v3;
     }
 }
--- signature
-void (uint8_t * a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn fill_bytes @ 0x1000002d7 (size 25)
-  blk0 @ 0x1000002d7:
-    v1 = x0
-    v2 = x1
-    v3 = x2
-    brif ne select eq v3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002ee
-  blk1 @ 0x1000002e0:
-    brif ne select eq v3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002ee
-  blk2 @ 0x1000002e5:
-    br 0x1000002ec
-  blk3 @ 0x1000002ec:
-    brif eq v3, #0x0 -> 0x1000002ee
-    store8(v2, v1)
-    v1 = (v1 + #0x1)
-    v3 = (v3 - #0x1)
-    br 0x1000002ec
-  blk4 @ 0x1000002ee:
-    ret #0x0
--- card
-{"addr":"0x1000002d7","approxTokens":174,"blocks":5,"hardReasons":[],"name":"fill_bytes","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":25,"unsupported":0}
 
 == 0x1000002f0 string_length
 -- decompile
@@ -170,17 +88,6 @@ fn fill_bytes @ 0x1000002d7 (size 25)
 size_t string_length(const char *s) {
     return (uint32_t)(strlen(s));
 }
--- signature
-size_t (const char * a0)
--- references
-
--- ir
-fn string_length @ 0x1000002f0 (size 11)
-  blk0 @ 0x1000002f0:
-    v1:x0 = call 0x200000000(x0)
-    ret v1
--- card
-{"addr":"0x1000002f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"string_length","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}
 
 == 0x1000002fb grid_get
 -- decompile
@@ -188,16 +95,6 @@ fn string_length @ 0x1000002f0 (size 11)
 int32_t grid_get(int32_t a0, int32_t a1) {
     return *(uint32_t *)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000);
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn grid_get @ 0x1000002fb (size 27)
-  blk0 @ 0x1000002fb:
-    ret load32(((((x0 & #0x3) << #0x5) | ((x1 & #0x7) << #0x2)) + #0x10000))
--- card
-{"addr":"0x1000002fb","approxTokens":174,"blocks":1,"hardReasons":[],"name":"grid_get","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":27,"unsupported":0}
 
 == 0x100000316 grid_set
 -- decompile
@@ -205,17 +102,6 @@ fn grid_get @ 0x1000002fb (size 27)
 void grid_set(int32_t a0, int32_t a1, int32_t a2) {
     *(uint32_t *)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000) = a2;
 }
--- signature
-void (int32_t a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn grid_set @ 0x100000316 (size 29)
-  blk0 @ 0x100000316:
-    store32(x2, ((((x0 & #0x3) << #0x5) | ((x1 & #0x7) << #0x2)) + #0x10000))
-    ret #0x0
--- card
-{"addr":"0x100000316","approxTokens":180,"blocks":1,"hardReasons":[],"name":"grid_set","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":29,"unsupported":0}
 
 == 0x100000333 pointer_distance
 -- decompile
@@ -223,16 +109,6 @@ fn grid_set @ 0x100000316 (size 29)
 int32_t pointer_distance(int32_t a0, int32_t a1) {
     return (int32_t)((uint32_t)a1 - a0) >> 2;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn pointer_distance @ 0x100000333 (size 11)
-  blk0 @ 0x100000333:
-    ret (((x1 - x0) & #0xffffffff) >>> #0x2)
--- card
-{"addr":"0x100000333","approxTokens":132,"blocks":1,"hardReasons":[],"name":"pointer_distance","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}
 
 == 0x10000033e read_volatile
 -- decompile
@@ -240,16 +116,6 @@ fn pointer_distance @ 0x100000333 (size 11)
 int32_t read_volatile(uint32_t *a0) {
     return *(uint32_t *)((uint32_t)(uintptr_t)a0) + *(uint32_t *)((uint32_t)(uintptr_t)a0);
 }
--- signature
-int32_t (uint32_t * a0)
--- references
-
--- ir
-fn read_volatile @ 0x10000033e (size 14)
-  blk0 @ 0x10000033e:
-    ret ((load32(x0) + load32(x0)) & #0xffffffff)
--- card
-{"addr":"0x10000033e","approxTokens":132,"blocks":1,"hardReasons":[],"name":"read_volatile","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x10000034c swap_ints
 -- decompile
@@ -264,24 +130,7 @@ void swap_ints(uint32_t *a0, uint32_t *a1) {
     *(uint32_t *)(v1) = *(uint32_t *)(v2);
     *(uint32_t *)(v2) = v3;
 }
--- signature
-void (uint32_t * a0, uint32_t * a1)
--- references
-
--- ir
-fn swap_ints @ 0x10000034c (size 29)
-  blk0 @ 0x10000034c:
-    v1 = x0
-    v2 = x1
-    v3 = load32(v1)
-    store32(load32(v2), v1)
-    store32(v3, v2)
-    ret #0x0
--- card
-{"addr":"0x10000034c","approxTokens":168,"blocks":1,"hardReasons":[],"name":"swap_ints","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":29,"unsupported":0}
 
 == 0x200000000 strlen
 -- decompile
 error: function at 0x200000000: the function's bytes are outside the file
--- card
-{"addr":"0x200000000","approxTokens":96,"hardReasons":[],"liftError":"the function's bytes are outside the file","name":"strlen","nameSources":["plt"],"section":null,"simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":0}

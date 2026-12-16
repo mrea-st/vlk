@@ -24,33 +24,6 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
         dst[v1] = src[v1];
     }
 }
--- signature
-void (unsigned char * dst, unsigned char * src, unsigned long n)
--- references
-
--- ir
-fn copy_bytes @ 0x20210 (size 128)
-  blk0 @ 0x20210:
-    store64(a0, (sp + #0xffffffffffffffe8))
-    store64(a1, (sp + #0xffffffffffffffe0))
-    store64(a2, (sp + #0xffffffffffffffd8))
-    store64(#0x0, (sp + #0xffffffffffffffd0))
-    br 0x20238
-  blk1 @ 0x20238:
-    brif cs load64((sp + #0xffffffffffffffd0)), load64((sp + #0xffffffffffffffd8)) -> 0x2027c
-  blk2 @ 0x20244:
-    br 0x2024c
-  blk3 @ 0x2024c:
-    v1 = load64((sp + #0xffffffffffffffd0))
-    store8((load8((load64((sp + #0xffffffffffffffe0)) + v1)) & #0xffffffff), (load64((sp + #0xffffffffffffffe8)) + v1))
-    br 0x2026c
-  blk4 @ 0x2026c:
-    store64((load64((sp + #0xffffffffffffffd0)) + #0x1), (sp + #0xffffffffffffffd0))
-    br 0x20238
-  blk5 @ 0x2027c:
-    ret #0x0
--- card
-{"addr":"0x20210","approxTokens":240,"blocks":6,"hardReasons":[],"name":"copy_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":128,"unsupported":0}
 
 == 0x20290 fill_bytes
 -- decompile
@@ -62,32 +35,6 @@ void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
         dst[i] = value;
     }
 }
--- signature
-void (unsigned char * dst, unsigned char value, unsigned long n)
--- references
-
--- ir
-fn fill_bytes @ 0x20290 (size 124)
-  blk0 @ 0x20290:
-    store64(a0, (sp + #0xffffffffffffffe8))
-    store8(a1, (sp + #0xffffffffffffffe7))
-    store64(a2, (sp + #0xffffffffffffffd8))
-    store64(#0x0, (sp + #0xffffffffffffffd0))
-    br 0x202bc
-  blk1 @ 0x202bc:
-    brif cs load64((sp + #0xffffffffffffffd0)), load64((sp + #0xffffffffffffffd8)) -> 0x202f8
-  blk2 @ 0x202c8:
-    br 0x202d0
-  blk3 @ 0x202d0:
-    store8((load8((sp + #0xffffffffffffffe7)) & #0xffffffff), (load64((sp + #0xffffffffffffffe8)) + load64((sp + #0xffffffffffffffd0))))
-    br 0x202e8
-  blk4 @ 0x202e8:
-    store64((load64((sp + #0xffffffffffffffd0)) + #0x1), (sp + #0xffffffffffffffd0))
-    br 0x202bc
-  blk5 @ 0x202f8:
-    ret #0x0
--- card
-{"addr":"0x20290","approxTokens":240,"blocks":6,"hardReasons":[],"name":"fill_bytes","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":124,"unsupported":0}
 
 == 0x20310 string_length
 -- decompile
@@ -99,27 +46,6 @@ unsigned long string_length(char *s) {
     }
     return i;
 }
--- signature
-unsigned long (char * s)
--- references
-
--- ir
-fn string_length @ 0x20310 (size 100)
-  blk0 @ 0x20310:
-    store64(a0, (sp + #0xffffffffffffffe8))
-    store64(#0x0, (sp + #0xffffffffffffffe0))
-    br 0x20330
-  blk1 @ 0x20330:
-    brif eq (load8((load64((sp + #0xffffffffffffffe8)) + load64((sp + #0xffffffffffffffe0)))) & #0xffffffff), #0x0 -> 0x2035c
-  blk2 @ 0x20344:
-    br 0x2034c
-  blk3 @ 0x2034c:
-    store64((load64((sp + #0xffffffffffffffe0)) + #0x1), (sp + #0xffffffffffffffe0))
-    br 0x20330
-  blk4 @ 0x2035c:
-    ret load64((sp + #0xffffffffffffffe0))
--- card
-{"addr":"0x20310","approxTokens":240,"blocks":5,"hardReasons":[],"name":"string_length","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x20378 grid_get
 -- decompile
@@ -128,16 +54,8 @@ fn string_length @ 0x20310 (size 100)
 int grid_get(int row, int col) {
     return grid[(row & 0x3) * 8 + (col & 0x7)];
 }
--- signature
-int (int row, int col)
 -- references
 0x30560 .bss
--- ir
-fn grid_get @ 0x20378 (size 104)
-  blk0 @ 0x20378:
-    ret load32(((#0x30560 + ((a0 & #0x3) << #0x5)) + ((a1 & #0x7) << #0x2)))s
--- card
-{"addr":"0x20378","approxTokens":240,"blocks":1,"hardReasons":[],"name":"grid_get","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":104,"unsupported":0}
 
 == 0x203e0 grid_set
 -- decompile
@@ -146,17 +64,8 @@ fn grid_get @ 0x20378 (size 104)
 void grid_set(int row, int col, int value) {
     grid[(row & 0x3) * 8 + (col & 0x7)] = value;
 }
--- signature
-void (int row, int col, int value)
 -- references
 0x30560 .bss
--- ir
-fn grid_set @ 0x203e0 (size 112)
-  blk0 @ 0x203e0:
-    store32(a2, ((#0x30560 + ((a0 & #0x3) << #0x5)) + ((a1 & #0x7) << #0x2)))
-    ret #0x0
--- card
-{"addr":"0x203e0","approxTokens":240,"blocks":1,"hardReasons":[],"name":"grid_set","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":112,"unsupported":0}
 
 == 0x20450 pointer_distance
 -- decompile
@@ -164,16 +73,6 @@ fn grid_set @ 0x203e0 (size 112)
 long pointer_distance(int *begin, int *end) {
     return (int64_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
--- signature
-long (int * begin, int * end)
--- references
-
--- ir
-fn pointer_distance @ 0x20450 (size 60)
-  blk0 @ 0x20450:
-    ret ((a1 - a0) >>> #0x2)
--- card
-{"addr":"0x20450","approxTokens":186,"blocks":1,"hardReasons":[],"name":"pointer_distance","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":60,"unsupported":0}
 
 == 0x20490 read_volatile
 -- decompile
@@ -181,16 +80,6 @@ fn pointer_distance @ 0x20450 (size 60)
 int read_volatile(int *p) {
     return (uint32_t)*p + *p;
 }
--- signature
-int (int * p)
--- references
-
--- ir
-fn read_volatile @ 0x20490 (size 80)
-  blk0 @ 0x20490:
-    ret sext32((load32(a0)s + load32(a0)s))
--- card
-{"addr":"0x20490","approxTokens":216,"blocks":1,"hardReasons":[],"name":"read_volatile","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x204e0 swap_ints
 -- decompile
@@ -202,16 +91,3 @@ void swap_ints(int *a, int *b) {
     *a = *b;
     *b = local_0;
 }
--- signature
-void (int * a, int * b)
--- references
-
--- ir
-fn swap_ints @ 0x204e0 (size 84)
-  blk0 @ 0x204e0:
-    store32(load32(a0)s, (sp + #0xffffffffffffffdc))
-    store32(load32(a1)s, a0)
-    store32(load32((sp + #0xffffffffffffffdc))s, a1)
-    ret #0x0
--- card
-{"addr":"0x204e0","approxTokens":222,"blocks":1,"hardReasons":[],"name":"swap_ints","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}

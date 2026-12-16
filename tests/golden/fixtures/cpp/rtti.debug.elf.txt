@@ -88,18 +88,8 @@ void Root__Root(struct Root *this, int value) {
     *(uint64_t *)(this) = (uintptr_t)(&Root_vtable_0);
     this->number = value;
 }
--- signature
-void (struct Root * this, int value)
 -- references
 0x202e30 .data.rel.ro
--- ir
-fn Root::Root(int) @ 0x201a30 (size 14)
-  blk0 @ 0x201a30:
-    store64(#0x202e30, rdi)
-    store32(esi, (rdi + #0x8))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201a30","approxTokens":120,"blocks":1,"hardReasons":[],"name":"Root::Root(int)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x201a40 Root::value() const
 -- decompile
@@ -108,32 +98,12 @@ struct Root { uint8_t gap_0x0[0x8]; int number; uint8_t gap_0xc[0x4]; };
 int Root__value(struct Root *this) {
     return this->number;
 }
--- signature
-int (struct Root * this)
--- references
-
--- ir
-fn Root::value() const @ 0x201a40 (size 4)
-  blk0 @ 0x201a40:
-    ret load32((rdi + #0x8))
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x201a40","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Root::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
 == 0x201a44 Root::~Root()
 -- decompile
 /* vlk pseudo-C: Root::~Root() @ 0x201a44 */
 void Root___Root_201a44(struct Root *this) {
 }
--- signature
-void (struct Root * this)
--- references
-
--- ir
-fn Root::~Root() @ 0x201a44 (size 1)
-  blk0 @ 0x201a44:
-    ret #0x0
--- card
-{"addr":"0x201a44","approxTokens":102,"blocks":1,"hardReasons":[],"name":"Root::~Root()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201a50 Root::~Root()
 -- decompile
@@ -141,33 +111,12 @@ fn Root::~Root() @ 0x201a44 (size 1)
 void Root___Root_201a50(struct Root *this) {
     operator_delete_201a5a();
 }
--- signature
-void (struct Root * this)
--- references
-
--- ir
-fn Root::~Root() @ 0x201a50 (size 10)
-  blk0 @ 0x201a50:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201a50","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Root::~Root()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201a5a operator delete(void*, unsigned long)
 -- decompile
 /* vlk pseudo-C: operator delete(void*, unsigned long) @ 0x201a5a */
 void operator_delete_201a5a(void *a0, unsigned long a1) {
 }
--- signature
-void (void * a0, unsigned long a1)
--- references
-
--- ir
-fn operator delete(void*, unsigned long) @ 0x201a5a (size 1)
-  blk0 @ 0x201a5a:
-    ret #0x0
--- card
-{"addr":"0x201a5a","approxTokens":102,"blocks":1,"hardReasons":[],"name":"operator delete(void*, unsigned long)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201a60 Single::Single(int)
 -- decompile
@@ -178,18 +127,8 @@ void Single__Single(struct Single *this, int value) {
     Root__Root(this, value);
     *(uint64_t *)(this) = (uintptr_t)(&Single_vtable_0);
 }
--- signature
-void (struct Single * this, int value)
 -- references
 0x202e58 .data.rel.ro
--- ir
-fn Single::Single(int) @ 0x201a60 (size 21)
-  blk0 @ 0x201a60:
-    rax = call 0x201a30(rdi, rsi)
-    store64(#0x202e58, rdi)
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t"],"addr":"0x201a60","approxTokens":138,"blocks":1,"hardReasons":[],"name":"Single::Single(int)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201a78 Single::value() const
 -- decompile
@@ -197,16 +136,6 @@ fn Single::Single(int) @ 0x201a60 (size 21)
 int Single__value(struct Single *this) {
     return *(uint32_t *)((uint8_t *)this + 0x8) + 1;
 }
--- signature
-int (struct Single * this)
--- references
-
--- ir
-fn Single::value() const @ 0x201a78 (size 6)
-  blk0 @ 0x201a78:
-    ret ((load32((rdi + #0x8)) + #0x1) & #0xffffffff)
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x201a78","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Single::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201a80 Single::~Single()
 -- decompile
@@ -218,19 +147,9 @@ void Single___Single_201a80(struct Single *this) {
     *(uint64_t *)(this) = (uintptr_t)(&Single_vtable_0);
     _ZL9destroyed += 1;
 }
--- signature
-void (struct Single * this)
 -- references
 0x202e58 .data.rel.ro
 0x204160 .bss
--- ir
-fn Single::~Single() @ 0x201a80 (size 17)
-  blk0 @ 0x201a80:
-    store64(#0x202e58, rdi)
-    store32((load32(#0x204160) + #0x1), #0x204160)
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t"],"addr":"0x201a80","approxTokens":120,"blocks":1,"hardReasons":[],"name":"Single::~Single()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":17,"unsupported":0}
 
 == 0x201aa0 Single::~Single()
 -- decompile
@@ -239,18 +158,6 @@ void Single___Single_201aa0(struct Single *this) {
     Single___Single_201a80(this);
     operator_delete_201a5a();
 }
--- signature
-void (struct Single * this)
--- references
-
--- ir
-fn Single::~Single() @ 0x201aa0 (size 23)
-  blk0 @ 0x201aa0:
-    rax = call 0x201a80(rdi)
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201aa0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"Single::~Single()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":23,"unsupported":0}
 
 == 0x201ab8 Other::other() const
 -- decompile
@@ -258,32 +165,12 @@ fn Single::~Single() @ 0x201aa0 (size 23)
 int Other__other(struct Other *this) {
     return 7;
 }
--- signature
-int (struct Other * this)
--- references
-
--- ir
-fn Other::other() const @ 0x201ab8 (size 6)
-  blk0 @ 0x201ab8:
-    ret #0x7
--- card
-{"addr":"0x201ab8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Other::other() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201abe Other::~Other()
 -- decompile
 /* vlk pseudo-C: Other::~Other() @ 0x201abe */
 void Other___Other_201abe(struct Other *this) {
 }
--- signature
-void (struct Other * this)
--- references
-
--- ir
-fn Other::~Other() @ 0x201abe (size 1)
-  blk0 @ 0x201abe:
-    ret #0x0
--- card
-{"addr":"0x201abe","approxTokens":102,"blocks":1,"hardReasons":[],"name":"Other::~Other()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201ac0 Other::~Other()
 -- decompile
@@ -291,17 +178,6 @@ fn Other::~Other() @ 0x201abe (size 1)
 void Other___Other_201ac0(struct Other *this) {
     operator_delete_201a5a();
 }
--- signature
-void (struct Other * this)
--- references
-
--- ir
-fn Other::~Other() @ 0x201ac0 (size 10)
-  blk0 @ 0x201ac0:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201ac0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Other::~Other()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201ad0 Multiple::Multiple(int)
 -- decompile
@@ -316,22 +192,9 @@ void Multiple__Multiple(struct Multiple *this, int value) {
     *(uint64_t *)(this) = (uintptr_t)(&Multiple_vtable_0);
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)(&Multiple_vtable_16);
 }
--- signature
-void (struct Multiple * this, int value)
 -- references
 0x202e80 .data.rel.ro
 0x202eb0 .data.rel.ro
--- ir
-fn Multiple::Multiple(int) @ 0x201ad0 (size 41)
-  blk0 @ 0x201ad0:
-    v1 = rdi
-    rax = call 0x201a30(rdi, rsi)
-    rax = call 0x201dc0((v1 + #0x10))
-    store64(#0x202e80, v1)
-    store64(#0x202eb0, (v1 + #0x10))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x10:uint64_t"],"addr":"0x201ad0","approxTokens":162,"blocks":1,"hardReasons":[],"name":"Multiple::Multiple(int)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":41,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x201b00 Multiple::value() const
 -- decompile
@@ -339,16 +202,6 @@ fn Multiple::Multiple(int) @ 0x201ad0 (size 41)
 int Multiple__value(struct Multiple *this) {
     return *(uint32_t *)((uint8_t *)this + 0x8) + 2;
 }
--- signature
-int (struct Multiple * this)
--- references
-
--- ir
-fn Multiple::value() const @ 0x201b00 (size 7)
-  blk0 @ 0x201b00:
-    ret ((load32((rdi + #0x8)) + #0x2) & #0xffffffff)
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x201b00","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Multiple::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x201b08 Multiple::other() const
 -- decompile
@@ -356,16 +209,6 @@ fn Multiple::value() const @ 0x201b00 (size 7)
 int Multiple__other(struct Multiple *this) {
     return *(uint32_t *)((uint8_t *)this + 0x8) + 3;
 }
--- signature
-int (struct Multiple * this)
--- references
-
--- ir
-fn Multiple::other() const @ 0x201b08 (size 7)
-  blk0 @ 0x201b08:
-    ret ((load32((rdi + #0x8)) + #0x3) & #0xffffffff)
--- card
-{"accesses":["this +0x8:uint32_t"],"addr":"0x201b08","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Multiple::other() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x201b10 {virtual override thunk({offset(-16)}, Multiple::other() const)}
 -- decompile
@@ -373,49 +216,18 @@ fn Multiple::other() const @ 0x201b08 (size 7)
 void _virtual_override_thunk__offset__16____Multiple__other___const__(uint64_t a0) {
     Multiple__other(a0 - 16);
 }
--- signature
-void (uint64_t a0)
--- references
-
--- ir
-fn {virtual override thunk({offset(-16)}, Multiple::other() const)} @ 0x201b10 (size 9)
-  blk0 @ 0x201b10:
-    eax = call 0x201b08((rdi + #0xfffffffffffffff0))
-    ret #0x0
--- card
-{"addr":"0x201b10","approxTokens":108,"blocks":1,"hardReasons":[],"name":"{virtual override thunk({offset(-16)}, Multiple::other() const)}","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":9,"unsupported":0}
 
 == 0x201b1a Multiple::~Multiple()
 -- decompile
 /* vlk pseudo-C: Multiple::~Multiple() @ 0x201b1a */
 void Multiple___Multiple_201b1a(struct Multiple *this) {
 }
--- signature
-void (struct Multiple * this)
--- references
-
--- ir
-fn Multiple::~Multiple() @ 0x201b1a (size 1)
-  blk0 @ 0x201b1a:
-    ret #0x0
--- card
-{"addr":"0x201b1a","approxTokens":102,"blocks":1,"hardReasons":[],"name":"Multiple::~Multiple()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201b1c {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
 -- decompile
 /* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b1c */
 void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b1c(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b1c (size 1)
-  blk0 @ 0x201b1c:
-    ret #0x0
--- card
-{"addr":"0x201b1c","approxTokens":102,"blocks":1,"hardReasons":[],"name":"{virtual override thunk({offset(-16)}, Multiple::~Multiple())}","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201b20 Multiple::~Multiple()
 -- decompile
@@ -423,17 +235,6 @@ fn {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b1c (si
 void Multiple___Multiple_201b20(struct Multiple *this) {
     operator_delete_201a5a();
 }
--- signature
-void (struct Multiple * this)
--- references
-
--- ir
-fn Multiple::~Multiple() @ 0x201b20 (size 10)
-  blk0 @ 0x201b20:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201b20","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Multiple::~Multiple()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201b30 {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
 -- decompile
@@ -441,17 +242,6 @@ fn Multiple::~Multiple() @ 0x201b20 (size 10)
 void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b30(void) {
     Multiple___Multiple_201b20();
 }
--- signature
-void ()
--- references
-
--- ir
-fn {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b30 (size 9)
-  blk0 @ 0x201b30:
-    call 0x201b20()
-    ret #0x0
--- card
-{"addr":"0x201b30","approxTokens":108,"blocks":1,"hardReasons":[],"name":"{virtual override thunk({offset(-16)}, Multiple::~Multiple())}","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":9,"unsupported":0}
 
 == 0x201b40 Virtual::Virtual(int)
 -- decompile
@@ -463,20 +253,6 @@ void Virtual__Virtual_201b40(struct Virtual *this, void **vtt, int value) {
     *(uint64_t *)((uint8_t *)this + v1[-3]) = (uintptr_t)vtt[1];
     this->extra = 4;
 }
--- signature
-void (struct Virtual * this, void ** vtt, int value)
--- references
-
--- ir
-fn Virtual::Virtual(int) @ 0x201b40 (size 26)
-  blk0 @ 0x201b40:
-    v1 = load64(rsi)
-    store64(v1, rdi)
-    store64(load64((rsi + #0x8)), (rdi + load64((v1 + #0xffffffffffffffe8))))
-    store32(#0x4, (rdi + #0x8))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t","vtt +0x0:uint64_t, +0x8:uint64_t"],"addr":"0x201b40","approxTokens":138,"blocks":1,"hardReasons":[],"name":"Virtual::Virtual(int)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"unsupported":0}
 
 == 0x201b60 Virtual::Virtual(int)
 -- decompile
@@ -491,22 +267,9 @@ void Virtual__Virtual_201b60(struct Virtual *this, int value) {
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)(&Virtual_vtable_16);
     this->extra = 4;
 }
--- signature
-void (struct Virtual * this, int value)
 -- references
 0x202ee0 .data.rel.ro
 0x202f18 .data.rel.ro
--- ir
-fn Virtual::Virtual(int) @ 0x201b60 (size 43)
-  blk0 @ 0x201b60:
-    v1 = rdi
-    rax = call 0x201a30((rdi + #0x10), rsi)
-    store64(#0x202ee0, v1)
-    store64(#0x202f18, (v1 + #0x10))
-    store32(#0x4, (v1 + #0x8))
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t, +0x10:uint64_t"],"addr":"0x201b60","approxTokens":162,"blocks":1,"hardReasons":[],"name":"Virtual::Virtual(int)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":43,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x201b90 Virtual::value() const
 -- decompile
@@ -515,16 +278,6 @@ struct Virtual { uint8_t gap_0x0[0x8]; int extra; uint8_t gap_0xc[0x14]; };
 int Virtual__value(struct Virtual *this) {
     return this->extra + *(uint32_t *)((uint8_t *)this + *(uint64_t *)(*(uint64_t *)(this) - 0x18) + 0x8);
 }
--- signature
-int (struct Virtual * this)
--- references
-
--- ir
-fn Virtual::value() const @ 0x201b90 (size 15)
-  blk0 @ 0x201b90:
-    ret ((load32((rdi + #0x8)) + load32(((rdi + load64((load64(rdi) + #0xffffffffffffffe8))) + #0x8))) & #0xffffffff)
--- card
-{"accesses":["this +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201b90","approxTokens":126,"blocks":1,"hardReasons":[],"name":"Virtual::value() const","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x201ba0 {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)}
 -- decompile
@@ -532,65 +285,24 @@ fn Virtual::value() const @ 0x201b90 (size 15)
 void _virtual_override_thunk__virtual_offset_0___24____Virtual__value___const__(uint64_t *a0) {
     Virtual__value((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
 }
--- signature
-void (uint64_t * a0)
--- references
-
--- ir
-fn {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)} @ 0x201ba0 (size 12)
-  blk0 @ 0x201ba0:
-    rax = call 0x201b90((rdi + load64((load64(rdi) + #0xffffffffffffffe8))))
-    ret #0x0
--- card
-{"addr":"0x201ba0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"{virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)}","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x201bac Virtual::~Virtual()
 -- decompile
 /* vlk pseudo-C: Virtual::~Virtual() @ 0x201bac */
 void Virtual___Virtual_201bac(struct Virtual *this, void **vtt) {
 }
--- signature
-void (struct Virtual * this, void ** vtt)
--- references
-
--- ir
-fn Virtual::~Virtual() @ 0x201bac (size 1)
-  blk0 @ 0x201bac:
-    ret #0x0
--- card
-{"addr":"0x201bac","approxTokens":102,"blocks":1,"hardReasons":[],"name":"Virtual::~Virtual()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201bae Virtual::~Virtual()
 -- decompile
 /* vlk pseudo-C: Virtual::~Virtual() @ 0x201bae */
 void Virtual___Virtual_201bae(struct Virtual *this) {
 }
--- signature
-void (struct Virtual * this)
--- references
-
--- ir
-fn Virtual::~Virtual() @ 0x201bae (size 1)
-  blk0 @ 0x201bae:
-    ret #0x0
--- card
-{"addr":"0x201bae","approxTokens":102,"blocks":1,"hardReasons":[],"name":"Virtual::~Virtual()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201bb0 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
 -- decompile
 /* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x201bb0 */
 void _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____201bb0(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x201bb0 (size 1)
-  blk0 @ 0x201bb0:
-    ret #0x0
--- card
-{"addr":"0x201bb0","approxTokens":102,"blocks":1,"hardReasons":[],"name":"{virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201bc0 Virtual::~Virtual()
 -- decompile
@@ -598,17 +310,6 @@ fn {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x2
 void Virtual___Virtual_201bc0(struct Virtual *this) {
     operator_delete_201a5a();
 }
--- signature
-void (struct Virtual * this)
--- references
-
--- ir
-fn Virtual::~Virtual() @ 0x201bc0 (size 10)
-  blk0 @ 0x201bc0:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201bc0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"Virtual::~Virtual()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201bd0 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
 -- decompile
@@ -617,18 +318,6 @@ void _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____201
     uint32_t v2 = (uintptr_t)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
     Virtual___Virtual_201bc0();
 }
--- signature
-void (uint64_t * a0)
--- references
-
--- ir
-fn {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x201bd0 (size 12)
-  blk0 @ 0x201bd0:
-    v2 = (rdi + load64((load64(rdi) + #0xffffffffffffffe0)))
-    call 0x201bc0()
-    ret #0x0
--- card
-{"addr":"0x201bd0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"{virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x201be0 dispatch
 -- decompile
@@ -638,18 +327,6 @@ struct Root_2 { struct Root_vtable *vtable; };
 int dispatch(struct Root *object) {
     return ((struct Root_2 *)(object))->vtable->value(object); /* vtable slot 0: Root__value, Single__value, Multiple__value, _virtual_override_thunk__virtual_offset_0___24____Virtual__value___const__ */
 }
--- signature
-int (struct Root * object)
--- references
-
--- ir
-fn dispatch @ 0x201be0 (size 5)
-  blk0 @ 0x201be0:
-    v1 = load64(rdi)
-    v2:rax, rdx, xmm0, xmm1 = call *load64(v1)(rdi)
-    ret v2
--- card
-{"accesses":["object +0x0:uint64_t"],"addr":"0x201be0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":5,"unsupported":0}
 
 == 0x201be8 dispatch_multiple
 -- decompile
@@ -661,18 +338,6 @@ struct Multiple_2 { union { struct Multiple_vtable *vtable; struct Root_base bas
 int dispatch_multiple(struct Multiple *object) {
     return ((struct Multiple_2 *)(object))->vtable->other(object); /* vtable slot 3: Multiple__other */
 }
--- signature
-int (struct Multiple * object)
--- references
-
--- ir
-fn dispatch_multiple @ 0x201be8 (size 6)
-  blk0 @ 0x201be8:
-    v1 = load64(rdi)
-    v2:rax, rdx, xmm0, xmm1 = call *load64((v1 + #0x18))(rdi)
-    ret v2
--- card
-{"accesses":["object +0x0:uint64_t"],"addr":"0x201be8","approxTokens":108,"blocks":1,"hardReasons":[],"name":"dispatch_multiple","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201bf0 single
 -- decompile
@@ -689,25 +354,6 @@ L_201c1c:
     Single___Single_201a80(local_0);
     _Unwind_Resume((void *)vlk_exception_value());
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn single @ 0x201bf0 (size 63)
-  blk0 @ 0x201bf0:
-    v2 = (rsp + #0xffffffffffffffe8)
-    rax = call 0x201a60(v2, (rdi & #0xffffffff))
-    v3:rax, rdx, xmm0, xmm1 = call 0x201be0(v2)
-  blk1 @ 0x201c0a:
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-    ret (v3 & #0xffffffff)
-  blk2 @ 0x201c1c:
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-    rax, rdx, xmm0, xmm1 = call 0x201de0(exception)
-    trap
--- card
-{"addr":"0x201bf0","approxTokens":186,"blocks":3,"hardReasons":[],"name":"single","nameSources":["symtab","entry","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":63,"unsupported":0}
 
 == 0x201c30 multiple
 -- decompile
@@ -719,20 +365,6 @@ int multiple(int value) {
     uint32_t v3 = dispatch(local_0);
     return ((uint32_t)(Multiple__other(local_0))) + v3;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn multiple @ 0x201c30 (size 46)
-  blk0 @ 0x201c30:
-    v2 = (rsp + #0xffffffffffffffd8)
-    rax = call 0x201ad0(v2, (rdi & #0xffffffff))
-    v3:rax, rdx, xmm0, xmm1 = call 0x201be0(v2)
-    v5:rax = call 0x201b08(v2)
-    ret (((v5 & #0xffffffff) + (v3 & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x201c30","approxTokens":198,"blocks":1,"hardReasons":[],"name":"multiple","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"unsupported":0}
 
 == 0x201c60 virtual_base
 -- decompile
@@ -745,20 +377,6 @@ int virtual_base(int value) {
     int64_t v5 = (uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18);
     return dispatch(v5);
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn virtual_base @ 0x201c60 (size 40)
-  blk0 @ 0x201c60:
-    v2 = (rsp + #0xffffffffffffffd8)
-    rax = call 0x201b60(v2, (rdi & #0xffffffff))
-    v2 = (v2 + load64((load64((rsp + #0xffffffffffffffd8)) + #0xffffffffffffffe8)))
-    v4:rax, rdx, xmm0, xmm1 = call 0x201be0(v2)
-    ret v4
--- card
-{"addr":"0x201c60","approxTokens":174,"blocks":1,"hardReasons":[],"name":"virtual_base","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x201c90 catch_one
 -- decompile
@@ -775,23 +393,6 @@ L_201c98:;
     __cxa_end_catch();
     return v3;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn catch_one @ 0x201c90 (size 27)
-  blk0 @ 0x201c90:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0
-  blk1 @ 0x201c96:
-    ret v1
-  blk2 @ 0x201c98:
-    v2:rax, rdx, xmm0, xmm1 = call 0x201e00(exception)
-    v3 = load32(v2)
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    ret (v3 & #0xffffffff)
--- card
-{"addr":"0x201c90","approxTokens":120,"blocks":3,"hardReasons":[],"name":"catch_one","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":27,"unsupported":0}
 
 == 0x201cb0 catch_many
 -- decompile
@@ -828,37 +429,6 @@ L_201cbf:;
     __cxa_end_catch();
     return v7;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn catch_many @ 0x201cb0 (size 69)
-  blk0 @ 0x201cb0:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0()
-  blk1 @ 0x201cb8:
-    ret v1
-  blk2 @ 0x201cbf:
-    v2 = selector
-    v3 = exception
-    brif ne (v2 & #0xffffffff), #0x3 -> 0x201cd6
-  blk3 @ 0x201cca:
-    v4:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1 = #0x1
-    br 0x201cea
-  blk4 @ 0x201cd6:
-    v4:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1 = #0xffffffff
-    brif ne (v2 & #0xffffffff), #0x2 -> 0x201cec
-  blk5 @ 0x201ce5:
-    v1 = #0x2
-  blk6 @ 0x201cea:
-    v1 = (((v1 & #0xffffffff) + load32(v4)) & #0xffffffff)
-  blk7 @ 0x201cec:
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    br 0x201cb8
--- card
-{"addr":"0x201cb0","approxTokens":144,"blocks":8,"hardReasons":[],"name":"catch_many","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":69,"unsupported":0}
 
 == 0x201d00 catch_nested
 -- decompile
@@ -902,43 +472,6 @@ L_201d3b:
     __cxa_end_catch();
     return v11;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn catch_nested @ 0x201d00 (size 92)
-  blk0 @ 0x201d00:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0()
-  blk1 @ 0x201d09:
-    ret v1
-  blk2 @ 0x201d11:
-    v2 = selector
-    v3 = exception
-    brif ne (v2 & #0xffffffff), #0x2 -> 0x201d3b
-  blk3 @ 0x201d1d:
-    v4:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0(load32(v4))
-  blk4 @ 0x201d2c:
-    v1 = (v1 & #0xffffffff)
-    br 0x201d4e
-  blk5 @ 0x201d30:
-    v2 = selector
-    v3 = exception
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-  blk6 @ 0x201d3b:
-    brif ne (v2 & #0xffffffff), #0x1 -> 0x201d57
-  blk7 @ 0x201d44:
-    v9:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1 = ((load32(v9) + #0x3) & #0xffffffff)
-  blk8 @ 0x201d4e:
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    br 0x201d09
-  blk9 @ 0x201d57:
-    rax, rdx, xmm0, xmm1 = call 0x201de0(v3)
-    trap
--- card
-{"addr":"0x201d00","approxTokens":144,"blocks":10,"hardReasons":[],"name":"catch_nested","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x201d60 catch_cleanup
 -- decompile
@@ -963,46 +496,12 @@ L_201d93:
     __cxa_end_catch();
     return -2;
 }
--- signature
-int (int value)
--- references
-
--- ir
-fn catch_cleanup @ 0x201d60 (size 82)
-  blk0 @ 0x201d60:
-    v2 = (rsp + #0xffffffffffffffe8)
-    rax = call 0x201a60(v2, (rdi & #0xffffffff))
-    v3:rax = call 0x201a78(v2)
-    v3:rax, rdx, xmm0, xmm1 = call 0x201df0((v3 & #0xffffffff))
-  blk1 @ 0x201d81:
-    v6 = (v3 & #0xffffffff)
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-  blk2 @ 0x201d8b:
-    ret (v6 & #0xffffffff)
-  blk3 @ 0x201d93:
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-    rax, rdx, xmm0, xmm1 = call 0x201e00(exception)
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    v6 = #0xfffffffe
-    br 0x201d8b
--- card
-{"addr":"0x201d60","approxTokens":198,"blocks":4,"hardReasons":[],"name":"catch_cleanup","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":82,"unsupported":0}
 
 == 0x201db2 operator delete(void*)
 -- decompile
 /* vlk pseudo-C: operator delete(void*) @ 0x201db2 */
 void operator_delete_201db2(void *a0) {
 }
--- signature
-void (void * a0)
--- references
-
--- ir
-fn operator delete(void*) @ 0x201db2 (size 1)
-  blk0 @ 0x201db2:
-    ret #0x0
--- card
-{"addr":"0x201db2","approxTokens":102,"blocks":1,"hardReasons":[],"name":"operator delete(void*)","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201dc0 Other::Other()
 -- decompile
@@ -1012,70 +511,25 @@ fn operator delete(void*) @ 0x201db2 (size 1)
 void Other__Other(struct Other *this) {
     *(uint64_t *)(this) = (uintptr_t)(&Other_vtable_0);
 }
--- signature
-void (struct Other * this)
 -- references
 0x202f78 .data.rel.ro
--- ir
-fn Other::Other() @ 0x201dc0 (size 11)
-  blk0 @ 0x201dc0:
-    store64(#0x202f78, rdi)
-    ret #0x0
--- card
-{"accesses":["this +0x0:uint64_t"],"addr":"0x201dc0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"Other::Other()","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}
 
 == 0x201de0 _Unwind_Resume
 -- decompile
--- signature
-int32_t (void * a0)
 -- references
 0x204140 .got.plt
--- ir
-fn _Unwind_Resume @ 0x201de0 (size 16)
-  blk0 @ 0x201de0:
-    rax, rdx, xmm0, xmm1 = call *load64(#0x204140)(rdi)
-    trap
--- card
-{"addr":"0x201de0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"_Unwind_Resume","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x201df0 imported_value(int)
 -- decompile
--- signature
-int32_t ()
 -- references
 0x204148 .got.plt
--- ir
-fn imported_value(int) @ 0x201df0 (size 16)
-  blk0 @ 0x201df0:
-    v1:rax, rdx, xmm0, xmm1 = call *load64(#0x204148)
-    ret v1
--- card
-{"addr":"0x201df0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"imported_value(int)","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x201e00 __cxa_begin_catch
 -- decompile
--- signature
-void * (void * a0)
 -- references
 0x204150 .got.plt
--- ir
-fn __cxa_begin_catch @ 0x201e00 (size 16)
-  blk0 @ 0x201e00:
-    v1:rax, rdx, xmm0, xmm1 = call *load64(#0x204150)(rdi)
-    ret v1
--- card
-{"addr":"0x201e00","approxTokens":114,"blocks":1,"hardReasons":[],"name":"__cxa_begin_catch","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x201e10 __cxa_end_catch
 -- decompile
--- signature
-void ()
 -- references
 0x204158 .got.plt
--- ir
-fn __cxa_end_catch @ 0x201e10 (size 16)
-  blk0 @ 0x201e10:
-    v1:rax, rdx, xmm0, xmm1 = call *load64(#0x204158)()
-    ret #0x0
--- card
-{"addr":"0x201e10","approxTokens":114,"blocks":1,"hardReasons":[],"name":"__cxa_end_catch","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}

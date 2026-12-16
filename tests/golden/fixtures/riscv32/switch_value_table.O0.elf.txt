@@ -32,39 +32,5 @@ int dispatch(int x) {
     }
     return 0;
 }
--- signature
-int (int x)
 -- references
 0x100d4 .rodata
--- ir
-fn dispatch @ 0x11128 (size 92)
-  blk0 @ 0x11128:
-    store32(a0, (sp + #0xfffffffffffffff0))
-    v1 = (load32((sp + #0xfffffffffffffff0)) - #0xa)
-    store32(v1, (sp + #0xffffffffffffffec))
-    brif cc #0x4, v1 -> 0x11174
-  blk1 @ 0x11140:
-    v1 = load32((((load32((sp + #0xffffffffffffffec)) << #0x2) + #0x100d4) & #0xffffffff))
-    switch (load32((sp + #0xffffffffffffffec)) + #0xa) [10->0x11156, 11->0x1115c, 12->0x11162, 13->0x11168, 14->0x1116e] default 0x11174
-  blk2 @ 0x11156:
-    store32(#0x1, (sp + #0xfffffffffffffff4))
-    br 0x1117a
-  blk3 @ 0x1115c:
-    store32(#0x3, (sp + #0xfffffffffffffff4))
-    br 0x1117a
-  blk4 @ 0x11162:
-    store32(#0x7, (sp + #0xfffffffffffffff4))
-    br 0x1117a
-  blk5 @ 0x11168:
-    store32(#0x9, (sp + #0xfffffffffffffff4))
-    br 0x1117a
-  blk6 @ 0x1116e:
-    store32(#0xb, (sp + #0xfffffffffffffff4))
-    br 0x1117a
-  blk7 @ 0x11174:
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-    br 0x1117a
-  blk8 @ 0x1117a:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x11128","approxTokens":240,"blocks":9,"hardReasons":[],"name":"dispatch","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}

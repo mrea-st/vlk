@@ -92,18 +92,8 @@ int32_t sub_201a30(struct S1 *a0, int32_t a1) {
     a0->f_8 = a1;
     return (uintptr_t)(&Root_vtable_0);
 }
--- signature
-int32_t (struct S1 * a0, int32_t a1)
 -- references
 0x202e30 .data.rel.ro
--- ir
-fn <unnamed> @ 0x201a30 (size 14)
-  blk0 @ 0x201a30:
-    store64(#0x202e30, rdi)
-    store32(esi, (rdi + #0x8))
-    ret #0x202e30
--- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201a30","approxTokens":120,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x201a40 -
 -- decompile
@@ -111,32 +101,12 @@ fn <unnamed> @ 0x201a30 (size 14)
 int32_t sub_201a40(uint32_t *a0) {
     return a0[2];
 }
--- signature
-int32_t (uint32_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201a40 (size 4)
-  blk0 @ 0x201a40:
-    ret load32((rdi + #0x8))
--- card
-{"accesses":["a0 +0x8:uint32_t"],"addr":"0x201a40","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
 == 0x201a44 -
 -- decompile
 /* vlk pseudo-C: sub_201a44 @ 0x201a44 */
 void sub_201a44(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201a44 (size 1)
-  blk0 @ 0x201a44:
-    ret #0x0
--- card
-{"addr":"0x201a44","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201a50 -
 -- decompile
@@ -144,33 +114,12 @@ fn <unnamed> @ 0x201a44 (size 1)
 void sub_201a50(void) {
     sub_201a5a();
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201a50 (size 10)
-  blk0 @ 0x201a50:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201a50","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201a5a -
 -- decompile
 /* vlk pseudo-C: sub_201a5a @ 0x201a5a */
 void sub_201a5a(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201a5a (size 1)
-  blk0 @ 0x201a5a:
-    ret #0x0
--- card
-{"addr":"0x201a5a","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201a60 -
 -- decompile
@@ -182,18 +131,8 @@ int32_t sub_201a60(struct S2 *a0, int64_t a1) {
     a0->f_0 = (uintptr_t)(&Single_vtable_0);
     return (uintptr_t)(&Single_vtable_0);
 }
--- signature
-int32_t (struct S1 * a0, int64_t a1)
 -- references
 0x202e58 .data.rel.ro
--- ir
-fn <unnamed> @ 0x201a60 (size 21)
-  blk0 @ 0x201a60:
-    rax = call 0x201a30(rdi, rsi)
-    store64(#0x202e58, rdi)
-    ret #0x202e58
--- card
-{"accesses":["a0 +0x0:uint64_t"],"addr":"0x201a60","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x201a78 -
 -- decompile
@@ -201,16 +140,6 @@ fn <unnamed> @ 0x201a60 (size 21)
 int32_t sub_201a78(uint32_t *a0) {
     return a0[2] + 1;
 }
--- signature
-int32_t (uint32_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201a78 (size 6)
-  blk0 @ 0x201a78:
-    ret ((load32((rdi + #0x8)) + #0x1) & #0xffffffff)
--- card
-{"accesses":["a0 +0x8:uint32_t"],"addr":"0x201a78","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201a80 -
 -- decompile
@@ -223,19 +152,9 @@ int32_t sub_201a80(uint64_t *a0) {
     g_204160 += 1;
     return (uintptr_t)(&Single_vtable_0);
 }
--- signature
-int32_t (uint64_t * a0)
 -- references
 0x202e58 .data.rel.ro
 0x204160 .bss
--- ir
-fn <unnamed> @ 0x201a80 (size 17)
-  blk0 @ 0x201a80:
-    store64(#0x202e58, rdi)
-    store32((load32(#0x204160) + #0x1), #0x204160)
-    ret #0x202e58
--- card
-{"accesses":["a0 +0x0:uint64_t"],"addr":"0x201a80","approxTokens":120,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":17,"unsupported":0}
 
 == 0x201aa0 -
 -- decompile
@@ -245,18 +164,6 @@ int32_t sub_201aa0(void *a0) {
     sub_201a5a();
     return v1;
 }
--- signature
-int32_t (void * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201aa0 (size 23)
-  blk0 @ 0x201aa0:
-    v1:rax = call 0x201a80(rdi)
-    call 0x201a5a()
-    ret v1
--- card
-{"addr":"0x201aa0","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":23,"unsupported":0}
 
 == 0x201ab8 -
 -- decompile
@@ -264,32 +171,12 @@ fn <unnamed> @ 0x201aa0 (size 23)
 int32_t sub_201ab8(void) {
     return 7;
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn <unnamed> @ 0x201ab8 (size 6)
-  blk0 @ 0x201ab8:
-    ret #0x7
--- card
-{"addr":"0x201ab8","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201abe -
 -- decompile
 /* vlk pseudo-C: sub_201abe @ 0x201abe */
 void sub_201abe(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201abe (size 1)
-  blk0 @ 0x201abe:
-    ret #0x0
--- card
-{"addr":"0x201abe","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201ac0 -
 -- decompile
@@ -297,17 +184,6 @@ fn <unnamed> @ 0x201abe (size 1)
 void sub_201ac0(void) {
     sub_201a5a();
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201ac0 (size 10)
-  blk0 @ 0x201ac0:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201ac0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201ad0 -
 -- decompile
@@ -323,22 +199,9 @@ int32_t sub_201ad0(struct S1 *a0, int64_t a1) {
     a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
     return (uintptr_t)(&Multiple_vtable_16);
 }
--- signature
-int32_t (struct S1 * a0, int64_t a1)
 -- references
 0x202e80 .data.rel.ro
 0x202eb0 .data.rel.ro
--- ir
-fn <unnamed> @ 0x201ad0 (size 41)
-  blk0 @ 0x201ad0:
-    v1 = rdi
-    rax = call 0x201a30(rdi, rsi)
-    rax = call 0x201dc0((v1 + #0x10))
-    store64(#0x202e80, v1)
-    store64(#0x202eb0, (v1 + #0x10))
-    ret #0x202eb0
--- card
-{"accesses":["a0 +0x0:uint64_t, +0x10:uint64_t"],"addr":"0x201ad0","approxTokens":162,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":41,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x201b00 -
 -- decompile
@@ -346,16 +209,6 @@ fn <unnamed> @ 0x201ad0 (size 41)
 int32_t sub_201b00(uint32_t *a0) {
     return a0[2] + 2;
 }
--- signature
-int32_t (uint32_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201b00 (size 7)
-  blk0 @ 0x201b00:
-    ret ((load32((rdi + #0x8)) + #0x2) & #0xffffffff)
--- card
-{"accesses":["a0 +0x8:uint32_t"],"addr":"0x201b00","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x201b08 -
 -- decompile
@@ -363,16 +216,6 @@ fn <unnamed> @ 0x201b00 (size 7)
 int32_t sub_201b08(uint32_t *a0) {
     return a0[2] + 3;
 }
--- signature
-int32_t (uint32_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201b08 (size 7)
-  blk0 @ 0x201b08:
-    ret ((load32((rdi + #0x8)) + #0x3) & #0xffffffff)
--- card
-{"accesses":["a0 +0x8:uint32_t"],"addr":"0x201b08","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x201b10 -
 -- decompile
@@ -380,49 +223,18 @@ fn <unnamed> @ 0x201b08 (size 7)
 int32_t sub_201b10(uint64_t a0) {
     return sub_201b08(a0 - 16);
 }
--- signature
-int32_t (uint64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201b10 (size 9)
-  blk0 @ 0x201b10:
-    v2:rax = call 0x201b08((rdi + #0xfffffffffffffff0))
-    ret v2
--- card
-{"addr":"0x201b10","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":9,"unsupported":0}
 
 == 0x201b1a -
 -- decompile
 /* vlk pseudo-C: sub_201b1a @ 0x201b1a */
 void sub_201b1a(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201b1a (size 1)
-  blk0 @ 0x201b1a:
-    ret #0x0
--- card
-{"addr":"0x201b1a","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201b1c -
 -- decompile
 /* vlk pseudo-C: sub_201b1c @ 0x201b1c */
 void sub_201b1c(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201b1c (size 1)
-  blk0 @ 0x201b1c:
-    ret #0x0
--- card
-{"addr":"0x201b1c","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201b20 -
 -- decompile
@@ -430,17 +242,6 @@ fn <unnamed> @ 0x201b1c (size 1)
 void sub_201b20(void) {
     sub_201a5a();
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201b20 (size 10)
-  blk0 @ 0x201b20:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201b20","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201b30 -
 -- decompile
@@ -448,17 +249,6 @@ fn <unnamed> @ 0x201b20 (size 10)
 void sub_201b30(void) {
     sub_201b20();
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201b30 (size 9)
-  blk0 @ 0x201b30:
-    call 0x201b20()
-    ret #0x0
--- card
-{"addr":"0x201b30","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":9,"unsupported":0}
 
 == 0x201b40 -
 -- decompile
@@ -471,21 +261,6 @@ int64_t sub_201b40(struct S4 *a0, struct S3 *a1) {
     a0->f_8 = 4;
     return v2;
 }
--- signature
-int64_t (struct S2 * a0, struct S1 * a1)
--- references
-
--- ir
-fn <unnamed> @ 0x201b40 (size 26)
-  blk0 @ 0x201b40:
-    v1 = load64(rsi)
-    store64(v1, rdi)
-    v2 = load64((v1 + #0xffffffffffffffe8))
-    store64(load64((rsi + #0x8)), (rdi + v2))
-    store32(#0x4, (rdi + #0x8))
-    ret v2
--- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t","a1 +0x0:uint64_t, +0x8:uint64_t"],"addr":"0x201b40","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":26,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":8,"type":"uint64_t"}],"minimumSize":16,"name":"S1","sourceFields":null,"sourceSize":null},{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint64_t f_8; };","struct S2 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x201b60 -
 -- decompile
@@ -501,22 +276,9 @@ int32_t sub_201b60(struct S5 *a0, int64_t a1) {
     a0->f_8 = 4;
     return (uintptr_t)(&Virtual_vtable_16);
 }
--- signature
-int32_t (struct S2 * a0, int64_t a1)
 -- references
 0x202ee0 .data.rel.ro
 0x202f18 .data.rel.ro
--- ir
-fn <unnamed> @ 0x201b60 (size 43)
-  blk0 @ 0x201b60:
-    v1 = rdi
-    rax = call 0x201a30((rdi + #0x10), rsi)
-    store64(#0x202ee0, v1)
-    store64(#0x202f18, (v1 + #0x10))
-    store32(#0x4, (v1 + #0x8))
-    ret #0x202f18
--- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t, +0x10:uint64_t"],"addr":"0x201b60","approxTokens":162,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":43,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S2","sourceFields":null,"sourceSize":null}],"structures":["struct S2 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x201b90 -
 -- decompile
@@ -524,16 +286,6 @@ fn <unnamed> @ 0x201b60 (size 43)
 int32_t sub_201b90(struct S2 *a0) {
     return a0->f_8 + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(a0->f_0 - 0x18) + 0x8);
 }
--- signature
-int32_t (struct S1 * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201b90 (size 15)
-  blk0 @ 0x201b90:
-    ret ((load32((rdi + #0x8)) + load32(((rdi + load64((load64(rdi) + #0xffffffffffffffe8))) + #0x8))) & #0xffffffff)
--- card
-{"accesses":["a0 +0x0:uint64_t, +0x8:uint32_t"],"addr":"0x201b90","approxTokens":126,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x201ba0 -
 -- decompile
@@ -541,65 +293,24 @@ fn <unnamed> @ 0x201b90 (size 15)
 int32_t sub_201ba0(uint64_t *a0) {
     return sub_201b90((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x18));
 }
--- signature
-int32_t (uint64_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201ba0 (size 12)
-  blk0 @ 0x201ba0:
-    v3:rax = call 0x201b90((rdi + load64((load64(rdi) + #0xffffffffffffffe8))))
-    ret v3
--- card
-{"addr":"0x201ba0","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x201bac -
 -- decompile
 /* vlk pseudo-C: sub_201bac @ 0x201bac */
 void sub_201bac(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201bac (size 1)
-  blk0 @ 0x201bac:
-    ret #0x0
--- card
-{"addr":"0x201bac","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201bae -
 -- decompile
 /* vlk pseudo-C: sub_201bae @ 0x201bae */
 void sub_201bae(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201bae (size 1)
-  blk0 @ 0x201bae:
-    ret #0x0
--- card
-{"addr":"0x201bae","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201bb0 -
 -- decompile
 /* vlk pseudo-C: sub_201bb0 @ 0x201bb0 */
 void sub_201bb0(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201bb0 (size 1)
-  blk0 @ 0x201bb0:
-    ret #0x0
--- card
-{"addr":"0x201bb0","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201bc0 -
 -- decompile
@@ -607,17 +318,6 @@ fn <unnamed> @ 0x201bb0 (size 1)
 void sub_201bc0(void) {
     sub_201a5a();
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201bc0 (size 10)
-  blk0 @ 0x201bc0:
-    call 0x201a5a()
-    ret #0x0
--- card
-{"addr":"0x201bc0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x201bd0 -
 -- decompile
@@ -628,19 +328,6 @@ int32_t sub_201bd0(uint64_t *a0) {
     sub_201bc0();
     return (uintptr_t)v1;
 }
--- signature
-int32_t (uint64_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201bd0 (size 12)
-  blk0 @ 0x201bd0:
-    v1 = load64(rdi)
-    v2 = (rdi + load64((v1 + #0xffffffffffffffe0)))
-    call 0x201bc0()
-    ret v1
--- card
-{"addr":"0x201bd0","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"unsupported":0}
 
 == 0x201be0 -
 -- decompile
@@ -648,18 +335,6 @@ fn <unnamed> @ 0x201bd0 (size 12)
 int32_t sub_201be0(uint64_t *a0) {
     return ((uint64_t (*)())(*(uint64_t *)(*a0)))(); /* vtable slot 0 */
 }
--- signature
-int32_t (uint64_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201be0 (size 5)
-  blk0 @ 0x201be0:
-    v1 = load64(rdi)
-    v2:rax, rdx, xmm0, xmm1 = call *load64(v1)()
-    ret v2
--- card
-{"accesses":["a0 +0x0:uint64_t"],"addr":"0x201be0","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":5,"unsupported":0}
 
 == 0x201be8 -
 -- decompile
@@ -671,18 +346,6 @@ struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_
 int32_t sub_201be8(uint64_t *a0) {
     return ((struct Multiple *)(a0))->vtable->method_3(a0); /* vtable slot 3: sub_201b08 */
 }
--- signature
-int32_t (uint64_t * a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201be8 (size 6)
-  blk0 @ 0x201be8:
-    v1 = load64(rdi)
-    v2:rax, rdx, xmm0, xmm1 = call *load64((v1 + #0x18))(rdi)
-    ret v2
--- card
-{"accesses":["a0 +0x0:uint64_t"],"addr":"0x201be8","approxTokens":108,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x201bf0 -
 -- decompile
@@ -699,25 +362,6 @@ L_201c1c:
     sub_201a80(local_0);
     _Unwind_Resume((void *)vlk_exception_value());
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201bf0 (size 63)
-  blk0 @ 0x201bf0:
-    v2 = (rsp + #0xffffffffffffffe8)
-    rax = call 0x201a60(v2, (rdi & #0xffffffff))
-    v3:rax, rdx, xmm0, xmm1 = call 0x201be0(v2)
-  blk1 @ 0x201c0a:
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-    ret (v3 & #0xffffffff)
-  blk2 @ 0x201c1c:
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-    rax, rdx, xmm0, xmm1 = call 0x201de0(exception)
-    trap
--- card
-{"addr":"0x201bf0","approxTokens":186,"blocks":3,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry","unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":63,"unsupported":0}
 
 == 0x201c30 -
 -- decompile
@@ -729,20 +373,6 @@ int32_t sub_201c30(int32_t a0) {
     uint32_t v3 = sub_201be0(local_0);
     return ((uint32_t)(sub_201b08(local_0))) + v3;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201c30 (size 46)
-  blk0 @ 0x201c30:
-    v2 = (rsp + #0xffffffffffffffd8)
-    rax = call 0x201ad0(v2, (rdi & #0xffffffff))
-    v3:rax, rdx, xmm0, xmm1 = call 0x201be0(v2)
-    v5:rax = call 0x201b08(v2)
-    ret (((v5 & #0xffffffff) + (v3 & #0xffffffff)) & #0xffffffff)
--- card
-{"addr":"0x201c30","approxTokens":198,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":46,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"},{"offset":"0x10","size":8,"type":"uint64_t"}],"minimumSize":24,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };"],"unsupported":0}
 
 == 0x201c60 -
 -- decompile
@@ -755,20 +385,6 @@ int32_t sub_201c60(int32_t a0) {
     int64_t v5 = (uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18);
     return sub_201be0(v5);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201c60 (size 40)
-  blk0 @ 0x201c60:
-    v2 = (rsp + #0xffffffffffffffd8)
-    rax = call 0x201b60(v2, (rdi & #0xffffffff))
-    v2 = (v2 + load64((load64((rsp + #0xffffffffffffffd8)) + #0xffffffffffffffe8)))
-    v4:rax, rdx, xmm0, xmm1 = call 0x201be0(v2)
-    ret v4
--- card
-{"addr":"0x201c60","approxTokens":174,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x201c90 -
 -- decompile
@@ -785,23 +401,6 @@ L_201c98:;
     __cxa_end_catch();
     return v3;
 }
--- signature
-int64_t ()
--- references
-
--- ir
-fn <unnamed> @ 0x201c90 (size 27)
-  blk0 @ 0x201c90:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0
-  blk1 @ 0x201c96:
-    ret v1
-  blk2 @ 0x201c98:
-    v2:rax, rdx, xmm0, xmm1 = call 0x201e00(exception)
-    v3 = load32(v2)
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    ret (v3 & #0xffffffff)
--- card
-{"addr":"0x201c90","approxTokens":120,"blocks":3,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":27,"unsupported":0}
 
 == 0x201cb0 -
 -- decompile
@@ -838,37 +437,6 @@ L_201cbf:;
     __cxa_end_catch();
     return v7;
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn <unnamed> @ 0x201cb0 (size 69)
-  blk0 @ 0x201cb0:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0()
-  blk1 @ 0x201cb8:
-    ret v1
-  blk2 @ 0x201cbf:
-    v2 = selector
-    v3 = exception
-    brif ne (v2 & #0xffffffff), #0x3 -> 0x201cd6
-  blk3 @ 0x201cca:
-    v4:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1 = #0x1
-    br 0x201cea
-  blk4 @ 0x201cd6:
-    v4:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1 = #0xffffffff
-    brif ne (v2 & #0xffffffff), #0x2 -> 0x201cec
-  blk5 @ 0x201ce5:
-    v1 = #0x2
-  blk6 @ 0x201cea:
-    v1 = (((v1 & #0xffffffff) + load32(v4)) & #0xffffffff)
-  blk7 @ 0x201cec:
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    br 0x201cb8
--- card
-{"addr":"0x201cb0","approxTokens":144,"blocks":8,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":69,"unsupported":0}
 
 == 0x201d00 -
 -- decompile
@@ -912,43 +480,6 @@ L_201d3b:
     __cxa_end_catch();
     return v11;
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn <unnamed> @ 0x201d00 (size 92)
-  blk0 @ 0x201d00:
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0()
-  blk1 @ 0x201d09:
-    ret v1
-  blk2 @ 0x201d11:
-    v2 = selector
-    v3 = exception
-    brif ne (v2 & #0xffffffff), #0x2 -> 0x201d3b
-  blk3 @ 0x201d1d:
-    v4:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1:rax, rdx, xmm0, xmm1 = call 0x201df0(load32(v4))
-  blk4 @ 0x201d2c:
-    v1 = (v1 & #0xffffffff)
-    br 0x201d4e
-  blk5 @ 0x201d30:
-    v2 = selector
-    v3 = exception
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-  blk6 @ 0x201d3b:
-    brif ne (v2 & #0xffffffff), #0x1 -> 0x201d57
-  blk7 @ 0x201d44:
-    v9:rax, rdx, xmm0, xmm1 = call 0x201e00(v3)
-    v1 = ((load32(v9) + #0x3) & #0xffffffff)
-  blk8 @ 0x201d4e:
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    br 0x201d09
-  blk9 @ 0x201d57:
-    rax, rdx, xmm0, xmm1 = call 0x201de0(v3)
-    trap
--- card
-{"addr":"0x201d00","approxTokens":144,"blocks":10,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x201d60 -
 -- decompile
@@ -973,46 +504,12 @@ L_201d93:
     __cxa_end_catch();
     return -2;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x201d60 (size 82)
-  blk0 @ 0x201d60:
-    v2 = (rsp + #0xffffffffffffffe8)
-    rax = call 0x201a60(v2, (rdi & #0xffffffff))
-    v3:rax = call 0x201a78(v2)
-    v3:rax, rdx, xmm0, xmm1 = call 0x201df0((v3 & #0xffffffff))
-  blk1 @ 0x201d81:
-    v6 = (v3 & #0xffffffff)
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-  blk2 @ 0x201d8b:
-    ret (v6 & #0xffffffff)
-  blk3 @ 0x201d93:
-    rax = call 0x201a80((rsp + #0xffffffffffffffe8))
-    rax, rdx, xmm0, xmm1 = call 0x201e00(exception)
-    rax, rdx, xmm0, xmm1 = call 0x201e10()
-    v6 = #0xfffffffe
-    br 0x201d8b
--- card
-{"addr":"0x201d60","approxTokens":198,"blocks":4,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":82,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":8,"type":"uint64_t"},{"offset":"0x8","size":4,"type":"uint32_t"}],"minimumSize":12,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint64_t f_0; uint32_t f_8; };"],"unsupported":0}
 
 == 0x201db2 -
 -- decompile
 /* vlk pseudo-C: sub_201db2 @ 0x201db2 */
 void sub_201db2(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x201db2 (size 1)
-  blk0 @ 0x201db2:
-    ret #0x0
--- card
-{"addr":"0x201db2","approxTokens":102,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x201dc0 -
 -- decompile
@@ -1023,70 +520,25 @@ int32_t sub_201dc0(uint64_t *a0) {
     *a0 = (uintptr_t)(&Other_vtable_0);
     return (uintptr_t)(&Other_vtable_0);
 }
--- signature
-int32_t (uint64_t * a0)
 -- references
 0x202f78 .data.rel.ro
--- ir
-fn <unnamed> @ 0x201dc0 (size 11)
-  blk0 @ 0x201dc0:
-    store64(#0x202f78, rdi)
-    ret #0x202f78
--- card
-{"accesses":["a0 +0x0:uint64_t"],"addr":"0x201dc0","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}
 
 == 0x201de0 _Unwind_Resume
 -- decompile
--- signature
-int32_t (void * a0)
 -- references
 0x204140 .got.plt
--- ir
-fn _Unwind_Resume @ 0x201de0 (size 16)
-  blk0 @ 0x201de0:
-    rax, rdx, xmm0, xmm1 = call *load64(#0x204140)(rdi)
-    trap
--- card
-{"addr":"0x201de0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"_Unwind_Resume","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x201df0 imported_value(int)
 -- decompile
--- signature
-int32_t ()
 -- references
 0x204148 .got.plt
--- ir
-fn imported_value(int) @ 0x201df0 (size 16)
-  blk0 @ 0x201df0:
-    v1:rax, rdx, xmm0, xmm1 = call *load64(#0x204148)
-    ret v1
--- card
-{"addr":"0x201df0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"imported_value(int)","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x201e00 __cxa_begin_catch
 -- decompile
--- signature
-void * (void * a0)
 -- references
 0x204150 .got.plt
--- ir
-fn __cxa_begin_catch @ 0x201e00 (size 16)
-  blk0 @ 0x201e00:
-    v1:rax, rdx, xmm0, xmm1 = call *load64(#0x204150)(rdi)
-    ret v1
--- card
-{"addr":"0x201e00","approxTokens":114,"blocks":1,"hardReasons":[],"name":"__cxa_begin_catch","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}
 
 == 0x201e10 __cxa_end_catch
 -- decompile
--- signature
-void ()
 -- references
 0x204158 .got.plt
--- ir
-fn __cxa_end_catch @ 0x201e10 (size 16)
-  blk0 @ 0x201e10:
-    v1:rax, rdx, xmm0, xmm1 = call *load64(#0x204158)()
-    ret #0x0
--- card
-{"addr":"0x201e10","approxTokens":114,"blocks":1,"hardReasons":[],"name":"__cxa_end_catch","nameSources":["plt"],"section":".plt","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":16,"sizeEstimated":true,"unsupported":0}

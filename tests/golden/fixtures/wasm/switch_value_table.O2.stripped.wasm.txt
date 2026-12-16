@@ -12,16 +12,6 @@ extern uint8_t g_10000[]; /* address: 0x10000 */
 /* vlk pseudo-C: __wasm_call_ctors @ 0x100000185 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x100000185 (size 3)
-  blk0 @ 0x100000185:
-    ret #0x0
--- card
-{"addr":"0x100000185","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x100000188 dispatch
 -- decompile
@@ -36,19 +26,3 @@ int32_t dispatch(uint8_t *a0) {
     }
     return result;
 }
--- signature
-int32_t (uint8_t * a0)
--- references
-
--- ir
-fn dispatch @ 0x100000188 (size 37)
-  blk0 @ 0x100000188:
-    v1 = #0x0
-    v2 = (x0 + #0xfffffff6)
-    brif ne select hi v2, #0x4 ? #0x1, #0x0, #0x0 -> 0x1000001a9
-  blk1 @ 0x10000019e:
-    v1 = load8((v2 + #0x10000))
-  blk2 @ 0x1000001a9:
-    ret v1
--- card
-{"addr":"0x100000188","approxTokens":198,"blocks":3,"hardReasons":[],"name":"dispatch","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":37,"unsupported":0}

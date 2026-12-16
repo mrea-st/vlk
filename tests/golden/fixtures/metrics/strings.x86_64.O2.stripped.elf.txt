@@ -13,13 +13,5 @@ extern uint64_t g_2021c0; /* address: 0x2021c0 */
 int32_t sub_2011b0(void) {
     return *(int8_t *)(g_2021c0 + 0x2);
 }
--- signature
-int32_t ()
 -- references
 0x2021c0 -> 0x200158 "test-aarch64-string"
--- ir
-fn <unnamed> @ 0x2011b0 (size 12)
-  blk0 @ 0x2011b0:
-    ret (sext8(load8((load64(#0x2021c0) + #0x2))) & #0xffffffff)
--- card
-{"addr":"0x2011b0","approxTokens":114,"blocks":1,"hardReasons":[],"name":null,"nameHints":["test_aarch64_string"],"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":12,"strings":["test-aarch64-string"],"unsupported":0}

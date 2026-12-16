@@ -18,16 +18,6 @@ extern uint64_t banner; /* address: 0x60 */
 int32_t point_dot(struct S1 *a0, struct S1 *a1) {
     return a1->f_4 * a0->f_4 + a1->f_0 * a0->f_0;
 }
--- signature
-int32_t (struct S1 * a0, struct S1 * a1)
--- references
-
--- ir
-fn point_dot @ 0x0 (size 15)
-  blk0 @ 0x0:
-    ret (((load32((rsi + #0x4)) * load32((rdi + #0x4))) + (load32(rsi) * load32(rdi))) & #0xffffffff)
--- card
-{"accesses":["a1 +0x0:uint32_t, +0x4:uint32_t"],"addr":"0x0","approxTokens":132,"blocks":1,"hardReasons":[],"name":"point_dot","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"structureLayouts":[{"elementSize":null,"fields":[{"offset":"0x0","size":4,"type":"uint32_t"},{"offset":"0x4","size":4,"type":"uint32_t"}],"minimumSize":8,"name":"S1","sourceFields":null,"sourceSize":null}],"structures":["struct S1 { uint32_t f_0; uint32_t f_4; };"],"unsupported":0}
 
 == 0x10 array_sum
 -- decompile
@@ -42,28 +32,6 @@ int32_t array_sum(uint32_t *a0, int32_t a1) {
     }
     return v3;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn array_sum @ 0x10 (size 31)
-  blk0 @ 0x10:
-    brif le esi, #0x0 -> 0x2c
-  blk1 @ 0x14:
-    v1 = esi
-    v2 = #0x0
-    v3 = #0x0
-  blk2 @ 0x20:
-    v3 = (((v3 & #0xffffffff) + load32((rdi + (v2 * #0x4)))) & #0xffffffff)
-    v2 = (v2 + #0x1)
-    brif ne v1, v2 -> 0x20
-  blk3 @ 0x2b:
-    ret v3
-  blk4 @ 0x2c:
-    ret #0x0
--- card
-{"addr":"0x10","approxTokens":162,"blocks":5,"hardReasons":[],"name":"array_sum","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":31,"unsupported":0}
 
 == 0x30 bump
 -- decompile
@@ -71,17 +39,6 @@ fn array_sum @ 0x10 (size 31)
 void bump(void) {
     g_counter += 1;
 }
--- signature
-void ()
--- references
-
--- ir
-fn bump @ 0x30 (size 7)
-  blk0 @ 0x30:
-    store32((load32(#0x4c) + #0x1), #0x4c)
-    ret #0x0
--- card
-{"addr":"0x30","approxTokens":108,"blocks":1,"hardReasons":[],"name":"bump","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":7,"unsupported":0}
 
 == 0x40 banner_first
 -- decompile
@@ -89,13 +46,3 @@ fn bump @ 0x30 (size 7)
 int32_t banner_first(void) {
     return *(int8_t *)(banner);
 }
--- signature
-int32_t ()
--- references
-
--- ir
-fn banner_first @ 0x40 (size 11)
-  blk0 @ 0x40:
-    ret (sext8(load8(load64(#0x60))) & #0xffffffff)
--- card
-{"addr":"0x40","approxTokens":114,"blocks":1,"hardReasons":[],"name":"banner_first","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":11,"unsupported":0}

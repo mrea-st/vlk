@@ -29,16 +29,6 @@ void twice();
 int twice(int x) {
     return (uint64_t)x << 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn twice @ 0x111dc (size 4)
-  blk0 @ 0x111dc:
-    ret ((a0 << #0x1) & #0xffffffff)
--- card
-{"addr":"0x111dc","approxTokens":108,"blocks":1,"hardReasons":[],"name":"twice","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":4,"unsupported":0}
 
 == 0x111e0 square
 -- decompile
@@ -46,16 +36,6 @@ fn twice @ 0x111dc (size 4)
 int square(int x) {
     return (uint32_t)x * x;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn square @ 0x111e0 (size 6)
-  blk0 @ 0x111e0:
-    ret ((a0 * a0) & #0xffffffff)
--- card
-{"addr":"0x111e0","approxTokens":108,"blocks":1,"hardReasons":[],"name":"square","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x111e6 pick_op
 -- decompile
@@ -66,20 +46,6 @@ void *pick_op(int which) {
     }
     return (void *)square;
 }
--- signature
-void * (int which)
--- references
-
--- ir
-fn pick_op @ 0x111e6 (size 22)
-  blk0 @ 0x111e6:
-    brif eq a0, #0x0 -> 0x111f2
-  blk1 @ 0x111e8:
-    ret #0x111e0
-  blk2 @ 0x111f2:
-    ret #0x111dc
--- card
-{"addr":"0x111e6","approxTokens":120,"blocks":3,"hardReasons":[],"name":"pick_op","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":22,"unsupported":0}
 
 == 0x111fc apply_table
 -- decompile
@@ -94,28 +60,6 @@ int apply_table(unsigned int index, int x) {
     }
     return twice((uint32_t)v6);
 }
--- signature
-int (unsigned int index, int x)
--- references
-
--- ir
-fn apply_table @ 0x111fc (size 38)
-  blk0 @ 0x111fc:
-    v1 = ((a0 * #0xaaaaaaab) >> #0x20)
-    v1 = (((v1 & #0xfffffffe) + (v1 >> #0x1)) & #0xffffffff)
-    v1 = ((a0 - v1) & #0xffffffff)
-    v6 = a1
-    brif eq v1, #0x0 -> 0x11220
-  blk1 @ 0x11218:
-    brif ne v1, #0x1 -> 0x11220
-  blk2 @ 0x1121e:
-    v6:a0 = call 0x111e0(v6)
-    ret v6
-  blk3 @ 0x11220:
-    v6:a0 = call 0x111dc(v6)
-    ret v6
--- card
-{"addr":"0x111fc","approxTokens":174,"blocks":4,"hardReasons":[],"name":"apply_table","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":38,"unsupported":0}
 
 == 0x11222 apply_pointer
 -- decompile
@@ -123,17 +67,6 @@ fn apply_table @ 0x111fc (size 38)
 int apply_pointer(void *f, int x) {
     return (((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x)) + 1;
 }
--- signature
-int (void * f, int x)
--- references
-
--- ir
-fn apply_pointer @ 0x11222 (size 18)
-  blk0 @ 0x11222:
-    v3:a0, a1, fa0, fa1 = call *a0(a1)
-    ret ((v3 + #0x1) & #0xffffffff)
--- card
-{"addr":"0x11222","approxTokens":150,"blocks":1,"hardReasons":[],"name":"apply_pointer","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":18,"unsupported":0}
 
 == 0x11234 factorial
 -- decompile
@@ -154,29 +87,6 @@ int factorial(int n) {
     }
     return 1;
 }
--- signature
-int (int n)
--- references
-
--- ir
-fn factorial @ 0x11234 (size 28)
-  blk0 @ 0x11234:
-    v1 = #0x2
-    brif ge a0, #0x2 -> 0x1123e
-  blk1 @ 0x1123a:
-    ret #0x1
-  blk2 @ 0x1123e:
-    v2 = a0
-    v3 = #0x1
-  blk3 @ 0x11242:
-    v4 = v2
-    v3 = ((v2 * v3) & #0xffffffff)
-    v2 = (v2 - #0x1)
-    brif cc v1, v4 -> 0x11242
-  blk4 @ 0x1124e:
-    ret v3
--- card
-{"addr":"0x11234","approxTokens":120,"blocks":5,"hardReasons":[],"name":"factorial","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x11250 is_odd
 -- decompile
@@ -187,21 +97,6 @@ int is_odd(int n) {
     }
     return is_even((uint64_t)(uint32_t)n - 1);
 }
--- signature
-int (int n)
--- references
-
--- ir
-fn is_odd @ 0x11250 (size 8)
-  blk0 @ 0x11250:
-    brif eq a0, #0x0 -> 0x11256
-  blk1 @ 0x11252:
-    v2:a0, a1 = call 0x11258((a0 - #0x1))
-    ret v2
-  blk2 @ 0x11256:
-    ret #0x0
--- card
-{"addr":"0x11250","approxTokens":120,"blocks":3,"hardReasons":[],"name":"is_odd","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x11258 is_even
 -- decompile
@@ -212,21 +107,6 @@ int is_even(int n) {
     }
     return is_odd((uint64_t)(uint32_t)n - 1);
 }
--- signature
-int (int n)
--- references
-
--- ir
-fn is_even @ 0x11258 (size 10)
-  blk0 @ 0x11258:
-    brif eq a0, #0x0 -> 0x1125e
-  blk1 @ 0x1125a:
-    v2:a0, a1 = call 0x11250((a0 - #0x1))
-    ret v2
-  blk2 @ 0x1125e:
-    ret #0x1
--- card
-{"addr":"0x11258","approxTokens":126,"blocks":3,"hardReasons":[],"name":"is_even","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":10,"unsupported":0}
 
 == 0x11262 sum9
 -- decompile
@@ -234,16 +114,6 @@ fn is_even @ 0x11258 (size 10)
 int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h, int32_t i) {
     return (uint32_t)a + b + ((uint32_t)c + d) + ((uint32_t)e + f + g) + h + i;
 }
--- signature
-int32_t (int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h)
--- references
-
--- ir
-fn sum9 @ 0x11262 (size 20)
-  blk0 @ 0x11262:
-    ret (((((((a0 + a1) + (a2 + a3)) + ((a4 + a5) + a6)) & #0xffffffff) + a7) + load32(sp)) & #0xffffffff)
--- card
-{"addr":"0x11262","approxTokens":156,"blocks":1,"hardReasons":[],"name":"sum9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x11276 call_sum9
 -- decompile
@@ -251,17 +121,6 @@ fn sum9 @ 0x11262 (size 20)
 int32_t call_sum9(int32_t x) {
     return sum9((uint32_t)x, 1, 2, 3, 4, 5, 6, 7, 8);
 }
--- signature
-int32_t (int32_t x)
--- references
-
--- ir
-fn call_sum9 @ 0x11276 (size 30)
-  blk0 @ 0x11276:
-    v1:a0 = call 0x11262(a0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v1
--- card
-{"addr":"0x11276","approxTokens":186,"blocks":1,"hardReasons":[],"name":"call_sum9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":30,"unsupported":0}
 
 == 0x11294 sum_varargs
 -- decompile
@@ -282,33 +141,3 @@ int sum_varargs(int count, ...) {
     } while (v6 != ((uint32_t)count - 1 & 0x3fffffff) + 1);
     { uint64_t variadic_result = v2; va_end(varargs); return variadic_result; }
 }
--- signature
-int (int count)
--- references
-
--- ir
-fn sum_varargs @ 0x11294 (size 56)
-  blk0 @ 0x11294:
-    store32(a5, (sp + #0xfffffffffffffff4))
-    store32(a6, (sp + #0xfffffffffffffff8))
-    store32(a7, (sp + #0xfffffffffffffffc))
-    store32(a1, (sp + #0xffffffffffffffe4))
-    store32(a2, (sp + #0xffffffffffffffe8))
-    store32(a3, (sp + #0xffffffffffffffec))
-    store32(a4, (sp + #0xfffffffffffffff0))
-    store32((sp + #0xffffffffffffffe4), (sp + #0xffffffffffffffdc))
-    v2 = #0x0
-    brif ge #0x0, a0 -> 0x112c8
-  blk1 @ 0x112b0:
-    v3 = (load32((sp + #0xffffffffffffffdc)) + #0x4)
-    v6 = #0x0
-  blk2 @ 0x112ba:
-    store32((v3 + (v6 << #0x2)), (sp + #0xffffffffffffffdc))
-    v5 = load32((((v3 + (v6 << #0x2)) - #0x4) & #0xffffffff))
-    v6 = (v6 + #0x1)
-    v2 = ((v2 + v5) & #0xffffffff)
-    brif ne v6, (((a0 - #0x1) & #0x3fffffff) + #0x1) -> 0x112ba
-  blk3 @ 0x112c8:
-    ret v2
--- card
-{"addr":"0x11294","approxTokens":240,"blocks":4,"hardReasons":[],"name":"sum_varargs","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}

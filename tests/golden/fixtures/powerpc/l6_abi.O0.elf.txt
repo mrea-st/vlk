@@ -16,16 +16,6 @@ uint64_t tail_target();
 int tail_target(int x) {
     return (uint32_t)x * 3 + 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn tail_target @ 0x10010178 (size 48)
-  blk0 @ 0x10010178:
-    ret (((r3 * #0x3) + #0x1) & #0xffffffff)
--- card
-{"addr":"0x10010178","approxTokens":168,"blocks":1,"hardReasons":[],"name":"tail_target","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x100101a8 tail_direct
 -- decompile
@@ -33,17 +23,6 @@ fn tail_target @ 0x10010178 (size 48)
 int tail_direct(int x) {
     return tail_target((uint32_t)x + 2);
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn tail_direct @ 0x100101a8 (size 56)
-  blk0 @ 0x100101a8:
-    v3:r3 = call 0x10010178(((r3 + #0x2) & #0xffffffff))
-    ret v3
--- card
-{"addr":"0x100101a8","approxTokens":180,"blocks":1,"hardReasons":[],"name":"tail_direct","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":56,"unsupported":0}
 
 == 0x100101e0 tail_indirect
 -- decompile
@@ -51,17 +30,6 @@ fn tail_direct @ 0x100101a8 (size 56)
 int tail_indirect(void *f, int x) {
     return ((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x + 1);
 }
--- signature
-int (void * f, int x)
--- references
-
--- ir
-fn tail_indirect @ 0x100101e0 (size 68)
-  blk0 @ 0x100101e0:
-    v4:r3, r4, f1, f2 = call *r3(((r4 + #0x1) & #0xffffffff))
-    ret v4
--- card
-{"addr":"0x100101e0","approxTokens":198,"blocks":1,"hardReasons":[],"name":"tail_indirect","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":68,"unsupported":0}
 
 == 0x10010224 six_args
 -- decompile
@@ -69,16 +37,6 @@ fn tail_indirect @ 0x100101e0 (size 68)
 int six_args(int a, int b, int c, int d, int e, int f) {
     return (uint32_t)a + b + c + d + e + f;
 }
--- signature
-int (int a, int b, int c, int d, int e, int f)
--- references
-
--- ir
-fn six_args @ 0x10010224 (size 92)
-  blk0 @ 0x10010224:
-    ret (((((((r3 + r4) + r5) + r6) & #0xffffffff) + r7) + r8) & #0xffffffff)
--- card
-{"addr":"0x10010224","approxTokens":234,"blocks":1,"hardReasons":[],"name":"six_args","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}
 
 == 0x10010280 wide_add
 -- decompile
@@ -90,17 +48,3 @@ unsigned long long wide_add(unsigned long long a, unsigned long long b) {
     uint32_t v7 = b >> 32;
     return v4 + v6 | (uint64_t)(v5 + v7 + (v4 > (v6 ^ 0xffffffff))) << 32;
 }
--- signature
-unsigned long long (unsigned long long a, unsigned long long b)
--- references
-
--- ir
-fn wide_add @ 0x10010280 (size 64)
-  blk0 @ 0x10010280:
-    r4 = (t193 & #0xffffffff)
-    r3 = (t193 >> #0x20)
-    r6 = (t195 & #0xffffffff)
-    r5 = (t195 >> #0x20)
-    ret (((r4 + r6) & #0xffffffff) | ((((r3 + r5) + select hi r4, (r6 ^ #0xffffffff) ? #0x1, #0x0) & #0xffffffff) << #0x20))
--- card
-{"addr":"0x10010280","approxTokens":192,"blocks":1,"hardReasons":[],"name":"wide_add","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}

@@ -15,17 +15,6 @@ int item_weight(struct item *items, int i) {
     v5 = (uint32_t)(uintptr_t)items + ((((uint64_t)i << 3) + ((uint64_t)i << 2)) & 0xffffffff);
     return *(int16_t *)((v5 + 8) & 0xffffffff) * *(uint32_t *)((v5 + 4) & 0xffffffff);
 }
--- signature
-int (struct item * items, int i)
--- references
-
--- ir
-fn item_weight @ 0x20150 (size 80)
-  blk0 @ 0x20150:
-    v5 = (a0 + (((a1 << #0x3) + (a1 << #0x2)) & #0xffffffff))
-    ret ((load16(((v5 + #0x8) & #0xffffffff))s * load32(((v5 + #0x4) & #0xffffffff))) & #0xffffffff)
--- card
-{"addr":"0x20150","approxTokens":216,"blocks":1,"hardReasons":[],"name":"item_weight","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x201a0 cell_set
 -- decompile
@@ -37,19 +26,6 @@ void cell_set(struct cell *cells, int32_t i, int v) {
     *(uint32_t *)(((uint32_t)(uintptr_t)cells + (((uint64_t)i << 3) + ((uint64_t)i << 2))) & 0xffffffff) = v;
     *(uint32_t *)((local_0 + (((uint64_t)i << 3) + ((uint64_t)i << 2)) + 8) & 0xffffffff) = (uint32_t)v + 1;
 }
--- signature
-void (struct cell * cells, int32_t i, int v)
--- references
-
--- ir
-fn cell_set @ 0x201a0 (size 116)
-  blk0 @ 0x201a0:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    store32(a2, ((a0 + (((a1 << #0x3) & #0xffffffff) + ((a1 << #0x2) & #0xffffffff))) & #0xffffffff))
-    store32((a2 + #0x1), (((load32((sp + #0xfffffffffffffff4)) + (((a1 << #0x3) & #0xffffffff) + ((a1 << #0x2) & #0xffffffff))) + #0x8) & #0xffffffff))
-    ret #0x0
--- card
-{"addr":"0x201a0","approxTokens":240,"blocks":1,"hardReasons":[],"name":"cell_set","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}
 
 == 0x20214 item_last_key
 -- decompile
@@ -70,37 +46,3 @@ int32_t item_last_key(struct item *items, int n) {
     }
     return result;
 }
--- signature
-int32_t (struct item * items, int n)
--- references
-
--- ir
-fn item_last_key @ 0x20214 (size 176)
-  blk0 @ 0x20214:
-    store32(a0, (sp + #0xfffffffffffffff4))
-    store32(a1, (sp + #0xfffffffffffffff0))
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    br 0x20238
-  blk1 @ 0x20238:
-    brif ge load32((sp + #0xffffffffffffffe8)), load32((sp + #0xfffffffffffffff0)) -> 0x202ac
-  blk2 @ 0x20244:
-    br 0x2024c
-  blk3 @ 0x2024c:
-    v1 = load32((sp + #0xffffffffffffffe8))
-    brif le load32((((load32((sp + #0xfffffffffffffff4)) + (((v1 << #0x3) & #0xffffffff) + ((v1 << #0x2) & #0xffffffff))) + #0x4) & #0xffffffff)), #0x0 -> 0x20298
-  blk4 @ 0x2026c:
-    br 0x20274
-  blk5 @ 0x20274:
-    v4 = load32((sp + #0xffffffffffffffe8))
-    store32(load32(((load32((sp + #0xfffffffffffffff4)) + (((v4 << #0x3) & #0xffffffff) + ((v4 << #0x2) & #0xffffffff))) & #0xffffffff)), (sp + #0xffffffffffffffec))
-    br 0x20298
-  blk6 @ 0x20298:
-    br 0x2029c
-  blk7 @ 0x2029c:
-    store32((load32((sp + #0xffffffffffffffe8)) + #0x1), (sp + #0xffffffffffffffe8))
-    br 0x20238
-  blk8 @ 0x202ac:
-    ret load32((sp + #0xffffffffffffffec))
--- card
-{"addr":"0x20214","approxTokens":240,"blocks":9,"hardReasons":[],"name":"item_last_key","nameSources":["symtab","dwarf"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":176,"unsupported":0}

@@ -25,29 +25,3 @@ int64_t frame_bounds(uint64_t a0) {
     } while (v7 != (void *)(local_0 + 0x200));
     return result;
 }
--- signature
-int64_t (uint64_t a0)
--- references
-
--- ir
-fn frame_bounds @ 0x0 (size 92)
-  blk0 @ 0x0:
-    v1 = (sp + #0xfffffffffffffdf0)
-    v2 = (v1 + #0x200)
-  blk1 @ 0x20:
-    store64(x0, v1)
-    x0 = ((x0 * #0x19660d) + #0x3c6ef35f)
-    v1 = (v1 + #0x8)
-    brif ne v1, v2 -> 0x20
-  blk2 @ 0x34:
-    v4 = #0x0
-    v1 = (sp + #0xfffffffffffffdf0)
-  blk3 @ 0x3c:
-    v6 = load64(v1)
-    v1 = (v1 + #0x8)
-    v4 = (v6 ^ v4)
-    brif ne v1, v2 -> 0x3c
-  blk4 @ 0x50:
-    ret v4
--- card
-{"addr":"0x0","approxTokens":234,"blocks":5,"hardReasons":[],"name":"frame_bounds","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":92,"unsupported":0}

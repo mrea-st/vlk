@@ -13,16 +13,6 @@
 int32_t sum3(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn sum3 @ 0x1113c (size 6)
-  blk0 @ 0x1113c:
-    ret (((a0 + a1) + a2) & #0xffffffff)
--- card
-{"addr":"0x1113c","approxTokens":114,"blocks":1,"hardReasons":[],"name":"sum3","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":6,"unsupported":0}
 
 == 0x11142 helper
 -- decompile
@@ -36,23 +26,6 @@ int32_t helper(int32_t a0) {
     uint32_t v3 = v1 * v2;
     return a0 + (((uint64_t)v1 * v2 >> 32 << 31 | v3 >> 1) + (v3 & 0xfffffffe)) + (v3 * ((uint32_t)a0 - 3) >> 1) * 0x55555556 - 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn helper @ 0x11142 (size 66)
-  blk0 @ 0x11142:
-    brif ge #0x0, a0 -> 0x11180
-  blk1 @ 0x11146:
-    v1 = (a0 - #0x1)
-    v2 = ((a0 - #0x2) & #0xffffffff)
-    v3 = (v1 * v2)
-    ret (((((a0 + ((((((v1 * v2) >> #0x20) << #0x1f) & #0xffffffff) | (v3 >> #0x1)) + (v3 & #0xfffffffe))) & #0xffffffff) + (((((v3 * (a0 - #0x3)) & #0xffffffff) >> #0x1) * #0x55555556) & #0xffffffff)) - #0x1) & #0xffffffff)
-  blk2 @ 0x11180:
-    ret #0x0
--- card
-{"addr":"0x11142","approxTokens":216,"blocks":3,"hardReasons":[],"name":"helper","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":66,"unsupported":0}
 
 == 0x11184 pair_sum
 -- decompile
@@ -60,16 +33,6 @@ fn helper @ 0x11142 (size 66)
 int32_t pair_sum(uint32_t a0) {
     return *(uint32_t *)(a0 + 4) + *(uint32_t *)(a0);
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn pair_sum @ 0x11184 (size 8)
-  blk0 @ 0x11184:
-    ret ((load32(((a0 + #0x4) & #0xffffffff)) + load32(a0)) & #0xffffffff)
--- card
-{"addr":"0x11184","approxTokens":120,"blocks":1,"hardReasons":[],"name":"pair_sum","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"unsupported":0}
 
 == 0x1118c sum_arr
 -- decompile
@@ -87,23 +50,3 @@ int32_t sum_arr(uint32_t a0, int32_t a1) {
     } while (a0 != v3);
     return v1;
 }
--- signature
-int32_t (uint32_t a0, int32_t a1)
--- references
-
--- ir
-fn sum_arr @ 0x1118c (size 24)
-  blk0 @ 0x1118c:
-    v1 = #0x0
-    brif ge #0x0, a1 -> 0x111a0
-  blk1 @ 0x11192:
-    v3 = (((a1 << #0x2) & #0xffffffff) + a0)
-  blk2 @ 0x11196:
-    v4 = load32(a0)
-    a0 = (a0 + #0x4)
-    v1 = ((v1 + v4) & #0xffffffff)
-    brif ne a0, v3 -> 0x11196
-  blk3 @ 0x111a0:
-    ret v1
--- card
-{"addr":"0x1118c","approxTokens":156,"blocks":4,"hardReasons":[],"name":"sum_arr","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}

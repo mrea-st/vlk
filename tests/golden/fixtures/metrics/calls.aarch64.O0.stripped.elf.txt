@@ -27,16 +27,6 @@ uint64_t sub_2104ec();
 int32_t sub_21031c(uint32_t a0) {
     return a0 << 1;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x21031c (size 24)
-  blk0 @ 0x21031c:
-    ret ((w0 << #0x1) & #0xffffffff)
--- card
-{"addr":"0x21031c","approxTokens":132,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":24,"unsupported":0}
 
 == 0x210334 -
 -- decompile
@@ -44,16 +34,6 @@ fn <unnamed> @ 0x21031c (size 24)
 int32_t sub_210334(uint32_t a0) {
     return a0 * a0;
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210334 (size 28)
-  blk0 @ 0x210334:
-    ret ((w0 * w0) & #0xffffffff)
--- card
-{"addr":"0x210334","approxTokens":138,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":28,"unsupported":0}
 
 == 0x210350 -
 -- decompile
@@ -61,16 +41,6 @@ fn <unnamed> @ 0x210334 (size 28)
 int32_t sub_210350(int32_t a0) {
     return (a0 != 0 ? 0x210334 : 0x21031c);
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210350 (size 44)
-  blk0 @ 0x210350:
-    ret select ne (x0 & #0xffffffff), #0x0 ? #0x210334, #0x21031c
--- card
-{"addr":"0x210350","approxTokens":162,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x21037c -
 -- decompile
@@ -79,19 +49,8 @@ fn <unnamed> @ 0x210350 (size 44)
 int32_t sub_21037c(int32_t a0, int32_t a1) {
     return ((uint64_t (*)())(g_2206f0[(uint32_t)a0 % 3]))(a1 & 0xffffffff);
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
 -- references
 0x2206f0 .data.rel.ro
--- ir
-fn <unnamed> @ 0x21037c (size 72)
-  blk0 @ 0x21037c:
-    store32(x0, (sp + #0xffffffffffffffec))
-    v3 = load64((#0x2206f0 + ((load32((sp + #0xffffffffffffffec)) % #0x3) << #0x3)))
-    v5:x0, x1, d0, d1 = call *v3((x1 & #0xffffffff))
-    ret v5
--- card
-{"addr":"0x21037c","approxTokens":204,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x2103c4 -
 -- decompile
@@ -99,17 +58,6 @@ fn <unnamed> @ 0x21037c (size 72)
 int32_t sub_2103c4(void *a0, int32_t a1) {
     return ((uint32_t)(((uint64_t (*)())a0)(a1 & 0xffffffff))) + 1;
 }
--- signature
-int32_t (void * a0, int32_t a1)
--- references
-
--- ir
-fn <unnamed> @ 0x2103c4 (size 48)
-  blk0 @ 0x2103c4:
-    v3:x0, x1, d0, d1 = call *x0((x1 & #0xffffffff))
-    ret (((v3 & #0xffffffff) + #0x1) & #0xffffffff)
--- card
-{"addr":"0x2103c4","approxTokens":168,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":48,"unsupported":0}
 
 == 0x2103f4 -
 -- decompile
@@ -122,28 +70,6 @@ int32_t sub_2103f4(int32_t a0) {
     }
     return 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2103f4 (size 96)
-  blk0 @ 0x2103f4:
-    v4 = (x0 & #0xffffffff)
-    brif gt (x0 & #0xffffffff), #0x1 -> 0x210420
-  blk1 @ 0x210410:
-    br 0x210414
-  blk2 @ 0x210414:
-    v5 = #0x1
-    br 0x210444
-  blk3 @ 0x210420:
-    v2:x0 = call 0x2103f4(((v4 - #0x1) & #0xffffffff))
-    v5 = ((v4 * (v2 & #0xffffffff)) & #0xffffffff)
-    br 0x210444
-  blk4 @ 0x210444:
-    ret v5
--- card
-{"addr":"0x2103f4","approxTokens":240,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}
 
 == 0x210454 -
 -- decompile
@@ -156,28 +82,6 @@ int32_t sub_210454(int32_t a0) {
     }
     return 0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210454 (size 76)
-  blk0 @ 0x210454:
-    v4 = (x0 & #0xffffffff)
-    brif ne (x0 & #0xffffffff), #0x0 -> 0x21047c
-  blk1 @ 0x21046c:
-    br 0x210470
-  blk2 @ 0x210470:
-    v5 = #0x0
-    br 0x210490
-  blk3 @ 0x21047c:
-    v2:x0 = call 0x2104a0(((v4 - #0x1) & #0xffffffff))
-    v5 = (v2 & #0xffffffff)
-    br 0x210490
-  blk4 @ 0x210490:
-    ret v5
--- card
-{"addr":"0x210454","approxTokens":210,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x2104a0 -
 -- decompile
@@ -190,28 +94,6 @@ int32_t sub_2104a0(int32_t a0) {
     }
     return 1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2104a0 (size 76)
-  blk0 @ 0x2104a0:
-    v4 = (x0 & #0xffffffff)
-    brif ne (x0 & #0xffffffff), #0x0 -> 0x2104c8
-  blk1 @ 0x2104b8:
-    br 0x2104bc
-  blk2 @ 0x2104bc:
-    v5 = #0x1
-    br 0x2104dc
-  blk3 @ 0x2104c8:
-    v2:x0 = call 0x210454(((v4 - #0x1) & #0xffffffff))
-    v5 = (v2 & #0xffffffff)
-    br 0x2104dc
-  blk4 @ 0x2104dc:
-    ret v5
--- card
-{"addr":"0x2104a0","approxTokens":210,"blocks":5,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x2104ec -
 -- decompile
@@ -219,16 +101,6 @@ fn <unnamed> @ 0x2104a0 (size 76)
 int64_t sub_2104ec(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8) {
     return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8;
 }
--- signature
-int64_t (uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
--- references
-
--- ir
-fn <unnamed> @ 0x2104ec (size 120)
-  blk0 @ 0x2104ec:
-    ret ((((((((x0 + x1) + x2) + x3) + x4) + x5) + x6) + x7) + load64(sp))
--- card
-{"addr":"0x2104ec","approxTokens":240,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 
 == 0x210564 -
 -- decompile
@@ -236,17 +108,6 @@ fn <unnamed> @ 0x2104ec (size 120)
 int64_t sub_210564(int64_t a0) {
     return sub_2104ec(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
--- signature
-int64_t (int64_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210564 (size 76)
-  blk0 @ 0x210564:
-    v1:x0 = call 0x2104ec(x0, #0x1, #0x2, #0x3, #0x4, #0x5, #0x6, #0x7, #0x8)
-    ret v1
--- card
-{"addr":"0x210564","approxTokens":210,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}
 
 == 0x2105b0 -
 -- decompile
@@ -263,77 +124,3 @@ int32_t sub_2105b0(int32_t a0, ...) {
     }
     { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x2105b0 (size 316)
-  blk0 @ 0x2105b0:
-    store64(d7, (sp + #0xffffffffffffff70))
-    store64(v7_hi, (sp + #0xffffffffffffff78))
-    store64(d6, (sp + #0xffffffffffffff60))
-    store64(v6_hi, (sp + #0xffffffffffffff68))
-    store64(d5, (sp + #0xffffffffffffff50))
-    store64(v5_hi, (sp + #0xffffffffffffff58))
-    store64(d4, (sp + #0xffffffffffffff40))
-    store64(v4_hi, (sp + #0xffffffffffffff48))
-    store64(d3, (sp + #0xffffffffffffff30))
-    store64(v3_hi, (sp + #0xffffffffffffff38))
-    store64(d2, (sp + #0xffffffffffffff20))
-    store64(v2_hi, (sp + #0xffffffffffffff28))
-    store64(d1, (sp + #0xffffffffffffff10))
-    store64(v1_hi, (sp + #0xffffffffffffff18))
-    store64(d0, (sp + #0xffffffffffffff00))
-    store64(v0_hi, (sp + #0xffffffffffffff08))
-    store64(x7, (sp + #0xffffffffffffffb8))
-    store64(x6, (sp + #0xffffffffffffffb0))
-    store64(x5, (sp + #0xffffffffffffffa8))
-    store64(x4, (sp + #0xffffffffffffffa0))
-    store64(x3, (sp + #0xffffffffffffff98))
-    store64(x2, (sp + #0xffffffffffffff90))
-    store64(x1, (sp + #0xffffffffffffff88))
-    store32(w0, (sp + #0xffffffffffffffec))
-    store32(#0xffffff80, (sp + #0xffffffffffffffe4))
-    store32(#0xffffffc8, (sp + #0xffffffffffffffe0))
-    store64((sp + #0xffffffffffffff80), (sp + #0xffffffffffffffd8))
-    store64((sp + #0xffffffffffffffc0), (sp + #0xffffffffffffffd0))
-    store64(sp, (sp + #0xffffffffffffffc8))
-    store32(#0x0, (sp + #0xffffffffffffffc4))
-    store32(#0x0, (sp + #0xffffffffffffffc0))
-    br 0x210638
-  blk1 @ 0x210638:
-    brif ge load32((sp + #0xffffffffffffffc0)), load32((sp + #0xffffffffffffffec)) -> 0x2106dc
-  blk2 @ 0x210648:
-    br 0x21064c
-  blk3 @ 0x21064c:
-    store64((sp + #0xffffffffffffffe0), (sp + #0xfffffffffffffef0))
-    v2 = load32((sp + #0xffffffffffffffe0))
-    store32(v2, (sp + #0xfffffffffffffefc))
-    brif eq (v2 & #0x80000000), #0x0 -> 0x21069c
-  blk4 @ 0x210668:
-    br 0x21066c
-  blk5 @ 0x21066c:
-    v2 = ((load32((sp + #0xfffffffffffffefc)) + #0x8) & #0xffffffff)
-    store32(v2, load64((sp + #0xfffffffffffffef0)))
-    brif gt (v2 & #0xffffffff), #0x0 -> 0x21069c
-  blk6 @ 0x210684:
-    br 0x210688
-  blk7 @ 0x210688:
-    store64((load64((sp + #0xffffffffffffffd0)) + sext32(load32((sp + #0xfffffffffffffefc)))), (sp + #0xfffffffffffffee8))
-    br 0x2106b4
-  blk8 @ 0x21069c:
-    v4 = load64((sp + #0xffffffffffffffc8))
-    store64((v4 + #0x8), (sp + #0xffffffffffffffc8))
-    store64(v4, (sp + #0xfffffffffffffee8))
-    br 0x2106b4
-  blk9 @ 0x2106b4:
-    store32((load32((sp + #0xffffffffffffffc4)) + load32(load64((sp + #0xfffffffffffffee8)))), (sp + #0xffffffffffffffc4))
-    br 0x2106cc
-  blk10 @ 0x2106cc:
-    store32((load32((sp + #0xffffffffffffffc0)) + #0x1), (sp + #0xffffffffffffffc0))
-    br 0x210638
-  blk11 @ 0x2106dc:
-    ret load32((sp + #0xffffffffffffffc4))
--- card
-{"addr":"0x2105b0","approxTokens":240,"blocks":12,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":316,"unsupported":0}

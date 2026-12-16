@@ -19,19 +19,6 @@ int point_dot(struct point *a, struct point *b) {
     int32_t v2 = (uint32_t)a->y * b->y;
     return (uint32_t)v1 + v2;
 }
--- signature
-int (struct point * a, struct point * b)
--- references
-
--- ir
-fn point_dot @ 0x10010250 (size 72)
-  blk0 @ 0x10010250:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    v1 = (sext32(load32(load64((sp + #0xfffffffffffffff0)))) * sext32(load32(r4)))
-    v2 = (sext32(load32((load64((sp + #0xfffffffffffffff0)) + #0x4))) * sext32(load32((r4 + #0x4))))
-    ret sext32((v1 + v2))
--- card
-{"addr":"0x10010250","approxTokens":186,"blocks":1,"hardReasons":[],"name":"point_dot","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x100102a0 array_sum
 -- decompile
@@ -47,28 +34,6 @@ int array_sum(int *a, int n) {
     }
     return result;
 }
--- signature
-int (int * a, int n)
--- references
-
--- ir
-fn array_sum @ 0x100102a0 (size 120)
-  blk0 @ 0x100102a0:
-    store64(r3, (sp + #0xfffffffffffffff0))
-    store32(r4, (sp + #0xffffffffffffffec))
-    store32(#0x0, (sp + #0xffffffffffffffe8))
-    store32(#0x0, (sp + #0xffffffffffffffe4))
-  blk1 @ 0x100102c4:
-    brif eq select lt sext32(load32((sp + #0xffffffffffffffe4))), sext32(load32((sp + #0xffffffffffffffec))) ? #0x1, #0x0, #0x0 -> 0x10010304
-  blk2 @ 0x100102d4:
-    v3 = (load64((sp + #0xfffffffffffffff0)) + (load32((sp + #0xffffffffffffffe4))s << #0x2))
-    store32((load32((sp + #0xffffffffffffffe8)) + load32(v3)), (sp + #0xffffffffffffffe8))
-    store32((load32((sp + #0xffffffffffffffe4)) + #0x1), (sp + #0xffffffffffffffe4))
-    br 0x100102c4
-  blk3 @ 0x10010304:
-    ret load32((sp + #0xffffffffffffffe8))s
--- card
-{"addr":"0x100102a0","approxTokens":240,"blocks":4,"hardReasons":[],"name":"array_sum","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":120,"unsupported":0}
 
 == 0x10010320 bump
 -- decompile
@@ -77,17 +42,8 @@ fn array_sum @ 0x100102a0 (size 120)
 void bump(void) {
     g_counter += 1;
 }
--- signature
-void ()
 -- references
 0x100303a0 .bss
--- ir
-fn bump @ 0x10010320 (size 52)
-  blk0 @ 0x10010320:
-    store32((load32(#0x100303a0) + #0x1), #0x100303a0)
-    ret #0x0
--- card
-{"addr":"0x10010320","approxTokens":156,"blocks":1,"hardReasons":[],"name":"bump","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":52,"unsupported":0}
 
 == 0x10010360 banner_first
 -- decompile
@@ -96,13 +52,5 @@ fn bump @ 0x10010320 (size 52)
 int banner_first(void) {
     return *(uint8_t *)(banner);
 }
--- signature
-int ()
 -- references
 0x10030398 -> 0x100001c8 "test ladder"
--- ir
-fn banner_first @ 0x10010360 (size 44)
-  blk0 @ 0x10010360:
-    ret (load8(load64(#0x10030398)) & #0xffffffff)
--- card
-{"addr":"0x10010360","approxTokens":144,"blocks":1,"hardReasons":[],"name":"banner_first","nameHints":["test_ladder"],"nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"strings":["test ladder"],"unsupported":0}

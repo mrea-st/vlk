@@ -13,16 +13,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001b9 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001b9 (size 3)
-  blk0 @ 0x1000001b9:
-    ret #0x0
--- card
-{"addr":"0x1000001b9","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001bc count_bits
 -- decompile
@@ -39,27 +29,6 @@ int32_t count_bits(int32_t a0) {
     }
     return 0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn count_bits @ 0x1000001bc (size 47)
-  blk0 @ 0x1000001bc:
-    v1 = x0
-    brif ne v1, #0x0 -> 0x1000001c9
-  blk1 @ 0x1000001c6:
-    ret #0x0
-  blk2 @ 0x1000001c9:
-    v2 = #0x0
-  blk3 @ 0x1000001ce:
-    v2 = ((v2 + (v1 & #0x1)) & #0xffffffff)
-    v1 = (v1 >> #0x1)
-    brif ne v1, #0x0 -> 0x1000001ce
-  blk4 @ 0x1000001e7:
-    ret v2
--- card
-{"addr":"0x1000001bc","approxTokens":132,"blocks":5,"hardReasons":[],"name":"count_bits","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":47,"unsupported":0}
 
 == 0x1000001eb sum_until
 -- decompile
@@ -70,21 +39,6 @@ int32_t sum_until(int32_t a0) {
     }
     return 0;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sum_until @ 0x1000001eb (size 42)
-  blk0 @ 0x1000001eb:
-    v1 = x0
-    brif ne select ge v1, #0x1 ? #0x1, #0x0, #0x0 -> 0x1000001f9
-  blk1 @ 0x1000001f6:
-    ret #0x0
-  blk2 @ 0x1000001f9:
-    ret ((((v1 << #0x1) + ((((v1 + #0xffffffff) & #0xffffffff) * ((v1 + #0xfffffffe) & #0xffffffff)) >> #0x1)) + #0xffffffff) & #0xffffffff)
--- card
-{"addr":"0x1000001eb","approxTokens":138,"blocks":3,"hardReasons":[],"name":"sum_until","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":42,"unsupported":0}
 
 == 0x100000215 sum_till_neg
 -- decompile
@@ -109,32 +63,6 @@ int32_t sum_till_neg(uint32_t *a0, int32_t a1) {
     }
     return result;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn sum_till_neg @ 0x100000215 (size 75)
-  blk0 @ 0x100000215:
-    v1 = x0
-    v2 = x1
-    v3 = #0x0
-    brif ne select lt v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x10000025c
-  blk1 @ 0x100000226:
-    v2 = select ne select gt v2, #0x0 ? #0x1, #0x0, #0x0 ? v2, #0x0
-    v3 = #0x0
-  blk2 @ 0x100000236:
-    v6 = load32(v1)
-    brif ne select le v6, #0xffffffff ? #0x1, #0x0, #0x0 -> 0x10000025c
-  blk3 @ 0x100000244:
-    v1 = ((v1 + #0x4) & #0xffffffff)
-    v3 = ((v6 + v3) & #0xffffffff)
-    v2 = (v2 + #0xffffffff)
-    brif ne v2, #0x0 -> 0x100000236
-  blk4 @ 0x10000025c:
-    ret v3
--- card
-{"addr":"0x100000215","approxTokens":240,"blocks":5,"hardReasons":[],"name":"sum_till_neg","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":75,"unsupported":0}
 
 == 0x100000260 sum_until_zero
 -- decompile
@@ -158,29 +86,3 @@ int32_t sum_until_zero(uint32_t *a0, int32_t a1) {
     }
     return 0;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn sum_until_zero @ 0x100000260 (size 71)
-  blk0 @ 0x100000260:
-    v1 = x0
-    v2 = x1
-    brif ne select ge v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x100000270
-  blk1 @ 0x10000026d:
-    ret #0x0
-  blk2 @ 0x100000270:
-    v4 = #0x0
-  blk3 @ 0x100000277:
-    v5 = load32(v1)
-    brif ne select eq v5, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002a3
-  blk4 @ 0x100000283:
-    v1 = ((v1 + #0x4) & #0xffffffff)
-    v4 = ((select ne select gt v5, #0x0 ? #0x1, #0x0, #0x0 ? v5, #0x0 + v4) & #0xffffffff)
-    v2 = (v2 + #0xffffffff)
-    brif ne v2, #0x0 -> 0x100000277
-  blk5 @ 0x1000002a3:
-    ret v4
--- card
-{"addr":"0x100000260","approxTokens":144,"blocks":6,"hardReasons":[],"name":"sum_until_zero","nameSources":["dynamic"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":71,"unsupported":0}

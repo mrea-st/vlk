@@ -30,56 +30,6 @@ int matrix_trace(int *m, int n) {
     }
     return result;
 }
--- signature
-int (int * m, int n)
--- references
-
--- ir
-fn matrix_trace @ 0x20114 (size 100)
-  blk0 @ 0x20114:
-    store32(r0, (sp + #0xfffffffffffffffc))
-    store32(r1, (sp + #0xfffffffffffffff8))
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-    store32(#0x0, (sp + #0xfffffffffffffff0))
-    br 0x20122
-  blk1 @ 0x20122:
-    brif lt load32((sp + #0xfffffffffffffff0)), load32((sp + #0xfffffffffffffff8)) -> 0x2012a
-  blk2 @ 0x20129:
-    br 0x20172
-  blk3 @ 0x2012a:
-    br 0x2012c
-  blk4 @ 0x2012c:
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    br 0x20132
-  blk5 @ 0x20132:
-    brif lt load32((sp + #0xffffffffffffffec)), load32((sp + #0xfffffffffffffff8)) -> 0x2013a
-  blk6 @ 0x20139:
-    br 0x20168
-  blk7 @ 0x2013a:
-    br 0x2013c
-  blk8 @ 0x2013c:
-    brif eq load32((sp + #0xfffffffffffffff0)), load32((sp + #0xffffffffffffffec)) -> 0x20144
-  blk9 @ 0x20143:
-    br 0x2015e
-  blk10 @ 0x20144:
-    br 0x20146
-  blk11 @ 0x20146:
-    store32((load32((sp + #0xfffffffffffffff4)) + load32(((load32((sp + #0xfffffffffffffffc)) + (((load32((sp + #0xffffffffffffffec)) + (load32((sp + #0xfffffffffffffff0)) * load32((sp + #0xfffffffffffffff8)))) & #0xffffffff) << #0x2)) & #0xffffffff))), (sp + #0xfffffffffffffff4))
-    br 0x2015e
-  blk12 @ 0x2015e:
-    br 0x20160
-  blk13 @ 0x20160:
-    store32((load32((sp + #0xffffffffffffffec)) + #0x1), (sp + #0xffffffffffffffec))
-    br 0x20132
-  blk14 @ 0x20168:
-    br 0x2016a
-  blk15 @ 0x2016a:
-    store32((load32((sp + #0xfffffffffffffff0)) + #0x1), (sp + #0xfffffffffffffff0))
-    br 0x20122
-  blk16 @ 0x20172:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x20114","approxTokens":240,"blocks":17,"hardReasons":[],"name":"matrix_trace","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x20178 cleanup_on_error
 -- decompile
@@ -94,35 +44,6 @@ int cleanup_on_error(int a, int b, int *out) {
     }
     return result;
 }
--- signature
-int (int a, int b, int * out)
--- references
-
--- ir
-fn cleanup_on_error @ 0x20178 (size 58)
-  blk0 @ 0x20178:
-    store32(#0xffffffff, (sp + #0xfffffffffffffff0))
-    brif le r0, #0xffffffff -> 0x2018e
-  blk1 @ 0x2018d:
-    br 0x20192
-  blk2 @ 0x2018e:
-    br 0x20190
-  blk3 @ 0x20190:
-    br 0x201ac
-  blk4 @ 0x20192:
-    brif ne r1, #0x0 -> 0x2019a
-  blk5 @ 0x20196:
-    br 0x20198
-  blk6 @ 0x20198:
-    br 0x201ac
-  blk7 @ 0x2019a:
-    store32(select eq sext32(r1), #0x0 ? #0x0, (sext32(r0) / sext32(r1)), r2)
-    store32(#0x0, (sp + #0xfffffffffffffff0))
-    br 0x201ac
-  blk8 @ 0x201ac:
-    ret load32((sp + #0xfffffffffffffff0))
--- card
-{"addr":"0x20178","approxTokens":240,"blocks":9,"hardReasons":[],"name":"cleanup_on_error","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":58,"unsupported":0}
 
 == 0x201b4 fallthrough
 -- decompile
@@ -150,41 +71,6 @@ int fallthrough(int x) {
     }
     return -1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn fallthrough @ 0x201b4 (size 70)
-  blk0 @ 0x201b4:
-    store32(r0, (sp + #0xfffffffffffffffc))
-    store32(#0x0, (sp + #0xfffffffffffffff8))
-    v1 = load32((sp + #0xfffffffffffffffc))
-    store32(v1, (sp + #0xfffffffffffffff4))
-    brif ls v1, #0x3 -> 0x201c4
-  blk1 @ 0x201c3:
-    br 0x201ec
-  blk2 @ 0x201c4:
-    switch load32((sp + #0xfffffffffffffff4)) [0->0x201ce, 1->0x201d6, 2->0x201de, 3->0x201e6] default <none>
-  blk3 @ 0x201ce:
-    store32((load32((sp + #0xfffffffffffffff8)) + #0x1), (sp + #0xfffffffffffffff8))
-    br 0x201d6
-  blk4 @ 0x201d6:
-    store32((load32((sp + #0xfffffffffffffff8)) + #0x2), (sp + #0xfffffffffffffff8))
-    br 0x201de
-  blk5 @ 0x201de:
-    store32((load32((sp + #0xfffffffffffffff8)) + #0x4), (sp + #0xfffffffffffffff8))
-    br 0x201f4
-  blk6 @ 0x201e6:
-    store32(#0x8, (sp + #0xfffffffffffffff8))
-    br 0x201f4
-  blk7 @ 0x201ec:
-    store32(#0xffffffff, (sp + #0xfffffffffffffff8))
-    br 0x201f4
-  blk8 @ 0x201f4:
-    ret load32((sp + #0xfffffffffffffff8))
--- card
-{"addr":"0x201b4","approxTokens":240,"blocks":9,"hardReasons":[],"name":"fallthrough","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":70,"unsupported":0}
 
 == 0x201fc sparse
 -- decompile
@@ -204,56 +90,6 @@ int sparse(int x) {
     }
     return 10;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sparse @ 0x201fc (size 80)
-  blk0 @ 0x201fc:
-    v1 = r0
-    brif ne v1, #0x1 -> 0x20208
-  blk1 @ 0x20207:
-    br 0x20228
-  blk2 @ 0x20208:
-    br 0x2020a
-  blk3 @ 0x2020a:
-    brif ne v1, #0x64 -> 0x20210
-  blk4 @ 0x2020f:
-    br 0x2022e
-  blk5 @ 0x20210:
-    br 0x20212
-  blk6 @ 0x20212:
-    brif ne v1, #0x3e8 -> 0x2021a
-  blk7 @ 0x20219:
-    br 0x20234
-  blk8 @ 0x2021a:
-    br 0x2021c
-  blk9 @ 0x2021c:
-    brif ne v1, #0x2710 -> 0x20226
-  blk10 @ 0x20225:
-    br 0x2023a
-  blk11 @ 0x20226:
-    br 0x20240
-  blk12 @ 0x20228:
-    v2 = #0xa
-    br 0x20246
-  blk13 @ 0x2022e:
-    v2 = #0x14
-    br 0x20246
-  blk14 @ 0x20234:
-    v2 = #0x1e
-    br 0x20246
-  blk15 @ 0x2023a:
-    v2 = #0x28
-    br 0x20246
-  blk16 @ 0x20240:
-    v2 = #0x0
-    br 0x20246
-  blk17 @ 0x20246:
-    ret v2
--- card
-{"addr":"0x201fc","approxTokens":240,"blocks":18,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":80,"unsupported":0}
 
 == 0x2024c short_circuit
 -- decompile
@@ -279,44 +115,6 @@ int short_circuit(int *p, int n) {
     }
     return result & 0x1;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn short_circuit @ 0x2024c (size 82)
-  blk0 @ 0x2024c:
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-    brif eq r0, #0x0 -> 0x20294
-  blk1 @ 0x2025a:
-    br 0x2025c
-  blk2 @ 0x2025c:
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-    brif ge r1, #0x1 -> 0x20266
-  blk3 @ 0x20265:
-    br 0x20294
-  blk4 @ 0x20266:
-    br 0x20268
-  blk5 @ 0x20268:
-    v2 = load32(r0)
-    store32(#0x1, (sp + #0xfffffffffffffff0))
-    brif ne v2, #0x1 -> 0x20274
-  blk6 @ 0x20273:
-    br 0x2028e
-  blk7 @ 0x20274:
-    br 0x20276
-  blk8 @ 0x20276:
-    v3 = ((load32((((r0 + (r1 << #0x2)) - #0x4) & #0xffffffff)) - #0x1) & #0xffffffff)
-    v3 = select eq v3, #0x0 ? #0x20, clz32(v3)
-    store32((v3 >> #0x5), (sp + #0xfffffffffffffff0))
-    br 0x2028e
-  blk9 @ 0x2028e:
-    store32(load32((sp + #0xfffffffffffffff0)), (sp + #0xfffffffffffffff4))
-    br 0x20294
-  blk10 @ 0x20294:
-    ret (load32((sp + #0xfffffffffffffff4)) & #0x1)
--- card
-{"addr":"0x2024c","approxTokens":240,"blocks":11,"hardReasons":[],"name":"short_circuit","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":82,"unsupported":0}
 
 == 0x202a0 skip_negatives
 -- decompile
@@ -336,42 +134,6 @@ int skip_negatives(int *p, int n) {
     }
     return result;
 }
--- signature
-int (int * p, int n)
--- references
-
--- ir
-fn skip_negatives @ 0x202a0 (size 72)
-  blk0 @ 0x202a0:
-    store32(r0, (sp + #0xfffffffffffffffc))
-    store32(r1, (sp + #0xfffffffffffffff8))
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-    store32(#0x0, (sp + #0xfffffffffffffff0))
-    br 0x202ae
-  blk1 @ 0x202ae:
-    brif lt load32((sp + #0xfffffffffffffff0)), load32((sp + #0xfffffffffffffff8)) -> 0x202b6
-  blk2 @ 0x202b5:
-    br 0x202e2
-  blk3 @ 0x202b6:
-    br 0x202b8
-  blk4 @ 0x202b8:
-    brif le load32(((load32((sp + #0xfffffffffffffffc)) + (load32((sp + #0xfffffffffffffff0)) << #0x2)) & #0xffffffff)), #0xffffffff -> 0x202c6
-  blk5 @ 0x202c5:
-    br 0x202ca
-  blk6 @ 0x202c6:
-    br 0x202c8
-  blk7 @ 0x202c8:
-    br 0x202da
-  blk8 @ 0x202ca:
-    store32((load32((sp + #0xfffffffffffffff4)) + load32(((load32((sp + #0xfffffffffffffffc)) + (load32((sp + #0xfffffffffffffff0)) << #0x2)) & #0xffffffff))), (sp + #0xfffffffffffffff4))
-    br 0x202da
-  blk9 @ 0x202da:
-    store32((load32((sp + #0xfffffffffffffff0)) + #0x1), (sp + #0xfffffffffffffff0))
-    br 0x202ae
-  blk10 @ 0x202e2:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x202a0","approxTokens":240,"blocks":11,"hardReasons":[],"name":"skip_negatives","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x202e8 find_pair
 -- decompile
@@ -393,57 +155,3 @@ int find_pair(int *p, int n, int target) {
     }
     return -1;
 }
--- signature
-int (int * p, int n, int target)
--- references
-
--- ir
-fn find_pair @ 0x202e8 (size 114)
-  blk0 @ 0x202e8:
-    store32(r0, (sp + #0xfffffffffffffff8))
-    store32(r1, (sp + #0xfffffffffffffff4))
-    store32(r2, (sp + #0xfffffffffffffff0))
-    store32(#0x0, (sp + #0xffffffffffffffec))
-    br 0x202f6
-  blk1 @ 0x202f6:
-    brif lt load32((sp + #0xffffffffffffffec)), load32((sp + #0xfffffffffffffff4)) -> 0x202fe
-  blk2 @ 0x202fd:
-    br 0x2034c
-  blk3 @ 0x202fe:
-    br 0x20300
-  blk4 @ 0x20300:
-    store32((load32((sp + #0xffffffffffffffec)) + #0x1), (sp + #0xffffffffffffffe8))
-    br 0x20308
-  blk5 @ 0x20308:
-    brif lt load32((sp + #0xffffffffffffffe8)), load32((sp + #0xfffffffffffffff4)) -> 0x20310
-  blk6 @ 0x2030f:
-    br 0x20342
-  blk7 @ 0x20310:
-    br 0x20312
-  blk8 @ 0x20312:
-    v1 = load32((sp + #0xfffffffffffffff8))
-    brif eq ((load32(((v1 + (load32((sp + #0xffffffffffffffec)) << #0x2)) & #0xffffffff)) + load32(((v1 + (load32((sp + #0xffffffffffffffe8)) << #0x2)) & #0xffffffff))) & #0xffffffff), load32((sp + #0xfffffffffffffff0)) -> 0x20328
-  blk9 @ 0x20327:
-    br 0x20338
-  blk10 @ 0x20328:
-    br 0x2032a
-  blk11 @ 0x2032a:
-    store32((load32((sp + #0xffffffffffffffe8)) + (load32((sp + #0xffffffffffffffec)) * load32((sp + #0xfffffffffffffff4)))), (sp + #0xfffffffffffffffc))
-    br 0x20354
-  blk12 @ 0x20338:
-    br 0x2033a
-  blk13 @ 0x2033a:
-    store32((load32((sp + #0xffffffffffffffe8)) + #0x1), (sp + #0xffffffffffffffe8))
-    br 0x20308
-  blk14 @ 0x20342:
-    br 0x20344
-  blk15 @ 0x20344:
-    store32((load32((sp + #0xffffffffffffffec)) + #0x1), (sp + #0xffffffffffffffec))
-    br 0x202f6
-  blk16 @ 0x2034c:
-    store32(#0xffffffff, (sp + #0xfffffffffffffffc))
-    br 0x20354
-  blk17 @ 0x20354:
-    ret load32((sp + #0xfffffffffffffffc))
--- card
-{"addr":"0x202e8","approxTokens":240,"blocks":18,"hardReasons":[],"name":"find_pair","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":114,"unsupported":0}

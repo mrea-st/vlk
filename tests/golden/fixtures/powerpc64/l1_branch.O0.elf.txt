@@ -18,29 +18,6 @@ int classify(int x) {
     }
     return -1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn classify @ 0x100101b0 (size 84)
-  blk0 @ 0x100101b0:
-    v1 = (r3 & #0xffffffff)
-    brif eq select lt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x100101d0
-  blk1 @ 0x100101c0:
-    v2 = #0xffffffff
-    br 0x100101f0
-  blk2 @ 0x100101d0:
-    brif eq select eq sext32(v1), #0x0 ? #0x1, #0x0, #0x0 -> 0x100101e8
-  blk3 @ 0x100101dc:
-    v2 = #0x0
-    br 0x100101f0
-  blk4 @ 0x100101e8:
-    v2 = #0x1
-  blk5 @ 0x100101f0:
-    ret sext32(v2)
--- card
-{"addr":"0x100101b0","approxTokens":144,"blocks":6,"hardReasons":[],"name":"classify","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":84,"unsupported":0}
 
 == 0x10010210 clamp
 -- decompile
@@ -55,30 +32,6 @@ int clamp(int x, int lo, int hi) {
     }
     return v4;
 }
--- signature
-int (int x, int lo, int hi)
--- references
-
--- ir
-fn clamp @ 0x10010210 (size 108)
-  blk0 @ 0x10010210:
-    v3 = (r3 & #0xffffffff)
-    v4 = (r4 & #0xffffffff)
-    v5 = (r5 & #0xffffffff)
-    brif eq select lt sext32(v3), sext32(v4) ? #0x1, #0x0, #0x0 -> 0x10010244
-  blk1 @ 0x10010238:
-    br 0x10010268
-  blk2 @ 0x10010244:
-    brif eq select gt sext32(v3), sext32(v5) ? #0x1, #0x0, #0x0 -> 0x10010260
-  blk3 @ 0x10010254:
-    v4 = v5
-    br 0x10010268
-  blk4 @ 0x10010260:
-    v4 = v3
-  blk5 @ 0x10010268:
-    ret sext32(v4)
--- card
-{"addr":"0x10010210","approxTokens":174,"blocks":6,"hardReasons":[],"name":"clamp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":108,"unsupported":0}
 
 == 0x10010280 sign_of
 -- decompile
@@ -90,21 +43,3 @@ int sign_of(int x) {
     }
     return 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sign_of @ 0x10010280 (size 64)
-  blk0 @ 0x10010280:
-    v3 = (r3 & #0xffffffff)
-    brif eq select gt sext32(r3), #0x0 ? #0x1, #0x0, #0x0 -> 0x1001029c
-  blk1 @ 0x10010290:
-    v4 = #0x1
-    br 0x100102a8
-  blk2 @ 0x1001029c:
-    v4 = ((sext32(v3) >>> #0x1f) & #0xffffffff)
-  blk3 @ 0x100102a8:
-    ret sext32(v4)
--- card
-{"addr":"0x10010280","approxTokens":138,"blocks":4,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":64,"unsupported":0}

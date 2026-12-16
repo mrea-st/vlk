@@ -63,61 +63,6 @@ int32_t sum_while(int32_t a0) {
     } while (v1 != 0);
     return v3;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sum_while @ 0x0 (size 239)
-  blk0 @ 0x0:
-    brif le edi, #0x0 -> 0x1f
-  blk1 @ 0x4:
-    v1 = (edi & #0x7)
-    brif cs edi, #0x8 -> 0x22
-  blk2 @ 0xe:
-    v2 = #0x0
-    v3 = #0x0
-    brif ne v1, #0x0 -> 0xe0
-  blk3 @ 0x1a:
-    br 0xee
-  blk4 @ 0x1f:
-    ret #0x0
-  blk5 @ 0x22:
-    v5 = (#0x0 - (edi & #0x7ffffff8))
-    v3 = #0x0
-    v2 = #0x7
-  blk6 @ 0x40:
-    v7 = ((v2 + v3) & #0xffffffff)
-    v8 = (v2 & #0xffffffff)
-    store32(((((v3 & #0xffffffff) + (v8 & #0xffffffff)) & #0xffffffff) + #0xfffffffffffffff9), #0x204)
-    v3 = (((v8 + v7) + #0xfffffffffffffff9) & #0xffffffff)
-    store32(((v8 + v7) + #0xfffffffffffffff3), #0x204)
-    v7 = (((v8 + v3) + #0xfffffffffffffffa) & #0xffffffff)
-    store32(((v8 + v3) + #0xfffffffffffffff5), #0x204)
-    v3 = (((v8 + v7) + #0xfffffffffffffffb) & #0xffffffff)
-    store32(((v8 + v7) + #0xfffffffffffffff7), #0x204)
-    v7 = (((v8 + v3) + #0xfffffffffffffffc) & #0xffffffff)
-    store32(((v8 + v3) + #0xfffffffffffffff9), #0x204)
-    v3 = (((v8 + v7) + #0xfffffffffffffffd) & #0xffffffff)
-    store32(((v8 + v7) + #0xfffffffffffffffb), #0x204)
-    store32(((v8 + v3) + #0xfffffffffffffffd), #0x204)
-    v3 = (((v8 + (((v8 + v3) + #0xfffffffffffffffe) & #0xffffffff)) - #0x1) & #0xffffffff)
-    store32(v3, #0x204)
-    v2 = (((v2 & #0xffffffff) + #0x8) & #0xffffffff)
-    brif ne ((((v8 & #0xffffffff) + v5) + #0x8) & #0xffffffff), #0x7 -> 0x40
-  blk7 @ 0xce:
-    v2 = (((v2 & #0xffffffff) + #0xfffffffffffffff9) & #0xffffffff)
-    brif eq v1, #0x0 -> 0xee
-  blk8 @ 0xe0:
-    v3 = (((v3 & #0xffffffff) + (v2 & #0xffffffff)) & #0xffffffff)
-    store32(v3, #0x204)
-    v2 = (((v2 & #0xffffffff) + #0x1) & #0xffffffff)
-    v1 = (v1 - #0x1)
-    brif ne v1, #0x0 -> 0xe0
-  blk9 @ 0xee:
-    ret v3
--- card
-{"addr":"0x0","approxTokens":162,"blocks":10,"hardReasons":[],"name":"sum_while","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":239,"unsupported":0}
 
 == 0xf0 count_down
 -- decompile
@@ -155,47 +100,6 @@ int32_t count_down(int32_t a0) {
     }
     return v1;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn count_down @ 0xf0 (size 157)
-  blk0 @ 0xf0:
-    v1 = (select ge edi, #0x2 ? edi, #0x1 & #0xffffffff)
-    v2 = (v1 & #0x7)
-    v3 = #0x0
-    brif lt edi, #0x8 -> 0x177
-  blk1 @ 0x107:
-    v4 = (#0x0 - (v1 & #0xfffffff8))
-    v3 = #0x4
-  blk2 @ 0x120:
-    store32((v3 + #0xfffffffffffffffd), #0x204)
-    store32((v3 + #0xfffffffffffffffe), #0x204)
-    store32((v3 + #0xffffffffffffffff), #0x204)
-    store32(v3, #0x204)
-    store32((v3 + #0x1), #0x204)
-    store32((v3 + #0x2), #0x204)
-    store32((v3 + #0x3), #0x204)
-    store32((v3 + #0x4), #0x204)
-    v6 = v3
-    v3 = (((v3 & #0xffffffff) + #0x8) & #0xffffffff)
-    brif ne (((v6 + v4) + #0x8) & #0xffffffff), #0x4 -> 0x120
-  blk3 @ 0x174:
-    v3 = (((v3 & #0xffffffff) + #0xfffffffffffffffc) & #0xffffffff)
-  blk4 @ 0x177:
-    brif eq v2, #0x0 -> 0x18c
-  blk5 @ 0x17b:
-    v3 = (((v3 & #0xffffffff) + #0x1) & #0xffffffff)
-  blk6 @ 0x180:
-    store32(v3, #0x204)
-    v3 = (((v3 & #0xffffffff) + #0x1) & #0xffffffff)
-    v2 = (v2 - #0x1)
-    brif ne v2, #0x0 -> 0x180
-  blk7 @ 0x18c:
-    ret v1
--- card
-{"addr":"0xf0","approxTokens":240,"blocks":8,"hardReasons":[],"name":"count_down","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":157,"unsupported":0}
 
 == 0x190 sum_skip_odd
 -- decompile
@@ -224,39 +128,6 @@ int32_t sum_skip_odd(int32_t a0) {
     }
     return v2;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sum_skip_odd @ 0x190 (size 71)
-  blk0 @ 0x190:
-    brif le (rdi & #0xffffffff), #0x0 -> 0x19f
-  blk1 @ 0x194:
-    brif ne (rdi & #0xffffffff), #0x1 -> 0x1a2
-  blk2 @ 0x199:
-    v2 = #0x0
-    br 0x1c1
-  blk3 @ 0x19f:
-    ret #0x0
-  blk4 @ 0x1a2:
-    v3 = (rdi & #0x7ffffffe)
-    v4 = #0x0
-    v2 = #0x0
-  blk5 @ 0x1b0:
-    v2 = (((v2 & #0xffffffff) + (v4 & #0xffffffff)) & #0xffffffff)
-    v2 = (((v2 & #0xffffffff) + #0x1) & #0xffffffff)
-    store32(v2, #0x204)
-    v4 = (((v4 & #0xffffffff) + #0x2) & #0xffffffff)
-    brif ne v3, (v4 & #0xffffffff) -> 0x1b0
-  blk6 @ 0x1c1:
-    brif eq (rdi & #0x1), #0x0 -> 0x1d6
-  blk7 @ 0x1c7:
-    br 0x1d6
-  blk8 @ 0x1d6:
-    ret v2
--- card
-{"addr":"0x190","approxTokens":138,"blocks":9,"hardReasons":[],"name":"sum_skip_odd","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":1,"simplified":true},"size":71,"unsupported":0}
 
 == 0x1e0 find_first
 -- decompile
@@ -274,25 +145,3 @@ int32_t find_first(uint32_t *a0, int32_t a1, int32_t a2) {
     }
     return v2;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn find_first @ 0x1e0 (size 33)
-  blk0 @ 0x1e0:
-    brif le (rsi & #0xffffffff), #0x0 -> 0x1fd
-  blk1 @ 0x1e9:
-    v1 = (rsi & #0xffffffff)
-    v2 = #0x0
-  blk2 @ 0x1f0:
-    brif eq load32((rdi + (v2 * #0x4))), edx -> 0x1fe
-  blk3 @ 0x1f5:
-    v2 = (v2 + #0x1)
-    brif ne v1, v2 -> 0x1f0
-  blk4 @ 0x1fd:
-    ret #0xffffffff
-  blk5 @ 0x1fe:
-    ret (v2 & #0xffffffff)
--- card
-{"addr":"0x1e0","approxTokens":168,"blocks":6,"hardReasons":[],"name":"find_first","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":33,"unsupported":0}

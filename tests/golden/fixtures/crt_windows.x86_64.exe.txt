@@ -55,17 +55,6 @@ void *(calloc)(size_t, size_t);
 int crt_stdio(const char *_Str, FILE *_File) {
     return fputs(_Str, _File);
 }
--- signature
-int (const char * a0, FILE * a1)
--- references
-
--- ir
-fn crt_stdio @ 0x140001000 (size 14)
-  blk0 @ 0x140001000:
-    v1:rax, xmm0 = call 0x140001118(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x140001000","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_stdio","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x14000100e crt_alloc
 -- decompile
@@ -73,17 +62,6 @@ fn crt_stdio @ 0x140001000 (size 14)
 void *crt_alloc(size_t n, size_t size) {
     return calloc(n, size);
 }
--- signature
-void * (size_t a0, size_t a1)
--- references
-
--- ir
-fn crt_alloc @ 0x14000100e (size 14)
-  blk0 @ 0x14000100e:
-    v1:rax, xmm0 = call 0x140001110(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x14000100e","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_alloc","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x14000101c crt_number
 -- decompile
@@ -91,17 +69,6 @@ fn crt_alloc @ 0x14000100e (size 14)
 int32_t crt_number(const char *_Str, char **_EndPtr) {
     return strtol(_Str, _EndPtr, 10);
 }
--- signature
-int32_t (const char * a0, char ** a1)
--- references
-
--- ir
-fn crt_number @ 0x14000101c (size 20)
-  blk0 @ 0x14000101c:
-    v1:rax, xmm0 = call 0x140001148(rcx, rdx, #0xa)
-    ret v1
--- card
-{"addr":"0x14000101c","approxTokens":126,"blocks":1,"hardReasons":[],"name":"crt_number","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":20,"unsupported":0}
 
 == 0x140001030 crt_string
 -- decompile
@@ -109,17 +76,6 @@ fn crt_number @ 0x14000101c (size 20)
 char *crt_string(const char *_Str, int _Val) {
     return strchr(_Str, _Val);
 }
--- signature
-char * (const char * a0, int a1)
--- references
-
--- ir
-fn crt_string @ 0x140001030 (size 14)
-  blk0 @ 0x140001030:
-    v1:rax, xmm0 = call 0x140001138(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x140001030","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_string","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x14000103e crt_wide
 -- decompile
@@ -127,17 +83,6 @@ fn crt_string @ 0x140001030 (size 14)
 size_t crt_wide(const unsigned short *_Str) {
     return wcslen(_Str);
 }
--- signature
-size_t (const unsigned short * a0)
--- references
-
--- ir
-fn crt_wide @ 0x14000103e (size 14)
-  blk0 @ 0x14000103e:
-    v1:rax, xmm0 = call 0x140001158(rcx)
-    ret v1
--- card
-{"addr":"0x14000103e","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_wide","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x14000104c crt_time
 -- decompile
@@ -146,17 +91,8 @@ fn crt_wide @ 0x14000103e (size 14)
 long long crt_time(long long *a0) {
     return _time64(a0);
 }
--- signature
-long long (long long * a0)
 -- references
 0x140002284 .rdata
--- ir
-fn crt_time @ 0x14000104c (size 15)
-  blk0 @ 0x14000104c:
-    v1:rax, xmm0 = call *load64(#0x140002284)(rcx)
-    ret v1
--- card
-{"addr":"0x14000104c","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_time","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x14000105b crt_math
 -- decompile
@@ -166,17 +102,8 @@ double crt_math(double _X) {
     double v1 = sin(_X);
     return v1;
 }
--- signature
-double (double a0)
 -- references
 0x1400022b4 .rdata
--- ir
-fn crt_math @ 0x14000105b (size 15)
-  blk0 @ 0x14000105b:
-    rax, v1:xmm0 = call *load64(#0x1400022b4)(xmm0)
-    ret v1
--- card
-{"addr":"0x14000105b","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_math","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x14000106a crt_secure
 -- decompile
@@ -185,17 +112,8 @@ fn crt_math @ 0x14000105b (size 15)
 int crt_secure(char *_Dst, unsigned long long _SizeInBytes, const char *_Src) {
     return strcpy_s(_Dst, _SizeInBytes, _Src);
 }
--- signature
-int (char * a0, unsigned long long a1, const char * a2)
 -- references
 0x1400022c4 .rdata
--- ir
-fn crt_secure @ 0x14000106a (size 15)
-  blk0 @ 0x14000106a:
-    v1:rax, xmm0 = call *load64(#0x1400022c4)(rcx, rdx, r8)
-    ret v1
--- card
-{"addr":"0x14000106a","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_secure","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x140001079 crt_wide_secure
 -- decompile
@@ -204,17 +122,8 @@ fn crt_secure @ 0x14000106a (size 15)
 int crt_wide_secure(unsigned short *_Dst, unsigned long long _SizeInWords, const unsigned short *_Src) {
     return wcscpy_s(_Dst, _SizeInWords, _Src);
 }
--- signature
-int (unsigned short * a0, unsigned long long a1, const unsigned short * a2)
 -- references
 0x1400022d4 .rdata
--- ir
-fn crt_wide_secure @ 0x140001079 (size 15)
-  blk0 @ 0x140001079:
-    v1:rax, xmm0 = call *load64(#0x1400022d4)(rcx, rdx, r8)
-    ret v1
--- card
-{"addr":"0x140001079","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_wide_secure","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x140001088 crt_process
 -- decompile
@@ -223,17 +132,8 @@ fn crt_wide_secure @ 0x140001079 (size 15)
 int crt_process(void) {
     return _getpid();
 }
--- signature
-int ()
 -- references
 0x14000227c .rdata
--- ir
-fn crt_process @ 0x140001088 (size 15)
-  blk0 @ 0x140001088:
-    v1:rax, xmm0 = call *load64(#0x14000227c)()
-    ret v1
--- card
-{"addr":"0x140001088","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_process","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x140001097 crt_io
 -- decompile
@@ -242,17 +142,8 @@ fn crt_process @ 0x140001088 (size 15)
 int crt_io(int __fd) {
     return _close(__fd);
 }
--- signature
-int (int a0)
 -- references
 0x14000226c .rdata
--- ir
-fn crt_io @ 0x140001097 (size 15)
-  blk0 @ 0x140001097:
-    v1:rax, xmm0 = call *load64(#0x14000226c)(rcx)
-    ret v1
--- card
-{"addr":"0x140001097","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_io","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x1400010a6 crt_errno
 -- decompile
@@ -261,17 +152,8 @@ fn crt_io @ 0x140001097 (size 15)
 int *crt_errno(void) {
     return _errno();
 }
--- signature
-int * ()
 -- references
 0x140002274 .rdata
--- ir
-fn crt_errno @ 0x1400010a6 (size 15)
-  blk0 @ 0x1400010a6:
-    v1:rax, xmm0 = call *load64(#0x140002274)()
-    ret v1
--- card
-{"addr":"0x1400010a6","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_errno","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x1400010b5 crt_locale
 -- decompile
@@ -279,17 +161,6 @@ fn crt_errno @ 0x1400010a6 (size 15)
 char *crt_locale(int _Category, const char *_Locale) {
     return setlocale(_Category, _Locale);
 }
--- signature
-char * (int a0, const char * a1)
--- references
-
--- ir
-fn crt_locale @ 0x1400010b5 (size 14)
-  blk0 @ 0x1400010b5:
-    v1:rax, xmm0 = call 0x140001130(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x1400010b5","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_locale","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":14,"unsupported":0}
 
 == 0x1400010c3 crt_ctype
 -- decompile
@@ -298,17 +169,8 @@ fn crt_locale @ 0x1400010b5 (size 14)
 int crt_ctype(int _C) {
     return isalpha(_C);
 }
--- signature
-int (int a0)
 -- references
 0x14000229c .rdata
--- ir
-fn crt_ctype @ 0x1400010c3 (size 15)
-  blk0 @ 0x1400010c3:
-    v1:rax, xmm0 = call *load64(#0x14000229c)(rcx)
-    ret v1
--- card
-{"addr":"0x1400010c3","approxTokens":120,"blocks":1,"hardReasons":[],"name":"crt_ctype","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":15,"unsupported":0}
 
 == 0x1400010d2 crt_format
 -- decompile
@@ -317,226 +179,81 @@ fn crt_ctype @ 0x1400010c3 (size 15)
 int crt_format(int a0) {
     return printf("%d\n", a0 & 0xffffffff);
 }
--- signature
-int (int a0)
 -- references
 0x140002000 "%d\n"
--- ir
-fn crt_format @ 0x1400010d2 (size 23)
-  blk0 @ 0x1400010d2:
-    v1:rax, xmm0 = call 0x140001128(#0x140002000, (rcx & #0xffffffff))
-    ret v1
--- card
-{"addr":"0x1400010d2","approxTokens":132,"blocks":1,"hardReasons":[],"name":"crt_format","nameSources":["dynamic","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":23,"strings":["%d\n"],"unsupported":0}
 
 == 0x1400010e9 -
 -- decompile
 /* vlk pseudo-C: sub_1400010e9 @ 0x1400010e9 */
 void sub_1400010e9(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn <unnamed> @ 0x1400010e9 (size 1)
-  blk0 @ 0x1400010e9:
-    ret #0x0
--- card
-{"addr":"0x1400010e9","approxTokens":102,"blocks":1,"hardReasons":["name-unknown"],"name":null,"nameSources":["entry","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":1,"unsupported":0}
 
 == 0x1400010f0 _close
 -- decompile
--- signature
-int (int a0)
 -- references
 0x14000226c .rdata
--- ir
-fn _close @ 0x1400010f0 (size 8)
-  blk0 @ 0x1400010f0:
-    v1:rax, xmm0 = call *load64(#0x14000226c)(rcx)
-    ret v1
--- card
-{"addr":"0x1400010f0","approxTokens":114,"blocks":1,"hardReasons":[],"name":"_close","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x1400010f8 _errno
 -- decompile
--- signature
-int * ()
 -- references
 0x140002274 .rdata
--- ir
-fn _errno @ 0x1400010f8 (size 8)
-  blk0 @ 0x1400010f8:
-    v1:rax, xmm0 = call *load64(#0x140002274)()
-    ret v1
--- card
-{"addr":"0x1400010f8","approxTokens":114,"blocks":1,"hardReasons":[],"name":"_errno","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001100 _getpid
 -- decompile
--- signature
-int ()
 -- references
 0x14000227c .rdata
--- ir
-fn _getpid @ 0x140001100 (size 8)
-  blk0 @ 0x140001100:
-    v1:rax, xmm0 = call *load64(#0x14000227c)()
-    ret v1
--- card
-{"addr":"0x140001100","approxTokens":114,"blocks":1,"hardReasons":[],"name":"_getpid","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001108 _time64
 -- decompile
--- signature
-long long (long long * a0)
 -- references
 0x140002284 .rdata
--- ir
-fn _time64 @ 0x140001108 (size 8)
-  blk0 @ 0x140001108:
-    v1:rax, xmm0 = call *load64(#0x140002284)(rcx)
-    ret v1
--- card
-{"addr":"0x140001108","approxTokens":114,"blocks":1,"hardReasons":[],"name":"_time64","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001110 calloc
 -- decompile
--- signature
-void * (size_t a0, size_t a1)
 -- references
 0x14000228c .rdata
--- ir
-fn calloc @ 0x140001110 (size 8)
-  blk0 @ 0x140001110:
-    v1:rax, xmm0 = call *load64(#0x14000228c)(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x140001110","approxTokens":114,"blocks":1,"hardReasons":[],"name":"calloc","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001118 fputs
 -- decompile
--- signature
-int (const char * a0, FILE * a1)
 -- references
 0x140002294 .rdata
--- ir
-fn fputs @ 0x140001118 (size 8)
-  blk0 @ 0x140001118:
-    v1:rax, xmm0 = call *load64(#0x140002294)(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x140001118","approxTokens":114,"blocks":1,"hardReasons":[],"name":"fputs","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001120 isalpha
 -- decompile
--- signature
-int (int a0)
 -- references
 0x14000229c .rdata
--- ir
-fn isalpha @ 0x140001120 (size 8)
-  blk0 @ 0x140001120:
-    v1:rax, xmm0 = call *load64(#0x14000229c)(rcx)
-    ret v1
--- card
-{"addr":"0x140001120","approxTokens":114,"blocks":1,"hardReasons":[],"name":"isalpha","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001128 printf
 -- decompile
--- signature
-int ()
 -- references
 0x1400022a4 .rdata
--- ir
-fn printf @ 0x140001128 (size 8)
-  blk0 @ 0x140001128:
-    v1:rax, xmm0 = call *load64(#0x1400022a4)
-    ret v1
--- card
-{"addr":"0x140001128","approxTokens":114,"blocks":1,"hardReasons":[],"name":"printf","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001130 setlocale
 -- decompile
--- signature
-char * (int a0, const char * a1)
 -- references
 0x1400022ac .rdata
--- ir
-fn setlocale @ 0x140001130 (size 8)
-  blk0 @ 0x140001130:
-    v1:rax, xmm0 = call *load64(#0x1400022ac)(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x140001130","approxTokens":114,"blocks":1,"hardReasons":[],"name":"setlocale","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001138 strchr
 -- decompile
--- signature
-char * (const char * a0, int a1)
 -- references
 0x1400022bc .rdata
--- ir
-fn strchr @ 0x140001138 (size 8)
-  blk0 @ 0x140001138:
-    v1:rax, xmm0 = call *load64(#0x1400022bc)(rcx, rdx)
-    ret v1
--- card
-{"addr":"0x140001138","approxTokens":114,"blocks":1,"hardReasons":[],"name":"strchr","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001140 strcpy_s
 -- decompile
--- signature
-int (char * a0, unsigned long long a1, const char * a2)
 -- references
 0x1400022c4 .rdata
--- ir
-fn strcpy_s @ 0x140001140 (size 8)
-  blk0 @ 0x140001140:
-    v1:rax, xmm0 = call *load64(#0x1400022c4)(rcx, rdx, r8)
-    ret v1
--- card
-{"addr":"0x140001140","approxTokens":114,"blocks":1,"hardReasons":[],"name":"strcpy_s","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001148 strtol
 -- decompile
--- signature
-int32_t (const char * a0, char ** a1, int a2)
 -- references
 0x1400022cc .rdata
--- ir
-fn strtol @ 0x140001148 (size 8)
-  blk0 @ 0x140001148:
-    v1:rax, xmm0 = call *load64(#0x1400022cc)(rcx, rdx, r8)
-    ret v1
--- card
-{"addr":"0x140001148","approxTokens":114,"blocks":1,"hardReasons":[],"name":"strtol","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001150 wcscpy_s
 -- decompile
--- signature
-int (unsigned short * a0, unsigned long long a1, const unsigned short * a2)
 -- references
 0x1400022d4 .rdata
--- ir
-fn wcscpy_s @ 0x140001150 (size 8)
-  blk0 @ 0x140001150:
-    v1:rax, xmm0 = call *load64(#0x1400022d4)(rcx, rdx, r8)
-    ret v1
--- card
-{"addr":"0x140001150","approxTokens":114,"blocks":1,"hardReasons":[],"name":"wcscpy_s","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}
 
 == 0x140001158 wcslen
 -- decompile
--- signature
-size_t (const unsigned short * a0)
 -- references
 0x1400022dc .rdata
--- ir
-fn wcslen @ 0x140001158 (size 8)
-  blk0 @ 0x140001158:
-    v1:rax, xmm0 = call *load64(#0x1400022dc)(rcx)
-    ret v1
--- card
-{"addr":"0x140001158","approxTokens":114,"blocks":1,"hardReasons":[],"name":"wcslen","nameSources":["plt"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":8,"sizeEstimated":true,"unsupported":0}

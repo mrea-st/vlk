@@ -12,16 +12,6 @@
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001a9 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001a9 (size 3)
-  blk0 @ 0x1000001a9:
-    ret #0x0
--- card
-{"addr":"0x1000001a9","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001ac item_weight
 -- decompile
@@ -29,16 +19,6 @@ fn __wasm_call_ctors @ 0x1000001a9 (size 3)
 int32_t item_weight(uint32_t a0, uint32_t a1) {
     return *(int16_t *)((uint64_t)(a0 + a1 * 12) + 0x8) * *(uint32_t *)((uint64_t)(a0 + a1 * 12) + 0x4);
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1)
--- references
-
--- ir
-fn item_weight @ 0x1000001ac (size 66)
-  blk0 @ 0x1000001ac:
-    ret ((load16((((x0 + (x1 * #0xc)) & #0xffffffff) + #0x8))s * load32((((x0 + (x1 * #0xc)) & #0xffffffff) + #0x4))) & #0xffffffff)
--- card
-{"addr":"0x1000001ac","approxTokens":240,"blocks":1,"hardReasons":[],"name":"item_weight","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":66,"unsupported":0}
 
 == 0x1000001ee cell_set
 -- decompile
@@ -47,19 +27,6 @@ void cell_set(uint32_t a0, uint32_t a1, int32_t a2) {
     *(uint32_t *)(a0 + a1 * 12) = a2;
     *(uint32_t *)((uint64_t)(a0 + a1 * 12) + 0x8) = (uint32_t)a2 + 1;
 }
--- signature
-void (uint32_t a0, uint32_t a1, int32_t a2)
--- references
-
--- ir
-fn cell_set @ 0x1000001ee (size 93)
-  blk0 @ 0x1000001ee:
-    store32(x2, (sp + #0xfffffffffffffff4))
-    store32(load32((sp + #0xfffffffffffffff4)), ((x0 + (x1 * #0xc)) & #0xffffffff))
-    store32((load32((sp + #0xfffffffffffffff4)) + #0x1), (((x0 + (x1 * #0xc)) & #0xffffffff) + #0x8))
-    ret #0x0
--- card
-{"addr":"0x1000001ee","approxTokens":240,"blocks":1,"hardReasons":[],"name":"cell_set","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":93,"unsupported":0}
 
 == 0x10000024b item_last_key
 -- decompile
@@ -77,26 +44,3 @@ int32_t item_last_key(int32_t a0, int32_t a1) {
     }
     return result;
 }
--- signature
-int32_t (int32_t a0, int32_t a1)
--- references
-
--- ir
-fn item_last_key @ 0x10000024b (size 140)
-  blk0 @ 0x10000024b:
-    store32(#0x0, (sp + #0xfffffffffffffff4))
-    store32(#0x0, (sp + #0xfffffffffffffff0))
-  blk1 @ 0x100000279:
-    brif ne select eq select lt load32((sp + #0xfffffffffffffff0)), x1 ? #0x1, #0x0, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002cf
-  blk2 @ 0x10000028c:
-    v3 = select gt load32((((x0 + (load32((sp + #0xfffffffffffffff0)) * #0xc)) & #0xffffffff) + #0x4)), #0x0 ? #0x1, #0x0
-    brif ne select eq v3, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002be
-  blk3 @ 0x1000002a8:
-    store32(load32(((x0 + (load32((sp + #0xfffffffffffffff0)) * #0xc)) & #0xffffffff)), (sp + #0xfffffffffffffff4))
-  blk4 @ 0x1000002be:
-    store32((load32((sp + #0xfffffffffffffff0)) + #0x1), (sp + #0xfffffffffffffff0))
-    br 0x100000279
-  blk5 @ 0x1000002cf:
-    ret load32((sp + #0xfffffffffffffff4))
--- card
-{"addr":"0x10000024b","approxTokens":240,"blocks":6,"hardReasons":[],"name":"item_last_key","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":140,"unsupported":0}

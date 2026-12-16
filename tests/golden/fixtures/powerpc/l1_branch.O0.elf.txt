@@ -18,34 +18,6 @@ int classify(int x) {
     }
     return -1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn classify @ 0x10010140 (size 100)
-  blk0 @ 0x10010140:
-    v1 = r3
-    brif ne select gt r3, #0xffffffff ? #0x1, #0x0, #0x0 -> 0x1001016c
-  blk1 @ 0x1001015c:
-    br 0x10010160
-  blk2 @ 0x10010160:
-    v2 = #0xffffffff
-    br 0x10010194
-  blk3 @ 0x1001016c:
-    brif eq select eq v1, #0x0 ? #0x1, #0x0, #0x0 -> 0x10010188
-  blk4 @ 0x10010178:
-    br 0x1001017c
-  blk5 @ 0x1001017c:
-    v2 = #0x0
-    br 0x10010194
-  blk6 @ 0x10010188:
-    v2 = #0x1
-    br 0x10010194
-  blk7 @ 0x10010194:
-    ret v2
--- card
-{"addr":"0x10010140","approxTokens":144,"blocks":8,"hardReasons":[],"name":"classify","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":100,"unsupported":0}
 
 == 0x100101a4 clamp
 -- decompile
@@ -59,35 +31,6 @@ int clamp(int x, int lo, int hi) {
     }
     return lo;
 }
--- signature
-int (int x, int lo, int hi)
--- references
-
--- ir
-fn clamp @ 0x100101a4 (size 116)
-  blk0 @ 0x100101a4:
-    v1 = r3
-    v2 = r4
-    v3 = r5
-    brif eq select lt r3, r4 ? #0x1, #0x0, #0x0 -> 0x100101dc
-  blk1 @ 0x100101cc:
-    br 0x100101d0
-  blk2 @ 0x100101d0:
-    br 0x10010208
-  blk3 @ 0x100101dc:
-    brif eq select gt v1, v3 ? #0x1, #0x0, #0x0 -> 0x100101fc
-  blk4 @ 0x100101ec:
-    br 0x100101f0
-  blk5 @ 0x100101f0:
-    v2 = v3
-    br 0x10010208
-  blk6 @ 0x100101fc:
-    v2 = v1
-    br 0x10010208
-  blk7 @ 0x10010208:
-    ret v2
--- card
-{"addr":"0x100101a4","approxTokens":162,"blocks":8,"hardReasons":[],"name":"clamp","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":116,"unsupported":0}
 
 == 0x10010218 sign_of
 -- decompile
@@ -98,24 +41,3 @@ int sign_of(int x) {
     }
     return 1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sign_of @ 0x10010218 (size 76)
-  blk0 @ 0x10010218:
-    v1 = r3
-    brif ne select lt r3, #0x1 ? #0x1, #0x0, #0x0 -> 0x10010244
-  blk1 @ 0x10010234:
-    br 0x10010238
-  blk2 @ 0x10010238:
-    v2 = #0x1
-    br 0x10010254
-  blk3 @ 0x10010244:
-    v2 = ((sext32(v1) >>> #0x1f) & #0xffffffff)
-    br 0x10010254
-  blk4 @ 0x10010254:
-    ret v2
--- card
-{"addr":"0x10010218","approxTokens":144,"blocks":5,"hardReasons":[],"name":"sign_of","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":76,"unsupported":0}

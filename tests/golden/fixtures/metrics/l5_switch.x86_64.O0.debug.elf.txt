@@ -107,74 +107,9 @@ int dense(int x) {
     g_sink = 0;
     return g_sink;
 }
--- signature
-int (int x)
 -- references
 0x200158 .rodata
 0x202760 .bss
--- ir
-fn dense @ 0x201400 (size 234)
-  blk0 @ 0x201400:
-    store32(edi, (rsp + #0xfffffffffffffff4))
-    v1 = ((load32((rsp + #0xfffffffffffffff4)) + #0xfffffffffffffff6) & #0xffffffff)
-    store64((v1 & #0xffffffff), (rsp + #0xffffffffffffffe8))
-    brif hi (v1 & #0xffffffff), #0xf -> 0x2014d4
-  blk1 @ 0x201420:
-    switch (load64((rsp + #0xffffffffffffffe8)) + #0xfffffffffffffff1) [-15->0x201434, -14->0x20143e, -13->0x201448, -12->0x201452, -11->0x20145c, -10->0x201466, -9->0x201470, -8->0x20147a, -7->0x201484, -6->0x20148e, -5->0x201498, -4->0x2014a2, -3->0x2014ac, -2->0x2014b6, -1->0x2014c0, 0->0x2014ca] default 0x2014d4
-  blk2 @ 0x201434:
-    rax = call 0x2014f0()
-    br 0x2014de
-  blk3 @ 0x20143e:
-    rax = call 0x201510()
-    br 0x2014de
-  blk4 @ 0x201448:
-    rax = call 0x201530()
-    br 0x2014de
-  blk5 @ 0x201452:
-    rax = call 0x201550()
-    br 0x2014de
-  blk6 @ 0x20145c:
-    rax = call 0x201570()
-    br 0x2014de
-  blk7 @ 0x201466:
-    rax = call 0x201590()
-    br 0x2014de
-  blk8 @ 0x201470:
-    rax = call 0x2015b0()
-    br 0x2014de
-  blk9 @ 0x20147a:
-    rax = call 0x2015d0()
-    br 0x2014de
-  blk10 @ 0x201484:
-    rax = call 0x2015f0()
-    br 0x2014de
-  blk11 @ 0x20148e:
-    rax = call 0x201610()
-    br 0x2014de
-  blk12 @ 0x201498:
-    rax = call 0x201630()
-    br 0x2014de
-  blk13 @ 0x2014a2:
-    rax = call 0x201650()
-    br 0x2014de
-  blk14 @ 0x2014ac:
-    rax = call 0x201670()
-    br 0x2014de
-  blk15 @ 0x2014b6:
-    rax = call 0x201690()
-    br 0x2014de
-  blk16 @ 0x2014c0:
-    rax = call 0x2016b0()
-    br 0x2014de
-  blk17 @ 0x2014ca:
-    rax = call 0x2016d0()
-    br 0x2014de
-  blk18 @ 0x2014d4:
-    store32(#0x0, #0x202760)
-  blk19 @ 0x2014de:
-    ret load32(#0x202760)
--- card
-{"addr":"0x201400","approxTokens":198,"blocks":20,"hardReasons":[],"name":"dense","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":234,"unsupported":0}
 
 == 0x2014f0 c0
 -- decompile
@@ -183,17 +118,8 @@ fn dense @ 0x201400 (size 234)
 void c0(void) {
     g_sink += 11;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c0 @ 0x2014f0 (size 21)
-  blk0 @ 0x2014f0:
-    store32((load32(#0x202760) + #0xb), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x2014f0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c0","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201510 c1
 -- decompile
@@ -202,17 +128,8 @@ fn c0 @ 0x2014f0 (size 21)
 void c1(void) {
     g_sink ^= 18;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c1 @ 0x201510 (size 21)
-  blk0 @ 0x201510:
-    store32((load32(#0x202760) ^ #0x12), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201510","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c1","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201530 c2
 -- decompile
@@ -221,17 +138,8 @@ fn c1 @ 0x201510 (size 21)
 void c2(void) {
     g_sink -= 25;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c2 @ 0x201530 (size 21)
-  blk0 @ 0x201530:
-    store32((load32(#0x202760) - #0x19), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201530","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c2","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201550 c3
 -- decompile
@@ -240,17 +148,8 @@ fn c2 @ 0x201530 (size 21)
 void c3(void) {
     g_sink |= 32;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c3 @ 0x201550 (size 21)
-  blk0 @ 0x201550:
-    store32((load32(#0x202760) | #0x20), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201550","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c3","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201570 c4
 -- decompile
@@ -259,17 +158,8 @@ fn c3 @ 0x201550 (size 21)
 void c4(void) {
     g_sink += 39;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c4 @ 0x201570 (size 21)
-  blk0 @ 0x201570:
-    store32((load32(#0x202760) + #0x27), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201570","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c4","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201590 c5
 -- decompile
@@ -278,17 +168,8 @@ fn c4 @ 0x201570 (size 21)
 void c5(void) {
     g_sink ^= 46;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c5 @ 0x201590 (size 21)
-  blk0 @ 0x201590:
-    store32((load32(#0x202760) ^ #0x2e), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201590","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c5","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2015b0 c6
 -- decompile
@@ -297,17 +178,8 @@ fn c5 @ 0x201590 (size 21)
 void c6(void) {
     g_sink -= 53;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c6 @ 0x2015b0 (size 21)
-  blk0 @ 0x2015b0:
-    store32((load32(#0x202760) - #0x35), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x2015b0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c6","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2015d0 c7
 -- decompile
@@ -316,17 +188,8 @@ fn c6 @ 0x2015b0 (size 21)
 void c7(void) {
     g_sink |= 60;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c7 @ 0x2015d0 (size 21)
-  blk0 @ 0x2015d0:
-    store32((load32(#0x202760) | #0x3c), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x2015d0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c7","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2015f0 c8
 -- decompile
@@ -335,17 +198,8 @@ fn c7 @ 0x2015d0 (size 21)
 void c8(void) {
     g_sink += 67;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c8 @ 0x2015f0 (size 21)
-  blk0 @ 0x2015f0:
-    store32((load32(#0x202760) + #0x43), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x2015f0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c8","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201610 c9
 -- decompile
@@ -354,17 +208,8 @@ fn c8 @ 0x2015f0 (size 21)
 void c9(void) {
     g_sink ^= 74;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c9 @ 0x201610 (size 21)
-  blk0 @ 0x201610:
-    store32((load32(#0x202760) ^ #0x4a), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201610","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c9","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201630 c10
 -- decompile
@@ -373,17 +218,8 @@ fn c9 @ 0x201610 (size 21)
 void c10(void) {
     g_sink -= 81;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c10 @ 0x201630 (size 21)
-  blk0 @ 0x201630:
-    store32((load32(#0x202760) - #0x51), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201630","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c10","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201650 c11
 -- decompile
@@ -392,17 +228,8 @@ fn c10 @ 0x201630 (size 21)
 void c11(void) {
     g_sink |= 88;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c11 @ 0x201650 (size 21)
-  blk0 @ 0x201650:
-    store32((load32(#0x202760) | #0x58), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201650","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c11","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201670 c12
 -- decompile
@@ -411,17 +238,8 @@ fn c11 @ 0x201650 (size 21)
 void c12(void) {
     g_sink += 95;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c12 @ 0x201670 (size 21)
-  blk0 @ 0x201670:
-    store32((load32(#0x202760) + #0x5f), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201670","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c12","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x201690 c13
 -- decompile
@@ -430,17 +248,8 @@ fn c12 @ 0x201670 (size 21)
 void c13(void) {
     g_sink ^= 102;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c13 @ 0x201690 (size 21)
-  blk0 @ 0x201690:
-    store32((load32(#0x202760) ^ #0x66), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x201690","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c13","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2016b0 c14
 -- decompile
@@ -449,17 +258,8 @@ fn c13 @ 0x201690 (size 21)
 void c14(void) {
     g_sink -= 109;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c14 @ 0x2016b0 (size 21)
-  blk0 @ 0x2016b0:
-    store32((load32(#0x202760) - #0x6d), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x2016b0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c14","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2016d0 c15
 -- decompile
@@ -468,17 +268,8 @@ fn c14 @ 0x2016b0 (size 21)
 void c15(void) {
     g_sink |= 116;
 }
--- signature
-void ()
 -- references
 0x202760 .bss
--- ir
-fn c15 @ 0x2016d0 (size 21)
-  blk0 @ 0x2016d0:
-    store32((load32(#0x202760) | #0x74), #0x202760)
-    ret #0x0
--- card
-{"addr":"0x2016d0","approxTokens":138,"blocks":1,"hardReasons":[],"name":"c15","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":21,"unsupported":0}
 
 == 0x2016f0 sparse
 -- decompile
@@ -495,37 +286,3 @@ int sparse(int x) {
     }
     return -1;
 }
--- signature
-int (int x)
--- references
-
--- ir
-fn sparse @ 0x2016f0 (size 111)
-  blk0 @ 0x2016f0:
-    v1 = edi
-    brif eq ((v1 - #0x1) & #0xffffffff), #0x0 -> 0x20172f
-  blk1 @ 0x201706:
-    br 0x20170b
-  blk2 @ 0x20170b:
-    brif eq ((v1 - #0x32) & #0xffffffff), #0x0 -> 0x20173b
-  blk3 @ 0x201717:
-    br 0x20171c
-  blk4 @ 0x20171c:
-    brif eq ((v1 - #0x12c) & #0xffffffff), #0x0 -> 0x201747
-  blk5 @ 0x20172a:
-    br 0x201753
-  blk6 @ 0x20172f:
-    v3 = #0x64
-    br 0x20175a
-  blk7 @ 0x20173b:
-    v3 = #0x7
-    br 0x20175a
-  blk8 @ 0x201747:
-    v3 = #0x12c
-    br 0x20175a
-  blk9 @ 0x201753:
-    v3 = #0xffffffff
-  blk10 @ 0x20175a:
-    ret v3
--- card
-{"addr":"0x2016f0","approxTokens":144,"blocks":11,"hardReasons":[],"name":"sparse","nameSources":["symtab","dwarf","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":111,"unsupported":0}

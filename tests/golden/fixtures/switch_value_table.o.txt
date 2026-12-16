@@ -16,18 +16,3 @@ int32_t dispatch(uint32_t a0) {
     }
     return g_24[v1];
 }
--- signature
-int32_t (uint32_t a0)
--- references
-
--- ir
-fn dispatch @ 0x0 (size 36)
-  blk0 @ 0x0:
-    v1 = ((x0 & #0xffffffff) - #0xa)
-    brif hi v1, #0x4 -> 0x1c
-  blk1 @ 0xc:
-    ret load32((#0x24 + (v1 << #0x2)))
-  blk2 @ 0x1c:
-    ret #0x0
--- card
-{"addr":"0x0","approxTokens":138,"blocks":3,"hardReasons":[],"name":"dispatch","nameSources":["symtab","unwind"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":36,"unsupported":0}

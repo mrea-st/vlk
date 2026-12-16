@@ -18,16 +18,6 @@ extern uint8_t g_10000[]; /* address: 0x10000 */
 /* vlk pseudo-C: __wasm_call_ctors @ 0x1000001f4 */
 void __wasm_call_ctors(void) {
 }
--- signature
-void ()
--- references
-
--- ir
-fn __wasm_call_ctors @ 0x1000001f4 (size 3)
-  blk0 @ 0x1000001f4:
-    ret #0x0
--- card
-{"addr":"0x1000001f4","approxTokens":102,"blocks":1,"hardReasons":[],"name":"__wasm_call_ctors","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":3,"unsupported":0}
 
 == 0x1000001f7 matrix_trace
 -- decompile
@@ -90,76 +80,6 @@ int32_t matrix_trace(uint32_t *a0, int32_t a1) {
     }
     return 0;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn matrix_trace @ 0x1000001f7 (size 279)
-  blk0 @ 0x1000001f7:
-    v1 = x0
-    v2 = x1
-    brif ne select ge v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x100000208
-  blk1 @ 0x100000205:
-    ret #0x0
-  blk2 @ 0x100000208:
-    v4 = (v2 & #0x7ffffffc)
-    v5 = (v2 & #0x3)
-    v6 = #0x0
-    v7 = select cc v2, #0x4 ? #0x1, #0x0
-    v8 = #0x0
-  blk3 @ 0x10000022a:
-    v9 = (((v1 + (((v8 * v2) & #0xffffffff) << #0x2)) + (v8 << #0x2)) & #0xffffffff)
-    brif ne select eq v7, #0x0 ? #0x1, #0x0, #0x0 -> 0x100000250
-  blk4 @ 0x10000024a:
-    v11 = #0x0
-    br 0x1000002d1
-  blk5 @ 0x100000250:
-    v11 = #0x0
-  blk6 @ 0x100000255:
-    v13 = v11
-    brif ne select ne v8, v13 ? #0x1, #0x0, #0x0 -> 0x10000026c
-  blk7 @ 0x100000262:
-    v6 = ((load32(v9) + v6) & #0xffffffff)
-  blk8 @ 0x10000026c:
-    v11 = (v13 + #0x1)
-    brif ne select ne v8, v11 ? #0x1, #0x0, #0x0 -> 0x100000285
-  blk9 @ 0x10000027b:
-    v6 = ((load32(v9) + v6) & #0xffffffff)
-  blk10 @ 0x100000285:
-    v11 = (v11 + #0x1)
-    brif ne select ne v8, v11 ? #0x1, #0x0, #0x0 -> 0x10000029e
-  blk11 @ 0x100000294:
-    v6 = ((load32(v9) + v6) & #0xffffffff)
-  blk12 @ 0x10000029e:
-    v11 = (v11 + #0x1)
-    brif ne select ne v8, v11 ? #0x1, #0x0, #0x0 -> 0x1000002b7
-  blk13 @ 0x1000002ad:
-    v6 = ((load32(v9) + v6) & #0xffffffff)
-  blk14 @ 0x1000002b7:
-    v11 = (v11 + #0x1)
-    brif ne select ne v11, v4 ? #0x1, #0x0, #0x0 -> 0x100000255
-  blk15 @ 0x1000002c4:
-    brif ne select eq v5, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000002fd
-  blk16 @ 0x1000002ca:
-    v11 = ((v13 + #0x4) & #0xffffffff)
-  blk17 @ 0x1000002d1:
-    v13 = v5
-  blk18 @ 0x1000002d6:
-    brif ne select ne v8, v11 ? #0x1, #0x0, #0x0 -> 0x1000002eb
-  blk19 @ 0x1000002e1:
-    v6 = ((load32(v9) + v6) & #0xffffffff)
-  blk20 @ 0x1000002eb:
-    v11 = ((v11 + #0x1) & #0xffffffff)
-    v13 = (v13 + #0xffffffff)
-    brif ne v13, #0x0 -> 0x1000002d6
-  blk21 @ 0x1000002fd:
-    v8 = (v8 + #0x1)
-    brif ne select ne v8, v2 ? #0x1, #0x0, #0x0 -> 0x10000022a
-  blk22 @ 0x10000030a:
-    ret v6
--- card
-{"addr":"0x1000001f7","approxTokens":144,"blocks":23,"hardReasons":[],"name":"matrix_trace","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":279,"unsupported":0}
 
 == 0x10000030e cleanup_on_error
 -- decompile
@@ -175,27 +95,6 @@ int32_t cleanup_on_error(int32_t a0, int32_t a1, uint32_t *a2) {
     }
     return result;
 }
--- signature
-int32_t (int32_t a0, int32_t a1, uint32_t * a2)
--- references
-
--- ir
-fn cleanup_on_error @ 0x10000030e (size 40)
-  blk0 @ 0x10000030e:
-    v1 = x0
-    v2 = x1
-    v3 = x2
-    v4 = #0xffffffff
-    brif ne select lt v1, #0x0 ? #0x1, #0x0, #0x0 -> 0x100000332
-  blk1 @ 0x10000031f:
-    brif ne select eq v2, #0x0 ? #0x1, #0x0, #0x0 -> 0x100000332
-  blk2 @ 0x100000324:
-    store32((v1 / v2), v3)
-    v4 = #0x0
-  blk3 @ 0x100000332:
-    ret v4
--- card
-{"addr":"0x10000030e","approxTokens":222,"blocks":4,"hardReasons":[],"name":"cleanup_on_error","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":40,"unsupported":0}
 
 == 0x100000336 fallthrough
 -- decompile
@@ -210,22 +109,6 @@ int32_t fallthrough(uint8_t *a0) {
     }
     return result;
 }
--- signature
-int32_t (uint8_t * a0)
--- references
-
--- ir
-fn fallthrough @ 0x100000336 (size 32)
-  blk0 @ 0x100000336:
-    v1 = x0
-    v2 = #0xffffffff
-    brif ne select hi v1, #0x3 ? #0x1, #0x0, #0x0 -> 0x100000352
-  blk1 @ 0x100000347:
-    v2 = load8((v1 + #0x10000))
-  blk2 @ 0x100000352:
-    ret v2
--- card
-{"addr":"0x100000336","approxTokens":180,"blocks":3,"hardReasons":[],"name":"fallthrough","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":32,"unsupported":0}
 
 == 0x100000356 sparse
 -- decompile
@@ -248,35 +131,6 @@ int32_t sparse(int32_t a0) {
     }
     return 10;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn sparse @ 0x100000356 (size 72)
-  blk0 @ 0x100000356:
-    v1 = x0
-    brif ne select gt v1, #0x3e7 ? #0x1, #0x0, #0x0 -> 0x100000372
-  blk1 @ 0x100000368:
-    brif ne select ne v1, #0x1 ? #0x1, #0x0, #0x0 -> 0x10000038d
-  blk2 @ 0x10000036f:
-    ret #0xa
-  blk3 @ 0x100000372:
-    brif ne select eq v1, #0x3e8 ? #0x1, #0x0, #0x0 -> 0x100000389
-  blk4 @ 0x10000037d:
-    brif ne select ne v1, #0x2710 ? #0x1, #0x0, #0x0 -> 0x100000396
-  blk5 @ 0x100000386:
-    ret #0x28
-  blk6 @ 0x100000389:
-    ret #0x1e
-  blk7 @ 0x10000038d:
-    brif ne select eq v1, #0x64 ? #0x1, #0x0, #0x0 -> 0x10000039a
-  blk8 @ 0x100000396:
-    ret #0x0
-  blk9 @ 0x10000039a:
-    ret #0x14
--- card
-{"addr":"0x100000356","approxTokens":180,"blocks":10,"hardReasons":[],"name":"sparse","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":72,"unsupported":0}
 
 == 0x10000039e short_circuit
 -- decompile
@@ -296,29 +150,6 @@ int32_t short_circuit(uint32_t *a0, int32_t a1) {
     }
     return v3;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn short_circuit @ 0x10000039e (size 59)
-  blk0 @ 0x10000039e:
-    v1 = x0
-    v2 = x1
-    v3 = #0x0
-    brif ne select eq v1, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000003d5
-  blk1 @ 0x1000003ad:
-    brif ne select lt v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x1000003d5
-  blk2 @ 0x1000003b4:
-    v3 = #0x1
-    v6 = select eq load32(v1), #0x1 ? #0x1, #0x0
-    brif ne v6, #0x0 -> 0x1000003d5
-  blk3 @ 0x1000003c2:
-    v3 = select eq load32((((v1 + (v2 << #0x2)) + #0xfffffffc) & #0xffffffff)), #0x1 ? #0x1, #0x0
-  blk4 @ 0x1000003d5:
-    ret v3
--- card
-{"addr":"0x10000039e","approxTokens":240,"blocks":5,"hardReasons":[],"name":"short_circuit","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":59,"unsupported":0}
 
 == 0x1000003d9 skip_negatives
 -- decompile
@@ -361,51 +192,6 @@ int32_t skip_negatives(uint32_t *a0, int32_t a1) {
     }
     return 0;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1)
--- references
-
--- ir
-fn skip_negatives @ 0x1000003d9 (size 225)
-  blk0 @ 0x1000003d9:
-    v1 = x0
-    v2 = x1
-    brif ne select ge v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x1000003ea
-  blk1 @ 0x1000003e7:
-    ret #0x0
-  blk2 @ 0x1000003ea:
-    v4 = (v2 & #0x3)
-    v5 = #0x0
-    v6 = #0x0
-    brif ne select cc v2, #0x4 ? #0x1, #0x0, #0x0 -> 0x100000484
-  blk3 @ 0x100000405:
-    v8 = (v2 & #0x7ffffffc)
-    v9 = v1
-    v5 = #0x0
-    v6 = #0x0
-  blk4 @ 0x10000041c:
-    v10 = load32(((v9 + #0xc) & #0xffffffff))
-    v12 = load32(((v9 + #0x8) & #0xffffffff))
-    v14 = load32(((v9 + #0x4) & #0xffffffff))
-    v18 = load32(v9)
-    v6 = (select ne select gt v10, #0x0 ? #0x1, #0x0, #0x0 ? v10, #0x0 + ((select ne select gt v12, #0x0 ? #0x1, #0x0, #0x0 ? v12, #0x0 + (select ne select gt v14, #0x0 ? #0x1, #0x0, #0x0 ? v14, #0x0 + (select ne select gt v18, #0x0 ? #0x1, #0x0, #0x0 ? v18, #0x0 + v6))) & #0xffffffff))
-    v9 = ((v9 + #0x10) & #0xffffffff)
-    v5 = (v5 + #0x4)
-    brif ne select ne v8, v5 ? #0x1, #0x0, #0x0 -> 0x10000041c
-  blk5 @ 0x10000047e:
-    brif ne select eq v4, #0x0 ? #0x1, #0x0, #0x0 -> 0x1000004b6
-  blk6 @ 0x100000484:
-    v25 = ((v1 + (v5 << #0x2)) & #0xffffffff)
-  blk7 @ 0x10000048f:
-    v10 = load32(v25)
-    v6 = ((select ne select gt v10, #0x0 ? #0x1, #0x0, #0x0 ? v10, #0x0 + v6) & #0xffffffff)
-    v25 = ((v25 + #0x4) & #0xffffffff)
-    v4 = (v4 + #0xffffffff)
-    brif ne v4, #0x0 -> 0x10000048f
-  blk8 @ 0x1000004b6:
-    ret v6
--- card
-{"addr":"0x1000003d9","approxTokens":144,"blocks":9,"hardReasons":[],"name":"skip_negatives","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":225,"unsupported":0}
 
 == 0x1000004ba find_pair
 -- decompile
@@ -449,50 +235,3 @@ int32_t find_pair(uint32_t *a0, int32_t a1, int32_t a2) {
     } while (v9 != a1);
     return v22;
 }
--- signature
-int32_t (uint32_t * a0, int32_t a1, int32_t a2)
--- references
-
--- ir
-fn find_pair @ 0x1000004ba (size 172)
-  blk0 @ 0x1000004ba:
-    v1 = x0
-    v2 = x1
-    v3 = x2
-    brif ne select ge v2, #0x1 ? #0x1, #0x0, #0x0 -> 0x1000004d0
-  blk1 @ 0x1000004ca:
-    v5 = #0xffffffff
-    br 0x100000562
-  blk2 @ 0x1000004d0:
-    v6 = ((v1 + #0x4) & #0xffffffff)
-    v7 = ((v2 + #0xffffffff) & #0xffffffff)
-    v8 = ((v2 + #0x1) & #0xffffffff)
-    v9 = #0x0
-    v10 = #0x1
-  blk3 @ 0x1000004ee:
-    v11 = v9
-    v9 = (v11 + #0x1)
-    brif ne select ge v9, v2 ? #0x1, #0x0, #0x0 -> 0x100000540
-  blk4 @ 0x100000500:
-    v16 = load32(((v1 + (v11 << #0x2)) & #0xffffffff))
-    v17 = v6
-    v18 = v7
-    v5 = v10
-  blk5 @ 0x100000519:
-    v19 = select eq ((load32(v17) + v16) & #0xffffffff), v3 ? #0x1, #0x0
-    brif ne v19, #0x0 -> 0x100000562
-  blk6 @ 0x100000528:
-    v17 = ((v17 + #0x4) & #0xffffffff)
-    v5 = ((v5 + #0x1) & #0xffffffff)
-    v18 = (v18 + #0xffffffff)
-    brif ne v18, #0x0 -> 0x100000519
-  blk7 @ 0x100000540:
-    v6 = ((v6 + #0x4) & #0xffffffff)
-    v5 = #0xffffffff
-    v7 = ((v7 + #0xffffffff) & #0xffffffff)
-    v10 = ((v10 + v8) & #0xffffffff)
-    brif ne select ne v9, v2 ? #0x1, #0x0, #0x0 -> 0x1000004ee
-  blk8 @ 0x100000562:
-    ret v5
--- card
-{"addr":"0x1000004ba","approxTokens":156,"blocks":9,"hardReasons":[],"name":"find_pair","nameSources":["symtab"],"section":"code","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":172,"unsupported":0}

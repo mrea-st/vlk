@@ -11,16 +11,6 @@
 int32_t sub_21016c(uint32_t a0, uint32_t a1, uint32_t a2) {
     return a0 + a1 + a2;
 }
--- signature
-int32_t (uint32_t a0, uint32_t a1, uint32_t a2)
--- references
-
--- ir
-fn <unnamed> @ 0x21016c (size 44)
-  blk0 @ 0x21016c:
-    ret (((w0 + w1) + w2) & #0xffffffff)
--- card
-{"addr":"0x21016c","approxTokens":162,"blocks":1,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":44,"unsupported":0}
 
 == 0x210198 -
 -- decompile
@@ -32,27 +22,3 @@ int32_t sub_210198(int32_t a0) {
     }
     return result;
 }
--- signature
-int32_t (int32_t a0)
--- references
-
--- ir
-fn <unnamed> @ 0x210198 (size 96)
-  blk0 @ 0x210198:
-    v2 = #0x0
-    v3 = #0x0
-    br 0x2101ac
-  blk1 @ 0x2101ac:
-    brif ge v3, w0 -> 0x2101ec
-  blk2 @ 0x2101bc:
-    br 0x2101c0
-  blk3 @ 0x2101c0:
-    v2 = ((v2 + (v3 * v3)) & #0xffffffff)
-    br 0x2101dc
-  blk4 @ 0x2101dc:
-    v3 = ((v3 + #0x1) & #0xffffffff)
-    br 0x2101ac
-  blk5 @ 0x2101ec:
-    ret v2
--- card
-{"addr":"0x210198","approxTokens":240,"blocks":6,"hardReasons":[],"name":null,"nameSources":["unwind","prologue"],"section":".text","simplification":{"dispatcherStatesRemoved":0,"mbaExpressionsSimplified":0,"predicatesRemoved":0,"simplified":false},"size":96,"unsupported":0}
