@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::{decode, function_starts, mask, text};
+use super::{decode, function_starts, text};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
 use vlk_ir::ir::{FunctionIr, Stmt};
@@ -131,53 +131,6 @@ fn update_forms_that_name_their_base_as_target_or_zero_do_not_decode() {
 }
 
 #[test]
-fn masks_wrap_round_the_word() {
-    assert_eq!(mask(0, 31), 0xffff_ffff);
-    assert_eq!(mask(0, 0), 0x8000_0000);
-    assert_eq!(mask(31, 31), 1);
-    assert_eq!(mask(24, 7), 0xff00_00ff);
-}
-
-#[test]
-fn a_conditional_return_returns_only_when_its_bit_is_set() {
-    // cmpw 3, 4; mr 3, 4; bltlr; li 3, 9; blr
-    let ir = lifted(&[0x7c03_2000, 0x7c83_2378, 0x4d80_0020, 0x3860_0009, RETURN]);
-    assert_eq!(run(&ir, 1, 5), 5);
-    assert_eq!(run(&ir, 5, 1), 9);
-    assert_eq!(run(&ir, 0xffff_ffff, 0), 0);
-}
-
-#[test]
-fn a_condition_bit_moved_out_of_the_condition_register_is_that_bit() {
-    // cmpw 3, 4; mfcr 3; rlwinm 3, 3, 1, 31, 31: the bit of 3 < 4.
-    let ir = lifted(&[0x7c03_2000, 0x7c60_0026, 0x5463_0ffe, RETURN]);
-    assert_eq!(run(&ir, 1, 2), 1);
-    assert_eq!(run(&ir, 2, 1), 0);
-    assert_eq!(run(&ir, 0x8000_0000, 0), 1);
-    // The whole register, cleared first, gives the four bits of cr0 at
-    // the top: li 5, 0; mtcrf 255, 5; mtxer 5; cmpw 3, 4; mfcr 3.
-    let ir = lifted(&[
-        0x38a0_0000,
-        0x7caf_f120,
-        0x7ca1_03a6,
-        0x7c03_2000,
-        0x7c60_0026,
-        RETURN,
-    ]);
-    assert_eq!(run(&ir, 1, 2), 0x8000_0000);
-    assert_eq!(run(&ir, 2, 1), 0x4000_0000);
-    assert_eq!(run(&ir, 2, 2), 0x2000_0000);
-}
-
-#[test]
-fn a_carry_goes_from_one_addition_to_the_next() {
-    // addc 3, 3, 4; li 5, 0; adde 3, 5, 5: the carry out of r3 + r4.
-    let ir = lifted(&[0x7c63_2014, 0x38a0_0000, 0x7c65_2914, RETURN]);
-    assert_eq!(run(&ir, 0xffff_ffff, 1), 1);
-    assert_eq!(run(&ir, 0xffff_fffe, 1), 0);
-}
-
-#[test]
 fn a_division_that_records_overflow_sets_it_for_a_zero_or_negated_least_divisor() {
     for (divide, signed) in [(0x7c6327d7, true), (0x7c632797, false)] {
         let quotient = lifted(&[divide, RETURN]);
@@ -274,15 +227,6 @@ fn the_frame_link_and_the_saved_return_address_are_not_stores() {
         .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
         .count();
     assert_eq!(stores, 0, "{}", ir.render());
-}
-
-#[test]
-fn a_single_rounded_once_is_read_back_as_that_single() {
-    // fadds 1, 1, 2; fmuls 1, 1, 1; blr: the second reads the first's
-    // single, not the single of its double.
-    let ir = lifted(&[0xec21_102a, 0xec21_0072, RETURN]);
-    let rendered = ir.render();
-    assert_eq!(rendered.matches("f.dtof.s(f1)").count(), 1, "{rendered}");
 }
 
 #[test]

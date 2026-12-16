@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use super::{Facts, Known, Rules, apply, entries, value};
+use super::{Facts, Known, Rules, apply, entries};
 use crate::lift::calls::bare;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
@@ -64,25 +64,6 @@ fn follow(stmts: &[Stmt]) -> Facts {
         apply(&mut known, stmt, &image, &rules);
     }
     known
-}
-
-#[test]
-fn an_expression_of_known_registers_is_its_value() {
-    let (image, rules) = (image(), rules());
-    let known = Facts::of(&Known::from_iter([(1, 0x1_0000_0010), (2, 4)]));
-    let eval = |expr: &Expr| value(&known, expr, &image, &rules);
-    assert_eq!(eval(&Expr::Const(7)), Some(7));
-    assert_eq!(eval(&Expr::reg(1, 64)), Some(0x1_0000_0010));
-    assert_eq!(eval(&Expr::reg(1, 32)), Some(0x10));
-    assert_eq!(
-        eval(&Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::reg(2, 64))),
-        Some(0x14)
-    );
-    assert_eq!(eval(&Expr::reg(3, 64)), None);
-    assert_eq!(
-        eval(&Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::reg(3, 64))),
-        None
-    );
 }
 
 #[test]

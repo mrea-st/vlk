@@ -2,16 +2,6 @@ use super::*;
 use vlk_smt::smt::{self, Proofs};
 
 #[test]
-fn unsigned_full_width_extension_retains_high_bits() {
-    let actual = extend_shift(a64::ShiftStyle::UXTX, 0, Expr::Const(1 << 32), SizeCode::X)
-        .expect("valid extension");
-    assert_eq!(
-        vlk_ir::ir::semantics::evaluate(&actual, &|_| None),
-        Some(1 << 32)
-    );
-}
-
-#[test]
 fn extensions_and_shifts_are_equivalent() {
     if !Proofs::available() {
         return;

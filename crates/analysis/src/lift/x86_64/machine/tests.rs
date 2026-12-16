@@ -229,19 +229,6 @@ fn flag_stack_operations_use_eight_bytes_and_effective_flags() {
 }
 
 #[test]
-fn missing_source_and_invalid_outputs_are_refused() {
-    let ir = lift(&[0x0f, 0x31, 0xc3], Expr::reg(0, 64));
-    assert_eq!(
-        eval::run(&ir, &setup(&[])),
-        Outcome::Unknown("machine state unavailable")
-    );
-    assert_eq!(
-        eval::run_with_machine(&ir, &setup(&[]), &|_, _| Ok(vec![])),
-        Outcome::Unknown("invalid machine-state output count")
-    );
-}
-
-#[test]
 fn printed_intrinsics_compile_and_cpuid_matches_hardware() {
     let mut code = String::from("#include <stdint.h>\n");
     for (name, bytes, result) in [

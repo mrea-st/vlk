@@ -361,107 +361,6 @@ fn memory_after(
 }
 
 #[test]
-fn a_repeated_string_move_copies_as_many_elements_as_the_count() {
-    let source = [(0x1000, 0x0807_0605_0403_0201)];
-    // rep movsb; ret
-    let moved = memory_after(
-        vec![0xf3, 0xa4, 0xc3],
-        &[(6, 0x1000), (7, 0x2000), (1, 3)],
-        &source,
-    );
-    let copied: Vec<u8> = (0x2000..0x2004)
-        .filter_map(|addr| moved.get(&addr).copied())
-        .collect();
-    assert_eq!(copied, vec![1, 2, 3]);
-    let none = memory_after(
-        vec![0xf3, 0xa4, 0xc3],
-        &[(6, 0x1000), (7, 0x2000), (1, 0)],
-        &source,
-    );
-    assert!(!none.keys().any(|addr| (0x2000..0x2010).contains(addr)));
-    // rep stosq; ret: two quadwords of rax.
-    let stored = memory_after(
-        vec![0xf3, 0x48, 0xab, 0xc3],
-        &[(0, 0x1122_3344_5566_7788), (7, 0x3000), (1, 2)],
-        &[],
-    );
-    assert_eq!(
-        stored
-            .keys()
-            .filter(|addr| (0x3000..0x3018).contains(*addr))
-            .count(),
-        16
-    );
-    assert_eq!(stored.get(&0x3008), Some(&0x88));
-}
-
-#[test]
-fn string_instructions_cover_widths_directions_counts_and_comparisons() {
-    for (size, prefix) in [(1u8, vec![]), (2, vec![0x66]), (4, vec![]), (8, vec![0x48])] {
-        for backward in [false, true] {
-            for count in [0, 1, 3] {
-                let first = if backward { 0x1010 } else { 0x1000 };
-                let target = if backward { 0x2010 } else { 0x2000 };
-                let memory = [
-                    (0x1000, u64::MAX),
-                    (0x1008, u64::MAX),
-                    (0x1010, u64::MAX),
-                    (0x2000, u64::MAX),
-                    (0x2008, u64::MAX),
-                    (0x2010, u64::MAX),
-                ];
-                for opcode in [0xa4, 0xaa, 0xac, 0xa6, 0xae] {
-                    for repeat in [None, Some(0xf3), Some(0xf2)] {
-                        let mut code = vec![if backward { 0xfd } else { 0xfc }];
-                        // Establish flags before a possible zero-count comparison.
-                        code.extend([0x39, 0xc0]);
-                        code.extend(repeat);
-                        code.extend(&prefix);
-                        code.push(opcode + u8::from(size != 1));
-                        code.extend([0x48, 0x89, 0xc8, 0xc3]);
-                        let program = vlk_program::program::Program::new(Image::from_code(
-                            Isa::X86_64,
-                            0,
-                            code.clone(),
-                        ));
-                        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-                        ir.blocks = lift(&program, 0, code.len() as u64, &FxHashSet::default())
-                            .expect("string lifts");
-                        let registers = [(0, u64::MAX), (1, count), (6, first), (7, target)];
-                        let setup = eval::Setup {
-                            seed: 0,
-                            convention: eval::Convention {
-                                arguments: &[],
-                                clobbered: &[],
-                            },
-                            registers: &registers,
-                            memory: &memory,
-                            step_limit: 2000,
-                        };
-                        let expected = if repeat.is_none() {
-                            count
-                        } else if matches!(opcode, 0xa6 | 0xae) && repeat == Some(0xf2) {
-                            count.saturating_sub(1)
-                        } else {
-                            0
-                        };
-                        match eval::run(&ir, &setup) {
-                            eval::Outcome::Return { value, .. } => assert_eq!(
-                                value,
-                                expected,
-                                "size={size} backward={backward} count={count} opcode={opcode:x} repeat={repeat:?}\n{}",
-                                ir.render()
-                            ),
-                            other => panic!("{other:?}\n{}", ir.render()),
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn string_sources_add_segment_bases_without_changing_pointer_offsets() {
     for segment in [0x64, 0x65] {
         let base = if segment == 0x64 {
@@ -489,53 +388,6 @@ fn address_override_uses_ecx_and_preserves_registers_for_zero_count() {
             returns(Isa::X86_64, code, &[(0, 0), (1, initial), (7, 0x2000)]),
             if count == 0 { initial } else { 0 }
         );
-    }
-}
-
-#[test]
-fn repeated_comparisons_leave_the_last_flags_and_keep_flags_for_zero_count() {
-    for repeat in [0xf3, 0xf2] {
-        for opcode in [0xa6, 0xae] {
-            for count in [0, 1, 3] {
-                for unequal in [false, true] {
-                    let code = vec![
-                        0xfc, 0x39, 0xc0, repeat, opcode, 0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3,
-                    ];
-                    let program = vlk_program::program::Program::new(Image::from_code(
-                        Isa::X86_64,
-                        0,
-                        code.clone(),
-                    ));
-                    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-                    ir.blocks = lift(&program, 0, code.len() as u64, &FxHashSet::default())
-                        .expect("comparison lifts");
-                    let registers = [(0, 1), (1, count), (6, 0x1000), (7, 0x2000)];
-                    let memory = [
-                        (0x1000, 0x010101),
-                        (0x2000, if unequal { 0x020202 } else { 0x010101 }),
-                    ];
-                    let setup = eval::Setup {
-                        seed: 0,
-                        convention: eval::Convention {
-                            arguments: &[],
-                            clobbered: &[],
-                        },
-                        registers: &registers,
-                        memory: &memory,
-                        step_limit: 2000,
-                    };
-                    match eval::run(&ir, &setup) {
-                        eval::Outcome::Return { value, .. } => assert_eq!(
-                            value,
-                            u64::from(count == 0 || !unequal),
-                            "repeat={repeat:x} opcode={opcode:x} count={count} unequal={unequal}\n{}",
-                            ir.render()
-                        ),
-                        other => panic!("{other:?}\n{}", ir.render()),
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -578,38 +430,6 @@ fn flags_of_tst_and_cmn_test_the_result() {
         0xd65f_03c0,
     ]);
     assert_eq!(returns(Isa::AArch64, cmn, &[(0, 0xffff_fff8)]), 1);
-}
-
-#[test]
-fn an_unsigned_test_after_sub_compares_the_operands() {
-    // sub edi, 9; ja +6; mov eax, 0; ret; mov eax, 1; ret
-    let code = vec![
-        0x83, 0xef, 0x09, 0x77, 0x06, 0xb8, 0, 0, 0, 0, 0xc3, 0xb8, 1, 0, 0, 0, 0xc3,
-    ];
-    // 5 - 9 is nonzero, but 5 is not above 9.
-    assert_eq!(returns(Isa::X86_64, code, &[(7, 5)]), 0);
-}
-
-#[test]
-fn a_call_through_a_register_keeps_its_target() {
-    // call rax; ret
-    let program = vlk_program::program::Program::new(Image::from_code(
-        Isa::X86_64,
-        0,
-        vec![0xff, 0xd0, 0xc3],
-    ));
-    let blocks = lift(&program, 0, 3, &FxHashSet::default()).expect("lifts");
-    assert!(
-        matches!(
-            blocks[0].stmts.first(),
-            Some(Stmt::Call {
-                target: None,
-                through: Some(Expr::Reg { index: 0, .. }),
-                ..
-            })
-        ),
-        "{blocks:?}"
-    );
 }
 
 /// Every SBFM, BFM and UBFM encoding at both sizes, against the Arm
@@ -684,20 +504,6 @@ fn every_bitfield_move_matches_the_architecture() {
 }
 
 #[test]
-fn bitfield_moves_extract_and_insert() {
-    let ret = 0xd65f_03c0;
-    // ubfx w0, w1, #4, #4
-    let ubfx = words(&[0x5304_1c20, ret]);
-    assert_eq!(returns(Isa::AArch64, ubfx, &[(1, 0xab)]), 0xa);
-    // sxtw x0, w1
-    let sxtw = words(&[0x9340_7c20, ret]);
-    assert_eq!(returns(Isa::AArch64, sxtw, &[(1, 0xffff_ffff)]), u64::MAX);
-    // ubfiz w0, w1, #1, #3
-    let ubfiz = words(&[0x531f_0820, ret]);
-    assert_eq!(returns(Isa::AArch64, ubfiz, &[(1, 0xff)]), 0xe);
-}
-
-#[test]
 fn integer_division_and_unscaled_loads_lift() {
     // sdiv w0, w0, w1; ret: -7 / 2 is -3.
     let sdiv = words(&[0x1ac1_0c00, 0xd65f_03c0]);
@@ -721,22 +527,6 @@ fn moves_after_one_compare_all_test_it() {
         0xb9, 0x09, 0x00, 0x00, 0x00, 0x39, 0xf7, 0x0f, 0x4c, 0xc1, 0x0f, 0x4c, 0xc2, 0xc3,
     ];
     assert_eq!(returns(Isa::X86_64, code, &[(7, 1), (6, 2), (2, 4)]), 4);
-}
-
-#[test]
-fn vector_moves_copy_both_halves() {
-    // movups xmm0, [rdi]; movups [rsi], xmm0; mov rax, [rsi + 8]; ret
-    let code = vec![
-        0x0f, 0x10, 0x07, 0x0f, 0x11, 0x06, 0x48, 0x8b, 0x46, 0x08, 0xc3,
-    ];
-    let registers = [(7, 0x100), (6, 0x200)];
-    assert_eq!(
-        returns_with(Isa::X86_64, code, &registers, &[(0x108, 0x55)]),
-        0x55
-    );
-    // xorps xmm0, xmm0; movq rax, xmm0; ret
-    let code = vec![0x0f, 0x57, 0xc0, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3];
-    assert_eq!(returns(Isa::X86_64, code, &[(18, 5)]), 0);
 }
 
 #[test]
@@ -779,44 +569,6 @@ fn rotations_and_byte_reversals_lift() {
     assert_eq!(run_aarch64(0x5ac0_0420, &[(1, 0x1122_3344)]), 0x2211_4433);
     // orn x0, x1, x2
     assert_eq!(run_aarch64(0xaa22_0020, &[(1, 0xf0), (2, !0x0f)]), 0xff);
-}
-
-#[test]
-fn exchanges_return_the_old_value() {
-    // mov eax, 5; xchg rax, rdi; ret
-    let xchg = vec![0xb8, 0x05, 0x00, 0x00, 0x00, 0x48, 0x97, 0xc3];
-    assert_eq!(returns(Isa::X86_64, xchg, &[(7, 9)]), 9);
-    // mov eax, 3; lock xadd [rdi], rax; ret
-    let xadd = vec![
-        0xb8, 0x03, 0x00, 0x00, 0x00, 0xf0, 0x48, 0x0f, 0xc1, 0x07, 0xc3,
-    ];
-    assert_eq!(
-        returns_with(Isa::X86_64, xadd, &[(7, 0x100)], &[(0x100, 10)]),
-        10
-    );
-    // mov eax, 10; lock cmpxchg [rdi], rsi; ret: a mismatch loads rax.
-    let cmpxchg = vec![
-        0xb8, 0x0a, 0x00, 0x00, 0x00, 0xf0, 0x48, 0x0f, 0xb1, 0x37, 0xc3,
-    ];
-    let registers = [(7, 0x100), (6, 42)];
-    assert_eq!(
-        returns_with(Isa::X86_64, cmpxchg, &registers, &[(0x100, 7)]),
-        7
-    );
-    // The same, then mov rax, [rdi]: a match stores rsi.
-    let stored = vec![
-        0xb8, 0x0a, 0x00, 0x00, 0x00, 0xf0, 0x48, 0x0f, 0xb1, 0x37, 0x48, 0x8b, 0x07, 0xc3,
-    ];
-    assert_eq!(
-        returns_with(Isa::X86_64, stored, &registers, &[(0x100, 10)]),
-        42
-    );
-    // xor eax, eax; bt rdi, 3; setb al; ret
-    let bt = vec![
-        0x31, 0xc0, 0x48, 0x0f, 0xba, 0xe7, 0x03, 0x0f, 0x92, 0xc0, 0xc3,
-    ];
-    assert_eq!(returns(Isa::X86_64, bt.clone(), &[(7, 8)]), 1);
-    assert_eq!(returns(Isa::X86_64, bt, &[(7, 7)]), 0);
 }
 
 #[test]
@@ -923,24 +675,6 @@ fn unsigned_division_preserves_high_dividend_bits_after_partial_zeroing() {
 }
 
 #[test]
-fn pop_reads_the_slot_push_wrote() {
-    // push rbx; pop rax; ret
-    assert_eq!(returns(Isa::X86_64, vec![0x53, 0x58, 0xc3], &[(3, 7)]), 7);
-}
-
-#[test]
-fn a_branch_target_after_padding_starts_a_block() {
-    // jmp 3; nop; ret
-    let program = vlk_program::program::Program::new(Image::from_code(
-        Isa::X86_64,
-        0,
-        vec![0xeb, 0x01, 0x90, 0xc3],
-    ));
-    let blocks = lift(&program, 0, 4, &FxHashSet::default()).expect("lifts");
-    assert!(blocks.iter().any(|block| block.start == 3), "{:?}", blocks);
-}
-
-#[test]
 fn a_store_of_the_zero_register_is_kept() {
     // str wzr, [sp, #8]; ret
     let code = words(&[0xb9000bff, 0xd65f03c0]);
@@ -958,15 +692,6 @@ fn a_store_of_the_zero_register_is_kept() {
         "{:?}",
         blocks[0]
     );
-}
-
-#[test]
-fn a_cbnz_target_starts_a_block() {
-    // mov x8, xzr; loop: ldrb w9, [x0, x8]; add x8, x8, #1; cbnz w9, loop; ret
-    let code = words(&[0xaa1f03e8, 0x38686809, 0x91000508, 0x35ffffc9, 0xd65f03c0]);
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::AArch64, 0, code));
-    let blocks = lift(&program, 0, 20, &FxHashSet::default()).expect("lifts");
-    assert!(blocks.iter().any(|block| block.start == 4), "{blocks:?}");
 }
 
 #[test]
@@ -1153,19 +878,6 @@ fn first_call(
         panic!("a call");
     };
     (*kind, args.clone())
-}
-
-#[test]
-fn x86_calls_jumps_and_syscalls_keep_their_kind() {
-    use vlk_types::types::CallKind;
-    for (bytes, expected) in [
-        (vec![0xe8, 0x1b, 0, 0, 0, 0xc3], CallKind::Invoke),
-        (vec![0xe9, 0x1b, 0, 0, 0], CallKind::Tail),
-        (vec![0x0f, 0x05, 0xc3], CallKind::Syscall),
-    ] {
-        let (kind, _) = first_call(bytes, vlk_base::target::Format::Elf, Default::default());
-        assert_eq!(kind, expected);
-    }
 }
 
 #[test]

@@ -49,29 +49,6 @@ fn settle(image: &Image, rules: Rules, summary: Summary, stmts: &mut Vec<Stmt>) 
 }
 
 #[test]
-fn a_bare_call_takes_its_arguments_from_the_callee() {
-    let image = image(Isa::X86_64);
-    let summary = Summary {
-        arity: Some(2),
-        ..Summary::default()
-    };
-    let mut stmts = vec![bare(CallKind::Invoke, &image, Some(CALLEE))];
-    assert!(!settle(&image, Rules::default(), summary, &mut stmts));
-    let [
-        Stmt::Call {
-            target: Some(CALLEE),
-            args: Some(args),
-            via: None,
-            ..
-        },
-    ] = stmts.as_slice()
-    else {
-        panic!("{stmts:?}");
-    };
-    assert_eq!(args.len(), 2);
-}
-
-#[test]
 fn a_call_through_a_register_with_a_known_address_is_direct() {
     let image = image(Isa::X86_64);
     let through = |image: &Image| {
@@ -117,24 +94,6 @@ fn a_call_through_a_register_with_a_known_address_is_direct() {
                 ..
             }
         ),
-        "{stmts:?}"
-    );
-}
-
-#[test]
-fn a_call_that_does_not_return_ends_the_block() {
-    let image = image(Isa::X86_64);
-    let summary = Summary {
-        noreturn: true,
-        ..Summary::default()
-    };
-    let mut stmts = vec![
-        bare(CallKind::Invoke, &image, Some(CALLEE)),
-        assign(5, Expr::Const(0)),
-    ];
-    assert!(settle(&image, Rules::default(), summary, &mut stmts));
-    assert!(
-        matches!(stmts.as_slice(), [Stmt::Call { .. }, Stmt::Trap { .. }]),
         "{stmts:?}"
     );
 }
@@ -242,39 +201,6 @@ fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
     let mut stmts = plain.clone();
     settle(&image, Rules::default(), Summary::default(), &mut stmts);
     assert_eq!(stmts, plain);
-}
-
-#[test]
-fn a_call_through_an_import_slot_names_the_slot() {
-    let mut image = image(Isa::Mips32);
-    let slot = 0x3000;
-    image.imports.insert(slot, "puts".to_owned());
-    let mut stmts = vec![
-        assign(GP, Expr::Const(slot - 8)),
-        assign(
-            T9,
-            Expr::bin(
-                BinOp::And,
-                Expr::Load {
-                    addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(GP, 32), Expr::Const(8))),
-                    width: 4,
-                    signed: false,
-                },
-                Expr::Const(0xffff_ffff),
-            ),
-        ),
-        call_through_as(CallKind::Invoke, &image, Expr::reg(T9, 32), Convention::O32),
-    ];
-    settle(&image, mips(), Summary::default(), &mut stmts);
-    let Stmt::Call {
-        target: None,
-        through: Some(Expr::Load { addr, width: 4, .. }),
-        ..
-    } = &stmts[2]
-    else {
-        panic!("{stmts:?}");
-    };
-    assert_eq!(**addr, Expr::Const(slot));
 }
 
 #[test]

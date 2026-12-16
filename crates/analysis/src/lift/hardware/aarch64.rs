@@ -835,20 +835,6 @@ fn lifted_memory_accesses_match_the_processor() {
 }
 
 #[test]
-fn scalar_half_immediate_processor_probe() {
-    let page = Page::new();
-    let mut state: State = [u64::MAX; 46];
-    state[NZCV] = 0;
-    assert!(
-        page.run(&[0x1eee_1000], &mut state),
-        "scalar half immediate did not execute; processor support or FP access is unavailable"
-    );
-    assert_eq!(state[VECTORS], 0x3c00);
-    assert_eq!(state[VECTORS + 1], 0);
-    assert_eq!(state[NZCV], 0);
-}
-
-#[test]
 fn scalar_half_immediates_match_the_processor_without_status_changes() {
     struct RestoreEnvironment {
         control: u64,

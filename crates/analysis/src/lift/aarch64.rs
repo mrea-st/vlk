@@ -14,8 +14,6 @@ use super::lanes::{
     reverse_lanes, rounding_shift, window,
 };
 pub(super) use atomic::recover_atomic_loops;
-#[cfg(test)]
-use float::half_immediate;
 use float::{lift_float, lift_vector_float};
 use integer::{
     destination, extend_shift, immediate, lift_alu, lift_bic, lift_bitfield, lift_bitfield_insert,

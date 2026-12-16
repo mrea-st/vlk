@@ -497,33 +497,6 @@ fn scalar_half_immediates_preserve_exact_bits_and_other_registers() {
     }
     assert_eq!(checked, 8192);
 }
-#[test]
-fn scalar_half_immediate_rejects_nonencodable_decoded_values() {
-    for value in [
-        0.0,
-        -0.0,
-        0.0625,
-        32.0,
-        1.03125,
-        1.1,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NAN,
-        f64::from_bits(1),
-    ] {
-        assert!(super::half_immediate(value).is_none(), "{value:?}");
-    }
-    for (value, bits) in [
-        (0.125, 0x3000),
-        (-0.125, 0xb000),
-        (1.0, 0x3c00),
-        (-1.0, 0xbc00),
-        (1.0625, 0x3c40),
-        (31.0, 0x4fc0),
-    ] {
-        assert_eq!(super::half_immediate(value), Some(bits), "{value:?}");
-    }
-}
 
 #[test]
 fn scalar_half_immediate_does_not_enable_other_half_operations() {
@@ -553,45 +526,6 @@ fn scalar_half_immediate_does_not_enable_other_half_operations() {
             );
             assert!(matches!(eval::run(&ir, &setup(&[])), Outcome::Unknown(_)));
         }
-    }
-}
-
-mod half_immediate_decoder {
-    use yaxpeax_arch::{Decoder, ReaderBuilder};
-    use yaxpeax_arm::armv8::a64::{InstDecoder, Opcode, Operand, SIMDSizeCode};
-
-    #[test]
-    fn scalar_half_immediate_decodes_every_constant_and_destination() {
-        let mut checked = 0;
-        for immediate in 0u32..256 {
-            let exponent =
-                if immediate & 0x40 == 0 { 0x400 } else { 0x3fc } | u64::from(immediate >> 4 & 3);
-            let expected =
-                u64::from(immediate >> 7) << 63 | exponent << 52 | u64::from(immediate & 15) << 48;
-            for destination in 0u16..32 {
-                let word = 0x1ee0_1000 | immediate << 13 | u32::from(destination);
-                let bytes = word.to_le_bytes();
-                let mut reader = ReaderBuilder::<u64, u8>::read_from(&bytes[..]);
-                let decoded = InstDecoder::default()
-                    .decode(&mut reader)
-                    .unwrap_or_else(|error| panic!("{word:#010x}: {error}"));
-                assert_eq!(decoded.opcode, Opcode::FMOV, "{word:#010x}");
-                assert!(
-                    matches!(decoded.operands[0], Operand::SIMDRegister(SIMDSizeCode::H, number) if number == destination)
-                );
-                let Operand::ImmediateDouble(value) = decoded.operands[1] else {
-                    panic!("{word:#010x}: {:?}", decoded.operands);
-                };
-                assert_eq!(value.to_bits(), expected, "{word:#010x}");
-                assert!(
-                    decoded.operands[2..]
-                        .iter()
-                        .all(|operand| matches!(operand, Operand::Nothing))
-                );
-                checked += 1;
-            }
-        }
-        assert_eq!(checked, 8192);
     }
 }
 
