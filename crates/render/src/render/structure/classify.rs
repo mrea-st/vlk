@@ -595,9 +595,13 @@ fn structure_sketch() {
     let fixture = std::env::var("VLK_FIXTURE").expect("set VLK_FIXTURE");
     let addr = std::env::var("VLK_FUNCTION").expect("set VLK_FUNCTION");
     let addr = vlk_base::addr::parse(&addr).expect("VLK_FUNCTION is an address");
-    let mut binary = vlk::service::Binary::open(&root.join("tests/fixtures").join(fixture))
+    let image = vlk_analysis::lift::load(&root.join("tests/fixtures").join(fixture))
         .unwrap_or_else(|error| panic!("{error}"));
-    let mut ir = binary.analysis(addr, None).expect("lifts").ir.clone();
+    let program = vlk_program::program::Program::new(image);
+    let function = &program.image.functions[&addr];
+    let mut ir = vlk_analysis::analysis::analyze(&program, function, None)
+        .expect("lifts")
+        .ir;
     crate::render::params::fold_saved_parameters(&mut ir);
     let mut out = String::new();
     let raw = super::dominance::structure(&ir).expect("structures");

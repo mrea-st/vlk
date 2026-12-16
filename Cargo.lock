@@ -910,7 +910,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "vlk",
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",

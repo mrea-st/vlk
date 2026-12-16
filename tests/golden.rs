@@ -10,6 +10,8 @@ mod cost;
 mod goto_causes;
 #[path = "corpus/invariants.rs"]
 mod invariants;
+#[path = "golden/variable_webs.rs"]
+mod variable_webs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -42,11 +44,13 @@ fn analysis_output_matches_golden_files() {
         String::from("# fixture: distinct printed structure types across all functions\n");
     let mut groups: BTreeMap<String, (usize, usize, usize, usize, usize)> = BTreeMap::new();
     let mut violations = String::new();
+    let mut unrelated_webs = String::new();
     let mut constants = String::new();
     let mut strings = Vec::new();
     let mut uncached = Vec::new();
     for (fixture, pass) in fixtures.iter().zip(rendered) {
         uncached.extend(pass.uncached.iter().cloned());
+        unrelated_webs.push_str(&pass.counts.unrelated_webs);
         let Pass {
             golden: actual,
             counts,
@@ -133,6 +137,10 @@ fn analysis_output_matches_golden_files() {
     common::report("casts", &cast_counts);
     common::report("locals", &local_counts);
     assert!(
+        unrelated_webs.is_empty(),
+        "printed locals join SSA webs that no value connects:\n{unrelated_webs}"
+    );
+    assert!(
         failures.is_empty(),
         "{} golden file(s) differ; rerun with VLK_BLESS=1 after checking the change:\n{}",
         failures.len(),
@@ -218,6 +226,15 @@ fn render_fixture(path: &Path, fixture: &Path) -> Pass {
             .card(function.addr, vlk::card::DEFAULT_BUDGET, None, None)
             .expect("fixture card")
             .approx_tokens;
+        if let Ok(analysis) = binary.analysis(function.addr, None) {
+            readability
+                .unrelated_webs
+                .push_str(&variable_webs::unrelated(
+                    fixture,
+                    function.addr,
+                    &analysis.ir,
+                ));
+        }
         if recorded(fixture, function) {
             let decompiled = details_prelude.extract(&standalone);
             details.push_str(&render_function(&mut binary, function, &decompiled));
@@ -356,6 +373,7 @@ fn from_cache(
 #[derive(Default)]
 struct Readability {
     tokens: usize,
+    unrelated_webs: String,
     group: String,
     structures: BTreeSet<String>,
     lines: usize,

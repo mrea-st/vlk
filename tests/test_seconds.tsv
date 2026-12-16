@@ -3,7 +3,6 @@ test	seconds
 vlk-analysis *	27
 vlk-analysis analysis::semantics_tests::passes_preserve_behavior	235
 vlk-render *	18
-vlk-render render::structure::lower::tests::fixture_variables_keep_unrelated_webs_separate	117
 vlk-smt *	17
 vlk::analysis_cache go_functions_print_the_same_from_a_saved_analysis	31
 vlk::api_hashes *	11

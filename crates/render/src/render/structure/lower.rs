@@ -240,8 +240,7 @@ fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>)
 }
 
 /// Splits independent values after all control-flow transformations have finished.
-#[cfg(test)]
-pub(crate) fn split_variables(ir: &FunctionIr, nodes: &mut Vec<Node>) -> FunctionIr {
+pub fn split_variables(ir: &FunctionIr, nodes: &mut Vec<Node>) -> FunctionIr {
     let Some((mut lowered, locations)) = split_variables_before_copy_coalescing(ir, nodes) else {
         return ir.clone();
     };

@@ -95,3 +95,22 @@ fn cpp_frame_handler3_catches_are_printed_and_named() {
         assert!(code.contains(&format!("catch handler at {:#x}", catch.addr)));
     }
 }
+
+/// The returns the exception paths reach outside the normal flow all read the local the
+/// normal flow assigned.
+#[test]
+fn disconnected_exception_returns_read_the_assigned_local() {
+    let mut binary =
+        vlk::service::Binary::open(&common::fixtures_dir().join("seh.O2.dll")).unwrap();
+    let address = binary.find("seh_nested").unwrap().addr;
+    let code = binary.decompile(address, None, None).unwrap();
+    let returns: std::collections::BTreeSet<_> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("return "))
+        .collect();
+    assert_eq!(returns.len(), 1, "{code}");
+    let returned = returns.first().unwrap().trim_start_matches("return ");
+    let variable = returned.trim_end_matches(';');
+    assert!(code.contains(&format!("{variable} = v1;")), "{code}");
+}

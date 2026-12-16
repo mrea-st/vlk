@@ -24,7 +24,6 @@ threads-required = "num-cpus"
 [[profile.ci.overrides]]
 filter = '''
 test(=analysis_output_matches_golden_files)
-| test(=render::structure::lower::tests::fixture_variables_keep_unrelated_webs_separate)
 | test(/^syntax::every_fixture_function_compiles_/)
 '''
 threads-required = 3

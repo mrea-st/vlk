@@ -317,13 +317,10 @@ mod tests {
         }
         let mut proofs = Proofs::default();
         for arch in ["x86_64", "i686"] {
-            let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-                .join(format!("tests/fixtures/com_{arch}.dll"));
-            let mut binary = vlk::service::Binary::open(&path).unwrap();
-            let address = binary.find("com_release").unwrap().addr;
-            let before = binary.analysis(address, None).unwrap().ir.clone();
+            let (program, before) =
+                crate::render::tests::fixture_function(&format!("com_{arch}.dll"), "com_release");
             let mut after = before.clone();
-            prepare(&mut after, &super::super::callee_names(binary.program()));
+            prepare(&mut after, &super::super::callee_names(&program));
             assert_eq!(
                 after.blocks[0].stmts.len() + 1,
                 before.blocks[0].stmts.len()

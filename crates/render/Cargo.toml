@@ -25,7 +25,6 @@ vlk-loader = { path = "../loader", features = ["testing"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 vlk-eval = { path = "../eval" }
 vlk-smt = { path = "../smt" }
-vlk = { path = "../.." }
 
 [lints]
 workspace = true

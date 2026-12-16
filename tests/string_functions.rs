@@ -613,3 +613,88 @@ fn memory_comparison_accepts_object_pointers_without_casts() {
         );
     }
 }
+
+/// The analysed `short_compare` and `short_string_compare` of every compiler fixture
+/// compute the three-byte comparison of their source for any memory: -1 or 1 at the
+/// first differing byte, stopping at a terminator in the string form.
+#[test]
+fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
+    use vlk::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+    use vlk_smt::smt::Proofs;
+
+    if !common::solver_available("finite string comparison proofs") {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for architecture in ["x86_64", "aarch64"] {
+        for compiler in ["clang", "gcc"] {
+            for level in [2, 3] {
+                let path = common::root().join(format!(
+                    "tests/data/string_functions/{architecture}.{compiler}.O{level}.debug.elf"
+                ));
+                let mut binary = Binary::open(&path).unwrap();
+                for (name, terminated) in [("short_compare", false), ("short_string_compare", true)]
+                {
+                    let addr = binary.find_address(name).unwrap();
+                    let mut before = binary.analysis(addr, None).unwrap().ir.clone();
+                    let a = Expr::reg(before.params[0].index, 64);
+                    let b = Expr::reg(before.params[1].index, 64);
+                    let mut value = Expr::Const(0);
+                    for offset in (0..3).rev() {
+                        let x = byte(Expr::bin(BinOp::Add, a.clone(), Expr::Const(offset)));
+                        let y = byte(Expr::bin(BinOp::Add, b.clone(), Expr::Const(offset)));
+                        if terminated {
+                            value = Expr::Select {
+                                cond: Cond::Eq,
+                                lhs: Box::new(x.clone()),
+                                rhs: Box::new(Expr::Const(0)),
+                                then: Box::new(Expr::Const(0)),
+                                els: Box::new(value),
+                            };
+                        }
+                        let different = Expr::Select {
+                            cond: Cond::Cc,
+                            lhs: Box::new(x.clone()),
+                            rhs: Box::new(y.clone()),
+                            then: Box::new(Expr::Const(u64::MAX)),
+                            els: Box::new(Expr::Const(1)),
+                        };
+                        value = Expr::Select {
+                            cond: Cond::Eq,
+                            lhs: Box::new(x),
+                            rhs: Box::new(y),
+                            then: Box::new(value),
+                            els: Box::new(different),
+                        };
+                    }
+                    for stmt in before.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+                        if let Stmt::Ret { value, .. } = stmt {
+                            *value = Expr::bin(BinOp::And, value.clone(), Expr::Const(0xffff_ffff));
+                        }
+                    }
+                    let after = FunctionIr::single_block(
+                        before.isa,
+                        vec![Stmt::Ret {
+                            value: Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff)),
+                            at: None,
+                        }],
+                    );
+                    proofs.function(
+                        format!("finite compare/{architecture}/{compiler}/{level}/{name}"),
+                        &before,
+                        &after,
+                    );
+                }
+            }
+        }
+    }
+    proofs.check();
+}
+
+fn byte(addr: vlk::ir::Expr) -> vlk::ir::Expr {
+    vlk::ir::Expr::Load {
+        addr: Box::new(addr),
+        width: 1,
+        signed: false,
+    }
+}

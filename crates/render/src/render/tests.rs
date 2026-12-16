@@ -3069,24 +3069,6 @@ fn go_return_address_and_argument_frame_have_explicit_meanings() {
 }
 
 #[test]
-fn debug_stack_names_take_precedence_over_roles() {
-    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("tests/fixtures/metrics/arith_mixed.x86_64.O0.debug.elf");
-    let mut binary = vlk::service::Binary::open(&path).expect("debug fixture");
-    let address = binary
-        .image()
-        .functions
-        .values()
-        .find(|function| function.name.as_deref() == Some("sum_arr"))
-        .expect("array sum")
-        .addr;
-    let text = binary.decompile(address, None, None).expect("decompile");
-    assert!(text.contains("uint32_t total;"), "{text}");
-    assert!(text.contains("int i;"), "{text}");
-    assert!(text.contains("for (i = 0; i < n; i++)"), "{text}");
-}
-
-#[test]
 fn an_indexed_sum_from_a_local_address_stays_an_integer() {
     let sp = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::Const(offset as u64));
     let base = vlk_ir::ir::VARIABLE_BASE;
@@ -3428,6 +3410,35 @@ fn runtime_type_names_cannot_start_a_c_identifier_with_a_digit() {
             .get(&table)
             .is_none_or(|name| name == "data_1_vtable_0")
     );
+}
+
+/// The analysed body of the function named `name`, or a C++ function of that name with
+/// any parameters, in `tests/fixtures/{fixture}`.
+pub(super) fn fixture_function(
+    fixture: &str,
+    name: &str,
+) -> (vlk_program::program::Program, FunctionIr) {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures"))
+        .join(fixture);
+    let program = vlk_program::program::Program::new(vlk_analysis::lift::load(&path).unwrap());
+    let function = program
+        .image
+        .functions
+        .values()
+        .find(|function| {
+            function.name.iter().chain(&function.aliases).any(|each| {
+                each == name
+                    || each
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('('))
+            })
+        })
+        .unwrap_or_else(|| panic!("{fixture} has no {name}"))
+        .clone();
+    let ir = vlk_analysis::analysis::analyze(&program, &function, None)
+        .unwrap()
+        .ir;
+    (program, ir)
 }
 
 mod analysed {
