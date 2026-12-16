@@ -93,8 +93,9 @@ impl Held {
 /// binary, would stay in memory for as long as the binary is open.
 const KEPT_ANALYSES: usize = 256;
 
-/// How many functions are rendered between drops of the lifts made for
-/// them, which nothing reads again once a function is analysed.
+/// How many functions are rendered between drops of the lifts still kept.
+/// A function's own lifts go once it is analysed; these are the ones made
+/// to answer what its callers ask of it before then, or after.
 const LIFTS_DROPPED_EVERY: usize = 512;
 
 const NEIGHBORS: usize = 8;
@@ -487,6 +488,9 @@ fn original(
         Err(Error::Lift { source, .. }) => Err(source),
         Err(error) => return Err(error),
     };
+    // What asks for the function from here on reads its analysis; the few
+    // questions callers still ask of its body lift it again.
+    program.lifts.forget_function(addr);
     if let Err(error) = passed(deadline) {
         return Err(error);
     }

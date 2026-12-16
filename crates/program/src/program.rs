@@ -179,6 +179,16 @@ impl Lifts {
         self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
+    /// Drops every lift of one function, whatever block starts it was asked
+    /// for, and its body.
+    pub fn forget_function(&self, addr: u64) {
+        self.kept
+            .lock()
+            .expect("lifts lock")
+            .retain(|(lifted, _, _), _| *lifted != addr);
+        self.bodies.lock().expect("bodies lock").remove(&addr);
+    }
+
     pub fn clear(&self) {
         self.kept.lock().expect("lifts lock").clear();
         self.bodies.lock().expect("bodies lock").clear();
@@ -204,3 +214,6 @@ impl Lifts {
         lifts.values().map(Vec::len).max().unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+mod tests;
