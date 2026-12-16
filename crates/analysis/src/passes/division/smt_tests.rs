@@ -470,3 +470,123 @@ fn every_signed_power_of_two_chain_in_a_block_is_recovered() {
         }
     }
 }
+
+/// A signed 32-bit division by a negative constant as compilers write it,
+/// with the remainder the C `%` gives beside it. Whether the pass recovers
+/// a division or keeps the chain, every dividend must keep its result,
+/// the most negative one included.
+#[test]
+fn negative_divisors_keep_every_quotient_and_remainder() {
+    let x = || Expr::reg(0, 32);
+    let reg = |index| Expr::reg(index, 32);
+    // q = mulhs(x, 0x55555555) - x; q >>= 1; q += q >>> 31: x / -3.
+    let by_minus_three = vec![
+        assign(
+            3,
+            64,
+            raw_bin(
+                BinOp::Mul,
+                Expr::SignExtend {
+                    value: Box::new(x()),
+                    width: 4,
+                },
+                Expr::Const(0x5555_5555),
+            ),
+        ),
+        assign(
+            6,
+            64,
+            raw_bin(BinOp::Shr, Expr::reg(3, 64), Expr::Const(32)),
+        ),
+        assign(7, 32, raw_bin(BinOp::Sub, reg(6), x())),
+        assign(8, 32, raw_bin(BinOp::Sar, reg(7), Expr::Const(1))),
+        assign(9, 32, raw_bin(BinOp::Shr, reg(8), Expr::Const(31))),
+        assign(5, 32, raw_bin(BinOp::Add, reg(8), reg(9))),
+    ];
+    // x % -3 == x - (x / -3) * -3 == x + 3 * (x / -3).
+    let mut remainder_by_minus_three = by_minus_three.clone();
+    remainder_by_minus_three.extend([
+        assign(
+            10,
+            32,
+            raw_bin(
+                BinOp::Add,
+                reg(5),
+                raw_bin(BinOp::Shl, reg(5), Expr::Const(1)),
+            ),
+        ),
+        assign(11, 32, raw_bin(BinOp::Add, x(), reg(10))),
+    ]);
+    // -((x + ((x >> 31) >>> 30)) >> 2): x / -4.
+    let by_minus_four = vec![
+        assign(2, 32, raw_bin(BinOp::Sar, x(), Expr::Const(31))),
+        assign(3, 32, raw_bin(BinOp::Shr, reg(2), Expr::Const(30))),
+        assign(10, 32, raw_bin(BinOp::Add, x(), reg(3))),
+        assign(6, 32, raw_bin(BinOp::Sar, reg(10), Expr::Const(2))),
+        assign(5, 32, raw_bin(BinOp::Sub, Expr::Const(0), reg(6))),
+    ];
+    type Reference = fn(i32) -> i32;
+    let rows: [(&str, Vec<Stmt>, u16, Reference); 3] = [
+        ("x / -3", by_minus_three, 5, |x| x / -3),
+        ("x % -3", remainder_by_minus_three, 11, |x| x % -3),
+        ("x / -4", by_minus_four, 5, |x| x / -4),
+    ];
+    let mut proofs = Proofs::available().then(Proofs::default);
+    for (name, mut statements, result, reference) in rows {
+        statements.push(Stmt::Ret {
+            value: Expr::reg(result, 32),
+            at: None,
+        });
+        let before = FunctionIr::single_block(Isa::X86_64, statements);
+        let mut after = before.clone();
+        recover_divisions(&mut after);
+        for dividend in [
+            0,
+            1,
+            2,
+            3,
+            -1,
+            -2,
+            -3,
+            -4,
+            7,
+            -7,
+            i32::MAX,
+            i32::MIN,
+            i32::MIN + 1,
+        ] {
+            let run = |ir: &FunctionIr| {
+                vlk_eval::eval::run(
+                    ir,
+                    &vlk_eval::eval::Setup {
+                        seed: 0,
+                        convention: vlk_eval::eval::Convention {
+                            arguments: &[],
+                            clobbered: &[],
+                        },
+                        registers: &[(0, u64::from(dividend as u32))],
+                        memory: &[],
+                        step_limit: 64,
+                    },
+                )
+            };
+            let expected = u64::from(reference(dividend) as u32);
+            assert!(
+                matches!(run(&before), vlk_eval::eval::Outcome::Return { value, .. } if value == expected),
+                "{name}: the chain itself, at {dividend}"
+            );
+            assert_eq!(
+                run(&after),
+                run(&before),
+                "{name} at {dividend}: {}",
+                after.render()
+            );
+        }
+        if let Some(proofs) = &mut proofs {
+            proofs.function(format!("negative divisor/{name}"), &before, &after);
+        }
+    }
+    if let Some(proofs) = proofs {
+        proofs.check();
+    }
+}
