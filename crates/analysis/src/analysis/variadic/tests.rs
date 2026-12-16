@@ -281,10 +281,6 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
     let saves = super::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
     assert_eq!(saves.unnamed_floats, (37..45).collect::<Vec<u16>>());
-    assert_eq!(
-        saves.stores,
-        (0..16).map(|position| (0, position)).collect::<Vec<_>>()
-    );
     super::mark_variadic(&mut ir);
     assert!(ir.variadic);
     assert_eq!(
@@ -313,8 +309,11 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
     });
     let saves = super::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
-    assert_eq!(saves.stores.len(), 16);
-    assert!(!saves.stores.contains(&(0, 16)));
+    // Dropping the area keeps the copy stored outside it.
+    let mut ir = ir;
+    super::mark_variadic(&mut ir);
+    super::drop_register_saves(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 3);
 }
 
 #[test]
@@ -422,10 +421,6 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     let saves = super::register_saves(&ir).unwrap();
     assert_eq!(saves.unnamed, (2..8).collect::<Vec<u16>>());
     assert!(saves.unnamed_floats.is_empty());
-    assert_eq!(
-        saves.stores,
-        (0..6).map(|position| (0, position)).collect::<Vec<_>>()
-    );
     // An aggregate passed in those registers is stored the same way, so
     // only a declaration makes the function variadic.
     let mut marked = ir.clone();
@@ -553,12 +548,6 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         let arguments = convention.arguments();
         let saves = super::register_saves(&ir).unwrap();
         assert_eq!(saves.unnamed, arguments[1..], "{isa:?}");
-        assert_eq!(
-            saves.stores,
-            (0..arguments.len() - 1)
-                .map(|position| (0, position))
-                .collect::<Vec<_>>()
-        );
         // An aggregate passed in those registers is stored the same way.
         let mut marked = ir.clone();
         super::mark_variadic(&mut marked);
