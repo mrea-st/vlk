@@ -1601,6 +1601,68 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
 }
 
 #[test]
+fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
+    // x0 = f(); on return it is returned, and the pad f unwinds to returns x0 as the
+    // unwinder leaves it, not f's result.
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x2000),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs64,
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: vec![vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: 0,
+                width: 64,
+            },
+        }],
+        clobbers: None,
+        via: None,
+        at: Some(0x4),
+    };
+    let returned = |at: u64| Stmt::Ret {
+        value: Expr::reg(0, 64),
+        at: Some(at),
+    };
+    let mut ir = with_blocks(
+        FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                call,
+                Stmt::Br {
+                    target: Some(0x20),
+                    at: Some(0x8),
+                },
+            ],
+        ),
+        vec![(0x10, vec![returned(0x10)]), (0x20, vec![returned(0x20)])],
+    );
+    ir.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
+    super::split::split_variables(&mut ir, &[0]);
+    assert!(
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .all(|stmt| matches!(stmt, Stmt::Br { .. })
+                || matches!(
+                    stmt,
+                    Stmt::Ret {
+                        value: Expr::Reg { index: 0, .. },
+                        ..
+                    }
+                )
+                || stmt
+                    .call_outputs()
+                    .iter()
+                    .all(|output| output.dest.index == 0)),
+        "{:#?}",
+        ir.blocks
+    );
+}
+
+#[test]
 fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
     // rax = [0x4000]; call rax; ret: the vector count `SysV` reads in al is the
     // address, so splitting the address into a variable leaves al scratch.

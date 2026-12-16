@@ -503,6 +503,62 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
             kept.insert(root);
         }
     }
+    // Unwinding leaves a block at a call, with what the call changed in its registers, and
+    // enters a landing pad there: a register the pad reads that the block changes from its
+    // first call on keeps the value the block leaves in it, and the one the pad takes. The
+    // printed code does not unwind into the middle of a block, so its names are left free.
+    if matches!(scope, UpdateScope::Locals) && !ir.landing_pads.is_empty() {
+        let edges = vlk_ir::ir::cfg::all_edges(&ir.blocks, &ir.landing_pads);
+        let live = vlk_ir::ir::cfg::live_in(ir);
+        for (block, edges) in edges.iter().enumerate() {
+            if edges.exceptional.is_empty() {
+                continue;
+            }
+            let stmts = &ssa.ir.blocks[block].stmts;
+            let Some(first) = stmts
+                .iter()
+                .position(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }))
+            else {
+                continue;
+            };
+            let defined: Vec<Vec<u16>> = (0..stmts.len())
+                .map(|position| defined_at(&ssa, block, position))
+                .collect();
+            let late: FxHashSet<u16> = defined[first..]
+                .iter()
+                .flatten()
+                .map(|value| ssa.register_of(*value))
+                .chain(stmts[first..].iter().flat_map(Stmt::call_clobbers))
+                .collect();
+            for register in late.into_iter().filter(|register| {
+                edges
+                    .exceptional
+                    .iter()
+                    .any(|pad| live[*pad].contains(register))
+            }) {
+                let mut values: Vec<u16> = defined
+                    .iter()
+                    .flatten()
+                    .rev()
+                    .copied()
+                    .find(|value| ssa.register_of(*value) == register)
+                    .or_else(|| value_on_entry(&ssa, block, register))
+                    .into_iter()
+                    .collect();
+                for pad in &edges.exceptional {
+                    values.extend(
+                        ssa.phis[*pad]
+                            .iter()
+                            .map(|phi| phi.value)
+                            .filter(|value| ssa.register_of(*value) == register),
+                    );
+                }
+                for value in values {
+                    kept.insert(class[usize::from(value - VALUE_BASE)]);
+                }
+            }
+        }
+    }
     // Code no path reaches keeps its registers.
     let dominators = &ssa.dominators;
     for (block, contents) in ssa.ir.blocks.iter().enumerate() {
@@ -640,6 +696,49 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
     }
     *ir = lowered;
     ir.variable_registers.extend(origins);
+}
+
+/// The values the statement at `position` of `block` defines.
+fn defined_at(ssa: &Ssa, block: usize, position: usize) -> Vec<u16> {
+    let mut stmt = ssa.ir.blocks[block].stmts[position].clone();
+    vlk_ir::ir::visit::statement_destinations_mut(&mut stmt)
+        .into_iter()
+        .map(|dest| dest.index)
+        .filter(|index| Ssa::is_value(*index))
+        .chain(
+            ssa.implicit_writes
+                .get(&(block, position))
+                .into_iter()
+                .flatten()
+                .map(|(_, value)| *value),
+        )
+        .collect()
+}
+
+/// The value `register` holds when `block` starts: its φ there, or the value it holds
+/// when the block's immediate dominator ends; none for one the function enters with
+/// unread.
+fn value_on_entry(ssa: &Ssa, mut block: usize, register: u16) -> Option<u16> {
+    loop {
+        if let Some(phi) = ssa.phis[block]
+            .iter()
+            .find(|phi| ssa.register_of(phi.value) == register)
+        {
+            return Some(phi.value);
+        }
+        let Some(dominator) = ssa.dominators.idom[block] else {
+            return ssa.entry.get(&register).copied();
+        };
+        for position in (0..ssa.ir.blocks[dominator].stmts.len()).rev() {
+            if let Some(value) = defined_at(ssa, dominator, position)
+                .into_iter()
+                .find(|value| ssa.register_of(*value) == register)
+            {
+                return Some(value);
+            }
+        }
+        block = dominator;
+    }
 }
 
 /// The one variable of `held` that every call the entry reaches finds in

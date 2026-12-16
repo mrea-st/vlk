@@ -473,30 +473,33 @@ L_9ac:;
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_many @ 0x9c0 */
 int32_t catch_many(void) {
-    void *v1;
-    uint32_t *v3;
-    uint32_t v5;
+    uint64_t v6;
+    uint32_t *v2;
+    uint32_t v4;
 
-    return (uintptr_t)((void *)(imported_value()));
+    return imported_value();
 L_9d0:
-    return (uintptr_t)v1;
+    return v6;
 /* landing pad: an exception thrown by a call at 0x9cc-0x9d0 arrives here */
 L_9dc:;
-    int32_t v2 = vlk_exception_selector();
-    if (v2 != 3) {
-        v3 = __cxa_begin_catch(v1);
-        if (v2 != 2) {
+    int32_t v1 = vlk_exception_selector();
+    if (v1 != 3) {
+        v2 = __cxa_begin_catch((void *)v6);
+        if (v1 != 2) {
+            uint32_t v3 = 0xffffffff;
             __cxa_end_catch();
-            return -1;
+            v6 = v3;
+            return v6;
         }
-        v5 = 2;
+        v4 = 2;
     } else {
-        v3 = __cxa_begin_catch(v1);
-        v5 = 1;
+        v2 = __cxa_begin_catch((void *)v6);
+        v4 = 1;
     }
-    int32_t v7 = *v3 + v5;
+    uint32_t v5 = *v2 + v4;
     __cxa_end_catch();
-    return v7;
+    v6 = v5;
+    return v6;
 }
 
 == 0xa20 _catch_nested
