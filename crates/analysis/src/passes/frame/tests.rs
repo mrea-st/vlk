@@ -277,6 +277,25 @@ fn a_frame_pointer_save_goes_unless_the_body_reads_it_back() {
 }
 
 #[test]
+fn only_one_frame_pointer_setup_goes_with_its_save() {
+    // `other` sets rbp up from rsp a second time before its restore.
+    let mut again = vec![assign(RBP, Expr::reg(RSP, 64))];
+    again.extend(restore());
+    let mut ir = frame_pointer_function(again);
+    elide_callee_saves(&mut ir);
+    let setups = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| {
+            matches!(stmt, Stmt::Assign { dest, value: Expr::Reg { index, .. }, .. }
+                if dest.index == RBP && *index == RSP)
+        })
+        .count();
+    assert_eq!(setups, 2, "{}", ir.render());
+}
+
+#[test]
 fn keeps_a_spill_a_later_path_clobbers() {
     // *slot = rax; loop: rax = *slot; if (rdi == 0) return; call; goto loop;
     let mut ir = FunctionIr::single_block(

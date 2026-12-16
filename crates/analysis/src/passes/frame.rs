@@ -1,7 +1,8 @@
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
 
-use vlk_ir::ir::visit::statement_registers;
+use vlk_ir::ir::def_use::{Definitions, Reads};
+use vlk_ir::ir::visit::{statement_reads, statement_registers};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 
 /// Removes stores to frame slots that nothing reads. Does nothing when any
@@ -348,6 +349,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
     let mut drop: rustc_hash::FxHashSet<(usize, usize)> = rustc_hash::FxHashSet::default();
     let mut saved: Vec<i64> = Vec::new();
     let read_through_copy = std::cell::OnceCell::new();
+    let index = std::cell::OnceCell::new();
     for list in by_slot.values() {
         let [save, restores @ ..] = list.as_slice() else {
             continue;
@@ -370,28 +372,28 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
             .iter()
             .map(|index| (accesses[*index].block, accesses[*index].position))
             .collect();
-        let mut register_used_elsewhere = false;
-        let mut frame_setup: Option<(usize, usize)> = None;
-        'scan: for (block_index, block) in ir.blocks.iter().enumerate() {
-            for (position, stmt) in block.stmts.iter().enumerate() {
-                if round_trip.contains(&(block_index, position)) {
-                    continue;
-                }
-                let (writes, reads) = statement_registers(stmt);
-                if reads.contains(&first.register) {
-                    register_used_elsewhere = true;
-                    break 'scan;
-                }
-                if writes.contains(&first.register) {
-                    if frame_setup.is_none() && is_frame_setup(stmt, sp) {
-                        frame_setup = Some((block_index, position));
-                        continue;
-                    }
-                    register_used_elsewhere = true;
-                    break 'scan;
-                }
+        let (reads, definitions) =
+            index.get_or_init(|| (Reads::new(&ir.blocks), Definitions::new(&ir.blocks)));
+        let round_trip_reads = round_trip
+            .iter()
+            .filter(|(block, position)| {
+                statement_reads(&ir.blocks[*block].stmts[*position]).contains(&first.register)
+            })
+            .count();
+        let read_elsewhere = reads.count(first.register) > round_trip_reads;
+        let writes: Vec<(usize, usize)> = definitions
+            .of(first.register)
+            .iter()
+            .copied()
+            .filter(|point| !round_trip.contains(point))
+            .collect();
+        let (register_used_elsewhere, frame_setup) = match writes.as_slice() {
+            [] => (read_elsewhere, None),
+            [(block, position)] if is_frame_setup(&ir.blocks[*block].stmts[*position], sp) => {
+                (read_elsewhere, Some((*block, *position)))
             }
-        }
+            _ => (true, None),
+        };
         if register_used_elsewhere {
             // A callee-saved register the body uses is preserved for the caller only when
             // the entry saves it and each return restores it, unless the body reads the
