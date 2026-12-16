@@ -214,8 +214,9 @@ a time, the application is checked as a whole:
   rewritten side must be defined there too. Two paired calls may leave their outputs in different
   registers, each side writing its own; and one may name its arguments where the other reads the
   convention's argument registers, when they all travel in registers one each: each named argument
-  is compared with the register the other call reads it from, and every other register either call
-  reads is compared as it is.
+  is compared with the register the other call reads it from, and every other register the
+  original's call reads is compared as it is. Both sides make one call: a pass may name a register
+  anew, as the one a call goes through, without changing what the callee reads.
 - A call in a code range a landing pad covers may throw there instead of returning, on both sides
   alike. The landing pad then starts with no output of the call written, every register the call
   changes, the exception and its selector holding the same unknown values on both sides, the
@@ -240,10 +241,10 @@ a time, the application is checked as a whole:
   sides have, entering the function alike. A store to a slot assigns its register and a load
   reads it, so stores one side alone makes are its own, as assignments are. A callee whose
   arguments are not known reads every slot, which must agree on both sides, and writes them all,
-  alike; any other callee writes the slots below its stack pointer plus the bytes the convention
-  lets it, alike where both sides have the stack pointer at one place and each side's anew
-  otherwise. A function with landing pads, or a call that may write any memory,
-  keeps one memory.
+  alike; any other callee writes the slots below the original's stack pointer plus the bytes the
+  convention lets it, alike on both sides: both make one call, and a pass describes the frame
+  anew, as settling it does, without moving where the callee runs. A function with landing pads,
+  or a call that may write any memory, keeps one memory.
 - A load reads its bytes through the changes of memory before it in its block, newest first,
   rather than from the array all of them leave
   ([`Side::held`](../crates/smt/src/smt/validate/product/side.rs)). A store at the same term as
@@ -381,10 +382,11 @@ The whole-function check assumes the following:
   no result address reads none in AArch64's x8. A call whose floating-point arguments are not named
   does not read vector data the function computes into one of their registers. A register a call
   reads besides its arguments, AArch64's x8 or SysV's al, does not hold a value the function also
-  computes with. The check finds these registers itself, from the convention tables and the call's
-  block alone: the assignment that last writes the register before the call computes lanes of
-  vector data, or the block computes with what it assigned before the call; a register the block
-  does not assign before the call is compared.
+  computes with, goes through to the callee or names as an argument, as the result address passed
+  last to a callee that takes one. The check finds these registers itself, from the convention
+  tables and the call's block alone: the assignment that last writes the register before the call
+  computes lanes of vector data, or the block, the call included, computes with what it assigned
+  before the call; a register the block does not assign before the call is compared.
 - On a 32-bit architecture, the general registers enter the function with 32-bit values, and the
   stack pointer starts at least 2^20 bytes, more than any frame, from address zero and from the
   top of the address space. A parameter passed in two registers is one variable holding both, the

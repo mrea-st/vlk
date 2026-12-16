@@ -5862,6 +5862,149 @@ fn stores_one_side_adds_or_removes_in_its_private_frame_are_its_own() {
 }
 
 #[test]
+fn a_result_address_register_the_call_names_or_goes_through_is_no_unnamed_read() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // x8 renamed to x9, as splitting variables does, where the call goes through it or
+    // names it as the result address it passes last.
+    let calling = |register: u16, through: bool| {
+        let mut call = call_of(
+            Convention::Aapcs64,
+            Some(if through {
+                vec![r(0)]
+            } else {
+                vec![r(0), r(register)]
+            }),
+        );
+        if let Stmt::Call {
+            through: by,
+            target,
+            ..
+        } = &mut call
+            && through
+        {
+            *by = Some(r(register));
+            *target = None;
+        }
+        call
+    };
+    let checked = |value: Expr, through: bool| {
+        let before = vec![block(
+            0,
+            vec![assign(8, value.clone()), calling(8, through), ret(r(0))],
+        )];
+        let after = vec![block(
+            0,
+            vec![assign(9, value), calling(9, through), ret(r(0))],
+        )];
+        check(
+            &Application {
+                scratch_reads: scratch_reads(&before),
+                ..application(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked(Expr::Const(0x3000), true), Verdict::Proved);
+    assert_eq!(checked(plus(4, 8), false), Verdict::Proved);
+    // A value in x8 the call neither names nor goes through is what the callee reads.
+    let before = vec![block(
+        0,
+        vec![assign(8, Expr::Const(5)), calling(0, false), ret(r(0))],
+    )];
+    let after = vec![block(
+        0,
+        vec![assign(9, Expr::Const(5)), calling(0, false), ret(r(0))],
+    )];
+    let verdict = check(
+        &Application {
+            scratch_reads: scratch_reads(&before),
+            ..application(before, after)
+        },
+        50_000_000,
+        1_000_000_000,
+    );
+    assert!(not_proved(&verdict), "{verdict:?}");
+}
+
+#[test]
+fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |before: Vec<Block>, after: Vec<Block>| {
+        let frames = Frames {
+            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+        };
+        check(
+            &Application {
+                private_frame: private_frame(&before, &[], 4),
+                frames: Some(frames),
+                ..followed(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let entered = || assign(4, plus(4, -32));
+    // The original moves its stack pointer below a slot it reads back across a call, and
+    // stores to another it never reads; the rewritten side addresses the slot from the
+    // entry stack pointer, moves it no more and drops the dead store.
+    let moved = |stored: i64| {
+        vec![block(
+            0,
+            vec![
+                entered(),
+                store(plus(4, stored), r(3)),
+                store(plus(4, 16), r(2)),
+                call(),
+                ret(load_of(plus(4, 8), 8)),
+            ],
+        )]
+    };
+    let settled = |stored: i64| {
+        vec![block(
+            0,
+            vec![
+                store(plus(4, stored), r(3)),
+                call(),
+                ret(load_of(plus(4, -24), 8)),
+            ],
+        )]
+    };
+    assert_eq!(checked(moved(8), settled(-24)), Verdict::Proved);
+    // The frame bases place the stack pointer at the call where the stack offsets the
+    // memory both sides share takes are not followed, as with exclusive accesses.
+    let promoted = vec![block(0, vec![call(), ret(r(3))])];
+    let unfollowed = Application {
+        private_frame: private_frame(&moved(8), &[], 4),
+        ..followed(moved(8), promoted)
+    };
+    assert_eq!(
+        check(&unfollowed, 50_000_000, 1_000_000_000),
+        Verdict::Proved
+    );
+    // A settled slot other than the one read back.
+    assert!(not_proved(&checked(moved(8), settled(-16))));
+    // A slot below the original's stack pointer is the callee's, wherever the rewritten
+    // side has its own.
+    let below = vec![block(
+        0,
+        vec![
+            entered(),
+            store(plus(4, -8), r(3)),
+            call(),
+            ret(load_of(plus(4, -8), 8)),
+        ],
+    )];
+    let kept = vec![block(0, vec![store(plus(4, -40), r(3)), call(), ret(r(3))])];
+    assert!(not_proved(&checked(below, kept)));
+}
+
+#[test]
 fn the_private_frame_is_slots_where_every_access_is_one_whole() {
     let separated = |stmts: Vec<Stmt>, after: Vec<Stmt>| {
         let (before, after) = (vec![block(0, stmts)], vec![block(0, after)]);

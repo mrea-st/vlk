@@ -156,6 +156,16 @@ fn scratch_a_call_passes_by_is_found_from_the_convention() {
     // A vector count the block assigns and uses for nothing else is read.
     let counted = one(vec![assign(0, Expr::Const(1)), call(None), ret()]);
     assert!(scratch_reads(&counted).is_empty());
+    // AArch64's x8 the call names as an argument, as the result address passed last.
+    let mut named = call(Some(vec![r(0), r(8)]));
+    if let Stmt::Call { convention, .. } = &mut named {
+        *convention = Convention::Aapcs64;
+    }
+    let blocks = one(vec![assign(8, frame(8)), named, ret()]);
+    assert_eq!(
+        scratch_reads(&blocks).get(&(0x10, 1)),
+        Some(&BTreeSet::from([8]))
+    );
     // Lanes in a float argument register are no float argument.
     let lanes = Expr::apply(Operation::Lanes(LaneOp::Add, 32), vec![r(18), r(20)]);
     let blocks = one(vec![assign(18, lanes), call(Some(Vec::new())), ret()]);

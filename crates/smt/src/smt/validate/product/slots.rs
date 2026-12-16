@@ -31,11 +31,14 @@ pub struct Slot {
 
 /// The slots, and what each call of each side may write of the caller's stack, by block
 /// and position, as [`call_reach`] finds it from the call as the pass left it: a slot the
-/// call reads as an argument is no load once it is a register.
+/// call reads as an argument is no load once it is a register. With them, how far past
+/// its entry value the original has its stack pointer at each call, where the frame bases
+/// hold it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Separated {
     pub slots: Vec<Slot>,
     pub reaches: [BTreeMap<(usize, usize), CallReach>; 2],
+    pub calls_at: BTreeMap<(usize, usize), i64>,
 }
 
 /// Where an access goes.
@@ -123,7 +126,8 @@ pub fn separated(application: &Application) -> Option<Application> {
     let mut found = BTreeSet::new();
     let mut highest = 0;
     let mut reaches = [BTreeMap::new(), BTreeMap::new()];
-    for ((blocks, entries), reaches) in sides.into_iter().zip(&mut reaches) {
+    let mut calls_at = BTreeMap::new();
+    for (side, ((blocks, entries), reaches)) in sides.into_iter().zip(&mut reaches).enumerate() {
         for (index, (block, entry)) in blocks.iter().zip(entries).enumerate() {
             let mut state = entry.clone();
             for (position, stmt) in block.stmts.iter().enumerate() {
@@ -136,6 +140,11 @@ pub fn separated(application: &Application) -> Option<Application> {
                     let reach =
                         call_reach(stmt, application.convention, |addr| sp_offset(addr, sp))?;
                     reaches.insert((index, position), reach);
+                    if side == 0
+                        && let Some(&at) = state.bases.get(&sp)
+                    {
+                        calls_at.insert((index, position), at);
+                    }
                 }
                 let mut read = BTreeSet::new();
                 for expr in expressions(stmt) {
@@ -226,14 +235,17 @@ pub fn separated(application: &Application) -> Option<Application> {
     Some(Application {
         before: rewrite(&application.before, old),
         after: rewrite(&application.after, new),
-        separated: Some(Separated { slots, reaches }),
+        separated: Some(Separated {
+            slots,
+            reaches,
+            calls_at,
+        }),
         ..application.clone()
     })
 }
 
-/// The slots a call may write on one side, from that side's stack pointer `at` past its
-/// value on entry, where known: those below it plus the bytes `call_reach` gives, or every
-/// slot.
+/// The slots a call may write, from the stack pointer `at` past its value on entry, where
+/// known: those below it plus the bytes `call_reach` gives, or every slot.
 pub fn written(slots: &[Slot], reach: CallReach, at: Option<i64>) -> Vec<&Slot> {
     slots
         .iter()

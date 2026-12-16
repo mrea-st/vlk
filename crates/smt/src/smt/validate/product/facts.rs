@@ -227,9 +227,10 @@ fn vector_data(expr: &Expr) -> bool {
 /// register of a call whose floating-point arguments are not named, holding vector data
 /// the block computes into it; and a register the convention lets a call read besides
 /// its arguments (`AArch64`'s indirect result, `SysV`'s vector count), holding a value
-/// the block computes with before the call. Each is found from the assignment in the
-/// call's block that last writes the register before it; a register the block does not
-/// assign before the call is taken to be read.
+/// the block computes with before the call or the call goes through or names as an
+/// argument. Each is found from the assignment in the call's block that last writes the
+/// register before it; a register the block does not assign before the call is taken to
+/// be read.
 #[must_use]
 pub fn scratch_reads(blocks: &[Block]) -> BTreeMap<(u64, usize), BTreeSet<u16>> {
     let mut scratch: BTreeMap<(u64, usize), BTreeSet<u16>> = BTreeMap::new();
@@ -263,8 +264,7 @@ pub fn scratch_reads(blocks: &[Block]) -> BTreeMap<(u64, usize), BTreeSet<u16>> 
                 let Stmt::Assign { value, .. } = &earlier[at] else {
                     continue;
                 };
-                let between = &earlier[at + 1..];
-                let computed_with = between.iter().any(|stmt| {
+                let computed_with = block.stmts[at + 1..=position].iter().any(|stmt| {
                     stmt.operands()
                         .into_iter()
                         .any(|operand| reads(operand, register))

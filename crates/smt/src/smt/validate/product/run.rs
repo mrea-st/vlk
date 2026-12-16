@@ -636,8 +636,10 @@ pub(super) fn run(
                     before.assume(&mut script, &a.defined);
                     after.assume(&mut script, &b.defined);
                 }
+                // Both sides make one call, and the callee reads what the original says
+                // it reads: a pass may name a register anew, as one the call goes through,
+                // without changing what the callee takes.
                 let mut read: BTreeSet<u16> = old_stmt.unnamed_call_reads().into_iter().collect();
-                read.extend(new_stmt.unnamed_call_reads());
                 // An argument one side names is compared with the register the other
                 // side's call reads it from, above.
                 read.retain(|register| !paired.contains(register));
@@ -795,35 +797,19 @@ pub(super) fn run(
                             }
                         }
                     }
-                    let at = application.frames.as_ref().map_or([None, None], |frames| {
-                        [frames.before[index][at_old], frames.after[index][at_new]]
-                    });
-                    // A callee given the same stack pointer on both sides writes the same
-                    // bytes alike.
-                    let paired = reaches == [CallReach::Entry; 2]
-                        || (reaches[0] == reaches[1] && at[0].is_some() && at[0] == at[1]);
-                    let shared: BTreeMap<u16, String> = separated
-                        .slots
-                        .iter()
-                        .map(|slot| (slot.register, script.havoc(BITS)))
-                        .collect();
-                    for ((side, reach), at) in
-                        [&mut before, &mut after].into_iter().zip(reaches).zip(at)
-                    {
-                        for slot in super::slots::written(&separated.slots, reach, at) {
-                            let term = if paired {
-                                shared[&slot.register].clone()
-                            } else {
-                                script.havoc(BITS)
-                            };
-                            side.set(
-                                RegRef {
-                                    index: slot.register,
-                                    width: slot.width * 8,
-                                },
-                                &term,
-                            );
-                        }
+                    // Both sides make one call, from where the original has its stack
+                    // pointer: a pass describes the frame anew, as settling it does, but
+                    // does not move where the callee runs. The callee writes the same
+                    // slots alike on both sides.
+                    let at = separated.calls_at.get(&(index, at_old)).copied();
+                    for slot in super::slots::written(&separated.slots, reaches[0], at) {
+                        let term = script.havoc(BITS);
+                        let dest = RegRef {
+                            index: slot.register,
+                            width: slot.width * 8,
+                        };
+                        before.set(dest, &term);
+                        after.set(dest, &term);
                     }
                     for slot in &separated.slots {
                         if masked.contains(&slot.register) {
