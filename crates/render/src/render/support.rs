@@ -168,28 +168,25 @@ mod tests {
     }
 
     #[test]
-    fn library_types_come_from_a_header_that_declares_them() {
-        assert_eq!(
-            includes("int f(fd_set *set, sigset_t *mask, pthread_cond_t *c);"),
-            ["stdint.h", "sys/types.h", "sys/select.h"]
-        );
-        assert_eq!(includes("int f(DIR *directory);"), ["stdint.h", "dirent.h"]);
-        assert_eq!(includes("uint64_t f(size_t n);"), ["stdint.h", "stddef.h"]);
-    }
-
-    #[test]
-    fn a_type_an_included_header_declares_adds_no_header() {
-        let code = super::super::prelude::section("#include <signal.h>\n#include <wchar.h>\n");
-        let code = format!("{code}int f(sigset_t *mask, FILE *file, size_t n);\n");
-        assert_eq!(includes(&code), ["stdint.h"]);
-    }
-
-    #[test]
-    fn identifiers_that_are_not_library_types_add_no_header() {
-        assert_eq!(
-            includes("uint64_t f(uint64_t open, uint64_t stat) { return open + stat; }"),
-            ["stdint.h"]
-        );
+    fn included_headers_declare_the_library_types_the_code_uses() {
+        let preluded = super::super::prelude::section("#include <signal.h>\n#include <wchar.h>\n");
+        let declared_by_prelude =
+            format!("{preluded}int f(sigset_t *mask, FILE *file, size_t n);\n");
+        for (code, expected) in [
+            (
+                "int f(fd_set *set, sigset_t *mask, pthread_cond_t *c);",
+                &["stdint.h", "sys/types.h", "sys/select.h"][..],
+            ),
+            ("int f(DIR *directory);", &["stdint.h", "dirent.h"]),
+            ("uint64_t f(size_t n);", &["stdint.h", "stddef.h"]),
+            (&declared_by_prelude, &["stdint.h"]),
+            (
+                "uint64_t f(uint64_t open, uint64_t stat) { return open + stat; }",
+                &["stdint.h"],
+            ),
+        ] {
+            assert_eq!(includes(code), expected, "{code}");
+        }
     }
 
     fn importing(format: vlk_base::target::Format) -> super::super::Symbols {
