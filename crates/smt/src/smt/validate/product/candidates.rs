@@ -8,7 +8,9 @@ use vlk_ir::ir::{Block, Expr, Stmt};
 /// The statements of the two sides that come from the same instruction, in
 /// order, when the statements of an instruction both sides keep are as many
 /// on each: a rewrite that drops a copy leaves the rest paired with what they
-/// replace. Statements no instruction gave are left unpaired.
+/// replace. Where an instruction's statements differ in number, those that
+/// compute a value are paired, without the copies, if they are as many.
+/// Statements no instruction gave are left unpaired.
 fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt, &'a Stmt)>> {
     let groups = |stmts: &'a [Stmt]| -> Option<Vec<(u64, Vec<&'a Stmt>)>> {
         let mut groups: Vec<(u64, Vec<&'a Stmt>)> = Vec::new();
@@ -28,10 +30,30 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
     let mut rest = old.iter();
     for (at, members) in &new {
         let (_, originals) = rest.by_ref().find(|(original, _)| original == at)?;
+        if originals.len() == members.len() {
+            paired.extend(originals.iter().copied().zip(members.iter().copied()));
+            continue;
+        }
+        let computed = |stmts: &[&'a Stmt]| -> Vec<&'a Stmt> {
+            stmts
+                .iter()
+                .copied()
+                .filter(|stmt| {
+                    !matches!(
+                        stmt,
+                        Stmt::Assign {
+                            value: Expr::Reg { .. },
+                            ..
+                        }
+                    )
+                })
+                .collect()
+        };
+        let (originals, members) = (computed(originals), computed(members));
         if originals.len() != members.len() {
             return None;
         }
-        paired.extend(originals.iter().copied().zip(members.iter().copied()));
+        paired.extend(originals.into_iter().zip(members));
     }
     Some(paired)
 }

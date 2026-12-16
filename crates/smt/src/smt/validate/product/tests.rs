@@ -4903,6 +4903,38 @@ fn statements_no_instruction_gave_leave_the_others_paired_by_instruction() {
 }
 
 #[test]
+fn a_copy_an_instruction_loses_leaves_what_it_computes_paired() {
+    let at = |stmt: Stmt, address: u64| stmt.with_origin(Some(address));
+    // One instruction computes a value and copies another, and the rewrite
+    // drops the copy: the computed values still pair, and with them what
+    // they read on entry.
+    let before = vec![block(
+        0,
+        vec![
+            assign(9, raw_bin(BinOp::Xor, r(4), r(6))),
+            at(assign(10, raw_bin(BinOp::Sub, r(4), r(6))), 0x10),
+            at(assign(11, r(9)), 0x10),
+            ret(raw_bin(BinOp::Add, r(10), r(11))),
+        ],
+    )];
+    let after = vec![block(
+        0,
+        vec![
+            assign(9, raw_bin(BinOp::Xor, r(5), r(7))),
+            at(assign(20, raw_bin(BinOp::Sub, r(5), r(7))), 0x10),
+            ret(raw_bin(BinOp::Add, r(20), r(9))),
+        ],
+    )];
+    let found = candidates(&application(before, after));
+    for (old, new) in [(10, 20), (4, 5), (6, 7)] {
+        assert!(
+            found.contains(&(Expr::reg(old, 64), Expr::reg(new, 64))),
+            "r{old} with r{new}: {found:?}"
+        );
+    }
+}
+
+#[test]
 fn a_dropped_32_bit_copy_of_a_value_that_fits_keeps_the_loop_equal() {
     if !crate::smt::z3_available("product validation") {
         return;
