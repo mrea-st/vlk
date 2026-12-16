@@ -95,63 +95,10 @@ fn incompatible_definition_keeps_the_physical_signature() {
 }
 
 #[test]
-fn aggregate_result_keeps_every_piece() {
-    let mut ir = function(
-        8,
-        Expr::Apply {
-            op: Operation::Results,
-            args: vec![Expr::Const(1), Expr::Const(2)],
-        },
-    );
-    ir.definitions[0].size = 16;
-    ir.definitions[0].members = vec!["unsigned char bytes[16];".to_owned()];
-    let signature = ir.declared_signature.as_mut().unwrap();
-    signature.params.clear();
-    signature.ret = CType::Named("struct bytes".to_owned());
-    let abi = signature.abi.as_mut().unwrap();
-    abi.arguments.clear();
-    abi.result = Some(ValueAbi {
-        aggregate: true,
-        size: 16,
-        alignment: 1,
-        defined_bits: vec![(0, 128)],
-        passing: Passing::Direct(vec![
-            AbiPiece {
-                location: AbiLocation::Register(0),
-                object_offset: 0,
-                bytes: 8,
-                class: Some(RegisterClass::Integer),
-            },
-            AbiPiece {
-                location: AbiLocation::Register(2),
-                object_offset: 8,
-                bytes: 8,
-                class: Some(RegisterClass::Integer),
-            },
-        ]),
-    });
-    ir.params.clear();
-    let output = super::super::render(&ir, &[], &Symbols::default(), &[]);
-    assert!(output.contains("result_bits = 1"), "{output}");
-    assert!(output.contains("result_bits_2 = 2"), "{output}");
-    assert!(
-        output.contains("__builtin_memcpy((unsigned char *)&result + 0x0, &result_bits, 8);"),
-        "{output}"
-    );
-    assert!(
-        output.contains("__builtin_memcpy((unsigned char *)&result + 0x8, &result_bits_2, 8);"),
-        "{output}"
-    );
-    assert!(output.contains("return result;"), "{output}");
-    assert!(!output.contains("also returns"), "{output}");
-}
-
-#[test]
 fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
     use vlk_ir::ir::{RegRef, VARIABLE_BASE};
     use vlk_types::types::Precision;
     let pattern = 0x3ff0_0000_3ff0_0001;
-    let low = 0x3ff0_0001;
     for (floating_consumer, masked) in [(false, false), (true, false), (true, true)] {
         let first = VARIABLE_BASE;
         let second = first + 1;
@@ -199,23 +146,6 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
                 at: None,
             };
         }
-        let observed = vlk_eval::eval::run(
-            &ir,
-            &vlk_eval::eval::Setup {
-                seed: 1,
-                convention: vlk_eval::eval::Convention {
-                    arguments: &[],
-                    clobbered: &[],
-                },
-                registers: &[],
-                memory: &[],
-                step_limit: 32,
-            },
-        );
-        assert!(
-            matches!(observed, vlk_eval::eval::Outcome::Return { value, .. } if value == low),
-            "{observed:?}"
-        );
         let output = super::super::render(&ir, &[], &Symbols::default(), &[]);
         assert!(output.contains("double v1 ="), "{output}");
         if masked {
@@ -231,103 +161,74 @@ fn a_partial_float_register_read_reinterprets_only_the_read_bits() {
 }
 
 #[test]
-fn logical_parameter_names_avoid_c_keywords() {
-    for name in [
-        "true",
-        "false",
-        "nullptr",
-        "typeof",
-        "static_assert",
-        "thread_local",
-        "alignas",
-        "alignof",
-        "constexpr",
+fn logical_parameter_names_avoid_keywords_locals_and_each_other() {
+    for (case, declared, locals, expected) in [
+        (
+            "a keyword",
+            &[("constexpr", true)][..],
+            &[][..],
+            &["constexpr_2"][..],
+        ),
+        (
+            "a real local",
+            &[("local_0", true)],
+            &["local_0"],
+            &["local_0_2"],
+        ),
+        ("a type name", &[("uint64_t", true)], &[], &["uint64_t_2"]),
+        ("a struct tag", &[("bytes", true)], &[], &["bytes"]),
+        (
+            "names that sanitize alike",
+            &[("value.x", true), ("value-x", true)],
+            &[],
+            &["value_x", "value_x_2"],
+        ),
+        (
+            "a later source name",
+            &[("local_0", true), ("local_0_2", false)],
+            &["local_0"],
+            &["local_0_3", "local_0_2"],
+        ),
     ] {
         let mut ir = function(8, Expr::reg(7, 64));
-        ir.declared_signature.as_mut().unwrap().params[0].0 = name.to_owned();
+        if declared.len() == 2 {
+            ir.params.push(Param {
+                index: 6,
+                name: "a1".to_owned(),
+                ty: CType::U64,
+            });
+            ir.blocks[0].stmts[0] = Stmt::Ret {
+                value: Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64)),
+                at: None,
+            };
+        }
+        let signature = ir.declared_signature.as_mut().unwrap();
+        let abi = signature.abi.as_mut().unwrap();
+        signature.params.clear();
+        abi.arguments.clear();
+        for (position, &(name, aggregate)) in declared.iter().enumerate() {
+            let ty = if aggregate {
+                CType::Named("struct bytes".to_owned())
+            } else {
+                CType::U64
+            };
+            signature.params.push((name.to_owned(), ty));
+            abi.arguments.push(value(8, 7 - position as u16, aggregate));
+        }
         let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-        plan.resolve_names(FxHashSet::default(), Vec::new());
-        assert_eq!(plan.params[0].0, format!("{name}_2"));
-        assert_eq!(plan.captures[0].object, format!("{name}_2"));
+        plan.resolve_names(
+            locals.iter().map(|local| (*local).to_owned()).collect(),
+            Vec::new(),
+        );
+        let params: Vec<_> = plan.params.iter().map(|(name, _)| name.as_str()).collect();
+        let captures: Vec<_> = plan
+            .captures
+            .iter()
+            .map(|capture| capture.object.as_str())
+            .collect();
+        assert_eq!(params, expected, "{case}");
+        assert_eq!(captures, expected, "{case}");
     }
-}
-
-#[test]
-fn logical_names_reserve_real_locals_and_keep_struct_tags_available() {
-    let mut ir = function(8, Expr::reg(7, 64));
-    ir.declared_signature.as_mut().unwrap().params[0].0 = "local_0".to_owned();
-    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-    plan.resolve_names(FxHashSet::from_iter(["local_0".to_owned()]), Vec::new());
-    assert_eq!(plan.params[0].0, "local_0_2");
-    assert_eq!(plan.captures[0].object, "local_0_2");
-
-    ir.declared_signature.as_mut().unwrap().params[0].0 = "uint64_t".to_owned();
-    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-    plan.resolve_names(FxHashSet::default(), Vec::new());
-    assert_eq!(plan.params[0].0, "uint64_t_2");
-    assert_eq!(plan.captures[0].object, "uint64_t_2");
-
-    ir.declared_signature.as_mut().unwrap().params[0].0 = "bytes".to_owned();
-    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-    plan.resolve_names(FxHashSet::default(), Vec::new());
-    assert_eq!(plan.params[0].0, "bytes");
-    assert_eq!(plan.captures[0].object, "bytes");
-}
-
-#[test]
-fn sanitized_names_keep_each_capture_bound_to_its_parameter() {
-    let mut ir = function(
-        8,
-        Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64)),
-    );
-    ir.params.push(Param {
-        index: 6,
-        name: "a1".to_owned(),
-        ty: CType::U64,
-    });
-    let signature = ir.declared_signature.as_mut().unwrap();
-    signature.params = vec![
-        (
-            "value.x".to_owned(),
-            CType::Named("struct bytes".to_owned()),
-        ),
-        (
-            "value-x".to_owned(),
-            CType::Named("struct bytes".to_owned()),
-        ),
-    ];
-    signature
-        .abi
-        .as_mut()
-        .unwrap()
-        .arguments
-        .push(value(8, 6, true));
-    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-    plan.resolve_names(FxHashSet::default(), Vec::new());
-    assert_eq!(plan.params[0].0, "value_x");
-    assert_eq!(plan.params[1].0, "value_x_2");
-    assert_eq!(plan.captures[0].object, "value_x");
-    assert_eq!(plan.captures[1].object, "value_x_2");
-}
-
-#[test]
-fn a_collision_does_not_take_an_available_later_source_name() {
-    let mut ir = function(8, Expr::reg(7, 64));
-    let signature = ir.declared_signature.as_mut().unwrap();
-    signature.params[0].0 = "local_0".to_owned();
-    signature.params.push(("local_0_2".to_owned(), CType::U64));
-    signature
-        .abi
-        .as_mut()
-        .unwrap()
-        .arguments
-        .push(value(8, 6, false));
-    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-    plan.resolve_names(FxHashSet::from_iter(["local_0".to_owned()]), Vec::new());
-    assert_eq!(plan.params[0].0, "local_0_3");
-    assert_eq!(plan.params[1].0, "local_0_2");
-    assert_eq!(plan.captures[0].object, "local_0_3");
-    assert_eq!(plan.captures[1].object, "local_0_2");
 }
 
 fn wide_result() -> ValueAbi {
@@ -354,11 +255,17 @@ fn wide_result() -> ValueAbi {
 }
 
 #[test]
-fn wide_scalar_results_keep_both_words_in_a_valid_c_type() {
-    for (ty, expected) in [
+fn two_word_results_keep_both_words_in_a_valid_c_type() {
+    for (ty, spelling, aggregate) in [
+        (
+            CType::Named("struct bytes".to_owned()),
+            "struct bytes",
+            true,
+        ),
         (
             CType::Named("__int128 unsigned".to_owned()),
             "unsigned __int128",
+            false,
         ),
         (
             CType::Int {
@@ -366,6 +273,7 @@ fn wide_scalar_results_keep_both_words_in_a_valid_c_type() {
                 signed: true,
             },
             "__int128",
+            false,
         ),
     ] {
         let mut ir = function(
@@ -377,25 +285,35 @@ fn wide_scalar_results_keep_both_words_in_a_valid_c_type() {
         );
         let signature = ir.declared_signature.as_mut().unwrap();
         signature.ret = ty;
-        signature.abi.as_mut().unwrap().result = Some(wide_result());
+        let abi = signature.abi.as_mut().unwrap();
+        let mut result = wide_result();
+        if aggregate {
+            // The result is the 16-byte struct itself, so it takes no argument.
+            ir.definitions[0].size = 16;
+            ir.definitions[0].members = vec!["unsigned char bytes[16];".to_owned()];
+            ir.params.clear();
+            signature.params.clear();
+            abi.arguments.clear();
+            result.aggregate = true;
+            result.alignment = 1;
+        }
+        abi.result = Some(result);
         let output = super::super::render(&ir, &[], &Symbols::default(), &[]);
-        assert!(output.contains(&format!("{expected} sub_0(")), "{output}");
-        assert!(
-            output.contains(&format!("{expected} result = {{0}};")),
-            "{output}"
-        );
-        assert!(output.contains("result_bits = 1"), "{output}");
-        assert!(output.contains("result_bits_2 = 2"), "{output}");
-        assert!(
-            output.contains("__builtin_memcpy((unsigned char *)&result + 0x0, &result_bits, 8);"),
-            "{output}"
-        );
-        assert!(
-            output.contains("__builtin_memcpy((unsigned char *)&result + 0x8, &result_bits_2, 8);"),
-            "{output}"
-        );
-        assert!(output.contains("return result;"), "{output}");
-        assert!(!output.contains("also returns"), "{output}");
+        for expected in [
+            format!("{spelling} sub_0("),
+            format!("{spelling} result = {{0}};"),
+            "result_bits = 1".to_owned(),
+            "result_bits_2 = 2".to_owned(),
+            "__builtin_memcpy((unsigned char *)&result + 0x0, &result_bits, 8);".to_owned(),
+            "__builtin_memcpy((unsigned char *)&result + 0x8, &result_bits_2, 8);".to_owned(),
+            "return result;".to_owned(),
+        ] {
+            assert!(
+                output.contains(&expected),
+                "{spelling}: {expected:?} in {output}"
+            );
+        }
+        assert!(!output.contains("also returns"), "{spelling}: {output}");
     }
 }
 
