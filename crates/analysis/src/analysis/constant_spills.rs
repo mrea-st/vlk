@@ -290,6 +290,94 @@ fn closed_control_flow(blocks: &[Block]) -> bool {
 mod tests {
     use super::*;
 
+    /// A caller that keeps 5 at a slot of its frame, passes the slot's
+    /// address to the function at 0x100 and returns the slot.
+    #[test]
+    fn a_frame_constant_is_kept_only_across_callees_that_write_their_own_frame() {
+        use vlk_base::target::Isa;
+        let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+        let slot = || Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8));
+        let rows: [(&str, &[u8], bool); 3] = [
+            ("mov eax, 1; ret", &[0xb8, 1, 0, 0, 0, 0xc3], true),
+            ("push rbx; pop rbx; ret", &[0x53, 0x5b, 0xc3], true),
+            (
+                "mov qword [rdi], 0; ret",
+                &[0x48, 0xc7, 7, 0, 0, 0, 0, 0xc3],
+                false,
+            ),
+        ];
+        for (name, callee, forwarded) in rows {
+            let mut image =
+                vlk_loader::loader::Image::from_code(Isa::X86_64, 0x100, callee.to_vec());
+            image.functions.insert(
+                0x100,
+                vlk_loader::loader::Function {
+                    addr: 0x100,
+                    size: Some(callee.len() as u64),
+                    size_estimated: false,
+                    name: None,
+                    aliases: Vec::new(),
+                    sources: Vec::new(),
+                    library: None,
+                },
+            );
+            let program = Program::new(image);
+            let mut ir = FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    Stmt::Assign {
+                        dest: vlk_ir::ir::RegRef {
+                            index: sp,
+                            width: 64,
+                        },
+                        value: Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::Const(16)),
+                        at: None,
+                    },
+                    Stmt::Store {
+                        addr: slot(),
+                        value: Expr::Const(5),
+                        width: 8,
+                        at: None,
+                    },
+                    Stmt::Call {
+                        kind: vlk_types::types::CallKind::Invoke,
+                        target: Some(0x100),
+                        through: None,
+                        convention: vlk_types::types::Convention::SysV,
+                        args: Some(vec![slot()]),
+                        floats_named: false,
+                        outputs: Vec::new(),
+                        clobbers: None,
+                        via: None,
+                        at: None,
+                    },
+                    Stmt::Ret {
+                        value: Expr::Load {
+                            addr: Box::new(slot()),
+                            width: 8,
+                            signed: false,
+                        },
+                        at: None,
+                    },
+                ],
+            );
+            forward(&mut ir, &program);
+            let returned = ir
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .find_map(|stmt| match stmt {
+                    Stmt::Ret { value, .. } => Some(value),
+                    _ => None,
+                });
+            assert_eq!(
+                returned == Some(&Expr::Const(5)),
+                forwarded,
+                "{name}: {returned:?}"
+            );
+        }
+    }
+
     #[test]
     fn constant_loads_keep_signed_operation_and_selection_widths() {
         use vlk_ir::ir::Cond;

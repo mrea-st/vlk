@@ -1071,4 +1071,58 @@ mod tests {
         let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
         assert_eq!(types[&value].to_string(), "float");
     }
+
+    #[test]
+    fn a_field_stored_pointers_of_one_type_takes_that_type() {
+        // Stores of v1 and v2 to a0->f_0, an 8-byte field of a structure.
+        let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+        let int = || CType::pointer_to(CType::I32);
+        type Row = (&'static str, Vec<(u16, CType)>, CType);
+        let rows: [Row; 5] = [
+            ("one pointer type", vec![(v1, int())], int()),
+            ("the same type twice", vec![(v1, int()), (v2, int())], int()),
+            (
+                "a pointer to anything beside a pointer to int",
+                vec![(v1, CType::pointer_to(CType::Void)), (v2, int())],
+                int(),
+            ),
+            (
+                "two pointer types",
+                vec![(v1, int()), (v2, CType::pointer_to(CType::int(1, false)))],
+                CType::pointer_to(CType::Void),
+            ),
+            (
+                "a pointer and an integer",
+                vec![(v1, int()), (v2, CType::U64)],
+                CType::U64,
+            ),
+        ];
+        for (name, stored, expected) in rows {
+            let mut ir = FunctionIr::single_block(
+                vlk_base::target::Isa::X86_64,
+                stored
+                    .iter()
+                    .map(|(variable, _)| Stmt::Store {
+                        addr: Expr::reg(7, 64),
+                        value: Expr::reg(*variable, 64),
+                        width: 8,
+                        at: None,
+                    })
+                    .collect(),
+            );
+            ir.params.push(vlk_types::types::Param {
+                index: 7,
+                name: "a0".into(),
+                ty: CType::pointer_to(CType::Named("struct S".into())),
+            });
+            ir.structures.push(vlk_types::types::Structure {
+                name: "S".into(),
+                fields: vec![(0, CType::U64)],
+                size: None,
+                elements: Vec::new(),
+            });
+            pointer_fields(&mut ir, &stored.into_iter().collect());
+            assert_eq!(ir.structures[0].fields, [(0, expected)], "{name}");
+        }
+    }
 }
