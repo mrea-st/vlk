@@ -220,3 +220,124 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
     }];
     assert_eq!(super::event(&call), Some(Fate::Read));
 }
+
+#[test]
+fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
+    use vlk_types::types::Convention;
+    let returns = || Stmt::Ret {
+        value: Expr::reg(vlk_arch::arch::RETURN, 64),
+        at: None,
+    };
+    let sets = || assign(vlk_arch::arch::RETURN, Expr::Const(1));
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x1000),
+        through: None,
+        convention: Convention::SysV,
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: vlk_ir::ir::fallback_call_outputs(Convention::SysV, None),
+        clobbers: None,
+        via: None,
+        at: None,
+    };
+    let branching = |first: Vec<Stmt>, second: Vec<Stmt>| {
+        let mut first = first;
+        first.push(returns());
+        let mut second = second;
+        second.push(returns());
+        vec![
+            Block {
+                start: 0,
+                stmts: vec![Stmt::Brif {
+                    cond: vlk_ir::ir::Cond::Eq,
+                    lhs: Expr::reg(7, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x20,
+                    at: None,
+                }],
+            },
+            Block {
+                start: 0x10,
+                stmts: first,
+            },
+            Block {
+                start: 0x20,
+                stmts: second,
+            },
+        ]
+    };
+    let block = |stmts| vec![Block { start: 0, stmts }];
+    for (name, blocks, convention, unset) in [
+        (
+            "a bare return",
+            block(vec![returns()]),
+            Convention::SysV,
+            true,
+        ),
+        (
+            "an assignment before the return",
+            block(vec![sets(), returns()]),
+            Convention::SysV,
+            false,
+        ),
+        (
+            "a call before the return",
+            block(vec![call, returns()]),
+            Convention::SysV,
+            false,
+        ),
+        (
+            "one of two paths sets it",
+            branching(vec![sets()], Vec::new()),
+            Convention::SysV,
+            true,
+        ),
+        (
+            "both paths set it",
+            branching(vec![sets()], vec![sets()]),
+            Convention::SysV,
+            false,
+        ),
+        // x0 carries the first argument, which the function may return.
+        (
+            "a bare return where the first argument is in the register",
+            block(vec![returns()]),
+            Convention::Aapcs64,
+            false,
+        ),
+    ] {
+        assert_eq!(super::returns_unset(&blocks, convention), unset, "{name}");
+    }
+}
+
+#[test]
+fn a_go_method_returns_the_results_its_type_lists() {
+    let fixture = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe");
+    let binary = vlk::service::Binary::open(&fixture).expect("fixture");
+    let program = binary.program();
+    let function = |name: &str| {
+        program
+            .image
+            .functions
+            .values()
+            .find(|function| function.name.as_deref() == Some(name))
+            .map(|function| function.addr)
+            .expect(name)
+    };
+    // Error() returns a string, in two registers: one past the first.
+    for name in ["runtime.errorString.Error", "runtime.(*errorString).Error"] {
+        let addr = function(name);
+        assert_eq!(
+            super::method_results(&program.image, addr),
+            Some(2),
+            "{name}"
+        );
+        assert_eq!(super::further_results(program, addr), 1, "{name}");
+    }
+    assert_eq!(
+        super::method_results(&program.image, function("main.main")),
+        None
+    );
+}
