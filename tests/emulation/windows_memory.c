@@ -42,9 +42,11 @@ EXPORT unsigned heap_state(word size) {
     if (!q) return 0;
     for (word i = 0; i < size; i++) result &= q[i] == (unsigned char)(i * 13 + 7);
     for (word i = size; i < size + 33; i++) result &= q[i] == 0;
-    q = HeapReAlloc(heap, 0x10, q, size / 2);
-    result &= q != 0;
-    if (q) for (word i = 0; i < size / 2; i++) result &= q[i] == (unsigned char)(i * 13 + 7);
+    // An in-place resize may fail and leave the block as it was: the
+    // low-fragmentation heap keeps each block in its size class.
+    unsigned char *r = HeapReAlloc(heap, 0x10, q, size / 2);
+    result &= r == 0 || r == q;
+    for (word i = 0; i < size / 2; i++) result &= q[i] == (unsigned char)(i * 13 + 7);
     result &= HeapFree(heap, 0, q) != 0;
     result &= HeapFree(heap, 0, other) != 0;
     result &= HeapFree(heap, 0, 0) != 0;
@@ -155,6 +157,13 @@ EXPORT unsigned virtual_fault(u32 mode) {
     return p[0];
 }
 EXPORT void entry(void) {
+    // Many live blocks of a size move it into the low-fragmentation heap, so
+    // that the run sees the in-place resizes it refuses.
+    void *blocks[32];
+    for (word size = 0; size < 130; size += 1 + size / 8) {
+        for (int i = 0; i < 32; i++) blocks[i] = HeapAlloc(GetProcessHeap(), 0, size + 33);
+        for (int i = 0; i < 32; i++) HeapFree(GetProcessHeap(), 0, blocks[i]);
+    }
     for (word size = 0; size < 130; size += 1 + size / 8) {
         unsigned heap = heap_state(size);
         unsigned pages = virtual_state(size + 1);
