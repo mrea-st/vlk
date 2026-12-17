@@ -82,6 +82,7 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     // push rbp; mov rbp, rsp; [rbp-8] = edi; call f; ... ret, and a pad
@@ -170,6 +171,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -288,6 +290,7 @@ fn invoke(isa: Isa, at: u64, pushed_args: u64) -> Stmt {
         clobbers: None,
         via: None,
         pushed_args,
+        stack_depth: 0,
         at: Some(at),
     }
 }
@@ -353,14 +356,23 @@ fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it(
         super::block_entry_frame_offsets(&tail, sp),
         vec![Some(0), Some(-0x20)]
     );
-    // Settling the frame keeps the stack pointer still, so nothing is pushed.
+    // Settling the frame keeps the stack pointer still, so nothing is pushed, and
+    // each call keeps how far below the entry the stack pointer was when it was made.
     let mut settled = function(0x10);
     settle(&mut settled);
+    let mut depths = Vec::new();
     for stmt in settled.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Call { pushed_args, .. } = stmt {
+        if let Stmt::Call {
+            pushed_args,
+            stack_depth,
+            ..
+        } = stmt
+        {
             assert_eq!(*pushed_args, 0, "{}", settled.render());
+            depths.push(*stack_depth);
         }
     }
+    assert_eq!(depths, [0x20, 0x30], "{}", settled.render());
 }
 
 #[test]

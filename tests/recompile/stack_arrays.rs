@@ -248,6 +248,7 @@ fn printed_stack_arrays_preserve_call_and_indexed_writes() {
             clobbers: Some(Default::default()),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         });
         statements.push(Stmt::Ret {
@@ -402,6 +403,7 @@ fn printed_stack_struct_shares_overlapping_accesses_in_a_union() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             store(-64, 0x123456789abcdef0, 8),
@@ -465,6 +467,7 @@ fn printed_register_save_top_keeps_the_adjacent_scalar_separate() {
             clobbers: Some(Default::default()),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         },
         Stmt::Store {
@@ -584,6 +587,7 @@ fn printed_stack_unions_read_each_width_as_the_machine_does() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Store {
@@ -654,6 +658,7 @@ fn printed_stack_index_held_in_a_pointer_variable_adds_as_an_integer() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -793,6 +798,7 @@ fn printed_stack_fields_of_a_region_read_at_an_index_see_its_writes() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             store(-64, 0x1111_2222_3333_4444, 8),

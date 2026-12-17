@@ -30,7 +30,9 @@ pub fn sp_offset(addr: &Expr, sp: u16) -> Option<i64> {
 /// covers the home slots some conventions reserve for register arguments,
 /// and at least to the end of the aligned eight bytes holding each stack
 /// argument read where it lies, at the offset `past_sp` gives from the stack
-/// pointer at the call.
+/// pointer at the call. All of this is from where the call was made, which
+/// lies the call's `stack_depth` below where the stack pointer stands; the
+/// bytes returned are from where it stands.
 pub fn call_reach(
     call: &Stmt,
     caller: vlk_types::types::Convention,
@@ -38,11 +40,15 @@ pub fn call_reach(
 ) -> Option<CallReach> {
     use vlk_types::types::Convention;
     let Stmt::Call {
-        args, convention, ..
+        args,
+        convention,
+        stack_depth,
+        ..
     } = call
     else {
         return None;
     };
+    let depth = i64::try_from(*stack_depth).ok()?;
     if convention.go_assembly() {
         return None;
     }
@@ -65,11 +71,14 @@ pub fn call_reach(
         .skip(convention.register_arguments())
         .flat_map(argument_words);
     for (addr, width) in words {
-        if let Some(end) = past_sp(addr).and_then(|offset| offset.checked_add(i64::from(width))) {
+        let end = past_sp(addr)
+            .and_then(|offset| offset.checked_add(depth))
+            .and_then(|offset| offset.checked_add(i64::from(width)));
+        if let Some(end) = end {
             reach = reach.max(end.saturating_add(7) & !7);
         }
     }
-    Some(CallReach::Stack(reach))
+    Some(CallReach::Stack(reach.checked_sub(depth)?))
 }
 
 /// The memory an argument is passed in when it travels on the stack: the

@@ -333,6 +333,7 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                     clobbers: None,
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
             ],

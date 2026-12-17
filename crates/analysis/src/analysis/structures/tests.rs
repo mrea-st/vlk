@@ -607,6 +607,7 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
             clobbers: None,
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         },
         put(at(kept(), 0), 4),

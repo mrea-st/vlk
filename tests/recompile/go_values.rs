@@ -156,6 +156,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                     clobbers: Some(Default::default()),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 Stmt::Ret { value, at: None },

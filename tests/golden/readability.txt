@@ -12,12 +12,12 @@ arm32/arith_mixed.arm.O0.elf: 28 lines, 3 prelude lines, 4 variables, 13 casts, 
 arm32/arith_mixed.arm.O2.elf: 65 lines, 21 prelude lines, 15 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/arith_mixed.thumb.O0.elf: 30 lines, 3 prelude lines, 5 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 arm32/arith_mixed.thumb.O2.elf: 64 lines, 6 prelude lines, 12 variables, 29 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
-arm32/calls.arm.O0.elf: 69 lines, 10 prelude lines, 9 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32/calls.arm.O0.elf: 70 lines, 10 prelude lines, 10 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/calls.arm.O2.elf: 165 lines, 42 prelude lines, 35 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 9 nesting
 arm32/calls.ios.O2.macho: 157 lines, 42 prelude lines, 31 variables, 41 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 10 nesting
-arm32/calls.thumb.O0.elf: 74 lines, 10 prelude lines, 12 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32/calls.thumb.O0.elf: 70 lines, 10 prelude lines, 10 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/calls.thumb.O2.elf: 135 lines, 12 prelude lines, 18 variables, 36 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 9 nesting
-arm32/calls.windows.O0.dll: 79 lines, 9 prelude lines, 10 variables, 16 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32/calls.windows.O0.dll: 75 lines, 9 prelude lines, 8 variables, 17 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/calls.windows.O2.dll: 162 lines, 42 prelude lines, 29 variables, 48 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 10 nesting
 arm32/control.arm.O0.elf: 125 lines, 3 prelude lines, 17 variables, 30 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 18 nesting
 arm32/control.arm.O2.elf: 211 lines, 35 prelude lines, 48 variables, 35 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 21 nesting
@@ -121,9 +121,9 @@ arm32be/arith_mixed.arm.O0.elf: 28 lines, 3 prelude lines, 4 variables, 13 casts
 arm32be/arith_mixed.arm.O2.elf: 68 lines, 21 prelude lines, 17 variables, 23 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32be/arith_mixed.thumb.O0.elf: 30 lines, 3 prelude lines, 5 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 arm32be/arith_mixed.thumb.O2.elf: 64 lines, 6 prelude lines, 12 variables, 29 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
-arm32be/calls.arm.O0.elf: 69 lines, 10 prelude lines, 9 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32be/calls.arm.O0.elf: 70 lines, 10 prelude lines, 10 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32be/calls.arm.O2.elf: 168 lines, 42 prelude lines, 36 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 9 nesting
-arm32be/calls.thumb.O0.elf: 74 lines, 10 prelude lines, 12 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
+arm32be/calls.thumb.O0.elf: 70 lines, 10 prelude lines, 10 variables, 22 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32be/calls.thumb.O2.elf: 135 lines, 12 prelude lines, 18 variables, 36 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 9 nesting
 arm32be/control.arm.O0.elf: 125 lines, 3 prelude lines, 17 variables, 30 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 18 nesting
 arm32be/control.arm.O2.elf: 214 lines, 35 prelude lines, 50 variables, 37 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 21 nesting

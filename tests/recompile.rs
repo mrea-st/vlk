@@ -4040,6 +4040,7 @@ fn printed_void_calls_keep_existing_values_in_both_output_paths() {
                     clobbers: Some(Registers::from_low((1 << 7) | 1)),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -4174,6 +4175,7 @@ static uint64_t output_callee(uint64_t value) {
                     clobbers: Some(Registers::from_low(if direct { 5 } else { 1 })),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -4271,6 +4273,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
         clobbers: Some(Registers::from_low(1)),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let returned = Stmt::Ret {
@@ -4590,6 +4593,7 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
                 clobbers: Some(Registers::from_low(1)),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             }];
             if mode != "scalar" {
@@ -4749,6 +4753,7 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
                     clobbers: None,
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 Stmt::Assign {

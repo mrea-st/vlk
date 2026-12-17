@@ -72,7 +72,8 @@ int factorial(int n) {
     if (n <= 1) {
         return 1;
     }
-    return n * ((uint32_t)(factorial((uint32_t)n - 1)));
+    uint32_t v2 = n * ((uint32_t)(factorial((uint32_t)n - 1)));
+    return v2;
 }
 
 == 0x202e4 is_odd

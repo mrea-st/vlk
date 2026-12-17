@@ -24,6 +24,7 @@ fn spilled_pointer_evidence_requires_the_native_width() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             }],
         );
@@ -72,6 +73,7 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
         ];
@@ -304,6 +306,7 @@ fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
         clobbers,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }

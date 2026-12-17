@@ -7,7 +7,7 @@ type Values = Vec<(i64, u8, Expr)>;
 
 /// Forwards only exact scalar slots whose incoming values agree on every path.
 pub(super) fn forward(ir: &mut FunctionIr) {
-    forward_or_promote_frame_values(ir, false, &mut false, &[]);
+    forward_or_promote_frame_values(ir, false, &mut false);
 }
 
 pub(super) fn promote(ir: &mut FunctionIr) {
@@ -24,34 +24,10 @@ pub(super) fn promote(ir: &mut FunctionIr) {
     {
         return;
     }
-    // Settling removes stack adjustments, so retain each call's actual frame.
-    let frames = block_entry_frame_offsets(ir, sp);
-    let call_frames: Vec<Vec<Option<i64>>> = ir
-        .blocks
-        .iter()
-        .zip(frames)
-        .map(|(block, mut frame)| {
-            let mut calls = Vec::new();
-            for stmt in &block.stmts {
-                if matches!(stmt, Stmt::Call { .. }) {
-                    calls.push(frame);
-                }
-                if let Stmt::Assign { dest, value, .. } = stmt
-                    && dest.index == sp
-                {
-                    frame = match (frame, super::stack_pointer_delta(value, sp)) {
-                        (Some(frame), Some(delta)) => frame.checked_add(delta),
-                        _ => None,
-                    };
-                }
-            }
-            calls
-        })
-        .collect();
     let mut normalized = ir.clone();
     crate::passes::frame_slots::settle(&mut normalized);
     let mut promoted = false;
-    forward_or_promote_frame_values(&mut normalized, true, &mut promoted, &call_frames);
+    forward_or_promote_frame_values(&mut normalized, true, &mut promoted);
     if promoted {
         *ir = normalized;
     }
@@ -185,12 +161,7 @@ fn validated_accesses(ir: &FunctionIr) -> Option<FrameAccesses> {
     })
 }
 
-fn forward_or_promote_frame_values(
-    ir: &mut FunctionIr,
-    promotion: bool,
-    promoted: &mut bool,
-    call_frames: &[Vec<Option<i64>>],
-) {
+fn forward_or_promote_frame_values(ir: &mut FunctionIr, promotion: bool, promoted: &mut bool) {
     let Some(FrameAccesses {
         sp,
         reached,
@@ -202,7 +173,7 @@ fn forward_or_promote_frame_values(
         return;
     };
     if promotion {
-        *promoted = promote_slots(ir, &positions, &incoming, &reached, &slots, call_frames);
+        *promoted = promote_slots(ir, &positions, &incoming, &reached, &slots);
         return;
     }
     // None is the as-yet unconstrained state. The empty entry state forces
@@ -306,7 +277,6 @@ fn promote_slots(
     incoming: &[Vec<usize>],
     reached: &FxHashSet<u64>,
     slots: &FxHashSet<(i64, u8)>,
-    call_frames: &[Vec<Option<i64>>],
 ) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     // Unknown writes may reach the frame through an address we cannot resolve.
@@ -338,15 +308,12 @@ fn promote_slots(
         if !super::private_slot(offset, width, super::spill_range(ir)) {
             continue;
         }
-        if ir.blocks.iter().enumerate().any(|(index, block)| {
+        if ir.blocks.iter().zip(positions).any(|(block, frames)| {
             block
                 .stmts
                 .iter()
-                .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
-                .zip(&call_frames[index])
-                .any(|(stmt, frame)| {
-                    frame.is_none_or(|frame| !call_preserves_slot(ir, stmt, frame, offset, sp))
-                })
+                .zip(frames)
+                .any(|(stmt, &frame)| !call_preserves_slot(ir, stmt, frame, offset, sp))
         }) {
             continue;
         }
@@ -463,7 +430,12 @@ fn promote_slots(
     }
     let registers: Vec<_> = selected.iter().map(|(_, _, register)| *register).collect();
     crate::ssa::split_variables(ir, &registers);
-    if call_frames.iter().any(|calls| !calls.is_empty()) {
+    if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+    {
         for (variable, source) in &ir.variable_registers {
             if let Some((_, width, _)) = selected.iter().find(|(_, _, register)| register == source)
             {

@@ -23,6 +23,7 @@ pub(super) fn bare(kind: CallKind, image: &Image, target: Option<u64>) -> Stmt {
         outputs: Vec::new(),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -461,6 +462,7 @@ pub(crate) fn call(
             outputs: vlk_ir::ir::fallback_call_outputs(barrier, image.isa, None),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         };
     }
@@ -586,6 +588,7 @@ pub(crate) fn call(
         clobbers,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -688,6 +691,7 @@ pub(crate) fn call_through_as(
         outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }

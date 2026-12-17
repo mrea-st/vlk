@@ -543,6 +543,7 @@ fn known_value_only_calls_survive_but_frame_arguments_do_not() {
         floats_named: false,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let original = function(vec![
@@ -602,6 +603,7 @@ fn hidden_call_reads_reject_frame_addresses_and_unknown_origins() {
         floats_named,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let variable = vlk_ir::ir::VARIABLE_BASE;

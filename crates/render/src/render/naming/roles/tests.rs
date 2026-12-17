@@ -29,6 +29,7 @@ fn call(ir: &FunctionIr, target: u64, args: Vec<Expr>, dest: u16) -> Stmt {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }

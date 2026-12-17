@@ -59,6 +59,7 @@ fn call() -> Stmt {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -109,6 +110,7 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     // addiu $sp, $sp, -32; swc1 $f20, 16($sp); swc1 $f21, 20($sp);
@@ -649,6 +651,7 @@ fn a_call_changes_what_its_callee_does_and_a_save_survives_it() {
         clobbers: Some([RBX].into_iter().collect()),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();

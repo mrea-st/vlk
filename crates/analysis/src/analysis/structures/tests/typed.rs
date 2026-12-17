@@ -206,6 +206,7 @@ fn call_result_and_copy_use_fixed_fields() {
                 clobbers: Some([0].into_iter().collect()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             assign(copy, Expr::reg(result, 64)),

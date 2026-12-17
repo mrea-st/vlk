@@ -20,6 +20,7 @@ fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -301,6 +302,30 @@ fn call_reach_covers_the_eight_bytes_of_each_stack_argument_read_where_it_lies()
 }
 
 #[test]
+fn call_reach_is_from_where_the_stack_pointer_stands_when_the_call_was_made_lower() {
+    // A cdecl word argument 20 bytes below where the stack pointer stands, for a call
+    // made 24 bytes lower: 4 bytes past the call's stack pointer, so the callee writes
+    // to the end of its eight bytes there, 16 bytes below where the stack pointer stands;
+    // with no argument, only below the call's stack pointer.
+    let past_sp = |addr: &Expr| sp_offset(addr, SP);
+    let mut settled = call(Convention::Cdecl, Some(vec![load(sp_minus(20), 4)]));
+    if let Stmt::Call { stack_depth, .. } = &mut settled {
+        *stack_depth = 24;
+    }
+    assert_eq!(
+        call_reach(&settled, Convention::Cdecl, past_sp),
+        Some(CallReach::Stack(-16))
+    );
+    if let Stmt::Call { args, .. } = &mut settled {
+        *args = values(0);
+    }
+    assert_eq!(
+        call_reach(&settled, Convention::Cdecl, past_sp),
+        Some(CallReach::Stack(-24))
+    );
+}
+
+#[test]
 fn stack_offsets_follow_constant_moves_and_copies_until_written() {
     let call = call(Convention::SysV, values(0));
     for (row, blocks, expected) in [
@@ -403,6 +428,7 @@ fn stack_offsets_enter_a_landing_pad_with_the_arguments_pushed_for_the_call_take
         if let Stmt::Call {
             at: call_at,
             pushed_args: pushed,
+            stack_depth: 0,
             ..
         } = &mut invoke
         {

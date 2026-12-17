@@ -24,6 +24,7 @@ fn two_outputs() -> Stmt {
         outputs,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }

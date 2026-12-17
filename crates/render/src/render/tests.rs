@@ -1197,6 +1197,7 @@ fn a_trap_after_a_call_is_left_out_and_one_alone_is_kept() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![call, Stmt::Trap { at: None }]);
@@ -1315,6 +1316,7 @@ fn a_further_result_in_a_parameter_register_is_no_parameter() {
                 outputs: vlk_ir::ir::fallback_call_outputs(convention, Isa::X86_64, None),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             assign(first, Expr::reg(0, 64)),
@@ -1368,6 +1370,7 @@ fn after_go_call(rest: Vec<Stmt>) -> FunctionIr {
         outputs: vlk_ir::ir::fallback_call_outputs(convention, Isa::X86_64, None),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }];
     stmts.extend(rest);
@@ -1500,6 +1503,7 @@ fn a_go_callee_takes_its_float_arguments_as_numbers() {
         outputs: vlk_ir::ir::fallback_call_outputs(convention, Isa::X86_64, None),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let returned = Stmt::Ret {
@@ -2084,6 +2088,7 @@ fn segment_bindings_keep_real_calls_parameters_and_data_distinct() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -2311,6 +2316,7 @@ fn calls_distinguish_functions_from_import_slots() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -2372,6 +2378,7 @@ fn a_round_data_address_argument_stays_hexadecimal() {
                 clobbers: Some(Default::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -2405,6 +2412,7 @@ fn global_views_do_not_shadow_unnamed_functions() {
                 clobbers: None,
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -2469,6 +2477,7 @@ fn physical_call_arguments_keep_zero_extension_without_callee_width_evidence() {
                     clobbers: None,
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -2801,6 +2810,7 @@ fn readonly_floating_views_reject_written_and_call_clobbered_formals() {
                 clobbers: Some([low].into_iter().collect()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             });
         } else {
@@ -3094,6 +3104,7 @@ fn imported_pointer_addends_do_not_become_calls_to_the_unadjusted_symbol() {
                 clobbers: None,
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {

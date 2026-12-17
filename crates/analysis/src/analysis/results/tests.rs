@@ -168,6 +168,7 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     assert!(!super::returns_value(&block(vec![
@@ -212,6 +213,7 @@ fn result_liveness_distinguishes_preserving_calls_and_named_destinations() {
         clobbers: Some(Default::default()),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     assert_eq!(super::event(&call), None);
@@ -270,6 +272,7 @@ fn a_path_that_returns_without_setting_the_return_register_returns_nothing() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let undefined = || {
@@ -448,6 +451,7 @@ fn a_go_result_holds_only_what_a_callee_returns_there() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let returns = Stmt::Ret {

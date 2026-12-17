@@ -262,6 +262,7 @@ fn call() -> Node {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     })
 }
@@ -512,6 +513,7 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
                 clobbers: Some(Registers::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Trap { at: None },
@@ -687,6 +689,7 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
         clobbers: Some(vlk_types::types::Registers::default()),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     });
     let before = vec![

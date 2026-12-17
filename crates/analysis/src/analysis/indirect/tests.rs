@@ -768,6 +768,7 @@ fn constant_return_outputs_use_provenance_and_simultaneous_sources() {
         clobbers: changed,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     for _ in 0..2 {
@@ -1158,6 +1159,7 @@ fn indirect_tracking_uses_output_provenance_and_preserved_snapshots() {
         clobbers: changed,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     call.call_outputs_mut()[0].dest.index = VARIABLE_BASE;

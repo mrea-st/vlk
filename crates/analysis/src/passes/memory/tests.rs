@@ -336,6 +336,7 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let build = |second_store: bool| {
@@ -441,6 +442,7 @@ fn call_forwarding_uses_all_semantic_outputs_not_renamed_physical_output_registe
                 outputs,
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -469,6 +471,7 @@ fn a_stored_load_is_not_forwarded_past_a_call_that_may_change_what_it_loads() {
         outputs: Vec::new(),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -503,6 +506,7 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_its_results_there() {
         outputs: Vec::new(),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -564,6 +568,7 @@ fn a_slot_is_not_forwarded_past_a_call_that_may_write_it_as_a_stack_argument() {
             outputs: Vec::new(),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         };
         let mut ir = FunctionIr::single_block(
@@ -609,6 +614,7 @@ fn a_slot_is_forwarded_past_a_call_beyond_its_stack_arguments() {
             outputs: Vec::new(),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         };
         let mut ir = FunctionIr::single_block(

@@ -53,6 +53,7 @@ fn call(outputs: Option<Registers>) -> Node {
         clobbers: Some(Registers::default()),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     })
 }

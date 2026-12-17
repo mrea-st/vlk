@@ -1380,6 +1380,7 @@ fn printed_byte_buffer_accesses_keep_signedness_and_wider_accesses() {
                     clobbers: Some(Default::default()),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 Stmt::Store {

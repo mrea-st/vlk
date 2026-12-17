@@ -60,6 +60,7 @@ fn call_of(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -562,6 +563,64 @@ fn functions_are_compared_across_blocks_and_loops() {
         check(&application, 50_000_000, 1_000_000_000)
     };
     assert_eq!(settled, Verdict::Proved);
+
+    // A slot below the entry past a call made with the stack pointer 32 bytes down: the
+    // frame settled, which must record how far down the call was made, then the slot's
+    // value taken past the call, which holds only where the settled call records it;
+    // else the callee, entered at the entry, may write the slot.
+    let below = |depth: u64, forwarded: bool| {
+        let slot = |offset: i64| raw_bin(BinOp::Add, r(4), Expr::Const(offset as u64));
+        let load = |offset| Expr::Load {
+            addr: Box::new(slot(offset)),
+            width: 8,
+            signed: false,
+        };
+        let store = |offset| Stmt::Store {
+            at: None,
+            addr: slot(offset),
+            value: Expr::Const(7),
+            width: 8,
+        };
+        let mut settled = call();
+        if let Stmt::Call { stack_depth, .. } = &mut settled {
+            *stack_depth = depth;
+        }
+        let reloaded = vec![block(
+            0,
+            vec![store(-24), settled.clone(), assign(2, load(-24)), ret(r(2))],
+        )];
+        let mut application = if forwarded {
+            application(
+                reloaded,
+                vec![block(
+                    0,
+                    vec![store(-24), settled, assign(2, Expr::Const(7)), ret(r(2))],
+                )],
+            )
+        } else {
+            application(
+                vec![block(
+                    0,
+                    vec![
+                        assign(4, plus(4, -32)),
+                        store(8),
+                        call(),
+                        assign(2, load(8)),
+                        assign(4, plus(4, 32)),
+                        ret(r(2)),
+                    ],
+                )],
+                reloaded,
+            )
+        };
+        application.private_frame = Some(4);
+        application.stack_entries.0 = 4;
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(below(32, false), Verdict::Proved);
+    assert!(not_proved(&below(16, false)));
+    assert_eq!(below(32, true), Verdict::Proved);
+    assert!(not_proved(&below(0, true)));
 
     // A slot among a Go register-convention callee's arguments, which only a caller of
     // that convention keeps clear; and a slot reached through a register holding a frame
@@ -5379,6 +5438,7 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
@@ -5426,6 +5486,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: Some(0x40),
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];

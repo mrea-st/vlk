@@ -42,6 +42,7 @@ fn call(args: Vec<Expr>) -> Stmt {
         clobbers: Some(Default::default()),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }

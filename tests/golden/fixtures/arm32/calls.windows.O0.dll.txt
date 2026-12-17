@@ -68,15 +68,11 @@ int32_t apply_pointer(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: factorial @ 0x100010a2 */
 int32_t factorial(int32_t a0) {
-    uint32_t local_1; /* [sp-14] */
-
     if (a0 <= 1) {
         return 1;
     }
-    uint32_t v1 = a0;
-    local_1 = v1;
-    uint32_t v4 = (uint32_t)(factorial(v1 - 1));
-    return v4 * local_1;
+    uint32_t v4 = ((uint32_t)(factorial((uint32_t)a0 - 1))) * a0;
+    return v4;
 }
 
 == 0x100010d6 is_odd

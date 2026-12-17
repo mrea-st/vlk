@@ -24,6 +24,7 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
         clobbers,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let mut few = vlk_types::types::Registers::default();

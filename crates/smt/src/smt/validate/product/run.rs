@@ -191,11 +191,13 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
             args,
             outputs,
             pushed_args,
+            stack_depth,
             ..
         } = &mut kind
         {
             *args = None;
             *pushed_args = 0;
+            *stack_depth = 0;
             for output in outputs {
                 output.dest = RegRef { index: 0, width: 0 };
             }
@@ -644,6 +646,26 @@ pub(super) fn run(
                     before.assume(&mut script, &a.defined);
                     after.assume(&mut script, &b.defined);
                 }
+                // Where one side records the call made lower than its stack pointer stands
+                // than the other side does, as settling the frame records it, both must
+                // still enter the callee with one stack pointer.
+                let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
+                if depth.0 != depth.1 {
+                    let sp = application.stack_entries.0;
+                    let entered = |side: &mut Side, script: &mut Script, depth: i64| {
+                        format!(
+                            "(bvsub {} {})",
+                            side.term(script, sp),
+                            constant(depth as u64)
+                        )
+                    };
+                    let old = entered(&mut before, &mut script, depth.0);
+                    let new = entered(&mut after, &mut script, depth.1);
+                    obligations.push((
+                        format!("{what}: the stack pointer the callee is entered with"),
+                        format!("(and {path} {} (not (= {old} {new})))", before.defined),
+                    ));
+                }
                 // Both sides make one call, and the callee reads what the original says
                 // it reads: a pass may name a register anew, as one the call goes through,
                 // without changing what the callee takes.
@@ -834,12 +856,17 @@ pub(super) fn run(
                     }
                 }
                 let memory = script.havoc(MEMORY);
-                // The stack pointer, how far below where it was on entry
-                // each side has it, and how far past that the frame is kept.
+                // The stack pointer, what each side takes from it for the place the
+                // callee may write below: where the call was made, which a settled
+                // frame records, or where the function entered; and how far past that
+                // the frame is kept.
                 let owned = application.private_frame.and_then(|sp| {
                     match call_reach(old_stmt, application.convention, |addr| sp_offset(addr, sp))?
                     {
-                        CallReach::Stack(bytes) => Some((sp, (0, 0), bytes)),
+                        CallReach::Stack(bytes) => {
+                            let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
+                            Some((sp, depth, bytes + depth.0))
+                        }
                         CallReach::Entry => {
                             let frames = application.frames.as_ref()?;
                             match (frames.before[index][at_old], frames.after[index][at_new]) {
@@ -1570,4 +1597,12 @@ pub(super) fn left_on_entry(blocks: &[vlk_ir::ir::Block]) -> Vec<BTreeSet<u16>> 
 fn stack_origin(side: &Side, sp: u16, offset: i64) -> Option<i64> {
     let frame = side.frame.as_ref()?;
     Some(frame.bases.get(&sp)? - offset)
+}
+
+/// How far below the stack pointer a call was made, where the frame is settled.
+fn stack_depth(stmt: &Stmt) -> i64 {
+    match stmt {
+        Stmt::Call { stack_depth, .. } => *stack_depth as i64,
+        _ => 0,
+    }
 }

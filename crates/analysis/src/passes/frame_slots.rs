@@ -515,13 +515,16 @@ pub(crate) fn rewrite_frame(ir: &mut FunctionIr, frames: &[Option<i64>]) {
                     through,
                     args,
                     pushed_args,
+                    stack_depth,
                     ..
                 } => {
                     for value in through.iter_mut().chain(args.iter_mut().flatten()) {
                         rewrite_expr_frame(value, frame, sp);
                     }
-                    // The stack pointer no longer moves for the arguments.
+                    // The stack pointer no longer moves for the arguments or the frame;
+                    // the call keeps how far below the entry it was made.
                     *pushed_args = 0;
+                    *stack_depth = stack_depth.wrapping_add_signed(frame.wrapping_neg());
                 }
                 _ => {}
             }

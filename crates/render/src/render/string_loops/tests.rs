@@ -363,6 +363,7 @@ fn object_provenance_preserves_printed_copy_behavior() {
                     clobbers: Some(vlk_types::types::Registers::from_low(1)),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 });
                 prefix.push(assign(7, Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64)));
@@ -507,6 +508,7 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
             clobbers: Some(vlk_types::types::Registers::from_low(1)),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at: None,
         };
         let mut prefix = if load_after {
@@ -529,6 +531,7 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
                     clobbers: Some(vlk_types::types::Registers::default()),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
             );

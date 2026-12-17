@@ -77,6 +77,7 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                         clobbers: None,
                         via: None,
                         pushed_args: 0,
+                        stack_depth: 0,
                         at: None,
                     },
                     Stmt::Ret {

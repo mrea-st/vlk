@@ -46,6 +46,7 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
         clobbers: Some([2].into_iter().collect()),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     assert_eq!(

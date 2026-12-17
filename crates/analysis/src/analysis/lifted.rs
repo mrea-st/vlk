@@ -159,6 +159,7 @@ pub(super) fn tail_calls_through_pointers(
             outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
             via: None,
             pushed_args: 0,
+            stack_depth: 0,
             at,
         });
         block.stmts.push(Stmt::Ret {

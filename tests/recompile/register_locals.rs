@@ -135,6 +135,7 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
                 clobbers: Some(Registers::default()),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {

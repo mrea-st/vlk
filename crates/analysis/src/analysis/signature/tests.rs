@@ -29,6 +29,7 @@ fn argument_reads_after_internal_calls_follow_the_callee_clobbers() {
                         outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, clobbers),
                         via: None,
                         pushed_args: 0,
+                        stack_depth: 0,
                         at: None,
                     },
                     Stmt::Store {
@@ -213,6 +214,7 @@ fn go_assembly_results_follow_the_arguments_read() {
                 ),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -391,6 +393,7 @@ fn preserved_tail_call_outputs_are_inputs_only_when_read() {
                     .collect(),
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -633,6 +636,7 @@ fn test_call() -> Stmt {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -790,6 +794,7 @@ fn stack_slot_reads() {
                     ),
                     via: None,
                     pushed_args: 0,
+                    stack_depth: 0,
                     at: None,
                 },
                 returning(stack_load(index, 0, 8)),
@@ -1272,6 +1277,7 @@ fn a_system_call_reads_the_arguments_its_number_takes() {
         ),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let returns = Stmt::Ret {
@@ -1343,6 +1349,7 @@ fn registers_passed_on_to_a_call_of_unknown_arguments_are_parameters() {
         ),
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     };
     let set = |index: u16| Stmt::Assign {
@@ -1505,6 +1512,7 @@ fn a_parameter_handed_on_where_a_callee_takes_a_pointer_is_one() {
                 clobbers: None,
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -1694,6 +1702,7 @@ fn a_spill_slot_holds_no_argument_past_an_instruction_that_writes_memory_unseen(
                 clobbers: None,
                 via: None,
                 pushed_args: 0,
+                stack_depth: 0,
                 at: None,
             },
             Stmt::Ret {

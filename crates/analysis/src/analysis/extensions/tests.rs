@@ -57,6 +57,7 @@ fn call(target: u64, through: Option<Expr>) -> Stmt {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: None,
     }
 }
@@ -388,6 +389,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
         at: Some(at),
     };
     let mut ir = mips64(vec![

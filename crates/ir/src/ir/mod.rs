@@ -963,6 +963,10 @@ pub enum Stmt {
         /// landing pad takes off the stack: the pad starts with the stack
         /// pointer this far above where it was at the call.
         pushed_args: u64,
+        /// How far below where it stands at the call the stack pointer was
+        /// when the call was made, where a pass has stopped moving it for the
+        /// frame: the callee writes only below there.
+        stack_depth: u64,
     },
     Ret {
         /// The instruction that performs this effect, when known.

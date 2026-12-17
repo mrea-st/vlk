@@ -14,6 +14,7 @@ fn instruction_origins_do_not_change_exception_site_matching() {
         clobbers: None,
         via: None,
         pushed_args: 0,
+        stack_depth: 0,
     };
     let original = super::exception_statement(&call);
     let mut moved = call;
