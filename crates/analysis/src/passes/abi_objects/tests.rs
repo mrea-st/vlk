@@ -527,3 +527,47 @@ fn unsupported_object_uses_are_rejected_without_changing_the_ir() {
         assert!(ir.params.is_empty(), "{case}");
     }
 }
+
+/// On a 32-bit target an address keeps the points where the original cut
+/// it to 32 bits, so it wraps where the original did.
+#[test]
+fn a_narrow_address_wraps_where_the_original_did() {
+    let narrow = |index: u16, offset: i64| {
+        Expr::bin(BinOp::Add, Expr::reg(index, 32), Expr::Const(offset as u64))
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::Arm32,
+        vec![
+            store32(narrow(0, 4), Expr::Const(1)),
+            store32(
+                Expr::bin(BinOp::Add, word(narrow(0, 8)), Expr::Const(4)),
+                Expr::Const(2),
+            ),
+            store32(word(narrow(0, 16)), Expr::Const(3)),
+            ret(Expr::Const(0)),
+        ],
+    );
+    let mut source = object(Source::Register(0));
+    source.size = 20;
+    source.defined_bits = vec![(0, 160)];
+    let bindings = prepare(&mut ir, &[source]).unwrap();
+    let binding = bindings[0].register;
+    let addresses: Vec<_> = ir.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Store { addr, .. } => Some(addr.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        addresses,
+        vec![
+            at(binding, 4),
+            Expr::bin(BinOp::Add, word(at(binding, 8)), Expr::Const(4)),
+            word(at(binding, 16)),
+        ],
+        "{}",
+        ir.render()
+    );
+}

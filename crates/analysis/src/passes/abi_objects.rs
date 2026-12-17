@@ -32,9 +32,36 @@ pub struct Binding {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
-    Object(usize, i64),
+    /// `offset` bytes into object `index`. On a 32-bit target `wrap` is the
+    /// offset at which the address was last cut to 32 bits: the address is
+    /// then the object's start plus `wrap` modulo 2^32, plus the rest.
+    Object {
+        index: usize,
+        offset: i64,
+        wrap: Option<i64>,
+    },
     Stack(i64),
     Unknown,
+}
+
+impl Origin {
+    /// The origin of the address cut to 32 bits.
+    fn truncated(self) -> Self {
+        match self {
+            Self::Object {
+                index,
+                offset,
+                wrap,
+            } if wrap.is_some_and(|wrap| wrap != offset) || (wrap.is_none() && offset != 0) => {
+                Self::Object {
+                    index,
+                    offset,
+                    wrap: Some(offset),
+                }
+            }
+            origin => origin,
+        }
+    }
 }
 
 /// The origin of each register's value, and of each address the function
@@ -123,7 +150,17 @@ fn prepare_inner(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>
             return None;
         }
         if let Source::Register(register) = object.source
-            && (register == sp || entry.insert(register, Origin::Object(index, 0)).is_some())
+            && (register == sp
+                || entry
+                    .insert(
+                        register,
+                        Origin::Object {
+                            index,
+                            offset: 0,
+                            wrap: None,
+                        },
+                    )
+                    .is_some())
         {
             return None;
         }
@@ -293,18 +330,25 @@ fn transfer(stmt: &Stmt, state: &mut State) {
                         .checked_add(i64::from(*width))
                         .is_some_and(|end| end <= 0)
                 {
+                    let address = if state.narrow {
+                        address.truncated()
+                    } else {
+                        address
+                    };
                     state.slots.insert(offset, address);
                 }
             }
-            Some(Origin::Object(..)) => {}
+            Some(Origin::Object { .. }) => {}
             // Memory elsewhere may be the frame where its address got out.
             _ => state.slots.clear(),
         }
         return;
     }
     if let Stmt::Assign { dest, value, .. } = stmt {
-        let value = if dest.width == 64 || (state.narrow && dest.width == 32) {
+        let value = if dest.width == 64 {
             origin(value, state)
+        } else if state.narrow && dest.width == 32 {
+            origin(value, state).map(Origin::truncated)
         } else if contains_origin(value, state) {
             Some(Origin::Unknown)
         } else {
@@ -324,13 +368,17 @@ fn transfer(stmt: &Stmt, state: &mut State) {
 fn origin(expr: &Expr, state: &State) -> Option<Origin> {
     match expr {
         Expr::Reg { index, width: 64 } => state.get(index).copied(),
-        Expr::Reg { index, width: 32 } if state.narrow => state.get(index).copied(),
+        Expr::Reg { index, width: 32 } if state.narrow => {
+            state.get(index).copied().map(Origin::truncated)
+        }
         Expr::Load { addr, width, .. } => state.slot(addr, *width),
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if state.narrow && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => origin(lhs, state),
+        } if state.narrow && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => {
+            origin(lhs, state).map(Origin::truncated)
+        }
         Expr::Bin {
             op: BinOp::Add,
             lhs,
@@ -366,12 +414,15 @@ fn origin(expr: &Expr, state: &State) -> Option<Origin> {
 
 fn offset_origin(value: Origin, offset: i64) -> Option<Origin> {
     Some(match value {
-        Origin::Object(object, base) => {
-            let Some(sum) = base.checked_add(offset) else {
-                return None;
-            };
-            Origin::Object(object, sum)
-        }
+        Origin::Object {
+            index,
+            offset: base,
+            wrap,
+        } => Origin::Object {
+            index,
+            offset: base.checked_add(offset)?,
+            wrap,
+        },
         Origin::Stack(base) => {
             let Some(sum) = base.checked_add(offset) else {
                 return None;
@@ -432,7 +483,11 @@ fn rewrite_statement(
             };
         }
         Stmt::Ret { value, .. } => {
-            if let Some(Origin::Object(index, 0)) = origin(value, state)
+            if let Some(Origin::Object {
+                index,
+                offset: 0,
+                wrap: None,
+            }) = origin(value, state)
                 && objects[index].output
             {
                 *value = Expr::reg(bindings[index].register, 64);
@@ -527,7 +582,24 @@ fn rewrite_address(
         Some(value) => value,
         None => return None,
     } {
-        *expr = address(bindings[index].register, offset as i64);
+        let register = bindings[index].register;
+        let offset = offset as i64;
+        *expr = match origin(expr, state) {
+            Some(Origin::Object {
+                wrap: Some(wrap), ..
+            }) => {
+                let cut = Expr::bin(
+                    BinOp::And,
+                    address(register, wrap),
+                    Expr::Const(0xffff_ffff),
+                );
+                match offset - wrap {
+                    0 => cut,
+                    rest => Expr::bin(BinOp::Add, cut, Expr::Const(rest as u64)),
+                }
+            }
+            _ => address(register, offset),
+        };
         return Some(());
     }
     match origin(expr, state) {
@@ -741,7 +813,7 @@ fn object_access(
     objects: &[Object],
 ) -> Option<Option<(usize, u64)>> {
     let (index, offset) = match origin(expr, state) {
-        Some(Origin::Object(index, offset)) => (index, offset),
+        Some(Origin::Object { index, offset, .. }) => (index, offset),
         Some(Origin::Stack(offset)) => {
             let Some(end) = offset.checked_add(i64::from(width)) else {
                 return None;

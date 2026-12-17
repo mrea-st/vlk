@@ -110,6 +110,53 @@ fn object_address(addr: &Expr, ctx: &Ctx<'_>) -> bool {
         .is_some_and(|abi| abi.pointers.iter().any(|binding| binding.register == base))
 }
 
+/// An object's address on a 32-bit target, without the masks that cut it to
+/// 32 bits: C pointer arithmetic there wraps the same way.
+pub(in crate::render) fn unmasked_object_address<'a>(
+    addr: &'a Expr,
+    ctx: &Ctx<'_>,
+) -> std::borrow::Cow<'a, Expr> {
+    fn cut<'e>(expr: &'e Expr, ctx: &Ctx<'_>) -> Option<&'e Expr> {
+        match expr {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) && object_address(lhs, ctx) => {
+                Some(lhs)
+            }
+            _ => None,
+        }
+    }
+    if vlk_arch::arch::pointer_bytes(ctx.isa) != 4 {
+        return std::borrow::Cow::Borrowed(addr);
+    }
+    if let Some(inner) = cut(addr, ctx) {
+        return std::borrow::Cow::Borrowed(inner);
+    }
+    if let Expr::Bin {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    } = addr
+        && let Expr::Const(rest) = rhs.as_ref()
+        && let Some(inner) = cut(lhs, ctx)
+    {
+        let (base, start) = match inner {
+            Expr::Bin { lhs, rhs, .. } => match (lhs.as_ref(), rhs.as_ref()) {
+                (base, Expr::Const(start)) => (base.clone(), *start),
+                _ => return std::borrow::Cow::Borrowed(addr),
+            },
+            base => (base.clone(), 0),
+        };
+        return std::borrow::Cow::Owned(match start.wrapping_add(*rest) {
+            0 => base,
+            offset => Expr::bin(BinOp::Add, base, Expr::Const(offset)),
+        });
+    }
+    std::borrow::Cow::Borrowed(addr)
+}
+
 pub(in crate::render) fn copy_address(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
     let address = render_expr(addr, ctx);
     ctx.parameter_addresses
@@ -129,6 +176,8 @@ pub(super) fn copied_load(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Strin
 }
 
 pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Printed {
+    let unmasked = unmasked_object_address(addr, ctx);
+    let addr = unmasked.as_ref();
     if let Some(plan) = ctx.variadic
         && matches!(addr, Expr::Reg { index, .. } if *index == plan.register)
     {
