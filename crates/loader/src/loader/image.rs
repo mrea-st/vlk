@@ -752,6 +752,17 @@ impl Image {
         (pc < row.end).then_some(row.at_entry)
     }
 
+    /// The bytes of arguments pushed for a call at `pc` that unwinding into a
+    /// landing pad takes off the stack: none where no table covers `pc`.
+    pub fn arguments_pushed_at(&self, pc: u64) -> u64 {
+        let rows = self.stack_rows.get_or_init(|| unwind::stack_rows(self));
+        rows.partition_point(|row| row.start <= pc)
+            .checked_sub(1)
+            .map(|index| rows[index])
+            .filter(|row| pc < row.end)
+            .map_or(0, |row| row.args_size)
+    }
+
     pub fn fragment_at(&self, address: u64) -> Option<(u64, u64)> {
         self.fragments
             .range(..=address)

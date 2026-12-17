@@ -104,6 +104,7 @@ fn invalid_local_location_does_not_hide_the_next_variable() {
             end: 0x1020,
             at_entry: true,
             cfa: (gimli::Register(31), 0),
+            args_size: 0,
         }])
         .unwrap();
     let types = super::function_types(&image, 0x1000).expect("function types");

@@ -147,6 +147,9 @@ pub(crate) struct StackRow {
     /// is on the stack, as at the first instruction.
     pub at_entry: bool,
     pub cfa: (Register, i64),
+    /// The bytes of arguments pushed for a call here, which unwinding takes
+    /// off the stack before it enters a landing pad.
+    pub args_size: u64,
 }
 
 /// Every row of every frame description, by address. A frame address kept
@@ -185,6 +188,7 @@ pub(crate) fn stack_rows(image: &Image) -> Vec<StackRow> {
                 end: row.end_address(),
                 at_entry: *register == stack && *offset == entry_offset,
                 cfa: (*register, *offset),
+                args_size: row.saved_args_size(),
             });
         }
     }
@@ -326,6 +330,49 @@ mod tests {
                 super::frames(&mips_image(order, other)).is_empty(),
                 "{order:?}"
             );
+        }
+    }
+
+    #[test]
+    fn calls_push_the_arguments_the_table_records_for_them() {
+        // Version 1, no augmentation, code alignment 1, data alignment -8, return
+        // address in r16, and the frame address rsp + 8 on entry.
+        let cie_body = [&0u32.to_le_bytes()[..], &[1, 0, 1, 0x78, 16, 0x0c, 7, 8]].concat();
+        let mut table = [&(cie_body.len() as u32).to_le_bytes()[..], &cie_body].concat();
+        let fde_at = table.len() as u32;
+        // Sixteen bytes of arguments pushed from 0x1004, none again from 0x1008.
+        let fde_body = [
+            &(fde_at + 4).to_le_bytes()[..],
+            &0x1000u64.to_le_bytes(),
+            &0x20u64.to_le_bytes(),
+            &[0x44, 0x2e, 16, 0x44, 0x2e, 0, 0, 0],
+        ]
+        .concat();
+        table.extend((fde_body.len() as u32).to_le_bytes());
+        table.extend(fde_body);
+        table.extend(0u32.to_le_bytes());
+        let mut bytes = vec![0; 16];
+        bytes.extend(&table);
+        let mut image =
+            crate::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, bytes);
+        image.sections.push(crate::loader::Section {
+            name: ".eh_frame".to_owned(),
+            vaddr: 0x2000,
+            size: table.len() as u64,
+            file_offset: Some(16),
+            file_size: table.len() as u64,
+            executable: false,
+            loaded: true,
+            read_only: true,
+        });
+        for (pc, pushed) in [
+            (0x1000, 0),
+            (0x1004, 16),
+            (0x1007, 16),
+            (0x1008, 0),
+            (0x1020, 0),
+        ] {
+            assert_eq!(image.arguments_pushed_at(pc), pushed, "{pc:#x}");
         }
     }
 }
