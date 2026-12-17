@@ -605,13 +605,11 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     }
     jump_table::apply(&mut blocks, &tables);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
-    // Without landing pads, code no path reaches is dead; so is a linkage
-    // stub's code for binding its import on first use.
-    if go
-        || (landing_pads.is_empty() && image.exception_handlers.is_empty())
-        || function.sources.contains(&NameSource::Plt)
-    {
-        drop_unreached(&mut blocks);
+    // Code no path reaches, through the calls' landing pads too, is dead; so is
+    // a linkage stub's code for binding its import on first use. Exception
+    // handlers other than landing pads enter code no modeled edge reaches.
+    if go || image.exception_handlers.is_empty() || function.sources.contains(&NameSource::Plt) {
+        drop_unreached(&mut blocks, &landing_pads);
     }
     let mut signature = recover_signature(image, function, &blocks, &landing_pads);
     // Go's runtime metadata types its arguments.

@@ -3,7 +3,10 @@ use rustc_hash::FxHashSet;
 use vlk_ir::ir::{FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 
-pub(super) fn drop_unreached(blocks: &mut Vec<vlk_ir::ir::Block>) {
+pub(super) fn drop_unreached(
+    blocks: &mut Vec<vlk_ir::ir::Block>,
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+) {
     use vlk_ir::ir::Stmt;
     if blocks.iter().any(|block| {
         matches!(
@@ -13,7 +16,7 @@ pub(super) fn drop_unreached(blocks: &mut Vec<vlk_ir::ir::Block>) {
     }) {
         return;
     }
-    let Some(seen) = vlk_ir::ir::cfg::reachable(blocks, &[]) else {
+    let Some(seen) = vlk_ir::ir::cfg::reachable(blocks, landing_pads) else {
         return;
     };
     let mut position = 0;
@@ -108,3 +111,6 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;
