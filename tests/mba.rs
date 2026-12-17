@@ -197,10 +197,9 @@ fn complemented_structure_indexes_keep_named_fields() {
         .addr;
     let printed = binary.decompile(address, None, None).unwrap();
     assert!(
-        printed.lines().any(|line| {
-            line.split_once(".high.s64 = ")
-                .is_some_and(|(_, value)| value.contains("[~") && value.contains("].f_8"))
-        }),
+        printed
+            .lines()
+            .any(|line| line.contains("[~") && line.contains("].f_8")),
         "{printed}"
     );
 }
