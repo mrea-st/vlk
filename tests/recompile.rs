@@ -4041,6 +4041,7 @@ fn printed_void_calls_keep_existing_values_in_both_output_paths() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Ret {
@@ -4176,6 +4177,7 @@ static uint64_t output_callee(uint64_t value) {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Ret {
@@ -4274,6 +4276,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let returned = Stmt::Ret {
@@ -4594,6 +4597,7 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             }];
             if mode != "scalar" {
@@ -4754,6 +4758,7 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Assign {

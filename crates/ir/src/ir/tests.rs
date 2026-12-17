@@ -47,6 +47,7 @@ fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     assert_eq!(

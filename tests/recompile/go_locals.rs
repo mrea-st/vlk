@@ -149,6 +149,7 @@ fn incoming_go_parameter_spills_reuse_parameters() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Ret {

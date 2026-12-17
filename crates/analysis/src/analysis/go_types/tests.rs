@@ -95,6 +95,7 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Ret {

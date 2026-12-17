@@ -313,7 +313,7 @@ fn promote_slots(
                 .stmts
                 .iter()
                 .zip(frames)
-                .any(|(stmt, &frame)| !call_preserves_slot(ir, stmt, frame, offset, sp))
+                .any(|(stmt, &frame)| !call_preserves_slot(ir, stmt, frame, (offset, width), sp))
         }) {
             continue;
         }
@@ -452,7 +452,13 @@ fn promote_slots(
     true
 }
 
-fn call_preserves_slot(ir: &FunctionIr, stmt: &Stmt, frame: i64, offset: i64, sp: u16) -> bool {
+fn call_preserves_slot(
+    ir: &FunctionIr,
+    stmt: &Stmt,
+    frame: i64,
+    (offset, width): (i64, u8),
+    sp: u16,
+) -> bool {
     use vlk_ir::ir::memory::{CallReach, call_reach};
     if !matches!(stmt, Stmt::Call { .. }) {
         return true;
@@ -460,9 +466,9 @@ fn call_preserves_slot(ir: &FunctionIr, stmt: &Stmt, frame: i64, offset: i64, sp
     match call_reach(stmt, ir.convention, |addr| {
         frame_slot(addr, 0, sp).and_then(|slot| slot.checked_sub(frame))
     }) {
-        Some(CallReach::Stack(bytes)) => {
-            offset.checked_sub(frame).is_some_and(|past| past >= bytes)
-        }
+        Some(reach @ CallReach::Stack { .. }) => offset.checked_sub(frame).is_some_and(|past| {
+            reach.keeps(past, past.saturating_add(i64::from(width))) == Some(true)
+        }),
         Some(CallReach::Entry) => offset >= 0,
         None => false,
     }

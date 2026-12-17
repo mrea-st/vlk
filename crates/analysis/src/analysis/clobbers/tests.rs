@@ -60,6 +60,7 @@ fn call() -> Stmt {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     }
 }
@@ -111,6 +112,7 @@ fn a_float_register_saved_and_restored_as_two_words_is_kept() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     // addiu $sp, $sp, -32; swc1 $f20, 16($sp); swc1 $f21, 20($sp);
@@ -652,6 +654,7 @@ fn a_call_changes_what_its_callee_does_and_a_save_survives_it() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let changed = clobbers(&[block(0x1000, stmts)], Convention::SysV, RSP).unwrap();

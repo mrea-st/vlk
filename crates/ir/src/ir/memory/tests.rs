@@ -21,6 +21,7 @@ fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     }
 }
@@ -199,19 +200,98 @@ fn call_reach_ends_past_the_stack_arguments_and_save_areas_of_each_abi() {
             values(11),
             Some(16),
         ),
-        // On arm64 the stack arguments start past the saved link register slot.
+        // Go's write barrier takes its operands in registers and keeps to its own frame.
         (
-            "go arm64, no arguments",
-            GoArm64,
-            GoArm64,
+            "go write barrier",
+            GoAmd64,
+            GoWriteBarrier,
             values(0),
-            Some(8),
+            Some(0),
+        ),
+        (
+            "go arm64 write barrier",
+            GoArm64,
+            GoWriteBarrierArm64,
+            values(0),
+            Some(0),
         ),
     ] {
         assert_eq!(
             call_reach(&call(callee, args), caller, |_| None),
-            expected.map(CallReach::Stack),
+            expected.map(|past| CallReach::Stack { past, kept: (0, 0) }),
             "{row}"
+        );
+    }
+}
+
+#[test]
+fn call_reach_counts_a_slot_for_each_argument_known_to_fit_one() {
+    use Convention::*;
+    let words = |count: usize| Some(vec![Expr::reg(RAX, 32); count]);
+    for (row, caller, callee, args, expected) in [
+        ("cdecl, three words", Cdecl, Cdecl, words(3), 12),
+        ("stdcall, two words", Stdcall, Stdcall, words(2), 8),
+        ("fastcall, three words", Cdecl, Fastcall, words(3), 4),
+        // The first two take at most the four registers.
+        ("o32, five words", O32, O32, words(5), 28),
+        ("sysv, seven words", SysV, SysV, words(7), 8),
+    ] {
+        assert_eq!(
+            call_reach(&call(callee, args), caller, |_| None),
+            Some(CallReach::Stack {
+                past: expected,
+                kept: (0, 0)
+            }),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn a_go_arm64_callee_keeps_the_saved_frame_pointer_and_return_address_around_the_call() {
+    // The stack arguments start past the caller's saved return address at the stack
+    // pointer, and the caller's frame pointer is saved in the word below it, at the top
+    // of the callee's frame, which the callee keeps clear.
+    for (args, past) in [(values(0), 8), (values(17), 16)] {
+        assert_eq!(
+            call_reach(
+                &call(Convention::GoArm64, args),
+                Convention::GoArm64,
+                |_| None
+            ),
+            Some(CallReach::Stack {
+                past,
+                kept: (-8, 8)
+            })
+        );
+    }
+    let reach = CallReach::Stack {
+        past: 8,
+        kept: (-8, 8),
+    };
+    assert_eq!(reach.keeps(-8, 0), Some(true));
+    assert_eq!(reach.keeps(0, 8), Some(true));
+    assert_eq!(reach.keeps(-16, -8), Some(false));
+    assert_eq!(reach.keeps(-12, -4), Some(false));
+    assert_eq!(reach.keeps(8, 16), Some(true));
+    assert_eq!(CallReach::Entry.keeps(8, 16), None);
+}
+
+#[test]
+fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_gives() {
+    for (convention, bytes, past) in [
+        (Convention::GoAbi0, 20, 20),
+        (Convention::GoAbi0Arm64, 20, 28),
+        (Convention::GoAbi0, 0, 8),
+    ] {
+        let mut assembly = call(convention, values(1));
+        if let Stmt::Call { argument_bytes, .. } = &mut assembly {
+            *argument_bytes = Some(bytes);
+        }
+        assert_eq!(
+            call_reach(&assembly, Convention::GoAmd64, |_| None),
+            Some(CallReach::Stack { past, kept: (0, 0) }),
+            "{convention:?} {bytes}"
         );
     }
 }
@@ -237,6 +317,7 @@ fn call_reach_is_unbounded_where_the_convention_gives_no_stack_layout() {
             None,
             None,
         ),
+        // Go assembly without the bytes its function table gives.
         ("go assembly", GoAmd64, GoAbi0, values(1), None),
         ("go arm64 assembly", GoArm64, GoAbi0Arm64, values(1), None),
         (
@@ -265,7 +346,7 @@ fn call_reach_is_unbounded_where_the_convention_gives_no_stack_layout() {
 }
 
 #[test]
-fn call_reach_covers_the_eight_bytes_of_each_stack_argument_read_where_it_lies() {
+fn call_reach_covers_the_slot_of_each_stack_argument_read_where_it_lies() {
     let past_sp = |addr: &Expr| sp_offset(addr, SP);
     let pair = Expr::bin(
         BinOp::Or,
@@ -277,7 +358,7 @@ fn call_reach_covers_the_eight_bytes_of_each_stack_argument_read_where_it_lies()
             "cdecl word past the counted slot",
             Convention::Cdecl,
             vec![load(sp_plus(16), 4)],
-            24,
+            20,
         ),
         ("cdecl 64-bit pair", Convention::Cdecl, vec![pair], 16),
         (
@@ -295,7 +376,10 @@ fn call_reach_covers_the_eight_bytes_of_each_stack_argument_read_where_it_lies()
     ] {
         assert_eq!(
             call_reach(&call(convention, Some(args)), convention, past_sp),
-            Some(CallReach::Stack(expected)),
+            Some(CallReach::Stack {
+                past: expected,
+                kept: (0, 0)
+            }),
             "{row}"
         );
     }
@@ -305,23 +389,29 @@ fn call_reach_covers_the_eight_bytes_of_each_stack_argument_read_where_it_lies()
 fn call_reach_is_from_where_the_stack_pointer_stands_when_the_call_was_made_lower() {
     // A cdecl word argument 20 bytes below where the stack pointer stands, for a call
     // made 24 bytes lower: 4 bytes past the call's stack pointer, so the callee writes
-    // to the end of its eight bytes there, 16 bytes below where the stack pointer stands;
+    // to the end of its slot there, 16 bytes below where the stack pointer stands;
     // with no argument, only below the call's stack pointer.
     let past_sp = |addr: &Expr| sp_offset(addr, SP);
-    let mut settled = call(Convention::Cdecl, Some(vec![load(sp_minus(20), 4)]));
+    let mut settled = call(Convention::Cdecl, Some(vec![load(sp_plus(-20), 4)]));
     if let Stmt::Call { stack_depth, .. } = &mut settled {
         *stack_depth = 24;
     }
     assert_eq!(
         call_reach(&settled, Convention::Cdecl, past_sp),
-        Some(CallReach::Stack(-16))
+        Some(CallReach::Stack {
+            past: -16,
+            kept: (-24, -24)
+        })
     );
     if let Stmt::Call { args, .. } = &mut settled {
         *args = values(0);
     }
     assert_eq!(
         call_reach(&settled, Convention::Cdecl, past_sp),
-        Some(CallReach::Stack(-24))
+        Some(CallReach::Stack {
+            past: -24,
+            kept: (-24, -24)
+        })
     );
 }
 
@@ -429,6 +519,7 @@ fn stack_offsets_enter_a_landing_pad_with_the_arguments_pushed_for_the_call_take
             at: call_at,
             pushed_args: pushed,
             stack_depth: 0,
+            argument_bytes: None,
             ..
         } = &mut invoke
         {

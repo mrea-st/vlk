@@ -1232,6 +1232,7 @@ impl State {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 }],
             }]

@@ -334,6 +334,7 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
             ],

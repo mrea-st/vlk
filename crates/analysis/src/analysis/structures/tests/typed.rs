@@ -207,6 +207,7 @@ fn call_result_and_copy_use_fixed_fields() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             assign(copy, Expr::reg(result, 64)),

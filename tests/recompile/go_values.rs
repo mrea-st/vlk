@@ -157,6 +157,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Ret { value, at: None },

@@ -411,6 +411,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             })
         };

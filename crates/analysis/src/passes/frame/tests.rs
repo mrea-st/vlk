@@ -352,6 +352,7 @@ fn keeps_a_spill_a_later_path_clobbers() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Br {
@@ -398,6 +399,7 @@ fn keeps_a_frame_pointer_another_path_reads() {
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         },
         Stmt::Trap { at: None },
@@ -581,6 +583,7 @@ fn keeps_a_store_a_callee_may_read() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Ret {
@@ -614,6 +617,7 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let body = |tail: bool| {

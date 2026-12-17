@@ -967,6 +967,9 @@ pub enum Stmt {
         /// when the call was made, where a pass has stopped moving it for the
         /// frame: the callee writes only below there.
         stack_depth: u64,
+        /// The bytes of arguments and results Go's function table gives a
+        /// callee of its assembly ABI, all of which it may write.
+        argument_bytes: Option<u32>,
     },
     Ret {
         /// The instruction that performs this effect, when known.

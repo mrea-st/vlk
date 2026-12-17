@@ -24,6 +24,7 @@ pub(super) fn bare(kind: CallKind, image: &Image, target: Option<u64>) -> Stmt {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     }
 }
@@ -463,6 +464,7 @@ pub(crate) fn call(
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         };
     }
@@ -577,6 +579,9 @@ pub(crate) fn call(
         args.push(Expr::reg(register, 64));
     }
     let clobbers = summary.and_then(|summary| summary.clobbers);
+    let argument_bytes = target
+        .filter(|_| convention.go_assembly())
+        .and_then(|target| image.go_argument_sizes.get()?.get(&target).copied());
     Stmt::Call {
         kind,
         target,
@@ -589,6 +594,7 @@ pub(crate) fn call(
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes,
         at: None,
     }
 }
@@ -692,6 +698,7 @@ pub(crate) fn call_through_as(
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     }
 }

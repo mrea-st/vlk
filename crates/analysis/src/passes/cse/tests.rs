@@ -682,6 +682,7 @@ fn temporary_slots_exclude_function_annotations_and_call_registers() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     });
     let pool = vlk_ir::ir::visit::unused_temporaries(&ir);

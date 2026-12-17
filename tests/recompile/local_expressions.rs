@@ -149,6 +149,7 @@ fn adjacent_call_arguments_keep_output_dependencies() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Ret {

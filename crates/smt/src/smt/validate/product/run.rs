@@ -863,22 +863,33 @@ pub(super) fn run(
                 let owned = application.private_frame.and_then(|sp| {
                     match call_reach(old_stmt, application.convention, |addr| sp_offset(addr, sp))?
                     {
-                        CallReach::Stack(bytes) => {
+                        CallReach::Stack { past, kept } => {
                             let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
-                            Some((sp, depth, bytes + depth.0))
+                            let kept = Kept::Past {
+                                bound: past + depth.0,
+                                gap: (kept.0 + depth.0, kept.1 + depth.0),
+                            };
+                            Some((sp, depth, kept))
                         }
                         CallReach::Entry => {
                             let frames = application.frames.as_ref()?;
                             match (frames.before[index][at_old], frames.after[index][at_new]) {
-                                (Some(old), Some(new)) => Some((sp, (old, new), 0)),
+                                (Some(old), Some(new)) => Some((
+                                    sp,
+                                    (old, new),
+                                    Kept::Past {
+                                        bound: 0,
+                                        gap: (0, 0),
+                                    },
+                                )),
                                 _ => None,
                             }
                         }
                     }
                 });
-                // The callee may write from the stack pointer to past its stack arguments, at
-                // most eight bytes each. A pass may move one side's stack pointer, so a byte is
-                // kept only where both sides place it past the arguments.
+                // The callee may write from the stack pointer to past its stack arguments, but
+                // what its convention keeps. A pass may move one side's stack pointer, so a
+                // byte is kept only where both sides place it so.
                 if let Some((sp, (old_offset, new_offset), owned)) = owned {
                     let entry = |term: String, offset: i64| {
                         if offset == 0 {
@@ -901,7 +912,7 @@ pub(super) fn run(
                                 stack_origin(&before, sp, old_offset),
                                 stack_origin(&after, sp, new_offset),
                             ],
-                            kept: Kept::Past(owned),
+                            kept: owned,
                         }),
                         stored: None,
                     });

@@ -182,6 +182,7 @@ fn copy_through_xmm0(both_halves: bool) -> FunctionIr {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     });
     stmts.push(Stmt::Ret {

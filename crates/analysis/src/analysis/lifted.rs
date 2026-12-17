@@ -160,6 +160,7 @@ pub(super) fn tail_calls_through_pointers(
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at,
         });
         block.stmts.push(Stmt::Ret {

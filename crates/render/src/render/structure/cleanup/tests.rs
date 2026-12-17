@@ -263,6 +263,7 @@ fn call() -> Node {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     })
 }
@@ -514,6 +515,7 @@ fn unreachable_exits_after_terminal_nested_switches_are_removed() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Trap { at: None },
@@ -690,6 +692,7 @@ fn a_reachable_break_after_a_nonterminal_nested_switch_stays() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     });
     let before = vec![

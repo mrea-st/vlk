@@ -676,6 +676,7 @@ fn raw_memory_calls_preserve_bytes_past_a_string_terminator() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Ret {

@@ -89,9 +89,10 @@ pub(super) enum Writes {
 
 #[derive(Clone, Copy)]
 pub(super) enum Kept {
-    /// At this many bytes or more past it: a call leaves the frame past
-    /// the arguments it may write.
-    Past(i64),
+    /// At `bound` bytes or more past it, or from `gap.0` to `gap.1` past it: a call
+    /// leaves the frame past the arguments it may write, and what its convention keeps
+    /// below them.
+    Past { bound: i64, gap: (i64, i64) },
     /// Below it.
     Below,
 }
@@ -99,14 +100,26 @@ pub(super) enum Kept {
 impl Kept {
     fn holds(self, offset: i64) -> bool {
         match self {
-            Kept::Past(bound) => offset >= bound,
+            Kept::Past { bound, gap } => offset >= bound || (gap.0 <= offset && offset < gap.1),
             Kept::Below => offset < 0,
         }
     }
 
     fn term(self, at: &str, stack: &str) -> String {
         match self {
-            Kept::Past(bound) => format!("(bvsge (bvsub {at} {stack}) {})", constant(bound as u64)),
+            Kept::Past { bound, gap } => {
+                let past = format!("(bvsub {at} {stack})");
+                let kept = format!("(bvsge {past} {})", constant(bound as u64));
+                if gap.0 < gap.1 {
+                    format!(
+                        "(or {kept} (and (bvsge {past} {}) (bvslt {past} {})))",
+                        constant(gap.0 as u64),
+                        constant(gap.1 as u64)
+                    )
+                } else {
+                    kept
+                }
+            }
             Kept::Below => format!("(bvslt (bvsub {at} {stack}) {})", constant(0)),
         }
     }

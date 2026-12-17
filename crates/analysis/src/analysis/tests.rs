@@ -37,6 +37,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Store {
@@ -132,6 +133,7 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let assign = |register: u16, value: Expr| Stmt::Assign {
@@ -251,6 +253,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                         via: None,
                         pushed_args: 0,
                         stack_depth: 0,
+                        argument_bytes: None,
                         at: None,
                     },
                     Stmt::Ret {
@@ -311,6 +314,7 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
             ],
@@ -504,6 +508,7 @@ fn scalar_void_return_preserves_output_register_definitions() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Ret {
@@ -570,6 +575,7 @@ fn floating_return_evidence_survives_only_preserving_calls() {
                         via: None,
                         pushed_args: 0,
                         stack_depth: 0,
+                        argument_bytes: None,
                         at: None,
                     },
                     Stmt::Ret {
@@ -708,6 +714,7 @@ fn known_float_forwarding_requires_the_fp_output_register() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Ret {
@@ -757,6 +764,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: Some(0x100c),
     };
     // rdi = 1; rsi = 2; [sp + 8] = rsi; call *rax: the store reads rsi, so
@@ -864,6 +872,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         });
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());

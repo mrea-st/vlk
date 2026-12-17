@@ -115,8 +115,11 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                     for value in args.iter_mut().flatten() {
                         forward_expr(value, &pending, parts);
                     }
-                    let kept = |offset: i64| match reach {
-                        Some(CallReach::Stack(bytes)) => offset >= bytes,
+                    let kept = |offset: i64, width: u8| match reach {
+                        Some(reach @ CallReach::Stack { .. }) => {
+                            reach.keeps(offset, offset.saturating_add(i64::from(width)))
+                                == Some(true)
+                        }
                         Some(CallReach::Entry) => frame
                             .and_then(|bases| bases.get(&sp))
                             .is_some_and(|depth| offset + depth >= 0),
@@ -126,13 +129,13 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                     // change, such as a result an earlier call left on the
                     // stack, no longer describes what the slot holds.
                     pending.retain(|(_, _, stored)| !vlk_ir::ir::visit::reads_memory(stored));
-                    pending.retain(|(_, addr, stored)| {
+                    pending.retain(|(width, addr, stored)| {
                         let (base, offset) = split_offset(addr);
                         let mut reads = rustc_hash::FxHashSet::default();
                         vlk_ir::ir::visit::collect_reads(stored, &mut reads);
                         private_frame
                             && matches!(base, Expr::Reg { index, .. } if *index == sp)
-                            && kept(offset)
+                            && kept(offset, *width)
                             && !reads.iter().any(|register| clobbered.contains(register))
                     });
                 }

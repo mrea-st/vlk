@@ -61,6 +61,7 @@ fn call_of(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     }
 }
@@ -5439,6 +5440,7 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
@@ -5487,6 +5489,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: Some(0x40),
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
@@ -6533,4 +6536,62 @@ fn a_model_asked_again_is_of_the_query_z3_holds() {
             .model(&second, &["y".to_owned()])
             .contains("#x0000000000000007")
     );
+}
+
+#[test]
+fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
+    // A slot `offset` from the stack pointer, read back past a call that does not move it.
+    let kept = |caller: Convention, callee: Convention, bytes: Option<u32>, offset: i64| {
+        let sp = if matches!(
+            callee,
+            Convention::GoAmd64 | Convention::GoWriteBarrier | Convention::GoAbi0
+        ) {
+            4
+        } else {
+            31
+        };
+        let slot = raw_bin(BinOp::Add, r(sp), Expr::Const(offset as u64));
+        let mut calling = call_of(callee, Some(Vec::new()));
+        if let Stmt::Call { argument_bytes, .. } = &mut calling {
+            *argument_bytes = bytes;
+        }
+        let store = Stmt::Store {
+            at: None,
+            addr: slot.clone(),
+            value: Expr::Const(7),
+            width: 8,
+        };
+        let load = Expr::Load {
+            addr: Box::new(slot),
+            width: 8,
+            signed: false,
+        };
+        let mut application = application(
+            vec![block(
+                0,
+                vec![store.clone(), calling.clone(), assign(2, load), ret(r(2))],
+            )],
+            vec![block(
+                0,
+                vec![store, calling, assign(2, Expr::Const(7)), ret(r(2))],
+            )],
+        );
+        application.private_frame = Some(sp);
+        application.convention = caller;
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    use Convention::{GoAbi0, GoAmd64, GoArm64, GoWriteBarrier, GoWriteBarrierArm64};
+    // An arm64 callee keeps the caller's frame pointer below the stack pointer and its
+    // return address at it, and writes its stack arguments from 8 on.
+    assert_eq!(kept(GoArm64, GoArm64, None, -8), Verdict::Proved);
+    assert_eq!(kept(GoArm64, GoArm64, None, 0), Verdict::Proved);
+    assert!(not_proved(&kept(GoArm64, GoArm64, None, -16)));
+    // The write barrier keeps to its own frame below the stack pointer.
+    assert_eq!(kept(GoAmd64, GoWriteBarrier, None, 0), Verdict::Proved);
+    assert_eq!(kept(GoArm64, GoWriteBarrierArm64, None, 0), Verdict::Proved);
+    assert!(not_proved(&kept(GoAmd64, GoWriteBarrier, None, -8)));
+    // Assembly writes the arguments and results its function table gives.
+    assert_eq!(kept(GoAmd64, GoAbi0, Some(16), 16), Verdict::Proved);
+    assert!(not_proved(&kept(GoAmd64, GoAbi0, Some(16), 8)));
+    assert!(not_proved(&kept(GoAmd64, GoAbi0, None, 64)));
 }

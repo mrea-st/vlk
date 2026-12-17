@@ -249,13 +249,15 @@ pub fn separated(application: &Application) -> Option<Application> {
 }
 
 /// The slots a call may write, from the stack pointer `at` past its value on entry, where
-/// known: those below it plus the bytes `call_reach` gives, or every slot.
+/// known: those `call_reach` gives, or every slot.
 pub fn written(slots: &[Slot], reach: CallReach, at: Option<i64>) -> Vec<&Slot> {
     slots
         .iter()
-        .filter(|slot| match (reach, at) {
-            (CallReach::Stack(bytes), Some(at)) => slot.offset < at.saturating_add(bytes),
-            _ => true,
+        .filter(|slot| {
+            at.and_then(|at| {
+                let start = slot.offset.checked_sub(at)?;
+                reach.keeps(start, start.saturating_add(i64::from(slot.width)))
+            }) != Some(true)
         })
         .collect()
 }

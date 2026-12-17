@@ -186,6 +186,7 @@ fn printed_switch_default_traps() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Trap { at: None },
@@ -889,6 +890,7 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
                         via: None,
                         pushed_args: 0,
                         stack_depth: 0,
+                        argument_bytes: None,
                         at: None,
                     },
                     Stmt::Ret {

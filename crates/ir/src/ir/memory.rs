@@ -8,10 +8,24 @@ use super::{BinOp, Block, Expr, MachineInstruction, Stmt};
 /// How much of the caller's stack a callee may write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallReach {
-    /// The bytes below the stack pointer at the call plus this many.
-    Stack(i64),
+    /// The bytes below the stack pointer at the call plus `past`, but for those
+    /// from `kept.0` to `kept.1` past it.
+    Stack { past: i64, kept: (i64, i64) },
     /// The bytes below the caller's stack pointer on entry.
     Entry,
+}
+
+impl CallReach {
+    /// Whether a callee that reaches only the stack leaves the bytes from `start` to
+    /// `end` past the stack pointer at the call alone; None for one that reaches the
+    /// caller's whole frame.
+    #[must_use]
+    pub fn keeps(self, start: i64, end: i64) -> Option<bool> {
+        match self {
+            Self::Stack { past, kept } => Some(start >= past || (kept.0 <= start && end <= kept.1)),
+            Self::Entry => None,
+        }
+    }
 }
 
 /// The offset of `addr` from the stack pointer `sp`, when it is one.
@@ -25,12 +39,14 @@ pub fn sp_offset(addr: &Expr, sp: u16) -> Option<i64> {
 /// What of a caller's stack the callee of `call` may write, for a caller of
 /// convention `caller` that hands no frame address out; None when the callee
 /// may write any memory. The callee writes from the stack pointer to past
-/// its stack arguments: eight bytes for each argument past those the
-/// convention passes in registers, counted from where it places them, which
+/// its stack arguments: a slot of the convention for each argument past those
+/// it passes in registers, or the eight bytes of one that may be a 64-bit
+/// value, counted from where it places them, which
 /// covers the home slots some conventions reserve for register arguments,
-/// and at least to the end of the aligned eight bytes holding each stack
-/// argument read where it lies, at the offset `past_sp` gives from the stack
-/// pointer at the call. All of this is from where the call was made, which
+/// and at least to the end of the aligned slot holding each stack argument
+/// read where it lies, at the offset `past_sp` gives from the stack pointer at
+/// the call; a callee of Go's assembly ABI writes the arguments and results its
+/// function table gives. All of this is from where the call was made, which
 /// lies the call's `stack_depth` below where the stack pointer stands; the
 /// bytes returned are from where it stands.
 pub fn call_reach(
@@ -43,29 +59,44 @@ pub fn call_reach(
         args,
         convention,
         stack_depth,
+        argument_bytes,
         ..
     } = call
     else {
         return None;
     };
     let depth = i64::try_from(*stack_depth).ok()?;
-    if convention.go_assembly() {
-        return None;
-    }
     let Some(args) = args else {
         let aapcs64 = caller == Convention::Aapcs64 && *convention == Convention::Aapcs64;
         return aapcs64.then_some(CallReach::Entry);
     };
+    let start = match convention.stack_arguments() {
+        Some(start) => start - convention.pushed_by_call(),
+        // Go's write barrier takes its operands in registers and keeps to its own frame.
+        None if convention.go_write_barrier() => 0,
+        None => return None,
+    };
+    let slot = convention.stack_slot_bytes();
     // A callee of Go's register convention spills its register arguments to
     // the caller's frame, where a caller of the same convention keeps
     // nothing it reads after the call.
     let written = if convention.go_registers() && *convention != caller {
-        args.len()
+        0
     } else {
-        args.len().saturating_sub(convention.register_arguments())
+        convention.register_arguments()
     };
-    let mut reach = convention.stack_arguments()? - convention.pushed_by_call()
-        + 8 * i64::try_from(written).ok()?;
+    let mut reach = start;
+    for arg in args.iter().skip(written) {
+        let bytes = if (1..=32).contains(&super::semantics::width(arg)) {
+            4
+        } else {
+            8
+        };
+        reach = reach.checked_add(bytes.max(slot))?;
+    }
+    if convention.go_assembly() {
+        reach = reach.max(start.checked_add(i64::from((*argument_bytes)?))?);
+    }
     let words = args
         .iter()
         .skip(convention.register_arguments())
@@ -75,10 +106,14 @@ pub fn call_reach(
             .and_then(|offset| offset.checked_add(depth))
             .and_then(|offset| offset.checked_add(i64::from(width)));
         if let Some(end) = end {
-            reach = reach.max(end.saturating_add(7) & !7);
+            reach = reach.max(end.saturating_add(slot - 1) & !(slot - 1));
         }
     }
-    Some(CallReach::Stack(reach.checked_sub(depth)?))
+    let kept = convention.kept_at_call();
+    Some(CallReach::Stack {
+        past: reach.checked_sub(depth)?,
+        kept: (kept.0.checked_sub(depth)?, kept.1.checked_sub(depth)?),
+    })
 }
 
 /// The memory an argument is passed in when it travels on the stack: the

@@ -78,6 +78,7 @@ fn parameter_result_bindings_stay_when_a_successor_reads_them() {
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         }],
     );
@@ -338,6 +339,7 @@ fn a_parameter_folded_across_a_call_is_kept_by_the_call() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
             },
             Stmt::Ret {
                 value: Expr::Load {
@@ -443,6 +445,7 @@ fn a_copy_of_a_parameter_read_after_a_call_reads_its_entry_variable() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
             },
             Stmt::Ret {
                 value: Expr::reg(copy, 32),
@@ -516,6 +519,7 @@ fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
             },
             Stmt::Ret {
                 value: Expr::bin(

@@ -361,6 +361,35 @@ impl Convention {
         }
     }
 
+    /// The bytes of one stack slot an argument takes.
+    #[must_use]
+    pub fn stack_slot_bytes(self) -> i64 {
+        match self {
+            Self::Cdecl
+            | Self::Stdcall
+            | Self::Fastcall
+            | Self::Thiscall
+            | Self::Aapcs32
+            | Self::O32
+            | Self::Ilp32
+            | Self::PowerPc => 4,
+            _ => 8,
+        }
+    }
+
+    /// The bytes from the stack pointer at a call, from and to, that a callee leaves
+    /// alone although they lie below the end of its stack arguments. Go's arm64 ABI
+    /// saves the caller's frame pointer just below its stack pointer, at the top of
+    /// each callee's frame, which a callee keeps clear, and the caller's return
+    /// address at its stack pointer, below the callee's arguments.
+    #[must_use]
+    pub fn kept_at_call(self) -> (i64, i64) {
+        match self {
+            Self::GoArm64 => (-8, 8),
+            _ => (0, 0),
+        }
+    }
+
     /// Bytes a call pushes before the callee runs: the return address.
     #[must_use]
     pub fn pushed_by_call(self) -> i64 {

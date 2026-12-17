@@ -264,6 +264,7 @@ fn sparse_dispatch_preserves_all_head_effects() {
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         },
     );
@@ -387,6 +388,7 @@ fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         },
     ] {

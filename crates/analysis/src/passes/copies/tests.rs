@@ -442,6 +442,7 @@ fn a_further_result_in_a_parameter_register_stays_in_its_variable() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Assign {
@@ -512,6 +513,7 @@ fn copies_keep_a_precise_calls_preserved_output_source() {
                 via: None,
                 pushed_args: 0,
                 stack_depth: 0,
+                argument_bytes: None,
                 at: None,
             },
             Stmt::Ret {
@@ -567,6 +569,7 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let mut ir = with_copy(

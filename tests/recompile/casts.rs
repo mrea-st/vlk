@@ -1381,6 +1381,7 @@ fn printed_byte_buffer_accesses_keep_signedness_and_wider_accesses() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
                 Stmt::Store {

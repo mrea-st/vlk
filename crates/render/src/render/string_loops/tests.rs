@@ -364,6 +364,7 @@ fn object_provenance_preserves_printed_copy_behavior() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 });
                 prefix.push(assign(7, Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64)));
@@ -509,6 +510,7 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         };
         let mut prefix = if load_after {
@@ -532,6 +534,7 @@ fn allocation_ranges_and_pointer_age_limit_copy_folding() {
                     via: None,
                     pushed_args: 0,
                     stack_depth: 0,
+                    argument_bytes: None,
                     at: None,
                 },
             );

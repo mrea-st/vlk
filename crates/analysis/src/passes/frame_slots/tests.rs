@@ -83,6 +83,7 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     // push rbp; mov rbp, rsp; [rbp-8] = edi; call f; ... ret, and a pad
@@ -172,6 +173,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -291,6 +293,7 @@ fn invoke(isa: Isa, at: u64, pushed_args: u64) -> Stmt {
         via: None,
         pushed_args,
         stack_depth: 0,
+        argument_bytes: None,
         at: Some(at),
     }
 }

@@ -321,6 +321,7 @@ fn coalesces_every_call_output_without_renaming_physical_sources() {
         via: None,
         pushed_args: 0,
         stack_depth: 0,
+        argument_bytes: None,
         at: None,
     }];
     for index in 0..4u16 {

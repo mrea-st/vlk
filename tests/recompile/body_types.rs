@@ -327,6 +327,7 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
             via: None,
             pushed_args: 0,
             stack_depth: 0,
+            argument_bytes: None,
             at: None,
         };
         let mut ir = synthetic_ir(
@@ -509,6 +510,7 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
                         via: None,
                         pushed_args: 0,
                         stack_depth: 0,
+                        argument_bytes: None,
                         at: None,
                     },
                     Stmt::Ret {
