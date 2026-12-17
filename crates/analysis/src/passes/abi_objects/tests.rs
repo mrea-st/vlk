@@ -4,7 +4,6 @@ use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
 
 fn object(source: Source) -> Object {
     Object {
-        name: "value".to_owned(),
         offset: 0,
         size: 32,
         source,
@@ -49,11 +48,15 @@ fn indirect_addresses_use_the_copied_object_after_register_reuse() {
     );
     ir.variable_registers.insert(alias, 0);
     let bindings = prepare(&mut ir, &[object(Source::Register(0))]).unwrap();
-    assert_eq!(ir.blocks[0].stmts.len(), 2);
+    assert_eq!(ir.blocks[0].stmts.len(), 3);
+    assert_eq!(
+        ir.blocks[0].stmts[0],
+        assign(bindings[0].register, Expr::reg(0, 64))
+    );
     let Stmt::Ret {
         value: Expr::Bin { lhs, rhs, .. },
         ..
-    } = &ir.blocks[0].stmts[1]
+    } = &ir.blocks[0].stmts[2]
     else {
         panic!("{}", ir.render());
     };
@@ -83,12 +86,16 @@ fn stack_object_aliases_keep_entry_offsets_across_stack_adjustments() {
         ],
     );
     let bindings = prepare(&mut ir, &[object(Source::Stack(8))]).unwrap();
-    assert_eq!(ir.blocks[0].stmts.len(), 3);
-    let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[1] else {
+    assert_eq!(ir.blocks[0].stmts.len(), 4);
+    assert_eq!(
+        ir.blocks[0].stmts[0],
+        assign(bindings[0].register, at(sp, 8))
+    );
+    let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[2] else {
         panic!("{}", ir.render());
     };
     assert_eq!(addr, &Expr::reg(sp, 64));
-    let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[2] else {
+    let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[3] else {
         panic!("{}", ir.render());
     };
     assert_eq!(value, &load(bindings[0].register, 24));
@@ -131,14 +138,11 @@ fn only_an_output_objects_unmodified_address_may_be_a_return_echo() {
             },
         ],
     );
-    assert!(prepare(&mut ir, &[output]).is_some());
-    assert!(matches!(
-        ir.blocks[0].stmts.last(),
-        Some(Stmt::Ret {
-            value: Expr::Const(0),
-            ..
-        })
-    ));
+    let bindings = prepare(&mut ir, &[output]).unwrap();
+    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+        panic!("{}", ir.render());
+    };
+    assert_eq!(value, &Expr::reg(bindings[0].register, 64));
 }
 
 #[test]

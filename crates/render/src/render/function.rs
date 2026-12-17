@@ -691,6 +691,11 @@ fn render_with(
         declared_bindings: incoming
             .iter()
             .map(|incoming| incoming.register())
+            .chain(
+                logical
+                    .iter()
+                    .flat_map(|logical| logical.pointers.iter().map(|binding| binding.register)),
+            )
             .collect(),
         symbols,
         globals: {
