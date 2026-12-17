@@ -10,12 +10,12 @@
 unsigned long long frame_bounds(unsigned long long seed) {
     uint64_t v4;
     uintptr_t v2;
-    uintptr_t v11;
+    uintptr_t v8;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint8_t gap_10[0x4]; uint32_t f_14; uint8_t gap_18[0x200]; uint32_t f_218; uint32_t f_21c; uint32_t f_220; uint8_t gap_224[0x14]; } local_0; /* [sp-228] */
 
-    int32_t v18 = seed >> 32;
+    int32_t v12 = seed >> 32;
     local_0.f_220 = v4;
-    local_0.f_21c = v18;
+    local_0.f_21c = v12;
     local_0.f_218 = seed;
     local_0.f_14 = (uintptr_t)(local_0.gap_18);
     do {
@@ -24,29 +24,27 @@ unsigned long long frame_bounds(unsigned long long seed) {
         *(uint32_t *)((v2 + 4) & 0xffffffff) = local_0.f_21c;
         *(uint32_t *)(v2) = v1;
         uint32_t v3 = local_0.f_218;
-        uint32_t v19 = ((uint64_t)v3 * 0x19660d >> 32) + local_0.f_21c * 0x19660d;
+        uint32_t v13 = ((uint64_t)v3 * 0x19660d >> 32) + local_0.f_21c * 0x19660d;
         uint32_t v5 = v3 * 0x19660d;
-        uint32_t v20 = v5 + 0x3c6ef35f;
-        local_0.f_218 = v20;
-        local_0.f_21c = v19 + (v20 < v5);
-        uint32_t v21 = local_0.f_14;
-        local_0.f_4 = v21;
-        local_0.f_14 = v21;
-        local_0.f_14 = v21 + 8;
+        uint32_t v14 = v5 + 0x3c6ef35f;
+        local_0.f_218 = v14;
+        local_0.f_21c = v13 + (v14 < v5);
+        local_0.f_4 = local_0.f_14;
+        local_0.f_14 = local_0.f_4;
+        local_0.f_14 += 8;
     } while (local_0.f_14 != (uintptr_t)(&local_0.f_218));
     local_0.f_c = 0;
     local_0.f_8 = 0;
     local_0.f_14 = (uintptr_t)(local_0.gap_18);
     do {
-        v11 = local_0.f_14;
-        int32_t v22 = *(uint32_t *)((v11 + 4) & 0xffffffff);
-        int32_t v23 = local_0.f_8 ^ *(uint32_t *)(v11);
-        local_0.f_c ^= v22;
-        local_0.f_8 = v23;
-        uint32_t v24 = local_0.f_14;
-        local_0.f_0 = v24;
-        local_0.f_14 = v24;
-        local_0.f_14 = v24 + 8;
+        v8 = local_0.f_14;
+        int32_t v15 = *(uint32_t *)((v8 + 4) & 0xffffffff);
+        int32_t v16 = local_0.f_8 ^ *(uint32_t *)(v8);
+        local_0.f_c ^= v15;
+        local_0.f_8 = v16;
+        local_0.f_0 = local_0.f_14;
+        local_0.f_14 = local_0.f_0;
+        local_0.f_14 += 8;
     } while (local_0.f_14 != (uintptr_t)(&local_0.f_218));
     return local_0.f_8 | (uint64_t)local_0.f_c << 32;
 }

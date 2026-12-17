@@ -109,21 +109,24 @@ int32_t sub_180001100(int32_t a0, uint32_t *a1) {
 /* ref: 0x1800020f0 .rdata */
 int32_t seh_nested(int32_t a0) {
     uint64_t v1;
-    uint64_t v3;
+    uint64_t v4;
     uint32_t local_0; /* [sp-10] */
     uint32_t local_1; /* [sp-1c] */
     uint32_t local_2; /* [sp-c] */
+    uint32_t local_3; /* [sp-18] */
     _Alignas(16) uint8_t local_4[0x8]; /* [sp-8] */
 
     local_0 = a0;
     local_1 = imported_value(a0 & 0xffffffff);
     local_2 = local_1;
-    sub_1800011c0(1, local_4);
+    local_3 = 1;
+    uint8_t v3 = local_3 != 0;
+    sub_1800011c0(v3, local_4);
     return local_2;
 L_180001171:
-    *(uint64_t *)(v3 - 0x20) = v1;
-    *(uint32_t *)(v3 - 0xc) = *(uint64_t *)(v3 - 0x20);
-    *(uint32_t *)(v3 - 0x4) = 0xfffffff7;
+    *(uint64_t *)(v4 - 0x20) = v1;
+    *(uint32_t *)(v4 - 0xc) = *(uint64_t *)(v4 - 0x20);
+    *(uint32_t *)(v4 - 0x4) = 0xfffffff7;
     return local_2;
 L_180001185:
     return local_2;

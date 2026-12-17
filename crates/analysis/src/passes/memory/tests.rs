@@ -134,6 +134,7 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         at: None,
     };
     let open = || assign(SP, at(SP, -16));
+    // Only the slot is forwarded: `*p` lies outside the frame and may be volatile.
     let forwarded = |prologue: Vec<Stmt>, base: u16, spilled: Expr| {
         let pointer = word(at(base, 4));
         let mut stmts = prologue;
@@ -149,7 +150,8 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         forward_stored_values(&mut ir);
         matches!(
             ir.blocks[0].stmts.last(),
-            Some(Stmt::Ret { value, .. }) if !vlk_ir::ir::visit::reads_memory(value)
+            Some(Stmt::Ret { value: Expr::Load { addr, .. }, .. })
+                if !vlk_ir::ir::visit::reads_memory(addr)
         )
     };
     // The slot below the entry stack pointer, from the stack pointer or a
@@ -170,17 +172,17 @@ fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
         word(Expr::Const(0x1000))
     ));
 
-    // *p = v; a frame slot written; return *p.
+    // A frame slot written; *p = v; return the slot.
     let past = |slot: i64, pointer: Expr| {
         let mut ir = FunctionIr::single_block(
             Isa::Mips32,
             vec![
                 open(),
+                store(at(SP, slot), reg(7)),
                 assign(6, pointer),
                 store(reg(6), reg(5)),
-                store(at(SP, slot), reg(7)),
                 Stmt::Ret {
-                    value: word(reg(6)),
+                    value: word(at(SP, slot)),
                     at: None,
                 },
             ],
@@ -656,6 +658,8 @@ fn a_slot_is_forwarded_past_a_call_beyond_its_stack_arguments() {
 
 #[test]
 fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
     let part = |shift: u64, mask: u64| {
         Expr::bin(
             BinOp::And,
@@ -689,7 +693,12 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
         let mut ir = FunctionIr::single_block(
             Isa::PowerPc,
             vec![
-                store(-16, Expr::reg(3, 64), 8),
+                Stmt::Store {
+                    addr: slot(-16),
+                    value: Expr::reg(3, 64),
+                    width: 8,
+                    at: None,
+                },
                 Stmt::Ret {
                     value: read.clone(),
                     at: None,
@@ -738,7 +747,7 @@ fn shared(width: u8) -> Expr {
 /// Another thread may change shared memory at an atomic, whatever address
 /// the atomic names; only the unescaped frame stays the function's own.
 #[test]
-fn a_stored_value_is_forwarded_past_an_atomic_only_in_the_private_frame() {
+fn a_stored_value_is_forwarded_only_in_the_frame_and_past_an_atomic_only_in_the_private_frame() {
     use vlk_ir::ir::AtomicOp::Add;
     let frame = |barrier: Option<Stmt>| {
         let mut stmts = vec![store(-8, Expr::reg(6, 64), 8)];
@@ -764,12 +773,13 @@ fn a_stored_value_is_forwarded_past_an_atomic_only_in_the_private_frame() {
         stmts
     };
     for (name, stmts, forwarded) in [
-        ("a pointer with no atomic between", pointer(None), true),
+        ("a pointer with no atomic between", pointer(None), false),
         (
             "a pointer across an atomic",
             pointer(Some(atomic(Add))),
             false,
         ),
+        ("a frame slot with no atomic between", frame(None), true),
         (
             "a frame slot across an atomic",
             frame(Some(atomic(Add))),
@@ -857,4 +867,80 @@ fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
             .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == 0));
         assert_eq!(!left, fused, "{name}: {}", ir.render());
     }
+}
+
+#[test]
+fn a_load_outside_the_frame_reads_memory_again_after_a_store() {
+    // *g = x0; *(sp - 8) = x1; return *g + *(sp - 8): g may be volatile, the slot is not.
+    let global = || Expr::Load {
+        addr: Box::new(Expr::Const(0x1000)),
+        width: 4,
+        signed: false,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            Stmt::Store {
+                addr: Expr::Const(0x1000),
+                value: Expr::reg(0, 64),
+                width: 4,
+                at: None,
+            },
+            store(-8, Expr::reg(1, 64), 8),
+            Stmt::Ret {
+                value: Expr::bin(BinOp::Add, global(), load(-8, 8)),
+                at: None,
+            },
+        ],
+    );
+
+    forward_stored_values(&mut ir);
+
+    let expected = Expr::bin(BinOp::Add, global(), Expr::reg(1, 64));
+    assert!(
+        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == expected),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
+fn a_store_through_a_register_holding_a_stack_address_is_forwarded() {
+    // x9 = sp - 32; *(x9 + 8) = x0; return *(x9 + 8), with x9 a 32-bit register.
+    let at = || Expr::bin(BinOp::Add, Expr::reg(9, 32), Expr::Const(8));
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: 9,
+                    width: 32,
+                },
+                value: slot(-32),
+                at: None,
+            },
+            Stmt::Store {
+                addr: at(),
+                value: Expr::reg(0, 64),
+                width: 8,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(at()),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            },
+        ],
+    );
+
+    forward_stored_values(&mut ir);
+
+    assert!(
+        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == Expr::reg(0, 64)),
+        "{}",
+        ir.render()
+    );
 }

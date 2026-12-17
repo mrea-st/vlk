@@ -10,46 +10,86 @@ extern uint32_t g; /* address: 0x2e0 */
 -- decompile
 /* vlk pseudo-C: d7 @ 0x0 */
 int32_t d7(int32_t a0) {
-    int32_t result = -1;
-    if ((uint32_t)a0 <= 9) {
-        result = g;
-        if ((uint32_t)a0 > 0) {
-            g = result;
-            result = (uint32_t)result + 1;
-        }
-        if ((uint32_t)a0 > 1) {
-            g = result;
-            result = (uint32_t)result + 2;
-        }
-        if ((uint32_t)a0 > 2) {
-            g = result;
-            result = (uint32_t)result + 3;
-        }
-        if ((uint32_t)a0 > 3) {
-            g = result;
-            result = (uint32_t)result + 4;
-        }
-        if ((uint32_t)a0 > 4) {
-            g = result;
-            result = (uint32_t)result + 5;
-        }
-        if ((uint32_t)a0 > 5) {
-            g = result;
-            result = (uint32_t)result + 6;
-        }
-        if ((uint32_t)a0 > 6) {
-            g = result;
-            result = (uint32_t)result + 7;
-        }
-        if ((uint32_t)a0 > 7) {
-            g = result;
-            result = (uint32_t)result + 8;
-        }
-        if ((uint32_t)a0 > 8) {
-            g = result;
-            result = (uint32_t)result + 9;
-        }
+    int32_t v1 = -1;
+    switch (a0) {
+    case 0:
+        v1 = g;
+        break;
+    case 1:
+        g = g;
+        v1 = g + 1;
+        break;
+    case 2:
+        g = g;
+        g += 1;
+        v1 = g + 2;
+        break;
+    case 3:
+        g = g;
+        g += 1;
+        g += 2;
+        v1 = g + 3;
+        break;
+    case 4:
+        g = g;
+        g += 1;
+        g += 2;
+        g += 3;
+        v1 = g + 4;
+        break;
+    case 5:
+        g = g;
+        g += 1;
+        g += 2;
+        g += 3;
+        g += 4;
+        v1 = g + 5;
+        break;
+    case 6:
+        g = g;
+        g += 1;
+        g += 2;
+        g += 3;
+        g += 4;
+        g += 5;
+        v1 = g + 6;
+        break;
+    case 7:
+        g = g;
+        g += 1;
+        g += 2;
+        g += 3;
+        g += 4;
+        g += 5;
+        g += 6;
+        v1 = g + 7;
+        break;
+    case 8:
+        g = g;
+        g += 1;
+        g += 2;
+        g += 3;
+        g += 4;
+        g += 5;
+        g += 6;
+        g += 7;
+        v1 = g + 8;
+        break;
+    case 9:
+        g = g;
+        g += 1;
+        g += 2;
+        g += 3;
+        g += 4;
+        g += 5;
+        g += 6;
+        g += 7;
+        g += 8;
+        v1 = g + 9;
+        break;
+    default:
+        break;
     }
-    g = result;
-    return result;
+    g = v1;
+    return g;
 }

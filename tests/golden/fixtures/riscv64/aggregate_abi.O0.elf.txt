@@ -51,9 +51,8 @@ int64_t abi_hfa2_adjust(double a0, double a1, double a2) {
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x113d4 */
 int64_t abi_hfa3_adjust(struct S1 *a0, struct S1 *a1, double a2) {
-    double v3 = *(double *)((uint8_t *)a1 + 0x10) + a2;
-    a1->f_10 = ((union { double value; uint64_t bits; }){ .value = v3 }).bits;
-    a0->f_10 = ((union { double value; uint64_t bits; }){ .value = v3 }).bits;
+    a1->f_10 = ((union { double value; uint64_t bits; }){ .value = *(double *)((uint8_t *)a1 + 0x10) + a2 }).bits;
+    a0->f_10 = a1->f_10;
     a0->f_8 = a1->f_8;
     int64_t v5 = a1->f_0;
     a0->f_0 = v5;
@@ -64,9 +63,8 @@ int64_t abi_hfa3_adjust(struct S1 *a0, struct S1 *a1, double a2) {
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x11406 */
 int64_t abi_hfa4_adjust(struct S2 *a0, struct S2 *a1, double a2) {
-    double v3 = *(double *)((uint8_t *)a1 + 0x18) + a2;
-    a1->f_18 = ((union { double value; uint64_t bits; }){ .value = v3 }).bits;
-    a0->f_18 = ((union { double value; uint64_t bits; }){ .value = v3 }).bits;
+    a1->f_18 = ((union { double value; uint64_t bits; }){ .value = *(double *)((uint8_t *)a1 + 0x18) + a2 }).bits;
+    a0->f_18 = a1->f_18;
     a0->f_10 = a1->f_10;
     a0->f_8 = a1->f_8;
     int64_t v5 = a1->f_0;

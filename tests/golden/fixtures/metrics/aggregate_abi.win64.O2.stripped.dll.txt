@@ -49,12 +49,11 @@ int64_t sub_180001040(int64_t a0, double a1) {
 /* vlk pseudo-C: sub_180001050 @ 0x180001050 */
 /* struct: a0 +0x0:uint64_t, +0x8:uint64_t */
 double sub_180001050(uint64_t a0, double *a1, double a2) {
-    double v1 = a2 + a1[1];
-    a1[1] = v1;
-    double v2 = *a1;
-    *(uint64_t *)(a0) = ((union { double value; uint64_t bits; }){ .value = v2 }).bits;
-    *(uint64_t *)(a0 + 0x8) = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
-    return v2;
+    a1[1] = a2 + a1[1];
+    struct vlk_vector vector = { .low.f64 = *a1, .high.s64 = *(uint64_t *)(a1 + 0x1) };
+    *(uint64_t *)(a0) = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
+    *(uint64_t *)(a0 + 0x8) = vector.high.s64;
+    return vector.low.f64;
 }
 
 == 0x180001070 -

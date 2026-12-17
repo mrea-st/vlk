@@ -259,7 +259,12 @@ fn stores_forwarding_and_fusion_are_equivalent() {
     for bits in [8, 16, 32, 64] {
         let width = bits / 8;
         let mask = vlk_ir::ir::semantics::mask(u32::from(bits));
-        let addr = Expr::reg(2, 64);
+        // A frame slot: only stores into the frame are forwarded.
+        let addr = raw_bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::X86_64), 64),
+            Expr::Const(0x10),
+        );
         let x = Expr::reg(0, 64);
         for stored in [
             raw_bin(BinOp::And, x.clone(), Expr::Const(mask)),

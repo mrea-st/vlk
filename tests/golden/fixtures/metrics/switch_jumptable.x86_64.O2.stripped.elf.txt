@@ -12,37 +12,36 @@ extern uint32_t g_2023d0; /* address: 0x2023d0 */
 /* ref: 0x200158 .rodata */
 /* ref: 0x2023d0 .bss */
 int32_t sub_2011c0(int32_t a0) {
-    int32_t result;
+    int32_t v2;
 
     if ((uint32_t)a0 > 9) {
-        result = -1;
+        v2 = -1;
     } else {
         switch (a0) {
         case 0:
-            result = g_2023d0;
+            v2 = g_2023d0;
             break;
         case 1:
-            result = g_2023d0;
-            g_2023d0 = result;
-            result = (uint32_t)result + 1;
+            g_2023d0 = g_2023d0;
+            v2 = g_2023d0 + 1;
             break;
         case 2:
             g_2023d0 = g_2023d0;
             g_2023d0 += 1;
-            result = g_2023d0 + 2;
+            v2 = g_2023d0 + 2;
             break;
         case 3:
             g_2023d0 = g_2023d0;
             g_2023d0 += 1;
             g_2023d0 += 2;
-            result = g_2023d0 + 3;
+            v2 = g_2023d0 + 3;
             break;
         case 4:
             g_2023d0 = g_2023d0;
             g_2023d0 += 1;
             g_2023d0 += 2;
             g_2023d0 += 3;
-            result = g_2023d0 + 4;
+            v2 = g_2023d0 + 4;
             break;
         case 5:
             g_2023d0 = g_2023d0;
@@ -50,7 +49,7 @@ int32_t sub_2011c0(int32_t a0) {
             g_2023d0 += 2;
             g_2023d0 += 3;
             g_2023d0 += 4;
-            result = g_2023d0 + 5;
+            v2 = g_2023d0 + 5;
             break;
         case 6:
             g_2023d0 = g_2023d0;
@@ -59,7 +58,7 @@ int32_t sub_2011c0(int32_t a0) {
             g_2023d0 += 3;
             g_2023d0 += 4;
             g_2023d0 += 5;
-            result = g_2023d0 + 6;
+            v2 = g_2023d0 + 6;
             break;
         case 7:
             g_2023d0 = g_2023d0;
@@ -69,7 +68,7 @@ int32_t sub_2011c0(int32_t a0) {
             g_2023d0 += 4;
             g_2023d0 += 5;
             g_2023d0 += 6;
-            result = g_2023d0 + 7;
+            v2 = g_2023d0 + 7;
             break;
         case 8:
             g_2023d0 = g_2023d0;
@@ -80,7 +79,7 @@ int32_t sub_2011c0(int32_t a0) {
             g_2023d0 += 5;
             g_2023d0 += 6;
             g_2023d0 += 7;
-            result = g_2023d0 + 8;
+            v2 = g_2023d0 + 8;
             break;
         case 9:
             g_2023d0 = g_2023d0;
@@ -92,14 +91,14 @@ int32_t sub_2011c0(int32_t a0) {
             g_2023d0 += 6;
             g_2023d0 += 7;
             g_2023d0 += 8;
-            result = g_2023d0 + 9;
+            v2 = g_2023d0 + 9;
             break;
         default:
             __builtin_unreachable();
         }
     }
-    g_2023d0 = result;
-    return result;
+    g_2023d0 = v2;
+    return g_2023d0;
 }
 -- references
 0x200158 .rodata

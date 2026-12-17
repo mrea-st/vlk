@@ -63,9 +63,8 @@ void abi_hfa2_adjust(uint64_t *a0, uint64_t *a1, double a2) {
 
     v1 = (uint32_t)(uintptr_t)a0;
     v2 = (uint32_t)(uintptr_t)a1;
-    double v3 = *(double *)(v2 + 0x8);
-    *(uint64_t *)(v2 + 0x8) = ((union { double value; uint64_t bits; }){ .value = a2 + v3 }).bits;
-    *(uint64_t *)(v1 + 0x8) = ((union { double value; uint64_t bits; }){ .value = a2 + v3 }).bits;
+    *(uint64_t *)(v2 + 0x8) = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)(v2 + 0x8) }).bits;
+    *(uint64_t *)(v1 + 0x8) = *(uint64_t *)(v2 + 0x8);
     *(uint64_t *)(v1) = *(uint64_t *)(v2);
 }
 
@@ -78,9 +77,8 @@ void abi_hfa3_adjust(uint64_t *a0, uint64_t *a1, double a2) {
 
     v1 = (uint32_t)(uintptr_t)a0;
     v2 = (uint32_t)(uintptr_t)a1;
-    double v3 = *(double *)(v2 + 0x10);
-    *(uint64_t *)(v2 + 0x10) = ((union { double value; uint64_t bits; }){ .value = a2 + v3 }).bits;
-    *(uint64_t *)(v1 + 0x10) = ((union { double value; uint64_t bits; }){ .value = a2 + v3 }).bits;
+    *(uint64_t *)(v2 + 0x10) = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)(v2 + 0x10) }).bits;
+    *(uint64_t *)(v1 + 0x10) = *(uint64_t *)(v2 + 0x10);
     *(uint64_t *)(v1 + 0x8) = *(uint64_t *)(v2 + 0x8);
     *(uint64_t *)(v1) = *(uint64_t *)(v2);
 }
@@ -94,9 +92,8 @@ void abi_hfa4_adjust(uint64_t *a0, uint64_t *a1, double a2) {
 
     v1 = (uint32_t)(uintptr_t)a0;
     v2 = (uint32_t)(uintptr_t)a1;
-    double v3 = *(double *)(v2 + 0x18);
-    *(uint64_t *)(v2 + 0x18) = ((union { double value; uint64_t bits; }){ .value = a2 + v3 }).bits;
-    *(uint64_t *)(v1 + 0x18) = ((union { double value; uint64_t bits; }){ .value = a2 + v3 }).bits;
+    *(uint64_t *)(v2 + 0x18) = ((union { double value; uint64_t bits; }){ .value = a2 + *(double *)(v2 + 0x18) }).bits;
+    *(uint64_t *)(v1 + 0x18) = *(uint64_t *)(v2 + 0x18);
     *(uint64_t *)(v1 + 0x10) = *(uint64_t *)(v2 + 0x10);
     *(uint64_t *)(v1 + 0x8) = *(uint64_t *)(v2 + 0x8);
     *(uint64_t *)(v1) = *(uint64_t *)(v2);

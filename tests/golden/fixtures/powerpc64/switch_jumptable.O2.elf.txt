@@ -11,130 +11,85 @@ extern uint32_t g; /* address: 0x10030520 */
 /* vlk pseudo-C: d7 @ 0x10010200 */
 /* ref: 0x10030520 .bss */
 int d7(int x) {
-    int32_t result = -1;
+    uint32_t v1 = -1;
     if (x > 4) {
-        uint8_t v108 = x == 7;
+        uint8_t v14 = x == 7;
         if (x < 7) {
             if (x == 5) {
-                uint32_t v113 = g;
-                g = v113;
-                result = v113 + 1;
-                g = result;
-                result = (uint32_t)result + 2;
-                g = result;
-                result = (uint32_t)result + 3;
-                g = result;
-                result = (uint32_t)result + 4;
-                g = result;
-                result = (uint32_t)result + 5;
+                g = g;
+                g += 1;
+                g += 2;
+                g += 3;
+                g += 4;
+                v1 = g + 5;
             } else if (x == 6) {
-                uint32_t v112 = g;
-                g = v112;
-                result = v112 + 1;
-                g = result;
-                result = (uint32_t)result + 2;
-                g = result;
-                result = (uint32_t)result + 3;
-                g = result;
-                result = (uint32_t)result + 4;
-                g = result;
-                result = (uint32_t)result + 5;
-                g = result;
-                result = (uint32_t)result + 6;
+                g = g;
+                g += 1;
+                g += 2;
+                g += 3;
+                g += 4;
+                g += 5;
+                v1 = g + 6;
             }
-        } else if (v108 != 0) {
-            uint32_t v111 = g;
-            g = v111;
-            result = v111 + 1;
-            g = result;
-            result = (uint32_t)result + 2;
-            g = result;
-            result = (uint32_t)result + 3;
-            g = result;
-            result = (uint32_t)result + 4;
-            g = result;
-            result = (uint32_t)result + 5;
-            g = result;
-            result = (uint32_t)result + 6;
-            g = result;
-            result = (uint32_t)result + 7;
+        } else if (v14 != 0) {
+            g = g;
+            g += 1;
+            g += 2;
+            g += 3;
+            g += 4;
+            g += 5;
+            g += 6;
+            v1 = g + 7;
         } else if (x == 8) {
-            uint32_t v110 = g;
-            g = v110;
-            result = v110 + 1;
-            g = result;
-            result = (uint32_t)result + 2;
-            g = result;
-            result = (uint32_t)result + 3;
-            g = result;
-            result = (uint32_t)result + 4;
-            g = result;
-            result = (uint32_t)result + 5;
-            g = result;
-            result = (uint32_t)result + 6;
-            g = result;
-            result = (uint32_t)result + 7;
-            g = result;
-            result = (uint32_t)result + 8;
+            g = g;
+            g += 1;
+            g += 2;
+            g += 3;
+            g += 4;
+            g += 5;
+            g += 6;
+            g += 7;
+            v1 = g + 8;
         } else if (x == 9) {
-            uint32_t v109 = g;
-            g = v109;
-            result = v109 + 1;
-            g = result;
-            result = (uint32_t)result + 2;
-            g = result;
-            result = (uint32_t)result + 3;
-            g = result;
-            result = (uint32_t)result + 4;
-            g = result;
-            result = (uint32_t)result + 5;
-            g = result;
-            result = (uint32_t)result + 6;
-            g = result;
-            result = (uint32_t)result + 7;
-            g = result;
-            result = (uint32_t)result + 8;
-            g = result;
-            result = (uint32_t)result + 9;
+            g = g;
+            g += 1;
+            g += 2;
+            g += 3;
+            g += 4;
+            g += 5;
+            g += 6;
+            g += 7;
+            g += 8;
+            v1 = g + 9;
         }
     } else {
         uint8_t v3 = x == 2;
         if (x < 2) {
             if (x == 0) {
-                result = g;
+                v1 = g;
             } else if (x == 1) {
-                uint32_t v107 = g;
-                g = v107;
-                result = v107 + 1;
+                g = g;
+                v1 = g + 1;
             }
         } else if (v3 != 0) {
-            uint32_t v106 = g;
-            g = v106;
-            result = v106 + 1;
-            g = result;
-            result = (uint32_t)result + 2;
+            g = g;
+            g += 1;
+            v1 = g + 2;
         } else if (x == 3) {
-            uint32_t v105 = g;
-            g = v105;
-            result = v105 + 1;
-            g = result;
-            result = (uint32_t)result + 2;
-            g = result;
-            result = (uint32_t)result + 3;
+            g = g;
+            g += 1;
+            g += 2;
+            v1 = g + 3;
         } else if (x == 4) {
-            uint32_t v6 = g;
-            g = v6;
-            result = v6 + 1;
-            g = result;
-            result = (uint32_t)result + 2;
-            g = result;
-            result = (uint32_t)result + 3;
-            g = result;
-            result = (uint32_t)result + 4;
+            g = g;
+            g += 1;
+            g += 2;
+            g += 3;
+            v1 = g + 4;
         }
     }
-    g = result;
-    return result;
+    g = v1;
+    return g;
 }
 -- references
 0x10030520 .bss

@@ -63,8 +63,18 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
     }
     for (index, block) in ir.blocks.iter_mut().enumerate() {
         let mut pending: Vec<(u8, Expr, Expr)> = Vec::new();
+        // Registers holding an address the block computed from the stack pointer.
+        let mut stack_addresses = rustc_hash::FxHashSet::default();
         for (position, stmt) in block.stmts.iter_mut().enumerate() {
             let frame = bases.as_ref().map(|bases| &bases[index][position]);
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                stack_addresses.remove(&register);
+            }
+            if let Stmt::Assign { dest, value, .. } = stmt
+                && on_stack(value, sp, &stack_addresses)
+            {
+                stack_addresses.insert(dest.index);
+            }
             let call_writes = matches!(stmt, Stmt::Call { .. })
                 .then(|| vlk_ir::ir::visit::statement_writes(stmt));
             let reach = call_reach(stmt, convention, |addr| sp_offset(addr, sp));
@@ -96,8 +106,12 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                             })
                     });
                     // An address that loads what the store overwrites names
-                    // other bytes afterwards.
-                    if !reread
+                    // other bytes afterwards. Memory outside the frame may be
+                    // volatile, so a load of it reads it again.
+                    let in_frame = on_stack(addr, sp, &stack_addresses)
+                        || frame.is_some_and(|bases| frame_offset(addr, bases).is_some());
+                    if in_frame
+                        && !reread
                         && loads_avoid(value, addr, *width, frame)
                         && loads_avoid(addr, addr, *width, frame)
                     {
@@ -234,6 +248,18 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
 
 /// Whether the value loads through an address that is no frame base plus a
 /// constant.
+/// Whether `addr` is the stack pointer or a register in `stack_addresses`, plus offsets.
+fn on_stack(addr: &Expr, sp: u16, stack_addresses: &rustc_hash::FxHashSet<u16>) -> bool {
+    match addr {
+        Expr::Reg { index, .. } => *index == sp || stack_addresses.contains(index),
+        Expr::Bin { lhs, rhs, .. } => {
+            on_stack(lhs, sp, stack_addresses) || on_stack(rhs, sp, stack_addresses)
+        }
+        Expr::SignExtend { value, .. } => on_stack(value, sp, stack_addresses),
+        _ => false,
+    }
+}
+
 fn loads_outside_frame(value: &Expr, bases: &FrameBases) -> bool {
     match value {
         Expr::Load { addr, .. } => {
