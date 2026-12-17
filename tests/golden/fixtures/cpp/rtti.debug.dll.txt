@@ -283,11 +283,11 @@ int multiple(int value) {
 /* Exception metadata only; exception dispatch is not represented by standard C. */
 /* vlk pseudo-C: virtual_base @ 0x180001240 */
 int virtual_base(int value) {
-    _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; uint8_t gap_8[0x20]; int64_t f_28; } local_0; /* [sp-40] */
+    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x28]; uint32_t *f_28; uint8_t gap_30[0x20]; int64_t f_50; } local_0; /* [sp-68] */
 
-    local_0.f_28 = -2;
-    __0Virtual__QEAA_H_Z((uint8_t *)&local_0, value & 0xffffffff, 1);
-    int32_t v2 = dispatch((uint8_t *)((uintptr_t)((uint8_t *)&local_0) + (int32_t)local_0.f_0[1]));
+    local_0.f_50 = -2;
+    __0Virtual__QEAA_H_Z((uint8_t *)&local_0 + 0x28, value & 0xffffffff, 1);
+    int32_t v2 = dispatch((uint8_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
     ___DVirtual__QEAAXXZ();
     return v2;
 }

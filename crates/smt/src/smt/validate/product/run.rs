@@ -375,9 +375,12 @@ pub(super) fn run(
             ))
         })
         .collect();
-    if let [Some(old), Some(new)] = &entered[..] {
+    let related = if let [Some(old), Some(new)] = &entered[..] {
         facts.push(format!("(= {old} {new})"));
-    }
+        true
+    } else {
+        false
+    };
     if application.narrow_stack.is_some() {
         for entered in entered.iter().flatten() {
             facts.push(format!(
@@ -646,21 +649,22 @@ pub(super) fn run(
                     before.assume(&mut script, &a.defined);
                     after.assume(&mut script, &b.defined);
                 }
-                // Where one side records the call made lower than its stack pointer stands
-                // than the other side does, as settling the frame records it, both must
-                // still enter the callee with one stack pointer.
+                // Both sides enter the callee with one stack pointer: where it stands,
+                // less how much lower the call records it was made, as settling the
+                // frame records it. Where the block's entries do not relate the two
+                // sides' stack pointers, only the depths the calls record compare.
                 let depth = (stack_depth(old_stmt), stack_depth(new_stmt));
-                if depth.0 != depth.1 {
-                    let sp = application.stack_entries.0;
-                    let entered = |side: &mut Side, script: &mut Script, depth: i64| {
-                        format!(
-                            "(bvsub {} {})",
-                            side.term(script, sp),
-                            constant(depth as u64)
-                        )
-                    };
-                    let old = entered(&mut before, &mut script, depth.0);
-                    let new = entered(&mut after, &mut script, depth.1);
+                let stack = application.stack_entries.0;
+                let entering = |side: &mut Side, script: &mut Script, depth: i64| {
+                    format!(
+                        "(bvsub {} {})",
+                        side.term(script, stack),
+                        constant(depth as u64)
+                    )
+                };
+                let old = entering(&mut before, &mut script, depth.0);
+                let new = entering(&mut after, &mut script, depth.1);
+                if (related || depth.0 != depth.1) && old != new {
                     obligations.push((
                         format!("{what}: the stack pointer the callee is entered with"),
                         format!("(and {path} {} (not (= {old} {new})))", before.defined),

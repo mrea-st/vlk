@@ -461,7 +461,10 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
                 return false;
             }
             let (writes, reads) = statement_registers(stmt);
-            let touched = reads.contains(&sp) || writes.contains(&sp);
+            // A callee is entered with the stack pointer.
+            let touched = reads.contains(&sp)
+                || writes.contains(&sp)
+                || matches!(stmt, Stmt::Call { .. });
             if !touched {
                 return false;
             }

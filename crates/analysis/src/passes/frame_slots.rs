@@ -6,6 +6,7 @@ pub(crate) use i386::settle_i386;
 use vlk_arch::arch::stack_pointer;
 
 use crate::passes::{copies, frame};
+use rustc_hash::FxHashMap;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::{CallKind, EntryAlignment};
 
@@ -94,6 +95,7 @@ fn settle_unchecked(ir: &mut FunctionIr) {
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         settle_i386(ir);
     }
+    restore_from_copies_unchecked(ir);
     let frames = block_entry_frame_offsets(ir, stack_pointer(ir.isa));
     if substitute_frame_pointer(ir, &frames) {
         crate::passes::simplify::simplify(ir);
@@ -111,6 +113,98 @@ fn settle_unchecked(ir: &mut FunctionIr) {
         copies::inline_local_copies(ir);
     }
     crate::passes::simplify::simplify(ir);
+}
+
+/// Sets the stack pointer from a copy of it as a move by the copy's
+/// displacement, which a frame displacement follows.
+pub fn restore_from_copies(ir: &mut FunctionIr) {
+    crate::passes::checked(
+        "passes::frame_slots::restore_from_copies",
+        ir,
+        restore_from_copies_unchecked,
+    )
+}
+
+fn restore_from_copies_unchecked(ir: &mut FunctionIr) {
+    let stack = Stack::of(ir);
+    let sp = stack.sp;
+    let address = if stack.narrow { 32 } else { 64 };
+    // The displacement of `value` from the entry stack pointer, where it is the
+    // stack pointer or a copy of it plus a constant.
+    fn displacement(
+        value: &Expr,
+        frame: i64,
+        sp: u16,
+        address: u8,
+        copies: &FxHashMap<u16, i64>,
+    ) -> Option<i64> {
+        match value {
+            Expr::Reg { index, .. } if *index == sp => Some(frame),
+            Expr::Reg { index, width } if *width >= address => copies.get(index).copied(),
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub),
+                lhs,
+                rhs,
+            } => {
+                let Expr::Const(constant) = rhs.as_ref() else {
+                    return None;
+                };
+                let base = displacement(lhs, frame, sp, address, copies)?;
+                Some(match op {
+                    BinOp::Add => base.wrapping_add(*constant as i64),
+                    _ => base.wrapping_sub(*constant as i64),
+                })
+            }
+            _ => None,
+        }
+    }
+    loop {
+        let frames = block_entry_frame_offsets(ir, sp);
+        let mut changed = false;
+        for (block, entry) in ir.blocks.iter_mut().zip(frames) {
+            let Some(mut frame) = entry.filter(|frame| *frame != i64::MIN) else {
+                continue;
+            };
+            let mut copies: FxHashMap<u16, i64> = FxHashMap::default();
+            for stmt in &mut block.stmts {
+                if let Stmt::Assign { dest, value, .. } = stmt
+                    && dest.index == sp
+                {
+                    if stack.step(frame, value) == Step::Other
+                        && !matches!(value, Expr::Reg { index, .. } if *index == sp)
+                        && let Some(to) = displacement(value, frame, sp, address, &copies)
+                    {
+                        *value = Expr::Bin {
+                            op: BinOp::Add,
+                            lhs: Box::new(Expr::reg(sp, 64)),
+                            rhs: Box::new(Expr::Const(to.wrapping_sub(frame) as u64)),
+                        };
+                        changed = true;
+                    }
+                    match stack.step(frame, value) {
+                        Step::Moves(next) => frame = next,
+                        Step::Unknown | Step::Other => break,
+                    }
+                    continue;
+                }
+                let copied = match stmt {
+                    Stmt::Assign { dest, value, .. } if dest.width >= address => {
+                        displacement(value, frame, sp, address, &copies).map(|at| (dest.index, at))
+                    }
+                    _ => None,
+                };
+                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                    copies.remove(&register);
+                }
+                if let Some((register, at)) = copied {
+                    copies.insert(register, at);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Whether a frame slot's address is used as a value, beyond the address of
@@ -174,6 +268,10 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
     } else {
         vlk_arch::arch::frame_pointer(ir.isa)
     };
+    // Without a register of its own the frame has no pointer to substitute.
+    if fp == sp {
+        return false;
+    }
     fn adjustment(stmt: &Stmt, fp: u16) -> Option<i64> {
         let Stmt::Assign { dest, value, .. } = stmt else {
             return None;

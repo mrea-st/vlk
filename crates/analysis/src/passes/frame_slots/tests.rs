@@ -432,3 +432,53 @@ fn a_conflict_found_in_the_last_sweep_reaches_the_blocks_after_it() {
         vec![Some(0), None, None, None, None, None]
     );
 }
+
+#[test]
+fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
+    let isa = Isa::Wasm32;
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let copy = vlk_ir::ir::VARIABLE_BASE;
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: copy,
+                    width: 32,
+                },
+                value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-16i64 as u64)),
+                at: None,
+            },
+            Stmt::Assign {
+                dest: RegRef {
+                    index: sp,
+                    width: 64,
+                },
+                value: Expr::reg(copy, 32),
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    super::restore_from_copies(&mut ir);
+    assert_eq!(
+        ir.blocks[0].stmts[1],
+        Stmt::Assign {
+            dest: RegRef {
+                index: sp,
+                width: 64
+            },
+            value: Expr::Bin {
+                op: BinOp::Add,
+                lhs: Box::new(Expr::reg(sp, 64)),
+                rhs: Box::new(Expr::Const(-16i64 as u64)),
+            },
+            at: None,
+        },
+        "{}",
+        ir.render()
+    );
+}

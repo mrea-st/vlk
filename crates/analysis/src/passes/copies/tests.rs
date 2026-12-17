@@ -592,3 +592,80 @@ fn a_consumer_that_redefines_the_copy_takes_it_whatever_reads_its_own_value() {
         ir.render()
     );
 }
+
+#[test]
+fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
+    let isa = Isa::Mips32;
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let base = VARIABLE_BASE;
+    let slot = Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(20));
+    let ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: sp,
+                    width: 64,
+                },
+                value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-32i64 as u64)),
+                at: None,
+            },
+            Stmt::Assign {
+                dest: RegRef {
+                    index: base,
+                    width: 64,
+                },
+                value: Expr::reg(sp, 64),
+                at: None,
+            },
+            Stmt::Store {
+                addr: slot.clone(),
+                value: Expr::reg(4, 32),
+                width: 4,
+                at: None,
+            },
+            Stmt::Call {
+                kind: vlk_types::types::CallKind::Invoke,
+                target: Some(0x1000),
+                through: None,
+                convention: Convention::O32,
+                args: Some(vec![Expr::reg(4, 32)]),
+                floats_named: true,
+                outputs: vlk_ir::ir::fallback_call_outputs(Convention::O32, isa, None),
+                clobbers: None,
+                via: None,
+                pushed_args: 0,
+                stack_depth: 0,
+                argument_bytes: None,
+                at: None,
+            },
+            returns(Expr::Load {
+                addr: Box::new(slot),
+                width: 4,
+                signed: false,
+            }),
+        ],
+    );
+    let passes: [fn(&mut FunctionIr); 4] = [
+        inline_local_copies,
+        crate::passes::dce::dce,
+        crate::passes::dce::dce_flow,
+        crate::passes::frame::elide_callee_saves,
+    ];
+    for pass in passes {
+        let mut rewritten = ir.clone();
+        pass(&mut rewritten);
+        let stmts = &rewritten.blocks[0].stmts;
+        let call = stmts
+            .iter()
+            .position(|stmt| matches!(stmt, Stmt::Call { .. }))
+            .expect("the call");
+        assert!(
+            stmts[..call]
+                .iter()
+                .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp)),
+            "{}",
+            rewritten.render()
+        );
+    }
+}

@@ -470,6 +470,7 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
     let mut uses = vec![vec![0u64; words]; count];
     let mut defs = vec![vec![0u64; words]; count];
     let mut reads = FxHashSet::default();
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in block.stmts.iter().rev() {
             for_each_write(stmt, |written| {
@@ -478,6 +479,10 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
             });
             reads.clear();
             collect_statement_reads(stmt, &mut reads);
+            // A callee is entered with the stack pointer.
+            if matches!(stmt, Stmt::Call { .. }) && register_positions.contains_key(&sp) {
+                reads.insert(sp);
+            }
             for &read in &reads {
                 set(&mut uses[index], read);
             }

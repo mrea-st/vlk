@@ -47,6 +47,10 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
                 live.remove(written);
             }
             live.extend(reads);
+            // A callee is entered with the stack pointer.
+            if matches!(stmt, Stmt::Call { .. }) {
+                live.insert(sp);
+            }
         }
         let kept: Vec<Stmt> = ir.blocks[index]
             .stmts
@@ -73,6 +77,7 @@ fn drop_self_updates(ir: &mut FunctionIr) {
         return;
     }
     let convention = ir.convention;
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut read = rustc_hash::FxHashSet::default();
     for stmt in statements() {
         let (_, reads) = statement_registers(stmt);
@@ -80,10 +85,14 @@ fn drop_self_updates(ir: &mut FunctionIr) {
             Stmt::Assign { dest, .. } => {
                 read.extend(reads.into_iter().filter(|r| *r != dest.index))
             }
+            // A callee is entered with the stack pointer.
+            Stmt::Call { .. } => {
+                read.extend(reads);
+                read.insert(sp);
+            }
             _ => read.extend(reads),
         }
     }
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let faint = |register: u16| {
         convention.clobbered().contains(&register)
             && !read.contains(&register)
@@ -148,7 +157,18 @@ fn drop_dead_assignments(
     outer_reads: &impl Fn(u16) -> bool,
     sp: u16,
 ) {
-    let registers: Vec<_> = block.stmts.iter().map(statement_registers).collect();
+    let registers: Vec<_> = block
+        .stmts
+        .iter()
+        .map(|stmt| {
+            let (writes, mut reads) = statement_registers(stmt);
+            // A callee is entered with the stack pointer.
+            if matches!(stmt, Stmt::Call { .. }) {
+                reads.insert(sp);
+            }
+            (writes, reads)
+        })
+        .collect();
     let mut keep: Vec<bool> = vec![true; block.stmts.len()];
     for (index, stmt) in block.stmts.iter().enumerate() {
         let Stmt::Assign { dest, value, .. } = stmt else {

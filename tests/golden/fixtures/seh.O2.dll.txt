@@ -94,8 +94,7 @@ void sub_1800010b0(uint32_t *a0) {
 /* vlk pseudo-C: seh_nested @ 0x1800010c0 */
 /* ref: 0x1800020f0 .rdata */
 int32_t seh_nested(void) {
-    int32_t v1 = imported_value();
-    int32_t v2 = v1;
+    int32_t v2 = imported_value();
     sub_180001110();
     return v2;
 L_1800010da:

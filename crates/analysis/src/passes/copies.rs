@@ -59,6 +59,11 @@ fn inline_local_copies_unchecked(ir: &mut FunctionIr) {
             let mut redefined = false;
             for position in index + 1..block.stmts.len() {
                 let stmt = &block.stmts[position];
+                // A callee is entered with the stack pointer.
+                if dest == sp && matches!(stmt, Stmt::Call { .. }) {
+                    clobbered = true;
+                    break;
+                }
                 if use_at.is_none()
                     && super::memory::memory_ordering_barrier(stmt)
                     && !super::memory::crosses_atomic(&value, sp, private_frame)

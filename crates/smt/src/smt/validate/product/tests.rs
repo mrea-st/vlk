@@ -626,6 +626,23 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert_eq!(below(32, true), Verdict::Proved);
     assert!(not_proved(&below(0, true)));
 
+    // A stack pointer move a pass drops from around a call with the depth the call
+    // records left alone enters the callee elsewhere.
+    let mut moved = application(
+        vec![block(
+            0,
+            vec![
+                assign(4, plus(4, -32)),
+                call(),
+                assign(4, plus(4, 32)),
+                ret(Expr::Const(0)),
+            ],
+        )],
+        vec![block(0, vec![call(), ret(Expr::Const(0))])],
+    );
+    moved.stack_entries = (4, [vec![Some(0)], vec![Some(0)]]);
+    assert!(not_proved(&check(&moved, 50_000_000, 1_000_000_000)));
+
     // A slot among a Go register-convention callee's arguments, which only a caller of
     // that convention keeps clear; and a slot reached through a register holding a frame
     // address, which a kept byte is not read through.
@@ -6196,7 +6213,13 @@ fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
                 store(plus(4, -0x20), r(1)),
                 store(plus(4, -0x28), r(2)),
                 store(plus(4, -0x30), r(3)),
-                invoke(0),
+                {
+                    let mut settled = invoke(0);
+                    if let Stmt::Call { stack_depth, .. } = &mut settled {
+                        *stack_depth = 0x30;
+                    }
+                    settled
+                },
                 ret(Expr::Const(0)),
             ],
         ),
@@ -6511,11 +6534,15 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
         )]
     };
     let settled = |stored: i64| {
+        let mut call = call();
+        if let Stmt::Call { stack_depth, .. } = &mut call {
+            *stack_depth = 32;
+        }
         vec![block(
             0,
             vec![
                 store(plus(4, stored), r(3)),
-                call(),
+                call,
                 ret(load_of(plus(4, -24), 8)),
             ],
         )]
@@ -6523,7 +6550,11 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     assert_eq!(checked(moved(8), settled(-24)), Verdict::Proved);
     // The frame bases place the stack pointer at the call where the stack offsets the
     // memory both sides share takes are not followed, as with exclusive accesses.
-    let promoted = vec![block(0, vec![call(), ret(r(3))])];
+    let mut deep = call();
+    if let Stmt::Call { stack_depth, .. } = &mut deep {
+        *stack_depth = 32;
+    }
+    let promoted = vec![block(0, vec![deep, ret(r(3))])];
     let unfollowed = Application {
         private_frame: private_frame(&moved(8), &[], 4),
         ..followed(moved(8), promoted)

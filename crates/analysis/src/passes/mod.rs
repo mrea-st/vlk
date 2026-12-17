@@ -79,6 +79,7 @@ pub fn optimize(ir: &mut FunctionIr, has_jump_tables: bool) -> deobfuscation::Si
     frame::elide_frame_pointer(ir);
     frame::elide_callee_saves(ir);
     copies::copy_propagate(ir);
+    frame_slots::restore_from_copies(ir);
     dce::dce(ir);
     // The pop matching the push goes first when nothing reads it.
     frame::drop_alignment_pushes(ir);
