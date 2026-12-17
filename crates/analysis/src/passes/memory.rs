@@ -792,7 +792,6 @@ pub fn forward_spilled_variables(ir: &mut FunctionIr) {
 fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
     use rustc_hash::FxHashMap;
     let sp = stack_pointer(ir.isa);
-    let go = ir.convention.go_registers();
     if frame_address_escapes(ir, sp)
         || ir
             .blocks
@@ -823,8 +822,9 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
     let mut accesses: FxHashMap<i64, Vec<(usize, usize, u8, bool)>> = FxHashMap::default();
     let mut overlapping: Vec<(i64, u8)> = Vec::new();
     let mut passed: rustc_hash::FxHashSet<i64> = rustc_hash::FxHashSet::default();
-    // The Go calls of unknown arguments, which may spill over any slot.
-    let mut unknown: Vec<(usize, usize)> = Vec::new();
+    // Each call, with what it may write of the frame and where the stack pointer
+    // stands at it from the entry.
+    let mut calls: Vec<(usize, usize, Option<CallReach>, i64)> = Vec::new();
     for (block, stmts) in ir.blocks.iter().enumerate() {
         let Some(mut frame) = frames[block] else {
             // A block of unknown frame may touch any slot.
@@ -872,9 +872,8 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
                 Stmt::Call {
                     args, convention, ..
                 } => {
-                    if go && args.is_none() {
-                        unknown.push((block, position));
-                    }
+                    let reach = call_reach(stmt, ir.convention, |addr| sp_offset(addr, sp));
+                    calls.push((block, position, reach, frame));
                     let words = args
                         .iter()
                         .flatten()
@@ -948,12 +947,19 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
         // A call between the store and a read runs after the store: one the
         // store does not come before on every path would leave a read the
         // store does not come before either.
-        let overwritten = unknown.iter().any(|(block, at)| {
-            if *block == store_block {
-                *at > store_at
-            } else {
-                dominates(store_block, *block)
-            }
+        let overwritten = calls.iter().any(|(block, at, reach, frame)| {
+            let start = offset - frame;
+            let kept = match reach {
+                Some(CallReach::Entry) => *offset >= 0,
+                Some(reach) => reach.keeps(start, start + i64::from(width)) == Some(true),
+                None => false,
+            };
+            !kept
+                && if *block == store_block {
+                    *at > store_at
+                } else {
+                    dominates(store_block, *block)
+                }
         });
         if variable < vlk_ir::ir::VARIABLE_BASE || !defined_before || !read_after || overwritten {
             continue;

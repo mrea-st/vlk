@@ -319,9 +319,10 @@ fn a_store_over_part_of_a_slot_stops_forwarding_it() {
 
 #[test]
 fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
-    // v1 = *x0; *(sp - 8) = v1; f(); if (x2 != 0) { return *(sp - 8) }.
+    // v1 = *x0; *(sp - 8) = v1; f(); if (x2 != 0) { return *(sp - 8) }, the frame
+    // settled with the call made 16 bytes down.
     let v1 = vlk_ir::ir::VARIABLE_BASE;
-    let call = Stmt::Call {
+    let call = |stack_depth| Stmt::Call {
         kind: vlk_types::types::CallKind::Invoke,
         target: Some(0x1000),
         through: None,
@@ -336,11 +337,11 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         clobbers: None,
         via: None,
         pushed_args: 0,
-        stack_depth: 0,
+        stack_depth,
         argument_bytes: None,
         at: None,
     };
-    let build = |second_store: bool| {
+    let build = |second_store: bool, stack_depth: u64| {
         let mut first = vec![
             Stmt::Assign {
                 dest: RegRef {
@@ -355,7 +356,7 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
                 at: None,
             },
             store(-8, Expr::reg(v1, 64), 8),
-            call.clone(),
+            call(stack_depth),
         ];
         if second_store {
             first.push(store(-8, Expr::Const(0), 8));
@@ -388,7 +389,7 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         });
         ir
     };
-    let mut ir = build(false);
+    let mut ir = build(false, 16);
     super::forward_spilled_variables(&mut ir);
     assert!(
         matches!(&ir.blocks[1].stmts[0], Stmt::Ret { value: Expr::Reg { index, .. }, .. } if *index == v1),
@@ -403,20 +404,23 @@ fn a_variable_kept_in_a_slot_across_blocks_reads_as_itself() {
         "{}",
         ir.render()
     );
-    // A slot stored twice holds what the later store left.
-    let mut ir = build(true);
-    super::forward_spilled_variables(&mut ir);
-    assert!(
-        matches!(
-            &ir.blocks[1].stmts[0],
-            Stmt::Ret {
-                value: Expr::Load { .. },
-                ..
-            }
-        ),
-        "{}",
-        ir.render()
-    );
+    // A slot stored twice holds what the later store left, and one below where the call
+    // was made, what the callee left.
+    for (second_store, stack_depth) in [(true, 16), (false, 0)] {
+        let mut ir = build(second_store, stack_depth);
+        super::forward_spilled_variables(&mut ir);
+        assert!(
+            matches!(
+                &ir.blocks[1].stmts[0],
+                Stmt::Ret {
+                    value: Expr::Load { .. },
+                    ..
+                }
+            ),
+            "{}",
+            ir.render()
+        );
+    }
 }
 #[test]
 fn call_forwarding_uses_all_semantic_outputs_not_renamed_physical_output_registers() {
