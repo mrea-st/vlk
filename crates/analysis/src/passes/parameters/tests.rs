@@ -546,3 +546,65 @@ fn a_second_fold_keeps_the_entry_variable_set_from_the_register() {
         candidate.render()
     );
 }
+
+/// A narrow parameter's copy, zero-extended and spilled whole, reads back as
+/// the parameter's 32 bits, not its whole register.
+#[test]
+fn a_wide_spill_of_a_narrow_parameter_copy_reads_its_32_bits() {
+    let isa = Isa::X86_64;
+    let sp = stack_pointer(isa);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let copy = VARIABLE_BASE;
+    let mut ir = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Store {
+                addr: slot(-12),
+                value: Expr::reg(7, 32),
+                width: 4,
+                at: None,
+            },
+            Stmt::Assign {
+                dest: RegRef {
+                    index: copy,
+                    width: 64,
+                },
+                value: Expr::Load {
+                    addr: Box::new(slot(-12)),
+                    width: 4,
+                    signed: false,
+                },
+                at: None,
+            },
+            Stmt::Store {
+                addr: slot(-24),
+                value: Expr::reg(copy, 64),
+                width: 8,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(slot(-24)),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            },
+        ],
+    );
+    ir.params.push(Param {
+        index: 7,
+        name: "value".into(),
+        ty: CType::int(4, false),
+    });
+    fold_saved_parameters(&mut ir);
+    assert_eq!(
+        ir.blocks[0].stmts.last(),
+        Some(&Stmt::Ret {
+            value: Expr::reg(7, 32),
+            at: None,
+        }),
+        "{}",
+        ir.render()
+    );
+}

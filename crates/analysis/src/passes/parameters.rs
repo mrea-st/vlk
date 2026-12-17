@@ -567,16 +567,45 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
         }
         None => param,
     };
+    // The copies that hold only a narrow parameter's 32 bits: a register given
+    // them, and whatever is copied from one, a slot stored from it included.
+    let mut narrow_held: FxHashSet<Source> = aliases
+        .iter()
+        .copied()
+        .filter(|alias| {
+            narrow && matches!(alias, Source::Register(index) if !given_wide.contains(index))
+        })
+        .collect();
+    loop {
+        let before = narrow_held.len();
+        for (place, sources) in &defined {
+            if aliases.contains(place)
+                && sources
+                    .iter()
+                    .flatten()
+                    .any(|source| narrow_held.contains(source))
+            {
+                narrow_held.insert(*place);
+            }
+        }
+        if narrow_held.len() == before {
+            break;
+        }
+    }
     // Each alias read reads the parameter at the read's width, and one that
     // holds only a narrow parameter's 32 bits reads no more than them.
     let renames: FxHashMap<u16, u8> = aliases
         .iter()
         .filter_map(|alias| match alias {
-            Source::Register(index) if narrow && !given_wide.contains(index) => Some((*index, 32)),
+            Source::Register(index) if narrow_held.contains(alias) => Some((*index, 32)),
             Source::Register(index) => Some((*index, 64)),
             Source::Slot(_) => None,
         })
         .collect();
+    let narrow_slot = |load: &Expr| {
+        matches!(load, Expr::Load { addr, .. }
+            if slot_of(addr).is_some_and(|slot| narrow_held.contains(&Source::Slot(slot))))
+    };
     // Where the register still holds the parameter, its reads read the
     // variable too, so that the parameter has one name.
     let entry_value = FxHashMap::from_iter([(param, holder)]);
@@ -594,7 +623,7 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             for expr in stmt.operands_mut() {
                 read_as(expr, &renames, holder);
             }
-            replace_loads(stmt, &held, holder);
+            replace_loads(stmt, &held, &narrow_slot, holder);
         }
         block.stmts.retain(|stmt| match stmt {
             Stmt::Assign { dest, .. } => {
@@ -877,12 +906,23 @@ fn read_as(expr: &mut Expr, renames: &FxHashMap<u16, u8>, holder: u16) {
     }
 }
 
-fn replace_loads(stmt: &mut Stmt, held: &impl Fn(&Expr) -> bool, param: u16) {
-    fn walk(expr: &mut Expr, held: &impl Fn(&Expr) -> bool, param: u16) {
+fn replace_loads(
+    stmt: &mut Stmt,
+    held: &impl Fn(&Expr) -> bool,
+    narrow: &impl Fn(&Expr) -> bool,
+    param: u16,
+) {
+    fn walk(
+        expr: &mut Expr,
+        held: &impl Fn(&Expr) -> bool,
+        narrow: &impl Fn(&Expr) -> bool,
+        param: u16,
+    ) {
         if held(expr)
             && let Expr::Load { width, signed, .. } = expr
         {
             *expr = match (*width, *signed) {
+                (8, _) if narrow(expr) => Expr::reg(param, 32),
                 (8, _) => Expr::reg(param, 64),
                 (width, false) => Expr::reg(param, width * 8),
                 (width, true) => Expr::SignExtend {
@@ -893,11 +933,11 @@ fn replace_loads(stmt: &mut Stmt, held: &impl Fn(&Expr) -> bool, param: u16) {
             return;
         }
         for child in vlk_ir::ir::visit::children_mut(expr) {
-            walk(child, held, param);
+            walk(child, held, narrow, param);
         }
     }
     for expr in stmt.operands_mut() {
-        walk(expr, held, param);
+        walk(expr, held, narrow, param);
     }
 }
 
