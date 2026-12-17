@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # work carries changes that are batched before they reach main, so its
+  # checks run here rather than on a workstation.
   push:
-    branches: [main]
+    branches: [main, work]
   pull_request:
   # The other hosts run only when started by hand, for a change that touches
   # host-specific code or before a release.
@@ -80,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/reference
         with:
-          publish: ${{ github.event_name == 'push' }}
+          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # The validator's own unit tests build only with the validate feature,
       # which the archive leaves out, so they run here.
