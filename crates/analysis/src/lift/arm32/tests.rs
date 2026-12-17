@@ -944,3 +944,78 @@ fn a_halfword_table_branch_jumps_twice_its_entry_past_the_table() {
         );
     }
 }
+
+#[test]
+fn high_multiplies_decode_in_both_modes() {
+    for (word, thumb, text) in [
+        (0xe753_f514u32, false, "smmul r3, r4, r5"),
+        (0xe753_6534, false, "smmlar r3, r4, r5, r6"),
+        (0xe753_65d4, false, "smmls r3, r4, r5, r6"),
+        (0xfb54_f315, true, "smmulr r3, r4, r5"),
+        (0xfb54_6305, true, "smmla r3, r4, r5, r6"),
+        (0xfb64_6315, true, "smmlsr r3, r4, r5, r6"),
+    ] {
+        let decoded = high_multiply(word, thumb).unwrap_or_else(|| panic!("{word:#010x} decodes"));
+        assert_eq!(decoded.to_string(), text, "{word:#010x}");
+    }
+    // Bits 7:6 of 01 or 10 in ARM, smmls from r15 in either mode, and r13
+    // in Thumb are unpredictable.
+    for (word, thumb) in [
+        (0xe753_6554u32, false),
+        (0xe753_f5d4, false),
+        (0xfb64_f305, true),
+        (0xfb54_d305, true),
+        (0xfb54_6d05, true),
+    ] {
+        assert!(high_multiply(word, thumb).is_none(), "{word:#010x}");
+    }
+}
+
+fn high_multiply(word: u32, thumb: bool) -> Option<instruction_fallback::Instruction> {
+    if thumb {
+        instruction_fallback::decode(&halves(&[(word >> 16) as u16, word as u16]), ArmMode::Thumb)
+    } else {
+        instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm)
+    }
+}
+
+#[test]
+fn high_multiplies_give_the_top_word_of_the_accumulated_product() {
+    let expected = |a: u32, b: u32, c: u32, subtract: bool, round: bool| {
+        let product = i64::from(a as i32).wrapping_mul(i64::from(b as i32));
+        let high = i64::from(c) << 32;
+        let result = if subtract {
+            high.wrapping_sub(product)
+        } else {
+            high.wrapping_add(product)
+        };
+        (result.wrapping_add(if round { 0x8000_0000 } else { 0 }) >> 32) as u32
+    };
+    for subtract in [false, true] {
+        for round in [false, true] {
+            // smmla or smmls r0, r0, r1, r2, rounding or not, then bx lr.
+            let arm = 0xe750_2110 | (u32::from(subtract) * 0xc0) | (u32::from(round) << 5);
+            let thumb = 0x2001 | (u16::from(round) << 4);
+            let first = if subtract { 0xfb60 } else { 0xfb50 };
+            for (code, thumb) in [
+                (words(&[arm, 0xe12f_ff1e]), false),
+                (halves(&[first, thumb, 0x4770]), true),
+            ] {
+                for (a, b, c) in [
+                    (0x7fff_ffffu32, 0x7fff_ffffu32, 0u32),
+                    (0x8000_0000, 0x7fff_ffff, 5),
+                    (0xffff_fffe, 3, 0x8000_0000),
+                    (0x1234_5678, 0x9abc_def0, 0xffff_ffff),
+                    (0x4000_0000, 2, 1),
+                ] {
+                    let registers = [(0, u64::from(a)), (1, u64::from(b)), (2, u64::from(c))];
+                    assert_eq!(
+                        run(code.clone(), thumb, &registers, &[]) as u32,
+                        expected(a, b, c, subtract, round),
+                        "{a:#x} {b:#x} {c:#x} subtract {subtract} round {round} thumb {thumb}"
+                    );
+                }
+            }
+        }
+    }
+}

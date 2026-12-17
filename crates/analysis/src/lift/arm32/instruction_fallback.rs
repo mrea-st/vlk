@@ -11,11 +11,15 @@ pub enum Instruction {
     Float(float::Instruction),
     Simd(simd::Instruction),
     Media(media::Instruction),
-    /// The high word of a signed 64-bit product, rounded when `round`.
+    /// SMMUL, SMMLA and SMMLS: the high word of a signed 64-bit product,
+    /// added to or, when `subtract`, taken from `addend` in the high word,
+    /// and rounded when `round`.
     HighMultiply {
         destination: u8,
         left: u8,
         right: u8,
+        addend: Option<u8>,
+        subtract: bool,
         round: bool,
     },
     Extend {
@@ -181,14 +185,26 @@ pub(super) fn decode(bytes: &[u8], mode: ArmMode) -> Option<Instruction> {
                 signed: word & (1 << 21) == 0,
             });
         }
-        if word & 0x0ff0_f0d0 == 0x0750_f010 {
-            if register_number(16) == 15 || register_number(0) == 15 || register_number(8) == 15 {
+        if word & 0x0ff0_0010 == 0x0750_0010 {
+            let subtract = match (word >> 6) & 3 {
+                0 => false,
+                3 => true,
+                _ => return None,
+            };
+            let addend = register_number(12);
+            if [16, 0, 8]
+                .into_iter()
+                .any(|shift| register_number(shift) == 15)
+                || (subtract && addend == 15)
+            {
                 return None;
             }
             return Some(Instruction::HighMultiply {
                 destination: register_number(16),
                 left: register_number(0),
                 right: register_number(8),
+                addend: (addend != 15).then_some(addend),
+                subtract,
                 round: word & (1 << 5) != 0,
             });
         }
@@ -217,6 +233,27 @@ pub(super) fn decode(bytes: &[u8], mode: ArmMode) -> Option<Instruction> {
                 width,
             });
         }
+    }
+    if thumb && matches!(word >> 20, 0xfb5 | 0xfb6) && word & 0xe0 == 0 {
+        let subtract = word >> 20 == 0xfb6;
+        let addend = register_number(12);
+        let bad = |register: u8| matches!(register, 13 | 15);
+        if [16, 8, 0]
+            .into_iter()
+            .any(|shift| bad(register_number(shift)))
+            || addend == 13
+            || (subtract && addend == 15)
+        {
+            return None;
+        }
+        return Some(Instruction::HighMultiply {
+            destination: register_number(8),
+            left: register_number(16),
+            right: register_number(0),
+            addend: (addend != 15).then_some(addend),
+            subtract,
+            round: word & (1 << 4) != 0,
+        });
     }
     if thumb && word & 0xfff0_8020 == 0xf360_0000 {
         return insert(
@@ -293,6 +330,8 @@ impl Instruction {
                 destination,
                 left,
                 right,
+                addend,
+                subtract,
                 round,
             } => {
                 let word = |register| Expr::SignExtend {
@@ -300,6 +339,15 @@ impl Instruction {
                     width: 4,
                 };
                 let mut product = Expr::bin(BinOp::Mul, word(left), word(right));
+                if let Some(addend) = addend {
+                    let high = Expr::bin(
+                        BinOp::Shl,
+                        Expr::reg(u16::from(addend), 32),
+                        Expr::constant(32),
+                    );
+                    let op = if subtract { BinOp::Sub } else { BinOp::Add };
+                    product = Expr::bin(op, high, product);
+                }
                 if round {
                     product = Expr::bin(BinOp::Add, product, Expr::constant(0x8000_0000));
                 }
@@ -480,12 +528,24 @@ impl fmt::Display for Instruction {
                 destination,
                 left,
                 right,
+                addend,
+                subtract,
                 round,
-            } => write!(
-                f,
-                "smmul{} r{destination}, r{left}, r{right}",
-                if *round { "r" } else { "" }
-            ),
+            } => {
+                let name = match (addend, subtract) {
+                    (None, _) => "smmul",
+                    (Some(_), false) => "smmla",
+                    (Some(_), true) => "smmls",
+                };
+                let round = if *round { "r" } else { "" };
+                match addend {
+                    Some(addend) => write!(
+                        f,
+                        "{name}{round} r{destination}, r{left}, r{right}, r{addend}"
+                    ),
+                    None => write!(f, "{name}{round} r{destination}, r{left}, r{right}"),
+                }
+            }
             Self::Divide {
                 destination,
                 left,

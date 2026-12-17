@@ -398,36 +398,58 @@ fn high_multiply_is_the_top_word_of_the_signed_product() {
     }
     let mut proofs = Proofs::default();
     let image = Image::from_code(Isa::Arm32, 0, vec![0; 4]);
-    for round in [false, true] {
-        // smmul r3, r4, r5 and smmulr r3, r4, r5
-        let word: u32 = 0xe753_f514 | (u32::from(round) << 5);
-        let instruction = instruction_fallback::decode(&word.to_le_bytes(), ArmMode::Arm)
-            .expect("high multiply encoding");
-        let mut lifter = Lifter {
-            image: &image,
-            out: crate::lift::Emitter::pending(None),
-            float_flags: super::FloatFlags::Slot,
-            float_control: super::FloatControl::Unwritten,
-            extra: Vec::new(),
-        };
-        instruction.execute(&mut lifter, 0, false);
-        let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {
-            panic!("expected one assignment");
-        };
-        assert_eq!(dest.index, 3);
-        let word = |name: &str| format!("((_ sign_extend 32) ((_ extract 31 0) {name}))");
-        let product = format!("(bvmul {} {})", word("r4"), word("r5"));
-        let rounded = if round {
-            format!("(bvadd {product} #x0000000080000000)")
-        } else {
-            product
-        };
-        let expected = format!("((_ zero_extend 32) ((_ extract 63 32) {rounded}))");
-        proofs.predicate(
-            format!("high multiply/{round}"),
-            &expected,
-            &smt::term(&low(value.clone())),
-        );
+    // smmul, smmla and smmls r3, r4, r5, r6 in ARM and Thumb, each also
+    // rounding.
+    for (name, arm, thumb) in [
+        ("smmul", 0xe753_f514u32, 0xfb54_f305u32),
+        ("smmla", 0xe753_6514, 0xfb54_6305),
+        ("smmls", 0xe753_65d4, 0xfb64_6305),
+    ] {
+        for (mode, word, round_bit) in [(ArmMode::Arm, arm, 5), (ArmMode::Thumb, thumb, 4)] {
+            for round in [false, true] {
+                let word = word | (u32::from(round) << round_bit);
+                let bytes = match mode {
+                    ArmMode::Thumb => [(word >> 16) as u16, word as u16]
+                        .iter()
+                        .flat_map(|half| half.to_le_bytes())
+                        .collect::<Vec<_>>(),
+                    _ => word.to_le_bytes().to_vec(),
+                };
+                let instruction = instruction_fallback::decode(&bytes, mode)
+                    .unwrap_or_else(|| panic!("{word:#010x} decodes"));
+                let mut lifter = Lifter {
+                    image: &image,
+                    out: crate::lift::Emitter::pending(None),
+                    float_flags: super::FloatFlags::Slot,
+                    float_control: super::FloatControl::Unwritten,
+                    extra: Vec::new(),
+                };
+                instruction.execute(&mut lifter, 0, mode == ArmMode::Thumb);
+                let [Stmt::Assign { dest, value, .. }] = lifter.out.stmts.as_slice() else {
+                    panic!("expected one assignment");
+                };
+                assert_eq!(dest.index, 3);
+                let word = |name: &str| format!("((_ sign_extend 32) ((_ extract 31 0) {name}))");
+                let product = format!("(bvmul {} {})", word("r4"), word("r5"));
+                let high = "(concat ((_ extract 31 0) r6) #x00000000)";
+                let result = match name {
+                    "smmla" => format!("(bvadd {high} {product})"),
+                    "smmls" => format!("(bvsub {high} {product})"),
+                    _ => product,
+                };
+                let rounded = if round {
+                    format!("(bvadd {result} #x0000000080000000)")
+                } else {
+                    result
+                };
+                let expected = format!("((_ zero_extend 32) ((_ extract 63 32) {rounded}))");
+                proofs.predicate(
+                    format!("{name}/{mode:?}/{round}"),
+                    &expected,
+                    &smt::term(&low(value.clone())),
+                );
+            }
+        }
     }
     proofs.check();
 }
