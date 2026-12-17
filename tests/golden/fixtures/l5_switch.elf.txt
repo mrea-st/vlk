@@ -12,70 +12,70 @@ extern uint32_t g_sink; /* address: 0x2202e8 */
 /* vlk pseudo-C: dense @ 0x2101ac */
 /* ref: 0x2202e8 .bss */
 int32_t dense(uint32_t a0) {
-    int32_t v4;
+    int32_t result;
 
     if (a0 - 10 > 15) {
-        v4 = 0;
+        result = 0;
     } else {
         switch (a0) {
         case 10:
-            v4 = g_sink + 11;
+            result = g_sink + 11;
             break;
         case 11:
-            v4 = g_sink ^ 0x12;
+            result = g_sink ^ 0x12;
             break;
         case 12:
-            v4 = g_sink - 25;
+            result = g_sink - 25;
             break;
         case 13:
-            v4 = g_sink | 0x20;
+            result = g_sink | 0x20;
             break;
         case 14:
-            v4 = g_sink + 39;
+            result = g_sink + 39;
             break;
         case 15:
-            v4 = g_sink ^ 0x2e;
+            result = g_sink ^ 0x2e;
             break;
         case 16:
-            v4 = g_sink - 53;
+            result = g_sink - 53;
             break;
         case 17:
-            v4 = g_sink | 0x3c;
+            result = g_sink | 0x3c;
             break;
         case 18:
-            v4 = g_sink + 67;
+            result = g_sink + 67;
             break;
         case 19:
-            v4 = g_sink ^ 0x4a;
+            result = g_sink ^ 0x4a;
             break;
         case 20:
-            v4 = g_sink - 81;
+            result = g_sink - 81;
             break;
         case 21:
-            v4 = g_sink;
-            int32_t v8 = 88;
-            v4 |= v8;
+            result = g_sink;
+            int32_t v5 = 88;
+            result |= v5;
             break;
         case 22:
-            v4 = g_sink + 95;
+            result = g_sink + 95;
             break;
         case 23:
-            v4 = g_sink ^ 0x66;
+            result = g_sink ^ 0x66;
             break;
         case 24:
-            v4 = g_sink - 109;
+            result = g_sink - 109;
             break;
         case 25:
-            v4 = g_sink;
-            int32_t v26 = 116;
-            v4 |= v26;
+            result = g_sink;
+            int32_t v6 = 116;
+            result |= v6;
             break;
         default:
             __builtin_unreachable();
         }
     }
-    g_sink = v4;
-    return g_sink;
+    g_sink = result;
+    return result;
 }
 -- references
 0x2202e8 .bss

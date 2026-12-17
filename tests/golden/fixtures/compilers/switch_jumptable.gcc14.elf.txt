@@ -19,70 +19,73 @@ int d7(int x) {
     case 0:
         g = g;
         return g;
-    case 1:
-        g = g;
-        g += 1;
+    case 1:;
+        uint32_t v2 = g;
+        g = v2;
+        g = v2 + 1;
         return g;
-    case 2:
-        g = g;
-        g += 1;
-        g += 2;
+    case 2:;
+        uint32_t v22 = g;
+        g = v22;
+        ++v22;
+        g = v22;
+        g = v22 + 2;
         return g;
     case 3:;
-        uint32_t v2 = 0;
+        uint32_t v23 = 0;
         do {
-            uint32_t v3 = g + v2;
-            ++v2;
+            uint32_t v3 = g + v23;
+            ++v23;
             g = v3;
-        } while (v2 != 4);
+        } while (v23 != 4);
         return g;
     case 4:;
-        uint32_t v27 = 0;
+        uint32_t v24 = 0;
         do {
-            uint32_t v28 = g + v27;
-            ++v27;
-            g = v28;
-        } while (v27 != 5);
+            uint32_t v25 = g + v24;
+            ++v24;
+            g = v25;
+        } while (v24 != 5);
         return g;
     case 5:;
-        uint32_t v29 = 0;
+        uint32_t v26 = 0;
         do {
-            uint32_t v30 = g + v29;
-            ++v29;
-            g = v30;
-        } while (v29 != 6);
+            uint32_t v27 = g + v26;
+            ++v26;
+            g = v27;
+        } while (v26 != 6);
         return g;
     case 6:;
-        uint32_t v31 = 0;
+        uint32_t v28 = 0;
         do {
-            uint32_t v32 = g + v31;
-            ++v31;
-            g = v32;
-        } while (v31 != 7);
+            uint32_t v29 = g + v28;
+            ++v28;
+            g = v29;
+        } while (v28 != 7);
         return g;
     case 7:;
-        uint32_t v33 = 0;
+        uint32_t v30 = 0;
         do {
-            uint32_t v34 = g + v33;
-            ++v33;
-            g = v34;
-        } while (v33 != 8);
+            uint32_t v31 = g + v30;
+            ++v30;
+            g = v31;
+        } while (v30 != 8);
         return g;
     case 8:;
-        uint32_t v35 = 0;
+        uint32_t v32 = 0;
         do {
-            uint32_t v36 = g + v35;
-            ++v35;
-            g = v36;
-        } while (v35 != 9);
+            uint32_t v33 = g + v32;
+            ++v32;
+            g = v33;
+        } while (v32 != 9);
         return g;
     case 9:;
-        uint32_t v37 = 0;
+        uint32_t v34 = 0;
         do {
-            uint32_t v38 = g + v37;
-            ++v37;
-            g = v38;
-        } while (v37 != 10);
+            uint32_t v35 = g + v34;
+            ++v34;
+            g = v35;
+        } while (v34 != 10);
         return g;
     default:
         __builtin_unreachable();

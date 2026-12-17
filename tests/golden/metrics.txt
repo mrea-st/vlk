@@ -49,15 +49,15 @@ parameter width | win64.O0 | 187/200
 parameter width | win64.O2 | 178/194
 parameter width | x86_64.O0 | 155/161
 parameter width | x86_64.O2 | 153/161
-parameter sign | aarch64.O0 | 109/154
+parameter sign | aarch64.O0 | 108/154
 parameter sign | aarch64.O2 | 100/150
 parameter sign | i386.O0 | 0/15
 parameter sign | i386.O2 | 0/15
 parameter sign | win32.O0 | 0/23
 parameter sign | win32.O2 | 0/23
-parameter sign | win64.O0 | 128/187
+parameter sign | win64.O0 | 126/187
 parameter sign | win64.O2 | 122/178
-parameter sign | x86_64.O0 | 112/155
+parameter sign | x86_64.O0 | 110/155
 parameter sign | x86_64.O2 | 104/153
 return void | aarch64.O0 | 159/166
 return void | aarch64.O2 | 159/166
@@ -780,7 +780,7 @@ l4_memory.x86_64.O2 0x2011e0 point_dot: ok
 l4_memory.x86_64.O2 0x2011f0 array_sum: ok
 l4_memory.x86_64.O2 0x201280 bump: ok
 l4_memory.x86_64.O2 0x201290 banner_first: ok
-l5_switch.aarch64.O0 0x210334 dense: ok
+l5_switch.aarch64.O0 0x210334 dense: parameter 0 signedness differs
 l5_switch.aarch64.O0 0x210418 c0: ok
 l5_switch.aarch64.O0 0x21042c c1: ok
 l5_switch.aarch64.O0 0x210444 c2: ok
@@ -816,7 +816,7 @@ l5_switch.aarch64.O2 0x2104e0 c13: ok
 l5_switch.aarch64.O2 0x2104f8 c14: ok
 l5_switch.aarch64.O2 0x21050c c15: ok
 l5_switch.aarch64.O2 0x210524 sparse: parameter 0 is 8 bytes, expected 4
-l5_switch.win64.O0 0x180001000 dense: ok
+l5_switch.win64.O0 0x180001000 dense: parameter 0 signedness differs
 l5_switch.win64.O0 0x1800010c0 c0: ok
 l5_switch.win64.O0 0x1800010d0 c1: ok
 l5_switch.win64.O0 0x1800010e0 c2: ok
@@ -852,7 +852,7 @@ l5_switch.win64.O2 0x180001180 c13: ok
 l5_switch.win64.O2 0x180001190 c14: ok
 l5_switch.win64.O2 0x1800011a0 c15: ok
 l5_switch.win64.O2 0x1800011b0 sparse: ok
-l5_switch.x86_64.O0 0x201400 dense: ok
+l5_switch.x86_64.O0 0x201400 dense: parameter 0 signedness differs
 l5_switch.x86_64.O0 0x2014f0 c0: ok
 l5_switch.x86_64.O0 0x201510 c1: ok
 l5_switch.x86_64.O0 0x201530 c2: ok
@@ -1104,9 +1104,9 @@ switch_jumptable.x86_64.O0 0x2011c0 d7: ok
 switch_jumptable.x86_64.O2 0x2011c0 d7: ok
 switch_value_table.aarch64.O0 0x210154 dispatch: ok
 switch_value_table.aarch64.O2 0x210164 dispatch: parameter 0 signedness differs
-switch_value_table.win64.O0 0x180001000 dispatch: ok
+switch_value_table.win64.O0 0x180001000 dispatch: parameter 0 signedness differs
 switch_value_table.win64.O2 0x180001000 dispatch: parameter 0 signedness differs
-switch_value_table.x86_64.O0 0x201180 dispatch: ok
+switch_value_table.x86_64.O0 0x201180 dispatch: parameter 0 signedness differs
 switch_value_table.x86_64.O2 0x201170 dispatch: parameter 0 signedness differs
 tail_calls.aarch64.O0 0x210194 tail_one: parameter 0 signedness differs
 tail_calls.aarch64.O0 0x2101bc tail_two: parameter 0 signedness differs

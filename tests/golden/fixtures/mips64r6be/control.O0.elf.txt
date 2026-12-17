@@ -63,21 +63,16 @@ int fallthrough(int x) {
         case 1:
             break;
         case 2:
-            result += 4;
-            return result;
+            return (uint32_t)result + 4;
         case 3:
-            result = 8;
-            return result;
+            return 8;
         default:
-            result = 0xffffffff;
-            return result;
+            return -1;
         }
         result += 2;
-        result += 4;
-        return result;
+        return (uint32_t)result + 4;
     }
-    result = 0xffffffff;
-    return result;
+    return -1;
 }
 -- references
 0x10208 .rodata

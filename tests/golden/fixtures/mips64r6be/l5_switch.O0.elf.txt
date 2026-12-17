@@ -48,9 +48,9 @@ void c9();
 int dense(int x) {
     int64_t local_0; /* [sp-20] */
 
-    int32_t v2 = (uint32_t)x - 10;
-    local_0 = v2 & 0xffffffff;
-    if ((uint32_t)v2 < 16) {
+    int32_t v1 = (uint32_t)x - 10;
+    local_0 = v1 & 0xffffffff;
+    if ((uint32_t)v1 < 16) {
         switch (local_0) {
         case 0:
             c0();

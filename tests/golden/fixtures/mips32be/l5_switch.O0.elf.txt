@@ -43,13 +43,14 @@ void c9();
 == 0x20190 dense
 -- decompile
 /* vlk pseudo-C: dense @ 0x20190 */
+/* ref: 0x10148 .rodata */
 /* ref: 0x30980 .bss */
 int dense(int x) {
     uint32_t local_0; /* [sp-10] */
 
     local_0 = (uint32_t)x - 10;
     if (local_0 < 16) {
-        int32_t v7 = *(uint32_t *)((local_0 << 2) + 0x10000 + 0x148);
+        int32_t v2 = *(uint32_t *)((local_0 << 2) + 0x10148);
         switch (local_0 + 10) {
         case 10:
             c0();
@@ -107,6 +108,7 @@ int dense(int x) {
     return g_sink;
 }
 -- references
+0x10148 .rodata
 0x30980 .bss
 
 == 0x203e4 c0

@@ -102,7 +102,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             &program,
             super::lifted::Lifted {
                 ir,
-                has_jump_tables: false,
+                estimated_tables: false,
                 types: Some(types),
             },
             None,

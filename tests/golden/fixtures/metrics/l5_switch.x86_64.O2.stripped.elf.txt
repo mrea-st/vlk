@@ -49,7 +49,7 @@ int32_t sub_201330(uint32_t a0) {
     uint64_t v1 = a0 - 10;
     if (v1 > 15) {
         g_20250c = 0;
-        return g_20250c;
+        return 0;
     }
     switch (v1 + 10) {
     case 10:

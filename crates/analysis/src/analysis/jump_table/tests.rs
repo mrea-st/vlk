@@ -332,6 +332,51 @@ fn a_byte_table_ends_at_its_first_case_and_at_a_case_inside_itself() {
 }
 
 #[test]
+fn a_table_is_estimated_only_where_its_end_and_not_its_index_limits_it() {
+    let start = 0x2_0000u64;
+    let table = start + 4;
+    let mut bytes = vec![0xff; 64];
+    bytes[4..9].copy_from_slice(&[2, 5, 9, 12, 6]);
+    let program = vlk_program::program::Program::new(Image::from_code(
+        vlk_base::target::Isa::Arm32,
+        start,
+        bytes,
+    ));
+    let low = |value| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let recovered = |index: Expr| {
+        let entry = Expr::Load {
+            addr: Box::new(low(Expr::bin(BinOp::Add, Expr::Const(table), index))),
+            width: 1,
+            signed: false,
+        };
+        let block = Block {
+            start,
+            stmts: vec![Stmt::BrIndirect {
+                target: low(Expr::bin(
+                    BinOp::Add,
+                    Expr::Const(table),
+                    Expr::bin(BinOp::Shl, entry, Expr::Const(1)),
+                )),
+                at: None,
+            }],
+        };
+        recover(&[block], &program, start..start + 64)
+            .into_iter()
+            .map(|table| (table.cases.len(), table.estimated))
+            .collect::<Vec<_>>()
+    };
+    let masked = |mask| Expr::bin(BinOp::And, Expr::reg(0, 32), Expr::Const(mask));
+    // The mask allows exactly the four entries before the first case.
+    assert_eq!(recovered(masked(3)), [(4, false)]);
+    // The mask allows fewer entries than the table seems to hold.
+    assert_eq!(recovered(masked(1)), [(2, false)]);
+    // The mask allows entries past where the table seems to end.
+    assert_eq!(recovered(masked(7)), [(4, true)]);
+    // Nothing limits the index.
+    assert_eq!(recovered(low(Expr::reg(0, 32))), [(4, true)]);
+}
+
+#[test]
 fn bounds_checks_with_extreme_constants_do_not_overflow() {
     let check_at = |cond, bits, op, offset: u64, limit: u64| Block {
         start: 0,
@@ -424,6 +469,7 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
         cases: vec![(0, 20)],
         default: None,
         table: (10, 4),
+        estimated: false,
     };
     let ret = || Stmt::Ret {
         value: Expr::Const(0),

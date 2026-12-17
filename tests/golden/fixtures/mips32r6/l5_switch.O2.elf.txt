@@ -45,9 +45,7 @@ void c9();
 /* vlk pseudo-C: dense @ 0x20190 */
 /* ref: 0x30540 .bss */
 int dense(int x) {
-    uint32_t v3 = (uint32_t)x - 10;
-    if (v3 < 16) {
-        int32_t v8 = *(uint32_t *)((v3 << 2) + 0x10000 + 0x148);
+    if ((uint32_t)x - 10 < 16) {
         switch (x) {
         case 10:
             ((uint32_t (*)())c0)();

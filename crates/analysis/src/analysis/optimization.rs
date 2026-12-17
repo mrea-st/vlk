@@ -27,7 +27,7 @@ pub(super) fn optimize(
     }
     let Lifted {
         mut ir,
-        has_jump_tables,
+        estimated_tables,
         types,
     } = lifted;
     let consumed = super::call_arguments::consumed_writes(&ir);
@@ -35,7 +35,7 @@ pub(super) fn optimize(
     let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
         || go_types::runtime(image, ir.addr).is_some();
     let (uniform_32, mut simplification) =
-        match simplify_registers(&mut ir, program, has_jump_tables, deadline) {
+        match simplify_registers(&mut ir, program, estimated_tables, deadline) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -44,7 +44,7 @@ pub(super) fn optimize(
         program,
         types.as_ref(),
         &consumed,
-        has_jump_tables,
+        estimated_tables,
         deadline,
     ) {
         return Err(error);
@@ -110,7 +110,7 @@ fn prepare_frame(
 fn simplify_registers(
     ir: &mut FunctionIr,
     program: &Program,
-    has_jump_tables: bool,
+    estimated_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(FxHashSet<u16>, passes::deobfuscation::Simplification), Error> {
     let image = &program.image;
@@ -136,7 +136,7 @@ fn simplify_registers(
     crate::ssa::undefine_clobbered_reads(ir);
     let reached = vlk_ir::ir::cfg::reached(&*ir);
     let simplification =
-        match cleanup_before_split(ir, program, has_jump_tables, &reached, deadline) {
+        match cleanup_before_split(ir, program, estimated_tables, &reached, deadline) {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
@@ -148,7 +148,7 @@ fn split_into_variables(
     program: &Program,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
     consumed: &FxHashSet<(u64, u16)>,
-    has_jump_tables: bool,
+    estimated_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
     let image = &program.image;
@@ -201,7 +201,7 @@ fn split_into_variables(
     } else {
         FrameSlotPromotion::Blocked
     };
-    if let Err(error) = cleanup_after_split(ir, has_jump_tables, frame_slot_promotion, deadline) {
+    if let Err(error) = cleanup_after_split(ir, estimated_tables, frame_slot_promotion, deadline) {
         return Err(error);
     }
     Ok(())
@@ -695,14 +695,14 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
 fn cleanup_before_split(
     ir: &mut FunctionIr,
     program: &Program,
-    has_jump_tables: bool,
+    estimated_tables: bool,
     reached: &FxHashSet<u64>,
     deadline: Option<Instant>,
 ) -> Result<passes::deobfuscation::Simplification, Error> {
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    let changes = passes::optimize(ir, has_jump_tables);
+    let changes = passes::optimize(ir, estimated_tables);
     passes::checked("analysis::lower_soft_float_calls", ir, |ir| {
         crate::lift::soft_float::lower_calls(ir, program);
     });
@@ -725,7 +725,7 @@ enum FrameSlotPromotion {
 
 fn cleanup_after_split(
     ir: &mut FunctionIr,
-    has_jump_tables: bool,
+    estimated_tables: bool,
     frame_slot_promotion: FrameSlotPromotion,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -735,7 +735,7 @@ fn cleanup_after_split(
         return Err(error);
     }
     passes::copies::copy_propagate_guarded(ir);
-    if !has_jump_tables {
+    if !estimated_tables {
         if let Err(error) = passed(deadline) {
             return Err(error);
         }

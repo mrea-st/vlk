@@ -46,9 +46,9 @@ void c9();
 /* ref: 0x10208 .rodata */
 /* ref: 0x30710 .bss */
 int32_t dense(uint32_t a0) {
-    int32_t v3 = a0 - 10;
-    if ((uint32_t)v3 < 16) {
-        switch (v3) {
+    int32_t v1 = a0 - 10;
+    if ((uint32_t)v1 < 16) {
+        switch (v1) {
         case 0:
             c0();
             return g_sink;

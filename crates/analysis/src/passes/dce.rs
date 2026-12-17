@@ -202,3 +202,6 @@ fn drop_dead_assignments(
         .collect();
     block.stmts = kept;
 }
+
+#[cfg(test)]
+mod tests;

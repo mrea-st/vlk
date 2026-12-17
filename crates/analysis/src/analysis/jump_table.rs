@@ -10,6 +10,9 @@ pub struct Recovered {
     pub cases: Vec<(i64, u64)>,
     pub default: Option<u64>,
     pub table: (u64, u64),
+    /// No bounds check limits the index, so the length is where the entries seem to end
+    /// and the jump may take entries past it.
+    pub estimated: bool,
 }
 
 impl Recovered {
@@ -795,27 +798,41 @@ fn recognize(
             cases: vec![(value as i64, case)],
             default: None,
             table: (at, entry_bytes),
+            estimated: false,
         });
     }
-    let (count, default, minimum, switch_base) = match bound {
-        Some(bound) => (bound.count, bound.default, bound.minimum, bound.switch_base),
+    let (count, default, minimum, switch_base, estimated) = match bound {
+        Some(bound) => (
+            bound.count,
+            bound.default,
+            bound.minimum,
+            bound.switch_base,
+            false,
+        ),
         // A masked or bounded index takes every value up to its largest unless the table
         // ends sooner: an enum dispatch masks the index without a check.
         None if let largest = largest(&index)
             && largest < 4096 =>
         {
-            let count = (largest as usize + 1).min(table.unchecked_count(image, limits));
+            let unchecked = table.unchecked_count(image, limits);
+            let count = (largest as usize + 1).min(unchecked);
             if count < 2 {
                 return None;
             }
-            (count as i64, None, 0, index.clone())
+            (
+                count as i64,
+                None,
+                0,
+                index.clone(),
+                unchecked <= largest as usize,
+            )
         }
         None => {
             let count = table.unchecked_count(image, limits);
             if count < 2 {
                 return None;
             }
-            (count as i64, None, 0, index.clone())
+            (count as i64, None, 0, index.clone(), true)
         }
     };
     if count <= 0 || count > 4096 {
@@ -856,6 +873,7 @@ fn recognize(
         cases,
         default,
         table: (table.start, count as u64 * entry_bytes),
+        estimated,
     })
 }
 

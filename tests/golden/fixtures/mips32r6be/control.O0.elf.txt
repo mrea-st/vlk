@@ -53,12 +53,13 @@ int cleanup_on_error(int a, int b, int *out) {
 == 0x202c0 fallthrough
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x202c0 */
+/* ref: 0x10148 .rodata */
 int fallthrough(int x) {
     uint32_t result; /* [sp-10] */
 
     result = 0;
     if ((uint32_t)x < 4) {
-        int32_t v7 = *(uint32_t *)((((uint64_t)x << 2) + 0x10000 + 0x148) & 0xffffffff);
+        int32_t v2 = *(uint32_t *)((((uint64_t)x << 2) + 0x10148) & 0xffffffff);
         switch (x) {
         case 0:
             result += 1;
@@ -77,6 +78,8 @@ int fallthrough(int x) {
     }
     return -1;
 }
+-- references
+0x10148 .rodata
 
 == 0x20378 sparse
 -- decompile

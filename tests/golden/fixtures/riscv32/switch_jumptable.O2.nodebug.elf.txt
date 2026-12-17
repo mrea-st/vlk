@@ -12,94 +12,139 @@ extern uint32_t g; /* address: 0x12370 */
 /* ref: 0x100f4 .rodata */
 /* ref: 0x12370 .bss */
 int32_t d7(uint32_t a0) {
-    int32_t v4;
+    int32_t result;
 
     if (9 < a0) {
-        v4 = -1;
+        result = -1;
     } else {
-        v4 = *(uint32_t *)((a0 << 2) + 0x100f4);
+        result = *(uint32_t *)((a0 << 2) + 0x100f4);
         switch (a0) {
         case 0:
-            v4 = g;
+            result = g;
             break;
         case 1:
-            g = g;
-            v4 = g + 1;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
             break;
         case 2:
-            g = g;
-            g += 1;
-            v4 = g + 2;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
             break;
         case 3:
-            g = g;
-            g += 1;
-            g += 2;
-            v4 = g + 3;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
             break;
         case 4:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            v4 = g + 4;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
+            g = result;
+            result = (uint32_t)result + 4;
             break;
         case 5:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            v4 = g + 5;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
+            g = result;
+            result = (uint32_t)result + 4;
+            g = result;
+            result = (uint32_t)result + 5;
             break;
         case 6:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            v4 = g + 6;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
+            g = result;
+            result = (uint32_t)result + 4;
+            g = result;
+            result = (uint32_t)result + 5;
+            g = result;
+            result = (uint32_t)result + 6;
             break;
         case 7:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            g += 6;
-            v4 = g + 7;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
+            g = result;
+            result = (uint32_t)result + 4;
+            g = result;
+            result = (uint32_t)result + 5;
+            g = result;
+            result = (uint32_t)result + 6;
+            g = result;
+            result = (uint32_t)result + 7;
             break;
         case 8:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            g += 6;
-            g += 7;
-            v4 = g + 8;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
+            g = result;
+            result = (uint32_t)result + 4;
+            g = result;
+            result = (uint32_t)result + 5;
+            g = result;
+            result = (uint32_t)result + 6;
+            g = result;
+            result = (uint32_t)result + 7;
+            g = result;
+            result = (uint32_t)result + 8;
             break;
         case 9:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            g += 6;
-            g += 7;
-            g += 8;
-            v4 = g + 9;
+            result = g;
+            g = result;
+            result = (uint32_t)result + 1;
+            g = result;
+            result = (uint32_t)result + 2;
+            g = result;
+            result = (uint32_t)result + 3;
+            g = result;
+            result = (uint32_t)result + 4;
+            g = result;
+            result = (uint32_t)result + 5;
+            g = result;
+            result = (uint32_t)result + 6;
+            g = result;
+            result = (uint32_t)result + 7;
+            g = result;
+            result = (uint32_t)result + 8;
+            g = result;
+            result = (uint32_t)result + 9;
             break;
         default:
             __builtin_unreachable();
         }
     }
-    g = v4;
-    return g;
+    g = result;
+    return result;
 }
 -- references
 0x100f4 .rodata

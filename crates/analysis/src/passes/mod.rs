@@ -75,8 +75,9 @@ pub struct Validation {
 #[cfg(feature = "validate")]
 pub static VALIDATION: std::sync::OnceLock<Validation> = std::sync::OnceLock::new();
 
-/// Functions with recovered jump tables skip the flow-sensitive cleanups.
-pub fn optimize(ir: &mut FunctionIr, has_jump_tables: bool) -> deobfuscation::Simplification {
+/// A function with a jump table of estimated length may jump to cases its switch leaves
+/// out, so it skips the flow-sensitive cleanups.
+pub fn optimize(ir: &mut FunctionIr, estimated_tables: bool) -> deobfuscation::Simplification {
     cse::cse(ir);
     simplify::simplify(ir);
     division::recover_divisions(ir);
@@ -88,14 +89,14 @@ pub fn optimize(ir: &mut FunctionIr, has_jump_tables: bool) -> deobfuscation::Si
     dce::dce(ir);
     // The pop matching the push goes first when nothing reads it.
     frame::drop_alignment_pushes(ir);
-    if !has_jump_tables {
+    if !estimated_tables {
         dce::dce_flow(ir);
     }
     frame::fold_frame_address_registers(ir);
     simplify::simplify(ir);
     copies::copy_propagate_guarded(ir);
     dce::dce(ir);
-    if !has_jump_tables {
+    if !estimated_tables {
         dce::dce_flow(ir);
         memory::forward_stored_values(ir);
         copies::inline_local_copies(ir);

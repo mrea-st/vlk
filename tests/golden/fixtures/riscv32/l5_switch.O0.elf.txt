@@ -46,68 +46,63 @@ void c9();
 /* ref: 0x100f4 .rodata */
 /* ref: 0x126fc .bss */
 int dense(int x) {
-    uint32_t local_0; /* [sp-c] */
-    uint32_t local_1; /* [sp-10] */
-
-    local_0 = x;
-    uint32_t v1 = local_0 - 10;
-    local_1 = v1;
-    if (15 >= v1) {
-        int32_t v13 = *(uint32_t *)((local_1 << 2) + 0x100f4);
-        switch (local_1 + 10) {
-        case 10:
-            c0();
-            return g_sink;
-        case 11:
-            c1();
-            return g_sink;
-        case 12:
-            c2();
-            return g_sink;
-        case 13:
-            c3();
-            return g_sink;
-        case 14:
-            c4();
-            return g_sink;
-        case 15:
-            c5();
-            return g_sink;
-        case 16:
-            c6();
-            return g_sink;
-        case 17:
-            c7();
-            return g_sink;
-        case 18:
-            c8();
-            return g_sink;
-        case 19:
-            c9();
-            return g_sink;
-        case 20:
-            c10();
-            return g_sink;
-        case 21:
-            c11();
-            return g_sink;
-        case 22:
-            c12();
-            return g_sink;
-        case 23:
-            c13();
-            return g_sink;
-        case 24:
-            c14();
-            return g_sink;
-        case 25:
-            c15();
-            return g_sink;
-        default:
-            break;
-        }
+    uint32_t v1 = (uint32_t)x - 10;
+    if (15 < v1) {
+        g_sink = 0;
+        return g_sink;
     }
-    g_sink = 0;
+    switch (v1 + 10) {
+    case 10:
+        c0();
+        return g_sink;
+    case 11:
+        c1();
+        return g_sink;
+    case 12:
+        c2();
+        return g_sink;
+    case 13:
+        c3();
+        return g_sink;
+    case 14:
+        c4();
+        return g_sink;
+    case 15:
+        c5();
+        return g_sink;
+    case 16:
+        c6();
+        return g_sink;
+    case 17:
+        c7();
+        return g_sink;
+    case 18:
+        c8();
+        return g_sink;
+    case 19:
+        c9();
+        return g_sink;
+    case 20:
+        c10();
+        return g_sink;
+    case 21:
+        c11();
+        return g_sink;
+    case 22:
+        c12();
+        return g_sink;
+    case 23:
+        c13();
+        return g_sink;
+    case 24:
+        c14();
+        return g_sink;
+    case 25:
+        c15();
+        return g_sink;
+    default:
+        __builtin_unreachable();
+    }
     return g_sink;
 }
 -- references

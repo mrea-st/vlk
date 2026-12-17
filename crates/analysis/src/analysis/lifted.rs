@@ -19,7 +19,7 @@ use crate::lift;
 
 pub(super) struct Lifted {
     pub(super) ir: FunctionIr,
-    pub(super) has_jump_tables: bool,
+    pub(super) estimated_tables: bool,
     pub(super) types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
 }
 
@@ -720,7 +720,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     }
     Ok(Lifted {
         ir,
-        has_jump_tables: !tables.is_empty(),
+        estimated_tables: tables.iter().any(|table| table.estimated),
         types,
     })
 }

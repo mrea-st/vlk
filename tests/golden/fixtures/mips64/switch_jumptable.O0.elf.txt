@@ -1,6 +1,7 @@
 # mips64/switch_jumptable.O0.elf: elf mips64 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x20260 1116 d7 symtab,dwarf
 /* vlk prelude */
+#include <stdbool.h>
 #include <stdint.h>
 
 extern uint32_t g; /* address: 0x306f0 */
@@ -12,67 +13,106 @@ extern uint32_t g; /* address: 0x306f0 */
 /* ref: 0x10208 .rodata */
 /* ref: 0x306f0 .bss */
 int d7(int x) {
+    int64_t local_0; /* [sp-48] */
     int32_t i; /* [sp-18] */
-    int32_t i_2; /* [sp-1c] */
-    int32_t i_3; /* [sp-20] */
-    int32_t i_4; /* [sp-24] */
-    int32_t i_5; /* [sp-28] */
-    int32_t i_6; /* [sp-2c] */
-    int32_t i_7; /* [sp-30] */
-    int32_t i_8; /* [sp-34] */
-    int32_t i_9; /* [sp-38] */
-    int32_t i_10; /* [sp-3c] */
+    int32_t local_2; /* [sp-1c] */
+    int32_t local_3; /* [sp-20] */
+    int32_t local_4; /* [sp-24] */
+    int32_t local_5; /* [sp-28] */
+    int32_t local_6; /* [sp-2c] */
+    int32_t local_7; /* [sp-30] */
+    int32_t local_8; /* [sp-34] */
+    int32_t local_9; /* [sp-38] */
+    int32_t local_10; /* [sp-3c] */
 
-    if ((uint32_t)x < 10) {
-        switch (x) {
+    uint32_t v1 = x;
+    local_0 = v1;
+    if (v1 < 10) {
+        switch (local_0) {
         case 0:
             for (i = 0; i <= 0; i++) {
                 g += i;
             }
             return g;
         case 1:
-            for (i_2 = 0; i_2 < 2; i_2++) {
-                g += i_2;
+            local_2 = 0;
+            while (true) {
+                int32_t v33 = local_2 < 2;
+                if (v33 == 0) break;
+                g += local_2;
+                local_2 += 1;
             }
             return g;
         case 2:
-            for (i_3 = 0; i_3 < 3; i_3++) {
-                g += i_3;
+            local_3 = 0;
+            while (true) {
+                int32_t v34 = local_3 < 3;
+                if (v34 == 0) break;
+                g += local_3;
+                local_3 += 1;
             }
             return g;
         case 3:
-            for (i_4 = 0; i_4 < 4; i_4++) {
-                g += i_4;
+            local_4 = 0;
+            while (true) {
+                int32_t v35 = local_4 < 4;
+                if (v35 == 0) break;
+                g += local_4;
+                local_4 += 1;
             }
             return g;
         case 4:
-            for (i_5 = 0; i_5 < 5; i_5++) {
-                g += i_5;
+            local_5 = 0;
+            while (true) {
+                int32_t v36 = local_5 < 5;
+                if (v36 == 0) break;
+                g += local_5;
+                local_5 += 1;
             }
             return g;
         case 5:
-            for (i_6 = 0; i_6 < 6; i_6++) {
-                g += i_6;
+            local_6 = 0;
+            while (true) {
+                int32_t v37 = local_6 < 6;
+                if (v37 == 0) break;
+                g += local_6;
+                local_6 += 1;
             }
             return g;
         case 6:
-            for (i_7 = 0; i_7 < 7; i_7++) {
-                g += i_7;
+            local_7 = 0;
+            while (true) {
+                int32_t v38 = local_7 < 7;
+                if (v38 == 0) break;
+                g += local_7;
+                local_7 += 1;
             }
             return g;
         case 7:
-            for (i_8 = 0; i_8 < 8; i_8++) {
-                g += i_8;
+            local_8 = 0;
+            while (true) {
+                int32_t v39 = local_8 < 8;
+                if (v39 == 0) break;
+                g += local_8;
+                local_8 += 1;
             }
             return g;
         case 8:
-            for (i_9 = 0; i_9 < 9; i_9++) {
-                g += i_9;
+            local_9 = 0;
+            while (true) {
+                int32_t v40 = local_9 < 9;
+                if (v40 == 0) break;
+                g += local_9;
+                local_9 += 1;
             }
             return g;
         case 9:
-            for (i_10 = 0; i_10 < 10; i_10++) {
-                g += i_10;
+            local_10 = 0;
+            while (true) {
+                int32_t v41 = local_10 < 10;
+                if (v41 == 0) break;
+                g += local_10;
+                local_10 += 1;
             }
             return g;
         default:
