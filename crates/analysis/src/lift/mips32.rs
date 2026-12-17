@@ -231,21 +231,19 @@ impl<'a> Lifter<'a> {
             self.assign_slot(index, value);
             return;
         }
-        let frame = matches!(index, SP | FP)
-            && match &value {
-                Expr::Reg {
-                    index: SP | FP,
-                    width: 64,
-                } => true,
-                Expr::Bin { lhs, .. } => matches!(
-                    lhs.as_ref(),
-                    Expr::Reg {
-                        index: SP | FP,
-                        width: 64
-                    }
-                ),
-                _ => false,
-            };
+        let base = match &value {
+            Expr::Reg { index, width: 64 } => Some(*index),
+            Expr::Bin { lhs, .. } => match lhs.as_ref() {
+                Expr::Reg { index, width: 64 } => Some(*index),
+                _ => None,
+            },
+            _ => None,
+        };
+        let frame = match index {
+            SP => matches!(base, Some(SP | FP)),
+            FP => base == Some(SP),
+            _ => false,
+        };
         let value = if frame { value } else { low(value) };
         self.assign_slot(index, value);
     }

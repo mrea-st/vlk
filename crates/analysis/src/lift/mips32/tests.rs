@@ -1325,3 +1325,24 @@ fn release6_float_registers_each_hold_a_double_on_mips32() {
         ir.render()
     );
 }
+
+#[test]
+fn the_frame_pointer_written_from_itself_wraps_at_32_bits() {
+    // addiu $fp, $fp, 1; beq $fp, $zero, +3; nop;
+    // jr $ra; addiu $v0, $zero, 1; jr $ra; addiu $v0, $zero, 2
+    let ir = lifted(code(&[
+        0x27de_0001,
+        0x13c0_0003,
+        NOP,
+        RETURN,
+        0x2402_0001,
+        RETURN,
+        0x2402_0002,
+    ]));
+    let registers = [(FP, 0xffff_ffff)];
+    assert!(
+        matches!(eval::run(&ir, &setup(&registers)), eval::Outcome::Return { value, .. } if value & 0xffff_ffff == 2),
+        "{}",
+        ir.render()
+    );
+}
