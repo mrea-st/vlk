@@ -10,8 +10,8 @@ extern uint8_t g_100001c8[]; /* address: 0x100001c8 */
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x10010200 */
 /* ref: 0x100001c8 .rodata */
-int32_t dispatch(uint64_t a0) {
-    uint64_t v1 = a0 - 10;
+int32_t dispatch(int64_t a0) {
+    uint64_t v1 = (uint64_t)a0 - 10;
     if ((uint32_t)v1 <= 4) {
         return g_100001c8[v1 & 0xffffffff];
     }

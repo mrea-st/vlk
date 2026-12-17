@@ -98,6 +98,8 @@ pub(crate) struct SignEvidence {
     any_unsigned: bool,
     /// Local C declarations also account for left shifts.
     variables: bool,
+    /// Registers compared unsigned with a constant.
+    range_checked: rustc_hash::FxHashSet<u16>,
 }
 
 impl SignEvidence {
@@ -115,8 +117,12 @@ impl SignEvidence {
 
     fn collect(mut self, ir: &FunctionIr) -> Self {
         use vlk_ir::ir::Stmt;
+        let mut offsets = Vec::new();
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             match stmt {
+                Stmt::Assign { dest, value, .. } if constant_offset(value).is_some() => {
+                    offsets.push((dest.index, value));
+                }
                 Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => self.walk(value),
                 Stmt::Store {
                     addr, value, width, ..
@@ -136,6 +142,22 @@ impl SignEvidence {
                     }
                 }
                 _ => {}
+            }
+        }
+        // `x - low <=u high - low` tests `low <= x <= high` for either sign of `x`,
+        // so the offset tells nothing of it.
+        for (dest, value) in offsets {
+            let checked = self.range_checked.contains(&dest)
+                && ir
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.stmts)
+                    .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, dest))
+                    .count()
+                    == 1;
+            match constant_offset(value) {
+                Some(offset) if checked => self.walk(offset),
+                _ => self.walk(value),
             }
         }
         self
@@ -172,7 +194,17 @@ impl SignEvidence {
         use vlk_ir::ir::Cond;
         match cond {
             Cond::Lt | Cond::Le | Cond::Gt | Cond::Ge => self.note(true, &[lhs, rhs]),
-            Cond::Cc | Cond::Cs | Cond::Hi | Cond::Ls => self.note(false, &[lhs, rhs]),
+            Cond::Cc | Cond::Cs | Cond::Hi | Cond::Ls => {
+                self.note(false, &[lhs, rhs]);
+                for (value, bound) in [(lhs, rhs), (rhs, lhs)] {
+                    if matches!(bound, vlk_ir::ir::Expr::Const(_))
+                        && let vlk_ir::ir::Expr::Reg { index, .. } =
+                            crate::passes::memory::strip_mask(value)
+                    {
+                        self.range_checked.insert(*index);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1559,6 +1591,19 @@ pub(crate) fn settle_param(param: &mut Param, ty: &CType) {
             && (vlk_prototypes::prototypes::void_pointer(ty) || !ty.is_pointer()));
     if !keep {
         param.ty = ty.clone();
+    }
+}
+
+/// The value `expr` offsets by a constant, under a mask to its width.
+fn constant_offset(expr: &vlk_ir::ir::Expr) -> Option<&vlk_ir::ir::Expr> {
+    use vlk_ir::ir::{BinOp, Expr};
+    match crate::passes::memory::strip_mask(expr) {
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => Some(lhs),
+        _ => None,
     }
 }
 

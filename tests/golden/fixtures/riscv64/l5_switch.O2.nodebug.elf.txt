@@ -45,8 +45,8 @@ int32_t c9();
 /* vlk pseudo-C: dense @ 0x1135c */
 /* ref: 0x10190 .rodata */
 /* ref: 0x12534 .bss */
-int32_t dense(uint64_t a0) {
-    uint64_t v1 = a0 - 10;
+int32_t dense(int64_t a0) {
+    uint64_t v1 = (uint64_t)a0 - 10;
     if (15 < v1) {
         g_sink = 0;
         return g_sink;

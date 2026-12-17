@@ -44,8 +44,8 @@ void sub_210558();
 -- decompile
 /* vlk pseudo-C: sub_210334 @ 0x210334 */
 /* ref: 0x2205e8 .bss */
-int32_t sub_210334(uint32_t a0) {
-    uint64_t v1 = a0 - 10;
+int32_t sub_210334(int32_t a0) {
+    uint64_t v1 = (uint32_t)a0 - 10;
     if (v1 > 15) {
         g_2205e8 = 0;
         return g_2205e8;

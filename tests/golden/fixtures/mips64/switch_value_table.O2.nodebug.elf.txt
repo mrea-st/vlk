@@ -10,8 +10,8 @@ extern uint8_t g_10208[]; /* address: 0x10208 */
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x20210 */
 /* ref: 0x10208 .rodata */
-int32_t dispatch(uint32_t a0) {
-    int32_t v1 = a0 - 10;
+int32_t dispatch(int32_t a0) {
+    int32_t v1 = (uint32_t)a0 - 10;
     int32_t result = 0;
     if ((uint32_t)v1 < 5) {
         result = g_10208[v1];

@@ -10,10 +10,10 @@ static const uint8_t _Lswitch_table_dispatch[5] = {1, 3, 7, 9, 11}; /* address: 
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x11108 */
 /* ref: 0x100d4 .rodata */
-int32_t dispatch(uint32_t a0) {
+int32_t dispatch(int32_t a0) {
     uintptr_t v1;
 
-    v1 = a0 - 10;
+    v1 = (uint32_t)a0 - 10;
     if (4 < v1) {
         return 0;
     }

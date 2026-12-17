@@ -1558,3 +1558,36 @@ fn arithmetic_wraps_a_register_unless_a_narrow_mask_takes_its_bits() {
         (false, true)
     );
 }
+
+#[test]
+fn an_offset_compared_unsigned_with_a_constant_says_nothing_of_the_sign_of_what_it_offsets() {
+    let offset = || {
+        assign(
+            8,
+            Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Sub, Expr::reg(7, 32), Expr::Const(10)),
+                Expr::Const(0xffff_ffff),
+            ),
+        )
+    };
+    let checked = |rhs: Expr| {
+        vec![
+            offset(),
+            Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Ls,
+                lhs: Expr::reg(8, 32),
+                rhs,
+                target: 0x10,
+                at: None,
+            },
+        ]
+    };
+    // `x - 10 <=u 15` tests `10 <= x <= 25`, whatever the sign of `x`.
+    assert_eq!(sign_of_seven(checked(Expr::Const(15))), (false, false));
+    // Compared with another value, or used otherwise, the offset wraps `x`.
+    assert_eq!(sign_of_seven(checked(Expr::reg(9, 32))), (false, true));
+    let mut returned = vec![offset()];
+    returned.extend(self::returned(Expr::reg(8, 32)));
+    assert_eq!(sign_of_seven(returned), (false, true));
+}

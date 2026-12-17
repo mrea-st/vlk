@@ -45,8 +45,8 @@ void c9();
 /* vlk pseudo-C: dense @ 0x20290 */
 /* ref: 0x10208 .rodata */
 /* ref: 0x30670 .bss */
-int32_t dense(uint32_t a0) {
-    int32_t v1 = a0 - 10;
+int32_t dense(int32_t a0) {
+    int32_t v1 = (uint32_t)a0 - 10;
     if ((uint32_t)v1 < 16) {
         switch (v1) {
         case 0:
