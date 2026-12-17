@@ -151,7 +151,8 @@ fn frame_address(sp: u16, delta: i64) -> Expr {
 }
 
 /// The stores stay, as a callee may read the slot as an argument. Nothing takes the
-/// slot's address, so only a store at an unknown place in the frame could change it.
+/// slot's address, and no address of the frame leaves the function, so only a store at
+/// an unknown place in the frame could change it.
 fn unspill(ir: &mut FunctionIr, sp: u16) {
     let Some(entries) = origins(ir, &Origins::from([(sp, Some(0))])) else {
         return;
@@ -217,7 +218,8 @@ fn unspill(ir: &mut FunctionIr, sp: u16) {
     if spills.is_empty() {
         return;
     }
-    for (block, entry) in ir.blocks.iter_mut().zip(entries) {
+    let mut unspilled = ir.clone();
+    for (block, entry) in unspilled.blocks.iter_mut().zip(entries) {
         let Some(mut state) = entry else {
             continue;
         };
@@ -231,6 +233,67 @@ fn unspill(ir: &mut FunctionIr, sp: u16) {
             transfer(&original, &mut state);
         }
     }
+    // Code given an address in the frame may reach any slot from it, the spills too:
+    // nothing in the IR bounds the object it points into.
+    if !frame_address_escapes(&unspilled, sp, &spills) {
+        *ir = unspilled;
+    }
+}
+
+/// Whether an address in the frame, the reloads of `spills` now among them, leaves the
+/// function: passed to a callee, handed to a machine instruction, returned, or stored
+/// other than to its own spill slot.
+fn frame_address_escapes(
+    ir: &FunctionIr,
+    sp: u16,
+    spills: &rustc_hash::FxHashMap<i64, i64>,
+) -> bool {
+    fn held(expr: &Expr, state: &Origins) -> bool {
+        match expr {
+            Expr::Reg { index, .. } => state.contains_key(index),
+            Expr::Load { addr, .. } if origin(addr, state).is_some() => false,
+            _ => vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(|child| held(child, state)),
+        }
+    }
+    let Some(entries) = origins(ir, &Origins::from([(sp, Some(0))])) else {
+        return true;
+    };
+    for (block, entry) in ir.blocks.iter().zip(entries) {
+        let Some(mut state) = entry else {
+            continue;
+        };
+        for stmt in &block.stmts {
+            let escapes = match stmt {
+                Stmt::Store { addr, value, .. } => {
+                    held(value, &state)
+                        && !matches!(origin(addr, &state), Some(Some(slot)) if spills.contains_key(&slot))
+                }
+                Stmt::Ret { value, .. } => held(value, &state),
+                Stmt::Call { .. } | Stmt::Machine { .. } => {
+                    stmt.operands()
+                        .into_iter()
+                        .any(|operand| held(operand, &state))
+                        || stmt
+                            .unnamed_call_reads()
+                            .into_iter()
+                            .chain(
+                                stmt.preserved_output_sources()
+                                    .into_iter()
+                                    .map(|(_, register)| register),
+                            )
+                            .any(|register| register != sp && state.contains_key(&register))
+                }
+                _ => false,
+            };
+            if escapes {
+                return true;
+            }
+            transfer(stmt, &mut state);
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy)]

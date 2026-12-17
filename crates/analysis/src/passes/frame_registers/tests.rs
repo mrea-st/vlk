@@ -110,3 +110,48 @@ fn variadic_functions_and_other_conventions_are_left_alone() {
     assert!(rebase(&mut other).is_empty());
     assert_eq!(other.blocks[0].stmts, stmts);
 }
+
+fn call(args: Vec<Expr>) -> Stmt {
+    let convention = vlk_types::types::Convention::SysV;
+    Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x1000),
+        through: None,
+        convention,
+        args: Some(args),
+        floats_named: false,
+        outputs: Vec::new(),
+        clobbers: None,
+        via: None,
+        pushed_args: 0,
+        stack_depth: 0,
+        at: None,
+    }
+}
+
+#[test]
+fn a_spill_stays_where_an_address_in_the_frame_leaves_the_function() {
+    // A frame address spilled and reloaded past a call: the call may reach the spill slot
+    // from any address in the frame it is given, the reloaded one or another.
+    let spilled = |given: Vec<Expr>| {
+        vec![
+            store(frame(-8), frame(-16)),
+            call(given),
+            assign(V2, load(load(frame(-8)))),
+            ret(Expr::reg(V2, 64)),
+        ]
+    };
+    let rebased = |stmts: Vec<Stmt>| {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        rebase(&mut ir);
+        ir.blocks[0].stmts.clone()
+    };
+    assert_eq!(
+        rebased(spilled(vec![Expr::Const(1)]))[2],
+        assign(V2, load(frame(-16)))
+    );
+    for given in [frame(-48), load(frame(-8))] {
+        let stmts = spilled(vec![given]);
+        assert_eq!(rebased(stmts.clone()), stmts);
+    }
+}
