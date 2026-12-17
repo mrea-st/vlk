@@ -101,7 +101,13 @@ fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
         if name.is_empty() || !symbol.is_undefined() {
             continue;
         }
-        let slot = table + (local + position) * size as u64;
+        let Some(slot) = local
+            .checked_add(position)
+            .and_then(|entry| entry.checked_mul(size as u64))
+            .and_then(|offset| table.checked_add(offset))
+        else {
+            continue;
+        };
         imports.insert(slot, name.to_owned());
     }
     imports
