@@ -96,6 +96,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         entry_extensions: BTreeMap::new(),
         result_extensions: Default::default(),
         constant_reads: BTreeMap::new(),
+        unset_on_entry: BTreeSet::new(),
     }
 }
 
@@ -143,6 +144,7 @@ fn assuming(
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            unset_on_entry: BTreeSet::new(),
         },
         50_000_000,
         1_000_000_000,
@@ -184,6 +186,7 @@ fn aligned(
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            unset_on_entry: BTreeSet::new(),
         },
         50_000_000,
         1_000_000_000,
@@ -1029,6 +1032,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 entry_extensions: BTreeMap::new(),
                 result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
+                unset_on_entry: BTreeSet::new(),
             },
             50_000_000,
             1_000_000_000,
@@ -1080,6 +1084,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 entry_extensions: BTreeMap::new(),
                 result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
+                unset_on_entry: BTreeSet::new(),
             },
             50_000_000,
             1_000_000_000,
@@ -1804,6 +1809,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            unset_on_entry: BTreeSet::new(),
         };
         application.without_result_address = without;
         check(&application, 50_000_000, 1_000_000_000)
@@ -5917,6 +5923,37 @@ fn a_register_keeps_its_narrow_range_on_the_side_that_holds_only_narrow_values()
         vec![wide(5), ret(raw_bin(BinOp::Add, r(7), r(5)))],
     );
     assert!(agrees_block_by_block(&application(before, after)));
+}
+
+#[test]
+fn an_argument_register_the_declaration_does_not_take_enters_holding_nothing() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // A byte set into the low bits of rdx, which the function then returns whole;
+    // the rewrite reads the rest of rdx as undefined.
+    let set_low = |rest: Expr| {
+        assign(
+            2,
+            raw_bin(
+                BinOp::Or,
+                raw_bin(BinOp::And, rest, Expr::Const(!0xff)),
+                Expr::Const(1),
+            ),
+        )
+    };
+    let undefined = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let verdict = |unset: BTreeSet<u16>| {
+        let mut application = application(
+            vec![block(0, vec![set_low(r(2)), ret(r(2))])],
+            vec![block(0, vec![set_low(undefined.clone()), ret(r(2))])],
+        );
+        application.unset_on_entry = unset;
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(verdict([2].into()), Verdict::Proved);
+    // A register the declaration takes holds the caller's argument.
+    assert!(not_proved(&verdict(BTreeSet::new())));
 }
 
 #[test]

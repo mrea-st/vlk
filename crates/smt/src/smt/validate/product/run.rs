@@ -1530,16 +1530,20 @@ pub(super) fn truth(
     }
 }
 
-/// The registers each block of `blocks` enters holding what a call left in
-/// them, a register it changes and no output takes, on every path from the
-/// first block; none for a block no path reaches.
-pub(super) fn left_on_entry(blocks: &[vlk_ir::ir::Block]) -> Vec<BTreeSet<u16>> {
+/// The registers each block of `blocks` enters holding nothing to rely on,
+/// on every path from the first block: what a call left in them, a register
+/// it changes and no output takes, or, from the function's entry, `unset`;
+/// none for a block no path reaches.
+pub(super) fn left_on_entry(
+    blocks: &[vlk_ir::ir::Block],
+    unset: &BTreeSet<u16>,
+) -> Vec<BTreeSet<u16>> {
     let index = vlk_ir::ir::cfg::index(blocks);
     let mut entries: Vec<Option<BTreeSet<u16>>> = vec![None; blocks.len()];
     if blocks.is_empty() {
         return Vec::new();
     }
-    entries[0] = Some(BTreeSet::new());
+    entries[0] = Some(unset.clone());
     let mut pending = vec![0];
     while let Some(position) = pending.pop() {
         let mut left = entries[position].clone().expect("a block reached");

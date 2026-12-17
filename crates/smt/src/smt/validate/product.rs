@@ -120,6 +120,10 @@ pub struct Application {
     pub result_extensions: vlk_ir::ir::ResultExtensions,
     /// Bytes of the binary's constant data that loads of constant addresses read.
     pub constant_reads: BTreeMap<u64, u8>,
+    /// Argument registers of the convention in which the declaration takes
+    /// no parameter: the caller leaves nothing the function may rely on in
+    /// them.
+    pub unset_on_entry: BTreeSet<u16>,
     /// The slots of the private frame the blocks read and write as registers, which
     /// [`slots::separated`] gives; none in an application as a pass made it.
     pub separated: Option<slots::Separated>,
@@ -169,6 +173,7 @@ impl Application {
             entry_extensions,
             result_extensions,
             constant_reads,
+            unset_on_entry,
             separated,
         } = self;
         let mut hashing = Hashing(sha2::Sha256::new());
@@ -189,7 +194,8 @@ impl Application {
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
              entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
-             constant_reads {constant_reads:?}\nseparated {separated:?}\n"
+             constant_reads {constant_reads:?}\nunset_on_entry {unset_on_entry:?}\n\
+             separated {separated:?}\n"
         )
         .expect("hashing does not fail");
         hashing.0.finalize().into()
@@ -223,6 +229,16 @@ impl Application {
         }
         if self.result_narrowed {
             assumptions.push("the narrower return type keeps the whole result");
+        }
+        if !self.unset_on_entry.is_empty()
+            && self
+                .after
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .flat_map(vlk_ir::ir::Stmt::operands)
+                .any(|expr| side::undefined_count(expr) > 0)
+        {
+            assumptions.push("the declaration takes every argument the function reads");
         }
         if self.private_frame.is_some() && !calls.is_empty() {
             assumptions.push("a callee writes the caller's frame only up to its stack arguments");
@@ -647,7 +663,7 @@ impl Product {
             })
             .collect();
         registers.extend(masked.iter().map(|&register| poison::of(register)));
-        let left = left_on_entry(before);
+        let left = left_on_entry(before, &application.unset_on_entry);
         let runs = (0..before.len())
             .map(|index| {
                 run(

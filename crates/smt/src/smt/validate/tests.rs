@@ -121,6 +121,7 @@ fn whole_verdict(
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            unset_on_entry: BTreeSet::new(),
         },
         50_000_000,
         1_000_000_000,

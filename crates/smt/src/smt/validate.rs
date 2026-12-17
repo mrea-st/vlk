@@ -498,6 +498,57 @@ fn record(
                 .union(&after_meaning.parameters)
                 .copied()
                 .collect();
+            let entry_pairs: BTreeMap<u16, (u16, u16)> = parameters
+                .iter()
+                .filter_map(|&index| {
+                    let first = index
+                        .checked_sub(vlk_ir::ir::PARAMETER_BASE)
+                        .filter(|first| *first < 16)?;
+                    // The first register holds the high word where
+                    // memory holds a value's high bytes first.
+                    Some((
+                        index,
+                        if original.big_endian {
+                            (first + 1, first)
+                        } else {
+                            (first, first + 1)
+                        },
+                    ))
+                })
+                .collect();
+            let entry_halves: BTreeMap<u16, (u16, u32)> = parameters
+                .iter()
+                .filter_map(|&index| {
+                    // Two floats share an ARM double register, the even
+                    // one in its low half.
+                    use vlk_arch::arch::arm32::D0;
+                    let single = index
+                        .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
+                        .filter(|single| {
+                            *single < 16 && original.isa == vlk_base::target::Isa::Arm32
+                        })?;
+                    Some((index, (D0 + single / 2, 32 * u32::from(single % 2))))
+                })
+                .collect();
+            // A caller passes nothing in an argument register the declaration
+            // takes no parameter in, unless further arguments go unnamed.
+            let taken: BTreeSet<u16> = parameters
+                .iter()
+                .copied()
+                .chain(entry_pairs.values().flat_map(|&(low, high)| [low, high]))
+                .chain(entry_halves.values().map(|&(register, _)| register))
+                .collect();
+            let unset_on_entry: BTreeSet<u16> = if original.variadic {
+                BTreeSet::new()
+            } else {
+                original
+                    .convention
+                    .arguments()
+                    .iter()
+                    .copied()
+                    .filter(|register| !taken.contains(register))
+                    .collect()
+            };
             let whole = product::Application {
                 site,
                 tag,
@@ -526,44 +577,15 @@ fn record(
                         !vlk_arch::arch::frame_registers(original.isa).contains(register)
                     })
                     .collect(),
-                entry_pairs: parameters
-                    .iter()
-                    .filter_map(|&index| {
-                        let first = index
-                            .checked_sub(vlk_ir::ir::PARAMETER_BASE)
-                            .filter(|first| *first < 16)?;
-                        // The first register holds the high word where
-                        // memory holds a value's high bytes first.
-                        Some((
-                            index,
-                            if original.big_endian {
-                                (first + 1, first)
-                            } else {
-                                (first, first + 1)
-                            },
-                        ))
-                    })
-                    .collect(),
-                entry_halves: parameters
-                    .iter()
-                    .filter_map(|&index| {
-                        // Two floats share an ARM double register, the even
-                        // one in its low half.
-                        use vlk_arch::arch::arm32::D0;
-                        let single = index
-                            .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
-                            .filter(|single| {
-                                *single < 16 && original.isa == vlk_base::target::Isa::Arm32
-                            })?;
-                        Some((index, (D0 + single / 2, 32 * u32::from(single % 2))))
-                    })
-                    .collect(),
+                entry_pairs,
+                entry_halves,
                 entry_extensions: original.entry_extensions.clone(),
                 result_extensions: original.result_extensions.clone(),
                 // The bits the original returns, of those the rewritten one still
                 // returns.
                 returned: meaning.returned.min(after_meaning.returned),
                 constant_reads,
+                unset_on_entry,
             };
             if let Some((_, each)) = &mut state.revisit {
                 each(whole);
