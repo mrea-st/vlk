@@ -5843,6 +5843,56 @@ fn agrees_block_by_block(application: &Application) -> bool {
 }
 
 #[test]
+fn a_counter_a_dropped_mask_read_keeps_within_the_bits_its_writes_set() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // A 32-bit counter whose final value, copied under a 32-bit mask, or one on
+    // another path, is compared after a join; the rewrite drops the copy, as the
+    // counter already fits, and keeps the counter in the copy's place.
+    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let until = |address: u64, target: u64| Stmt::Brif {
+        at: None,
+        cond: Cond::Eq,
+        lhs: load_of(Expr::Const(address), 8),
+        rhs: Expr::Const(0),
+        target,
+    };
+    let function = |copy: u16, ending: Vec<Stmt>| {
+        vec![
+            block(0, vec![assign(1, Expr::Const(0)), until(0x5000, 4)]),
+            block(1, vec![until(0x4000, 3)]),
+            block(
+                2,
+                vec![
+                    assign(1, low(raw_bin(BinOp::Add, low(r(1)), Expr::Const(1)))),
+                    br(1),
+                ],
+            ),
+            block(3, [ending, vec![br(5)]].concat()),
+            block(4, vec![assign(copy, Expr::Const(1)), br(5)]),
+            block(
+                5,
+                vec![
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Cc,
+                        lhs: r(2),
+                        rhs: r(copy),
+                        target: 6,
+                    },
+                    ret(Expr::Const(0)),
+                ],
+            ),
+            block(6, vec![ret(Expr::Const(1))]),
+        ]
+    };
+    let before = function(3, vec![assign(3, low(r(1)))]);
+    let after = function(1, Vec::new());
+    assert!(agrees_block_by_block(&application(before, after)));
+}
+
+#[test]
 fn a_register_keeps_its_narrow_range_on_the_side_that_holds_only_narrow_values() {
     if !crate::smt::z3_available("product validation") {
         return;

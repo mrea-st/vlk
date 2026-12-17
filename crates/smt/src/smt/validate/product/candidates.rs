@@ -442,6 +442,28 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
         (&application.before, texts(&application.after)),
         (&application.after, texts(&application.before)),
     ];
+    // A register read under a mask only one side applies, as when a rewrite drops a
+    // 32-bit copy of a counter that already fits, may keep within the bits its own
+    // writes set on each side.
+    let mut sources: BTreeSet<(u16, u64)> = BTreeSet::new();
+    for (blocks, others) in &sides {
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            if let Stmt::Assign {
+                value:
+                    Expr::Bin {
+                        op: vlk_ir::ir::BinOp::And,
+                        lhs,
+                        rhs,
+                    },
+                ..
+            } = stmt
+                && let (Expr::Reg { index, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+                && !others.contains(&format!("{stmt:?}"))
+            {
+                sources.insert((*index, *mask));
+            }
+        }
+    }
     let masks: Vec<BTreeMap<u16, u64>> = sides
         .iter()
         .map(|(blocks, others)| {
@@ -451,6 +473,16 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
                 let widest = masks.entry(register).or_insert(mask);
                 *widest = (*widest).max(mask);
             };
+            if application.narrow_stack.is_none() {
+                for &(register, mask) in &sources {
+                    if let Some(&bits) = bounds.get(&register)
+                        && bits & !mask == 0
+                        && bits.wrapping_add(1).is_power_of_two()
+                    {
+                        keep(register, bits);
+                    }
+                }
+            }
             for stmt in blocks.iter().flat_map(|block| &block.stmts) {
                 let Stmt::Assign { dest, value, .. } = stmt else {
                     continue;
