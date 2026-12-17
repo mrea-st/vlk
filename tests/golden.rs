@@ -8,7 +8,8 @@ mod common;
 mod goto_causes;
 #[path = "corpus/invariants.rs"]
 mod invariants;
-mod support;
+#[path = "support/readability.rs"]
+mod readability;
 #[path = "golden/variable_webs.rs"]
 mod variable_webs;
 
@@ -19,7 +20,7 @@ use std::path::Path;
 use vlk::loader::Function;
 use vlk::service::Binary;
 
-use support::readability::{Readability, cast_classes, cost, is_declaration, register_words};
+use readability::{Readability, cast_classes, cost, is_declaration, register_words};
 
 #[test]
 fn analysis_output_matches_golden_files() {

@@ -1,5 +1,5 @@
 use super::*;
-use support::execution::cache::{Cache, Entry, hash, prune};
+use execution::cache::{Cache, Entry, hash, prune};
 
 #[test]
 fn entries_require_matching_inputs_and_intact_complete_outputs() {

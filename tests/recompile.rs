@@ -33,6 +33,8 @@ mod common;
 mod debug_locals;
 #[path = "recompile/division.rs"]
 mod division;
+#[path = "support/execution/mod.rs"]
+mod execution;
 #[path = "recompile/forward_exits.rs"]
 mod forward_exits;
 #[path = "recompile/forwarding.rs"]
@@ -102,7 +104,6 @@ mod short_circuit;
 mod source_functions;
 #[path = "recompile/stack_arrays.rs"]
 mod stack_arrays;
-mod support;
 #[path = "recompile/switches.rs"]
 mod switches;
 #[path = "recompile/syntax.rs"]
@@ -141,7 +142,7 @@ use vlk::types::{
     Member, Param, Passing, Precision, RegisterClass, SignatureAbi, ValueAbi,
 };
 
-use support::execution::*;
+use execution::*;
 
 /// The fewest functions each comparison must run, a little under what it runs
 /// today: a change that leaves out many more fails, while the ordinary drift
