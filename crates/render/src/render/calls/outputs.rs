@@ -299,6 +299,10 @@ pub(in crate::render) struct Captured {
 }
 
 impl Captured {
+    pub(in crate::render) fn new(value: String) -> Self {
+        Self { value, cast: None }
+    }
+
     pub(in crate::render) fn value(&self) -> &str {
         &self.value
     }

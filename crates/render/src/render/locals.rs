@@ -102,6 +102,16 @@ pub(crate) struct Locals {
     pub(super) caller_argument: Option<CallerArgument>,
 }
 
+/// The operands of `stmt` that may hold frame addresses the C names: none
+/// of `va_start` and `va_arg`, whose list and save area `va_list` names.
+pub(super) fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
+    if vlk_ir::ir::va_list::is_list_access(stmt) {
+        Vec::new()
+    } else {
+        stmt.operands()
+    }
+}
+
 impl Locals {
     pub(super) fn bind_register_tops(&mut self, ir: &FunctionIr) {
         let Some(saves) = vlk_analysis::analysis::variadic::register_saves(ir) else {
@@ -1038,7 +1048,7 @@ fn slot_types(
                     }
                 }
                 other => {
-                    for value in other.operands() {
+                    for value in frame_operands(other) {
                         walk.visit(value);
                     }
                 }

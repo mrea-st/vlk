@@ -142,6 +142,19 @@ pub fn variable_types(
                     uses.float(source, precision);
                 }
             }
+            // `va_arg` gives a value of the C type it names, not raw bits.
+            Stmt::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::VaArg(arg),
+                outputs,
+                ..
+            } => {
+                for output in outputs {
+                    uses.seen.insert(output.index);
+                    if arg.float {
+                        uses.float(output.index, Precision::Double);
+                    }
+                }
+            }
             Stmt::Machine {
                 instruction,
                 inputs,

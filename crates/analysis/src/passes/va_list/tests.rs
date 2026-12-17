@@ -1,0 +1,953 @@
+use super::*;
+
+/// What a list of one layout reads, for a list at 100 after two named
+/// arguments.
+struct Row {
+    name: &'static str,
+    layout: Layout,
+    floating: bool,
+    offset: Option<i64>,
+    gp: i64,
+    stack: i64,
+    top: i64,
+    fields: &'static [(i64, u8)],
+    states: &'static [i64],
+    /// How far a count moves for each register taken.
+    step: i64,
+    /// The count -1 as its field holds it.
+    counter: u64,
+    /// The saves of the registers at counts 0 and 7, from the top of the
+    /// save area.
+    saved: [i64; 2],
+    /// Whether the overflow area is first rounded up to eight bytes, and
+    /// the bytes an argument takes there.
+    aligned: bool,
+    slot: u64,
+    /// The widths an argument may have, each with where it starts in its
+    /// slot on a big-endian machine.
+    widths: &'static [(u8, u64)],
+    incoming: i64,
+}
+
+#[test]
+fn layouts_place_fields_saves_and_overflow_arguments() {
+    let rows = [
+        Row {
+            name: "SysV general",
+            layout: Layout::SysV,
+            floating: false,
+            offset: Some(100),
+            gp: 100,
+            stack: 108,
+            top: 116,
+            fields: &[(100, 4), (104, 4), (108, 8), (116, 8)],
+            states: &[16, 24, 32, 40, 48],
+            step: 8,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(4, 4), (8, 0)],
+            incoming: 8,
+        },
+        Row {
+            name: "SysV floating",
+            layout: Layout::SysV,
+            floating: true,
+            offset: Some(104),
+            gp: 100,
+            stack: 108,
+            top: 116,
+            fields: &[(100, 4), (104, 4), (108, 8), (116, 8)],
+            states: &[48, 64, 80, 96, 112, 128, 144, 160, 176],
+            step: 16,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(8, 0)],
+            incoming: 8,
+        },
+        Row {
+            name: "AAPCS64 general",
+            layout: Layout::Aapcs64,
+            floating: false,
+            offset: Some(124),
+            gp: 124,
+            stack: 100,
+            top: 108,
+            fields: &[(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
+            states: &[-48, -40, -32, -24, -16, -8, 0],
+            step: 8,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(4, 4), (8, 0)],
+            incoming: 0,
+        },
+        Row {
+            name: "AAPCS64 floating",
+            layout: Layout::Aapcs64,
+            floating: true,
+            offset: Some(128),
+            gp: 124,
+            stack: 100,
+            top: 116,
+            fields: &[(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
+            states: &[-128, -112, -96, -80, -64, -48, -32, -16, 0],
+            step: 16,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(8, 0)],
+            incoming: 0,
+        },
+        Row {
+            name: "Apple general",
+            layout: Layout::Apple,
+            floating: false,
+            offset: None,
+            gp: 100,
+            stack: 100,
+            top: 108,
+            fields: &[(100, 8)],
+            states: &[0],
+            step: 8,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(4, 4), (8, 0)],
+            incoming: 0,
+        },
+        Row {
+            name: "Apple floating",
+            layout: Layout::Apple,
+            floating: true,
+            offset: None,
+            gp: 100,
+            stack: 100,
+            top: 116,
+            fields: &[(100, 8)],
+            states: &[0],
+            step: 16,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(8, 0)],
+            incoming: 0,
+        },
+        Row {
+            name: "PowerPC general",
+            layout: Layout::PowerPc,
+            floating: false,
+            offset: Some(100),
+            gp: 100,
+            stack: 104,
+            top: 108,
+            fields: &[(100, 1), (101, 1), (104, 4), (108, 4)],
+            states: &[2, 3, 4, 5, 6, 7, 8],
+            step: 1,
+            counter: 0xff,
+            saved: [0, 28],
+            aligned: false,
+            slot: 4,
+            widths: &[(4, 0)],
+            incoming: 8,
+        },
+        // A double is saved past the eight words, and taken from the
+        // overflow area at the next multiple of eight.
+        Row {
+            name: "PowerPC floating",
+            layout: Layout::PowerPc,
+            floating: true,
+            offset: Some(101),
+            gp: 100,
+            stack: 104,
+            top: 108,
+            fields: &[(100, 1), (101, 1), (104, 4), (108, 4)],
+            states: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            step: 1,
+            counter: 0xff,
+            saved: [32, 88],
+            aligned: true,
+            slot: 8,
+            widths: &[(8, 0)],
+            incoming: 8,
+        },
+        Row {
+            name: "64-bit pointer general",
+            layout: Layout::Pointer { area: 32, word: 8 },
+            floating: false,
+            offset: None,
+            gp: 100,
+            stack: 100,
+            top: 108,
+            fields: &[(100, 8)],
+            states: &[0],
+            step: 8,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 8,
+            widths: &[(4, 4), (8, 0)],
+            incoming: 48,
+        },
+        // A word fills the slot of a 32-bit list.
+        Row {
+            name: "32-bit pointer general",
+            layout: Layout::Pointer { area: -16, word: 4 },
+            floating: false,
+            offset: None,
+            gp: 100,
+            stack: 100,
+            top: 104,
+            fields: &[(100, 4)],
+            states: &[0],
+            step: 4,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: false,
+            slot: 4,
+            widths: &[(4, 0)],
+            incoming: -8,
+        },
+        Row {
+            name: "32-bit pointer floating",
+            layout: Layout::Pointer { area: -16, word: 4 },
+            floating: true,
+            offset: None,
+            gp: 100,
+            stack: 100,
+            top: 108,
+            fields: &[(100, 4)],
+            states: &[0],
+            step: 8,
+            counter: 0xffff_ffff,
+            saved: [0, 7],
+            aligned: true,
+            slot: 8,
+            widths: &[(8, 0)],
+            incoming: -8,
+        },
+    ];
+    let slot = Expr::reg(STACK, 64);
+    for row in rows {
+        let list = List {
+            floating: row.floating,
+            layout: row.layout,
+            base: 100,
+            sp: 0,
+            named: 2,
+        };
+        let name = row.name;
+        assert_eq!(list.offset(), row.offset, "{name}");
+        assert_eq!(list.gp_offset(), row.gp, "{name}");
+        assert_eq!(list.stack(), row.stack, "{name}");
+        assert_eq!(
+            list.base + row.layout.descriptor().tops[usize::from(row.floating)],
+            row.top,
+            "{name}"
+        );
+        assert_eq!(list.fields(), row.fields, "{name}");
+        assert_eq!(list.states(), row.states, "{name}");
+        assert_eq!(list.step(), row.step, "{name}");
+        assert_eq!(list.counter(-1), Expr::Const(row.counter), "{name}");
+        assert_eq!(
+            [list.saved(0), list.saved(7)],
+            row.saved.map(|offset| address(TOP, offset)),
+            "{name}"
+        );
+        let (argument, next) = list.overflow();
+        if row.aligned {
+            let aligned = Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8));
+            assert_eq!(argument, aligned, "{name}");
+            assert_eq!(
+                next,
+                Expr::bin(BinOp::Add, aligned, Expr::Const(row.slot)),
+                "{name}"
+            );
+        } else {
+            assert_eq!(argument, slot, "{name}");
+            assert_eq!(next, address(STACK, row.slot as i64), "{name}");
+        }
+        for width in [1, 2, 4, 8] {
+            let start = row.widths.iter().find(|(taken, _)| *taken == width);
+            assert_eq!(
+                list.argument_width(width),
+                start.is_some(),
+                "{name} {width}"
+            );
+            let Some(&(_, start)) = start else {
+                continue;
+            };
+            let big_endian = if start == 0 {
+                slot.clone()
+            } else {
+                address(STACK, start as i64)
+            };
+            assert_eq!(
+                list.argument_address(&slot, width, true),
+                big_endian,
+                "{name} {width}"
+            );
+            assert_eq!(
+                list.argument_address(&slot, width, false),
+                slot,
+                "{name} {width}"
+            );
+        }
+        assert_eq!(row.layout.incoming(2), row.incoming, "{name}");
+    }
+}
+
+fn powerpc(floating: bool) -> List {
+    List {
+        floating,
+        layout: Layout::PowerPc,
+        base: -20,
+        sp: 1,
+        named: 1,
+    }
+}
+
+#[test]
+fn a_32_bit_list_takes_the_low_word_of_an_address_as_the_address() {
+    let pointer = List {
+        layout: Layout::Pointer { area: -16, word: 4 },
+        ..powerpc(false)
+    };
+    for list in [&powerpc(false), &pointer] {
+        for address in [
+            address(1, -20),
+            Expr::reg(TOP, 64),
+            address(STACK, 4),
+            Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff8)),
+        ] {
+            assert_eq!(list.low_word(address.clone()), address);
+        }
+    }
+    let list = powerpc(false);
+    // Not an address, nor rounded to a power of two.
+    for value in [
+        Expr::reg(5, 64),
+        Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0xffff_fff5)),
+        Expr::bin(BinOp::And, address(STACK, 7), Expr::Const(0x1_ffff_fff8)),
+    ] {
+        assert_eq!(
+            list.low_word(value.clone()),
+            Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff))
+        );
+    }
+    let wide = List {
+        layout: Layout::SysV,
+        ..powerpc(false)
+    };
+    assert_eq!(
+        wide.low_word(address(1, -20)),
+        Expr::bin(BinOp::And, address(1, -20), Expr::Const(0xffff_ffff))
+    );
+}
+
+#[test]
+fn a_big_endian_state_reads_the_high_bytes_first() {
+    let mut state = State {
+        big_endian: true,
+        ..State::default()
+    };
+    state.store(-20, 2, Expr::Const(0x0100)).unwrap();
+    assert_eq!(state.read(-20, 1), Some(Expr::Const(1)));
+    assert_eq!(state.read(-19, 1), Some(Expr::Const(0)));
+    state.big_endian = false;
+    assert_eq!(state.read(-20, 1), Some(Expr::Const(0)));
+    assert_eq!(state.read(-19, 1), Some(Expr::Const(1)));
+}
+
+#[test]
+fn decided_selects_take_their_chosen_value() {
+    let list = powerpc(false);
+    let mut state = State::default();
+    let select = |cond, lhs: u64| Expr::Select {
+        cond,
+        lhs: Box::new(Expr::Const(lhs)),
+        rhs: Box::new(Expr::Const(7)),
+        then: Box::new(Expr::Const(1)),
+        els: Box::new(Expr::Const(0)),
+    };
+    assert_eq!(
+        state.eval(&select(vlk_ir::ir::Cond::Hi, 8), &list, None),
+        Some(Expr::Const(1))
+    );
+    assert_eq!(
+        state.eval(&select(vlk_ir::ir::Cond::Hi, 7), &list, None),
+        Some(Expr::Const(0))
+    );
+    let open = Expr::Select {
+        cond: vlk_ir::ir::Cond::Hi,
+        lhs: Box::new(Expr::reg(5, 64)),
+        rhs: Box::new(Expr::Const(7)),
+        then: Box::new(Expr::Const(1)),
+        els: Box::new(Expr::Const(0)),
+    };
+    assert_eq!(state.eval(&open, &list, None), None);
+}
+
+const LIST: u16 = 7;
+const LIST_AT: u64 = 0x1_0000;
+const AREA_AT: u64 = 0x2_0000;
+
+fn variable(n: u16) -> u16 {
+    vlk_ir::ir::VARIABLE_BASE + n
+}
+
+fn value(n: u16, width: u8) -> Expr {
+    Expr::reg(variable(n), width * 8)
+}
+
+fn set(n: u16, width: u8, value: Expr) -> Stmt {
+    Stmt::Assign {
+        at: None,
+        dest: RegRef {
+            index: variable(n),
+            width: width * 8,
+        },
+        value,
+    }
+}
+
+fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
+    Stmt::Store {
+        at: None,
+        addr,
+        value,
+        width,
+    }
+}
+
+fn read(addr: Expr, width: u8) -> Expr {
+    Expr::Load {
+        addr: Box::new(addr),
+        width,
+        signed: false,
+    }
+}
+
+fn field(offset: i64) -> Expr {
+    address(LIST, offset)
+}
+
+fn plus(expr: Expr, by: i64) -> Expr {
+    Expr::bin(BinOp::Add, expr, Expr::Const(by as u64))
+}
+
+fn branch(cond: vlk_ir::ir::Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
+    Stmt::Brif {
+        at: None,
+        cond,
+        lhs,
+        rhs: Expr::Const(rhs),
+        target,
+    }
+}
+
+fn jump(target: u64) -> Stmt {
+    Stmt::Br {
+        at: None,
+        target: Some(target),
+    }
+}
+
+fn give(value: Expr) -> Stmt {
+    Stmt::Ret { at: None, value }
+}
+
+fn function(isa: Isa, big_endian: bool, blocks: Vec<Vec<Stmt>>) -> FunctionIr {
+    let mut blocks = blocks.into_iter();
+    let mut ir = FunctionIr::single_block(isa, blocks.next().expect("an entry block"));
+    ir.big_endian = big_endian;
+    for (start, stmts) in (ir.blocks[0].start + 1..).zip(blocks) {
+        ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+    }
+    ir
+}
+
+/// Fixed bytes for the list and the register save area, with `words` over
+/// them.
+fn memory(words: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut memory: Vec<(u64, u64)> = (LIST_AT..LIST_AT + 32)
+        .step_by(8)
+        .chain((AREA_AT - 0x100..AREA_AT + 0x100).step_by(8))
+        .map(|at| (at, vlk_eval::eval::hash(17, at)))
+        .collect();
+    for (at, word) in words {
+        let entry = memory
+            .iter_mut()
+            .find(|(place, _)| place == at)
+            .expect("a word of the list");
+        entry.1 = *word;
+    }
+    memory
+}
+
+/// Initial memory words and register values.
+type Entry = (Vec<(u64, u64)>, Vec<(u16, u64)>);
+
+/// Runs `original` and `replaced` from each memory and register state and
+/// requires the same result and the same final bytes wherever either wrote.
+fn same(original: &FunctionIr, replaced: &FunctionIr, states: &[Entry]) {
+    use vlk_eval::eval::{self, Outcome};
+    for (memory, registers) in states {
+        let mut registers = registers.clone();
+        registers.push((LIST, LIST_AT));
+        let setup = eval::Setup {
+            seed: 3,
+            convention: eval::Convention {
+                arguments: &[],
+                clobbered: &[],
+            },
+            registers: &registers,
+            memory,
+            step_limit: 64,
+        };
+        let initial = |at: u64| {
+            let word = memory
+                .iter()
+                .find(|(place, _)| (*place..*place + 8).contains(&at))
+                .expect("written bytes start known");
+            (word.1 >> (8 * (at - word.0))) as u8
+        };
+        let finish = |ir: &FunctionIr| match eval::run(ir, &setup) {
+            Outcome::Return { value, memory, .. } => (value, memory),
+            other => panic!("{other:?}"),
+        };
+        let (expected, before) = finish(original);
+        let (value, after) = finish(replaced);
+        assert_eq!(value, expected, "{registers:x?} {memory:x?}");
+        for at in before.keys().chain(after.keys()) {
+            let byte = |written: &BTreeMap<u64, u8>| {
+                written.get(at).copied().unwrap_or_else(|| initial(*at))
+            };
+            assert_eq!(byte(&before), byte(&after), "{at:x} {memory:x?}");
+        }
+    }
+}
+
+fn argument(isa: Isa, big_endian: bool, arg: Arg) -> FunctionIr {
+    function(
+        isa,
+        big_endian,
+        vec![vec![
+            Stmt::Machine {
+                at: None,
+                instruction: MachineInstruction::VaArg(arg),
+                inputs: vec![Expr::reg(LIST, 64)],
+                outputs: vec![RegRef {
+                    index: variable(9),
+                    width: arg.width * 8,
+                }],
+            },
+            give(value(9, arg.width)),
+        ]],
+    )
+}
+
+/// The overflow read every layout ends in: the argument at the pointer in
+/// `field`, which then moves past it, the pointer first rounded up to
+/// `alignment` where given.
+fn overflow(field_at: i64, pointer: u8, width: u8, alignment: Option<u64>) -> Vec<Stmt> {
+    let mut next = read(field(field_at), pointer);
+    if let Some(alignment) = alignment {
+        next = Expr::bin(
+            BinOp::And,
+            plus(next, alignment as i64 - 1),
+            Expr::Const(!(alignment - 1) & 0xffff_ffff),
+        );
+    }
+    vec![
+        set(4, pointer, next),
+        put(
+            field(field_at),
+            plus(value(4, pointer), i64::from(width.max(pointer))),
+            pointer,
+        ),
+        set(9, width, read(value(4, pointer), width)),
+    ]
+}
+
+#[test]
+fn each_va_arg_does_what_the_sequence_it_replaces_does() {
+    use vlk_ir::ir::Cond;
+    use vlk_ir::ir::va_list::Layout as Ir;
+    let arg = |layout, float, width| Arg {
+        layout,
+        float,
+        width,
+        signed: false,
+    };
+    // System V: the count of the class at 0 or 4 is a byte offset into the
+    // save area at 16, while it leaves room for one more register.
+    for (float, count_at, limit, step, width) in [(false, 0, 40, 8, 4), (true, 4, 160, 16, 8)] {
+        let mut taken = vec![
+            set(2, 8, Expr::bin(BinOp::Add, read(field(16), 8), value(1, 4))),
+            put(field(count_at), plus(value(1, 4), step), 4),
+            set(9, width, read(value(2, 8), width)),
+            jump(3),
+        ];
+        let mut past = overflow(8, 8, width, None);
+        past.push(jump(3));
+        let original = function(
+            Isa::X86_64,
+            false,
+            vec![
+                vec![
+                    set(1, 4, read(field(count_at), 4)),
+                    branch(Cond::Hi, value(1, 4), limit, 2),
+                ],
+                std::mem::take(&mut taken),
+                past,
+                vec![give(value(9, width))],
+            ],
+        );
+        let states: Vec<_> = (0..=6)
+            .flat_map(|gp| (3..=11).map(move |fp| (8 * gp, 16 * fp)))
+            .map(|(gp, fp)| (memory(&[(LIST_AT, gp | fp << 32)]), Vec::new()))
+            .collect();
+        same(
+            &original,
+            &argument(Isa::X86_64, false, arg(Ir::SysV, float, width)),
+            &states,
+        );
+    }
+    // AAPCS64: the count at 24 or 28 is a negative offset below the top
+    // at 8 or 16; the new count is stored before the test of whether it
+    // still lies in the registers.
+    for (float, count_at, top, step) in [(false, 24, 8, 8), (true, 28, 16, 16)] {
+        let mut past = overflow(0, 8, 8, None);
+        past.push(jump(4));
+        let original = function(
+            Isa::AArch64,
+            false,
+            vec![
+                vec![
+                    set(1, 4, read(field(count_at), 4)),
+                    branch(Cond::Ge, value(1, 4), 0, 3),
+                ],
+                vec![
+                    set(2, 4, plus(value(1, 4), step)),
+                    put(field(count_at), value(2, 4), 4),
+                    branch(Cond::Gt, value(2, 4), 0, 3),
+                ],
+                vec![
+                    set(
+                        3,
+                        8,
+                        Expr::bin(
+                            BinOp::Add,
+                            read(field(top), 8),
+                            Expr::SignExtend {
+                                value: Box::new(value(1, 4)),
+                                width: 4,
+                            },
+                        ),
+                    ),
+                    set(9, 8, read(value(3, 8), 8)),
+                    jump(4),
+                ],
+                past,
+                vec![give(value(9, 8))],
+            ],
+        );
+        let states: Vec<_> = (0..=8)
+            .flat_map(|gp: i64| (0..=8).map(move |fp: i64| (-8 * gp, -16 * fp)))
+            .map(|(gp, fp)| {
+                let word = u64::from(gp as u32) | u64::from(fp as u32) << 32;
+                (memory(&[(LIST_AT + 24, word)]), Vec::new())
+            })
+            .collect();
+        same(
+            &original,
+            &argument(Isa::AArch64, false, arg(Ir::Aapcs64, float, 8)),
+            &states,
+        );
+    }
+    // 32-bit PowerPC: the count at 0 or 1 is of registers taken, eight of
+    // each class, saved from the area at 8, the floating-point ones 32
+    // bytes in; past them the count is set to eight, and a double is
+    // rounded up to eight bytes.
+    for (float, count_at, bias, scale, width, alignment) in
+        [(false, 0, 0, 4, 4, None), (true, 1, 32, 8, 8, Some(8))]
+    {
+        let mut past = vec![put(field(count_at), Expr::Const(8), 1)];
+        past.extend(overflow(4, 4, width, alignment));
+        past.push(jump(3));
+        let original = function(
+            Isa::PowerPc,
+            true,
+            vec![
+                vec![
+                    set(1, 4, read(field(count_at), 1)),
+                    branch(Cond::Cs, value(1, 4), 8, 2),
+                ],
+                vec![
+                    set(
+                        2,
+                        4,
+                        plus(
+                            Expr::bin(
+                                BinOp::Add,
+                                read(field(8), 4),
+                                Expr::bin(BinOp::Mul, value(1, 4), Expr::Const(scale)),
+                            ),
+                            bias,
+                        ),
+                    ),
+                    put(field(count_at), plus(value(1, 4), 1), 1),
+                    set(9, width, read(value(2, 4), width)),
+                    jump(3),
+                ],
+                past,
+                vec![give(value(9, width))],
+            ],
+        );
+        let states: Vec<_> = (0..=8)
+            .flat_map(|gp| (0..=8).map(move |fp| gp | fp << 8))
+            .map(|counts| {
+                let word = vlk_eval::eval::hash(5, counts) & !0xffff | counts;
+                (memory(&[(LIST_AT, word)]), Vec::new())
+            })
+            .collect();
+        same(
+            &original,
+            &argument(Isa::PowerPc, true, arg(Ir::PowerPc, float, width)),
+            &states,
+        );
+    }
+    // A pointer to the next argument: eight bytes a slot, or four with a
+    // double rounded up to eight.
+    let pointer_cases = [
+        (Isa::AArch64, 8, false, 4, None),
+        (Isa::AArch64, 8, false, 8, None),
+        (Isa::AArch64, 8, true, 8, None),
+        (Isa::Mips32, 4, false, 4, None),
+        (Isa::Mips32, 4, true, 8, Some(8)),
+    ];
+    for (isa, word, float, width, alignment) in pointer_cases {
+        let mut sequence = overflow(0, word, width, alignment);
+        sequence.push(give(value(9, width)));
+        let original = function(isa, false, vec![sequence]);
+        let states: Vec<_> = (0..8)
+            .map(|seed| {
+                let pointer = vlk_eval::eval::hash(seed, 1);
+                (memory(&[(LIST_AT, pointer)]), Vec::new())
+            })
+            .collect();
+        same(
+            &original,
+            &argument(isa, false, arg(Ir::Pointer { word }, float, width)),
+            &states,
+        );
+    }
+}
+
+/// The integer argument registers from position `first` to `count`, then
+/// `floats` floating-point values, as the inputs of `va_start`.
+fn saved_values(first: u16, count: u16, floats: u16) -> (Vec<Expr>, Vec<Expr>) {
+    (
+        (first..count).map(|n| value(20 + n, 8)).collect(),
+        (0..floats).map(|n| value(40 + n, 8)).collect(),
+    )
+}
+
+#[test]
+fn each_va_start_does_what_the_sequence_it_replaces_does() {
+    use vlk_ir::ir::Cond;
+    use vlk_ir::ir::va_list::Layout as Ir;
+    let started = |isa, big_endian, start: Start, inputs: Vec<Expr>| {
+        function(
+            isa,
+            big_endian,
+            vec![vec![
+                Stmt::Machine {
+                    at: None,
+                    instruction: MachineInstruction::VaStart(start),
+                    inputs,
+                    outputs: Vec::new(),
+                },
+                give(Expr::Const(0)),
+            ]],
+        )
+    };
+    let area = Expr::Const(AREA_AT);
+    let incoming = Expr::Const(AREA_AT + 0x200);
+    let guard = value(60, 8);
+    let guarded = |stores: Vec<Stmt>, floats: Vec<Stmt>, list: Vec<Stmt>| {
+        let mut entry = stores;
+        entry.push(branch(
+            Cond::Eq,
+            Expr::bin(BinOp::And, guard.clone(), Expr::Const(0xff)),
+            0,
+            2,
+        ));
+        let mut floats = floats;
+        floats.push(jump(2));
+        let mut list = list;
+        list.push(give(Expr::Const(0)));
+        vec![entry, floats, list]
+    };
+    let states: Vec<_> = [0, 1, 0x100]
+        .into_iter()
+        .map(|guard| (memory(&[]), vec![(variable(60), guard)]))
+        .collect();
+    let at = |base: &Expr, by: i64| plus(base.clone(), by);
+    // System V: rsi to r9 at 8 bytes each into the area, then xmm0 to xmm7
+    // at 16 each from 48 when al is not zero.
+    let (saved, floats) = saved_values(1, 6, 16);
+    let original = function(
+        Isa::X86_64,
+        false,
+        guarded(
+            (1..)
+                .zip(&saved)
+                .map(|(n, v)| put(at(&area, 8 * n), v.clone(), 8))
+                .collect(),
+            (0..)
+                .zip(&floats)
+                .map(|(n, v)| put(at(&area, 48 + 8 * n), v.clone(), 8))
+                .collect(),
+            vec![
+                put(field(0), Expr::Const(8), 4),
+                put(field(4), Expr::Const(48), 4),
+                put(field(8), incoming.clone(), 8),
+                put(field(16), area.clone(), 8),
+            ],
+        ),
+    );
+    let mut inputs = vec![Expr::reg(LIST, 64), incoming.clone(), area.clone()];
+    inputs.extend(saved.iter().chain(&floats).cloned());
+    inputs.push(guard.clone());
+    let start = Start {
+        layout: Ir::SysV,
+        named: 1,
+        named_floats: 0,
+        first: 1,
+        floats: 8,
+        guarded: true,
+    };
+    same(
+        &original,
+        &started(Isa::X86_64, false, start, inputs),
+        &states,
+    );
+    // AAPCS64: x1 to x7 below the top of the integer area, q0 to q7 below
+    // the top of the floating-point one, and the counts as negative offsets
+    // from each top.
+    let (integer_top, float_top) = (area.clone(), Expr::Const(AREA_AT - 64));
+    let (saved, floats) = saved_values(1, 8, 16);
+    let mut stores: Vec<Stmt> = (1..)
+        .zip(&saved)
+        .map(|(n, v)| put(at(&integer_top, -8 * (8 - n)), v.clone(), 8))
+        .collect();
+    stores.extend((0..).zip(&floats).map(|(n, v)| {
+        put(
+            at(&float_top, -16 * (8 - n / 2) + 8 * (n % 2)),
+            v.clone(),
+            8,
+        )
+    }));
+    stores.extend([
+        put(field(0), incoming.clone(), 8),
+        put(field(8), integer_top.clone(), 8),
+        put(field(16), float_top.clone(), 8),
+        put(field(24), Expr::Const(u64::from(-56i32 as u32)), 4),
+        put(field(28), Expr::Const(u64::from(-128i32 as u32)), 4),
+        give(Expr::Const(0)),
+    ]);
+    let original = function(Isa::AArch64, false, vec![stores]);
+    let mut inputs = vec![
+        Expr::reg(LIST, 64),
+        incoming.clone(),
+        integer_top,
+        float_top,
+    ];
+    inputs.extend(saved.iter().chain(&floats).cloned());
+    let start = Start {
+        layout: Ir::Aapcs64,
+        named: 1,
+        named_floats: 0,
+        first: 1,
+        floats: 8,
+        guarded: false,
+    };
+    same(
+        &original,
+        &started(Isa::AArch64, false, start, inputs),
+        &states,
+    );
+    // 32-bit PowerPC: r4 to r10 at 4 bytes each into the area, then f1 to
+    // f8 at 8 each from 32 when the condition bit is set, and the counts
+    // of registers taken.
+    let (saved, floats) = saved_values(1, 8, 8);
+    let original = function(
+        Isa::PowerPc,
+        true,
+        guarded(
+            (1..)
+                .zip(&saved)
+                .map(|(n, v)| put(at(&area, 4 * n), v.clone(), 4))
+                .collect(),
+            (0..)
+                .zip(&floats)
+                .map(|(n, v)| put(at(&area, 32 + 8 * n), v.clone(), 8))
+                .collect(),
+            vec![
+                put(field(0), Expr::Const(1), 1),
+                put(field(1), Expr::Const(0), 1),
+                put(field(4), incoming.clone(), 4),
+                put(field(8), area.clone(), 4),
+            ],
+        ),
+    );
+    let mut inputs = vec![Expr::reg(LIST, 64), incoming, area.clone()];
+    inputs.extend(saved.iter().chain(&floats).cloned());
+    inputs.push(guard.clone());
+    let start = Start {
+        layout: Ir::PowerPc,
+        named: 1,
+        named_floats: 0,
+        first: 1,
+        floats: 8,
+        guarded: true,
+    };
+    same(
+        &original,
+        &started(Isa::PowerPc, true, start, inputs),
+        &states,
+    );
+    // A pointer: a1 to a3 at 4 bytes each from the first unnamed argument,
+    // which the list then points to.
+    let (saved, _) = saved_values(1, 4, 0);
+    let mut stores: Vec<Stmt> = (0..)
+        .zip(&saved)
+        .map(|(n, v)| put(at(&area, 4 * n), v.clone(), 4))
+        .collect();
+    stores.extend([put(field(0), area.clone(), 4), give(Expr::Const(0))]);
+    let original = function(Isa::Mips32, false, vec![stores]);
+    let mut inputs = vec![Expr::reg(LIST, 64), area];
+    inputs.extend(saved);
+    let start = Start {
+        layout: Ir::Pointer { word: 4 },
+        named: 1,
+        named_floats: 0,
+        first: 1,
+        floats: 0,
+        guarded: false,
+    };
+    same(
+        &original,
+        &started(Isa::Mips32, false, start, inputs),
+        &states,
+    );
+}

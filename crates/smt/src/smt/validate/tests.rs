@@ -651,3 +651,169 @@ fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
         None
     );
 }
+
+/// The verdict on `original` against `replaced` with each `va_start` and
+/// `va_arg` in the statements it stands for, as the validator sees them.
+fn va_list_verdict(original: Vec<Stmt>, replaced: Vec<Stmt>) -> product::Verdict {
+    let mut blocks = vec![vlk_ir::ir::Block {
+        start: 0,
+        stmts: replaced,
+    }];
+    vlk_ir::ir::va_list::expand(&mut blocks, false);
+    let replaced = blocks.pop().expect("one block").stmts;
+    whole_verdict(vlk_base::target::Isa::X86_64, false, [original, replaced])
+}
+
+fn list_field(by: u64) -> Expr {
+    raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(by))
+}
+
+fn list_load(addr: Expr, width: u8) -> Expr {
+    Expr::Load {
+        addr: Box::new(addr),
+        width,
+        signed: false,
+    }
+}
+
+fn list_store(addr: Expr, value: Expr, width: u8) -> Stmt {
+    Stmt::Store {
+        at: None,
+        addr,
+        value,
+        width,
+    }
+}
+
+#[test]
+fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
+    if !crate::smt::z3_available("va_arg validation") {
+        return;
+    }
+    use vlk_ir::ir::va_list::{Arg, Layout};
+    let count = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 1, 32);
+    let in_registers = |then: Expr, els: Expr| Expr::Select {
+        cond: Cond::Ls,
+        lhs: Box::new(count.clone()),
+        rhs: Box::new(Expr::Const(40)),
+        then: Box::new(then),
+        els: Box::new(els),
+    };
+    let stack = list_load(list_field(8), 8);
+    // The System V `va_arg` of an int as a compiler may emit it without
+    // branches.
+    let original = vec![
+        assign(
+            vlk_ir::ir::VARIABLE_BASE + 1,
+            32,
+            list_load(Expr::reg(7, 64), 4),
+        ),
+        assign(
+            vlk_ir::ir::VARIABLE_BASE + 9,
+            32,
+            list_load(
+                in_registers(
+                    raw_bin(BinOp::Add, list_load(list_field(16), 8), count.clone()),
+                    stack.clone(),
+                ),
+                4,
+            ),
+        ),
+        list_store(
+            list_field(8),
+            in_registers(stack.clone(), raw_bin(BinOp::Add, stack, Expr::Const(8))),
+            8,
+        ),
+        list_store(
+            Expr::reg(7, 64),
+            in_registers(
+                raw_bin(BinOp::Add, count.clone(), Expr::Const(8)),
+                count.clone(),
+            ),
+            4,
+        ),
+        Stmt::Ret {
+            at: None,
+            value: Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32),
+        },
+    ];
+    let check = |float, width| {
+        va_list_verdict(
+            original.clone(),
+            vec![
+                Stmt::Machine {
+                    at: None,
+                    instruction: vlk_ir::ir::MachineInstruction::VaArg(Arg {
+                        layout: Layout::SysV,
+                        float,
+                        width,
+                        signed: false,
+                    }),
+                    inputs: vec![Expr::reg(7, 64)],
+                    outputs: vec![RegRef {
+                        index: vlk_ir::ir::VARIABLE_BASE + 9,
+                        width: 32,
+                    }],
+                },
+                Stmt::Ret {
+                    at: None,
+                    value: Expr::reg(vlk_ir::ir::VARIABLE_BASE + 9, 32),
+                },
+            ],
+        )
+    };
+    let verdict = check(false, 4);
+    assert!(matches!(verdict, product::Verdict::Proved), "{verdict:?}");
+    assert!(matches!(check(true, 4), product::Verdict::NotProved { .. }));
+    assert!(matches!(
+        check(false, 2),
+        product::Verdict::NotProved { .. }
+    ));
+}
+
+#[test]
+fn va_start_proves_only_with_the_named_count_it_stores() {
+    if !crate::smt::z3_available("va_start validation") {
+        return;
+    }
+    use vlk_ir::ir::va_list::{Layout, Start};
+    let area = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 1, 64);
+    let incoming = Expr::reg(vlk_ir::ir::VARIABLE_BASE + 2, 64);
+    let done = Stmt::Ret {
+        at: None,
+        value: Expr::Const(0),
+    };
+    // One named integer and no named floating-point parameter.
+    let original = vec![
+        list_store(Expr::reg(7, 64), Expr::Const(8), 4),
+        list_store(list_field(4), Expr::Const(48), 4),
+        list_store(list_field(8), incoming.clone(), 8),
+        list_store(list_field(16), area.clone(), 8),
+        done.clone(),
+    ];
+    let check = |named, named_floats| {
+        va_list_verdict(
+            original.clone(),
+            vec![
+                Stmt::Machine {
+                    at: None,
+                    instruction: vlk_ir::ir::MachineInstruction::VaStart(Start {
+                        layout: Layout::SysV,
+                        named,
+                        named_floats,
+                        first: 6,
+                        floats: 0,
+                        guarded: false,
+                    }),
+                    inputs: vec![Expr::reg(7, 64), incoming.clone(), area.clone()],
+                    outputs: Vec::new(),
+                },
+                done.clone(),
+            ],
+        )
+    };
+    let verdict = check(1, 0);
+    assert!(matches!(verdict, product::Verdict::Proved), "{verdict:?}");
+    assert!(matches!(check(2, 0), product::Verdict::NotProved { .. }));
+    assert!(matches!(check(1, 1), product::Verdict::NotProved { .. }));
+}

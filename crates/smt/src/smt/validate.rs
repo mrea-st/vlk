@@ -358,6 +358,27 @@ fn fingerprint(before: &FunctionIr, after: &FunctionIr) -> u64 {
     hasher.finish()
 }
 
+/// `ir` with each `va_start` and `va_arg` in the statements it stands for,
+/// when it has one.
+fn plain(ir: &FunctionIr) -> Option<FunctionIr> {
+    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    if !stmts.any(|stmt| {
+        matches!(
+            stmt,
+            vlk_ir::ir::Stmt::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::VaStart(_)
+                    | vlk_ir::ir::MachineInstruction::VaArg(_),
+                ..
+            }
+        )
+    }) {
+        return None;
+    }
+    let mut plain = ir.clone();
+    vlk_ir::ir::va_list::expand(&mut plain.blocks, ir.big_endian);
+    Some(plain)
+}
+
 /// Records an obligation for each statement the pass `site` rewrote in
 /// place: `before` is the function it was given, `ir` what it left.
 fn applied(
@@ -366,6 +387,9 @@ fn applied(
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
 ) {
+    let before = plain(&before).unwrap_or(before);
+    let expanded = plain(ir);
+    let ir = expanded.as_ref().unwrap_or(ir);
     let changed = format!("{:?}", before.blocks) != format!("{:?}", ir.blocks)
         || Meaning::of(&before) != Meaning::of(ir);
     // Only a pass that replaces loads by the bytes they read needs them;

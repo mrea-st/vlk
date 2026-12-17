@@ -3501,3 +3501,81 @@ fn render_kept_frame_address(through_register: bool) -> String {
     };
     render(&ir, &[], &symbols, &[])
 }
+
+/// A System V function of one named int that sets up its list at
+/// `[sp-0x20]` and returns the next argument, read as `arg` says, as the
+/// type that read gives.
+fn variadic_ir(arg: vlk_ir::ir::va_list::Arg) -> FunctionIr {
+    use vlk_ir::ir::MachineInstruction;
+    use vlk_ir::ir::va_list::{Layout, Start};
+    let list = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-0x20i64) as u64));
+    let result = RegRef {
+        index: VARIABLE_BASE + 9,
+        width: arg.width * 8,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::Machine {
+                at: None,
+                instruction: MachineInstruction::VaStart(Start {
+                    layout: Layout::SysV,
+                    named: 1,
+                    named_floats: 0,
+                    first: 6,
+                    floats: 0,
+                    guarded: false,
+                }),
+                inputs: vec![
+                    list.clone(),
+                    Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(8)),
+                    Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::Const((-0xd0i64) as u64)),
+                ],
+                outputs: Vec::new(),
+            },
+            Stmt::Machine {
+                at: None,
+                instruction: MachineInstruction::VaArg(arg),
+                inputs: vec![list],
+                outputs: vec![result],
+            },
+            Stmt::Ret {
+                at: None,
+                value: Expr::reg(result.index, result.width),
+            },
+        ],
+    );
+    ir.variadic = true;
+    if !arg.float {
+        ir.ret_type = CType::int(4, arg.signed);
+    }
+    ir.params = vec![Param {
+        index: 7,
+        name: "count".to_owned(),
+        ty: CType::I32,
+    }];
+    ir
+}
+
+#[test]
+fn va_start_and_va_arg_print_as_the_macros_on_the_named_list() {
+    use vlk_ir::ir::va_list::{Arg, Layout};
+    let text = rendered(&variadic_ir(Arg {
+        layout: Layout::SysV,
+        float: false,
+        width: 4,
+        signed: true,
+    }));
+    assert!(
+        text.contains("va_list varargs;\n    va_start(varargs, count);\n"),
+        "{text}"
+    );
+    assert!(text.contains("va_arg(varargs, int)"), "{text}");
+    let text = rendered(&variadic_ir(Arg {
+        layout: Layout::SysV,
+        float: true,
+        width: 8,
+        signed: false,
+    }));
+    assert!(text.contains("va_arg(varargs, double)"), "{text}");
+}

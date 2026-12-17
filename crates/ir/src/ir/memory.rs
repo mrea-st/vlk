@@ -556,6 +556,7 @@ pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
         .flat_map(|block| &block.stmts)
         .any(|stmt| match stmt {
             Stmt::Assign { dest, .. } if dest.index == sp => false,
+            _ if super::va_list::is_list_access(stmt) => false,
             Stmt::Store { addr, value, .. } => {
                 let (base, _) = split_offset(addr);
                 escapes(value, sp)

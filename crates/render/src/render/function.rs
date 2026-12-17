@@ -174,7 +174,10 @@ fn prepare_function(
     vlk_analysis::passes::copies::drop_self_copies(&mut folded);
     super::virtual_calls::prepare(&mut folded, symbols);
     vlk_analysis::passes::call_targets::inline_com_tables(&mut folded, symbols.target_format);
-    let variadic = super::variadic::prepare(&mut folded, symbols);
+    if let Some(facts) = super::variadic::facts(&folded, symbols) {
+        vlk_analysis::passes::va_list::recover(&mut folded, &facts);
+    }
+    let variadic = super::variadic::plan(&folded, symbols);
     vlk_analysis::analysis::variadic::drop_register_saves(&mut folded);
     vlk_analysis::passes::parameters::fold_saved_parameters(&mut folded);
     let candidate = vlk_analysis::passes::parameters::mutable_copy_candidate(&folded)

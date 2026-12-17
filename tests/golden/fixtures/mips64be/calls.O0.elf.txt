@@ -124,12 +124,12 @@ long call_sum9(long x) {
 int sum_varargs(int count, ...) {
     va_list varargs;
     va_start(varargs, count);
-    uint64_t v2;
+    uint64_t v10;
     int64_t local_0; /* [sp-48] */
     int32_t result; /* [sp-5c] */
     int32_t local_2; /* [sp-60] */
 
-    local_0 = v2;
+    local_0 = v10;
     result = 0;
     local_2 = 0;
     while (true) {

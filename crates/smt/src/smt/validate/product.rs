@@ -28,6 +28,7 @@ mod samples;
 mod side;
 pub mod slots;
 mod solver;
+mod store_order;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +37,7 @@ use horn::horn;
 use run::{Run, left_on_entry, run, start, starting};
 use solver::Stats;
 pub(super) use solver::{Reply, Solver, recalled};
+use store_order::stores_in_order;
 
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
@@ -402,6 +404,8 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
+    let ordered = stores_in_order(application);
+    let application = ordered.as_ref().unwrap_or(application);
     let verdict = crate::smt::with_constant_reads(&application.constant_reads, || {
         check_reading(application, solver, rlimit, bounded_rlimit)
     });

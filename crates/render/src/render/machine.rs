@@ -290,6 +290,8 @@ fn render_inner(
             input(0),
             output(0)
         ),
+        MachineInstruction::VaStart(_) => String::new(),
+        MachineInstruction::VaArg(arg) => super::variadic::statement(arg, outputs[0], ctx),
     }
 }
 

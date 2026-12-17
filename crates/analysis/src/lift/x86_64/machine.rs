@@ -83,7 +83,9 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
         | MachineInstruction::ArmBarrier { .. }
         | MachineInstruction::ArmLoadAcquire { .. }
         | MachineInstruction::ArmExclusive { .. }
-        | MachineInstruction::ArmCacheZero => unreachable!(),
+        | MachineInstruction::ArmCacheZero
+        | MachineInstruction::VaStart(_)
+        | MachineInstruction::VaArg(_) => unreachable!(),
         MachineInstruction::Cpuid => {
             for (offset, register) in [RAX, 3, 1, RDX].into_iter().enumerate() {
                 lifter.assign(register, 32, output(offset as u16));

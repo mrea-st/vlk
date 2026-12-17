@@ -708,7 +708,11 @@ impl Machine<'_> {
                         outputs,
                         ..
                     } => {
-                        if let Err(reason) = self.machine_statement(instruction, inputs, outputs) {
+                        let ran = match vlk_ir::ir::va_list::expansion(stmt, self.big_endian) {
+                            Some(expanded) => expanded.iter().try_for_each(|stmt| self.plain(stmt)),
+                            None => self.machine_statement(instruction, inputs, outputs),
+                        };
+                        if let Err(reason) = ran {
                             return Err(reason);
                         }
                     }
@@ -723,6 +727,33 @@ impl Machine<'_> {
         } else {
             Err("ran past the last block")
         }
+    }
+
+    fn plain(&mut self, stmt: &Stmt) -> Result<(), &'static str> {
+        match stmt {
+            Stmt::Assign { dest, value, .. } => {
+                let value = match self.eval(value) {
+                    Ok(value) => value,
+                    Err(reason) => return Err(reason),
+                };
+                self.assign(*dest, value);
+            }
+            Stmt::Store {
+                addr, value, width, ..
+            } => {
+                let addr = match self.eval(addr) {
+                    Ok(value) => value,
+                    Err(reason) => return Err(reason),
+                };
+                let value = match self.eval(value) {
+                    Ok(value) => value,
+                    Err(reason) => return Err(reason),
+                };
+                self.store(addr, value, *width);
+            }
+            _ => return Err("not an assignment or a store"),
+        }
+        Ok(())
     }
 
     /// Runs a machine instruction: an acquire load, an atomic memory operation,

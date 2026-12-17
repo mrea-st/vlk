@@ -1064,6 +1064,7 @@ fn stack_only_as_slots(ir: &FunctionIr, sp: u16) -> bool {
             Stmt::Assign { dest, value, .. } => {
                 dest.index != sp && stack_pointer_use_is_safe(value, sp, false)
             }
+            _ if vlk_ir::ir::va_list::is_list_access(stmt) => true,
             other => other
                 .operands()
                 .into_iter()

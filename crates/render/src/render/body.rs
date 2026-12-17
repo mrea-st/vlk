@@ -96,6 +96,7 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut String, ctx: 
     while index < nodes.len() {
         if let (Node::Stmt(stmt), Some(next)) = (&nodes[index], nodes.get(index + 1))
             && let Some(text) = super::machine::in_condition(stmt, next, depth, ctx)
+                .or_else(|| super::variadic::in_reader(stmt, next, depth, ctx))
         {
             out.push_str(&text);
             index += 2;

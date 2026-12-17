@@ -77,6 +77,9 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
         MachineInstruction::ReadFlags => vec![0x30002],
         MachineInstruction::WriteFlags => vec![inputs[0] & 0xcd5 | 0x202],
         MachineInstruction::Atomic { .. } => panic!("atomic access does not use external state"),
+        MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_) => {
+            panic!("argument lists are plain statements")
+        }
         MachineInstruction::ArmSystem { .. }
         | MachineInstruction::RiscvCsr { .. }
         | MachineInstruction::MipsFloatControl { .. }

@@ -14,6 +14,7 @@ pub mod cfg;
 pub mod def_use;
 pub mod memory;
 pub mod semantics;
+pub mod va_list;
 pub mod visit;
 
 use vlk_types::types::{
@@ -786,6 +787,10 @@ pub enum MachineInstruction {
     ReadFlags,
     /// Requested RFLAGS input; the effective flags after the write as output.
     WriteFlags,
+    /// `va_start`, as [`va_list::Start`] describes its inputs.
+    VaStart(va_list::Start),
+    /// `va_arg`, as [`va_list::Arg`] describes its input and output.
+    VaArg(va_list::Arg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

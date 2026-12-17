@@ -90,7 +90,7 @@ pub(super) fn stack_arguments(
                     *width,
                 ));
             }
-            for value in stmt.operands() {
+            for value in super::frame_operands(stmt) {
                 visit(value, frame, sp, &mut out);
             }
             frame = frame_after(stmt, frame, sp);
@@ -280,7 +280,7 @@ pub(super) fn frame_accesses(
             }
             let mut found = Vec::new();
             let mut taken = Vec::new();
-            for value in stmt.operands() {
+            for value in super::frame_operands(stmt) {
                 let (value, access) = match stmt {
                     Stmt::Store { addr, width, .. } if std::ptr::eq(value, addr) => {
                         // The address a store writes is its access already;

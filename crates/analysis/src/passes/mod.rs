@@ -18,6 +18,7 @@ pub mod read_once;
 pub mod simplify;
 pub mod stack_bytes;
 pub mod stack_origins;
+pub mod va_list;
 pub mod widths;
 
 use vlk_ir::ir::FunctionIr;

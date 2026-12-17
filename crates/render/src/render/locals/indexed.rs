@@ -37,7 +37,7 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
         let mut exceptional = pointers.clone();
         let mut frame = frames.get(position).copied().flatten();
         for stmt in &ir.blocks[position].stmts {
-            let mut pending = stmt.operands();
+            let mut pending = super::frame_operands(stmt);
             while let Some(value) = pending.pop() {
                 if matches!(
                     value,
@@ -163,7 +163,7 @@ pub(super) fn extend(
             if let Stmt::Store { addr, .. } = stmt {
                 inspect(addr);
             }
-            for operand in stmt.operands() {
+            for operand in super::frame_operands(stmt) {
                 let mut pending = vec![operand];
                 while let Some(expr) = pending.pop() {
                     if let Expr::Load { addr, .. } = expr {
@@ -193,7 +193,7 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
         if let Stmt::Store { addr, .. } = stmt {
             indexed |= super::offset_local(addr, sp).is_some();
         }
-        let mut pending = stmt.operands();
+        let mut pending = super::frame_operands(stmt);
         while let Some(value) = pending.pop() {
             if let Expr::Load { addr, .. } = value {
                 indexed |= super::offset_local(addr, sp).is_some();
