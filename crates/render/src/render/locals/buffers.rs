@@ -132,6 +132,23 @@ pub(super) fn buffer_extents(
     let Some(entries) = origins(ir, &std::collections::BTreeMap::from([(sp, Some(0))])) else {
         return extents;
     };
+    // A frame address kept in a frame slot reaches a call that takes the
+    // slot's value as far as one passed directly does.
+    let mut kept: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
+    for (position, block) in ir.blocks.iter().enumerate() {
+        let Some(mut state) = entries.get(position).cloned().flatten() else {
+            continue;
+        };
+        for stmt in &block.stmts {
+            if let Stmt::Store { addr, value, .. } = stmt
+                && let Some(Some(slot)) = origin(addr, &state)
+                && let Some(Some(address)) = origin(value, &state)
+            {
+                kept.entry(slot).or_default().push(address);
+            }
+            transfer(stmt, &mut state);
+        }
+    }
     for (position, block) in ir.blocks.iter().enumerate() {
         let Some(mut state) = entries.get(position).cloned().flatten() else {
             continue;
@@ -164,35 +181,48 @@ pub(super) fn buffer_extents(
                     _ => None,
                 });
                 for (index, arg) in args.iter().enumerate() {
-                    let Some(Some(slot)) = origin(arg, &state) else {
-                        continue;
+                    let slots = match (origin(arg, &state), arg) {
+                        (Some(Some(slot)), _) => vec![slot],
+                        (_, Expr::Load { addr, .. }) => match origin(addr, &state) {
+                            Some(Some(slot)) => kept.get(&slot).cloned().unwrap_or_default(),
+                            _ => Vec::new(),
+                        },
+                        _ => Vec::new(),
                     };
-                    if slot >= 0 {
-                        continue;
-                    }
-                    let end = match size {
-                        Some(size)
-                            if buffer.is_some_and(|buffer| buffer.arguments.contains(&index)) =>
-                        {
-                            slot.checked_add(size).filter(|end| *end <= 0)
+                    for slot in slots {
+                        if slot >= 0 {
+                            continue;
                         }
-                        _ => {
-                            let boundary = accesses
-                                .iter()
-                                .filter_map(|(offset, _, width, _)| {
-                                    let Some(offset) = offset else { return None };
-                                    (*offset > slot && *width == 0).then_some(*offset)
-                                })
-                                .chain(ir.saved_slots.iter().copied().filter(|saved| *saved > slot))
-                                .min();
-                            boundary.or(Some(0))
+                        let end = match size {
+                            Some(size)
+                                if buffer
+                                    .is_some_and(|buffer| buffer.arguments.contains(&index)) =>
+                            {
+                                slot.checked_add(size).filter(|end| *end <= 0)
+                            }
+                            _ => {
+                                let boundary = accesses
+                                    .iter()
+                                    .filter_map(|(offset, _, width, _)| {
+                                        let Some(offset) = offset else { return None };
+                                        (*offset > slot && *width == 0).then_some(*offset)
+                                    })
+                                    .chain(
+                                        ir.saved_slots
+                                            .iter()
+                                            .copied()
+                                            .filter(|saved| *saved > slot),
+                                    )
+                                    .min();
+                                boundary.or(Some(0))
+                            }
+                        };
+                        if let Some(end) = end {
+                            extents
+                                .entry(slot)
+                                .and_modify(|old: &mut i64| *old = (*old).max(end))
+                                .or_insert(end);
                         }
-                    };
-                    if let Some(end) = end {
-                        extents
-                            .entry(slot)
-                            .and_modify(|old: &mut i64| *old = (*old).max(end))
-                            .or_insert(end);
                     }
                 }
             }

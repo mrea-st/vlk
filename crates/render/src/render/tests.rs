@@ -3389,3 +3389,81 @@ fn stores_through_a_wrapping_signed_sum_keep_no_cast_to_its_sign() {
         "{code}"
     );
 }
+
+#[test]
+fn a_frame_address_kept_in_memory_reaches_up_to_the_next_object() {
+    let sp = || Expr::Reg {
+        index: 31,
+        width: 64,
+    };
+    let at = |offset: i64| Expr::Bin {
+        op: BinOp::Add,
+        lhs: Box::new(sp()),
+        rhs: Box::new(Expr::Const(offset as u64)),
+    };
+    let call = |target, args| Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(target),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs64,
+        args: Some(args),
+        floats_named: false,
+        outputs: vlk_ir::ir::fallback_call_outputs(
+            vlk_types::types::Convention::Aapcs64,
+            Isa::AArch64,
+            None,
+        ),
+        clobbers: None,
+        via: None,
+        pushed_args: 0,
+        stack_depth: 0,
+        argument_bytes: None,
+        at: None,
+    };
+    let store = |value, offset, width| Stmt::Store {
+        addr: at(offset),
+        value,
+        width,
+        at: None,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            store(at(-0x1d), -0x38, 8),
+            call(
+                0x100,
+                vec![
+                    at(-0x1d),
+                    Expr::Reg {
+                        index: 0,
+                        width: 64,
+                    },
+                    Expr::Const(4),
+                ],
+            ),
+            store(Expr::Const(0), -0x19, 1),
+            call(0x200, vec![load(at(-0x38), 8), Expr::Const(0x2000)]),
+            Stmt::Ret {
+                value: Expr::Reg {
+                    index: 0,
+                    width: 32,
+                },
+                at: None,
+            },
+        ],
+    );
+    ir.params = vec![Param {
+        index: 0,
+        name: "s".to_owned(),
+        ty: CType::U64,
+    }];
+    let symbols = Symbols {
+        functions: FxHashMap::from_iter([
+            (0x100, "memcpy".to_owned()),
+            (0x200, "strcmp".to_owned()),
+        ]),
+        ..Symbols::default()
+    };
+    let text = render(&ir, &[], &symbols, &[]);
+    assert!(text.contains(" = 0;\n"), "{text}");
+}
