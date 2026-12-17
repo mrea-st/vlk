@@ -59,6 +59,7 @@ fn call_of(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         outputs: Vec::new(),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }
@@ -670,8 +671,8 @@ fn functions_are_compared_across_blocks_and_loops() {
         );
         application.private_frame = Some(4);
         application.frames = frames.then(|| Frames {
-            before: stack_offsets(&application.before, 4).expect("offsets"),
-            after: stack_offsets(&application.after, 4).expect("offsets"),
+            before: stack_offsets(&application.before, 4, &[]).expect("offsets"),
+            after: stack_offsets(&application.after, 4, &[]).expect("offsets"),
         });
         check(&application, 50_000_000, 1_000_000_000)
     };
@@ -716,8 +717,8 @@ fn functions_are_compared_across_blocks_and_loops() {
         application.private_frame = Some(sp);
         application.convention = caller;
         application.frames = frames.then(|| Frames {
-            before: stack_offsets(&application.before, sp).expect("offsets"),
-            after: stack_offsets(&application.after, sp).expect("offsets"),
+            before: stack_offsets(&application.before, sp, &[]).expect("offsets"),
+            after: stack_offsets(&application.after, sp, &[]).expect("offsets"),
         });
         check(&application, 50_000_000, 1_000_000_000)
     };
@@ -726,7 +727,7 @@ fn functions_are_compared_across_blocks_and_loops() {
     assert!(not_proved(&unknown(40, Convention::Aapcs64, true)));
     assert!(not_proved(&unknown(56, Convention::Aapcs64, false)));
     assert!(not_proved(&unknown(56, Convention::SysV, true)));
-    let at = |blocks: &[Block]| stack_offsets(blocks, 4);
+    let at = |blocks: &[Block]| stack_offsets(blocks, 4, &[]);
     assert_eq!(
         at(&[
             block(0, vec![assign(4, plus(4, -32)), br(2)]),
@@ -2293,8 +2294,8 @@ fn a_solver_past_its_memory_leaves_the_query_undecided_and_answers_the_next() {
 fn framed(before: Vec<Block>, after: Vec<Block>) -> Application {
     const SP: u16 = 4;
     let frames = Frames {
-        before: stack_offsets(&before, SP).expect("the original's stack pointer"),
-        after: stack_offsets(&after, SP).expect("the rewritten stack pointer"),
+        before: stack_offsets(&before, SP, &[]).expect("the original's stack pointer"),
+        after: stack_offsets(&after, SP, &[]).expect("the rewritten stack pointer"),
     };
     Application {
         private_frame: Some(SP),
@@ -2668,7 +2669,7 @@ fn a_frame_addressed_from_a_frame_pointer_is_followed_too() {
 /// as the pass validation follows them.
 fn followed(before: Vec<Block>, after: Vec<Block>) -> Application {
     let entries = |blocks: &[Block]| {
-        stack_offsets(blocks, 4)
+        stack_offsets(blocks, 4, &[])
             .map(|offsets| {
                 offsets
                     .iter()
@@ -4590,8 +4591,8 @@ fn a_frame_reached_only_through_its_bases_stays_apart_from_callees() {
         };
         let (before, after) = (function(load_of(plus(5, 8), 8)), function(r(3)));
         let frames = Frames {
-            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
-            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+            before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
         };
         check(
             &Application {
@@ -5377,6 +5378,7 @@ fn a_result_the_abi_extends_leaves_the_call_extended() {
         }],
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
@@ -5423,6 +5425,7 @@ fn a_call_through_a_declared_pointer_leaves_its_result_extended() {
         }],
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: Some(0x40),
     };
     let before = vec![block(0, vec![call.clone(), ret(r(0))])];
@@ -5828,14 +5831,90 @@ fn a_call_that_throws_goes_on_in_its_landing_pad() {
 }
 
 #[test]
+fn a_landing_pad_starts_with_the_arguments_pushed_for_the_call_taken_off() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // The original moves the stack pointer: sub rsp, 0x20; push; push; call f;
+    // add rsp, 0x10; ret, its pad reading the frame through the stack pointer.
+    // The rewrite keeps the stack pointer still and reads the same slot by its
+    // distance from the entry.
+    let moves = |by: i64| assign(4, raw_bin(BinOp::Add, r(4), Expr::Const(by as u64)));
+    let invoke = |pushed: u64| {
+        let mut call = call();
+        if let Stmt::Call {
+            at, pushed_args, ..
+        } = &mut call
+        {
+            *at = Some(0x10);
+            *pushed_args = pushed;
+        }
+        call
+    };
+    let before = |pushed: u64| {
+        vec![
+            block(
+                0,
+                vec![
+                    moves(-0x20),
+                    store(r(4), r(1)),
+                    moves(-8),
+                    store(r(4), r(2)),
+                    moves(-8),
+                    store(r(4), r(3)),
+                    invoke(pushed),
+                    moves(0x10),
+                    moves(0x20),
+                    ret(Expr::Const(0)),
+                ],
+            ),
+            block(0x40, vec![ret(load_of(r(4), 8))]),
+        ]
+    };
+    let after = vec![
+        block(
+            0,
+            vec![
+                store(plus(4, -0x20), r(1)),
+                store(plus(4, -0x28), r(2)),
+                store(plus(4, -0x30), r(3)),
+                invoke(0),
+                ret(Expr::Const(0)),
+            ],
+        ),
+        block(0x40, vec![ret(load_of(plus(4, -0x20), 8))]),
+    ];
+    let unwinding = |pushed| {
+        let pads = vec![(0x40, vec![(0, 0x20)])];
+        let entries = |blocks: &[Block]| {
+            stack_offsets(blocks, 4, &pads)
+                .map(|offsets| {
+                    offsets
+                        .iter()
+                        .map(|block| block.first().copied().flatten())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut application = application(before(pushed), after.clone());
+        application.stack_entries = (4, [entries(&application.before), entries(&after)]);
+        application.landing_pads = pads.clone();
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(unwinding(0x10), Verdict::Proved);
+    // Without arguments pushed, the pad would read where the second push stored.
+    assert!(not_proved(&unwinding(0)));
+}
+
+#[test]
 fn stores_one_side_adds_or_removes_in_its_private_frame_are_its_own() {
     if !crate::smt::z3_available("product validation") {
         return;
     }
     let checked = |before: Vec<Block>, after: Vec<Block>| {
         let frames = Frames {
-            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
-            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+            before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
         };
         check(
             &Application {
@@ -6017,8 +6096,8 @@ fn a_slot_a_callee_of_unknown_arguments_may_read_leaves_the_application_unchecke
     }
     let checked = |before: Vec<Block>, after: Vec<Block>| {
         let frames = Frames {
-            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
-            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+            before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
         };
         check(
             &Application {
@@ -6084,8 +6163,8 @@ fn a_callee_writes_the_slots_the_original_has_below_its_stack_pointer() {
     }
     let checked = |before: Vec<Block>, after: Vec<Block>| {
         let frames = Frames {
-            before: stack_offsets(&before, 4).expect("the original's stack pointer"),
-            after: stack_offsets(&after, 4).expect("the rewritten stack pointer"),
+            before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
         };
         check(
             &Application {

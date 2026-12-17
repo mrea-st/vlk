@@ -155,6 +155,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                     outputs: Vec::new(),
                     clobbers: Some(Default::default()),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret { value, at: None },

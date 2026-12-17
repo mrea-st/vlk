@@ -19,6 +19,7 @@ fn call(convention: Convention, args: Option<Vec<Expr>>) -> Stmt {
         outputs: fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }
@@ -391,8 +392,57 @@ fn stack_offsets_follow_constant_moves_and_copies_until_written() {
             Some(vec![vec![Some(0)], vec![None], vec![Some(0)]]),
         ),
     ] {
-        assert_eq!(stack_offsets(&blocks, SP), expected, "{row}");
+        assert_eq!(stack_offsets(&blocks, SP, &[]), expected, "{row}");
     }
+}
+
+#[test]
+fn stack_offsets_enter_a_landing_pad_with_the_arguments_pushed_for_the_call_taken_off() {
+    let invoke = |at: u64, pushed_args: u64| {
+        let mut invoke = call(Convention::SysV, values(0));
+        if let Stmt::Call {
+            at: call_at,
+            pushed_args: pushed,
+            ..
+        } = &mut invoke
+        {
+            *call_at = Some(at);
+            *pushed = pushed_args;
+        }
+        invoke
+    };
+    // sub rsp, 0x20; call f; push; push; call g; add rsp, 0x10; ret, both calls
+    // unwinding into the pad at 0x40.
+    let blocks = |pushed_args: u64| {
+        vec![
+            block(
+                0,
+                vec![
+                    assign(SP, sp_minus(0x20)),
+                    invoke(0x4, 0),
+                    assign(SP, sp_minus(8)),
+                    assign(SP, sp_minus(8)),
+                    invoke(0xb, pushed_args),
+                    assign(SP, sp_plus(0x10)),
+                    ret(),
+                ],
+            ),
+            block(0x40, vec![ret()]),
+        ]
+    };
+    let pads = [(0x40, vec![(0x4, 0x10)])];
+    let pad_entry = |pushed_args: u64, pads: &[(u64, Vec<(u64, u64)>)]| {
+        stack_offsets(&blocks(pushed_args), SP, pads).map(|offsets| offsets[1].clone())
+    };
+    assert_eq!(pad_entry(0x10, &pads), Some(vec![Some(-0x20)]));
+    // The calls bring the pad the stack pointer at two places.
+    assert_eq!(pad_entry(0, &pads), None);
+    // A call outside the pad's code ranges does not unwind into it.
+    assert_eq!(
+        pad_entry(0, &[(0x40, vec![(0x4, 0x8)])]),
+        Some(vec![Some(-0x20)])
+    );
+    assert_eq!(pad_entry(0x10, &[]), Some(vec![None]));
 }
 
 fn entry(narrow: bool) -> FrameAddresses {

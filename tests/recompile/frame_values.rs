@@ -156,6 +156,7 @@ fn call() -> Stmt {
         outputs: vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }

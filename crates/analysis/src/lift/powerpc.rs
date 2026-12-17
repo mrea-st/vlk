@@ -1977,6 +1977,7 @@ impl<'a> Lifter<'a> {
                     clobbers: None,
                     outputs: vlk_ir::ir::fallback_call_outputs(convention, self.image.isa, None),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 });
             }

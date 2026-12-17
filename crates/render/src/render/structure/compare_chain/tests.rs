@@ -262,6 +262,7 @@ fn sparse_dispatch_preserves_all_head_effects() {
             ),
             clobbers: Some(vlk_types::types::Registers::default()),
             via: None,
+            pushed_args: 0,
             at: None,
         },
     );
@@ -383,6 +384,7 @@ fn sparse_dispatch_does_not_remove_effectful_or_shared_continuations() {
             ),
             clobbers: None,
             via: None,
+            pushed_args: 0,
             at: None,
         },
     ] {

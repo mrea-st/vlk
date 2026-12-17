@@ -29,6 +29,7 @@ fn call_width_case(change: impl FnOnce(&mut FunctionIr)) -> FunctionIr {
                 outputs,
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -83,6 +84,7 @@ fn other_call(args: Option<Vec<Expr>>, outputs: Vec<vlk_ir::ir::CallOutput>) -> 
         outputs,
         clobbers: Some(Default::default()),
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }
@@ -474,6 +476,7 @@ fn pointer_import(dest: u16) -> Stmt {
         }],
         clobbers: Some([0].into_iter().collect()),
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }
@@ -1015,6 +1018,7 @@ fn scalar_float_prototypes_type_only_the_matching_fp_output() {
                         outputs,
                         clobbers: None,
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     }],
                 );
@@ -1049,6 +1053,7 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
                 ),
                 clobbers: Some([0].into_iter().collect()),
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {

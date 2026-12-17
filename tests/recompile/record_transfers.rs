@@ -674,6 +674,7 @@ fn raw_memory_calls_preserve_bytes_past_a_string_terminator() {
                 outputs: vec![],
                 clobbers: Some(Default::default()),
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {

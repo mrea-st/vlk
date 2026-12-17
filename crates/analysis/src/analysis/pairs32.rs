@@ -282,7 +282,8 @@ fn place(
     // The word of the stack holding a split value's high half reads as it.
     if !high_words.is_empty() {
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let Some(frames) = vlk_ir::ir::memory::stack_offsets(&ir.blocks, sp) else {
+        let Some(frames) = vlk_ir::ir::memory::stack_offsets(&ir.blocks, sp, &ir.landing_pads)
+        else {
             return;
         };
         for (block, frames) in ir.blocks.iter_mut().zip(frames) {

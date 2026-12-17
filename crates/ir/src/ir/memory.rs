@@ -283,6 +283,8 @@ pub fn frame_bases(blocks: &[Block], sp: u16) -> Option<Vec<FrameBases>> {
                 joined
             })
         },
+        &[],
+        |state: &Followed, _| state.clone(),
     )?;
     entries
         .into_iter()
@@ -480,6 +482,8 @@ pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<Fr
         start,
         |state, _, stmt| state.step(stmt, sp),
         |known, other| (known.bases.get(&sp) == other.bases.get(&sp)).then(|| known.join(other)),
+        &[],
+        |state: &FrameAddresses, _| state.clone(),
     )?;
     entries.into_iter().collect()
 }
@@ -608,8 +612,14 @@ pub fn split_offset(addr: &Expr) -> (&Expr, i64) {
 /// distance from it, plus or minus constants, or two edges bring it to a
 /// block at different places. The registers set to the stack pointer plus or
 /// minus constants hold their distances until written, like the stack
-/// pointer, whatever memory holds.
-pub fn stack_offsets(blocks: &[Block], sp: u16) -> Option<Vec<Vec<Option<i64>>>> {
+/// pointer, whatever memory holds. A call that unwinds into one of
+/// `landing_pads` enters it with the stack pointer where it was at the call,
+/// less the arguments pushed for it.
+pub fn stack_offsets(
+    blocks: &[Block],
+    sp: u16,
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+) -> Option<Vec<Vec<Option<i64>>>> {
     let mut offsets: Vec<Vec<Option<i64>>> = blocks
         .iter()
         .map(|block| vec![None; block.stmts.len()])
@@ -626,7 +636,14 @@ pub fn stack_offsets(blocks: &[Block], sp: u16) -> Option<Vec<Vec<Option<i64>>>>
         }
         bases.contains_key(&sp).then_some(())
     };
-    follow(blocks, FrameBases::from([(sp, 0)]), step, |known, other| {
+    let unwind = |bases: &FrameBases, pushed_args: u64| {
+        let mut bases = bases.clone();
+        if let Some(at) = bases.get_mut(&sp) {
+            *at = at.wrapping_add_unsigned(pushed_args);
+        }
+        bases
+    };
+    let join = |known: &FrameBases, other: &FrameBases| {
         (known.get(&sp) == other.get(&sp)).then(|| {
             known
                 .iter()
@@ -634,20 +651,32 @@ pub fn stack_offsets(blocks: &[Block], sp: u16) -> Option<Vec<Vec<Option<i64>>>>
                 .map(|(register, at)| (*register, *at))
                 .collect()
         })
-    })?;
+    };
+    follow(
+        blocks,
+        FrameBases::from([(sp, 0)]),
+        step,
+        join,
+        landing_pads,
+        unwind,
+    )?;
     Some(offsets)
 }
 
 /// Follows a state along the edges from the entry block, `step` applying
 /// each statement reached, which it is given with its block and position,
-/// and `join` combining the states edges bring a block. The state on entry
-/// to each block; none in a block no edge reaches, and none at all when
-/// `step` or `join` gives none.
+/// and `join` combining the states edges bring a block. A call other than a
+/// tail call that unwinds into one of `landing_pads` brings it the state after
+/// the call that `unwind` gives for the arguments pushed for the call. The
+/// state on entry to each block; none in a block no edge reaches, and none
+/// at all when `step` or `join` gives none.
 fn follow<S: Clone + PartialEq>(
     blocks: &[Block],
     start: S,
     mut step: impl FnMut(&mut S, (usize, usize), &Stmt) -> Option<()>,
     join: impl Fn(&S, &S) -> Option<S>,
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+    unwind: impl Fn(&S, u64) -> S,
 ) -> Option<Vec<Option<S>>> {
     let index = crate::ir::cfg::index(blocks);
     let mut entries: Vec<Option<S>> = vec![None; blocks.len()];
@@ -685,6 +714,24 @@ fn follow<S: Clone + PartialEq>(
                     ended = true;
                 }
                 Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::BrIndirect { .. } => ended = true,
+                Stmt::Call {
+                    kind,
+                    at,
+                    pushed_args,
+                    ..
+                } if !landing_pads.is_empty() && *kind != vlk_types::types::CallKind::Tail => {
+                    let start = blocks[block].start;
+                    let end = blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
+                    for (pad, sites) in landing_pads {
+                        let unwinds = sites.iter().any(|&(from, to)| match at {
+                            Some(at) => from <= *at && *at < to,
+                            None => from < to && start < to && from < end,
+                        });
+                        if unwinds && let Some(pad) = index.get(pad) {
+                            targets.push((*pad, unwind(&state, *pushed_args)));
+                        }
+                    }
+                }
                 _ => {}
             }
             if ended {

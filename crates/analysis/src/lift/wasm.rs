@@ -62,6 +62,7 @@ pub(crate) fn call(
         outputs,
         clobbers,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }

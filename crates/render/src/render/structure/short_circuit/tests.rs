@@ -69,6 +69,7 @@ fn call(target: u64) -> Node {
         ),
         clobbers: Some(Registers::default()),
         via: None,
+        pushed_args: 0,
         at: None,
     })
 }

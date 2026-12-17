@@ -239,6 +239,7 @@ fn windows_pointer_arguments_preserve_bytes_after_a_string_terminator() {
                     outputs: vec![],
                     clobbers: Some(Default::default()),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret {

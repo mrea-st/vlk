@@ -39,6 +39,7 @@ fn a_table_pointer_dead_after_its_call_moves_into_the_target() {
         outputs: Vec::new(),
         clobbers: None,
         via: None,
+        pushed_args: 0,
     };
     let ret = |value| Stmt::Ret { at: None, value };
     // The slot register is loaded again for a second call, and the last

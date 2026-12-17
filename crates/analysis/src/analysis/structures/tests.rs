@@ -606,6 +606,7 @@ fn a_slot_whose_address_escapes_holds_no_parameter() {
             outputs: Vec::new(),
             clobbers: None,
             via: None,
+            pushed_args: 0,
             at: None,
         },
         put(at(kept(), 0), 4),

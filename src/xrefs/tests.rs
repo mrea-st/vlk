@@ -332,6 +332,7 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                     outputs: Vec::new(),
                     clobbers: None,
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
             ],

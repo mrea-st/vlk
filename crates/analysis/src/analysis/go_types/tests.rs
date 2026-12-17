@@ -93,6 +93,7 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
                 }],
                 clobbers: Some([0].into_iter().collect()),
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {

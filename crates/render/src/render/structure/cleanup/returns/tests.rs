@@ -409,6 +409,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
                 outputs: Vec::new(),
                 clobbers: Some(Default::default()),
                 via: None,
+                pushed_args: 0,
                 at: None,
             })
         };

@@ -458,6 +458,7 @@ fn implicit_call_operands_keep_their_register_binding() {
             None,
         ),
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let found = webs(&function(vec![block(

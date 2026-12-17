@@ -24,6 +24,7 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
             .unwrap_or_default(),
         clobbers: Some(vlk::types::Registers::from_low(1)),
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let ir = synthetic_ir(
@@ -94,6 +95,7 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
                 }],
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             }],
         );
@@ -178,6 +180,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
                     outputs: Vec::new(),
                     clobbers: Some(Default::default()),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 });
             }

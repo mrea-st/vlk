@@ -959,6 +959,10 @@ pub enum Stmt {
         /// when it is one: for a call with `target` known, the indirect
         /// call it was; for one still through a pointer, the slot it reads.
         via: Option<Box<Via>>,
+        /// The bytes of arguments pushed for the call that unwinding into a
+        /// landing pad takes off the stack: the pad starts with the stack
+        /// pointer this far above where it was at the call.
+        pushed_args: u64,
     },
     Ret {
         /// The instruction that performs this effect, when known.

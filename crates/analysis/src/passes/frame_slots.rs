@@ -7,7 +7,7 @@ use vlk_arch::arch::stack_pointer;
 
 use crate::passes::{copies, frame};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
-use vlk_types::types::EntryAlignment;
+use vlk_types::types::{CallKind, EntryAlignment};
 
 /// What a frame displacement is followed with: the stack pointer, what is
 /// known of it on entry, and whether addresses are 32 bits wide.
@@ -511,10 +511,17 @@ pub(crate) fn rewrite_frame(ir: &mut FunctionIr, frames: &[Option<i64>]) {
                         rewrite_expr_frame(value, frame, sp);
                     }
                 }
-                Stmt::Call { through, args, .. } => {
+                Stmt::Call {
+                    through,
+                    args,
+                    pushed_args,
+                    ..
+                } => {
                     for value in through.iter_mut().chain(args.iter_mut().flatten()) {
                         rewrite_expr_frame(value, frame, sp);
                     }
+                    // The stack pointer no longer moves for the arguments.
+                    *pushed_args = 0;
                 }
                 _ => {}
             }
@@ -631,57 +638,66 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
         return frames;
     }
     frames[0] = Some(0);
-    // A landing pad starts in the frame of the calls that unwind into it:
-    // that at the first of them, within the block holding it.
-    let pads: Vec<(usize, usize, u64)> = ir
-        .landing_pads
-        .iter()
-        .filter_map(|(pad, sites)| {
-            let Some(pad_index) = index.get(pad) else {
-                return None;
-            };
-            let pad = *pad_index;
-            let Some((site, _)) = sites.first() else {
-                return None;
-            };
-            let Some(containing_block) = ir
-                .blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, block)| block.start <= *site)
-                .max_by_key(|(_, block)| block.start)
-            else {
-                return None;
-            };
-            let holder = containing_block.0;
-            Some((pad, holder, *site))
-        })
-        .collect();
+    // A landing pad starts in the frame of the calls that unwind into it, each as
+    // it is at the call with the arguments pushed for it taken off: a pad joins
+    // them as a block joins its paths. A tail call's callee returns to this
+    // function's caller, and so unwinds there.
+    let mut unwinding: Vec<(usize, usize, usize)> = Vec::new();
+    for (block, code) in ir.blocks.iter().enumerate() {
+        let end = ir.blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
+        for (position, stmt) in code.stmts.iter().enumerate() {
+            if !matches!(stmt, Stmt::Call { kind, .. } if *kind != CallKind::Tail)
+                && !matches!(stmt, Stmt::Unsupported { .. })
+            {
+                continue;
+            }
+            for (pad, sites) in &ir.landing_pads {
+                let unwinds = sites.iter().any(|&(from, to)| match stmt.origin() {
+                    Some(at) => from <= at && at < to,
+                    None => from < to && code.start < to && from < end,
+                });
+                if unwinds && let Some(&pad) = index.get(pad) {
+                    unwinding.push((pad, block, position));
+                }
+            }
+        }
+    }
     for _ in 0..ir.blocks.len().max(1) * 4 {
         let mut changed = false;
-        for (pad, holder, site) in &pads {
-            if frames[*pad].is_none()
-                && let Some(entry) = frames[*holder]
-            {
-                let mut frame = entry;
-                for stmt in &ir.blocks[*holder].stmts {
-                    if stmt.origin().is_none_or(|at| at >= *site) {
-                        break;
-                    }
-                    if let Stmt::Assign { dest, value, .. } = stmt
-                        && dest.index == sp
-                    {
-                        match stack.step(frame, value) {
-                            Step::Moves(next) => frame = next,
-                            Step::Unknown => frame = i64::MIN,
-                            Step::Other => {}
-                        }
+        for &(pad, block, call) in &unwinding {
+            let Some(entry) = frames[block] else {
+                continue;
+            };
+            let mut frame = entry;
+            for stmt in &ir.blocks[block].stmts[..call] {
+                if frame == i64::MIN {
+                    break;
+                }
+                if let Stmt::Assign { dest, value, .. } = stmt
+                    && dest.index == sp
+                {
+                    match stack.step(frame, value) {
+                        Step::Moves(next) => frame = next,
+                        Step::Unknown => frame = i64::MIN,
+                        Step::Other => {}
                     }
                 }
-                if frame != i64::MIN {
-                    frames[*pad] = Some(frame);
+            }
+            if frame != i64::MIN
+                && let Stmt::Call { pushed_args, .. } = &ir.blocks[block].stmts[call]
+            {
+                frame = frame.wrapping_add_unsigned(*pushed_args);
+            }
+            match frames[pad] {
+                None => {
+                    frames[pad] = Some(frame);
                     changed = true;
                 }
+                Some(existing) if existing != frame && existing != i64::MIN => {
+                    frames[pad] = Some(i64::MIN);
+                    changed = true;
+                }
+                Some(_) => {}
             }
         }
         for position in 0..ir.blocks.len() {

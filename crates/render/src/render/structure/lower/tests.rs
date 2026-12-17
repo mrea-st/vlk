@@ -13,6 +13,7 @@ fn instruction_origins_do_not_change_exception_site_matching() {
         outputs: Vec::new(),
         clobbers: None,
         via: None,
+        pushed_args: 0,
     };
     let original = super::exception_statement(&call);
     let mut moved = call;

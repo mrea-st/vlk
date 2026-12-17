@@ -456,7 +456,7 @@ fn record(
                 } else if vlk_arch::arch::pointer_bytes(function.isa) == 8
                     && function.landing_pads.is_empty()
                 {
-                    vlk_ir::ir::memory::stack_offsets(blocks, sp)
+                    vlk_ir::ir::memory::stack_offsets(blocks, sp, &[])
                 } else {
                     None
                 }
@@ -469,8 +469,12 @@ fn record(
                     })
                 })
                 .flatten();
-            let stack_entries = [before, &ir.blocks].map(|blocks| {
-                vlk_ir::ir::memory::stack_offsets(blocks, sp)
+            let stack_entries = [
+                (before, &original.landing_pads),
+                (&ir.blocks, &ir.landing_pads),
+            ]
+            .map(|(blocks, landing_pads)| {
+                vlk_ir::ir::memory::stack_offsets(blocks, sp, landing_pads)
                     .map(|offsets| {
                         offsets
                             .iter()

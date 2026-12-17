@@ -41,6 +41,7 @@ fn call(args: Vec<Expr>) -> Stmt {
         outputs: Vec::new(),
         clobbers: Some(Default::default()),
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }

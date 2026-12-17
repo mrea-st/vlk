@@ -81,6 +81,7 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
                         outputs: vlk::ir::fallback_call_outputs(convention, isa, None),
                         clobbers: None,
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     },
                     Stmt::Ret {
@@ -192,6 +193,7 @@ fn compatible_pointer_arguments_keep_their_types() {
                         outputs: vlk::ir::fallback_call_outputs(convention, isa, None),
                         clobbers: None,
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     },
                     Stmt::Ret {
@@ -262,6 +264,7 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
                     outputs: vlk::ir::fallback_call_outputs(convention, isa, None),
                     clobbers: None,
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -316,6 +319,7 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
                     outputs: vlk::ir::fallback_call_outputs(convention, isa, None),
                     clobbers: None,
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret {

@@ -349,6 +349,7 @@ mod tests {
                         outputs: Vec::new(),
                         clobbers: None,
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     },
                     Stmt::Ret {

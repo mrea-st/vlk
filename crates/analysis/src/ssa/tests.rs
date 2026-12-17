@@ -49,6 +49,7 @@ fn output_call(output_registers: &[u16], changed: &[u16]) -> Stmt {
             .collect(),
         clobbers: Some(changed.iter().copied().collect()),
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }
@@ -482,6 +483,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         ),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     /// A name, the function, the result bits read, and the demands
@@ -1018,6 +1020,7 @@ fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr 
                 ),
                 clobbers,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             assign(
@@ -1160,6 +1163,7 @@ fn call_results_moved_on_go_to_their_variables_unless_that_changes_a_read() {
         clobbers: None,
         outputs: vlk_ir::ir::fallback_call_outputs(convention, vlk_base::target::Isa::X86_64, None),
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let mut narrow = output_call(&[0], &[0]);
@@ -1466,6 +1470,7 @@ fn variadic_stack_arguments_follow_the_call_kind() {
                         None,
                     ),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -1507,6 +1512,7 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
         outputs: Vec::new(),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let load = |offset: u64| Expr::Load {
@@ -1553,6 +1559,7 @@ fn vector_data_joined_with_a_returned_float_may_be_a_float_argument() {
         outputs,
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let load = |offset: u64| Expr::Load {
@@ -1620,6 +1627,7 @@ fn a_register_a_landing_pad_takes_from_a_throwing_call_keeps_its_name() {
         }],
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: Some(0x4),
     };
     let returned = |at: u64| Stmt::Ret {
@@ -1687,6 +1695,7 @@ fn a_call_through_rax_reads_it_as_scratch_once_a_variable_holds_the_address() {
                 outputs: Vec::new(),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {

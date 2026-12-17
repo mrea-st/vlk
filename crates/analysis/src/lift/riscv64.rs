@@ -987,6 +987,7 @@ impl<'a> Lifter<'a> {
                         None,
                     ),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 });
             }

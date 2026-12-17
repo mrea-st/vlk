@@ -202,6 +202,7 @@ fn call() -> Stmt {
         ),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }

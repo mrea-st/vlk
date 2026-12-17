@@ -158,6 +158,7 @@ pub(super) fn tail_calls_through_pointers(
             clobbers: None,
             outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
             via: None,
+            pushed_args: 0,
             at,
         });
         block.stmts.push(Stmt::Ret {
@@ -523,6 +524,18 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         initialize_go_registers(&mut blocks, image.isa);
     }
     receive_exceptions(&mut blocks, &pads, image.isa);
+    if !landing_pads.is_empty() {
+        for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let Stmt::Call {
+                at: Some(at),
+                pushed_args,
+                ..
+            } = stmt
+            {
+                *pushed_args = image.arguments_pushed_at(*at);
+            }
+        }
+    }
     let switched: FxHashSet<u64> = tables.iter().map(|table| table.block_start).collect();
     tail_calls_through_pointers(&mut blocks, &switched, image, function.addr);
     indirect::resolve(&mut blocks, &landing_pads, program);

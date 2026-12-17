@@ -23,6 +23,7 @@ fn two_outputs() -> Stmt {
         clobbers: Some([0, 1].into_iter().collect()),
         outputs,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }

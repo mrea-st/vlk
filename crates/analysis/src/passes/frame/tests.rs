@@ -350,6 +350,7 @@ fn keeps_a_spill_a_later_path_clobbers() {
                     None,
                 ),
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Br {
@@ -394,6 +395,7 @@ fn keeps_a_frame_pointer_another_path_reads() {
                 None,
             ),
             via: None,
+            pushed_args: 0,
             at: None,
         },
         Stmt::Trap { at: None },
@@ -575,6 +577,7 @@ fn keeps_a_store_a_callee_may_read() {
                     None,
                 ),
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -606,6 +609,7 @@ fn a_link_register_restored_before_a_tail_call_is_a_save() {
             None,
         ),
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let body = |tail: bool| {

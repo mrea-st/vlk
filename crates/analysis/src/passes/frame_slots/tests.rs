@@ -81,6 +81,7 @@ fn a_landing_pad_reads_its_call_sites_frame_through_the_frame_pointer() {
         ),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     // push rbp; mov rbp, rsp; [rbp-8] = edi; call f; ... ret, and a pad
@@ -168,6 +169,7 @@ fn code_after_a_landing_pad_reads_the_frame_through_the_frame_pointer() {
         ),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let mut ir = FunctionIr::single_block(
@@ -249,14 +251,7 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
                 value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-0x60_i64 as u64)),
                 at: Some(0x0),
             },
-            Stmt::Assign {
-                dest: RegRef {
-                    index: 0,
-                    width: 64,
-                },
-                value: Expr::Const(0),
-                at: Some(0x8),
-            },
+            invoke(Isa::AArch64, 0x8, 0),
             Stmt::Ret {
                 value: Expr::Const(0),
                 at: Some(0xc),
@@ -275,6 +270,97 @@ fn a_landing_pad_starts_in_the_frame_of_the_call_that_unwinds_into_it() {
         super::block_entry_frame_offsets(&ir, sp),
         vec![Some(0), Some(-0x60)]
     );
+}
+
+fn invoke(isa: Isa, at: u64, pushed_args: u64) -> Stmt {
+    let convention = match isa {
+        Isa::AArch64 => vlk_types::types::Convention::Aapcs64,
+        _ => vlk_types::types::Convention::SysV,
+    };
+    Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x1000),
+        through: None,
+        convention,
+        args: Some(Vec::new()),
+        floats_named: false,
+        outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
+        clobbers: None,
+        via: None,
+        pushed_args,
+        at: Some(at),
+    }
+}
+
+#[test]
+fn a_landing_pad_takes_the_frame_of_every_call_less_the_arguments_pushed_for_it() {
+    // sub rsp, 0x20; call f; push; push; call g; add rsp, 0x10; ret, both calls
+    // unwinding into the pad at 0x40, which the unwinder enters 0x20 below the entry
+    // from either once it takes g's two pushed arguments off the stack.
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let moves = |by: i64, at: u64| Stmt::Assign {
+        dest: RegRef {
+            index: sp,
+            width: 64,
+        },
+        value: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(by as u64)),
+        at: Some(at),
+    };
+    let function = |pushed_args| {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                moves(-0x20, 0x0),
+                invoke(Isa::X86_64, 0x4, 0),
+                moves(-0x8, 0x9),
+                moves(-0x8, 0xa),
+                invoke(Isa::X86_64, 0xb, pushed_args),
+                moves(0x10, 0x10),
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: Some(0x14),
+                },
+            ],
+        );
+        ir.blocks.push(vlk_ir::ir::Block {
+            start: 0x40,
+            stmts: vec![Stmt::Ret {
+                value: Expr::Const(1),
+                at: Some(0x40),
+            }],
+        });
+        ir.landing_pads = vec![(0x40, vec![(0x4, 0x18)])];
+        ir
+    };
+    assert_eq!(
+        super::block_entry_frame_offsets(&function(0x10), sp),
+        vec![Some(0), Some(-0x20)]
+    );
+    // Calls that enter the pad at different depths leave its frame unknown.
+    assert_eq!(
+        super::block_entry_frame_offsets(&function(0), sp),
+        vec![Some(0), None]
+    );
+    // A tail call after the frame is taken down unwinds to the caller.
+    let mut tail = function(0x10);
+    let mut jump = invoke(Isa::X86_64, 0x12, 0);
+    if let Stmt::Call { kind, .. } = &mut jump {
+        *kind = vlk_types::types::CallKind::Tail;
+    }
+    tail.blocks[0].stmts.insert(6, moves(0x20, 0x11));
+    tail.blocks[0].stmts.insert(7, jump);
+    assert_eq!(
+        super::block_entry_frame_offsets(&tail, sp),
+        vec![Some(0), Some(-0x20)]
+    );
+    // Settling the frame keeps the stack pointer still, so nothing is pushed.
+    let mut settled = function(0x10);
+    settle(&mut settled);
+    for stmt in settled.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt::Call { pushed_args, .. } = stmt {
+            assert_eq!(*pushed_args, 0, "{}", settled.render());
+        }
+    }
 }
 
 #[test]

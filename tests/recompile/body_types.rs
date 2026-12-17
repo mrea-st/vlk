@@ -325,6 +325,7 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
             outputs: Vec::new(),
             clobbers: None,
             via: None,
+            pushed_args: 0,
             at: None,
         };
         let mut ir = synthetic_ir(
@@ -505,6 +506,7 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
                         outputs: Vec::new(),
                         clobbers: None,
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     },
                     Stmt::Ret {

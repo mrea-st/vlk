@@ -642,6 +642,7 @@ fn pointer_values_used_as_stack_indices_are_integer_offsets() {
         outputs: vlk::ir::fallback_call_outputs(Convention::SysV, vlk::target::Isa::X86_64, None),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     });
     statements.push(Stmt::Ret {
@@ -790,6 +791,7 @@ fn syscall_numbers_do_not_depend_on_host_macros() {
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -883,6 +885,7 @@ fn taken_callees_accept_arguments_and_return_values() {
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -931,6 +934,7 @@ fn unknown_call_targets_have_explicit_bindings() {
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -1065,6 +1069,7 @@ fn library_pointer_arguments_preserve_address_bits() {
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -1507,6 +1512,7 @@ fn declared_calls_convert_arguments_and_zero_extend_integer_results() {
                     }],
                     clobbers: None,
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -1659,6 +1665,7 @@ fn printed_stack_aggregate_initializers_preserve_every_byte() {
                 outputs: vlk::ir::fallback_call_outputs(convention, isa, None),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             });
             stmts.push(Stmt::Ret {
@@ -1752,6 +1759,7 @@ fn standalone_loops_declare_imports_and_boolean_types() {
             outputs: vec![],
             clobbers: Some(Default::default()),
             via: None,
+            pushed_args: 0,
             at: None,
         });
     }
@@ -1835,6 +1843,7 @@ fn standalone_recursive_calls_convert_pointer_arguments_to_integer_parameters() 
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -1930,6 +1939,7 @@ fn standalone_recursive_narrow_returns_zero_extend_before_wide_uses() {
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -2001,6 +2011,7 @@ fn unnamed_callees_keep_recorded_floating_returns() {
                 ),
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {

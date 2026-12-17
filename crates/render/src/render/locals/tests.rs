@@ -23,6 +23,7 @@ fn spilled_pointer_evidence_requires_the_native_width() {
                 outputs: Vec::new(),
                 clobbers: Some(Default::default()),
                 via: None,
+                pushed_args: 0,
                 at: None,
             }],
         );
@@ -70,6 +71,7 @@ fn pointer_parameters_retype_spilled_words_without_integer_uses() {
                 outputs: Vec::new(),
                 clobbers: Some(Default::default()),
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
         ];
@@ -301,6 +303,7 @@ fn binding_call(clobbers: Option<vlk_types::types::Registers>) -> Stmt {
         ),
         clobbers,
         via: None,
+        pushed_args: 0,
         at: None,
     }
 }

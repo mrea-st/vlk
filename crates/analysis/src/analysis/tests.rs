@@ -35,6 +35,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
                     }],
                     clobbers: Some([0].into_iter().collect()),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Store {
@@ -128,6 +129,7 @@ fn a_register_read_after_a_call_is_one_the_call_keeps() {
         ),
         clobbers: None,
         via: None,
+        pushed_args: 0,
         at: None,
     };
     let assign = |register: u16, value: Expr| Stmt::Assign {
@@ -245,6 +247,7 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
                             None,
                         ),
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     },
                     Stmt::Ret {
@@ -303,6 +306,7 @@ fn system_call_arguments_are_as_wide_as_the_registers_of_the_instruction_set() {
                     clobbers: None,
                     outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, None),
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
             ],
@@ -494,6 +498,7 @@ fn scalar_void_return_preserves_output_register_definitions() {
                 outputs,
                 clobbers: None,
                 via: None,
+                pushed_args: 0,
                 at: None,
             },
             Stmt::Ret {
@@ -558,6 +563,7 @@ fn floating_return_evidence_survives_only_preserving_calls() {
                         outputs: vlk_ir::ir::fallback_call_outputs(convention, isa, clobbers),
                         clobbers,
                         via: None,
+                        pushed_args: 0,
                         at: None,
                     },
                     Stmt::Ret {
@@ -694,6 +700,7 @@ fn known_float_forwarding_requires_the_fp_output_register() {
                     outputs,
                     clobbers: None,
                     via: None,
+                    pushed_args: 0,
                     at: None,
                 },
                 Stmt::Ret {
@@ -741,6 +748,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
             None,
         ),
         via: None,
+        pushed_args: 0,
         at: Some(0x100c),
     };
     // rdi = 1; rsi = 2; [sp + 8] = rsi; call *rax: the store reads rsi, so
@@ -846,6 +854,7 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
                 None,
             ),
             via: None,
+            pushed_args: 0,
             at: None,
         });
         let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());

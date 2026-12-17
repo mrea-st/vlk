@@ -741,6 +741,7 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
                     None,
                 ),
                 via: None,
+                pushed_args: 0,
                 at: None,
             })
         }

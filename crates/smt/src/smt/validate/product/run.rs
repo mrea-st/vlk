@@ -181,13 +181,21 @@ pub(super) fn instantiate(
 }
 
 /// Whether two statements at one place are of one kind: a call may name the
-/// destinations of its outputs differently on the two sides, and name its arguments on
-/// one side only.
+/// destinations of its outputs differently on the two sides, name its arguments on
+/// one side only, and push them on one side only, the unwinding into a landing pad
+/// following each side's stack pointer.
 pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     fn kind(stmt: &Stmt) -> Stmt {
         let mut kind = stmt.clone();
-        if let Stmt::Call { args, outputs, .. } = &mut kind {
+        if let Stmt::Call {
+            args,
+            outputs,
+            pushed_args,
+            ..
+        } = &mut kind
+        {
             *args = None;
+            *pushed_args = 0;
             for output in outputs {
                 output.dest = RegRef { index: 0, width: 0 };
             }
@@ -721,19 +729,27 @@ pub(super) fn run(
                     .collect();
                 // A call that throws leaves no outputs: the landing pads it unwinds to
                 // start with what it changed, the exception and its selector, and the
-                // stack pointer as it was at the call.
-                let Stmt::Call { at: call_at, .. } = old_stmt else {
+                // stack pointer as it was at the call, less the arguments pushed for it.
+                let Stmt::Call {
+                    kind, at: call_at, ..
+                } = old_stmt
+                else {
                     unreachable!("a call");
                 };
                 let end = application
                     .before
                     .get(index + 1)
                     .map_or(u64::MAX, |next| next.start);
-                let pads = super::facts::unwinds(
-                    &application.landing_pads,
-                    (application.before[index].start, end),
-                    *call_at,
-                );
+                // A tail call's callee returns to the caller, and so unwinds there.
+                let pads = if *kind == vlk_types::types::CallKind::Tail {
+                    Vec::new()
+                } else {
+                    super::facts::unwinds(
+                        &application.landing_pads,
+                        (application.before[index].start, end),
+                        *call_at,
+                    )
+                };
                 let unwound =
                     (!pads.is_empty()).then(|| [before.registers.clone(), after.registers.clone()]);
                 for (side, stmt) in [(&mut before, old_stmt), (&mut after, new_stmt)] {
@@ -883,6 +899,26 @@ pub(super) fn run(
                             }
                         }
                         side.follow_frame(stmt, *sp);
+                        // The unwinder takes the arguments pushed for the call off the
+                        // stack before it enters the landing pad.
+                        if let Stmt::Call { pushed_args, .. } = stmt
+                            && *pushed_args != 0
+                        {
+                            let stack = Expr::reg(*sp, pointer_bits);
+                            side.assign(
+                                &mut script,
+                                RegRef {
+                                    index: *sp,
+                                    width: pointer_bits,
+                                },
+                                &Expr::bin(
+                                    vlk_ir::ir::BinOp::Add,
+                                    stack,
+                                    Expr::Const(*pushed_args),
+                                ),
+                                &[],
+                            );
+                        }
                     }
                     let [mut old_side, mut new_side] = unwinding;
                     for (&register, _) in fresh.iter().chain(thrown.iter().map(|(r, t)| (r, t))) {
