@@ -5794,7 +5794,7 @@ fn bounds_hold_only_where_every_write_sets_low_bits() {
         block(10, vec![ret(Expr::Const(0))]),
     ];
     let application = application(before.clone(), before);
-    let bounds = super::candidates::bounds(&application);
+    let bounds = super::candidates::bounds(&application.before);
     assert_eq!(bounds.get(&201), Some(&0xff));
     assert_eq!(bounds.get(&202), Some(&0xff));
     assert_eq!(bounds.get(&203), Some(&0x1ff));
@@ -5804,6 +5804,69 @@ fn bounds_hold_only_where_every_write_sets_low_bits() {
     assert_eq!(bounds.get(&207), None);
     // A register a call writes is bounded by no assignment elsewhere.
     assert_eq!(bounds.get(&0), None);
+}
+
+/// A loop that runs while memory at 0x4000 holds a nonzero value, `body` its
+/// pass and `exit` its end, after `entry`.
+fn masked_loop(entry: Vec<Stmt>, body: Vec<Stmt>, exit: Vec<Stmt>) -> Vec<Block> {
+    vec![
+        block(0, [entry, vec![br(1)]].concat()),
+        block(
+            1,
+            vec![Stmt::Brif {
+                at: None,
+                cond: Cond::Eq,
+                lhs: load_of(Expr::Const(0x4000), 8),
+                rhs: Expr::Const(0),
+                target: 3,
+            }],
+        ),
+        block(2, [body, vec![br(1)]].concat()),
+        block(3, exit),
+    ]
+}
+
+/// Whether every block of the application agrees alone, from the candidates
+/// its entry holds, without inference over paths from the start.
+fn agrees_block_by_block(application: &Application) -> bool {
+    let product = Product::new(application).expect("a product");
+    let mut solver = Solver::start().expect("z3");
+    product
+        .equations(
+            application,
+            &mut solver,
+            &[(Strategy::WordLevel, 50_000_000)],
+            false,
+        )
+        .failed
+        .is_none()
+}
+
+#[test]
+fn a_register_keeps_its_narrow_range_on_the_side_that_holds_only_narrow_values() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // A byte summed through a copy under a byte mask; the rewrite drops the copy and
+    // reuses the byte's register for a 16-bit value after the loop.
+    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let byte = assign(5, low(load_of(Expr::Const(0x5000), 1)));
+    let wide = |index: u16| assign(index, low(load_of(Expr::Const(0x6000), 2)));
+    let before = masked_loop(
+        vec![byte.clone()],
+        vec![
+            assign(6, raw_bin(BinOp::And, r(5), Expr::Const(0xff))),
+            assign(7, raw_bin(BinOp::Add, r(7), r(6))),
+            byte.clone(),
+        ],
+        vec![wide(8), ret(raw_bin(BinOp::Add, r(7), r(8)))],
+    );
+    let after = masked_loop(
+        vec![byte.clone()],
+        vec![assign(7, raw_bin(BinOp::Add, r(7), r(5))), byte],
+        vec![wide(5), ret(raw_bin(BinOp::Add, r(7), r(5)))],
+    );
+    assert!(agrees_block_by_block(&application(before, after)));
 }
 
 #[test]

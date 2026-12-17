@@ -427,10 +427,10 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
     // A register assigned under a mask, or from a narrow load, may keep
     // within the mask, as a range the equations can say: a register equal
     // to one on the other side is equal to its masked value too. The mask
-    // is that of the bits the value can set, so a 32-bit mask of a register
-    // that holds a byte keeps it within a byte.
-    let bounds = bounds(application);
-    let mut masks: BTreeMap<u16, u64> = BTreeMap::new();
+    // is that of the bits the value can set on its side, so a 32-bit mask of
+    // a register that holds a byte keeps it within a byte, and a register the
+    // rewrite also uses for a wider value keeps its narrow range on the side
+    // that does not.
     let texts = |blocks: &[Block]| -> BTreeSet<String> {
         blocks
             .iter()
@@ -438,52 +438,58 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             .map(|stmt| format!("{stmt:?}"))
             .collect()
     };
-    let (old_texts, new_texts) = (texts(&application.before), texts(&application.after));
-    let assigned = application
-        .before
+    let sides = [
+        (&application.before, texts(&application.after)),
+        (&application.after, texts(&application.before)),
+    ];
+    let masks: Vec<BTreeMap<u16, u64>> = sides
         .iter()
-        .map(|block| (block, &new_texts))
-        .chain(application.after.iter().map(|block| (block, &old_texts)))
-        .flat_map(|(block, others)| block.stmts.iter().map(move |stmt| (stmt, others)))
-        .filter_map(|(stmt, others)| {
-            let Stmt::Assign { dest, value, .. } = stmt else {
-                return None;
+        .map(|(blocks, others)| {
+            let bounds = bounds(blocks);
+            let mut masks: BTreeMap<u16, u64> = BTreeMap::new();
+            let mut keep = |register: u16, mask: u64| {
+                let widest = masks.entry(register).or_insert(mask);
+                *widest = (*widest).max(mask);
             };
-            let masked = match value {
-                Expr::Bin {
-                    op: vlk_ir::ir::BinOp::And,
-                    rhs,
-                    ..
-                } => matches!(rhs.as_ref(), Expr::Const(_)),
-                Expr::Load {
-                    width,
-                    signed: false,
-                    ..
-                } => *width < 8,
-                _ => false,
-            };
-            if !masked {
-                return None;
+            for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+                let Stmt::Assign { dest, value, .. } = stmt else {
+                    continue;
+                };
+                let only_here = !others.contains(&format!("{stmt:?}"));
+                let masked = match value {
+                    Expr::Bin {
+                        op: vlk_ir::ir::BinOp::And,
+                        rhs,
+                        ..
+                    } => matches!(rhs.as_ref(), Expr::Const(_)),
+                    Expr::Load {
+                        width,
+                        signed: false,
+                        ..
+                    } => *width < 8,
+                    _ => false,
+                };
+                if !masked {
+                    continue;
+                }
+                let mask = settable(value, &bounds);
+                // A 32-bit mask is on nearly every value of a 32-bit architecture:
+                // candidates for it made whole-function queries too slow. Where addresses
+                // are 64-bit, a 32-bit load gives one, and so does a mask only one side
+                // applies, as when a rewrite drops a 32-bit copy of a value that already
+                // fits.
+                if mask.wrapping_add(1).is_power_of_two()
+                    && (mask < 0xffff_ffff
+                        || (mask == 0xffff_ffff
+                            && (matches!(value, Expr::Load { .. }) || only_here)
+                            && application.narrow_stack.is_none()))
+                {
+                    keep(dest.index, mask);
+                }
             }
-            let mask = settable(value, &bounds);
-            // A 32-bit mask is on nearly every value of a 32-bit architecture: candidates for
-            // it made whole-function queries too slow. Where addresses are 64-bit, a 32-bit
-            // load gives one, and so does a mask only one side applies, as when a rewrite
-            // drops a 32-bit copy of a value that already fits.
-            (mask.wrapping_add(1).is_power_of_two()
-                && (mask < 0xffff_ffff
-                    || (mask == 0xffff_ffff
-                        && (matches!(value, Expr::Load { .. })
-                            || !others.contains(&format!("{stmt:?}")))
-                        && application.narrow_stack.is_none())))
-            .then_some((dest.index, mask))
-        });
-    // The widest mask a register is assigned under is the one all its
-    // assignments may keep within.
-    for (register, mask) in assigned {
-        let widest = masks.entry(register).or_insert(mask);
-        *widest = (*widest).max(mask);
-    }
+            masks
+        })
+        .collect();
     let pairs: Vec<(u16, u16)> = found
         .iter()
         .filter_map(|pair| match pair {
@@ -507,10 +513,10 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
     };
     for (a, b) in pairs {
         for pair in [
-            masks
+            masks[0]
                 .get(&a)
                 .map(|&mask| (masked(a, mask), Expr::reg(b, 64))),
-            masks
+            masks[1]
                 .get(&b)
                 .map(|&mask| (Expr::reg(a, 64), masked(b, mask))),
         ]
@@ -714,16 +720,11 @@ fn settable(expr: &Expr, bounds: &BTreeMap<u16, u64>) -> u64 {
     }
 }
 
-/// The low bits each register can hold, of those every write of which, on
-/// either side, sets only some of the low bits.
-pub(super) fn bounds(application: &Application) -> BTreeMap<u16, u64> {
+/// The low bits each register can hold, of those every write of which in
+/// `blocks` sets only some of the low bits.
+pub(super) fn bounds(blocks: &[Block]) -> BTreeMap<u16, u64> {
     let mut writes: Vec<(u16, Option<&Expr>)> = Vec::new();
-    for stmt in application
-        .before
-        .iter()
-        .chain(&application.after)
-        .flat_map(|block| &block.stmts)
-    {
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         match stmt {
             Stmt::Assign { dest, value, .. } => {
                 writes.push((dest.index, (dest.width == 64).then_some(value)));
