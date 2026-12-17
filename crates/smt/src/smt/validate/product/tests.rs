@@ -5957,6 +5957,110 @@ fn an_argument_register_the_declaration_does_not_take_enters_holding_nothing() {
 }
 
 #[test]
+fn a_pointer_loop_counted_by_its_trip_count_leaves_where_it_did() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // for (p = base; p != base + n * 16; p += 16) read *p, for n > 0; the rewrite
+    // counts i from 0 up to the trip count ((n - 1) & (2^60 - 1)) + 1 instead.
+    let (base, n, p, end, i) = (4354, 4356, 4359, 4358, 4365);
+    let element = |at: Expr| assign(4360, load_of(at, 8));
+    // Each pass of an outer loop reads another array's base and length.
+    let function = |head: Vec<Stmt>, body: Vec<Stmt>| {
+        vec![
+            block(
+                0,
+                vec![
+                    assign(base, load_of(plus(1, 8), 8)),
+                    assign(n, load_of(plus(1, 16), 8)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Eq,
+                        lhs: r(n),
+                        rhs: Expr::Const(0),
+                        target: 3,
+                    },
+                ],
+            ),
+            block(1, head),
+            block(2, body),
+            block(
+                3,
+                vec![
+                    assign(1, load_of(r(1), 8)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: r(1),
+                        rhs: Expr::Const(0),
+                        target: 0,
+                    },
+                ],
+            ),
+            block(4, vec![ret(r(4360))]),
+        ]
+    };
+    let entry = vec![
+        assign(
+            end,
+            raw_bin(
+                BinOp::Add,
+                raw_bin(BinOp::Shl, r(n), Expr::Const(4)),
+                r(base),
+            ),
+        ),
+        assign(p, r(base)),
+    ];
+    let before = function(
+        entry.clone(),
+        vec![
+            element(r(p)),
+            assign(p, plus(p, 16)),
+            Stmt::Brif {
+                at: None,
+                cond: Cond::Ne,
+                lhs: r(p),
+                rhs: r(end),
+                target: 2,
+            },
+        ],
+    );
+    let count = raw_bin(
+        BinOp::Add,
+        raw_bin(
+            BinOp::And,
+            raw_bin(BinOp::Sub, r(n), Expr::Const(1)),
+            Expr::Const((1 << 60) - 1),
+        ),
+        Expr::Const(1),
+    );
+    let after = function(
+        [entry, vec![assign(i, Expr::Const(0))]].concat(),
+        vec![
+            element(raw_bin(
+                BinOp::Add,
+                r(base),
+                raw_bin(BinOp::Shl, r(i), Expr::Const(4)),
+            )),
+            assign(i, plus(i, 1)),
+            Stmt::Brif {
+                at: None,
+                cond: Cond::Ne,
+                lhs: r(i),
+                rhs: count,
+                target: 2,
+            },
+        ],
+    );
+    let application = application(before, after);
+    assert_eq!(
+        check(&application, 50_000_000, 1_000_000_000),
+        Verdict::Proved
+    );
+    assert!(agrees_block_by_block(&application));
+}
+
+#[test]
 fn an_unmodeled_operation_in_a_store_or_branch_is_one_function_on_both_sides() {
     if !crate::smt::z3_available("product validation") {
         return;

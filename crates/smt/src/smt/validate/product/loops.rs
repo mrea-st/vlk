@@ -63,31 +63,46 @@ fn predecessors(blocks: &[Block]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     (successors, predecessors)
 }
 
-/// The blocks of each loop, by its header: those the header reaches that
-/// reach it.
+/// The blocks of each loop, by its header: the header and those that reach a
+/// block it branches back from without passing through it, a block whose
+/// every path from the first block goes through the header. A loop inside
+/// another is its own, apart from the blocks of the outer one.
 fn loops(blocks: &[Block]) -> BTreeMap<u64, (usize, BTreeSet<usize>)> {
     let (successors, predecessors) = predecessors(blocks);
-    let reach = |edges: &[Vec<usize>], from: usize| {
+    // The blocks reached from the first one without passing through `avoided`.
+    let reached = |avoided: Option<usize>| {
         let mut seen = BTreeSet::new();
-        let mut pending = edges[from].clone();
+        let mut pending = vec![0];
         while let Some(block) = pending.pop() {
-            if seen.insert(block) {
-                pending.extend(edges[block].iter().copied());
+            if Some(block) != avoided && block < blocks.len() && seen.insert(block) {
+                pending.extend(successors[block].iter().copied());
             }
         }
         seen
     };
+    let all = reached(None);
     let mut found = BTreeMap::new();
     for (header, block) in blocks.iter().enumerate() {
-        let ahead = reach(&successors, header);
-        if !ahead.contains(&header) {
+        if !all.contains(&header) {
             continue;
         }
-        let behind = reach(&predecessors, header);
-        found.insert(
-            block.start,
-            (header, ahead.intersection(&behind).copied().collect()),
-        );
+        let around = reached(Some(header));
+        let latches: Vec<usize> = predecessors[header]
+            .iter()
+            .copied()
+            .filter(|from| all.contains(from) && !around.contains(from))
+            .collect();
+        if latches.is_empty() {
+            continue;
+        }
+        let mut body = BTreeSet::from([header]);
+        let mut pending = latches;
+        while let Some(block) = pending.pop() {
+            if body.insert(block) {
+                pending.extend(predecessors[block].iter().copied());
+            }
+        }
+        found.insert(block.start, (header, body));
     }
     found
 }

@@ -143,3 +143,49 @@ fn stepped_values_are_related_from_their_starts() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn a_loop_inside_another_is_its_own() {
+    // An outer loop at 0 whose pass runs the inner loop at 0x10 and goes back from
+    // 0x20; past it, a return at 0x30.
+    let branch = |target: u64| Stmt::Brif {
+        at: None,
+        cond: Cond::Ne,
+        lhs: Expr::reg(1, 64),
+        rhs: Expr::Const(0),
+        target,
+    };
+    let blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![assign(2, Expr::Const(0))],
+        },
+        Block {
+            start: 0x10,
+            stmts: vec![assign(2, plus(2, 1)), branch(0x10)],
+        },
+        Block {
+            start: 0x20,
+            stmts: vec![branch(0)],
+        },
+        Block {
+            start: 0x30,
+            stmts: vec![Stmt::Ret {
+                at: None,
+                value: Expr::reg(2, 64),
+            }],
+        },
+    ];
+    assert_eq!(
+        loops(&blocks),
+        BTreeMap::from([
+            (0, (0, BTreeSet::from([0, 1, 2]))),
+            (0x10, (1, BTreeSet::from([1]))),
+        ])
+    );
+    // The inner loop steps the counter the outer one sets again on each pass.
+    assert_eq!(
+        side(&blocks, 1, &BTreeSet::from([1])).steps,
+        BTreeMap::from([(2, (1, 64))])
+    );
+}
