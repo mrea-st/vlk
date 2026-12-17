@@ -36,8 +36,9 @@ long item_last_key(struct item *items, int n) {
     if (n <= 0) {
         return 0;
     }
+    int32_t v1 = n;
     if (n != 1) {
-        uint32_t v5 = n & 0x7ffffffe;
+        uint32_t v5 = v1 & 0x7ffffffe;
         uint8_t *v6 = (uint8_t *)&items[1].count;
         v2 = 0;
         v3 = 0;
@@ -55,7 +56,7 @@ long item_last_key(struct item *items, int n) {
         v2 = 0;
         v3 = 0;
     }
-    if ((n & 0x1) != 0) {
+    if ((v1 & 0x1) != 0) {
         int64_t v4 = v2 << 4;
         if (items[v4 / 16].count <= 0) {
             return v3;

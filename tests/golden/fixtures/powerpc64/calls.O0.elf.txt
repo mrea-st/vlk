@@ -49,8 +49,9 @@ void *pick_op(int which) {
 /* vlk pseudo-C: apply_table @ 0x100103a0 */
 /* ref: 0x100207e8 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    uint32_t v4 = (uint64_t)index * 0xaaaaaaab >> 32;
-    uint64_t v7 = index - ((uint64_t)(v4 >> 1) + (v4 & 0xfffffffe));
+    uint32_t v3 = index;
+    uint32_t v4 = (uint64_t)v3 * 0xaaaaaaab >> 32;
+    uint64_t v7 = v3 - ((uint64_t)(v4 >> 1) + (v4 & 0xfffffffe));
     int32_t v2 = ((uint64_t (*)())(*(uint64_t *)((uintptr_t)table + (v7 << 3 & 0x7fffffff8))))(x);
     return v2;
 }

@@ -279,6 +279,7 @@ int64_t sub_1550(int32_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0xa8]; } local_0; /* [sp-b8] */
 
     uint64_t v1 = 16;
+    int32_t v2 = a0;
     local_0.f_0 = a1;
     local_0.f_8 = 0;
     uint64_t *v4 = (uint64_t *)((uint8_t *)&local_0 + 0x10);
@@ -287,10 +288,10 @@ int64_t sub_1550(int32_t a0, int64_t a1) {
         ++v4;
         --v1;
     } while (v1 != 0);
-    int64_t v6 = __fdelt_chk(a0);
+    int64_t v6 = __fdelt_chk(v2);
     uint64_t *t1 = (uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x10) + (int64_t)((uint64_t)v6 * 0x8));
-    *t1 |= 0x1ULL << (a0 & 0x3f);
-    return select((uint32_t)a0 + 1, (fd_set *)((uint8_t *)&local_0 + 0x10), 0x0, 0x0, (struct timeval *)((uint8_t *)&local_0));
+    *t1 |= 0x1ULL << (v2 & 0x3f);
+    return select((uint32_t)v2 + 1, (fd_set *)((uint8_t *)&local_0 + 0x10), 0x0, 0x0, (struct timeval *)((uint8_t *)&local_0));
 }
 
 == 0x15e0 -

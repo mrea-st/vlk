@@ -210,8 +210,8 @@ int32_t call_sum9(int32_t x) {
 int sum_varargs(int count, ...) {
     uint64_t v4;
     uint64_t v6;
-    uint64_t v7;
     uint64_t v8;
+    uint64_t v15;
     int64_t v3;
     int32_t v5;
     uint32_t v30;
@@ -219,8 +219,8 @@ int sum_varargs(int count, ...) {
 
     local_0 = (void *)v4;
     *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x10) = v6;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x18) = v7;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x20) = v8;
+    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x18) = v8;
+    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x20) = v15;
     local_0 = ((uint8_t *)vlk_return_address_slot() + 0x10);
     if (count <= 0) {
         return 0;
@@ -230,8 +230,9 @@ int sum_varargs(int count, ...) {
     if ((uint32_t)count >= 13) {
         uint64_t v27 = (uintptr_t)(v1 + ((uint32_t)count - 1));
         if ((((uintptr_t)&local_0 < v27 + 4) & ((uintptr_t)v1 < (uintptr_t)vlk_return_address_slot())) == 0) {
-            uint8_t v28 = count & 0x3;
-            v2 = (uint64_t)(uint32_t)count - (v28 != 0 ? v28 : 4);
+            uint32_t v7 = count;
+            uint8_t v28 = v7 & 0x3;
+            v2 = (uint64_t)v7 - (v28 != 0 ? v28 : 4);
             v3 = (uintptr_t)(v1 + v2);
             uint64_t v9 = 0;
             uint64_t v10 = v2;

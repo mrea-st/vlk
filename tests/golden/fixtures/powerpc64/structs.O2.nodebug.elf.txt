@@ -31,10 +31,11 @@ int64_t record_total(struct S2 *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
+    uint64_t v3 = a1 & 0xffffffff;
     uint64_t v4 = 0;
     int64_t v5 = 0;
     if ((uint32_t)a1 >= 8) {
-        v4 = a1 & 0x7ffffff8;
+        v4 = v3 & 0x7ffffff8;
         struct S2 *v6 = a0 - 0x8;
         uint64_t v7 = 0;
         uint64_t v8 = 0;
@@ -67,11 +68,11 @@ int64_t record_total(struct S2 *a0, int32_t a1) {
             --v14;
         } while (v14 != 0);
         v5 = v13 + (v12 + (v11 + (v10 + (v9 + (v8 + (v7 + v15))))));
-        if (v4 == (uint32_t)a1) {
+        if (v4 == v3) {
             return v5;
         }
     }
-    uint64_t v26 = a1 & 0x7;
+    uint64_t v26 = v3 & 0x7;
     if (v26 == 0) {
         v66 = v4;
     } else {
@@ -86,9 +87,9 @@ int64_t record_total(struct S2 *a0, int32_t a1) {
             --v65;
         } while (v65 != 0);
     }
-    if (v4 - (uint32_t)a1 <= -8) {
+    if (v4 - v3 <= -8) {
         struct S2 *v39 = a0 + (v66 - 0x8);
-        uint64_t i = (((uint32_t)a1 - v4 - v26 - 0x8) >> 3) + 1;
+        uint64_t i = ((v3 - v4 - v26 - 0x8) >> 3) + 1;
         do {
             uint64_t v38 = v39[8].f_8;
             v39 += 0x8;

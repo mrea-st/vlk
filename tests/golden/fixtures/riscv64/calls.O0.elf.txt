@@ -53,7 +53,8 @@ void *pick_op(int which) {
 /* vlk pseudo-C: apply_table @ 0x113fc */
 /* ref: 0x125c0 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    return ((uint64_t (*)())(*(uint64_t *)((uintptr_t)table + ((uint64_t)(int32_t)(index - ((uint64_t)index * 0xaaaaaaab >> 33) * 3) << 32 >> 29))))(x);
+    uint64_t v1 = index;
+    return ((uint64_t (*)())(*(uint64_t *)((uintptr_t)table + ((uint64_t)(int32_t)(v1 - (v1 * 0xaaaaaaab >> 33) * 3) << 32 >> 29))))(x);
 }
 -- references
 0x125c0 .data.rel.ro

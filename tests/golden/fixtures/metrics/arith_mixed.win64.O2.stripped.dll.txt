@@ -60,9 +60,10 @@ int32_t sub_180001050(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
+    uint64_t v1 = a1 & 0xffffffff;
     if ((uint32_t)a1 >= 8) {
-        v2 = a1 & 0x7ffffff8;
-        int64_t v4 = (uint64_t)((a1 & 0xffffffff) >> 3) << 5;
+        v2 = v1 & 0x7ffffff8;
+        int64_t v4 = v1 >> 3 << 5;
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
         int64_t v7 = 0;
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
@@ -75,7 +76,7 @@ int32_t sub_180001050(uint32_t *a0, int32_t a1) {
         } while (v4 != v7);
         uint64_t v17 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
         v3 = vlk_add_lanes32(v17 >> 32 | v17 >> 32 << 32, v17);
-        if ((uint32_t)v2 == (uint32_t)a1) {
+        if ((uint32_t)v2 == v1) {
             return v3;
         }
     } else {
@@ -85,6 +86,6 @@ int32_t sub_180001050(uint32_t *a0, int32_t a1) {
     do {
         v3 += a0[v2];
         v2 = (uint64_t)v2 + 1;
-    } while ((uint32_t)a1 != v2);
+    } while (v1 != v2);
     return v3;
 }

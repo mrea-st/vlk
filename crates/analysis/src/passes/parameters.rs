@@ -6,6 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::copies::left_by_call;
 use vlk_arch::arch::stack_pointer;
+use vlk_ir::ir::semantics::{operand_width, width};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
 
 pub fn fold_saved_parameters(ir: &mut FunctionIr) {
@@ -602,6 +603,34 @@ fn fold_parameter_copies(ir: &mut FunctionIr, param: u16, integer_types: Integer
             Source::Slot(_) => None,
         })
         .collect();
+    // A copy holding only 32 bits stands for its zero-extended value, but an
+    // operation or a comparison it alone made wider narrows with it.
+    let narrowing = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        let mut renamed = stmt.clone();
+        for expr in renamed.operands_mut() {
+            read_as(expr, &renames, holder);
+        }
+        if let (Stmt::Brif { cond, lhs, rhs, .. }, Stmt::Brif { lhs: l, rhs: r, .. }) =
+            (stmt, &renamed)
+            && compares_otherwise(*cond, [lhs, rhs], [l, r])
+        {
+            return true;
+        }
+        stmt.operands()
+            .into_iter()
+            .zip(renamed.operands())
+            .any(|(old, new)| {
+                let low = match stmt {
+                    Stmt::Assign { dest, .. } => dest.width <= 32,
+                    Stmt::Store { value, width, .. } => *width <= 4 && std::ptr::eq(value, old),
+                    _ => false,
+                };
+                narrows(old, new, low)
+            })
+    });
+    if narrowing {
+        return;
+    }
     let narrow_slot = |load: &Expr| {
         matches!(load, Expr::Load { addr, .. }
             if slot_of(addr).is_some_and(|slot| narrow_held.contains(&Source::Slot(slot))))
@@ -892,6 +921,67 @@ fn unused_variable(ir: &FunctionIr) -> Option<u16> {
     }
     let register = used.max(VARIABLE_BASE).checked_add(1)?;
     (register < vlk_ir::ir::VALUE_BASE).then_some(register)
+}
+
+/// Whether comparing `new` by `cond` may decide otherwise than comparing
+/// `old`: at another width, unless the comparison has no sign and each operand
+/// is a register, the same zero-extended value at either width, or a constant
+/// of 32 bits.
+fn compares_otherwise(cond: vlk_ir::ir::Cond, old: [&Expr; 2], new: [&Expr; 2]) -> bool {
+    use vlk_ir::ir::Cond;
+    if operand_width(old[0], old[1]) == operand_width(new[0], new[1]) {
+        return false;
+    }
+    !matches!(
+        cond,
+        Cond::Eq | Cond::Ne | Cond::Cs | Cond::Cc | Cond::Hi | Cond::Ls
+    ) || !old.iter().all(|operand| match operand {
+        Expr::Reg { .. } => true,
+        Expr::Const(value) => *value <= 0xffff_ffff,
+        _ => false,
+    })
+}
+
+/// Whether `new`, `old` with registers read narrower, may differ from it
+/// where `low` says only its low 32 bits are used: an operation whose width
+/// changes, unless its low bits depend only on its operands' low bits.
+fn narrows(old: &Expr, new: &Expr, low: bool) -> bool {
+    // Which of the low 32 bits of each operand decide those of the result, and
+    // whether the result's low bits depend on no more.
+    let (child_low, keeps_low): (fn(usize, bool) -> bool, bool) = match old {
+        Expr::Reg { .. } | Expr::Const(_) => return false,
+        Expr::Bin {
+            op: BinOp::And,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff) => {
+            (|_, _| true, true)
+        }
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
+            ..
+        } => (|_, low| low, true),
+        Expr::Bin { op: BinOp::Shl, .. } => (|position, low| position == 0 && low, true),
+        Expr::Select { cond, lhs, rhs, .. } => {
+            let Expr::Select { lhs: l, rhs: r, .. } = new else {
+                return true;
+            };
+            if compares_otherwise(*cond, [lhs, rhs], [l, r]) {
+                return true;
+            }
+            (|position, low| position >= 2 && low, true)
+        }
+        Expr::SignExtend { width: 1..=4, .. } => (|_, _| true, false),
+        _ => (|_, _| false, false),
+    };
+    if width(old) != width(new) && !(low && keeps_low) {
+        return true;
+    }
+    vlk_ir::ir::visit::children(old)
+        .into_iter()
+        .zip(vlk_ir::ir::visit::children(new))
+        .enumerate()
+        .any(|(position, (old, new))| narrows(old, new, child_low(position, low)))
 }
 
 fn read_as(expr: &mut Expr, renames: &FxHashMap<u16, u8>, holder: u16) {

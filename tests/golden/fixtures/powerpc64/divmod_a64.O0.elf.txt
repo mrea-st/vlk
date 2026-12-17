@@ -104,8 +104,9 @@ int smod3(int x) {
 -- decompile
 /* vlk pseudo-C: umod3 @ 0x10010530 */
 unsigned int umod3(unsigned int x) {
-    uint32_t v2 = (uint64_t)x * 0xaaaaaaab >> 32;
-    uint32_t v6 = x - ((v2 >> 1) + (v2 & 0xfffffffe));
+    uint32_t v1 = x;
+    uint32_t v2 = (uint64_t)v1 * 0xaaaaaaab >> 32;
+    uint32_t v6 = v1 - ((v2 >> 1) + (v2 & 0xfffffffe));
     return v6;
 }
 
@@ -113,7 +114,8 @@ unsigned int umod3(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x10010570 */
 unsigned int umod10(unsigned int x) {
-    uint32_t v2 = x - ((uint64_t)x * 0xcccccccd >> 32 >> 3) * 10;
+    uint32_t v1 = x;
+    uint32_t v2 = v1 - ((uint64_t)v1 * 0xcccccccd >> 32 >> 3) * 10;
     return v2;
 }
 
@@ -182,7 +184,9 @@ int is_zero(int x) {
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x10010760 */
 int is_pos(int x) {
-    return (-(uint32_t)x & ~x) >> 31;
+    uint32_t v1 = x;
+    uint32_t v2 = -v1 & ~v1;
+    return v2 >> 31;
 }
 
 == 0x10010790 lnegate

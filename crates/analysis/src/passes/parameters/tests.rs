@@ -616,3 +616,53 @@ fn a_wide_spill_of_a_narrow_parameter_copy_reads_its_32_bits() {
         ir.render()
     );
 }
+
+#[test]
+fn a_narrow_parameter_copy_in_wider_arithmetic_keeps_its_width() {
+    let isa = Isa::X86_64;
+    let copy = VARIABLE_BASE;
+    let original = FunctionIr::single_block(
+        isa,
+        vec![
+            Stmt::Assign {
+                dest: RegRef {
+                    index: copy,
+                    width: 64,
+                },
+                value: Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xffff_ffff)),
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::bin(
+                    BinOp::Shr,
+                    Expr::bin(BinOp::Add, Expr::reg(copy, 64), Expr::Const(u64::MAX)),
+                    Expr::Const(32),
+                ),
+                at: None,
+            },
+        ],
+    );
+    let mut ir = original.clone();
+    ir.params.push(Param {
+        index: 7,
+        name: "value".into(),
+        ty: CType::int(4, false),
+    });
+    fold_saved_parameters(&mut ir);
+    let returned = |ir: &FunctionIr| {
+        eval::run(
+            ir,
+            &eval::Setup {
+                seed: 0,
+                convention: eval::Convention {
+                    arguments: &[7],
+                    clobbered: &[],
+                },
+                registers: &[(7, 0)],
+                memory: &[],
+                step_limit: 100,
+            },
+        )
+    };
+    assert_eq!(returned(&ir), returned(&original), "{}", ir.render());
+}

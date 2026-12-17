@@ -37,8 +37,9 @@ long record_total(struct record *items, int n) {
     if (n <= 0) {
         return 0;
     }
+    int32_t v1 = n;
     if (n != 1) {
-        uint32_t v4 = n & 0x7ffffffe;
+        uint32_t v4 = v1 & 0x7ffffffe;
         uint8_t *v5 = (uint8_t *)&items[1].count;
         v2 = 0;
         v3 = 0;
@@ -52,7 +53,7 @@ long record_total(struct record *items, int n) {
         v2 = 0;
         v3 = 0;
     }
-    if ((n & 0x1) != 0) {
+    if ((v1 & 0x1) != 0) {
         int64_t v7 = (uint64_t)v2 * 3;
         v3 += *(int16_t *)((uint8_t *)items + (int64_t)((uint64_t)v7 * 0x8) + 0x10) * *(uint64_t *)((uint8_t *)items + (int64_t)((uint64_t)v7 * 0x8) + 0x8);
     }

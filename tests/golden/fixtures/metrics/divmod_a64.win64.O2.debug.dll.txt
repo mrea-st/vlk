@@ -109,7 +109,8 @@ unsigned int umod3(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x180001110 */
 unsigned int umod10(unsigned int x) {
-    return x - ((0xcccccccd * (uint64_t)x >> 35) + (0xcccccccd * (uint64_t)x >> 35)) * 5;
+    uint64_t v2 = x;
+    return x - ((0xcccccccd * v2 >> 35) + (0xcccccccd * v2 >> 35)) * 5;
 }
 
 == 0x180001130 smod10

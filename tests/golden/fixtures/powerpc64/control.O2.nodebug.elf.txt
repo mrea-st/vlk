@@ -52,17 +52,18 @@ int64_t matrix_trace(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
+    uint64_t v2 = a1 & 0xffffffff;
     uint8_t v3 = (uint32_t)a1 < 8;
     int32_t v4 = 0;
     uint64_t v5 = 0;
     uint64_t v6 = -7;
-    uint64_t v7 = a1 & 0x7ffffff8;
-    uint64_t v8 = a1 & 0x7;
-    uint64_t v10 = (uint64_t)(uint32_t)a1 + 1;
+    uint64_t v7 = v2 & 0x7ffffff8;
+    uint64_t v8 = v2 & 0x7;
+    uint64_t v10 = v2 + 1;
     uint8_t v11 = v8 == 0;
-    uint8_t v12 = v7 == (uint32_t)a1;
+    uint8_t v12 = v7 == v2;
     uint64_t v13 = -v8;
-    uint64_t v14 = (uint64_t)(a1 & 0xfffffff8) - 8;
+    uint64_t v14 = (v2 & 0xfffffff8) - 8;
     uint64_t v15 = ((v7 - 0x8) >> 3) + 1;
     do {
         uint32_t *v17 = a0 + v5 * v10;
@@ -141,7 +142,7 @@ int64_t matrix_trace(uint32_t *a0, int32_t a1) {
                 --v78;
             } while (v78 != 0);
         }
-        if (v18 - (uint32_t)a1 <= -8) {
+        if (v18 - v2 <= -8) {
             uint64_t v80 = v13 - v18;
             uint64_t v81 = ((v14 - v18) >> 3) + 1;
             uint64_t v82 = v5;
@@ -178,7 +179,7 @@ int64_t matrix_trace(uint32_t *a0, int32_t a1) {
     L_10010320:
         ++v5;
         ++v6;
-    } while (v5 != (uint32_t)a1);
+    } while (v5 != v2);
     return v4;
 }
 
@@ -346,15 +347,16 @@ int64_t find_pair(uint32_t *a0, int32_t a1, int32_t a2) {
 
     int32_t v1 = -1;
     if (a1 > 0) {
+        uint64_t v2 = (uint32_t)a1;
         uint32_t v3 = (uintptr_t)(a0 + 0x1);
         uint32_t v4 = 1;
         uint64_t v5 = 0;
-        uint64_t v6 = (uint64_t)(uint32_t)a1 - 1;
+        uint64_t v6 = v2 - 1;
         do {
             int64_t v7 = v5;
             ++v5;
-            v8 = v5 == (uint32_t)a1;
-            if (v5 < (uint32_t)a1) {
+            v8 = v5 == v2;
+            if (v5 < v2) {
                 int64_t v9 = (uint64_t)v7 << 2;
                 uint32_t *v10 = a0 + v9 / 4;
                 uint32_t v11 = a0[v9 / 4];

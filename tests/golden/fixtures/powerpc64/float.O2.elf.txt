@@ -29,11 +29,12 @@ double average(double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    uint64_t v2 = n & 0x7;
+    uint32_t v1 = n;
+    uint64_t v2 = v1 & 0x7;
     if ((uint32_t)n >= 8) {
         double *v6 = values - 0x8;
         v3 = 0.0;
-        uint64_t v9 = ((uint64_t)((int64_t)(n & 0x7ffffff8) - 0x8) >> 3) + 1;
+        uint64_t v9 = (((uint64_t)(v1 & 0x7ffffff8) - 0x8) >> 3) + 1;
         v4 = 0;
         do {
             double v10 = v6[8];

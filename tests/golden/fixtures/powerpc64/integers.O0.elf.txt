@@ -51,7 +51,8 @@ _Bool in_range(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x10010370 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    return x << (k & 0x1f) | x >> (32 - k & 0x1f);
+    uint8_t v4 = k;
+    return x << (v4 & 0x1f) | x >> (32 - v4 & 0x1f);
 }
 
 == 0x100103c0 popcount

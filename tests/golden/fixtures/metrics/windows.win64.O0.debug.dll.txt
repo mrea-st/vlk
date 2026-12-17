@@ -29,7 +29,8 @@ int large_frame(int index) {
     _Alignas(16) uint8_t local_0[0x2008]; /* [sp-2008] */
 
     *(uint32_t *)(local_0 + 0x2004) = index;
-    *(uint8_t *)((uintptr_t)(local_0 + 0x4) + (index & 0x1fff)) = index;
+    uint16_t v1 = index;
+    *(uint8_t *)((uintptr_t)(local_0 + 0x4) + (v1 & 0x1fff)) = v1;
     int8_t v3 = *(uint8_t *)((uintptr_t)(local_0 + 0x4) + (*(uint32_t *)(local_0 + 0x2004) & 0x1fff));
     return v3;
 }
