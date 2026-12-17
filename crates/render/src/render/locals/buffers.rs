@@ -133,7 +133,8 @@ pub(super) fn buffer_extents(
         return extents;
     };
     // A frame address kept in a frame slot reaches a call that takes the
-    // slot's value as far as one passed directly does.
+    // slot's value, loaded directly or through a register, as far as one
+    // passed directly does.
     let mut kept: FxHashMap<i64, Vec<i64>> = FxHashMap::default();
     for (position, block) in ir.blocks.iter().enumerate() {
         let Some(mut state) = entries.get(position).cloned().flatten() else {
@@ -153,6 +154,7 @@ pub(super) fn buffer_extents(
         let Some(mut state) = entries.get(position).cloned().flatten() else {
             continue;
         };
+        let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
         for stmt in &block.stmts {
             if let Stmt::Call {
                 target,
@@ -181,13 +183,16 @@ pub(super) fn buffer_extents(
                     _ => None,
                 });
                 for (index, arg) in args.iter().enumerate() {
-                    let slots = match (origin(arg, &state), arg) {
-                        (Some(Some(slot)), _) => vec![slot],
-                        (_, Expr::Load { addr, .. }) => match origin(addr, &state) {
-                            Some(Some(slot)) => kept.get(&slot).cloned().unwrap_or_default(),
-                            _ => Vec::new(),
-                        },
-                        _ => Vec::new(),
+                    let holder = match arg {
+                        Expr::Load { addr, .. } => origin(addr, &state).flatten(),
+                        Expr::Reg { index, .. } => loaded.get(index).copied(),
+                        _ => None,
+                    };
+                    let slots = match origin(arg, &state) {
+                        Some(Some(slot)) => vec![slot],
+                        _ => holder
+                            .and_then(|holder| kept.get(&holder).cloned())
+                            .unwrap_or_default(),
                     };
                     for slot in slots {
                         if slot >= 0 {
@@ -225,6 +230,19 @@ pub(super) fn buffer_extents(
                         }
                     }
                 }
+            }
+            let holder = match stmt {
+                Stmt::Assign {
+                    value: Expr::Load { addr, .. },
+                    ..
+                } => origin(addr, &state).flatten(),
+                _ => None,
+            };
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                loaded.remove(&register);
+            }
+            if let (Stmt::Assign { dest, .. }, Some(holder)) = (stmt, holder) {
+                loaded.insert(dest.index, holder);
             }
             transfer(stmt, &mut state);
         }

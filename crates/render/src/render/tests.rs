@@ -3392,6 +3392,20 @@ fn stores_through_a_wrapping_signed_sum_keep_no_cast_to_its_sign() {
 
 #[test]
 fn a_frame_address_kept_in_memory_reaches_up_to_the_next_object() {
+    let text = render_kept_frame_address(false);
+    assert!(text.contains(" = 0;\n"), "{text}");
+}
+
+#[test]
+fn a_frame_address_kept_in_memory_and_reloaded_into_a_register_reaches_up_to_the_next_object() {
+    let text = render_kept_frame_address(true);
+    assert!(text.contains(" = 0;\n"), "{text}");
+}
+
+/// A buffer whose address is spilled to a frame slot, filled by a sized copy,
+/// ended by a NUL store past the copy, and passed from the slot to a call that
+/// reads up to the NUL.
+fn render_kept_frame_address(through_register: bool) -> String {
     let sp = || Expr::Reg {
         index: 31,
         width: 64,
@@ -3441,8 +3455,29 @@ fn a_frame_address_kept_in_memory_reaches_up_to_the_next_object() {
                     Expr::Const(4),
                 ],
             ),
+            Stmt::Assign {
+                dest: vlk_ir::ir::RegRef {
+                    index: 9,
+                    width: 64,
+                },
+                value: load(at(-0x38), 8),
+                at: None,
+            },
             store(Expr::Const(0), -0x19, 1),
-            call(0x200, vec![load(at(-0x38), 8), Expr::Const(0x2000)]),
+            call(
+                0x200,
+                vec![
+                    if through_register {
+                        Expr::Reg {
+                            index: 9,
+                            width: 64,
+                        }
+                    } else {
+                        load(at(-0x38), 8)
+                    },
+                    Expr::Const(0x2000),
+                ],
+            ),
             Stmt::Ret {
                 value: Expr::Reg {
                     index: 0,
@@ -3464,6 +3499,5 @@ fn a_frame_address_kept_in_memory_reaches_up_to_the_next_object() {
         ]),
         ..Symbols::default()
     };
-    let text = render(&ir, &[], &symbols, &[]);
-    assert!(text.contains(" = 0;\n"), "{text}");
+    render(&ir, &[], &symbols, &[])
 }
