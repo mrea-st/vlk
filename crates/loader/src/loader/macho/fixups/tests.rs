@@ -267,3 +267,19 @@ fn kernel_collection_formats_add_the_text_base_and_keep_signing_data() {
         assert!(decode(&fixture(format, &[other], 1, 0)).is_err());
     }
 }
+
+#[test]
+fn a_kernel_collection_chain_may_end_with_a_pointer_across_its_page() {
+    // A second page of data, so a pointer may end past the first.
+    let two_pages = |pointers: &[u64]| {
+        let mut bytes = fixture(8, pointers, 1, 0);
+        u64_at(&mut bytes, 32 + 72 + 32, 0x2000);
+        u64_at(&mut bytes, 32 + 72 + 48, 0x2000);
+        bytes
+    };
+    let mut bytes = two_pages(&[0x888 | (0x3ff << 51)]);
+    u64_at(&mut bytes, 0x1000 + 0xffc, 0x10);
+    let (bytes, _) = decode_all(&bytes).unwrap();
+    assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888);
+    assert_eq!(pointer(&bytes, 0x1ffc), BASE + 0x10);
+}

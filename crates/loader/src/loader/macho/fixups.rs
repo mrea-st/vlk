@@ -207,7 +207,6 @@ pub(in crate::loader) fn apply(
                 if end > file_size
                     || end > segment.size()
                     || offset % description.stride.min(4) != 0
-                    || offset % page_size + 8 > page_size
                     || visited
                         .range(offset.saturating_sub(7)..end)
                         .next()
@@ -224,7 +223,10 @@ pub(in crate::loader) fn apply(
                         .expect("an eight-byte pointer"),
                 );
                 let next = ((raw >> 51) & description.next_mask) * description.stride;
-                if next != 0 && offset % page_size + next + 8 > page_size {
+                // A chain stays in its page, but its last pointer may end
+                // past it: kernel collections place pointers at any
+                // four-byte offset.
+                if next != 0 && offset % page_size + next >= page_size {
                     return Err(format!("pointer at {address:#x}: chain leaves its page"));
                 }
                 let auth = match pointer {
