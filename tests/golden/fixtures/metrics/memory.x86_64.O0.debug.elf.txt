@@ -84,9 +84,7 @@ int read_volatile(int *p) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x201420 */
 void swap_ints(int *a, int *b) {
-    uint32_t t; /* [sp-1c] */
-
-    t = *a;
+    int32_t v1 = *a;
     *a = *b;
-    *b = t;
+    *b = v1;
 }

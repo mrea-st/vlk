@@ -37,14 +37,12 @@ int pair_sum(struct pair *p) {
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x20154 */
 int sum_arr(int *p, int n) {
-    uint32_t local_0; /* [sp-4] */
     uint32_t result; /* [sp-c] */
     int32_t i; /* [sp-10] */
 
-    local_0 = (uintptr_t)p;
     result = 0;
     for (i = 0; i < n; i++) {
-        result += *(uint32_t *)((local_0 + ((uint64_t)i << 2)) & 0xffffffff);
+        result += *(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff);
     }
     return result;
 }

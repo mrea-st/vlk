@@ -102,8 +102,8 @@ unsigned int flags_level(struct flags f) {
     __builtin_memcpy(&f_bits, &f, 4);
 
     if ((f_bits & 0x1) == 0) {
-        uint32_t v9 = (f_bits & 0xff) >> 1 & 0x7;
-        return v9;
+        uint32_t v1 = (f_bits & 0xff) >> 1 & 0x7;
+        return v1;
     }
     uint32_t v10 = (f_bits & 0xff) >> 4;
     return v10;

@@ -14,8 +14,6 @@ struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 struct S2 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; uint8_t gap_0x12[0x6]; };
 struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 struct sub_201350_a0 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
-
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 /* end vlk prelude */
 
 == 0x201240 -
@@ -69,10 +67,7 @@ struct S3 *sub_201310(struct S3 *result, uint64_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_201350 @ 0x201350 */
 int64_t sub_201350(struct sub_201350_a0 a0) {
-    uint64_t rsp = vlk_entry_stack_pointer();
-
-    struct S3 *v1 = (struct S3 *)(rsp + 8);
-    return v1->f_0 + v1->f_8 + v1->f_10 + v1->f_18;
+    return *(uint64_t *)((uint8_t *)&a0 + 0x0) + *(uint64_t *)((uint8_t *)&a0 + 0x8) + *(uint64_t *)((uint8_t *)&a0 + 0x10) + *(uint64_t *)((uint8_t *)&a0 + 0x18);
 }
 
 == 0x201370 -
@@ -87,9 +82,11 @@ int32_t sub_201370(int32_t a0) {
 /* vlk pseudo-C: sub_201380 @ 0x201380 */
 int32_t sub_201380(int32_t a0) {
     if ((a0 & 0x1) == 0) {
-        return (a0 & 0xff) >> 1 & 0x7;
+        int32_t v1 = (a0 & 0xff) >> 1 & 0x7;
+        return v1;
     }
-    return (a0 & 0xff) >> 4 & 0xff;
+    int32_t v10 = (a0 & 0xff) >> 4 & 0xff;
+    return v10;
 }
 
 == 0x2013c0 -

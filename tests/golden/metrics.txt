@@ -49,7 +49,7 @@ parameter width | win64.O0 | 187/200
 parameter width | win64.O2 | 178/194
 parameter width | x86_64.O0 | 155/161
 parameter width | x86_64.O2 | 153/161
-parameter sign | aarch64.O0 | 109/154
+parameter sign | aarch64.O0 | 106/154
 parameter sign | aarch64.O2 | 101/150
 parameter sign | i386.O0 | 0/15
 parameter sign | i386.O2 | 0/15
@@ -57,7 +57,7 @@ parameter sign | win32.O0 | 0/23
 parameter sign | win32.O2 | 0/23
 parameter sign | win64.O0 | 128/187
 parameter sign | win64.O2 | 125/178
-parameter sign | x86_64.O0 | 112/155
+parameter sign | x86_64.O0 | 109/155
 parameter sign | x86_64.O2 | 106/153
 return void | aarch64.O0 | 159/166
 return void | aarch64.O2 | 159/166
@@ -120,7 +120,7 @@ aggregate_abi.win64.O0 0x180001100 abi_hfa3_adjust: 3 parameters, expected 2; re
 aggregate_abi.win64.O0 0x180001150 abi_hfa4_adjust: 3 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.win64.O0 0x1800011a0 abi_exhaust_five: parameter 0 signedness differs; parameter 4 signedness differs; parameter 6 signedness differs
 aggregate_abi.win64.O0 0x180001210 abi_exhaust_seven: parameter 0 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 8 signedness differs
-aggregate_abi.win64.O0 0x1800012a0 abi_indirect_make: parameter 1 signedness differs
+aggregate_abi.win64.O0 0x1800012a0 abi_indirect_make: ok
 aggregate_abi.win64.O0 0x1800012f0 abi_exhaust_five_aligned: parameter 0 signedness differs; parameter 4 signedness differs; parameter 6 signedness differs
 aggregate_abi.win64.O0 0x180001360 abi_exhaust_seven_aligned: parameter 0 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 8 signedness differs
 aggregate_abi.win64.O2 0x180001000 abi_pair_adjust: 3 parameters, expected 2
@@ -195,11 +195,11 @@ arith_mixed.x86_64.O2 0x2011e0 sum_arr: ok
 calls.aarch64.O0 0x21031c twice: parameter 0 signedness differs
 calls.aarch64.O0 0x210334 square: parameter 0 signedness differs
 calls.aarch64.O0 0x210350 pick_op: ok
-calls.aarch64.O0 0x21037c apply_table: parameter 0 signedness differs
+calls.aarch64.O0 0x21037c apply_table: ok
 calls.aarch64.O0 0x2103c4 apply_pointer: ok
 calls.aarch64.O0 0x2103f4 factorial: ok
-calls.aarch64.O0 0x210454 is_odd: ok
-calls.aarch64.O0 0x2104a0 is_even: ok
+calls.aarch64.O0 0x210454 is_odd: parameter 0 signedness differs
+calls.aarch64.O0 0x2104a0 is_even: parameter 0 signedness differs
 calls.aarch64.O0 0x2104ec sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs
 calls.aarch64.O0 0x210564 call_sum9: ok
 calls.aarch64.O0 0x2105b0 sum_varargs: ok
@@ -242,8 +242,8 @@ calls.x86_64.O0 0x201330 pick_op: ok
 calls.x86_64.O0 0x201360 apply_table: ok
 calls.x86_64.O0 0x2013a0 apply_pointer: ok
 calls.x86_64.O0 0x2013d0 factorial: ok
-calls.x86_64.O0 0x201420 is_odd: ok
-calls.x86_64.O0 0x201460 is_even: ok
+calls.x86_64.O0 0x201420 is_odd: parameter 0 signedness differs
+calls.x86_64.O0 0x201460 is_even: parameter 0 signedness differs
 calls.x86_64.O0 0x2014a0 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
 calls.x86_64.O0 0x2014f0 call_sum9: ok
 calls.x86_64.O0 0x201540 sum_varargs: ok
@@ -1007,19 +1007,19 @@ strings.win64.O2 0x180001000 pick: ok
 strings.x86_64.O0 0x2011b0 pick: ok
 strings.x86_64.O2 0x2011b0 pick: ok
 struct_arrays.aarch64.O0 0x210184 item_weight: ok
-struct_arrays.aarch64.O0 0x2101bc cell_set: parameter 1 signedness differs; returns struct S1 *, expected void
+struct_arrays.aarch64.O0 0x2101bc cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns struct S1 *, expected void
 struct_arrays.aarch64.O0 0x210208 item_last_key: ok
 struct_arrays.aarch64.O2 0x210174 item_weight: ok
 struct_arrays.aarch64.O2 0x210188 cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns struct S1 *, expected void
 struct_arrays.aarch64.O2 0x2101a0 item_last_key: ok
 struct_arrays.win64.O0 0x180001000 item_weight: ok
-struct_arrays.win64.O0 0x180001040 cell_set: returns int64_t, expected void
+struct_arrays.win64.O0 0x180001040 cell_set: parameter 2 signedness differs; returns int64_t, expected void
 struct_arrays.win64.O0 0x180001090 item_last_key: ok
 struct_arrays.win64.O2 0x180001000 item_weight: ok
 struct_arrays.win64.O2 0x180001020 cell_set: parameter 2 signedness differs; returns int64_t, expected void
 struct_arrays.win64.O2 0x180001040 item_last_key: ok
 struct_arrays.x86_64.O0 0x2011a0 item_weight: ok
-struct_arrays.x86_64.O0 0x2011e0 cell_set: parameter 1 signedness differs; returns int64_t, expected void
+struct_arrays.x86_64.O0 0x2011e0 cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns int64_t, expected void
 struct_arrays.x86_64.O0 0x201220 item_last_key: ok
 struct_arrays.x86_64.O2 0x201180 item_weight: ok
 struct_arrays.x86_64.O2 0x2011a0 cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns int64_t, expected void
@@ -1051,7 +1051,7 @@ struct_calls.x86_64.O2 0x2012a0 stream_run: parameter 1 is 8 bytes, expected 4
 structs.aarch64.O0 0x2101fc rect_area: ok
 structs.aarch64.O0 0x210238 record_total: ok
 structs.aarch64.O0 0x2102c0 point_add: ok
-structs.aarch64.O0 0x2102f8 big_make: ok
+structs.aarch64.O0 0x2102f8 big_make: parameter 0 signedness differs
 structs.aarch64.O0 0x21033c big_sum: ok
 structs.aarch64.O0 0x21036c word_low_byte: returns 4 bytes, expected 1
 structs.aarch64.O0 0x210384 flags_level: ok
@@ -1067,7 +1067,7 @@ structs.aarch64.O2 0x2102ec flags_set_mode: parameter 1 signedness differs; retu
 structs.win64.O0 0x180001000 rect_area: parameter 0 is an unsigned 8-byte integer, expected a pointer
 structs.win64.O0 0x180001030 record_total: ok
 structs.win64.O0 0x1800010a0 point_add: ok
-structs.win64.O0 0x1800010d0 big_make: ok
+structs.win64.O0 0x1800010d0 big_make: parameter 0 signedness differs
 structs.win64.O0 0x180001110 big_sum: ok
 structs.win64.O0 0x180001130 word_low_byte: ok
 structs.win64.O0 0x180001140 flags_level: ok
@@ -1143,7 +1143,7 @@ windows.win64.O0 0x180001160 extra function
 windows.win64.O0 0x180001000 call_import: ok
 windows.win64.O0 0x180001020 large_frame: ok
 windows.win64.O0 0x180001070 saved_xmm: ok
-windows.win64.O0 0x1800010b0 make_triple: parameter 0 signedness differs
+windows.win64.O0 0x1800010b0 make_triple: ok
 windows.win64.O0 0x1800010f0 stack_arguments: parameter 4 signedness differs; parameter 5 signedness differs
 windows.win64.O2 0x1800010f0 extra function
 windows.win64.O2 0x180001100 extra function

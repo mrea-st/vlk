@@ -26,15 +26,13 @@ int rect_area(struct rect *r) {
 /* vlk pseudo-C: record_total @ 0x20198 */
 int32_t record_total(struct record *items, int n) {
     uintptr_t v5;
-    uint32_t local_0; /* [sp-c] */
     uint32_t result; /* [sp-14] */
     int32_t i; /* [sp-18] */
 
-    local_0 = (uintptr_t)items;
     result = 0;
     for (i = 0; i < n; i++) {
         uint32_t v1 = i;
-        v5 = (uint64_t)local_0 + ((v1 << 3) + (v1 << 2));
+        v5 = (uint64_t)(uint32_t)(uintptr_t)items + ((v1 << 3) + (v1 << 2));
         result += *(uint32_t *)((v5 + 4) & 0xffffffff) * *(int16_t *)((v5 + 8) & 0xffffffff);
     }
     return result;

@@ -139,14 +139,11 @@ struct stream {
     long total;
 };
 int stream_run(struct stream *strm, int flush) {
-    struct S1 *local_0; /* [sp-30] */
-
     struct S1 *v1 = (struct S1 *)strm->state;
-    local_0 = v1;
-    if (v1 != 0 && local_0->f_0 == (uintptr_t)strm) {
-        int32_t v5 = state_step(local_0, (uint32_t)flush);
-        strm->total += local_0->f_10;
-        return v5;
+    if (v1 != 0 && v1->f_0 == (uintptr_t)strm) {
+        int32_t v4 = state_step(v1, (uint32_t)flush);
+        strm->total += v1->f_10;
+        return v4;
     }
     return -2;
 }

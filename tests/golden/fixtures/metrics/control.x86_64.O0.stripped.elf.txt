@@ -54,24 +54,24 @@ int32_t sub_201310(int32_t a0) {
     uint32_t result; /* [sp-10] */
 
     result = 0;
-    if ((uint32_t)a0 <= 3) {
-        switch (a0) {
-        case 0:
-            result += 1;
-            break;
-        case 1:
-            break;
-        case 2:
-            return result + 4;
-        case 3:
-            return 8;
-        default:
-            return -1;
-        }
-        result += 2;
-        return result + 4;
+    if ((uint32_t)a0 > 3) {
+        return -1;
     }
-    return -1;
+    switch (a0) {
+    case 0:
+        result = 1;
+        break;
+    case 1:
+        break;
+    case 2:
+        return result + 4;
+    case 3:
+        return 8;
+    default:
+        __builtin_unreachable();
+    }
+    result += 2;
+    return result + 4;
 }
 -- references
 0x200120 .rodata
@@ -100,7 +100,6 @@ int32_t sub_201380(int32_t a0) {
 /* vlk pseudo-C: sub_201410 @ 0x201410 */
 int32_t sub_201410(uint32_t *a0, int32_t a1) {
     uint8_t result; /* [sp-15] */
-    uint8_t local_1; /* [sp-16] */
 
     result = 0;
     if (a0 != 0) {
@@ -108,14 +107,13 @@ int32_t sub_201410(uint32_t *a0, int32_t a1) {
         if (a1 <= 0) {
             return result & 0x1;
         }
-        int32_t v3 = *a0;
-        local_1 = 1;
-        if (v3 != 1) {
-            int64_t v7 = (int32_t)((uint32_t)a1 - 1);
-            int32_t v13 = a0[v7];
-            local_1 = a0[v7] == 1;
+        uint8_t v3 = 1;
+        if (*a0 != 1) {
+            int64_t v6 = (int32_t)((uint32_t)a1 - 1);
+            int32_t v4 = a0[v6];
+            v3 = a0[v6] == 1;
         }
-        result = local_1;
+        result = v3;
     }
     return result & 0x1;
 }
@@ -141,10 +139,9 @@ int32_t sub_201480(uint32_t *a0, int32_t a1) {
 /* vlk pseudo-C: sub_2014e0 @ 0x2014e0 */
 int32_t sub_2014e0(uint32_t *a0, int32_t a1, int32_t a2) {
     int32_t i; /* [sp-24] */
-    int32_t j; /* [sp-28] */
 
     for (i = 0; i < a1; i++) {
-        for (j = (uint32_t)i + 1; j < a1; j++) {
+        for (int32_t j = (uint32_t)i + 1; j < a1; j = (uint32_t)j + 1) {
             if (a0[i] + a0[j] == a2) {
                 return (uint32_t)i * a1 + j;
             }

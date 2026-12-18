@@ -25,14 +25,12 @@ int point_dot(struct point *a, struct point *b) {
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x20144 */
 int array_sum(int *a, int n) {
-    uint32_t local_0; /* [sp-4] */
     uint32_t result; /* [sp-c] */
     int32_t i; /* [sp-10] */
 
-    local_0 = (uintptr_t)a;
     result = 0;
     for (i = 0; i < n; i++) {
-        result += *(uint32_t *)((local_0 + ((uint64_t)i << 2)) & 0xffffffff);
+        result += *(uint32_t *)(((uint32_t)(uintptr_t)a + ((uint64_t)i << 2)) & 0xffffffff);
     }
     return result;
 }

@@ -944,3 +944,66 @@ fn a_store_through_a_register_holding_a_stack_address_is_forwarded() {
         ir.render()
     );
 }
+
+/// A store's value and address read the slot before the store writes, so
+/// they take the value stored there earlier.
+#[test]
+fn a_store_reads_a_forwarded_slot_before_it_writes() {
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            store(-8, Expr::reg(0, 64), 8),
+            store(-8, Expr::bin(BinOp::Add, load(-8, 8), Expr::Const(1)), 8),
+            Stmt::Store {
+                addr: load(-8, 8),
+                value: Expr::Const(0),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+
+    forward_stored_values(&mut ir);
+
+    let stmts = &ir.blocks[0].stmts;
+    let sum = Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1));
+    assert!(
+        matches!(&stmts[1], Stmt::Store { value, .. } if *value == sum),
+        "{}",
+        ir.render()
+    );
+    assert!(
+        matches!(&stmts[2], Stmt::Store { addr, .. } if *addr == sum),
+        "{}",
+        ir.render()
+    );
+}
+
+/// A signed shift of a forwarded word keeps the word's sign bit.
+#[test]
+fn a_signed_shift_of_a_stored_word_keeps_its_width() {
+    let shifted = || Expr::bin(BinOp::Sar, load(-4, 4), Expr::Const(1));
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            store(-4, Expr::Const(0x8000_0000), 4),
+            store(-4, shifted(), 4),
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+
+    forward_stored_values(&mut ir);
+
+    assert!(
+        matches!(&ir.blocks[0].stmts[1], Stmt::Store { value, .. } if *value == shifted()),
+        "{}",
+        ir.render()
+    );
+}

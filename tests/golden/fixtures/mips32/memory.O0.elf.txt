@@ -45,11 +45,9 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x20264 */
 uint32_t string_length(char *s) {
-    uint32_t local_0; /* [sp-c] */
     uint32_t i; /* [sp-10] */
 
-    local_0 = (uintptr_t)s;
-    for (i = 0; (*(int8_t *)(local_0 + i) ^ (int8_t)0) != 0; i++) {
+    for (i = 0; (*(int8_t *)((uint32_t)(uintptr_t)s + i) ^ (int8_t)0) != 0; i++) {
     }
     return i;
 }

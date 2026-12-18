@@ -199,8 +199,8 @@ int is_neg(int x) {
 -- decompile
 /* vlk pseudo-C: is_zero @ 0x10010878 */
 int is_zero(int x) {
-    uint32_t v2 = __builtin_clzg((uint32_t)x, 32);
-    return v2 >> 5;
+    uint32_t v1 = __builtin_clzg((uint32_t)x, 32);
+    return v1 >> 5;
 }
 
 == 0x100108a0 is_pos

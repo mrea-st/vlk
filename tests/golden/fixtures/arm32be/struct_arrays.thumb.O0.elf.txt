@@ -27,11 +27,8 @@ int item_weight(struct item *items, int i) {
 /* vlk pseudo-C: cell_set @ 0x20114 */
 struct cell { __attribute__((aligned(4))) int x; int y; int z; };
 void cell_set(struct cell *cells, int32_t i, int v) {
-    uint32_t local_0; /* [sp-4] */
-
-    local_0 = (uintptr_t)cells;
-    *(uint32_t *)(local_0 + ((uint32_t)i * 3 << 2)) = v;
-    *(uint32_t *)(local_0 + ((uint32_t)i * 3 << 2) + 8) = (uint32_t)v + 1;
+    *(uint32_t *)((uint32_t)(uintptr_t)cells + ((uint32_t)i * 3 << 2)) = v;
+    *(uint32_t *)((uint32_t)(uintptr_t)cells + ((uint32_t)i * 3 << 2) + 8) = (uint32_t)v + 1;
 }
 
 == 0x20140 item_last_key

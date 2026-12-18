@@ -765,6 +765,71 @@ fn fold_frame_address_registers_unchecked(ir: &mut FunctionIr) {
     }
 }
 
+/// Addresses every load and store through a register that holds a frame
+/// address at a known distance from the stack pointer's entry value as the
+/// stack pointer plus a constant, so that passes that read frame slots by
+/// the stack pointer see them, and the register is left to dead code
+/// elimination where nothing else reads it.
+pub fn rebase_frame_accesses(ir: &mut FunctionIr) {
+    crate::passes::checked(
+        "passes::frame::rebase_frame_accesses",
+        ir,
+        rebase_frame_accesses_unchecked,
+    )
+}
+
+fn rebase_frame_accesses_unchecked(ir: &mut FunctionIr) {
+    fn rebase(expr: &mut Expr, bases: &vlk_ir::ir::memory::FrameBases, sp: u16) {
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            rebase(child, bases, sp);
+        }
+        if let Expr::Load { addr, .. } = expr {
+            rebase_address(addr, bases, sp);
+        }
+    }
+    fn rebase_address(addr: &mut Expr, bases: &vlk_ir::ir::memory::FrameBases, sp: u16) {
+        let (base, _) = vlk_ir::ir::memory::split_offset(addr);
+        if matches!(base, Expr::Reg { index, .. } if *index == sp) {
+            return;
+        }
+        let (Some(offset), Some(frame)) = (
+            vlk_ir::ir::memory::frame_offset(addr, bases),
+            bases.get(&sp),
+        ) else {
+            return;
+        };
+        let delta = offset.wrapping_sub(*frame);
+        *addr = if delta == 0 {
+            Expr::reg(sp, 64)
+        } else {
+            Expr::bin(
+                vlk_ir::ir::BinOp::Add,
+                Expr::reg(sp, 64),
+                Expr::Const(delta as u64),
+            )
+        };
+    }
+    let sp = stack_pointer(ir.isa);
+    let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+    let Some(entries) = vlk_ir::ir::memory::frame_addresses(&ir.blocks, sp, narrow) else {
+        return;
+    };
+    for (block, mut state) in ir.blocks.iter_mut().zip(entries) {
+        for stmt in &mut block.stmts {
+            let bases = state.bases.clone();
+            if state.step(stmt, sp).is_none() {
+                break;
+            }
+            if let Stmt::Store { addr, .. } = stmt {
+                rebase_address(addr, &bases, sp);
+            }
+            for operand in stmt.operands_mut() {
+                rebase(operand, &bases, sp);
+            }
+        }
+    }
+}
+
 fn stack_slot(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
     let add = |offset: i64| Some(frame.wrapping_add(offset));
     match expr {

@@ -53,11 +53,11 @@ int64_t point_add(int64_t a0, int64_t a1) {
 == 0x1800010d0 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x1800010d0 */
-struct S2 *big_make(struct S2 *result, int32_t a1) {
+struct S2 *big_make(struct S2 *result, uint32_t a1) {
     result->f_0 = a1;
-    result->f_4 = (uint32_t)a1 + 1;
-    result->f_8 = (uint64_t)a1 << 1;
-    result->f_c = (uint32_t)a1 * 3;
+    result->f_4 = a1 + 1;
+    result->f_8 = a1 << 1;
+    result->f_c = a1 * 3;
     return result;
 }
 

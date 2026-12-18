@@ -57,14 +57,14 @@ void point_add(uint32_t *a0, uint32_t *a1, uint32_t *a2) {
 == 0x1000002e3 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x1000002e3 */
-void big_make(uint32_t *a0, int32_t a1) {
+void big_make(uint32_t *a0, uint32_t a1) {
     uintptr_t v1;
 
     v1 = (uint32_t)(uintptr_t)a0;
     *(uint32_t *)(v1) = a1;
-    *(uint32_t *)(v1 + 0x4) = (uint32_t)a1 + 1;
-    *(uint32_t *)(v1 + 0x8) = (uint64_t)a1 << 1;
-    *(uint32_t *)(v1 + 0xc) = (uint32_t)a1 * 3;
+    *(uint32_t *)(v1 + 0x4) = a1 + 1;
+    *(uint32_t *)(v1 + 0x8) = a1 << 1;
+    *(uint32_t *)(v1 + 0xc) = a1 * 3;
 }
 
 == 0x10000032c big_sum

@@ -41,21 +41,18 @@ int32_t record_total(struct record *items, int n) {
 == 0x112a0 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x112a0 */
-int32_t point_add(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3) {
+int32_t point_add(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     return a0 + a2;
 }
 
 == 0x112cc big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x112cc */
-int32_t big_make(int32_t a0, int32_t a1) {
-    uint32_t local_0; /* [sp-10] */
-
-    local_0 = a1;
-    *(uint32_t *)((uint32_t)a0) = local_0;
-    *(uint32_t *)((uint32_t)a0 + 4) = local_0 + 1;
-    *(uint32_t *)((uint32_t)a0 + 8) = local_0 << 1;
-    int32_t v3 = ((uint64_t)a1 << 1) + a1;
+int32_t big_make(int32_t a0, uint32_t a1) {
+    *(uint32_t *)((uint32_t)a0) = a1;
+    *(uint32_t *)((uint32_t)a0 + 4) = a1 + 1;
+    *(uint32_t *)((uint32_t)a0 + 8) = a1 << 1;
+    int32_t v3 = (a1 << 1) + a1;
     *(uint32_t *)((uint32_t)a0 + 12) = v3;
     return v3;
 }

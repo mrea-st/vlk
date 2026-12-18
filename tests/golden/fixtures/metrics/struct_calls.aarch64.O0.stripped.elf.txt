@@ -120,14 +120,11 @@ int32_t sub_2102c0(struct S3 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_2103a0 @ 0x2103a0 */
 int32_t sub_2103a0(struct S5 *a0, int32_t a1) {
-    struct S4 *local_0; /* [sp-30] */
-
     struct S4 *v1 = a0->f_10;
-    local_0 = v1;
-    if (v1 != 0 && local_0->f_0 == (uintptr_t)a0) {
-        int32_t v5 = sub_2102c0(local_0, (uint32_t)a1);
-        a0->f_18 += local_0->f_10;
-        return v5;
+    if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
+        int32_t v4 = sub_2102c0(v1, (uint32_t)a1);
+        a0->f_18 += v1->f_10;
+        return v4;
     }
     return -2;
 }

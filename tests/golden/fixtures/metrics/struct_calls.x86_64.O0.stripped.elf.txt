@@ -103,10 +103,10 @@ int32_t sub_201200(struct S2 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_2012a0 @ 0x2012a0 */
 int32_t sub_2012a0(struct S3 *a0, int32_t a1) {
-    int32_t v2 = sub_201200(a0, a1 & 0xffffffff);
-    if (v2 == 0 && a0->f_1c != 0) {
-        uint8_t v4 = a0->f_8[a0->f_20];
-        sub_2011c0(a0, v4);
+    int32_t v1 = sub_201200(a0, a1 & 0xffffffff);
+    if (v1 == 0 && a0->f_1c != 0) {
+        uint8_t v3 = a0->f_8[a0->f_20];
+        sub_2011c0(a0, v3);
         a0->f_20 += 1;
         a0->f_1c += -1;
         a0->f_64 = a0->f_64 << 1 | a0->f_18 & 0x1;
@@ -122,16 +122,11 @@ int32_t sub_2012a0(struct S3 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_201370 @ 0x201370 */
 int32_t sub_201370(struct S5 *a0, int32_t a1) {
-    struct S4 *local_0; /* [sp-28] */
-    uint32_t local_2; /* [sp-2c] */
-
     struct S4 *v1 = a0->f_10;
-    local_0 = v1;
-    if (v1 != 0 && local_0->f_0 == (uintptr_t)a0) {
-        struct S4 *v2 = local_0;
-        local_2 = sub_2012a0(v2, (uint32_t)a1);
-        a0->f_18 += local_0->f_10;
-        return local_2;
+    if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
+        int32_t v3 = sub_2012a0(v1, (uint32_t)a1);
+        a0->f_18 += v1->f_10;
+        return v3;
     }
     return -2;
 }

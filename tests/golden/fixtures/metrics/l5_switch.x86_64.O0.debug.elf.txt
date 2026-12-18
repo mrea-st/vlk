@@ -46,12 +46,9 @@ void c9();
 /* ref: 0x200158 .rodata */
 /* ref: 0x202760 .bss */
 int dense(int x) {
-    int64_t local_0; /* [sp-18] */
-
-    uint32_t v1 = (uint32_t)x - 10;
-    local_0 = v1;
+    uint64_t v1 = (uint32_t)x - 10;
     if (v1 <= 15) {
-        switch ((int64_t)((uint64_t)local_0 - 15)) {
+        switch (v1 - 15) {
         case -15:
             c0();
             return g_sink;

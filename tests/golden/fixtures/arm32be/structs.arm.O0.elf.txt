@@ -62,13 +62,11 @@ struct point point_add(struct point a, struct point b) {
 struct big { __attribute__((aligned(4))) int32_t a; int32_t b; int32_t c; int32_t d; };
 struct big big_make(int32_t seed) {
     struct big result = {0};
-    uint32_t local_0; /* [sp-c] */
 
-    local_0 = seed;
-    result.a = local_0;
-    result.b = local_0 + 1;
-    result.c = local_0 << 1;
-    result.d = local_0 * 3;
+    result.a = seed;
+    result.b = (uint32_t)seed + 1;
+    result.c = (uint64_t)seed << 1;
+    result.d = (uint32_t)seed * 3;
     return result;
 }
 

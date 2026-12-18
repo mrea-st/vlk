@@ -44,11 +44,9 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x100102a8 */
 uint32_t string_length(char *s) {
-    uint32_t local_0; /* [sp-8] */
     uint32_t n; /* [sp-c] */
 
-    local_0 = (uintptr_t)s;
-    for (n = 0; *(uint8_t *)(local_0 + n) != 0; n++) {
+    for (n = 0; *(uint8_t *)((uint32_t)(uintptr_t)s + n) != 0; n++) {
     }
     return n;
 }
@@ -84,23 +82,16 @@ int32_t pointer_distance(int *begin, int *end) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x10010404 */
 int read_volatile(int *p) {
-    uint32_t local_0; /* [sp-8] */
-
-    local_0 = (uintptr_t)p;
-    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)(local_0);
+    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint32_t)(uintptr_t)p);
 }
 
 == 0x10010444 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10010444 */
 void swap_ints(int *a, int *b) {
-    uint32_t local_0; /* [sp-8] */
-    uint32_t local_1; /* [sp-c] */
     uint32_t t; /* [sp-10] */
 
-    local_0 = (uintptr_t)a;
-    local_1 = (uintptr_t)b;
     t = *(uint32_t *)((uint32_t)(uintptr_t)a);
-    *(uint32_t *)(local_0) = *(uint32_t *)((uint32_t)(uintptr_t)b);
-    *(uint32_t *)(local_1) = t;
+    *(uint32_t *)((uint32_t)(uintptr_t)a) = *(uint32_t *)((uint32_t)(uintptr_t)b);
+    *(uint32_t *)((uint32_t)(uintptr_t)b) = t;
 }

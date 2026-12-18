@@ -23,9 +23,9 @@ int32_t item_weight(uint32_t a0, uint32_t a1) {
 == 0x1000001ee cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x1000001ee */
-void cell_set(uint32_t a0, uint32_t a1, int32_t a2) {
+void cell_set(uint32_t a0, uint32_t a1, uint32_t a2) {
     *(uint32_t *)(a0 + a1 * 12) = a2;
-    *(uint32_t *)((uint64_t)(a0 + a1 * 12) + 0x8) = (uint32_t)a2 + 1;
+    *(uint32_t *)((uint64_t)(a0 + a1 * 12) + 0x8) = a2 + 1;
 }
 
 == 0x10000024b item_last_key

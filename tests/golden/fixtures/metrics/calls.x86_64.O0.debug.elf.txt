@@ -66,9 +66,8 @@ int apply_pointer(void *f, int x) {
 -- decompile
 /* vlk pseudo-C: factorial @ 0x2013d0 */
 int factorial(int n) {
-    uint32_t v3 = n;
     if (n > 1) {
-        return v3 * ((uint32_t)(factorial(v3 - 1)));
+        return n * ((uint32_t)(factorial((uint32_t)n - 1)));
     }
     return 1;
 }
@@ -77,9 +76,8 @@ int factorial(int n) {
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x201420 */
 int is_odd(int n) {
-    uint32_t v3 = n;
     if (n != 0) {
-        return is_even(v3 - 1);
+        return is_even((uint32_t)n - 1);
     }
     return 0;
 }
@@ -88,9 +86,8 @@ int is_odd(int n) {
 -- decompile
 /* vlk pseudo-C: is_even @ 0x201460 */
 int is_even(int n) {
-    uint32_t v3 = n;
     if (n != 0) {
-        return is_odd(v3 - 1);
+        return is_odd((uint32_t)n - 1);
     }
     return 1;
 }

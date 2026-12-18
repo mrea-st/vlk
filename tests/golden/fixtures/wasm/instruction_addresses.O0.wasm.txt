@@ -35,8 +35,8 @@ int32_t address_add(uint32_t a0) {
 == 0x100000240 address_store
 -- decompile
 /* vlk pseudo-C: address_store @ 0x100000240 */
-int32_t address_store(int32_t a0, int32_t a1) {
-    *(uint32_t *)((uint32_t)a0) = (uint32_t)a1 + 3;
+int32_t address_store(int32_t a0, uint32_t a1) {
+    *(uint32_t *)((uint32_t)a0) = a1 + 3;
     return *(uint32_t *)((uint32_t)a0);
 }
 

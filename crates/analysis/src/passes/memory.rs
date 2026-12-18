@@ -82,6 +82,9 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                 Stmt::Store {
                     addr, value, width, ..
                 } => {
+                    // A store reads its address and value before it writes.
+                    forward_expr(addr, &pending, parts);
+                    forward_expr(value, &pending, parts);
                     // A newer store replaces every older one it may overlap,
                     // and every remembered value that loads what it overwrites.
                     pending.retain(|(stored_width, stored, remembered)| {
@@ -373,6 +376,8 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
             width,
             signed,
         } => {
+            // Stores are keyed by their forwarded addresses.
+            forward_expr(addr, pending, parts);
             if let Some((_, _, value)) = pending.iter().find(|(stored_width, stored, _)| {
                 *stored_width == *width && stored == addr.as_ref()
             }) {
@@ -400,13 +405,23 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
             }
             if parts && let Some(part) = stored_part(addr, *width, *signed, pending) {
                 *expr = part;
-                return;
             }
-            forward_expr(addr, pending, parts);
         }
-        Expr::Bin { lhs, rhs, .. } => {
+        Expr::Bin { op, lhs, rhs } => {
+            // A signed operation reads the sign at its operands' width.
+            let signed = matches!(
+                op,
+                vlk_ir::ir::BinOp::Sar | vlk_ir::ir::BinOp::DivS | vlk_ir::ir::BinOp::ModS
+            );
+            let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+            let original = signed.then(|| (lhs.clone(), rhs.clone()));
             forward_expr(lhs, pending, parts);
             forward_expr(rhs, pending, parts);
+            if let Some(original) = original
+                && vlk_ir::ir::semantics::operand_width(lhs, rhs) != bits
+            {
+                (*lhs, *rhs) = original;
+            }
         }
         Expr::SignExtend { value, .. } => forward_expr(value, pending, parts),
         Expr::Select {

@@ -31,8 +31,8 @@ long record_total(struct record *items, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        uint64_t v3 = *(int16_t *)((uint8_t *)items + (int64_t)i * 0x18 + 0x10);
-        result += *(uint64_t *)((uint8_t *)items + (int64_t)i * 0x18 + 0x8) * v3;
+        uint64_t v2 = *(int16_t *)((uint8_t *)items + (int64_t)i * 0x18 + 0x10);
+        result += *(uint64_t *)((uint8_t *)items + (int64_t)i * 0x18 + 0x8) * v2;
     }
     return result;
 }
@@ -56,14 +56,11 @@ int64_t point_add(int64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: big_make @ 0x10010330 */
 /* struct: a1 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
-int64_t big_make(struct S1 *a0, int64_t a1) {
-    int64_t local_0; /* [sp-10] */
-
-    local_0 = a1;
-    a0->f_0 = local_0;
-    a0->f_8 = (uint64_t)local_0 + 1;
-    a0->f_10 = (uint64_t)local_0 << 1;
-    int64_t v2 = (uint64_t)local_0 * 3;
+int64_t big_make(struct S1 *a0, uint64_t a1) {
+    a0->f_0 = a1;
+    a0->f_8 = a1 + 1;
+    a0->f_10 = a1 << 1;
+    int64_t v2 = a1 * 3;
     a0->f_18 = v2;
     return v2;
 }
@@ -71,8 +68,8 @@ int64_t big_make(struct S1 *a0, int64_t a1) {
 == 0x10010380 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x10010380 */
-long big_sum(int64_t a0, int64_t a1, int64_t a2, uint64_t a3) {
-    return (int64_t)((uint64_t)a0 + a1 + a2) + a3;
+long big_sum(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+    return a0 + a1 + a2 + a3;
 }
 
 == 0x100103c0 word_low_byte
@@ -88,11 +85,13 @@ unsigned char word_low_byte(int32_t a0) {
 unsigned int flags_level(int32_t a0) {
     int8_t v1 = a0;
     if ((v1 & 0x1) == 0) {
-        uint8_t v8 = a0;
-        return v8 >> 1 & 0x7;
+        int32_t v8 = (uint8_t)a0;
+        v8 = v8 >> 1 & 0x7;
+        return v8;
     }
-    uint16_t v9 = (uint8_t)a0;
-    return v9 >> 4 & 0xff;
+    int32_t v9 = (uint8_t)a0;
+    v9 = v9 >> 4 & 0xff;
+    return v9;
 }
 
 == 0x10010440 flags_set_mode
@@ -100,7 +99,7 @@ unsigned int flags_level(int32_t a0) {
 /* vlk pseudo-C: flags_set_mode @ 0x10010440 */
 /* struct: mode +0x0:uint8_t */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    uint8_t v3 = mode;
-    uint8_t v6 = *(uint8_t *)(f);
-    *(uint8_t *)(f) = ((uint64_t)v6 << 32 | v6) & 0xfffffffffffffff1 | v3 << 1 & 0xe;
+    uint8_t v2 = mode;
+    uint8_t v5 = *(uint8_t *)(f);
+    *(uint8_t *)(f) = ((uint64_t)v5 << 32 | v5) & 0xfffffffffffffff1 | v2 << 1 & 0xe;
 }

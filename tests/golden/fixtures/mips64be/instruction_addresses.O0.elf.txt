@@ -44,10 +44,10 @@ unsigned int address_store(unsigned int *pointer, unsigned int value) {
 /* struct: value +0x0:uint32_t */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     if ((value & 0x1) == 0) {
-        *pointer = (int32_t)value ^ 0x55;
+        *pointer = value ^ 0x55;
         return *pointer + 7;
     }
-    *pointer = (uint32_t)(int32_t)value + 3;
+    *pointer = value + 3;
     return *pointer + 7;
 }
 

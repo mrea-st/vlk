@@ -80,10 +80,7 @@ long pointer_distance(int *begin, int *end) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x100104b0 */
 int read_volatile(int *p) {
-    int32_t local_0; /* [sp-14] */
-
-    local_0 = *p;
-    return (uint32_t)local_0 + *p;
+    return (uint32_t)*p + *p;
 }
 
 == 0x100104f0 swap_ints

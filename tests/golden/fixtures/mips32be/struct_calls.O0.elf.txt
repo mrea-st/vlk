@@ -53,19 +53,19 @@ int state_fill(struct state *s, int flush) {
 -- decompile
 /* vlk pseudo-C: state_step @ 0x202c4 */
 int state_step(struct state *s, int flush) {
+    uintptr_t v5;
     uintptr_t v6;
-    uintptr_t v7;
     uint32_t local_0; /* [sp-10] */
 
     local_0 = (uintptr_t)s;
-    int32_t v3 = (uint32_t)(state_fill((uint32_t)(uintptr_t)s, (uint32_t)flush));
-    if (v3 == 0 && *(uint32_t *)(local_0 + 16) != 0) {
-        int32_t v5 = *(uint8_t *)(*(uint32_t *)(local_0 + 4) + *(uint32_t *)(local_0 + 20));
-        state_tally((void *)local_0, v5);
+    int32_t v2 = (uint32_t)(state_fill((uint32_t)(uintptr_t)s, (uint32_t)flush));
+    if (v2 == 0 && *(uint32_t *)(local_0 + 16) != 0) {
+        int32_t v4 = *(uint8_t *)(*(uint32_t *)(local_0 + 4) + *(uint32_t *)(local_0 + 20));
+        state_tally((void *)local_0, v4);
+        v5 = local_0;
+        *(uint32_t *)((v5 + 20) & 0xffffffff) = *(uint32_t *)((v5 + 20) & 0xffffffff) + 1;
         v6 = local_0;
-        *(uint32_t *)((v6 + 20) & 0xffffffff) = *(uint32_t *)((v6 + 20) & 0xffffffff) + 1;
-        v7 = local_0;
-        *(uint32_t *)((v7 + 16) & 0xffffffff) = *(uint32_t *)((v7 + 16) & 0xffffffff) - 1;
+        *(uint32_t *)((v6 + 16) & 0xffffffff) = *(uint32_t *)((v6 + 16) & 0xffffffff) - 1;
         *(uint16_t *)(local_0 + 88) = *(uint16_t *)(local_0 + 88) << 1 | *(uint32_t *)(local_0 + 12) & 0x1;
         if (*(int32_t *)(local_0 + 96) < 0) {
             *(uint32_t *)(local_0 + 96) = *(uint32_t *)(local_0 + 20);
@@ -79,18 +79,17 @@ int state_step(struct state *s, int flush) {
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x2042c */
 int stream_run(struct stream *strm, int flush) {
-    uintptr_t v7;
+    uintptr_t v3;
     uint32_t local_0; /* [sp-10] */
     uint32_t local_1; /* [sp-18] */
-    uint32_t local_3; /* [sp-1c] */
 
     local_0 = (uintptr_t)strm;
     local_1 = *(uint32_t *)((uint32_t)(uintptr_t)strm + 8);
-    if (local_1 != 0 && (*(uint32_t *)(local_1) ^ local_0) == 0) {
-        local_3 = state_step(local_1, (uint32_t)flush);
-        v7 = local_0;
-        *(uint32_t *)((v7 + 12) & 0xffffffff) = *(uint32_t *)((v7 + 12) & 0xffffffff) + *(uint32_t *)(local_1 + 8);
-        return local_3;
+    if (local_1 != 0 && (*(uint32_t *)(local_1) ^ (uint32_t)(uintptr_t)strm) == 0) {
+        int32_t v2 = (uint32_t)(state_step(local_1, (uint32_t)flush));
+        v3 = local_0;
+        *(uint32_t *)((v3 + 12) & 0xffffffff) = *(uint32_t *)((v3 + 12) & 0xffffffff) + *(uint32_t *)(local_1 + 8);
+        return v2;
     }
     return -2;
 }

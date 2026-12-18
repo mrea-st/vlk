@@ -257,7 +257,7 @@ fn forward_or_promote_frame_values(ir: &mut FunctionIr, promotion: bool, promote
                 _ => None,
             };
             for operand in stmt.operands_mut() {
-                forward_value(operand, &pending);
+                super::forward_expr(operand, &pending, false);
             }
             if let Some((cond, width, before_lhs, before_rhs)) = comparison
                 && let Stmt::Brif { lhs, rhs, .. } = stmt
@@ -471,59 +471,6 @@ fn call_preserves_slot(
         }),
         Some(CallReach::Entry) => offset >= 0,
         None => false,
-    }
-}
-
-fn forward_value(expr: &mut Expr, pending: &[(u8, Expr, Expr)]) {
-    if let Expr::Load { addr, width, .. } = expr
-        && pending
-            .iter()
-            .any(|(stored_width, stored, _)| stored_width == width && stored == addr.as_ref())
-    {
-        super::forward_expr(expr, pending, false);
-        return;
-    }
-    let original = matches!(
-        expr,
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Sar | vlk_ir::ir::BinOp::DivS | vlk_ir::ir::BinOp::ModS,
-            ..
-        } | Expr::Select { .. }
-    )
-    .then(|| expr.clone());
-    for child in vlk_ir::ir::visit::children_mut(expr) {
-        forward_value(child, pending);
-    }
-    let Some(original) = original else { return };
-    let preserved = match (&original, &*expr) {
-        (
-            Expr::Bin { lhs, rhs, .. },
-            Expr::Bin {
-                lhs: after_lhs,
-                rhs: after_rhs,
-                ..
-            },
-        ) => {
-            vlk_ir::ir::semantics::operand_width(lhs, rhs)
-                == vlk_ir::ir::semantics::operand_width(after_lhs, after_rhs)
-        }
-        (
-            Expr::Select { cond, lhs, rhs, .. },
-            Expr::Select {
-                lhs: after_lhs,
-                rhs: after_rhs,
-                ..
-            },
-        ) => crate::passes::copies::comparison_preserved(
-            *cond,
-            vlk_ir::ir::semantics::operand_width(lhs, rhs),
-            after_lhs,
-            after_rhs,
-        ),
-        _ => true,
-    };
-    if !preserved {
-        *expr = original;
     }
 }
 

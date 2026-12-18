@@ -44,11 +44,10 @@ int32_t abi_mixed_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, double 
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x1133a */
 int32_t abi_hfa1_adjust(double a0, double a1) {
-    double result; /* [sp-18] */
+    double local_0; /* [sp-18] */
 
-    result = a0;
-    result = result + a1;
-    return *(uint32_t *)&result;
+    local_0 = a0 + a1;
+    return *(uint32_t *)&local_0;
 }
 
 == 0x11362 abi_hfa2_adjust

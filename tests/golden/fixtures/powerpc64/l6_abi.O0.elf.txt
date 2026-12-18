@@ -21,16 +21,16 @@ int tail_target(int x) {
 -- decompile
 /* vlk pseudo-C: tail_direct @ 0x10010290 */
 int tail_direct(int x) {
-    int32_t v4 = tail_target((int32_t)((uint32_t)x + 2));
-    return v4;
+    int32_t v1 = tail_target((int32_t)((uint32_t)x + 2));
+    return v1;
 }
 
 == 0x100102f0 tail_indirect
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x100102f0 */
 int tail_indirect(void *f, int x) {
-    int32_t v2 = ((uint64_t (*)())f)((int32_t)((uint32_t)x + 1));
-    return v2;
+    int32_t v4 = ((uint64_t (*)())f)((int32_t)((uint32_t)x + 1));
+    return v4;
 }
 
 == 0x10010370 six_args

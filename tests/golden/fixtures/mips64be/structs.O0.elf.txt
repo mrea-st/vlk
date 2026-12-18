@@ -84,12 +84,12 @@ unsigned int flags_level(int32_t a0) {
     local_0 = (uint64_t)a0 >> 32;
     if (((uint64_t)(int32_t)((uint64_t)a0 >> 32) >> 24 & 0xff) >> 7 == 0) {
         int32_t v1 = *(uint8_t *)&local_0;
-        int32_t v3 = v1 >> 4 & 0x7;
-        return v3;
+        int32_t v4 = v1 >> 4 & 0x7;
+        return v4;
     }
-    int32_t v4 = *(uint8_t *)&local_0;
-    int32_t v5 = v4 & 0xf;
-    return v5;
+    uint8_t v5 = *(uint8_t *)&local_0;
+    int32_t v6 = v5 & 0xf;
+    return v6;
 }
 
 == 0x204e8 flags_set_mode

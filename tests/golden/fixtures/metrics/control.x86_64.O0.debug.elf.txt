@@ -54,24 +54,24 @@ int fallthrough(int x) {
     uint32_t total; /* [sp-10] */
 
     total = 0;
-    if ((uint32_t)x <= 3) {
-        switch (x) {
-        case 0:
-            total += 1;
-            break;
-        case 1:
-            break;
-        case 2:
-            return total + 4;
-        case 3:
-            return 8;
-        default:
-            return -1;
-        }
-        total += 2;
-        return total + 4;
+    if ((uint32_t)x > 3) {
+        return -1;
     }
-    return -1;
+    switch (x) {
+    case 0:
+        total = 1;
+        break;
+    case 1:
+        break;
+    case 2:
+        return total + 4;
+    case 3:
+        return 8;
+    default:
+        __builtin_unreachable();
+    }
+    total += 2;
+    return total + 4;
 }
 -- references
 0x200120 .rodata
@@ -100,23 +100,20 @@ int sparse(int x) {
 /* vlk pseudo-C: short_circuit @ 0x201410 */
 int short_circuit(int *p, int n) {
     uint8_t result; /* [sp-15] */
-    uint8_t local_1; /* [sp-16] */
 
     result = 0;
     if (p != 0) {
-        int32_t v3 = n;
         result = 0;
-        if (v3 <= 0) {
+        if (n <= 0) {
             return result & 0x1;
         }
-        int32_t v13 = *p;
-        local_1 = 1;
-        if (v13 != 1) {
-            int64_t v7 = (int32_t)((uint32_t)n - 1);
-            int32_t v14 = p[v7];
-            local_1 = p[v7] == 1;
+        uint8_t v3 = 1;
+        if (*p != 1) {
+            int64_t v6 = (int32_t)((uint32_t)n - 1);
+            int32_t v4 = p[v6];
+            v3 = p[v6] == 1;
         }
-        result = local_1;
+        result = v3;
     }
     return result & 0x1;
 }
@@ -142,10 +139,9 @@ int skip_negatives(int *p, int n) {
 /* vlk pseudo-C: find_pair @ 0x2014e0 */
 int find_pair(int *p, int n, int target) {
     int i; /* [sp-24] */
-    int j; /* [sp-28] */
 
     for (i = 0; i < n; i++) {
-        for (j = (uint32_t)i + 1; j < n; j++) {
+        for (int32_t j = (uint32_t)i + 1; j < n; j = (uint32_t)j + 1) {
             if ((uint32_t)p[i] + p[j] == target) {
                 return (uint32_t)i * n + j;
             }

@@ -56,10 +56,10 @@ uint32_t sub_201320(uint32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_201350 @ 0x201350 */
 int32_t sub_201350(int32_t a0) {
-    uint32_t v1 = a0;
+    uint32_t v2 = a0;
     int32_t result = 0;
-    while (v1 != 0) {
-        v1 = v1 - 1 & v1;
+    while (v2 != 0) {
+        v2 = v2 - 1 & v2;
         result = (uint32_t)result + 1;
     }
     return result;
@@ -76,9 +76,12 @@ uint32_t sub_201390(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_2013d0 @ 0x2013d0 */
 int32_t sub_2013d0(int32_t a0, int32_t a1, int32_t a2) {
-    int32_t v1 = a0;
+    int32_t v1;
+
     if (a0 >= a1) {
         v1 = a1;
+    } else {
+        v1 = a0;
     }
     if (v1 >= a2) {
         return a2;
@@ -90,11 +93,10 @@ int32_t sub_2013d0(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_201430 @ 0x201430 */
 int64_t sub_201430(int64_t a0) {
-    int64_t result = a0;
-    if (a0 < 0) {
-        result = -(uint64_t)result;
+    if (a0 >= 0) {
+        return a0;
     }
-    return result;
+    return -(uint64_t)a0;
 }
 
 == 0x201460 -

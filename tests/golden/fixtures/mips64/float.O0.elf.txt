@@ -63,8 +63,8 @@ double widen(float x) {
 /* vlk pseudo-C: compare_doubles @ 0x203b8 */
 int compare_doubles(double a, double b) {
     if (!(a < b)) {
-        int32_t v5 = ((a <= b) | isunordered(a, b)) == 0;
-        return v5;
+        int32_t v1 = ((a <= b) | isunordered(a, b)) == 0;
+        return v1;
     }
     return -1;
 }

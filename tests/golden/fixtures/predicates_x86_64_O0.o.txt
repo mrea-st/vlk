@@ -28,47 +28,47 @@ int64_t original64(uint64_t a0) {
 == 0x30 original_fixed
 -- decompile
 /* vlk pseudo-C: original_fixed @ 0x30 */
-int32_t original_fixed(int32_t a0) {
-    uint32_t v1 = a0;
+int32_t original_fixed(uint32_t a0) {
+    uint32_t v2 = a0;
     if ((a0 & 0x1) != 0) {
-        v1 += 2;
+        v2 = a0 + 2;
     }
-    return v1 + 7;
+    return v2 + 7;
 }
 
 == 0x60 opaque_parity
 -- decompile
 /* vlk pseudo-C: opaque_parity @ 0x60 */
-int32_t opaque_parity(int32_t a0) {
-    return (uint32_t)a0 + 7;
+int32_t opaque_parity(uint32_t a0) {
+    return a0 + 7;
 }
 
 == 0xa0 opaque_parity64
 -- decompile
 /* vlk pseudo-C: opaque_parity64 @ 0xa0 */
-int64_t opaque_parity64(int64_t a0) {
-    return (uint64_t)a0 + 7;
+int64_t opaque_parity64(uint64_t a0) {
+    return a0 + 7;
 }
 
 == 0xf0 opaque_bits
 -- decompile
 /* vlk pseudo-C: opaque_bits @ 0xf0 */
-int32_t opaque_bits(int32_t a0) {
+int32_t opaque_bits(uint32_t a0) {
     if ((a0 & ~a0) != 0) {
-        return (uint32_t)a0 - 19;
+        return a0 - 19;
     }
-    return (uint32_t)a0 + 7;
+    return a0 + 7;
 }
 
 == 0x130 opaque_fixed
 -- decompile
 /* vlk pseudo-C: opaque_fixed @ 0x130 */
-int32_t opaque_fixed(int32_t a0) {
-    uint32_t v1 = a0;
+int32_t opaque_fixed(uint32_t a0) {
+    uint32_t v2 = a0;
     if ((a0 & 0x1) != 0) {
-        v1 += 2;
+        v2 = a0 + 2;
     }
-    return v1 + 7;
+    return v2 + 7;
 }
 
 == 0x180 variable_predicate

@@ -90,9 +90,7 @@ int32_t read_volatile(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10000044e */
 void swap_ints(int32_t a0, int32_t a1) {
-    uint32_t local_0; /* [sp-c] */
-
-    local_0 = *(uint32_t *)((uint32_t)a0);
+    int32_t v1 = *(uint32_t *)((uint32_t)a0);
     *(uint32_t *)((uint32_t)a0) = *(uint32_t *)((uint32_t)a1);
-    *(uint32_t *)((uint32_t)a1) = local_0;
+    *(uint32_t *)((uint32_t)a1) = v1;
 }

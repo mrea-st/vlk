@@ -86,12 +86,12 @@ unsigned int flags_level(int32_t a0) {
     int32_t v1 = (uint8_t)a0;
     if ((v1 & 0x1) == 0) {
         int32_t v5 = (uint8_t)a0;
-        int32_t v4 = v5 >> 1 & 0x7;
-        return v4;
+        int32_t v6 = v5 >> 1 & 0x7;
+        return v6;
     }
-    int32_t v6 = (uint8_t)a0;
-    int32_t v7 = v6 >> 4;
-    return v7;
+    int32_t v7 = (uint8_t)a0;
+    int32_t v8 = v7 >> 4;
+    return v8;
 }
 
 == 0x204a8 flags_set_mode

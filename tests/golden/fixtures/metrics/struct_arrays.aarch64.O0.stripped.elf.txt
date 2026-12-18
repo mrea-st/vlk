@@ -20,9 +20,9 @@ int32_t sub_210184(struct S1 *a0, int32_t a1) {
 == 0x2101bc -
 -- decompile
 /* vlk pseudo-C: sub_2101bc @ 0x2101bc */
-struct S2 *sub_2101bc(struct S2 *a0, uint64_t a1, int32_t a2) {
+struct S2 *sub_2101bc(struct S2 *a0, uint64_t a1, uint32_t a2) {
     a0[a1].f_0 = a2;
-    a0[a1].f_8 = (uint32_t)a2 + 1;
+    a0[a1].f_8 = a2 + 1;
     return a0;
 }
 

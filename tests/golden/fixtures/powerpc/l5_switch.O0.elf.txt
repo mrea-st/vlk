@@ -45,71 +45,68 @@ void c9();
 /* vlk pseudo-C: dense @ 0x1001032c */
 /* ref: 0x10020ad4 .bss */
 int dense(int x) {
-    uint32_t local_0; /* [sp-10] */
-
     int32_t v1 = x;
-    local_0 = v1;
     if (v1 == 10) {
         c0();
         return g_sink;
     }
-    if (local_0 == 11) {
+    if (v1 == 11) {
         c1();
         return g_sink;
     }
-    if (local_0 == 12) {
+    if (v1 == 12) {
         c2();
         return g_sink;
     }
-    if (local_0 == 13) {
+    if (v1 == 13) {
         c3();
         return g_sink;
     }
-    if (local_0 == 14) {
+    if (v1 == 14) {
         c4();
         return g_sink;
     }
-    if (local_0 == 15) {
+    if (v1 == 15) {
         c5();
         return g_sink;
     }
-    if (local_0 == 16) {
+    if (v1 == 16) {
         c6();
         return g_sink;
     }
-    if (local_0 == 17) {
+    if (v1 == 17) {
         c7();
         return g_sink;
     }
-    if (local_0 == 18) {
+    if (v1 == 18) {
         c8();
         return g_sink;
     }
-    if (local_0 == 19) {
+    if (v1 == 19) {
         c9();
         return g_sink;
     }
-    if (local_0 == 20) {
+    if (v1 == 20) {
         c10();
         return g_sink;
     }
-    if (local_0 == 21) {
+    if (v1 == 21) {
         c11();
         return g_sink;
     }
-    if (local_0 == 22) {
+    if (v1 == 22) {
         c12();
         return g_sink;
     }
-    if (local_0 == 23) {
+    if (v1 == 23) {
         c13();
         return g_sink;
     }
-    if (local_0 == 24) {
+    if (v1 == 24) {
         c14();
         return g_sink;
     }
-    if (local_0 == 25) {
+    if (v1 == 25) {
         c15();
         return g_sink;
     }

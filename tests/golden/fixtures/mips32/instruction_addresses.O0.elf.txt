@@ -46,10 +46,10 @@ unsigned int address_branch(unsigned int *pointer, unsigned int value) {
 
     local_0 = (uintptr_t)pointer;
     if ((value & 0x1) != 0) {
-        *(uint32_t *)(local_0) = value + 3;
+        *(uint32_t *)((uint32_t)(uintptr_t)pointer) = value + 3;
         return *(uint32_t *)(local_0) + 7;
     }
-    *(uint32_t *)(local_0) = value ^ 0x55;
+    *(uint32_t *)((uint32_t)(uintptr_t)pointer) = value ^ 0x55;
     return *(uint32_t *)(local_0) + 7;
 }
 

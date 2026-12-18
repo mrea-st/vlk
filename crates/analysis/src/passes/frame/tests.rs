@@ -1,4 +1,6 @@
-use super::{drop_dead_frame_stores, elide_callee_saves, fold_frame_address_registers};
+use super::{
+    drop_dead_frame_stores, elide_callee_saves, fold_frame_address_registers, rebase_frame_accesses,
+};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt};
 use vlk_types::types::Convention;
@@ -818,4 +820,68 @@ fn elides_a_frame_pointer_pushed_through_the_stack_pointer_of_the_isa() {
     let mut ir = pushed_frame_pointer(Isa::X86_64, RSP, RBP, 4);
     super::elide_frame_pointer(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 7, "{}", ir.render());
+}
+
+/// Loads and stores through a register that holds a frame address address
+/// the frame by the stack pointer.
+#[test]
+fn accesses_through_a_frame_address_register_use_the_stack_pointer() {
+    let base = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::Const(offset as u64));
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            adjust(-0x20),
+            assign(1, base(8)),
+            Stmt::Store {
+                addr: Expr::bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(4)),
+                value: Expr::reg(7, 32),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(Expr::reg(1, 64)),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            },
+        ],
+    );
+    rebase_frame_accesses(&mut ir);
+    let stmts = &ir.blocks[0].stmts;
+    assert!(
+        matches!(&stmts[2], Stmt::Store { addr, .. } if *addr == base(0xc)),
+        "{}",
+        ir.render()
+    );
+    assert!(
+        matches!(&stmts[3], Stmt::Ret { value: Expr::Load { addr, .. }, .. } if **addr == base(8)),
+        "{}",
+        ir.render()
+    );
+}
+
+/// A register that may hold another address stays as it is.
+#[test]
+fn accesses_through_a_register_of_unknown_value_stay() {
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            adjust(-0x20),
+            Stmt::Store {
+                addr: Expr::reg(7, 64),
+                value: Expr::Const(1),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    let before = ir.render();
+    rebase_frame_accesses(&mut ir);
+    assert_eq!(ir.render(), before);
 }

@@ -73,8 +73,8 @@ int apply_pointer(void *f, int x) {
 int factorial(int n) {
     if (n >= 2) {
         int32_t v3 = factorial((uint32_t)n - 1);
-        uint32_t v5 = (uint32_t)n * v3;
-        return v5;
+        uint32_t v4 = (uint32_t)n * v3;
+        return v4;
     }
     return 1;
 }
@@ -83,10 +83,9 @@ int factorial(int n) {
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x204e8 */
 int is_odd(int n) {
-    uint32_t v2 = n;
     if (n != 0) {
-        uint32_t v3 = is_even((int32_t)(v2 - 1));
-        return v3;
+        uint32_t v2 = is_even((int32_t)((uint32_t)n - 1));
+        return v2;
     }
     return 0;
 }
@@ -95,10 +94,9 @@ int is_odd(int n) {
 -- decompile
 /* vlk pseudo-C: is_even @ 0x20588 */
 int is_even(int n) {
-    uint32_t v2 = n;
     if (n != 0) {
-        uint32_t v3 = is_odd((int32_t)(v2 - 1));
-        return v3;
+        uint32_t v2 = is_odd((int32_t)((uint32_t)n - 1));
+        return v2;
     }
     return 1;
 }

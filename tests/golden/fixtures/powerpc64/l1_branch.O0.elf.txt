@@ -23,14 +23,14 @@ int classify(int x) {
 -- decompile
 /* vlk pseudo-C: clamp @ 0x10010210 */
 int clamp(int x, int lo, int hi) {
-    int32_t v4 = lo;
-    if (x >= v4) {
-        if (x <= hi) {
+    int32_t v2 = hi;
+    if (x >= lo) {
+        if (x <= v2) {
             return x;
         }
-        return hi;
+        return v2;
     }
-    return v4;
+    return lo;
 }
 
 == 0x10010280 sign_of
@@ -38,8 +38,8 @@ int clamp(int x, int lo, int hi) {
 /* vlk pseudo-C: sign_of @ 0x10010280 */
 int sign_of(int x) {
     if (x <= 0) {
-        int32_t v2 = x >> 31;
-        return v2;
+        int32_t v1 = x >> 31;
+        return v1;
     }
     return 1;
 }

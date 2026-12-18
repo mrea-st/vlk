@@ -58,7 +58,7 @@ int fallthrough(int x) {
     if ((uint32_t)x < 4) {
         switch (x) {
         case 0:
-            result += 1;
+            result = 1;
             break;
         case 1:
             break;
@@ -81,17 +81,16 @@ int fallthrough(int x) {
 -- decompile
 /* vlk pseudo-C: sparse @ 0x204d0 */
 int sparse(int x) {
-    int32_t v2 = x;
     if (x == 1) {
         return 10;
     }
-    if (v2 == 100) {
+    if (x == 100) {
         return 20;
     }
-    if (v2 == 1000) {
+    if (x == 1000) {
         return 30;
     }
-    if (v2 == 10000) {
+    if (x == 10000) {
         return 40;
     }
     return 0;
@@ -106,15 +105,14 @@ int short_circuit(int *p, int n) {
 
     result = 0;
     if (p != 0) {
-        int32_t v1 = n;
         result = 0;
-        if (v1 <= 0) {
+        if (n <= 0) {
             return result & 0x1;
         }
-        int32_t v3 = *p;
+        int32_t v1 = *p;
         local_1 = 1;
-        if (v3 != 1) {
-            local_1 = (p[(int32_t)((uint32_t)n - 1)] ^ 0x1) == 0;
+        if (v1 != 1) {
+            local_1 = (p[(int64_t)n - 1] ^ 0x1) == 0;
         }
         result = local_1;
     }
@@ -146,7 +144,7 @@ int find_pair(int *p, int n, int target) {
 
     for (i = 0; i < n; i++) {
         for (j = (uint32_t)i + 1; j < n; j++) {
-            if ((int32_t)((uint32_t)p[i] + p[j]) == target) {
+            if ((uint32_t)p[i] + p[j] == target) {
                 return (uint32_t)i * n + j;
             }
         }

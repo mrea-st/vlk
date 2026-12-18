@@ -93,6 +93,7 @@ pub fn optimize(ir: &mut FunctionIr, estimated_tables: bool) -> deobfuscation::S
         dce::dce_flow(ir);
     }
     frame::fold_frame_address_registers(ir);
+    frame::rebase_frame_accesses(ir);
     simplify::simplify(ir);
     copies::copy_propagate_guarded(ir);
     dce::dce(ir);

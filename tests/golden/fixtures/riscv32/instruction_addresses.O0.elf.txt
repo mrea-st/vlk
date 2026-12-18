@@ -34,10 +34,7 @@ unsigned int address_add(unsigned int value) {
 -- decompile
 /* vlk pseudo-C: address_store @ 0x1120a */
 unsigned int address_store(unsigned int *pointer, unsigned int value) {
-    uint32_t local_0; /* [sp-c] */
-
-    local_0 = (uintptr_t)pointer;
-    *(uint32_t *)(local_0) = value + 3;
+    *(uint32_t *)((uint32_t)(uintptr_t)pointer) = value + 3;
     return *(uint32_t *)((uint32_t)(uintptr_t)pointer);
 }
 

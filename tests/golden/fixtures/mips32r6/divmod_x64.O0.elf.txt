@@ -77,14 +77,14 @@ unsigned long long h3(unsigned long long x) {
 /* vlk pseudo-C: h10 @ 0x20278 */
 unsigned long long h10(unsigned long long x) {
     uint32_t v1 = x >> 32;
-    uint32_t v4 = (x & 0xffffffff) >> 1 | v1 << 31;
-    uint32_t v5 = v1 >> 1;
-    uint32_t v13 = v4 + v5;
-    uint32_t v14 = v13 + (v13 < v4);
-    uint32_t v8 = (uint64_t)v14 * 0xcccccccd >> 32;
-    uint32_t v9 = v14 - ((v8 & 0xfffffffc) + (v8 >> 2));
-    uint32_t v15 = v4 - v9;
-    return v15 * 0xcccccccd | (((uint64_t)v15 * 0xcccccccd >> 32) + v15 * 0xcccccccc + (v5 - (v4 < v9)) * 0xcccccccd) << 32;
+    uint32_t v3 = (x & 0xffffffff) >> 1 | v1 << 31;
+    uint32_t v4 = v1 >> 1;
+    uint32_t v12 = v3 + v4;
+    uint32_t v13 = v12 + (v12 < v3);
+    uint32_t v7 = (uint64_t)v13 * 0xcccccccd >> 32;
+    uint32_t v8 = v13 - ((v7 & 0xfffffffc) + (v7 >> 2));
+    uint32_t v14 = v3 - v8;
+    return v14 * 0xcccccccd | (((uint64_t)v14 * 0xcccccccd >> 32) + v14 * 0xcccccccc + (v4 - (v3 < v8)) * 0xcccccccd) << 32;
 }
 
 == 0x20310 u64

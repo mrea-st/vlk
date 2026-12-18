@@ -83,24 +83,20 @@ int min3(int a, int b, int c) {
     } else {
         v1 = a;
     }
-    int32_t v7 = v1;
     if (v1 >= c) {
-        int32_t v8 = c;
-        return v8;
+        return c;
     }
-    int32_t v9 = v7;
-    return v9;
+    return v1;
 }
 
 == 0x20560 labs_value
 -- decompile
 /* vlk pseudo-C: labs_value @ 0x20560 */
 long labs_value(long x) {
-    int64_t result = x;
-    if (x < 0) {
-        result = -(uint64_t)result;
+    if (x >= 0) {
+        return x;
     }
-    return result;
+    return -(uint64_t)x;
 }
 
 == 0x205d0 mul_high

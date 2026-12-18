@@ -19,8 +19,8 @@ int tail_one(int x) {
 -- decompile
 /* vlk pseudo-C: tail_two @ 0x10010260 */
 int tail_two(int x) {
-    int32_t v4 = tail_one((int32_t)((uint32_t)x + 2));
-    return v4;
+    int32_t v1 = tail_one((int32_t)((uint32_t)x + 2));
+    return v1;
 }
 
 == 0x100102c0 tail_three
