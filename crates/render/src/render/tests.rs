@@ -3578,4 +3578,11 @@ fn va_start_and_va_arg_print_as_the_macros_on_the_named_list() {
         signed: false,
     }));
     assert!(text.contains("va_arg(varargs, double)"), "{text}");
+    let text = rendered(&variadic_ir(Arg {
+        layout: Layout::SysV,
+        float: false,
+        width: 4,
+        signed: false,
+    }));
+    assert!(text.contains("va_arg(varargs, unsigned int)"), "{text}");
 }

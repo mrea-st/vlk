@@ -11,6 +11,7 @@
 0x100103e4 68 call_sum9 symtab,unwind
 0x10010428 200 sum_varargs symtab,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 uint64_t is_even();
@@ -18,7 +19,6 @@ uint64_t is_odd();
 uint64_t square();
 uint64_t sum9();
 uint64_t twice();
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void square();
 void twice();
 /* end vlk prelude */
@@ -152,38 +152,18 @@ int32_t call_sum9(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x10010428 */
 int32_t sum_varargs(int32_t a0, ...) {
-    uint64_t sp = vlk_entry_stack_pointer();
-    uintptr_t v4;
-    int32_t v12;
-    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x74]; union { uint16_t as_u16; uint8_t as_u8; } f_74; uint8_t gap_76[0x2]; uint32_t f_78; uint32_t f_7c; } local_0; /* [sp-80] */
+    va_list varargs;
+    va_start(varargs, a0);
 
-    local_0.f_7c = (uintptr_t)(local_0.gap_0 + 0x10);
-    local_0.f_78 = sp + 8;
-    local_0.f_74.as_u16 = 0x100;
     if (a0 <= 0) {
-        return 0;
+        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
     }
-    uint32_t v2 = local_0.f_74.as_u8;
-    int32_t v3 = local_0.f_7c;
-    v4 = local_0.f_78;
     uint32_t v5 = a0;
     int32_t v6 = 0;
     do {
-        uint32_t v7 = v2 & 0xff;
-        if (v7 > 7) {
-            v12 = v4 + 4;
-            v2 = 8;
-            local_0.f_78 = v12;
-        } else {
-            v12 = v4;
-            v4 = (uint64_t)(uint32_t)v3 + (v2 << 2 & 0xfc);
-            ++v2;
-        }
-        local_0.f_74.as_u8 = v2;
-        uint32_t v8 = *(uint32_t *)((uint32_t)v4);
-        v4 = (uint32_t)v12;
+        uint32_t v8 = va_arg(varargs, int);
         v6 = v8 + v6;
         --v5;
     } while (v5 != 0);
-    return v6;
+    { uint64_t variadic_result = v6; va_end(varargs); return variadic_result; }
 }

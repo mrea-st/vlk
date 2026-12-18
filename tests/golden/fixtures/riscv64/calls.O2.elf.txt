@@ -11,6 +11,7 @@
 0x11306 32 call_sum9 symtab,dwarf,unwind
 0x11326 62 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 uint64_t is_even();
@@ -124,20 +125,17 @@ long call_sum9(long x) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x11326 */
 int sum_varargs(int count, ...) {
-    int32_t *local_0; /* [sp-48] */
-    _Alignas(16) uint8_t local_1[0x38]; /* [sp-38] */
+    va_list varargs;
+    va_start(varargs, count);
 
-    local_0 = (int32_t *)(local_1);
     int32_t result = 0;
     if (0 < count) {
-        int32_t *v3 = local_0;
         uint64_t v9 = 0;
         do {
-            local_0 = v3 + (v9 * 0x2 + 0x2);
-            uint32_t v8 = v3[v9 * 2];
+            uint32_t v8 = va_arg(varargs, int);
             ++v9;
             result += v8;
         } while (v9 != count);
     }
-    return result;
+    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }

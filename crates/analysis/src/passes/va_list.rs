@@ -244,6 +244,11 @@ fn add(lhs: Expr, rhs: Expr) -> Expr {
 
 #[derive(Clone, Default)]
 struct State {
+    /// Registers a loop counts with, whose values stay symbolic: sums that
+    /// read them, or the list, are kept in a canonical form modulo
+    /// 2^`bits`, so that the steps of a pass cancel.
+    symbols: FxHashSet<u16>,
+    bits: u32,
     regs: BTreeMap<u16, Expr>,
     memory: BTreeMap<(i64, u8), Expr>,
     writes: FxHashSet<(i64, u8)>,
@@ -305,6 +310,90 @@ impl State {
         Some(())
     }
 
+    /// Whether `stmt` sets a register from registers that hold nothing the
+    /// list's statements computed, without reading memory or the stack
+    /// pointer.
+    fn independent(&self, stmt: &Stmt, list: &List, opaque: &FxHashSet<u16>) -> bool {
+        let Stmt::Assign { dest, value, .. } = stmt else {
+            return false;
+        };
+        let reads = vlk_ir::ir::visit::statement_reads(stmt);
+        !reads.is_empty()
+            && !vlk_ir::ir::visit::reads_memory(value)
+            && !self.regs.contains_key(&dest.index)
+            && reads.iter().all(|index| {
+                *index != list.sp && (opaque.contains(index) || !self.regs.contains_key(index))
+            })
+    }
+
+    /// Follows the rest of the block the access stops in, which must go
+    /// back to the loop's header with each mirrored register holding its
+    /// field again.
+    fn next_pass(
+        &mut self,
+        ir: &FunctionIr,
+        list: &List,
+        seed: &Seed,
+        stop: (usize, usize),
+        positions: &mut FxHashSet<(usize, usize)>,
+        kept: &mut FxHashSet<(usize, usize)>,
+    ) -> Option<()> {
+        let (block, stop) = stop;
+        let mut opaque = FxHashSet::default();
+        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate().skip(stop + 1) {
+            match stmt {
+                Stmt::Br { .. } | Stmt::Brif { .. } => {}
+                Stmt::Assign { dest, value, .. }
+                    if matches!(dest.width, 32 | 64)
+                        && self.regs.contains_key(&dest.index)
+                        && !vlk_ir::ir::visit::reads_memory(value) =>
+                {
+                    if vlk_ir::ir::visit::statement_reads(stmt)
+                        .iter()
+                        .any(|index| opaque.contains(index))
+                    {
+                        return None;
+                    }
+                    let value = self.eval(value, list, None)?;
+                    let value = if dest.width == 32 {
+                        list.low_word(value)
+                    } else {
+                        value
+                    };
+                    self.regs.insert(dest.index, value);
+                    self.registers.insert(dest.index);
+                    positions.insert((block, position));
+                }
+                _ if self.independent(stmt, list, &opaque) => {
+                    vlk_ir::ir::visit::for_each_write(stmt, |index| {
+                        opaque.insert(index);
+                    });
+                    kept.insert((block, position));
+                }
+                _ => return None,
+            }
+        }
+        if !vlk_ir::ir::cfg::all_successors(ir)[block].contains(&seed.header) {
+            return None;
+        }
+        for (register, load) in &seed.mirrors {
+            let Expr::Load { width, .. } = load else {
+                return None;
+            };
+            let mask = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
+            let held = self.regs.get(register)?.clone();
+            let again = self.eval(load, list, None)?;
+            let same = match (&held, &again) {
+                (Expr::Const(held), Expr::Const(again)) => held & mask == again & mask,
+                _ => held == again,
+            };
+            if !same {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     fn eval(&mut self, expr: &Expr, list: &List, expected: Option<&Expr>) -> Option<Expr> {
         match expr {
             Expr::Const(_) => Some(expr.clone()),
@@ -343,7 +432,13 @@ impl State {
                 } else {
                     Expr::bin(*op, lhs, rhs)
                 };
-                Some(value)
+                Some(
+                    if self.bits != 0 && reads_any(&value, &self.symbols, STACK) {
+                        canonical(&value, self.bits)
+                    } else {
+                        value
+                    },
+                )
             }
             Expr::Select {
                 cond,
@@ -1090,10 +1185,25 @@ struct Access {
     replacement: Stmt,
     writes: FxHashSet<(i64, u8)>,
     registers: FxHashSet<u16>,
+    /// Statements on the way that stay.
+    kept: FxHashSet<(usize, usize)>,
+    /// The definitions outside the expansion that only it reads.
+    dropped: Vec<(usize, usize)>,
 }
 
-fn trace(ir: &FunctionIr, list: &List, start: (usize, usize), offset: i64) -> Option<Access> {
+fn trace(
+    ir: &FunctionIr,
+    list: &List,
+    start: (usize, usize),
+    offset: i64,
+    seed: Option<&Seed>,
+) -> Option<Access> {
     let mut state = State::new(ir);
+    if let Some(seed) = seed {
+        state.regs.extend(seed.values.iter().cloned());
+        state.symbols = seed.symbols.clone();
+        state.bits = seed.bits;
+    }
     let descriptor = list.layout.descriptor();
     state
         .memory
@@ -1111,6 +1221,13 @@ fn trace(ir: &FunctionIr, list: &List, start: (usize, usize), offset: i64) -> Op
             .memory
             .insert((top_field, descriptor.pointer), Expr::reg(TOP, 64));
     }
+    for (register, load) in seed.iter().flat_map(|seed| &seed.mirrors) {
+        let value = state.eval(load, list, None)?;
+        if vlk_ir::ir::visit::reads_memory(&value) {
+            return None;
+        }
+        state.regs.insert(*register, value);
+    }
     let (overflow, past_overflow) = list.overflow();
     let expected = if in_register {
         list.saved(offset)
@@ -1118,6 +1235,10 @@ fn trace(ir: &FunctionIr, list: &List, start: (usize, usize), offset: i64) -> Op
         overflow
     };
     let mut positions = FxHashSet::default();
+    // Statements on the way that neither read nor write what the list's
+    // statements compute stay as they are.
+    let mut kept = FxHashSet::default();
+    let mut opaque = FxHashSet::default();
     let (mut block, mut skip) = start;
     for _ in 0..32 {
         let mut next = block.checked_add(1);
@@ -1125,6 +1246,19 @@ fn trace(ir: &FunctionIr, list: &List, start: (usize, usize), offset: i64) -> Op
             return None;
         };
         for (position, stmt) in contents.stmts.iter().enumerate().skip(skip) {
+            if state.argument.is_none() && state.independent(stmt, list, &opaque) {
+                vlk_ir::ir::visit::for_each_write(stmt, |index| {
+                    opaque.insert(index);
+                });
+                kept.insert((block, position));
+                continue;
+            }
+            if vlk_ir::ir::visit::statement_reads(stmt)
+                .iter()
+                .any(|index| opaque.contains(index))
+            {
+                return None;
+            }
             let mut replacement = stmt.clone();
             let mut failed = false;
             for operand in replacement.operands_mut() {
@@ -1158,12 +1292,26 @@ fn trace(ir: &FunctionIr, list: &List, start: (usize, usize), offset: i64) -> Op
                 if state.read(list.stack(), descriptor.pointer) != Some(stack) {
                     return None;
                 }
+                if let Some(seed) = seed.filter(|seed| !seed.mirrors.is_empty()) {
+                    state.next_pass(
+                        ir,
+                        list,
+                        seed,
+                        (block, position),
+                        &mut positions,
+                        &mut kept,
+                    )?;
+                }
                 return Some(Access {
                     positions,
+                    kept,
                     stop: (block, position),
                     replacement,
                     writes: state.writes,
                     registers: state.registers,
+                    dropped: seed
+                        .map(|seed| seed.definitions.clone())
+                        .unwrap_or_default(),
                 });
             }
             if !positions.insert((block, position)) {
@@ -1194,6 +1342,12 @@ fn trace(ir: &FunctionIr, list: &List, start: (usize, usize), offset: i64) -> Op
                     {
                         return None;
                     }
+                    let value = match value {
+                        Expr::Const(value) => {
+                            Expr::Const(value & vlk_ir::ir::semantics::mask(u32::from(width) * 8))
+                        }
+                        value => value,
+                    };
                     if state.store(offset, width, value).is_none() {
                         return None;
                     }
@@ -1287,7 +1441,7 @@ impl Access {
             .collect();
         for (b, block) in ir.blocks.iter().enumerate() {
             for (p, stmt) in block.stmts.iter().enumerate() {
-                if self.positions.contains(&(b, p)) {
+                if self.positions.contains(&(b, p)) || self.dropped.contains(&(b, p)) {
                     continue;
                 }
                 let stmt = if (b, p) == self.stop {
@@ -1354,6 +1508,339 @@ fn entered_from_outside(
     false
 }
 
+/// What registers hold on entry to each pass of a loop that walks the list.
+struct Seed {
+    /// Registers with their values in terms of the list pointer and the
+    /// registers of `symbols`.
+    values: Vec<(u16, Expr)>,
+    /// Registers that hold what they were loaded with from the list, which
+    /// each pass must leave them holding again.
+    mirrors: Vec<(u16, Expr)>,
+    symbols: FxHashSet<u16>,
+    bits: u32,
+    /// Where the registers are set before the loop.
+    definitions: Vec<(usize, usize)>,
+    header: usize,
+}
+
+fn reads_any(expr: &Expr, registers: &FxHashSet<u16>, also: u16) -> bool {
+    match expr {
+        Expr::Reg { index, .. } => *index == also || registers.contains(index),
+        _ => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| reads_any(child, registers, also)),
+    }
+}
+
+/// `expr` modulo 2^bits as a sum of its terms, the list pointer first and
+/// the constant last.
+fn canonical(expr: &Expr, bits: u32) -> Expr {
+    let form = crate::passes::induction::affine(expr, bits);
+    let mut terms = form.terms;
+    terms.sort_by_key(|(atom, _)| !matches!(atom, Expr::Reg { index, .. } if *index == STACK));
+    let mut sum: Option<Expr> = None;
+    for (atom, coefficient) in terms {
+        let atom = match atom {
+            Expr::Reg { index: STACK, .. } => Expr::reg(STACK, 64),
+            atom => atom,
+        };
+        let term = if coefficient == 1 {
+            atom
+        } else {
+            Expr::bin(BinOp::Mul, atom, Expr::Const(coefficient))
+        };
+        sum = Some(match sum {
+            None => term,
+            Some(sum) => Expr::bin(BinOp::Add, sum, term),
+        });
+    }
+    match (sum, form.constant) {
+        (None, constant) => Expr::Const(constant),
+        (Some(sum), 0) => sum,
+        (Some(sum), constant) => Expr::bin(BinOp::Add, sum, Expr::Const(constant)),
+    }
+}
+
+/// The seed for a loop headed by `header` that stores the list pointer
+/// back on every pass: the store, in the header, writes a sum of registers
+/// that each pass steps by constants, so on entry to each pass the list
+/// holds that sum less one pass's steps. The registers of the sum are set
+/// in the block that enters the loop, and there that sum is the pointer
+/// read from the list.
+fn loop_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
+    use crate::passes::induction::{Affine, affine};
+    let Layout::Pointer { word, .. } = list.layout else {
+        return None;
+    };
+    let bits = u32::from(word) * 8;
+    let field = list.stack();
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let (body, latches, entries) = loop_blocks(&cfg, header);
+    let ([latch], [entry]) = (latches.as_slice(), entries.as_slice()) else {
+        return None;
+    };
+    let dominates = |a: usize, b: usize| cfg.dominators().dominates(a, b);
+    let touches_field = |stmt: &Stmt| match stmt {
+        Stmt::Store { addr, width, .. } => slot(addr, list.sp).is_none_or(|offset| {
+            offset < field + i64::from(word) && offset + i64::from(*width) > field
+        }),
+        Stmt::Call { .. } | Stmt::Machine { .. } | Stmt::Unsupported { .. } => true,
+        _ => false,
+    };
+    let stores: Vec<(usize, usize)> = body
+        .iter()
+        .flat_map(|block| {
+            ir.blocks[*block]
+                .stmts
+                .iter()
+                .enumerate()
+                .filter(|(_, stmt)| touches_field(stmt))
+                .map(move |(position, _)| (*block, position))
+        })
+        .collect();
+    let [(store_block, store_at)] = stores.as_slice() else {
+        return None;
+    };
+    let Stmt::Store {
+        addr, value, width, ..
+    } = &ir.blocks[*store_block].stmts[*store_at]
+    else {
+        return None;
+    };
+    if *store_block != header
+        || *width != word
+        || slot(addr, list.sp) != Some(field)
+        || vlk_ir::ir::visit::reads_memory(value)
+    {
+        return None;
+    }
+    let writes = |register: u16, inside: bool| -> Vec<(usize, usize)> {
+        let mut found = Vec::new();
+        for (block, contents) in ir.blocks.iter().enumerate() {
+            if body.contains(&block) != inside {
+                continue;
+            }
+            for (position, stmt) in contents.stmts.iter().enumerate() {
+                vlk_ir::ir::visit::for_each_write(stmt, |written| {
+                    if written == register {
+                        found.push((block, position));
+                    }
+                });
+            }
+        }
+        found
+    };
+    let stored = affine(value, bits);
+    // The sum less one pass's steps.
+    let mut previous = stored.constant;
+    for (atom, coefficient) in &stored.terms {
+        let Expr::Reg { index, .. } = atom else {
+            return None;
+        };
+        match writes(*index, true).as_slice() {
+            [] => {}
+            [(block, position)] => {
+                let Stmt::Assign { dest, value, .. } = &ir.blocks[*block].stmts[*position] else {
+                    return None;
+                };
+                let step = affine(value, bits);
+                if u32::from(dest.width) < bits
+                    || !matches!(step.terms.as_slice(), [(Expr::Reg { index: stepped, .. }, 1)] if stepped == index)
+                    || !dominates(*block, *latch)
+                    || (*block == header && *position < *store_at)
+                {
+                    return None;
+                }
+                previous = previous.wrapping_sub(coefficient.wrapping_mul(step.constant));
+            }
+            _ => return None,
+        }
+    }
+    // On entry, each register of the sum holds what the entering block
+    // set from the pointer it read from the list.
+    let read = Expr::Load {
+        addr: Box::new(address(list.sp, field)),
+        width: word,
+        signed: false,
+    };
+    let mut entered = Affine {
+        terms: Vec::new(),
+        constant: previous,
+    };
+    let mut solved = None;
+    let mut symbols = FxHashSet::default();
+    for (atom, coefficient) in &stored.terms {
+        let Expr::Reg { index, .. } = atom else {
+            return None;
+        };
+        let set_at = writes(*index, false);
+        let [(block, position)] = set_at.as_slice() else {
+            return None;
+        };
+        let Stmt::Assign { dest, value, .. } = &ir.blocks[*block].stmts[*position] else {
+            return None;
+        };
+        if *block != *entry
+            || u32::from(dest.width) < bits
+            || ir.blocks[*block].stmts[position + 1..]
+                .iter()
+                .any(&touches_field)
+        {
+            return None;
+        }
+        let mut set = affine(value, bits);
+        for (atom, _) in &mut set.terms {
+            if let Expr::Load { addr, width, .. } = atom
+                && *width == word
+                && slot(addr, list.sp) == Some(field)
+            {
+                *atom = read.clone();
+            }
+        }
+        if set.terms.iter().any(|(atom, _)| *atom != read) {
+            return None;
+        }
+        if set.terms.is_empty() {
+            symbols.insert(*index);
+        } else if *coefficient == 1 && solved.is_none() {
+            solved = Some((*index, (*block, *position)));
+        } else {
+            return None;
+        }
+        for (atom, part) in set.terms {
+            entered.terms.push((atom, part.wrapping_mul(*coefficient)));
+        }
+        entered.constant = entered
+            .constant
+            .wrapping_add(set.constant.wrapping_mul(*coefficient));
+    }
+    let read_once: u64 = entered
+        .terms
+        .iter()
+        .map(|(_, part)| *part)
+        .fold(0, u64::wrapping_add);
+    let mask = vlk_ir::ir::semantics::mask(bits);
+    if read_once & mask != 1 || entered.constant & mask != 0 {
+        return None;
+    }
+    let (register, definition) = solved?;
+    // The register is the list pointer less the rest of the sum.
+    let mut value = Expr::reg(STACK, 64);
+    for (atom, coefficient) in &stored.terms {
+        if matches!(atom, Expr::Reg { index, .. } if *index == register) {
+            continue;
+        }
+        value = Expr::bin(
+            BinOp::Sub,
+            value,
+            Expr::bin(BinOp::Mul, atom.clone(), Expr::Const(*coefficient)),
+        );
+    }
+    value = Expr::bin(BinOp::Sub, value, Expr::Const(previous));
+    Some(Seed {
+        values: vec![(register, canonical(&value, bits))],
+        mirrors: Vec::new(),
+        symbols,
+        bits,
+        definitions: vec![definition],
+        header,
+    })
+}
+
+/// The blocks of the loop headed by `header`, the blocks of it that branch
+/// back to the header, and the blocks outside it that enter it.
+fn loop_blocks(
+    cfg: &vlk_ir::ir::cfg::Cfg,
+    header: usize,
+) -> (FxHashSet<usize>, Vec<usize>, Vec<usize>) {
+    let (successors, predecessors) = (&cfg.successors, &cfg.predecessors);
+    let reach = |edges: &[Vec<usize>]| {
+        let mut seen = FxHashSet::default();
+        let mut pending = edges[header].clone();
+        while let Some(block) = pending.pop() {
+            if seen.insert(block) {
+                pending.extend(edges[block].iter().copied());
+            }
+        }
+        seen
+    };
+    let forward = reach(successors);
+    let body: FxHashSet<usize> = reach(predecessors)
+        .into_iter()
+        .filter(|block| forward.contains(block))
+        .collect();
+    let (latches, entries) = predecessors[header]
+        .iter()
+        .copied()
+        .partition(|block| body.contains(block));
+    (body, latches, entries)
+}
+
+/// The seed for a loop headed by `header` that keeps fields of the list in
+/// registers: each is loaded from its field in the one block that enters
+/// the loop, after which nothing there changes the list.
+fn mirror_seed(ir: &FunctionIr, list: &List, header: usize) -> Option<Seed> {
+    let cfg = vlk_ir::ir::cfg::Cfg::of(ir);
+    let (body, _, entries) = loop_blocks(&cfg, header);
+    let [entry] = entries.as_slice() else {
+        return None;
+    };
+    let fields = list.fields();
+    let touches_list = |stmt: &Stmt| match stmt {
+        Stmt::Store { addr, width, .. } => slot(addr, list.sp).is_none_or(|offset| {
+            fields.iter().any(|(field, size)| {
+                offset < field + i64::from(*size) && offset + i64::from(*width) > *field
+            })
+        }),
+        Stmt::Call { .. } | Stmt::Machine { .. } | Stmt::Unsupported { .. } => true,
+        _ => false,
+    };
+    let stmts = &ir.blocks[*entry].stmts;
+    let mut mirrors = Vec::new();
+    let mut definitions = Vec::new();
+    for (position, stmt) in stmts.iter().enumerate() {
+        let Stmt::Assign {
+            dest,
+            value: load @ Expr::Load { addr, width, .. },
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        let rewritten = |stmt: &Stmt| {
+            let mut written = false;
+            vlk_ir::ir::visit::for_each_write(stmt, |index| written |= index == dest.index);
+            written
+        };
+        if !matches!(dest.width, 32 | 64)
+            || !fields
+                .iter()
+                .any(|(field, size)| slot(addr, list.sp) == Some(*field) && width <= size)
+            || stmts[position + 1..]
+                .iter()
+                .any(|stmt| touches_list(stmt) || rewritten(stmt))
+            || !body.iter().any(|block| {
+                ir.blocks[*block]
+                    .stmts
+                    .iter()
+                    .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&dest.index))
+            })
+        {
+            continue;
+        }
+        mirrors.push((dest.index, load.clone()));
+        definitions.push((*entry, position));
+    }
+    (!mirrors.is_empty()).then(|| Seed {
+        values: Vec::new(),
+        mirrors,
+        symbols: FxHashSet::default(),
+        bits: 0,
+        definitions,
+        header,
+    })
+}
+
 fn recover_access(
     ir: &mut FunctionIr,
     list: &List,
@@ -1362,14 +1849,34 @@ fn recover_access(
 ) -> bool {
     match list.layout {
         Layout::Apple => recover_apple(ir, list, start),
-        // A pointer list is read without branches, from anywhere in a block.
-        Layout::Pointer { .. } => (0..ir.blocks[start].stmts.len())
-            .rev()
-            .any(|position| recover_access_from(ir, list, (start, position), fresh)),
+        // A pointer list is read without branches, from anywhere in a block,
+        // or from the start of a loop that keeps the list in a register.
+        Layout::Pointer { .. } => {
+            (0..ir.blocks[start].stmts.len())
+                .rev()
+                .any(|position| recover_access_from(ir, list, (start, position), fresh, None))
+                || loop_seed(ir, list, start).is_some_and(|seed| {
+                    recover_access_from(ir, list, (start, 0), fresh, Some(&seed))
+                })
+                || recover_mirrored(ir, list, start, fresh)
+        }
         Layout::SysV | Layout::Aapcs64 | Layout::PowerPc => {
-            recover_access_from(ir, list, (start, 0), fresh)
+            recover_access_from(ir, list, (start, 0), fresh, None)
+                || recover_mirrored(ir, list, start, fresh)
         }
     }
+}
+
+/// Recovers an access at the start of a loop that keeps fields of the list
+/// in registers.
+fn recover_mirrored(
+    ir: &mut FunctionIr,
+    list: &List,
+    start: usize,
+    fresh: &mut FxHashSet<u16>,
+) -> bool {
+    mirror_seed(ir, list, start)
+        .is_some_and(|seed| recover_access_from(ir, list, (start, 0), fresh, Some(&seed)))
 }
 
 fn recover_access_from(
@@ -1377,11 +1884,12 @@ fn recover_access_from(
     list: &List,
     from: (usize, usize),
     fresh: &mut FxHashSet<u16>,
+    seed: Option<&Seed>,
 ) -> bool {
     let start = from.0;
     let mut accesses = Vec::new();
     for offset in list.states() {
-        let Some(access) = trace(ir, list, from, offset) else {
+        let Some(access) = trace(ir, list, from, offset, seed) else {
             return false;
         };
         accesses.push(access);
@@ -1422,12 +1930,57 @@ fn recover_access_from(
     if !within {
         add_empty_paths(ir, start, stop, &mut positions);
     }
+    let kept: FxHashSet<_> = accesses
+        .iter()
+        .flat_map(|access| access.kept.iter().copied())
+        .collect();
+    if kept.iter().any(|position| positions.contains(position)) {
+        return false;
+    }
+    let dropped = seed
+        .map(|seed| seed.definitions.clone())
+        .unwrap_or_default();
+    // The seeded registers go with the expansion, which alone sets and reads
+    // them.
+    if let Some(seed) = seed {
+        let seeded: FxHashSet<u16> = seed
+            .values
+            .iter()
+            .chain(&seed.mirrors)
+            .map(|(register, _)| *register)
+            .collect();
+        let elsewhere = ir.blocks.iter().enumerate().any(|(b, block)| {
+            block.stmts.iter().enumerate().any(|(p, stmt)| {
+                if positions.contains(&(b, p)) {
+                    return false;
+                }
+                let mut written = false;
+                vlk_ir::ir::visit::for_each_write(stmt, |index| {
+                    written |= seeded.contains(&index);
+                });
+                (written && !dropped.contains(&(b, p)))
+                    || ((b, p) != stop
+                        && vlk_ir::ir::visit::statement_reads(stmt)
+                            .iter()
+                            .any(|index| seeded.contains(index)))
+            })
+        });
+        if elsewhere
+            || vlk_ir::ir::visit::statement_reads(&replacement)
+                .iter()
+                .any(|index| seeded.contains(index))
+        {
+            return false;
+        }
+    }
     let expansion = Access {
         positions,
+        kept,
         stop,
         replacement,
         writes,
         registers,
+        dropped,
     };
     if expansion.used_outside(ir, list) {
         return false;
@@ -1458,6 +2011,9 @@ fn recover_access_from(
     let Some((width, signed)) = argument_read(&replacement) else {
         return false;
     };
+    // Where only the bits it was read with are used, the argument is read
+    // as the signed type it most likely has.
+    let signed = signed || (width < 8 && only_low_bits(&replacement, width));
     let Some(dest) = fresh_register(fresh) else {
         return false;
     };
@@ -1481,6 +2037,10 @@ fn recover_access_from(
     }
     let target = ir.blocks[stop.0].start;
     ir.blocks[stop.0].stmts[stop.1] = replacement;
+    let mut positions = positions;
+    if let Some(seed) = seed {
+        positions.extend(seed.definitions.iter().copied());
+    }
     let before_stop = positions
         .iter()
         .filter(|(block, position)| *block == stop.0 && *position < stop.1)
@@ -1510,6 +2070,51 @@ fn recover_access_from(
 }
 
 /// The width and the sign of the argument `stmt` reads.
+/// Whether `stmt` uses no more of the argument than its low `width` bytes.
+fn only_low_bits(stmt: &Stmt, width: u8) -> bool {
+    fn reads_argument(expr: &Expr) -> bool {
+        matches!(expr, Expr::Reg { index, .. } if *index == ARGUMENT)
+            || vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .any(reads_argument)
+    }
+    // Whether the low bits of `expr` depend on the argument only through
+    // its low bits.
+    fn low(expr: &Expr) -> bool {
+        match expr {
+            _ if !reads_argument(expr) => true,
+            Expr::Load { addr, .. } => **addr == Expr::reg(ARGUMENT, 64),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor,
+                lhs,
+                rhs,
+            } => low(lhs) && low(rhs),
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } => low(lhs) && !reads_argument(rhs),
+            _ => false,
+        }
+    }
+    let bits = u32::from(width) * 8;
+    let mask = vlk_ir::ir::semantics::mask(bits);
+    match stmt {
+        Stmt::Assign { dest, value, .. } => {
+            low(value)
+                && (u32::from(dest.width) <= bits
+                    || matches!(value, Expr::Bin { op: BinOp::And, rhs, .. }
+                        if matches!(**rhs, Expr::Const(kept) if kept & !mask == 0)))
+        }
+        Stmt::Store {
+            value,
+            width: stored,
+            ..
+        } => *stored <= width && low(value),
+        _ => false,
+    }
+}
+
 fn argument_read(stmt: &Stmt) -> Option<(u8, bool)> {
     fn find(expr: &Expr) -> Option<(u8, bool)> {
         if let Expr::Load {

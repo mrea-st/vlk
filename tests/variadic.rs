@@ -319,8 +319,11 @@ unsigned long long widened_values(int count, ...) {
                 .unwrap()
                 .addr;
             let code = binary.decompile(widened, None, None).unwrap();
-            assert!(!code.contains("va_arg("), "{name}: {code}");
-            assert!(!code.contains("va_start("), "{name}: {code}");
+            assert!(
+                code.contains("va_arg(varargs, unsigned int)"),
+                "{name}: {code}"
+            );
+            widened_values_recompile(&dir, name, &code);
         }
         let address = binary
             .find("aligned_values")
@@ -331,6 +334,58 @@ unsigned long long widened_values(int count, ...) {
         assert!(!code.contains("va_arg("), "{name}: {code}");
         assert!(!code.contains("va_start("), "{name}: {code}");
     }
+}
+
+/// Compiles the printed `widened_values` for the host and compares its sums
+/// with the source's, for arguments with the high bit set.
+fn widened_values_recompile(dir: &Path, name: &str, code: &str) {
+    let driver = format!(
+        r#"
+#include <stdint.h>
+#include <stdbool.h>
+{code}
+unsigned long long expected(int count, ...) {{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, count);
+    unsigned long long total = 0;
+    for (int i = 0; i < count; ++i) total += __builtin_va_arg(ap, unsigned int);
+    __builtin_va_end(ap);
+    return total;
+}}
+int main(void) {{
+    for (int count = 0; count <= 10; ++count) {{
+        unsigned long long a = widened_values(count, 0x80000000u, 0xffffffffu, 1u, 0x80000001u,
+            0xfffffffeu, 2u, 0xc0000000u, 3u, 0xffffffffu, 0x80000000u);
+        unsigned long long b = expected(count, 0x80000000u, 0xffffffffu, 1u, 0x80000001u,
+            0xfffffffeu, 2u, 0xc0000000u, 3u, 0xffffffffu, 0x80000000u);
+        if (a != b) return 1;
+    }}
+    return 0;
+}}
+"#
+    );
+    let driver_path = dir.join(format!("{name}-widened-driver.c"));
+    fs::write(&driver_path, driver).expect("the generated test files must be writable");
+    let executable = dir.join(format!("{name}-widened"));
+    let output = Command::new("clang")
+        .args(["-O0", "-fwrapv", "-fno-strict-aliasing"])
+        .arg(&driver_path)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("the test compiler must be executable");
+    assert!(
+        output.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        Command::new(&executable)
+            .status()
+            .expect("the compiled test program must be executable")
+            .success(),
+        "{name}: {code}"
+    );
 }
 
 #[test]

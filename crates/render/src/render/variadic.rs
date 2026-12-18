@@ -83,10 +83,11 @@ pub(super) fn plan(ir: &FunctionIr, symbols: &Symbols) -> Option<Plan> {
 /// or a signed integer of its width, as the default argument promotions
 /// leave an integer argument.
 fn value(arg: Arg, ctx: &Ctx<'_>) -> String {
-    let ty = match (arg.float, arg.width) {
-        (true, _) => "double",
-        (false, 8) => "long long",
-        (false, _) => "int",
+    let ty = match (arg.float, arg.width, arg.signed) {
+        (true, ..) => "double",
+        (false, 8, _) => "long long",
+        (false, _, true) => "int",
+        (false, _, false) => "unsigned int",
     };
     let name = ctx.variadic.map_or("varargs", |plan| plan.name.as_str());
     format!("va_arg({name}, {ty})")

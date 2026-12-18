@@ -395,6 +395,135 @@ fn decided_selects_take_their_chosen_value() {
     assert_eq!(state.eval(&open, &list, None), None);
 }
 
+/// A 32-bit list walked by an optimized loop: the entering block reads
+/// the pointer and adds four, and each pass stores the pointer plus four
+/// times the count back.
+fn walked(entry: Expr, second_store: bool) -> FunctionIr {
+    use vlk_ir::ir::{Block, Cond, RegRef};
+    let sp = 29;
+    let start = vlk_ir::ir::VARIABLE_BASE + 1;
+    let counter = start + 1;
+    let field = address(sp, -4);
+    let assign = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: 32 },
+        value,
+        at: None,
+    };
+    let stored = Expr::bin(
+        BinOp::Add,
+        Expr::reg(start, 32),
+        Expr::bin(BinOp::Shl, Expr::reg(counter, 32), Expr::Const(2)),
+    );
+    let mut body = vec![Stmt::Store {
+        at: None,
+        addr: field.clone(),
+        value: stored,
+        width: 4,
+    }];
+    if second_store {
+        body.push(Stmt::Store {
+            at: None,
+            addr: field,
+            value: Expr::Const(0),
+            width: 4,
+        });
+    }
+    body.push(assign(
+        counter,
+        Expr::bin(BinOp::Add, Expr::reg(counter, 32), Expr::Const(1)),
+    ));
+    body.push(Stmt::Brif {
+        at: None,
+        cond: Cond::Ne,
+        lhs: Expr::reg(counter, 32),
+        rhs: Expr::reg(4, 32),
+        target: 1,
+    });
+    let mut ir = FunctionIr::single_block(
+        Isa::Mips32,
+        vec![assign(start, entry), assign(counter, Expr::Const(0))],
+    );
+    ir.blocks.push(Block {
+        start: 1,
+        stmts: body,
+    });
+    ir.blocks.push(Block {
+        start: 2,
+        stmts: vec![Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        }],
+    });
+    ir
+}
+
+#[test]
+fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
+    let list = List {
+        floating: false,
+        layout: Layout::Pointer { area: 0, word: 4 },
+        base: -4,
+        sp: 29,
+        named: 1,
+    };
+    let read = Expr::Load {
+        addr: Box::new(address(29, -4)),
+        width: 4,
+        signed: false,
+    };
+    let entry = Expr::bin(BinOp::Add, read.clone(), Expr::Const(4));
+    let seed = loop_seed(&walked(entry.clone(), false), &list, 1).expect("a seed");
+    let start = vlk_ir::ir::VARIABLE_BASE + 1;
+    assert_eq!(seed.definitions, vec![(0, 0)]);
+    assert_eq!(seed.symbols, [start + 1].into_iter().collect());
+    // On entry to a pass the start is the list less four times the count,
+    // plus the four the entering block added.
+    assert_eq!(
+        seed.values,
+        vec![(
+            start,
+            Expr::bin(
+                BinOp::Add,
+                Expr::bin(
+                    BinOp::Add,
+                    Expr::reg(STACK, 64),
+                    Expr::bin(
+                        BinOp::Mul,
+                        Expr::reg(start + 1, 32),
+                        Expr::Const(0xffff_fffc)
+                    ),
+                ),
+                Expr::Const(4),
+            )
+        )]
+    );
+    // Each pass cancels the count it stepped.
+    let mut state = State {
+        symbols: seed.symbols.clone(),
+        bits: seed.bits,
+        ..State::default()
+    };
+    state.regs.extend(seed.values);
+    let stored = Expr::bin(
+        BinOp::Add,
+        Expr::reg(start, 32),
+        Expr::bin(BinOp::Shl, Expr::reg(start + 1, 32), Expr::Const(2)),
+    );
+    assert_eq!(state.eval(&stored, &list, None), Some(address(STACK, 4)));
+    // A start not read from the list, or a second store to it, gives no
+    // seed.
+    assert!(loop_seed(&walked(Expr::reg(5, 32), false), &list, 1).is_none());
+    assert!(
+        loop_seed(
+            &walked(Expr::bin(BinOp::Add, read, Expr::Const(8)), false),
+            &list,
+            1
+        )
+        .is_none()
+    );
+    assert!(loop_seed(&walked(entry, true), &list, 1).is_none());
+}
+
 const LIST: u16 = 7;
 const LIST_AT: u64 = 0x1_0000;
 const AREA_AT: u64 = 0x2_0000;
