@@ -16,7 +16,7 @@
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x2011c */
 int rect_area(struct rect *r) {
-    return (*(uint32_t *)((uint32_t)(uintptr_t)r + 12) - *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)r + 0x4)) * (*(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)r + 0x8) - *(uint32_t *)((uint32_t)(uintptr_t)r));
+    return (*(uint32_t *)(((uintptr_t)r + 0xc) & 0xffffffff) - *(uint32_t *)((uintptr_t)r + 0x4)) * (*(uint32_t *)((uintptr_t)r + 0x8) - *(uint32_t *)(r));
 }
 
 == 0x20134 record_total
@@ -33,7 +33,7 @@ int32_t record_total(struct record *items, int n) {
     uintptr_t v1;
 
     if (n >= 1) {
-        v1 = (uint64_t)(uint32_t)(uintptr_t)items + 4;
+        v1 = (uintptr_t)items + 0x4;
         int32_t v2 = 0;
         while (true) {
             uint32_t v3 = *(int16_t *)((v1 + 4) & 0xffffffff);
@@ -117,5 +117,5 @@ unsigned int flags_level(struct flags f) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x201c4 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    *(uint8_t *)((uint32_t)(uintptr_t)f) = *(uint8_t *)((uint32_t)(uintptr_t)f) & 0xf1 | (mode & 0x7) << 1;
+    *(uint8_t *)(f) = *(uint8_t *)(f) & 0xf1 | (mode & 0x7) << 1;
 }

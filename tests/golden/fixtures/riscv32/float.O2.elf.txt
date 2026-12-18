@@ -27,12 +27,12 @@ double average(double *values, int n) {
         return 0.0;
     }
     double v1 = 0.0;
-    uint32_t v2 = ((uint64_t)n << 3) + (uint32_t)(uintptr_t)values;
+    uint32_t v2 = ((uint64_t)n << 3) + (uintptr_t)values;
     do {
-        double v3 = *(double *)((uint32_t)(uintptr_t)values);
+        double v3 = *(double *)(values);
         v1 = v1 + v3;
-        values = (double *)((uint64_t)(uint32_t)(uintptr_t)values + 8);
-    } while ((uint32_t)(uintptr_t)values != v2);
+        values = (double *)((uintptr_t)values + 0x8);
+    } while ((uintptr_t)values != v2);
     return v1 / (uint32_t)n;
 }
 

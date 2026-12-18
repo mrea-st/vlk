@@ -27,8 +27,8 @@ double average(double *values, int n) {
         double v1 = 0.0;
         uint32_t v2 = n;
         while (true) {
-            double v3 = *(double *)((uint32_t)(uintptr_t)values);
-            values = (double *)((uint64_t)(uint32_t)(uintptr_t)values + 8);
+            double v3 = *(double *)(values);
+            values = (double *)((uintptr_t)values + 0x8);
             --v2;
             v1 = v1 + v3;
             if (v2 == 0) break;

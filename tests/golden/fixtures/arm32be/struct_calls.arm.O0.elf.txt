@@ -17,9 +17,9 @@ void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 void state_tally(struct state *s, unsigned char symbol) {
     uintptr_t v3;
 
-    v3 = (uint32_t)(uintptr_t)s + 24 + ((symbol & 0xf) << 2);
+    v3 = ((uintptr_t)s + 0x18 + ((symbol & 0xf) << 2)) & 0xffffffff;
     *(uint16_t *)(v3) = *(uint16_t *)(v3) + 1;
-    *(uint32_t *)((uint32_t)(uintptr_t)s + 8) = *(uint32_t *)((uint32_t)(uintptr_t)s + 8) + 1;
+    *(uint32_t *)(((uintptr_t)s + 0x8) & 0xffffffff) = *(uint32_t *)(((uintptr_t)s + 0x8) & 0xffffffff) + 1;
 }
 
 == 0x2014c state_fill
@@ -59,7 +59,7 @@ int state_step(struct state *s, int flush) {
     uint32_t local_0; /* [sp-10] */
 
     local_0 = (uintptr_t)s;
-    int32_t v1 = (uint32_t)(state_fill((uint32_t)(uintptr_t)s, (uint32_t)flush));
+    int32_t v1 = (uint32_t)(state_fill(s, (uint32_t)flush));
     if (v1 == 0 && *(uint32_t *)(local_0 + 16) != 0) {
         int32_t v2 = *(uint8_t *)(*(uint32_t *)(local_0 + 4) + *(uint32_t *)(local_0 + 20));
         state_tally((void *)local_0, v2);
@@ -86,8 +86,8 @@ int stream_run(struct stream *strm, int flush) {
     uint32_t local_1; /* [sp-18] */
 
     local_0 = (uintptr_t)strm;
-    local_1 = *(uint32_t *)((uint32_t)(uintptr_t)strm + 8);
-    if (local_1 != 0 && *(uint32_t *)(local_1) == (uint32_t)(uintptr_t)strm) {
+    local_1 = *(uint32_t *)(((uintptr_t)strm + 0x8) & 0xffffffff);
+    if (local_1 != 0 && *(uint32_t *)(local_1) == (uintptr_t)strm) {
         int32_t v1 = (uint32_t)(state_step(local_1, (uint32_t)flush));
         v2 = local_0;
         *(uint32_t *)((v2 + 12) & 0xffffffff) = *(uint32_t *)((v2 + 12) & 0xffffffff) + *(uint32_t *)(local_1 + 8);

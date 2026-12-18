@@ -46,7 +46,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 uint32_t string_length(char *s) {
     uint32_t n; /* [sp-c] */
 
-    for (n = 0; *(uint8_t *)((uint32_t)(uintptr_t)s + n) != 0; n++) {
+    for (n = 0; *(uint8_t *)(((uintptr_t)s + n) & 0xffffffff) != 0; n++) {
     }
     return n;
 }
@@ -75,14 +75,14 @@ void grid_set(int row, int col, int value) {
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x100103d4 */
 int32_t pointer_distance(int *begin, int *end) {
-    return (int32_t)((uint32_t)(uintptr_t)end - (uint32_t)(uintptr_t)begin) >> 2;
+    return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x10010404 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x10010404 */
 int read_volatile(int *p) {
-    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint32_t)(uintptr_t)p);
+    return *(uint32_t *)(p) + *(uint32_t *)(p);
 }
 
 == 0x10010444 swap_ints
@@ -91,7 +91,7 @@ int read_volatile(int *p) {
 void swap_ints(int *a, int *b) {
     uint32_t t; /* [sp-10] */
 
-    t = *(uint32_t *)((uint32_t)(uintptr_t)a);
-    *(uint32_t *)((uint32_t)(uintptr_t)a) = *(uint32_t *)((uint32_t)(uintptr_t)b);
-    *(uint32_t *)((uint32_t)(uintptr_t)b) = t;
+    t = *(uint32_t *)(a);
+    *(uint32_t *)(a) = *(uint32_t *)(b);
+    *(uint32_t *)(b) = t;
 }

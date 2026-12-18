@@ -25,8 +25,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
     uintptr_t v2;
 
     if (n != 0) {
-        v1 = (uint64_t)(uint32_t)(uintptr_t)src - 1;
-        v2 = (uint64_t)(uint32_t)(uintptr_t)dst - 1;
+        v1 = (uintptr_t)src - 0x1;
+        v2 = (uintptr_t)dst - 0x1;
         uint32_t i = n;
         do {
             uint8_t v4 = *(uint8_t *)((v1 + 1) & 0xffffffff);
@@ -79,23 +79,23 @@ void grid_set(int row, int col, int value) {
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x100102e8 */
 int32_t pointer_distance(int *begin, int *end) {
-    return (int32_t)((uint32_t)(uintptr_t)end - (uint32_t)(uintptr_t)begin) >> 2;
+    return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x100102f4 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x100102f4 */
 int read_volatile(int *p) {
-    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint32_t)(uintptr_t)p);
+    return *(uint32_t *)(p) + *(uint32_t *)(p);
 }
 
 == 0x10010304 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10010304 */
 void swap_ints(int *a, int *b) {
-    int32_t v1 = *(uint32_t *)((uint32_t)(uintptr_t)a);
-    *(uint32_t *)((uint32_t)(uintptr_t)a) = *(uint32_t *)((uint32_t)(uintptr_t)b);
-    *(uint32_t *)((uint32_t)(uintptr_t)b) = v1;
+    int32_t v1 = *(uint32_t *)(a);
+    *(uint32_t *)(a) = *(uint32_t *)(b);
+    *(uint32_t *)(b) = v1;
 }
 
 == 0x10010318 __LongThunk_memset

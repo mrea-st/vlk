@@ -21,7 +21,7 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x1000001d7 */
 int32_t point_dot(uint32_t *a0, uint32_t *a1) {
-    return *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)a1 + 0x4) * *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)a0 + 0x4) + *(uint32_t *)((uint32_t)(uintptr_t)a1) * *(uint32_t *)((uint32_t)(uintptr_t)a0);
+    return *(uint32_t *)((uintptr_t)a1 + 0x4) * *(uint32_t *)((uintptr_t)a0 + 0x4) + *(uint32_t *)(a1) * *(uint32_t *)(a0);
 }
 
 == 0x1000001f1 array_sum
@@ -31,7 +31,7 @@ int32_t array_sum(uint32_t *a0, int32_t a1) {
     uintptr_t v7;
     uintptr_t v14;
 
-    int32_t v1 = (uint32_t)(uintptr_t)a0;
+    int32_t v1 = (uintptr_t)a0;
     if (a1 >= 1) {
         uint32_t v3 = a1 & 0x3;
         uint32_t v4 = 0;

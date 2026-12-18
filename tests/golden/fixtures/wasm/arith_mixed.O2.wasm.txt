@@ -38,7 +38,7 @@ int32_t helper(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x1000001fd */
 int32_t pair_sum(uint32_t *a0) {
-    return *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)a0 + 0x4) + *(uint32_t *)((uint32_t)(uintptr_t)a0);
+    return *(uint32_t *)((uintptr_t)a0 + 0x4) + *(uint32_t *)(a0);
 }
 
 == 0x10000020b sum_arr
@@ -48,7 +48,7 @@ int32_t sum_arr(uint32_t *a0, int32_t a1) {
     uintptr_t v7;
     uintptr_t v14;
 
-    int32_t v1 = (uint32_t)(uintptr_t)a0;
+    int32_t v1 = (uintptr_t)a0;
     if (a1 >= 1) {
         uint32_t v3 = a1 & 0x3;
         uint32_t v4 = 0;

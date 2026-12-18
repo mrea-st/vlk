@@ -23,7 +23,7 @@ uint64_t sub_13cc();
 -- decompile
 /* vlk pseudo-C: report @ 0x1378 */
 int32_t report(const char *__s) {
-    int32_t s = (uint32_t)(uintptr_t)__s;
+    int32_t s = (uintptr_t)__s;
     puts(__s);
     uint32_t len = (uint32_t)(strlen((const char *)(uint32_t)s));
     return ((uint32_t)(sub_139c((uint32_t)s, 3))) + len;
@@ -78,8 +78,8 @@ int32_t sub_13cc(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: copy @ 0x13dc */
 int32_t copy(void *a0, const char *s) {
-    int32_t src = (uint32_t)(uintptr_t)s;
-    int32_t dst = (uint32_t)(uintptr_t)a0;
+    int32_t src = (uintptr_t)s;
+    int32_t dst = (uintptr_t)a0;
     uint32_t len = (uint32_t)(strlen(s));
     memcpy((void *)(uint32_t)dst, (const void *)(uint32_t)src, len + 1);
     return sub_139c((uint32_t)dst, 1);

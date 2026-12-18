@@ -543,7 +543,7 @@ fn integers_stored_to_a_pointer_a_header_declares_are_converted() {
 }
 
 #[test]
-fn narrow_address_assignments_keep_truncation_on_32_bit_targets() {
+fn a_pointer_on_a_32_bit_target_reads_as_its_whole_address() {
     let path = common::fixtures_dir().join("arm32/control.arm.O2.elf");
     let mut binary = Binary::open(&path).expect("open ARM32 control flow fixture");
     let addr = binary
@@ -556,7 +556,7 @@ fn narrow_address_assignments_keep_truncation_on_32_bit_targets() {
     let code = binary
         .decompile(addr, None, None)
         .expect("decompile short_circuit");
-    assert!(code.contains("v1 = (uint32_t)(uintptr_t)p;"), "{code}");
+    assert!(code.contains("v1 = (uintptr_t)p;"), "{code}");
 }
 
 #[test]

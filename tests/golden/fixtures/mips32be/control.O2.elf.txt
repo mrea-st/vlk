@@ -23,7 +23,7 @@ int matrix_trace(int *m, int n) {
     int32_t v3 = 0;
     for (uint32_t i = 0; (int32_t)i < n; i++) {
         uint32_t v4 = v2 + i;
-        v5 = (uint64_t)((uint32_t)(uintptr_t)m + (i * n << 2)) + (i << 2);
+        v5 = (((uintptr_t)m + (i * n << 2)) & 0xffffffff) + (i << 2);
         uint32_t j = i;
         do {
             if (j == 0) {
@@ -42,7 +42,7 @@ int cleanup_on_error(int a, int b, int *out) {
     if (a < 0 || b == 0) {
         return -1;
     }
-    *(uint32_t *)((uint32_t)(uintptr_t)out) = (int64_t)a / b;
+    *(uint32_t *)(out) = (int64_t)a / b;
     return 0;
 }
 
@@ -89,13 +89,13 @@ int sparse(int x) {
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x20284 */
 int short_circuit(int *p, int n) {
-    if ((uint32_t)(uintptr_t)p == 0 || n <= 0) {
+    if ((uintptr_t)p == 0 || n <= 0) {
         return 0;
     }
-    if (*(uint32_t *)((uint32_t)(uintptr_t)p) == 1) {
+    if (*(uint32_t *)(p) == 1) {
         return 1;
     }
-    int32_t v3 = (*(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)n << 2) - 4) & 0xffffffff) ^ 0x1) == 0;
+    int32_t v3 = (*(uint32_t *)(((uintptr_t)p + ((uint64_t)n << 2) - 4) & 0xffffffff) ^ 0x1) == 0;
     return v3;
 }
 
@@ -106,13 +106,13 @@ int skip_negatives(int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    uint32_t v1 = (uint32_t)(uintptr_t)p + ((uint64_t)n << 2);
+    uint32_t v1 = (uintptr_t)p + ((uint64_t)n << 2);
     int32_t v2 = 0;
     do {
-        int32_t v3 = *(uint32_t *)((uint32_t)(uintptr_t)p);
-        p = (int *)((uint64_t)(uint32_t)(uintptr_t)p + 4);
+        int32_t v3 = *(uint32_t *)(p);
+        p = (int *)((uintptr_t)p + 0x4);
         v2 = (uint32_t)(v3 < 1 ? 0 : v3) + v2;
-    } while ((uint32_t)(uintptr_t)p != v1);
+    } while ((uintptr_t)p != v1);
     return v2;
 }
 
@@ -126,7 +126,7 @@ int find_pair(int *p, int n, int target) {
     if (n <= 0) {
         return -1;
     }
-    int32_t v2 = (uint32_t)(uintptr_t)p + 4;
+    int32_t v2 = (uintptr_t)p + 0x4;
     uint32_t v3 = (uint32_t)n - 1;
     uint32_t v4 = (uint32_t)n + 1;
     int32_t v5 = 0;
@@ -135,7 +135,7 @@ int find_pair(int *p, int n, int target) {
         uint32_t v7 = v5;
         v5 = (uint32_t)v5 + 1;
         if (v5 < n) {
-            uint32_t v8 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v7 << 2));
+            uint32_t v8 = *(uint32_t *)(((uintptr_t)p + (v7 << 2)) & 0xffffffff);
             v9 = (uint32_t)v2;
             uint32_t v10 = v3;
             int32_t v11 = v6;

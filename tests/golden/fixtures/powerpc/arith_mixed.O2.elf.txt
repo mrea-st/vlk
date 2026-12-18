@@ -31,7 +31,7 @@ int helper(int x) {
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x1001019c */
 int pair_sum(struct pair *p) {
-    return *(uint32_t *)((uint32_t)(uintptr_t)p + 4) + *(uint32_t *)((uint32_t)(uintptr_t)p);
+    return *(uint32_t *)(((uintptr_t)p + 0x4) & 0xffffffff) + *(uint32_t *)(p);
 }
 
 == 0x100101ac sum_arr
@@ -49,7 +49,7 @@ int sum_arr(int *p, int n) {
     int32_t v3 = 0;
     if (v1 == 0) {
         v2 = n & 0x7ffffffe;
-        v4 = (uint32_t)(uintptr_t)p - 8;
+        v4 = ((uintptr_t)p - 0x8) & 0xffffffff;
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
@@ -65,7 +65,7 @@ int sum_arr(int *p, int n) {
             return v3;
         }
     }
-    v10 = (v2 << 2) + (uint32_t)(uintptr_t)p - 4;
+    v10 = ((v2 << 2) + (uintptr_t)p - 4) & 0xffffffff;
     uint32_t i = n - v2;
     do {
         uint32_t v12 = *(uint32_t *)((v10 + 4) & 0xffffffff);

@@ -30,7 +30,7 @@ int tail_direct(int x) {
 /* vlk pseudo-C: tail_indirect @ 0x1116a */
 int tail_indirect(void *f, int x) {
     x = (uint32_t)x + 1;
-    uint32_t v1 = (uint32_t)(uintptr_t)f;
+    uint32_t v1 = (uintptr_t)f;
     f = (void *)(uint32_t)x;
     return vlk_jump_target(v1);
 }

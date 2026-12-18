@@ -823,6 +823,10 @@ fn arithmetic(
             && let Some(text) = byte_pointer(expr, ctx)
         {
             Printed::pointer(text, 12)
+        } else if printed.is_pointer() && matches!(expr, Expr::Reg { width, .. } if *width < 64) {
+            // The element facts of a pointer register describe its full
+            // read, so a sum through a narrower one is a sum of addresses.
+            printed.address_integer()
         } else if pointer && matches!(expr, Expr::Const(_)) {
             print_in(expr, ctx, bits, ConstantUse::Hex)
         } else {
@@ -1101,7 +1105,8 @@ fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
     }
     if ctx.pointer_types.contains_key(&index) {
         let pointer = Printed::pointer(text, 13);
-        return if read < 64 {
+        // A pointer holds no more bits than the target's addresses have.
+        return if read < u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8 {
             pointer.address_integer().cast(read, false, ALL)
         } else {
             pointer

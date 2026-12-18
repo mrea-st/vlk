@@ -16,7 +16,7 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x1000001b9 */
 int32_t via_ptr(void *a0, uint32_t a1) {
-    return ((uint32_t (*)())(uint32_t)(uintptr_t)a0)(a1 + 1);
+    return ((uint32_t (*)())a0)(a1 + 1);
 }
 
 == 0x1000001ce after_ptr

@@ -22,7 +22,7 @@ double average(double *values, int n) {
     local_0 = 0;
     local_1 = 0;
     for (i = 0; i < n; i++) {
-        v1 = (uint32_t)(uintptr_t)values;
+        v1 = (uintptr_t)values;
         uint32_t v2 = i;
         int32_t v4 = *(uint32_t *)((v1 + (v2 << 3)) & 0xffffffff);
         int32_t v5 = *(uint32_t *)((v1 + (v2 << 3) + 4) & 0xffffffff);

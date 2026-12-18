@@ -22,7 +22,7 @@ int matrix_trace(int *m, int n) {
     for (i = 0; i < n; i++) {
         for (j = 0; j < n; j++) {
             if (i == j) {
-                result += *(uint32_t *)((uint32_t)(uintptr_t)m + ((j + (uint32_t)i * n) << 2));
+                result += *(uint32_t *)(((uintptr_t)m + ((j + (uint32_t)i * n) << 2)) & 0xffffffff);
             }
         }
     }
@@ -37,7 +37,7 @@ int cleanup_on_error(int a, int b, int *out) {
 
     result = 0xffffffff;
     if (a > -1 && b != 0) {
-        *(uint32_t *)((uint32_t)(uintptr_t)out) = (b == 0 ? 0 : (int64_t)((__int128)(int64_t)a / (int64_t)b));
+        *(uint32_t *)(out) = (b == 0 ? 0 : (int64_t)((__int128)(int64_t)a / (int64_t)b));
         return 0;
     }
     return result;
@@ -97,13 +97,13 @@ int short_circuit(int *p, int n) {
     uint32_t local_1; /* [sp-10] */
 
     result = 0;
-    if ((uint32_t)(uintptr_t)p != 0) {
+    if ((uintptr_t)p != 0) {
         result = 0;
         if (n >= 1) {
-            int32_t v2 = *(uint32_t *)((uint32_t)(uintptr_t)p);
+            int32_t v2 = *(uint32_t *)(p);
             local_1 = 1;
             if (v2 != 1) {
-                uint32_t v3 = *(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
+                uint32_t v3 = *(uint32_t *)(((uintptr_t)p + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
                 uint32_t v5 = (v3 == 0 ? 32 : __builtin_clzg(v3, 32));
                 local_1 = v5 >> 5;
             }
@@ -123,9 +123,9 @@ int skip_negatives(int *p, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        if (*(int32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff) <= -1) {
+        if (*(int32_t *)(((uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff) <= -1) {
         } else {
-            result += *(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff);
+            result += *(uint32_t *)(((uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff);
         }
     }
     return result;
@@ -140,7 +140,7 @@ int find_pair(int *p, int n, int target) {
 
     for (i = 0; i < n; i++) {
         for (j = (uint32_t)i + 1; j < n; j++) {
-            if (*(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff) + *(uint32_t *)(((uint32_t)(uintptr_t)p + ((uint64_t)j << 2)) & 0xffffffff) == target) {
+            if (*(uint32_t *)(((uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff) + *(uint32_t *)(((uintptr_t)p + ((uint64_t)j << 2)) & 0xffffffff) == target) {
                 return j + (uint32_t)i * n;
             }
         }

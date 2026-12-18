@@ -28,7 +28,7 @@ int32_t matrix_trace(uint32_t *a0, int32_t a1) {
     uint32_t v11;
     uint32_t j_2;
 
-    int32_t v1 = (uint32_t)(uintptr_t)a0;
+    int32_t v1 = (uintptr_t)a0;
     if (a1 >= 1) {
         int32_t v3 = a1 & 0x7ffffffc;
         int32_t v4 = a1 & 0x3;
@@ -87,7 +87,7 @@ int32_t matrix_trace(uint32_t *a0, int32_t a1) {
 int32_t cleanup_on_error(int32_t a0, int32_t a1, uint32_t *a2) {
     uintptr_t v3;
 
-    v3 = (uint32_t)(uintptr_t)a2;
+    v3 = (uintptr_t)a2;
     int32_t result = -1;
     if (a0 >= 0 && a1 != 0) {
         *(uint32_t *)(v3) = (int64_t)a0 / a1;
@@ -102,7 +102,7 @@ int32_t cleanup_on_error(int32_t a0, int32_t a1, uint32_t *a2) {
 int32_t fallthrough(uint8_t *a0) {
     uintptr_t v1;
 
-    v1 = (uint32_t)(uintptr_t)a0;
+    v1 = (uintptr_t)a0;
     int32_t result = -1;
     if (v1 <= 3) {
         result = g_10000[v1];
@@ -138,7 +138,7 @@ int32_t sparse(int32_t a0) {
 int32_t short_circuit(uint32_t *a0, int32_t a1) {
     uintptr_t v1;
 
-    v1 = (uint32_t)(uintptr_t)a0;
+    v1 = (uintptr_t)a0;
     int32_t v3 = 0;
     if (v1 != 0 && a1 >= 1) {
         int32_t v4 = 1;
@@ -157,7 +157,7 @@ int32_t skip_negatives(uint32_t *a0, int32_t a1) {
     uintptr_t v7;
     uintptr_t v21;
 
-    int32_t v1 = (uint32_t)(uintptr_t)a0;
+    int32_t v1 = (uintptr_t)a0;
     if (a1 >= 1) {
         uint32_t v3 = a1 & 0x3;
         uint32_t v4 = 0;
@@ -200,7 +200,7 @@ int32_t find_pair(uint32_t *a0, int32_t a1, int32_t a2) {
     uintptr_t v15;
     int32_t v18;
 
-    v1 = (uint32_t)(uintptr_t)a0;
+    v1 = (uintptr_t)a0;
     if (a1 < 1) {
         return -1;
     }

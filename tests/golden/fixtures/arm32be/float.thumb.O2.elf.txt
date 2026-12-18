@@ -21,7 +21,7 @@ double average(double *values, int n) {
     uintptr_t v22;
 
     if (n >= 1) {
-        v2 = (uint32_t)(uintptr_t)values;
+        v2 = (uintptr_t)values;
         int32_t v3 = n & 0x3;
         if ((uint32_t)n < 4) {
             v4 = 0;

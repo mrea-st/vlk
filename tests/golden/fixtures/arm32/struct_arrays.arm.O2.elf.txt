@@ -18,7 +18,7 @@ struct item {
 int item_weight(struct item *items, int i) {
     uintptr_t v1;
 
-    v1 = (uint32_t)(uintptr_t)items + ((uint32_t)i * 3 << 2);
+    v1 = ((uintptr_t)items + ((uint32_t)i * 3 << 2)) & 0xffffffff;
     return *(uint32_t *)((v1 + 4) & 0xffffffff) * *(int16_t *)((v1 + 8) & 0xffffffff);
 }
 
@@ -28,8 +28,8 @@ int item_weight(struct item *items, int i) {
 struct cell { __attribute__((aligned(4))) int x; int y; int z; };
 void cell_set(struct cell *cells, int32_t i, int v) {
     uint32_t v1 = (uint32_t)i * 3;
-    *(uint32_t *)((uint32_t)(uintptr_t)cells + (v1 << 2)) = v;
-    *(uint32_t *)((uint32_t)(uintptr_t)cells + (v1 << 2) + 8) = (uint32_t)v + 1;
+    *(uint32_t *)(((uintptr_t)cells + (v1 << 2)) & 0xffffffff) = v;
+    *(uint32_t *)(((uintptr_t)cells + (v1 << 2) + 8) & 0xffffffff) = (uint32_t)v + 1;
 }
 
 == 0x20120 item_last_key
@@ -47,7 +47,7 @@ int32_t item_last_key(struct item *items, int n) {
 
     if (n >= 1) {
         int32_t v2 = 0;
-        v1 = (uint32_t)(uintptr_t)items + 4;
+        v1 = ((uintptr_t)items + 0x4) & 0xffffffff;
         v3 = v1;
         for (;;) {
             int32_t v4 = *(uint32_t *)(v3);

@@ -58,7 +58,7 @@ int apply_table(unsigned int index, int x) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x201ac */
 int apply_pointer(void *f, int x) {
-    return (((uint32_t (*)())(uint32_t)(uintptr_t)f)((uint32_t)x)) + 1;
+    return (((uint32_t (*)())f)((uint32_t)x)) + 1;
 }
 
 == 0x201c0 factorial

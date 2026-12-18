@@ -34,7 +34,7 @@ int helper(int x) {
 /* vlk pseudo-C: pair_sum @ 0x2013c */
 struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
-    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint64_t)(uint32_t)(uintptr_t)p + 0x4);
+    return *(uint32_t *)(p) + *(uint32_t *)((uintptr_t)p + 0x4);
 }
 
 == 0x20144 sum_arr
@@ -50,7 +50,7 @@ int sum_arr(int *p, int n) {
         uint32_t v3 = (uint32_t)n >> 2;
         uint32_t v4 = 0;
         if ((uint32_t)n >> 2 != 0) {
-            v5 = (uint64_t)(uint32_t)(uintptr_t)p - 16;
+            v5 = (uintptr_t)p - 0x10;
             int32_t v6 = -(v3 << 2);
             v14 = 0;
             while (true) {
@@ -71,9 +71,9 @@ int sum_arr(int *p, int n) {
         } else {
             v14 = 0;
         }
-        v14 += *(uint32_t *)((uint32_t)(uintptr_t)p + (v4 << 2));
+        v14 += *(uint32_t *)(((uintptr_t)p + (v4 << 2)) & 0xffffffff);
         if (v1 != 1) {
-            v13 = (uint32_t)(uintptr_t)p + (v4 << 2);
+            v13 = ((uintptr_t)p + (v4 << 2)) & 0xffffffff;
             v14 += *(uint32_t *)((v13 + 4) & 0xffffffff);
             if (v1 != 2) {
                 v14 += *(uint32_t *)((v13 + 8) & 0xffffffff);

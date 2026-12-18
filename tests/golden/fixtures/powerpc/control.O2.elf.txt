@@ -30,7 +30,7 @@ int matrix_trace(int *m, int n) {
     uint32_t v6 = ((v2 - 2) >> 1) + 1;
     uint32_t v7 = 0;
     do {
-        v8 = (uint64_t)((uint32_t)(uintptr_t)m + (v7 * n << 2)) + (v7 << 2);
+        v8 = (((uintptr_t)m + (v7 * n << 2)) & 0xffffffff) + (v7 << 2);
         if (v1 == 0) {
             uint32_t v10 = 0;
             uint32_t v17 = v4;
@@ -79,7 +79,7 @@ int matrix_trace(int *m, int n) {
 int cleanup_on_error(int a, int b, int *out) {
     if (a >= 0) {
         if (b != 0) {
-            *(uint32_t *)((uint32_t)(uintptr_t)out) = (int64_t)a / b;
+            *(uint32_t *)(out) = (int64_t)a / b;
             return 0;
         }
         return -1;
@@ -130,8 +130,8 @@ int sparse(int x) {
 int short_circuit(int *p, int n) {
     uintptr_t v1;
 
-    v1 = (uint32_t)(uintptr_t)p;
-    if ((uint32_t)(uintptr_t)p != 0) {
+    v1 = (uintptr_t)p;
+    if ((uintptr_t)p != 0) {
         if (n >= 1) {
             if (*(uint32_t *)(v1) != 1) {
                 if (*(uint32_t *)((v1 + ((uint64_t)n << 2) - 4) & 0xffffffff) != 1) {
@@ -161,7 +161,7 @@ int skip_negatives(int *p, int n) {
     int32_t v3 = 0;
     if (v1 == 0) {
         v2 = n & 0x7ffffffe;
-        v4 = (uint32_t)(uintptr_t)p - 8;
+        v4 = ((uintptr_t)p - 0x8) & 0xffffffff;
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
@@ -178,7 +178,7 @@ int skip_negatives(int *p, int n) {
             return v3;
         }
     }
-    v11 = (v2 << 2) + (uint32_t)(uintptr_t)p - 4;
+    v11 = ((v2 << 2) + (uintptr_t)p - 4) & 0xffffffff;
     uint32_t i = n - v2;
     do {
         int32_t v13 = *(uint32_t *)((v11 + 4) & 0xffffffff);
@@ -196,7 +196,7 @@ int find_pair(int *p, int n, int target) {
     uintptr_t v1;
     uintptr_t v8;
 
-    v1 = (uint32_t)(uintptr_t)p;
+    v1 = (uintptr_t)p;
     int32_t v2 = -1;
     if (n <= 0) {
         return -1;

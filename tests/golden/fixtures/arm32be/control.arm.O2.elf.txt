@@ -54,7 +54,7 @@ int matrix_trace(int *m, int n) {
         m = 0x0;
     }
     if (n >= v2) {
-        int32_t v3 = (uint32_t)(uintptr_t)m;
+        int32_t v3 = (uintptr_t)m;
         int32_t v4 = 0;
         uint32_t v5 = 0;
         for (;;) {
@@ -79,7 +79,7 @@ int matrix_trace(int *m, int n) {
             }
         }
     }
-    return (uint32_t)(uintptr_t)m;
+    return (uintptr_t)m;
 }
 
 == 0x20168 cleanup_on_error
@@ -88,7 +88,7 @@ int matrix_trace(int *m, int n) {
 int cleanup_on_error(int a, int b, int *out) {
     uintptr_t v1;
 
-    v1 = (uint32_t)(uintptr_t)out;
+    v1 = (uintptr_t)out;
     int32_t v3 = -1;
     if (a >= 0) {
         if (b != 0) {
@@ -168,7 +168,7 @@ int sparse(int x) {
 int short_circuit(int *p, int n) {
     uintptr_t v1;
 
-    v1 = (uint32_t)(uintptr_t)p;
+    v1 = (uintptr_t)p;
     int32_t v2 = 0;
     if (v1 != 0) {
         if (n >= 1) {
@@ -198,7 +198,7 @@ int skip_negatives(int *p, int n) {
         int32_t v2 = 0;
         if ((uint32_t)n >= 4) {
             struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-            v6 = (uint32_t)(uintptr_t)p;
+            v6 = (uintptr_t)p;
             v1 = n & 0x7ffffffc;
             uint32_t v7 = v1;
             while (true) {
@@ -216,7 +216,7 @@ int skip_negatives(int *p, int n) {
                 return v2;
             }
         }
-        v10 = (uint32_t)(uintptr_t)p + (v1 << 2);
+        v10 = ((uintptr_t)p + (v1 << 2)) & 0xffffffff;
         uint32_t v11 = n - v1;
         while (true) {
             int32_t v13 = *(uint32_t *)(v10);
@@ -237,7 +237,7 @@ int find_pair(int *p, int n, int target) {
     uintptr_t v1;
     uintptr_t v10;
 
-    v1 = (uint32_t)(uintptr_t)p;
+    v1 = (uintptr_t)p;
     int32_t v2 = -1;
     if (n >= 1) {
         int32_t v3 = v1 + 4;

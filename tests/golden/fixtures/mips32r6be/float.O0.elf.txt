@@ -28,7 +28,7 @@ double average(double *values, int n) {
 
     local_0 = 0.0;
     for (i = 0; i < n; i++) {
-        local_0 = local_0 + *(double *)(((uint32_t)(uintptr_t)values + ((uint64_t)i << 3)) & 0xffffffff);
+        local_0 = local_0 + *(double *)(((uintptr_t)values + ((uint64_t)i << 3)) & 0xffffffff);
     }
     if (n <= 0) {
         return 0.0;

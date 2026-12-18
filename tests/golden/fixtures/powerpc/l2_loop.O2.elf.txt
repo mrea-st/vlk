@@ -82,7 +82,7 @@ int sum_skip_odd(int n) {
 int find_first(int *p, int n, int v) {
     uintptr_t v2;
 
-    int32_t v1 = (uint32_t)(uintptr_t)p;
+    int32_t v1 = (uintptr_t)p;
     if (n > 0) {
         v2 = (uint64_t)(uint32_t)v1 - 4;
         uint32_t v3 = n;

@@ -30,8 +30,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
         int32_t v4 = 0;
         if (n >> 2 != 0) {
             v2 = -(v2 << 2);
-            int32_t v6 = (uint32_t)(uintptr_t)dst + 1;
-            int32_t v7 = (uint32_t)(uintptr_t)src + 1;
+            int32_t v6 = (uintptr_t)dst + 0x1;
+            int32_t v7 = (uintptr_t)src + 0x1;
             int32_t v8 = -4;
             while (true) {
                 v9 = (uint32_t)v7 + v8;
@@ -50,13 +50,13 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
             }
             v4 = (uint32_t)v8 + 4;
         }
-        *(uint8_t *)((uint32_t)(uintptr_t)dst + v4) = *(uint8_t *)((uint32_t)(uintptr_t)src + v4);
+        *(uint8_t *)(((uintptr_t)dst + v4) & 0xffffffff) = *(uint8_t *)(((uintptr_t)src + v4) & 0xffffffff);
         if (v1 != 1) {
             int32_t v16 = (uint32_t)v4 + 1;
-            *(uint8_t *)((uint32_t)(uintptr_t)dst + v16) = *(uint8_t *)((uint32_t)(uintptr_t)src + v16);
+            *(uint8_t *)(((uintptr_t)dst + v16) & 0xffffffff) = *(uint8_t *)(((uintptr_t)src + v16) & 0xffffffff);
             if (v1 != 2) {
                 int32_t v18 = (uint32_t)v4 + 2;
-                *(uint8_t *)((uint32_t)(uintptr_t)dst + v18) = *(uint8_t *)((uint32_t)(uintptr_t)src + v18);
+                *(uint8_t *)(((uintptr_t)dst + v18) & 0xffffffff) = *(uint8_t *)(((uintptr_t)src + v18) & 0xffffffff);
                 return;
             }
             return;
@@ -80,7 +80,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 uint32_t string_length(char *s) {
     uint64_t v2;
 
-    return grid_get((uint32_t)(uintptr_t)s, v2);
+    return grid_get(s, v2);
 }
 
 == 0x201c0 grid_get
@@ -107,21 +107,21 @@ void grid_set(int row, int col, int value) {
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x201f8 */
 int32_t pointer_distance(int *begin, int *end) {
-    return (int32_t)((uint32_t)(uintptr_t)end - (uint32_t)(uintptr_t)begin) >> 2;
+    return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x20200 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x20200 */
 int read_volatile(int *p) {
-    return *(uint32_t *)((uint32_t)(uintptr_t)p) + *(uint32_t *)((uint32_t)(uintptr_t)p);
+    return *(uint32_t *)(p) + *(uint32_t *)(p);
 }
 
 == 0x20208 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x20208 */
 void swap_ints(int *a, int *b) {
-    int32_t v1 = *(uint32_t *)((uint32_t)(uintptr_t)a);
-    *(uint32_t *)((uint32_t)(uintptr_t)a) = *(uint32_t *)((uint32_t)(uintptr_t)b);
-    *(uint32_t *)((uint32_t)(uintptr_t)b) = v1;
+    int32_t v1 = *(uint32_t *)(a);
+    *(uint32_t *)(a) = *(uint32_t *)(b);
+    *(uint32_t *)(b) = v1;
 }
