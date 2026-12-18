@@ -72,6 +72,14 @@ fn decompile(fixture: &std::path::Path, each: &mut dyn FnMut()) {
                 .map(|(start, bytes)| (start, bytes.to_vec()))
                 .collect(),
         );
+        validate::loaded_sections(
+            image
+                .sections
+                .iter()
+                .filter(|section| section.loaded)
+                .map(|section| (section.vaddr, section.vaddr.saturating_add(section.size)))
+                .collect(),
+        );
         let addresses: Vec<u64> = image.functions.keys().copied().collect();
         for address in addresses {
             let _ = binary.decompile(address, None, None);

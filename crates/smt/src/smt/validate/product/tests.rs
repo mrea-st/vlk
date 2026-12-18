@@ -96,6 +96,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         entry_extensions: BTreeMap::new(),
         result_extensions: Default::default(),
         constant_reads: BTreeMap::new(),
+        loaded: Vec::new(),
         unset_on_entry: BTreeSet::new(),
     }
 }
@@ -144,6 +145,7 @@ fn assuming(
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
         },
         50_000_000,
@@ -186,6 +188,7 @@ fn aligned(
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
         },
         50_000_000,
@@ -1049,6 +1052,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 entry_extensions: BTreeMap::new(),
                 result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
+                loaded: Vec::new(),
                 unset_on_entry: BTreeSet::new(),
             },
             50_000_000,
@@ -1101,6 +1105,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 entry_extensions: BTreeMap::new(),
                 result_extensions: Default::default(),
                 constant_reads: BTreeMap::new(),
+                loaded: Vec::new(),
                 unset_on_entry: BTreeSet::new(),
             },
             50_000_000,
@@ -1826,6 +1831,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             entry_extensions: BTreeMap::new(),
             result_extensions: Default::default(),
             constant_reads: BTreeMap::new(),
+            loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
         };
         application.without_result_address = without;
@@ -2785,6 +2791,59 @@ fn followed(before: Vec<Block>, after: Vec<Block>) -> Application {
             .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
         ..application(before, after)
     }
+}
+
+#[test]
+fn a_frame_slot_lies_outside_the_loaded_sections() {
+    // A frame slot written, and an entry of the table at 0x3000 read at an index
+    // computed from a frame address, moved above the store.
+    let entry = Expr::Load {
+        addr: Box::new(raw_bin(
+            BinOp::Add,
+            Expr::Const(0x3000),
+            raw_bin(
+                BinOp::Shl,
+                raw_bin(BinOp::And, r(6), Expr::Const(0xff)),
+                Expr::Const(3),
+            ),
+        )),
+        width: 8,
+        signed: false,
+    };
+    let function = |read_first: bool| {
+        let slot = store(plus(4, 24), r(1));
+        let read = assign(0, entry.clone());
+        let (first, second) = if read_first {
+            (read, slot)
+        } else {
+            (slot, read)
+        };
+        vec![block(
+            0x1000,
+            vec![
+                assign(4, plus(4, -32)),
+                assign(6, raw_bin(BinOp::Add, r(4), r(3))),
+                first,
+                second,
+                assign(4, plus(4, 32)),
+                ret(r(0)),
+            ],
+        )]
+    };
+    let checked = |loaded: Vec<(u64, u64)>| {
+        check(
+            &Application {
+                loaded,
+                ..followed(function(false), function(true))
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(checked(vec![(0x2000, 0x4000)]), Verdict::Proved);
+    // The table outside the loaded sections may be where the frame is.
+    assert!(not_proved(&checked(Vec::new())));
+    assert!(not_proved(&checked(vec![(0x5000, 0x6000)])));
 }
 
 #[test]

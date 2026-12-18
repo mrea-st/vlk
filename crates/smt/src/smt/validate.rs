@@ -140,6 +140,27 @@ pub fn constant_data(ranges: Vec<(u64, Vec<u8>)>) {
     *CONSTANT_DATA.write().expect("constant data") = ranges;
 }
 
+static LOADED: std::sync::RwLock<Vec<(u64, u64)>> = std::sync::RwLock::new(Vec::new());
+
+/// Sets the address ranges the sections of the binary decompiled next are
+/// loaded at, each its start and end, which no stack lies in.
+///
+/// # Panics
+///
+/// When a thread setting them before panicked.
+pub fn loaded_sections(mut ranges: Vec<(u64, u64)>) {
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some((_, last)) if start <= *last => *last = (*last).max(end),
+            _ if start < end => merged.push((start, end)),
+            _ => {}
+        }
+    }
+    *LOADED.write().expect("loaded sections") = merged;
+}
+
 /// The bytes of the constant data that loads of constant addresses in
 /// `blocks` read.
 fn constant_reads<'b>(
@@ -609,6 +630,7 @@ fn record(
                 // returns.
                 returned: meaning.returned.min(after_meaning.returned),
                 constant_reads,
+                loaded: LOADED.read().expect("loaded sections").clone(),
                 unset_on_entry,
             };
             if let Some((_, each)) = &mut state.revisit {

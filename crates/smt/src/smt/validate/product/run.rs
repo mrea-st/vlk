@@ -318,6 +318,24 @@ fn undefined_after(path: &str, before: &Side, after: &Side) -> Option<String> {
         .then(|| format!("(and {path} {} (not {}))", before.defined, after.defined))
 }
 
+/// That none of the `width` bytes from `address` lies in a range of `loaded`: the first
+/// byte is not among the addresses, taken modulo 2^64, from `width - 1` before a range's
+/// start up to its end.
+fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)]) -> String {
+    let reach = u64::from(width) - 1;
+    let outside: Vec<String> = loaded
+        .iter()
+        .map(|&(start, end)| {
+            format!(
+                "(bvuge (bvsub {address} {}) {})",
+                constant(start.wrapping_sub(reach)),
+                constant(end - start + reach)
+            )
+        })
+        .collect();
+    format!("(and true {})", outside.join(" "))
+}
+
 pub(super) fn run(
     application: &Application,
     index: usize,
@@ -496,6 +514,15 @@ pub(super) fn run(
                 before.assume(&mut script, &v.defined);
                 after.assume(&mut script, &b.defined);
                 after.assume(&mut script, &w.defined);
+                if before
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.offset(addr).is_some())
+                {
+                    let outside = outside_loaded(&a.term, *width, &application.loaded);
+                    before.assume(&mut script, &outside);
+                    after.assume(&mut script, &outside);
+                }
                 // The obligations above make the rewritten store write the original's bytes,
                 // so both sides go on with one memory, as they enter each block with one.
                 before.store(&mut script, &a.term, &v.term, *width);

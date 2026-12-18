@@ -15,6 +15,7 @@
 //!   top of the address space, aligned as the entry alignment says.
 //! - Memory holds the bytes in `constant_reads` on entry and after each call, and a store
 //!   leaves them as they are.
+//! - The frame lies outside the binary's `loaded` sections.
 
 mod abstraction;
 mod candidates;
@@ -122,6 +123,8 @@ pub struct Application {
     pub result_extensions: vlk_ir::ir::ResultExtensions,
     /// Bytes of the binary's constant data that loads of constant addresses read.
     pub constant_reads: BTreeMap<u64, u8>,
+    /// The address ranges of the binary's loaded sections, each its start and end.
+    pub loaded: Vec<(u64, u64)>,
     /// Argument registers of the convention in which the declaration takes
     /// no parameter: the caller leaves nothing the function may rely on in
     /// them.
@@ -175,6 +178,7 @@ impl Application {
             entry_extensions,
             result_extensions,
             constant_reads,
+            loaded,
             unset_on_entry,
             separated,
         } = self;
@@ -196,7 +200,7 @@ impl Application {
              scratch_reads {scratch_reads:?}\nnarrow_registers {narrow_registers:?}\n\
              entry_pairs {entry_pairs:?}\nentry_halves {entry_halves:?}\n\
              entry_extensions {entry_extensions:?}\nresult_extensions {result_extensions:?}\n\
-             constant_reads {constant_reads:?}\nunset_on_entry {unset_on_entry:?}\n\
+             constant_reads {constant_reads:?}\nloaded {loaded:?}\nunset_on_entry {unset_on_entry:?}\n\
              separated {separated:?}\n"
         )
         .expect("hashing does not fail");
