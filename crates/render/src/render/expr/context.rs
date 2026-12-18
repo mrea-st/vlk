@@ -21,6 +21,7 @@ pub(in crate::render) struct ParameterRead {
 pub(crate) struct Ctx<'a> {
     pub(in crate::render) inline_functions: std::cell::RefCell<Vec<super::super::InlineFunction>>,
     pub(in crate::render) ir: &'a vlk_ir::ir::FunctionIr,
+    pub(in crate::render) interface: &'a super::super::interface::Interface,
     pub(in crate::render) variadic: Option<&'a super::super::variadic::Plan>,
     pub(in crate::render) abi: Option<&'a super::super::abi::Plan>,
     pub(in crate::render) call_outputs: super::super::calls::Outputs,

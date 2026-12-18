@@ -1,4 +1,5 @@
-use super::{Ctx, Expr, FunctionIr, Stmt, identity_output, precision, results, return_type};
+use super::{Ctx, Expr, Stmt, identity_output, precision, results, return_type};
+use crate::render::interface::Interface;
 
 /// The expression that names the function a call reaches; `named_syscall`
 /// is the system call a wrapper function stands for.
@@ -95,11 +96,15 @@ pub(super) fn returns_word(call: &Stmt, ctx: &Ctx<'_>) -> bool {
 
 /// The types of the function's own parameters in the order it declares
 /// them, stack parameters at their positions and registers in between.
-fn own_parameters(ir: &FunctionIr) -> Vec<&vlk_types::types::CType> {
+fn own_parameters(interface: &Interface) -> Vec<&vlk_types::types::CType> {
     let mut parameters = Vec::new();
-    let mut registers = ir.params.iter();
-    for position in 0..ir.params.len().saturating_add(ir.stack_params.len()) {
-        if let Some(param) = ir
+    let mut registers = interface.params.iter();
+    for position in 0..interface
+        .params
+        .len()
+        .saturating_add(interface.stack_params.len())
+    {
+        if let Some(param) = interface
             .stack_params
             .iter()
             .find(|param| param.position == position)
@@ -412,7 +417,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             if let Some(plan) = ctx.abi {
                 Some(plan.params.iter().map(|(_, ty)| ty).collect())
             } else {
-                Some(own_parameters(ctx.ir))
+                Some(own_parameters(ctx.interface))
             }
         } else {
             target
@@ -506,7 +511,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .as_ref()
             .is_some_and(|params| params.len() != args.len())
     {
-        Some(&ctx.ir.ret_type)
+        Some(&ctx.interface.ret_type)
     } else if prototype.is_none()
         && super::super::support::header_declares_import(&callee, ctx.symbols)
     {

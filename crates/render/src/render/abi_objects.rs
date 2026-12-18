@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 pub(super) use vlk_analysis::passes::abi_objects::Source;
 use vlk_ir::ir::FunctionIr;
-use vlk_types::types::{CType, Param};
 
 /// A value passed in memory, with the name of the C object it is.
 pub struct Object {
@@ -26,9 +25,7 @@ pub(super) struct Binding {
     pub offset: u64,
 }
 
-/// Binds each object to a variable that holds its address, and takes the
-/// variables as the parameters in place of the registers that carried the
-/// objects' addresses.
+/// Binds each object to a variable that holds its address.
 pub(super) fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Binding>> {
     let mut names: BTreeSet<String> = ir.params.iter().map(|param| param.name.clone()).collect();
     names.extend(ir.stack_params.iter().map(|param| param.name.clone()));
@@ -64,18 +61,5 @@ pub(super) fn prepare(ir: &mut FunctionIr, objects: &[Object]) -> Option<Vec<Bin
             }
         })
         .collect();
-    if bindings.is_empty() {
-        return Some(bindings);
-    }
-    ir.params.retain(|param| {
-        !objects
-            .iter()
-            .any(|object| matches!(object.source, Source::Register(index) if index == param.index))
-    });
-    ir.params.extend(bindings.iter().map(|binding| Param {
-        index: binding.register,
-        name: binding.name.clone(),
-        ty: CType::pointer_to(CType::int(1, false)),
-    }));
     Some(bindings)
 }

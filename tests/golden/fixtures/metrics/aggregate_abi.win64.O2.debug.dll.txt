@@ -119,7 +119,7 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
 == 0x1800010b0 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x1800010b0 */
-int64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6) {
+unsigned long long abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6) {
     struct S1 *v2 = (struct S1 *)a5;
     return a6 * 19 + (a4 * 11 + (a2 * 5 + (a1 * 3 + a0) + a3 * 8 - a3)) + v2->f_0 * 13 + v2->f_8 * 17; /* also returns  */
 }
@@ -127,7 +127,7 @@ int64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int
 == 0x180001110 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x180001110 */
-int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
+unsigned long long abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
     struct S1 *v2 = (struct S1 *)a7;
     uint64_t v7 = v2->f_8;
     return a8 * 29 + (a6 * 17 + a5 * 13 + (a4 * 11 + (a2 * 5 + (a1 * 3 + a0) + a3 * 8 - a3))) + v2->f_0 * 19 + v7 * 24 - v7; /* also returns  */
@@ -156,7 +156,7 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
 == 0x1800011c0 abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x1800011c0 */
-int64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6) {
+unsigned long long abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6) {
     struct S1 *v2 = (struct S1 *)a5;
     return a6 * 19 + (a4 * 11 + (a2 * 5 + (a1 * 3 + a0) + a3 * 8 - a3)) + v2->f_0 * 13 + v2->f_8 * 17; /* also returns  */
 }
@@ -164,7 +164,7 @@ int64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t
 == 0x180001220 abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x180001220 */
-int64_t abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
+unsigned long long abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
     struct S1 *v2 = (struct S1 *)a7;
     uint64_t v7 = v2->f_8;
     return a8 * 29 + (a6 * 17 + a5 * 13 + (a4 * 11 + (a2 * 5 + (a1 * 3 + a0) + a3 * 8 - a3))) + v2->f_0 * 19 + v7 * 24 - v7; /* also returns  */

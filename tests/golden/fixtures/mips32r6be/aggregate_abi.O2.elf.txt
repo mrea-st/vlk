@@ -107,10 +107,10 @@ int32_t abi_hfa4_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_
 == 0x20278 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x20278 */
-uint32_t abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15) {
+unsigned long long abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15) {
     uint32_t v1 = (uint64_t)a3 << 1;
     uint32_t v2 = v1 + a3;
-    uint8_t v6 = a4;
+    uint32_t v6 = a4;
     uint32_t v7 = a5;
     uint32_t v9 = v7 << 2;
     uint32_t v10 = a11;
@@ -119,9 +119,9 @@ uint32_t abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uin
     uint32_t v13 = a7;
     uint32_t v14 = v9 + v7;
     uint32_t v15 = v2 + a1;
-    uint8_t v16 = a10;
-    uint8_t v17 = v6 << 2 | v7 >> 30;
-    uint8_t v18 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0;
+    uint32_t v16 = a10;
+    uint32_t v17 = v6 << 2 | v7 >> 30;
+    uint32_t v18 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0;
     uint32_t v19 = v13 << 3;
     uint32_t v87 = v12 << 1;
     uint32_t v21 = v11 << 1;
@@ -131,47 +131,47 @@ uint32_t abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uin
     uint32_t v26 = v22 + v10;
     uint32_t v27 = v21 + v11;
     uint32_t v28 = v87 + v12;
-    uint8_t v32 = a6;
+    uint32_t v32 = a6;
     uint32_t v34 = v11 << 4;
     uint32_t v35 = v12 << 3;
     uint32_t v37 = v24 + (v19 - v13);
-    uint8_t v88 = (uint32_t)(v17 + v6) + (v14 < v9);
+    uint32_t v88 = v17 + v6 + (v14 < v9);
     uint32_t v89 = v35 + v28;
     uint32_t v41 = v34 + v27;
-    uint8_t v43 = (v23 << 1 | v11 >> 31) + v23;
-    uint8_t v44 = v32 << 3 | v13 >> 29;
+    uint32_t v43 = (v23 << 1 | v11 >> 31) + v23;
+    uint32_t v44 = v32 << 3 | v13 >> 29;
     uint32_t v46 = v10 << 4;
-    uint8_t v47 = a12;
+    uint32_t v47 = a12;
     uint32_t v48 = a13;
-    uint8_t v90 = (uint32_t)(v18 + (v15 < v2)) + v88;
+    uint32_t v90 = v18 + (v15 < v2) + v88;
     uint32_t v50 = v37 + v89;
     v11 = v23 << 4 | v11 >> 28;
-    uint8_t v91 = a8;
-    uint8_t v92 = (v16 << 1 | v10 >> 31) + v16 + (v26 < v22);
-    uint8_t v93 = (uint32_t)(v44 - v32) - (v19 < v13);
-    uint8_t v94 = v11 + (v43 + (v27 < v21));
+    uint32_t v91 = a8;
+    uint32_t v92 = (v16 << 1 | v10 >> 31) + v16 + (v26 < v22);
+    uint32_t v93 = v44 - v32 - (v19 < v13);
+    uint32_t v94 = v11 + (v43 + (v27 < v21));
     uint32_t v95 = v50 + (v46 - v26);
     uint32_t v96 = v95 + v41;
-    uint8_t v97 = v16 << 4 | v10 >> 28;
+    uint32_t v97 = v16 << 4 | v10 >> 28;
     uint32_t v68 = v48 << 4;
     uint32_t v98 = v68 + v48;
     uint32_t v99 = v96 + v98;
-    uint8_t v100 = (uint32_t)(v97 - v92) - (v46 < v26);
-    uint8_t v101 = (uint32_t)(v90 + (v24 < v15)) + v93 + (v37 < v24) + ((v91 << 3 | v12 >> 29) + ((v91 << 1 | v12 >> 31) + v91 + (v28 < v87)) + (v89 < v35)) + (v50 < v37) + v100;
-    return v99 | (uint64_t)((uint32_t)(v101 + (v95 < v50)) + (v94 + (v41 < v34)) + (v96 < v95) + ((v47 << 4 | v48 >> 28) + v47 + (v98 < v68)) + (v99 < v96)) << 32;
+    uint32_t v100 = v97 - v92 - (v46 < v26);
+    uint32_t v101 = v90 + (v24 < v15) + v93 + (v37 < v24) + ((v91 << 3 | v12 >> 29) + ((v91 << 1 | v12 >> 31) + v91 + (v28 < v87)) + (v89 < v35)) + (v50 < v37) + v100;
+    return v99 | (uint64_t)(v101 + (v95 < v50) + (v94 + (v41 < v34)) + (v96 < v95) + ((v47 << 4 | v48 >> 28) + v47 + (v98 < v68)) + (v99 < v96)) << 32;
 }
 
 == 0x204b4 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x204b4 */
-uint32_t abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
+unsigned long long abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
     uint32_t v2 = (uint64_t)a3 << 1;
     uint32_t v3 = v2 + a3;
     uint32_t v4 = a5;
     uint32_t v7 = v4 << 2;
-    uint8_t v8 = a4;
+    uint32_t v8 = a4;
     uint32_t v9 = a19;
-    uint8_t v10 = v8 << 2 | v4 >> 30;
+    uint32_t v10 = v8 << 2 | v4 >> 30;
     uint32_t v11 = v3 + a1;
     uint32_t v12 = a15;
     uint32_t v13 = a16;
@@ -179,49 +179,49 @@ uint32_t abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, ui
     uint32_t v16 = v7 + v4;
     uint32_t v17 = v12 << 1;
     uint32_t v18 = v9 << 1;
-    uint8_t v19 = a14;
+    uint32_t v19 = a14;
     uint32_t v24 = a10;
     uint32_t v25 = a11;
-    uint8_t v26 = a18;
+    uint32_t v26 = a18;
     uint32_t v118 = v18 + v9;
     uint32_t v28 = v17 + v12;
     uint32_t v30 = v14 << 3;
     uint32_t v31 = v25 << 1;
-    uint8_t v32 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v3 < v2) + a0 + (v11 < v3);
-    uint8_t v119 = (uint32_t)(v10 + v8) + (v16 < v7);
-    uint8_t v34 = (v19 << 1 | v12 >> 31) + v19;
-    uint8_t v35 = a6;
+    uint32_t v32 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v3 < v2) + a0 + (v11 < v3);
+    uint32_t v119 = v10 + v8 + (v16 < v7);
+    uint32_t v34 = (v19 << 1 | v12 >> 31) + v19;
+    uint32_t v35 = a6;
     uint32_t v36 = a13;
     uint32_t v120 = a7;
     uint32_t v38 = v31 + v25;
-    uint8_t v39 = (v13 << 3 | v14 >> 29) - v13;
-    uint8_t v42 = (v26 << 1 | v9 >> 31) + v26;
+    uint32_t v39 = (v13 << 3 | v14 >> 29) - v13;
+    uint32_t v42 = (v26 << 1 | v9 >> 31) + v26;
     uint32_t v121 = v11 + v16;
     uint32_t v47 = v120 << 3;
-    uint8_t v122 = v26 << 5 | v9 >> 27;
+    uint32_t v122 = v26 << 5 | v9 >> 27;
     v13 = v13 << 4 | v14 >> 28;
-    uint8_t v53 = v19 << 4 | v12 >> 28;
-    uint8_t v55 = a12;
-    uint8_t v123 = v35 << 3 | v120 >> 29;
+    uint32_t v53 = v19 << 4 | v12 >> 28;
+    uint32_t v55 = a12;
+    uint32_t v123 = v35 << 3 | v120 >> 29;
     uint32_t v58 = v121 + (v47 - v120);
     uint32_t v124 = v9 << 5;
     uint32_t v62 = a9;
     uint32_t v64 = v14 << 4;
     uint32_t v65 = v62 << 1;
-    uint8_t v125 = (v24 << 1 | v25 >> 31) + v24 + (v38 < v31);
+    uint32_t v125 = (v24 << 1 | v25 >> 31) + v24 + (v38 < v31);
     uint32_t v67 = v65 + v62;
-    uint8_t v126 = (uint32_t)v53 + (v34 + (v28 < v17));
+    uint32_t v126 = v53 + (v34 + (v28 < v17));
     uint32_t v127 = v62 << 3;
-    uint8_t v128 = (uint32_t)v122 - (v42 + (v118 < v18));
+    uint32_t v128 = v122 - (v42 + (v118 < v18));
     uint32_t v129 = v127 + v67;
-    uint8_t v130 = v13 + (v39 - (v30 < v14));
+    uint32_t v130 = v13 + (v39 - (v30 < v14));
     uint32_t v73 = v58 + v129;
-    uint8_t v131 = (v55 << 4 | v36 >> 28) + v55;
+    uint32_t v131 = (v55 << 4 | v36 >> 28) + v55;
     uint32_t v77 = v25 << 4;
-    uint8_t v132 = (uint32_t)(v32 + v119) + (v121 < v11);
+    uint32_t v132 = v32 + v119 + (v121 < v11);
     uint32_t v133 = v73 + (v77 - v38);
     uint32_t v134 = v64 + (v30 - v14);
-    uint8_t v135 = (uint32_t)(v123 - v35) - (v47 < v120);
+    uint32_t v135 = v123 - v35 - (v47 < v120);
     uint32_t v136 = v36 << 4;
     uint32_t v137 = v136 + v36;
     uint32_t v1 = v12 << 4;
@@ -231,12 +231,12 @@ uint32_t abi_exhaust_seven(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, ui
     uint32_t v139 = v87 + v138;
     uint32_t v140 = v139 + (v124 - v118);
     uint32_t v141 = v140 + v134;
-    uint8_t v101 = a8;
-    uint8_t v142 = (uint32_t)(v132 + v135) + (v58 < v121);
-    uint8_t v143 = v142 + ((v101 << 3 | v62 >> 29) + ((v101 << 1 | v62 >> 31) + v101 + (v67 < v65)) + (v129 < v127));
-    uint8_t v144 = v143 + (v73 < v58) + (v24 - v125 - (v77 < v38));
-    uint8_t v145 = (uint32_t)(v144 + (v133 < v73)) + (v131 + (v137 < v136)) + (v87 < v133) + (v126 + (v138 < v1));
-    return v141 | (uint64_t)((uint32_t)(v145 + (v139 < v87)) + (v128 - (v124 < v118)) + (v140 < v139) + (v130 + (v134 < v64)) + (v141 < v140)) << 32;
+    uint32_t v101 = a8;
+    uint32_t v142 = v132 + v135 + (v58 < v121);
+    uint32_t v143 = v142 + ((v101 << 3 | v62 >> 29) + ((v101 << 1 | v62 >> 31) + v101 + (v67 < v65)) + (v129 < v127));
+    uint32_t v144 = v143 + (v73 < v58) + (v24 - v125 - (v77 < v38));
+    uint32_t v145 = v144 + (v133 < v73) + (v131 + (v137 < v136)) + (v87 < v133) + (v126 + (v138 < v1));
+    return v141 | (uint64_t)(v145 + (v139 < v87) + (v128 - (v124 < v118)) + (v140 < v139) + (v130 + (v134 < v64)) + (v141 < v140)) << 32;
 }
 
 == 0x207a8 abi_indirect_make
@@ -260,10 +260,10 @@ int32_t abi_indirect_make(uint32_t a0, int32_t a1, uint32_t a2, uint32_t a3, uin
 == 0x20800 abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x20800 */
-uint32_t abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15) {
+unsigned long long abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15) {
     uint32_t v1 = (uint64_t)a3 << 1;
     uint32_t v2 = v1 + a3;
-    uint8_t v6 = a4;
+    uint32_t v6 = a4;
     uint32_t v7 = a5;
     uint32_t v9 = v7 << 2;
     uint32_t v10 = a11;
@@ -272,9 +272,9 @@ uint32_t abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t
     uint32_t v13 = a7;
     uint32_t v14 = v9 + v7;
     uint32_t v15 = v2 + a1;
-    uint8_t v16 = a10;
-    uint8_t v17 = v6 << 2 | v7 >> 30;
-    uint8_t v18 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0;
+    uint32_t v16 = a10;
+    uint32_t v17 = v6 << 2 | v7 >> 30;
+    uint32_t v18 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v2 < v1) + a0;
     uint32_t v19 = v13 << 3;
     uint32_t v87 = v12 << 1;
     uint32_t v21 = v11 << 1;
@@ -284,47 +284,47 @@ uint32_t abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t
     uint32_t v26 = v22 + v10;
     uint32_t v27 = v21 + v11;
     uint32_t v28 = v87 + v12;
-    uint8_t v32 = a6;
+    uint32_t v32 = a6;
     uint32_t v34 = v11 << 4;
     uint32_t v35 = v12 << 3;
     uint32_t v37 = v24 + (v19 - v13);
-    uint8_t v88 = (uint32_t)(v17 + v6) + (v14 < v9);
+    uint32_t v88 = v17 + v6 + (v14 < v9);
     uint32_t v89 = v35 + v28;
     uint32_t v41 = v34 + v27;
-    uint8_t v43 = (v23 << 1 | v11 >> 31) + v23;
-    uint8_t v44 = v32 << 3 | v13 >> 29;
+    uint32_t v43 = (v23 << 1 | v11 >> 31) + v23;
+    uint32_t v44 = v32 << 3 | v13 >> 29;
     uint32_t v46 = v10 << 4;
-    uint8_t v47 = a12;
+    uint32_t v47 = a12;
     uint32_t v48 = a13;
-    uint8_t v90 = (uint32_t)(v18 + (v15 < v2)) + v88;
+    uint32_t v90 = v18 + (v15 < v2) + v88;
     uint32_t v50 = v37 + v89;
     v11 = v23 << 4 | v11 >> 28;
-    uint8_t v91 = a8;
-    uint8_t v92 = (v16 << 1 | v10 >> 31) + v16 + (v26 < v22);
-    uint8_t v93 = (uint32_t)(v44 - v32) - (v19 < v13);
-    uint8_t v94 = v11 + (v43 + (v27 < v21));
+    uint32_t v91 = a8;
+    uint32_t v92 = (v16 << 1 | v10 >> 31) + v16 + (v26 < v22);
+    uint32_t v93 = v44 - v32 - (v19 < v13);
+    uint32_t v94 = v11 + (v43 + (v27 < v21));
     uint32_t v95 = v50 + (v46 - v26);
     uint32_t v96 = v95 + v41;
-    uint8_t v97 = v16 << 4 | v10 >> 28;
+    uint32_t v97 = v16 << 4 | v10 >> 28;
     uint32_t v68 = v48 << 4;
     uint32_t v98 = v68 + v48;
     uint32_t v99 = v96 + v98;
-    uint8_t v100 = (uint32_t)(v97 - v92) - (v46 < v26);
-    uint8_t v101 = (uint32_t)(v90 + (v24 < v15)) + v93 + (v37 < v24) + ((v91 << 3 | v12 >> 29) + ((v91 << 1 | v12 >> 31) + v91 + (v28 < v87)) + (v89 < v35)) + (v50 < v37) + v100;
-    return v99 | (uint64_t)((uint32_t)(v101 + (v95 < v50)) + (v94 + (v41 < v34)) + (v96 < v95) + ((v47 << 4 | v48 >> 28) + v47 + (v98 < v68)) + (v99 < v96)) << 32;
+    uint32_t v100 = v97 - v92 - (v46 < v26);
+    uint32_t v101 = v90 + (v24 < v15) + v93 + (v37 < v24) + ((v91 << 3 | v12 >> 29) + ((v91 << 1 | v12 >> 31) + v91 + (v28 < v87)) + (v89 < v35)) + (v50 < v37) + v100;
+    return v99 | (uint64_t)(v101 + (v95 < v50) + (v94 + (v41 < v34)) + (v96 < v95) + ((v47 << 4 | v48 >> 28) + v47 + (v98 < v68)) + (v99 < v96)) << 32;
 }
 
 == 0x20a3c abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x20a3c */
-uint32_t abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
+unsigned long long abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
     uint32_t v2 = (uint64_t)a3 << 1;
     uint32_t v3 = v2 + a3;
     uint32_t v4 = a5;
     uint32_t v7 = v4 << 2;
-    uint8_t v8 = a4;
+    uint32_t v8 = a4;
     uint32_t v9 = a19;
-    uint8_t v10 = v8 << 2 | v4 >> 30;
+    uint32_t v10 = v8 << 2 | v4 >> 30;
     uint32_t v11 = v3 + a1;
     uint32_t v12 = a15;
     uint32_t v13 = a16;
@@ -332,49 +332,49 @@ uint32_t abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_
     uint32_t v16 = v7 + v4;
     uint32_t v17 = v12 << 1;
     uint32_t v18 = v9 << 1;
-    uint8_t v19 = a14;
+    uint32_t v19 = a14;
     uint32_t v24 = a10;
     uint32_t v25 = a11;
-    uint8_t v26 = a18;
+    uint32_t v26 = a18;
     uint32_t v118 = v18 + v9;
     uint32_t v28 = v17 + v12;
     uint32_t v30 = v14 << 3;
     uint32_t v31 = v25 << 1;
-    uint8_t v32 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v3 < v2) + a0 + (v11 < v3);
-    uint8_t v119 = (uint32_t)(v10 + v8) + (v16 < v7);
-    uint8_t v34 = (v19 << 1 | v12 >> 31) + v19;
-    uint8_t v35 = a6;
+    uint32_t v32 = (a2 << 1 | (uint32_t)a3 >> 31) + a2 + (v3 < v2) + a0 + (v11 < v3);
+    uint32_t v119 = v10 + v8 + (v16 < v7);
+    uint32_t v34 = (v19 << 1 | v12 >> 31) + v19;
+    uint32_t v35 = a6;
     uint32_t v36 = a13;
     uint32_t v120 = a7;
     uint32_t v38 = v31 + v25;
-    uint8_t v39 = (v13 << 3 | v14 >> 29) - v13;
-    uint8_t v42 = (v26 << 1 | v9 >> 31) + v26;
+    uint32_t v39 = (v13 << 3 | v14 >> 29) - v13;
+    uint32_t v42 = (v26 << 1 | v9 >> 31) + v26;
     uint32_t v121 = v11 + v16;
     uint32_t v47 = v120 << 3;
-    uint8_t v122 = v26 << 5 | v9 >> 27;
+    uint32_t v122 = v26 << 5 | v9 >> 27;
     v13 = v13 << 4 | v14 >> 28;
-    uint8_t v53 = v19 << 4 | v12 >> 28;
-    uint8_t v55 = a12;
-    uint8_t v123 = v35 << 3 | v120 >> 29;
+    uint32_t v53 = v19 << 4 | v12 >> 28;
+    uint32_t v55 = a12;
+    uint32_t v123 = v35 << 3 | v120 >> 29;
     uint32_t v58 = v121 + (v47 - v120);
     uint32_t v124 = v9 << 5;
     uint32_t v62 = a9;
     uint32_t v64 = v14 << 4;
     uint32_t v65 = v62 << 1;
-    uint8_t v125 = (v24 << 1 | v25 >> 31) + v24 + (v38 < v31);
+    uint32_t v125 = (v24 << 1 | v25 >> 31) + v24 + (v38 < v31);
     uint32_t v67 = v65 + v62;
-    uint8_t v126 = (uint32_t)v53 + (v34 + (v28 < v17));
+    uint32_t v126 = v53 + (v34 + (v28 < v17));
     uint32_t v127 = v62 << 3;
-    uint8_t v128 = (uint32_t)v122 - (v42 + (v118 < v18));
+    uint32_t v128 = v122 - (v42 + (v118 < v18));
     uint32_t v129 = v127 + v67;
-    uint8_t v130 = v13 + (v39 - (v30 < v14));
+    uint32_t v130 = v13 + (v39 - (v30 < v14));
     uint32_t v73 = v58 + v129;
-    uint8_t v131 = (v55 << 4 | v36 >> 28) + v55;
+    uint32_t v131 = (v55 << 4 | v36 >> 28) + v55;
     uint32_t v77 = v25 << 4;
-    uint8_t v132 = (uint32_t)(v32 + v119) + (v121 < v11);
+    uint32_t v132 = v32 + v119 + (v121 < v11);
     uint32_t v133 = v73 + (v77 - v38);
     uint32_t v134 = v64 + (v30 - v14);
-    uint8_t v135 = (uint32_t)(v123 - v35) - (v47 < v120);
+    uint32_t v135 = v123 - v35 - (v47 < v120);
     uint32_t v136 = v36 << 4;
     uint32_t v137 = v136 + v36;
     uint32_t v1 = v12 << 4;
@@ -384,10 +384,10 @@ uint32_t abi_exhaust_seven_aligned(uint32_t a0, uint32_t a1, uint32_t a2, int32_
     uint32_t v139 = v87 + v138;
     uint32_t v140 = v139 + (v124 - v118);
     uint32_t v141 = v140 + v134;
-    uint8_t v101 = a8;
-    uint8_t v142 = (uint32_t)(v132 + v135) + (v58 < v121);
-    uint8_t v143 = v142 + ((v101 << 3 | v62 >> 29) + ((v101 << 1 | v62 >> 31) + v101 + (v67 < v65)) + (v129 < v127));
-    uint8_t v144 = v143 + (v73 < v58) + (v24 - v125 - (v77 < v38));
-    uint8_t v145 = (uint32_t)(v144 + (v133 < v73)) + (v131 + (v137 < v136)) + (v87 < v133) + (v126 + (v138 < v1));
-    return v141 | (uint64_t)((uint32_t)(v145 + (v139 < v87)) + (v128 - (v124 < v118)) + (v140 < v139) + (v130 + (v134 < v64)) + (v141 < v140)) << 32;
+    uint32_t v101 = a8;
+    uint32_t v142 = v132 + v135 + (v58 < v121);
+    uint32_t v143 = v142 + ((v101 << 3 | v62 >> 29) + ((v101 << 1 | v62 >> 31) + v101 + (v67 < v65)) + (v129 < v127));
+    uint32_t v144 = v143 + (v73 < v58) + (v24 - v125 - (v77 < v38));
+    uint32_t v145 = v144 + (v133 < v73) + (v131 + (v137 < v136)) + (v87 < v133) + (v126 + (v138 < v1));
+    return v141 | (uint64_t)(v145 + (v139 < v87) + (v128 - (v124 < v118)) + (v140 < v139) + (v130 + (v134 < v64)) + (v141 < v140)) << 32;
 }

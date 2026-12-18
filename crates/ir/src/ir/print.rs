@@ -3,7 +3,7 @@ use super::{
     Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
-use vlk_types::types::Precision;
+use vlk_types::types::{Param, Precision};
 
 pub(crate) fn lane_op_name(op: LaneOp) -> &'static str {
     match op {
@@ -389,11 +389,17 @@ impl FunctionIr {
     /// Each pointer parameter's fields, as `a0 +0x8:uint32_t, +0x10:uint64_t`.
     #[must_use]
     pub fn access_lines(&self) -> Vec<String> {
+        self.access_lines_named(&self.params)
+    }
+
+    /// The fields of each pointer parameter, which is named as in `params`
+    /// or else after its register.
+    #[must_use]
+    pub fn access_lines_named(&self, params: &[Param]) -> Vec<String> {
         self.accesses
             .iter()
             .map(|access| {
-                let name = self
-                    .params
+                let name = params
                     .iter()
                     .find(|param| param.index == access.register)
                     .map_or_else(

@@ -29,6 +29,7 @@ use super::{
     stack_pointer, type_of, variables,
 };
 // A reviewed function names this path.
+use super::interface::Interface;
 pub(super) use super::names::vacant_name;
 use vlk_ir::ir::MachineInstruction;
 use vlk_types::types::sanitize;
@@ -256,6 +257,7 @@ fn prepare(
     stack_bytes::protect_parameter_names(&mut folded);
     let float_entries = vlk_analysis::passes::signature::physical_float_parameters(&mut folded);
     let logical = abi::prepare(&mut folded, symbols);
+    let interface = Interface::new(&folded, logical.as_ref());
     let prototypes = variables::prototypes(&folded, symbols);
     vlk_analysis::passes::signature::call_pointer_types(&mut folded, &prototypes);
     let incoming = if logical.is_none() {
@@ -272,7 +274,7 @@ fn prepare(
     let mut types = vlk_analysis::analysis::variables::variable_types(
         &folded,
         &narrow_registers(&folded),
-        folded.ret_type.precision(),
+        interface.ret_type.precision(),
         vlk_analysis::analysis::variables::MixedAccess::Untyped,
     );
     types.extend(
@@ -305,7 +307,7 @@ fn prepare(
     let variable_types = vlk_analysis::analysis::variables::variable_types(
         ir,
         &narrow_registers(ir),
-        ir.ret_type.precision(),
+        interface.ret_type.precision(),
         vlk_analysis::analysis::variables::MixedAccess::Untyped,
     );
     let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
@@ -360,6 +362,7 @@ impl Prepared {
                 }
             }
         };
+        let interface = Interface::new(&split, logical.as_ref());
         let prototypes = variables::prototypes(&split, symbols);
         vlk_analysis::passes::signature::call_pointer_types(&mut split, &prototypes);
         let placement = match variables {
@@ -369,7 +372,7 @@ impl Prepared {
         let variable_types = vlk_analysis::analysis::variables::variable_types(
             &split,
             &narrow_registers(&split),
-            split.ret_type.precision(),
+            interface.ret_type.precision(),
             vlk_analysis::analysis::variables::MixedAccess::Bytes,
         );
         if let Some(locations) = split_locations {
@@ -383,10 +386,10 @@ impl Prepared {
         let ir = &split;
         let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
         if let Some(logical) = &mut logical {
-            resolve_logical_names(logical, ir, &locals, &variable_types);
+            resolve_logical_names(logical, ir, &interface, &locals, &variable_types);
         }
         if let Some(incoming) = &mut incoming {
-            name_incoming_bytes(incoming, ir, symbols, &locals, &variable_types);
+            name_incoming_bytes(incoming, ir, &interface, symbols, &locals, &variable_types);
         }
         render_with(
             ir,
@@ -398,6 +401,7 @@ impl Prepared {
                 variadic,
                 logical: logical.as_ref(),
                 incoming: incoming.as_ref(),
+                interface: &interface,
                 float_entries: self.float_entries.clone(),
             },
             PreparedBody {
@@ -417,6 +421,7 @@ struct EntryStorage<'a> {
     variadic: Option<&'a super::variadic::Plan>,
     logical: Option<&'a abi::Plan>,
     incoming: Option<&'a stack_bytes::Plan>,
+    interface: &'a Interface,
     float_entries: rustc_hash::FxHashSet<u16>,
 }
 
@@ -452,42 +457,57 @@ fn render_with(
         variadic,
         logical,
         incoming,
+        interface,
         float_entries,
     } = entry;
-    let mut names = entry_names(ir, incoming, logical);
+    let mut names = entry_names(ir, interface, incoming, logical);
     let parameter_variables = vlk_analysis::passes::parameters::parameter_variables(ir);
     for (variable, parameter) in &parameter_variables {
         if let Some(name) = names.get(parameter).copied() {
             names.insert(*variable, name);
         }
     }
-    let wide_parameters: rustc_hash::FxHashSet<u16> = ir
+    let wide_parameters: rustc_hash::FxHashSet<u16> = interface
         .params
         .iter()
         .filter(|param| !param.ty.is_narrow())
         .map(|param| param.index)
         .collect();
     let narrow_registers = narrow_registers(ir);
-    let float_return = ir.ret_type.precision();
+    let float_return = interface.ret_type.precision();
     let mut variable_types = body_variable_types(
         ir,
+        interface,
         symbols,
         &narrow_registers,
         float_return,
         incoming,
         logical,
     );
-    let mut machine_reserved =
-        variable_reservations(ir, symbols, &names, &locals, &variable_types, logical);
+    let mut machine_reserved = variable_reservations(
+        ir,
+        interface,
+        symbols,
+        &names,
+        &locals,
+        &variable_types,
+        logical,
+    );
     // Any other machine register the body uses is a variable of its own;
     // Go keeps the running goroutine in r14.
     let (used_registers, written_registers) = machine_registers(ir);
-    let readonly_floats = readonly_floats(ir, &float_entries, &written_registers);
+    let readonly_floats = readonly_floats(interface, &float_entries, &written_registers);
     let project_names = project_names(ir, symbols, &variable_types, &names, &mut machine_reserved);
     for (index, name) in &project_names {
         names.insert(*index, name);
     }
-    let debug_names = debug_register_names(ir, &variable_types, &names, &mut machine_reserved);
+    let debug_names = debug_register_names(
+        ir,
+        interface,
+        &variable_types,
+        &names,
+        &mut machine_reserved,
+    );
     for (index, name) in &debug_names {
         names.insert(*index, name);
     }
@@ -524,7 +544,8 @@ fn render_with(
         .iter()
         .map(|(index, ty)| (*index, ty.clone()))
         .chain(
-            ir.params
+            interface
+                .params
                 .iter()
                 .map(|param| (param.index, param.ty.clone())),
         )
@@ -559,8 +580,12 @@ fn render_with(
             names.insert(*variable, name);
         }
     }
-    let mut declared_registers =
-        declared_types(ir, &variable_types, machine.iter().map(|(index, _)| *index));
+    let mut declared_registers = declared_types(
+        ir,
+        interface,
+        &variable_types,
+        machine.iter().map(|(index, _)| *index),
+    );
     for group in &go_groups {
         for (index, _, ty) in &group.fields {
             if let Some(ty) = declared(ty, false) {
@@ -568,16 +593,16 @@ fn render_with(
             }
         }
     }
-    let floats = float_registers(ir, &variable_types);
+    let floats = float_registers(ir, interface, &variable_types);
     let StructureMembers {
         members,
         member_views,
         array_members,
     } = structure_members(ir);
     let arrays = structure_layouts(ir);
-    let scaled = scaled_registers(ir, &variable_types, &go_groups);
-    let element_types = register_element_types(ir, &variable_types);
-    let plain_chars = plain_char_names(ir, &variable_types, &names, &locals);
+    let scaled = scaled_registers(interface, &variable_types, &go_groups);
+    let element_types = register_element_types(interface, &variable_types);
+    let plain_chars = plain_char_names(ir, interface, &variable_types, &names, &locals);
     // With the names of every function and import slot, which the sets
     // made from these share with the whole binary.
     let shared_code = [&symbols.shared().functions, &symbols.shared().import_slots];
@@ -587,8 +612,15 @@ fn render_with(
         &symbols.reserved_names,
         &symbols.shared().data,
     ];
-    let mut reserved =
-        function_reservations(ir, symbols, &names, &locals, &variable_types, logical);
+    let mut reserved = function_reservations(
+        ir,
+        interface,
+        symbols,
+        &names,
+        &locals,
+        &variable_types,
+        logical,
+    );
     let return_slot = return_slot_provider(ir, shared_all, &mut reserved);
     let segment_bases = name_segment_bases(
         ir,
@@ -622,14 +654,14 @@ fn render_with(
     }
     if let Some(logical) = logical {
         for capture in &logical.captures {
-            if let Some(declared) = capture_declaration(ir, capture.register) {
+            if let Some(declared) = capture_declaration(interface, capture.register) {
                 declared_registers.insert(capture.register, declared);
                 value_bits.remove(&capture.register);
             }
         }
     }
     let caller_argument = locals.caller_argument;
-    let results = super::results::count(ir);
+    let results = super::results::count(ir, interface);
     let frame_origins = super::provenance::frame_origins(ir);
     let address_locals = super::provenance::address_locals(ir, &frame_origins);
     // Declared `uintptr_t`, they compute in the host's address width.
@@ -645,6 +677,7 @@ fn render_with(
     let mut ctx = Ctx {
         inline_functions: Default::default(),
         ir,
+        interface,
         variadic,
         callee_signatures: ir.callee_signatures.clone(),
         go_word_types: go_groups
@@ -663,7 +696,7 @@ fn render_with(
         jump_provider: vacant_name("vlk_jump_target", &mut call_reserved),
         isa: ir.isa,
         results,
-        void_return: ir.ret_type == CType::Void,
+        void_return: interface.ret_type == CType::Void,
         float_return,
         readonly_floats,
         names,
@@ -686,7 +719,7 @@ fn render_with(
         local_pointer_types: local_pointer_types(&locals.declarations),
         local_floats: local_floats(&locals.declarations)
             .into_iter()
-            .chain(ir.stack_params.iter().filter_map(|param| {
+            .chain(interface.stack_params.iter().filter_map(|param| {
                 param
                     .ty
                     .precision()
@@ -701,11 +734,7 @@ fn render_with(
         declared_bindings: incoming
             .iter()
             .map(|incoming| incoming.register())
-            .chain(
-                logical
-                    .iter()
-                    .flat_map(|logical| logical.pointers.iter().map(|binding| binding.register)),
-            )
+            .chain(logical.iter().flat_map(|logical| logical.bound_registers()))
             .collect(),
         symbols,
         globals: {
@@ -733,12 +762,12 @@ fn render_with(
         returned: if results > 0 {
             declared(&CType::I64, false)
         } else {
-            declared(&ir.ret_type, false)
+            declared(&interface.ret_type, false)
         },
         declared: declared_registers,
-        pointer_types: register_pointer_types(ir, &variable_types),
-        return_pointer_type: (results == 0 && ir.ret_type.is_pointer())
-            .then(|| ir.ret_type.to_string().trim_end().to_owned()),
+        pointer_types: register_pointer_types(interface, &variable_types),
+        return_pointer_type: (results == 0 && interface.ret_type.is_pointer())
+            .then(|| interface.ret_type.to_string().trim_end().to_owned()),
         value_bits,
         read_once: Default::default(),
         transfer_values: super::transfers::single_use_loads(ir),
@@ -799,6 +828,7 @@ fn render_with(
     }
     out.push_str(&definition_heading(
         ir,
+        interface,
         symbols,
         &name,
         results,
@@ -875,7 +905,6 @@ fn render_with(
         text: mut declarations,
         candidates,
     } = declarations::emit(declarations::Input {
-        ir,
         ctx: &ctx,
         mentions: &mentions,
         variadic,
@@ -994,7 +1023,11 @@ fn leading_comments(
     }
     // A pointer read as one scalar is no structure, and one to a structure
     // the debug info names needs no note of its fields.
-    for (access, line) in ir.accesses.iter().zip(ir.access_lines()) {
+    for (access, line) in ir
+        .accesses
+        .iter()
+        .zip(ir.access_lines_named(&ctx.interface.params))
+    {
         if naming::element_pointer(&Expr::reg(access.register, 64), ctx).is_none()
             && !ctx.element_types.get(&access.register).is_some_and(
                 |target| matches!(target, CType::Named(name) if name.starts_with("struct ")),

@@ -1,11 +1,10 @@
 use super::{
-    CType, Ctx, FunctionIr, SegmentBase, abi, declaration, expr, indent, stack_bytes, type_of,
+    CType, Ctx, SegmentBase, abi, declaration, expr, indent, stack_bytes, type_of,
     union_declaration, variables,
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'a> {
-    pub(super) ir: &'a FunctionIr,
     pub(super) ctx: &'a Ctx<'a>,
     pub(super) mentions: &'a variables::Mentions<'a>,
     pub(super) variadic: Option<&'a super::super::variadic::Plan>,
@@ -94,7 +93,7 @@ pub(super) fn emit(input: Input<'_>) -> Declarations {
 /// storage and the segment bases.
 fn declare_entry_values(input: Input<'_>, out: &mut String) {
     let Input {
-        ir,
+        ctx,
         mentions,
         variadic,
         logical,
@@ -110,7 +109,8 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
             "    va_list {};\n    va_start({}, {});\n",
             plan.name,
             plan.name,
-            ir.params
+            ctx.interface
+                .params
                 .last()
                 .map(|param| param.name.as_str())
                 .unwrap_or(&plan.last)
@@ -156,7 +156,7 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
 
 fn declare_machine_registers(input: Input<'_>, out: &mut String) {
     let Input {
-        ir,
+        ctx,
         mentions,
         machine,
         float_entries,
@@ -169,7 +169,8 @@ fn declare_machine_registers(input: Input<'_>, out: &mut String) {
         if mentions.contains(name) && !variable_types.contains_key(index) {
             indent(1, out);
             if float_entries.contains(index) {
-                let param = ir
+                let param = ctx
+                    .interface
                     .params
                     .iter()
                     .find(|param| param.index == *index)
@@ -217,7 +218,6 @@ fn declare_call_values(input: Input<'_>, out: &mut String) {
 
 fn declare_variables(input: Input<'_>, out: &mut String) {
     let Input {
-        ir,
         ctx,
         mentions,
         go_groups,
@@ -226,7 +226,11 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
         ..
     } = input;
     for (index, ty) in variable_types {
-        if ir.params.iter().any(|param| param.index == *index)
+        if ctx
+            .interface
+            .params
+            .iter()
+            .any(|param| param.index == *index)
             || ctx.parameter_variables.contains_key(index)
             || ctx.declared_bindings.contains(index)
         {

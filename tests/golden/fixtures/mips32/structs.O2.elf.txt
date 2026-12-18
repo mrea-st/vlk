@@ -67,14 +67,14 @@ int32_t big_sum(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
 == 0x20208 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x20208 */
-int32_t word_low_byte(int32_t a0) {
-    return a0 & 0xff;
+unsigned char word_low_byte(int32_t a0) {
+    return a0;
 }
 
 == 0x20210 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x20210 */
-int32_t flags_level(int32_t a0) {
+unsigned int flags_level(int32_t a0) {
     return ((a0 & 0x1) == 0 ? a0 >> 1 & 0x7 : a0 >> 4 & 0xf);
 }
 

@@ -1,7 +1,9 @@
 use super::{CType, FunctionIr, FunctionSymbols, abi, sanitize, type_of, vacant_name};
+use crate::render::interface::Interface;
 
 pub(super) fn definition_heading(
     ir: &FunctionIr,
+    interface: &Interface,
     symbols: &FunctionSymbols<'_>,
     name: &str,
     results: usize,
@@ -11,14 +13,16 @@ pub(super) fn definition_heading(
     let return_type = if results > 0 {
         CType::Named(super::super::results::type_name(results))
     } else {
-        ir.ret_type.clone()
+        interface.ret_type.clone()
     };
     let unused = symbols.unused_parameters.get(&ir.addr).filter(|_| {
-        ir.params.is_empty() && ir.stack_params.is_empty() && ir.declared_signature.is_none()
+        interface.params.is_empty()
+            && interface.stack_params.is_empty()
+            && ir.declared_signature.is_none()
     });
     let parameters = match unused {
         Some(types) => unused_signature(&types.params, reserved),
-        None => logical.map_or_else(|| signature(ir), abi::Plan::signature),
+        None => logical.map_or_else(|| signature(ir, interface), abi::Plan::signature),
     };
     format!(
         "{} {{\n",
@@ -79,14 +83,14 @@ pub(crate) fn declaration(ty: &CType, name: &str) -> String {
     ty.declaration(name)
 }
 
-pub(super) fn signature(ir: &FunctionIr) -> String {
+pub(super) fn signature(ir: &FunctionIr, interface: &Interface) -> String {
     let declare = declaration;
     // Parameters in the caller's frame take their declared places among the
     // register ones.
-    let mut registers = ir.params.iter();
+    let mut registers = interface.params.iter();
     let mut parts = Vec::new();
-    for position in 0..ir.params.len() + ir.stack_params.len() {
-        match ir
+    for position in 0..interface.params.len() + interface.stack_params.len() {
+        match interface
             .stack_params
             .iter()
             .find(|param| param.position == position)

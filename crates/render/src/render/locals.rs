@@ -210,9 +210,11 @@ pub(super) fn stack_locals_with_roles(
     let sp = stack_pointer(ir.isa);
     let empty_symbols = super::Symbols::default();
     let empty_symbols = super::FunctionSymbols::new(&empty_symbols);
+    let interface = super::interface::Interface::new(ir, None);
     let base = Ctx {
         inline_functions: Default::default(),
         ir,
+        interface: &interface,
         variadic: None,
         go_word_types: Default::default(),
         callee_signatures: Default::default(),

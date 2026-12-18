@@ -62,21 +62,21 @@ int64_t big_make(struct S1 *a0, uint64_t a1) {
 == 0x202d0 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x202d0 */
-int64_t big_sum(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
+long big_sum(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
     return a1 + a0 + a2 + a3;
 }
 
 == 0x202e0 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x202e0 */
-uint64_t word_low_byte(uint64_t a0) {
+unsigned char word_low_byte(uint64_t a0) {
     return a0 >> 56;
 }
 
 == 0x202f0 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x202f0 */
-int64_t flags_level(int64_t a0) {
+unsigned int flags_level(int64_t a0) {
     return ((int32_t)((uint64_t)a0 >> 32) < 0 ? a0 >> 56 & 0xf : (uint64_t)a0 >> 60);
 }
 

@@ -78,14 +78,14 @@ int64_t abi_hfa4_adjust(struct S2 *a0, struct S2 *a1, double a2) {
 == 0x11292 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x11292 */
-int64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+unsigned long long abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a0 + a1 + (a1 << 1) + a2 * 5 + a3 * 7 + a4 * 11 + (a6 * 17 + a5 * 13) + a7 * 19;
 }
 
 == 0x112cc abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x112cc */
-int64_t abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8, int64_t a9) {
+unsigned long long abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8, int64_t a9) {
     return a0 + a1 + (a1 << 1) + a2 * 5 + a3 * 7 + a4 * 11 + (a5 * 13 + a6 * 17) + a7 * 19 + a8 * 23 + a9 * 29;
 }
 
@@ -102,13 +102,13 @@ int64_t abi_indirect_make(struct S1 *a0, uint64_t a1, uint64_t a2, uint64_t a3) 
 == 0x1132a abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x1132a */
-int64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+unsigned long long abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a0 + a1 + (a1 << 1) + a2 * 5 + a3 * 7 + a4 * 11 + (a6 * 17 + a5 * 13) + a7 * 19;
 }
 
 == 0x11364 abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x11364 */
-int64_t abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8, int64_t a9) {
+unsigned long long abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8, int64_t a9) {
     return a0 + a1 + (a1 << 1) + a2 * 5 + a3 * 7 + a4 * 11 + (a5 * 13 + a6 * 17) + a7 * 19 + a8 * 23 + a9 * 29;
 }

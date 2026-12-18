@@ -1403,6 +1403,13 @@ pub(crate) fn apply_dwarf_types(
     ir.members = types.members.clone();
     ir.debug_globals = types.globals.clone();
     ir.definitions = types.definitions.clone();
+    // An aggregate result is returned as its pieces or through memory the
+    // caller provides, which no one value of the body has the type of.
+    if let Some(ret) = &types.ret
+        && types.ret_aggregate_size.is_none()
+    {
+        ir.ret_type = ret.clone();
+    }
     if ir.convention == vlk_types::types::Convention::Aapcs32
         && !super::abi::aapcs32_words(&types, ir.float_abi)
     {
@@ -1431,9 +1438,6 @@ pub(crate) fn apply_dwarf_types(
                 param.ty = ty.clone();
             }
         }
-    }
-    if let Some(ret) = types.ret {
-        ir.ret_type = ret;
     }
     // A PowerPC float register holds a float argument or result as a
     // double, which is what the code reads.

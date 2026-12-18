@@ -70,14 +70,14 @@ int32_t big_sum(int32_t a0) {
 == 0x11322 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x11322 */
-int32_t word_low_byte(int32_t a0) {
-    return (uint8_t)a0;
+unsigned char word_low_byte(int32_t a0) {
+    return a0;
 }
 
 == 0x11338 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x11338 */
-int32_t flags_level(int32_t a0) {
+unsigned int flags_level(int32_t a0) {
     if ((a0 & 0x1) == 0) {
         uint8_t v1 = a0;
         return (((uint64_t)v1 << 28) & 0xffffffff) >> 29;

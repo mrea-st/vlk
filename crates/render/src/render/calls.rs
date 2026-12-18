@@ -376,7 +376,7 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
                 return Some(&signature.ret);
             }
             match ctx.callee_signatures.get(target) {
-                _ if *target == ctx.ir.addr => Some(&ctx.ir.ret_type),
+                _ if *target == ctx.ir.addr => Some(&ctx.interface.ret_type),
                 Some(signature) => Some(&signature.ret),
                 None => ctx
                     .symbols

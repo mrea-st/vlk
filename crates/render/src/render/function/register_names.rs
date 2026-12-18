@@ -2,6 +2,7 @@ use super::{
     CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, SegmentBase, Stmt, abi, declared, expr,
     naming, sanitize, stack_bytes,
 };
+use crate::render::interface::Interface;
 use crate::render::names::{vacant_name, variable_name};
 
 /// Gives the logical parameters names that no local, machine register or
@@ -9,10 +10,12 @@ use crate::render::names::{vacant_name, variable_name};
 pub(super) fn resolve_logical_names(
     logical: &mut abi::Plan,
     ir: &FunctionIr,
+    interface: &Interface,
     locals: &Locals,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) {
-    let params: rustc_hash::FxHashSet<_> = ir.params.iter().map(|param| param.index).collect();
+    let params: rustc_hash::FxHashSet<_> =
+        interface.params.iter().map(|param| param.index).collect();
     let mut reserved: rustc_hash::FxHashSet<String> = locals
         .declarations
         .iter()
@@ -42,7 +45,7 @@ pub(super) fn resolve_logical_names(
                     .filter_map(|local| local.ty.as_ref()),
             )
             .chain(ir.members.iter().map(|member| &member.ty))
-            .chain(std::iter::once(&ir.ret_type))
+            .chain(std::iter::once(&interface.ret_type))
             .map(ToString::to_string),
     );
 }
@@ -52,6 +55,7 @@ pub(super) fn resolve_logical_names(
 pub(super) fn name_incoming_bytes(
     incoming: &mut stack_bytes::Plan,
     ir: &FunctionIr,
+    interface: &Interface,
     symbols: &FunctionSymbols<'_>,
     locals: &Locals,
     variable_types: &std::collections::BTreeMap<u16, CType>,
@@ -63,10 +67,16 @@ pub(super) fn name_incoming_bytes(
             &symbols.shared().data,
             &symbols.reserved_names,
         ],
-        ir.params
+        interface
+            .params
             .iter()
             .map(|param| param.name.clone())
-            .chain(ir.stack_params.iter().map(|param| param.name.clone()))
+            .chain(
+                interface
+                    .stack_params
+                    .iter()
+                    .map(|param| param.name.clone()),
+            )
             .chain(
                 locals
                     .declarations
@@ -88,11 +98,11 @@ pub(super) fn name_incoming_bytes(
     if let Some(name) = &ir.name {
         reserved.insert(sanitize(name));
     }
-    for ty in ir
+    for ty in interface
         .params
         .iter()
         .map(|param| &param.ty)
-        .chain(ir.stack_params.iter().map(|param| &param.ty))
+        .chain(interface.stack_params.iter().map(|param| &param.ty))
         .chain(variable_types.values())
         .chain(
             locals
@@ -102,7 +112,7 @@ pub(super) fn name_incoming_bytes(
                 .filter_map(|local| local.ty.as_ref()),
         )
         .chain(ir.members.iter().map(|member| &member.ty))
-        .chain(std::iter::once(&ir.ret_type))
+        .chain(std::iter::once(&interface.ret_type))
     {
         reserved.extend(
             ty.to_string()
@@ -115,16 +125,16 @@ pub(super) fn name_incoming_bytes(
 }
 
 pub(super) fn type_reservations(
-    ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     locals: &Locals,
 ) -> Vec<String> {
     let mut reserved = Vec::new();
-    for ty in ir
+    for ty in interface
         .params
         .iter()
         .map(|param| &param.ty)
-        .chain(ir.stack_params.iter().map(|param| &param.ty))
+        .chain(interface.stack_params.iter().map(|param| &param.ty))
         .chain(variable_types.values())
         .chain(
             locals
@@ -133,7 +143,7 @@ pub(super) fn type_reservations(
                 .flat_map(|local| local.named())
                 .filter_map(|local| local.ty.as_ref()),
         )
-        .chain(std::iter::once(&ir.ret_type))
+        .chain(std::iter::once(&interface.ret_type))
     {
         reserved.extend(
             ty.to_string()
@@ -222,10 +232,11 @@ pub(super) fn exception_providers(
 
 pub(super) fn entry_names<'a>(
     ir: &'a FunctionIr,
+    interface: &'a Interface,
     incoming: Option<&'a stack_bytes::Plan>,
     logical: Option<&'a abi::Plan>,
 ) -> FxHashMap<u16, &'a str> {
-    let mut names: FxHashMap<u16, &str> = ir
+    let mut names: FxHashMap<u16, &str> = interface
         .params
         .iter()
         .filter(|param| {
@@ -250,6 +261,7 @@ pub(super) fn entry_names<'a>(
 /// parameters, locals and registers, its own name and the words of its types.
 pub(super) fn variable_reservations<'a>(
     ir: &FunctionIr,
+    interface: &Interface,
     symbols: &'a FunctionSymbols<'_>,
     names: &FxHashMap<u16, &str>,
     locals: &Locals,
@@ -266,7 +278,7 @@ pub(super) fn variable_reservations<'a>(
         names
             .values()
             .map(|name| (*name).to_owned())
-            .chain(ir.params.iter().map(|param| param.name.clone()))
+            .chain(interface.params.iter().map(|param| param.name.clone()))
             .chain(
                 locals
                     .declarations
@@ -274,7 +286,12 @@ pub(super) fn variable_reservations<'a>(
                     .flat_map(|local| local.named())
                     .map(|local| local.name.clone()),
             )
-            .chain(ir.stack_params.iter().map(|param| param.name.clone()))
+            .chain(
+                interface
+                    .stack_params
+                    .iter()
+                    .map(|param| param.name.clone()),
+            )
             .chain(
                 variable_types
                     .keys()
@@ -292,7 +309,7 @@ pub(super) fn variable_reservations<'a>(
             .or_else(|| ir.name.clone())
             .unwrap_or_else(|| format!("sub_{:x}", ir.addr)),
     ));
-    machine_reserved.extend(type_reservations(ir, variable_types, locals));
+    machine_reserved.extend(type_reservations(interface, variable_types, locals));
     machine_reserved
 }
 
@@ -300,13 +317,18 @@ pub(super) fn variable_reservations<'a>(
 /// register the debug information names once.
 pub(super) fn debug_register_names(
     ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     names: &FxHashMap<u16, &str>,
     machine_reserved: &mut super::super::names::Names<'_>,
 ) -> Vec<(u16, String)> {
     let mut debug_names = Vec::new();
     for (register, source_name) in &ir.debug_registers {
-        if ir.params.iter().any(|param| param.index == *register) {
+        if interface
+            .params
+            .iter()
+            .any(|param| param.index == *register)
+        {
             continue;
         }
         if ir
@@ -370,6 +392,7 @@ pub(super) fn machine_names(
 /// its own name and the words of its types.
 pub(super) fn function_reservations(
     ir: &FunctionIr,
+    interface: &Interface,
     symbols: &FunctionSymbols<'_>,
     names: &FxHashMap<u16, &str>,
     locals: &Locals,
@@ -386,7 +409,12 @@ pub(super) fn function_reservations(
                 .flat_map(|local| local.named())
                 .map(|local| local.name.clone()),
         )
-        .chain(ir.stack_params.iter().map(|param| param.name.clone()))
+        .chain(
+            interface
+                .stack_params
+                .iter()
+                .map(|param| param.name.clone()),
+        )
         .chain(
             variable_types
                 .keys()
@@ -414,7 +442,7 @@ pub(super) fn function_reservations(
             _ => None,
         },
     ));
-    reserved.extend(type_reservations(ir, variable_types, locals));
+    reserved.extend(type_reservations(interface, variable_types, locals));
     reserved
 }
 

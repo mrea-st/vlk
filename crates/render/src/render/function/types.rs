@@ -2,6 +2,7 @@ use super::{
     CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, MemberIndex, Stmt, abi, expr, naming,
     stack_bytes, stack_pointer, union_views,
 };
+use crate::render::interface::Interface;
 
 /// Whether C scales arithmetic on a pointer of this type: it points at
 /// something wider than a byte.
@@ -17,9 +18,10 @@ pub(super) fn scales(ty: &CType) -> bool {
 /// How a register that captures an entry value is declared: as its
 /// parameter's type, or as a 64-bit integer when it is no parameter;
 /// `None` for a float, which reads as one.
-pub(super) fn capture_declaration(ir: &FunctionIr, register: u16) -> Option<expr::Declared> {
+pub(super) fn capture_declaration(interface: &Interface, register: u16) -> Option<expr::Declared> {
     declared(
-        &ir.params
+        &interface
+            .params
             .iter()
             .find(|param| param.index == register)
             .map_or(CType::U64, |param| param.ty.clone()),
@@ -28,10 +30,11 @@ pub(super) fn capture_declaration(ir: &FunctionIr, register: u16) -> Option<expr
 }
 
 pub(super) fn register_pointer_types(
-    ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) -> FxHashMap<u16, String> {
-    ir.params
+    interface
+        .params
         .iter()
         .map(|param| (param.index, &param.ty))
         .chain(variable_types.iter().map(|(index, ty)| (*index, ty)))
@@ -44,6 +47,7 @@ pub(super) fn register_pointer_types(
 /// project sets and without the registers the entry storage plans declare.
 pub(super) fn body_variable_types(
     ir: &FunctionIr,
+    interface: &Interface,
     symbols: &FunctionSymbols<'_>,
     narrow_registers: &rustc_hash::FxHashSet<u16>,
     float_return: Option<vlk_types::types::Precision>,
@@ -65,7 +69,11 @@ pub(super) fn body_variable_types(
     );
     // A parameter's variable is the parameter, of the parameter's type.
     for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {
-        if let Some(param) = ir.params.iter().find(|param| param.index == parameter) {
+        if let Some(param) = interface
+            .params
+            .iter()
+            .find(|param| param.index == parameter)
+        {
             variable_types.insert(variable, param.ty.clone());
         }
     }
@@ -86,11 +94,11 @@ pub(super) fn body_variable_types(
 /// The floating-point parameters that arrive in a register the body
 /// never writes, with their names and precisions.
 pub(super) fn readonly_floats(
-    ir: &FunctionIr,
+    interface: &Interface,
     float_entries: &rustc_hash::FxHashSet<u16>,
     written_registers: &rustc_hash::FxHashSet<u16>,
 ) -> FxHashMap<u16, (String, vlk_types::types::Precision)> {
-    ir.params.iter()
+    interface.params.iter()
         .filter(|param| float_entries.contains(&param.index) && !written_registers.contains(&param.index))
         .filter(|param| matches!(&param.ty, CType::Named(name) if name.split_whitespace().all(|word| matches!(word, "const" | "float" | "double"))))
         .filter_map(|param| param.ty.precision().map(|precision| (param.index, (param.name.clone(), precision))))
@@ -131,6 +139,7 @@ pub(super) fn type_machine_integers(
 
 pub(super) fn float_registers(
     ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) -> FxHashMap<u16, vlk_types::types::Precision> {
     let precision = |ty: &CType| match ty.to_string().as_str() {
@@ -143,7 +152,7 @@ pub(super) fn float_registers(
         .filter_map(|(index, ty)| Some((*index, precision(ty)?)))
         .collect();
     // A parameter holds a float only as its declaration types it.
-    for param in &ir.params {
+    for param in &interface.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_some() {
             continue;
         }
@@ -172,11 +181,11 @@ pub(super) fn structure_layouts(ir: &FunctionIr) -> FxHashMap<String, naming::La
 }
 
 pub(super) fn scaled_registers(
-    ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     go_groups: &[super::super::go_values::Group],
 ) -> rustc_hash::FxHashSet<u16> {
-    let mut scaled: rustc_hash::FxHashSet<u16> = ir
+    let mut scaled: rustc_hash::FxHashSet<u16> = interface
         .params
         .iter()
         .map(|param| (param.index, &param.ty))
@@ -195,10 +204,11 @@ pub(super) fn scaled_registers(
 }
 
 pub(super) fn register_element_types(
-    ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
 ) -> FxHashMap<u16, CType> {
-    ir.params
+    interface
+        .params
         .iter()
         .map(|param| (param.index, &param.ty))
         .chain(variable_types.iter().map(|(index, ty)| (*index, ty)))
@@ -211,6 +221,7 @@ pub(super) fn register_element_types(
 
 pub(super) fn plain_char_names(
     ir: &FunctionIr,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     names: &FxHashMap<u16, &str>,
     locals: &Locals,
@@ -226,7 +237,7 @@ pub(super) fn plain_char_names(
         },
         _ => false,
     };
-    let mut plain_chars: rustc_hash::FxHashSet<String> = ir
+    let mut plain_chars: rustc_hash::FxHashSet<String> = interface
         .params
         .iter()
         .filter(|param| plain_char(&param.ty))
@@ -455,6 +466,7 @@ pub(super) fn machine_registers(
 
 pub(super) fn declared_types(
     ir: &FunctionIr,
+    interface: &Interface,
     variables: &std::collections::BTreeMap<u16, CType>,
     machine: impl Iterator<Item = u16>,
 ) -> FxHashMap<u16, expr::Declared> {
@@ -464,7 +476,7 @@ pub(super) fn declared_types(
     for (index, ty) in variables {
         types.extend(declared(ty, false).map(|declared| (*index, declared)));
     }
-    for param in &ir.params {
+    for param in &interface.params {
         types.extend(declared(&param.ty, true).map(|declared| (param.index, declared)));
     }
     for (variable, parameter) in vlk_analysis::passes::parameters::parameter_variables(ir) {

@@ -1,15 +1,16 @@
 //! Functions that return several values at once, as Go's do: each returns
 //! a structure with one member for every value.
 
+use crate::render::interface::Interface;
 use vlk_ir::ir::{Expr, FunctionIr, Operation, Stmt};
 use vlk_types::types::CType;
 
 /// More than one only when every return holds that many, and only under Go's register
 /// convention: callers of its assembly one read results from their own frame.
-pub(super) fn count(ir: &FunctionIr) -> usize {
+pub(super) fn count(ir: &FunctionIr, interface: &Interface) -> usize {
     if !ir.convention.several_results()
-        || ir.ret_type == CType::Void
-        || ir.ret_type.precision().is_some()
+        || interface.ret_type == CType::Void
+        || interface.ret_type.precision().is_some()
         || ir.declared_signature.is_some()
     {
         return 0;

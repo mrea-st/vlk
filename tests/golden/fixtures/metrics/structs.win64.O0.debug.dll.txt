@@ -101,7 +101,7 @@ unsigned char word_low_byte(union word w) {
 == 0x180001140 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x180001140 */
-int64_t flags_level(int32_t a0) {
+unsigned int flags_level(int32_t a0) {
     uint64_t v1;
     int64_t local_0; /* [sp-8] */
 

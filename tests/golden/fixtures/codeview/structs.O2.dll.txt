@@ -138,7 +138,7 @@ uint8_t word_low_byte(int32_t w) {
 == 0x180001130 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x180001130 */
-int32_t flags_level(int32_t a0) {
+uint32_t flags_level(int32_t a0) {
     return ((a0 & 0x1) == 0 ? a0 >> 1 & 0x7 : a0 >> 4 & 0xf);
 }
 

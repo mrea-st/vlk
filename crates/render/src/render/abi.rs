@@ -48,6 +48,9 @@ pub(super) struct Plan {
     words: bool,
     /// The parameters the body reads under their own names, which keep them.
     fixed: Vec<usize>,
+    /// The parameters that arrive in a register of their own.
+    kept: Vec<Param>,
+    ret: CType,
 }
 
 pub(super) fn mask(value: &ValueAbi, piece: &AbiPiece) -> u64 {
@@ -336,8 +339,14 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
     }) {
         return None;
     }
-    let pointer_registers: FxHashSet<_> = pointers.iter().map(|binding| binding.register).collect();
-    if rewritten.params.iter().any(|param| {
+    let pointer_registers: FxHashSet<_> = objects
+        .iter()
+        .filter_map(|object| match object.source {
+            abi_objects::Source::Register(index) => Some(index),
+            abi_objects::Source::Stack(_) => None,
+        })
+        .collect();
+    if ir.params.iter().any(|param| {
         !captured.contains(&param.index)
             && !pointer_registers.contains(&param.index)
             && !kept.iter().any(|kept| kept.index == param.index)
@@ -348,23 +357,6 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
     }) {
         return None;
     }
-    rewritten.params = kept
-        .into_iter()
-        .chain(captures.iter().map(|capture| Param {
-            index: capture.register,
-            name: capture.name.clone(),
-            ty: capture.ty.clone(),
-        }))
-        .chain(pointers.iter().map(|binding| Param {
-            index: binding.register,
-            name: binding.name.clone(),
-            ty: CType::pointer_to(CType::int(1, false)),
-        }))
-        .collect();
-    if !words {
-        rewritten.stack_params.clear();
-    }
-    rewritten.ret_type = ret;
     let mut plan = Plan {
         params,
         variadic,
@@ -375,6 +367,8 @@ pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
         big_endian: ir.big_endian,
         words,
         fixed,
+        kept,
+        ret,
     };
     fields::project(&mut rewritten, &mut plan, reserved);
     fields::captures(&rewritten, &mut plan);
@@ -563,6 +557,47 @@ fn mark_direct_captures(rewritten: &FunctionIr, plan: &mut Plan) {
 }
 
 impl Plan {
+    /// The registers the body reads the parameters through: those that
+    /// carry a parameter whole, the words captured from the others and
+    /// the addresses of the objects passed in memory.
+    pub fn entry_params(&self) -> Vec<Param> {
+        self.kept
+            .iter()
+            .cloned()
+            .chain(self.captures.iter().map(|capture| Param {
+                index: capture.register,
+                name: capture.name.clone(),
+                ty: capture.ty.clone(),
+            }))
+            .chain(self.pointers.iter().map(|binding| Param {
+                index: binding.register,
+                name: binding.name.clone(),
+                ty: CType::pointer_to(CType::int(1, false)),
+            }))
+            .collect()
+    }
+
+    /// Whether the stack arguments keep their own names: on a 32-bit
+    /// target a scalar there is its parameter.
+    pub fn keeps_stack_params(&self) -> bool {
+        self.words
+    }
+
+    pub fn ret_type(&self) -> &CType {
+        &self.ret
+    }
+
+    /// The registers the body sets from the entry values the declarations
+    /// of the plan give instead.
+    pub fn bound_registers(&self) -> impl Iterator<Item = u16> + '_ {
+        self.pointers.iter().map(|binding| binding.register).chain(
+            self.captures
+                .iter()
+                .filter(|capture| capture.field.is_some())
+                .map(|capture| capture.register),
+        )
+    }
+
     pub fn resolve_names(
         &mut self,
         mut reserved: FxHashSet<String>,

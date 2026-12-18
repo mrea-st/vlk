@@ -98,7 +98,7 @@ uint8_t word_low_byte(int32_t w) {
 == 0x140 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x140 */
-int32_t flags_level(int32_t a0) {
+uint32_t flags_level(int32_t a0) {
     uint64_t v1;
     int64_t result; /* [sp-8] */
 

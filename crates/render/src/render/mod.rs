@@ -16,6 +16,7 @@ mod globals;
 mod go_values;
 mod initializers;
 mod int;
+mod interface;
 mod jumps;
 mod layouts;
 mod locals;

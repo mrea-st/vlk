@@ -1,6 +1,6 @@
 use super::{Capture, Plan};
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Operation, Stmt};
-use vlk_types::types::{Param, RegisterClass};
+use vlk_ir::ir::FunctionIr;
+use vlk_types::types::RegisterClass;
 
 pub(super) fn captures(ir: &FunctionIr, plan: &mut Plan) {
     for capture in &mut plan.captures {
@@ -150,61 +150,18 @@ fn word_pair_members<'ir>(
     Some(members)
 }
 
-/// The stack slot each capture is stored to by the leading statements, as
-/// a half-open range of offsets from the stack pointer; `None` unless
-/// each store is of a whole captured register to a slot of its own.
-fn capture_slots(
-    stmts: &[Stmt],
-    plan: &Plan,
-    slot: &impl Fn(&Expr) -> Option<i64>,
-) -> Option<Vec<(i64, i64)>> {
-    let mut slots = Vec::new();
-    for (stmt, capture) in stmts.iter().zip(&plan.captures) {
-        let Stmt::Store {
-            addr,
-            value: Expr::Reg { index, width: 64 },
-            width: 8,
-            ..
-        } = stmt
-        else {
-            return None;
-        };
-        if *index != capture.register {
-            return None;
-        }
-        let Some(start) = slot(addr) else { return None };
-        let Some(end) = start.checked_add(8) else {
-            return None;
-        };
-        if start < -(vlk_arch::arch::STACK_SPAN as i64) || end > 0 {
-            return None;
-        }
-        if slots
-            .iter()
-            .any(|&(other, stop)| start < stop && other < end)
-        {
-            return None;
-        }
-        slots.push((start, end));
-    }
-    Some(slots)
-}
-
 // Limit projection to a complete straight-line copy and construction. No address
 // or intermediate object survives this pattern, so neither can escape.
-fn projection(
-    ir: &FunctionIr,
+fn projectable<'ir>(
+    ir: &'ir FunctionIr,
     plan: &Plan,
-    mut reserved: super::super::names::Names<'_>,
-) -> Option<Projection> {
+) -> Option<Vec<&'ir vlk_types::types::Member>> {
     let Some(result) = &plan.result else {
         return None;
     };
     if result.indirect
         || result.pieces.len() != 1
         || !plan.pointers.is_empty()
-        || ir.blocks.len() != 1
-        || !ir.landing_pads.is_empty()
         || plan.captures.len() != plan.params.len()
         || plan.params.is_empty()
     {
@@ -238,199 +195,52 @@ fn projection(
     {
         return None;
     }
-    let stmts = &ir.blocks[0].stmts;
-    let count = plan.captures.len();
-    if stmts.len() != count.saturating_add(3) {
-        return None;
-    }
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let slot = |addr: &Expr| match addr {
-        Expr::Reg { index, width: 64 } if *index == sp => Some(0),
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs,
-            rhs,
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width: 64 }, Expr::Const(offset)) if *index == sp => {
-                Some(*offset as i64)
-            }
-            _ => None,
-        },
-        _ => None,
+    Some(members)
+}
+
+/// Reads each 32-bit field of the arguments as a variable of its own
+/// where the body only joins such fields into the result's.
+pub(super) fn project(
+    ir: &mut FunctionIr,
+    plan: &mut Plan,
+    mut reserved: super::super::names::Names<'_>,
+) {
+    let Some(members) = projectable(ir, plan) else {
+        return;
     };
-    let Some(slots) = capture_slots(stmts, plan, &slot) else {
-        return None;
-    };
-    let Stmt::Ret {
-        value: Expr::Apply {
-            op: Operation::Results,
-            args,
-        },
-        ..
-    } = &stmts[count + 2]
-    else {
-        return None;
-    };
-    let [Expr::Load { addr, width: 8, .. }] = args.as_slice() else {
-        return None;
-    };
-    let Some(output) = slot(addr) else {
-        return None;
-    };
-    let Some(end) = output.checked_add(8) else {
-        return None;
-    };
-    if output < -(vlk_arch::arch::STACK_SPAN as i64) || end > 0 {
-        return None;
-    }
-    if slots
+    let fields: Vec<String> = members.iter().map(|member| member.name.clone()).collect();
+    let registers: Vec<u16> = plan
+        .captures
         .iter()
-        .any(|&(start, stop)| output < stop && start < end)
-    {
-        return None;
-    }
-    let mut values = Vec::new();
-    for field in 0..2 {
-        let Stmt::Store {
-            addr,
-            value,
-            width: 4,
-            ..
-        } = &stmts[count + field]
-        else {
-            return None;
-        };
-        if slot(addr) != output.checked_add(field as i64 * 4) {
-            return None;
-        }
-        values.push(value.clone());
-    }
-    let mut last_register_index = ir
-        .params
-        .iter()
-        .map(|param| param.index)
-        .chain(ir.value_types.keys().copied())
-        .chain(ir.variable_registers.keys().copied())
-        .chain(ir.variable_registers.values().copied())
-        .max()
-        .unwrap_or(0)
-        .max(vlk_ir::ir::VARIABLE_BASE);
-    let mut captures = Vec::new();
-    let mut registers = Vec::new();
+        .map(|capture| capture.register)
+        .collect();
+    let Some(words) = vlk_analysis::passes::word_pairs::project(ir, &registers) else {
+        return;
+    };
     reserved.extend(plan.reserved_names());
-    for capture in &plan.captures {
-        let mut pair = Vec::new();
-        for member in &members {
-            let Some(index) = last_register_index.checked_add(1) else {
-                return None;
-            };
-            if index >= vlk_ir::ir::VALUE_BASE {
-                return None;
-            }
-            last_register_index = index;
-            pair.push(index);
-            let base = format!("{}_{}", capture.object, member.name);
+    let mut captures = Vec::new();
+    for (capture, pair) in plan.captures.iter().zip(&words) {
+        for (field, register) in fields.iter().zip(pair) {
+            let base = format!("{}_{}", capture.object, field);
             if vlk_types::types::reserved_identifier(&base) {
                 reserved.insert(base.clone());
             }
             captures.push(Capture {
-                register: index,
+                register: *register,
                 name: super::vacant_name(&base, &mut reserved),
                 object: capture.object.clone(),
                 piece: capture.piece.clone(),
                 ty: vlk_types::types::CType::U32,
                 parameter: capture.parameter,
-                field: Some(member.name.clone()),
+                field: Some(field.clone()),
                 parts: Vec::new(),
                 direct: None,
             });
         }
-        registers.push(pair);
     }
-    fn replace(
-        expr: &mut Expr,
-        slots: &[(i64, i64)],
-        registers: &[Vec<u16>],
-        slot: &impl Fn(&Expr) -> Option<i64>,
-    ) -> bool {
-        match expr {
-            Expr::Load {
-                addr,
-                width: 4,
-                signed: false,
-            } => {
-                let Some(offset) = slot(addr) else {
-                    return false;
-                };
-                for (index, &(start, _)) in slots.iter().enumerate() {
-                    for (field, register) in registers[index].iter().enumerate() {
-                        if start.checked_add(field as i64 * 4) == Some(offset) {
-                            *expr = Expr::reg(*register, 32);
-                            return true;
-                        }
-                    }
-                }
-                false
-            }
-            Expr::Const(_) => true,
-            Expr::Bin {
-                op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor,
-                lhs,
-                rhs,
-            } => replace(lhs, slots, registers, slot) && replace(rhs, slots, registers, slot),
-            _ => false,
-        }
-    }
-    if !values
-        .iter_mut()
-        .all(|value| replace(value, &slots, &registers, &slot))
-    {
-        return None;
-    }
-    Some(Projection {
-        fields: members.iter().map(|member| member.name.clone()).collect(),
-        captures,
-        values,
-    })
-}
-
-struct Projection {
-    fields: Vec<String>,
-    captures: Vec<Capture>,
-    values: Vec<Expr>,
-}
-
-pub(super) fn project(
-    ir: &mut FunctionIr,
-    plan: &mut Plan,
-    reserved: super::super::names::Names<'_>,
-) {
-    let Some(Projection {
-        fields,
-        captures,
-        values,
-    }) = projection(ir, plan, reserved)
-    else {
-        return;
-    };
     plan.result
         .as_mut()
-        .expect("the result was required before validating its fields")
+        .expect("the result was required before projecting its fields")
         .fields = fields;
-    ir.params = captures
-        .iter()
-        .map(|capture| Param {
-            index: capture.register,
-            name: capture.name.clone(),
-            ty: vlk_types::types::CType::U32,
-        })
-        .collect();
     plan.captures = captures;
-    ir.blocks[0].stmts = vec![Stmt::Ret {
-        value: Expr::Apply {
-            op: Operation::Results,
-            args: values,
-        },
-        at: ir.blocks[0].stmts.last().and_then(Stmt::origin),
-    }];
 }

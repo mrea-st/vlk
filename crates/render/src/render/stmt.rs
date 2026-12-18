@@ -283,6 +283,61 @@ pub(super) fn narrow_write(index: u16, width: u8, value: String, ctx: &Ctx<'_>) 
     }
 }
 
+/// The 32-bit words a value joins, in address order: each a word masked
+/// and shifted to its place in the eight bytes.
+fn result_words(value: &Expr, count: usize, big_endian: bool) -> Option<Vec<&Expr>> {
+    fn terms<'e>(value: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match value {
+            Expr::Bin {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+            } => {
+                terms(lhs, out);
+                terms(rhs, out);
+            }
+            value => out.push(value),
+        }
+    }
+    let mut joined = Vec::new();
+    terms(value, &mut joined);
+    let mut words = vec![None; count];
+    for term in joined {
+        let (word, shift) = match term {
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } => match rhs.as_ref() {
+                Expr::Const(shift) => (lhs.as_ref(), *shift),
+                _ => return None,
+            },
+            term => (term, 0),
+        };
+        let Expr::Bin {
+            op: BinOp::And,
+            lhs: word,
+            rhs: mask,
+        } = word
+        else {
+            return None;
+        };
+        if !matches!(mask.as_ref(), Expr::Const(0xffff_ffff)) || shift % 32 != 0 {
+            return None;
+        }
+        let place = usize::try_from(shift / 32).ok()?;
+        let field = if big_endian {
+            count.checked_sub(place + 1)?
+        } else {
+            place
+        };
+        if words.get_mut(field)?.replace(word.as_ref()).is_some() {
+            return None;
+        }
+    }
+    words.into_iter().collect()
+}
+
 fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     let Some(abi) = ctx.abi else {
         return None;
@@ -300,12 +355,11 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
         } => args,
         value => std::slice::from_ref(value),
     };
-    if !result.fields.is_empty() {
-        if values.len() != result.fields.len() {
-            return None;
-        }
+    if let [joined] = values
+        && let Some(words) = result_words(joined, result.fields.len(), abi.big_endian)
+    {
         let mut lines = vec!["{".to_owned()];
-        for (field, value) in result.fields.iter().zip(values) {
+        for (field, value) in result.fields.iter().zip(words) {
             lines.push(format!(
                 "    {}.{field} = {};",
                 result.name,
