@@ -675,6 +675,36 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             found.push(pair);
         }
     }
+    // A register a side follows as a frame address at a block holds the stack
+    // pointer's entry value plus its offset, which the other side's stack pointer
+    // reaches by the offset that side enters the block at.
+    let (sp, entries) = &application.stack_entries;
+    for (side, frames) in application.frame_addresses.iter().enumerate() {
+        let other = &entries[1 - side];
+        for (block, frame) in frames.iter().flatten().enumerate() {
+            let Some(Some(at)) = other.get(block) else {
+                continue;
+            };
+            for (&register, &offset) in &frame.bases {
+                if register == *sp {
+                    continue;
+                }
+                let address = Expr::bin(
+                    vlk_ir::ir::BinOp::Add,
+                    Expr::reg(*sp, 64),
+                    Expr::Const(offset.wrapping_sub(*at) as u64),
+                );
+                let pair = if side == 0 {
+                    (Expr::reg(register, 64), address)
+                } else {
+                    (address, Expr::reg(register, 64))
+                };
+                if seen.insert(format!("{pair:?}")) {
+                    found.push(pair);
+                }
+            }
+        }
+    }
     for (register, kind, limit, low) in bounded {
         let within = || Expr::Select {
             cond: match kind {

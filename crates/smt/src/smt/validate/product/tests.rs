@@ -6957,3 +6957,56 @@ fn a_go_callee_leaves_what_its_abi_keeps_of_the_caller_stack() {
     assert!(not_proved(&kept(GoAmd64, GoAbi0, Some(16), 8)));
     assert!(not_proved(&kept(GoAmd64, GoAbi0, None, 64)));
 }
+
+#[test]
+fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
+    // A frame pointer set on entry, and in a loop a call handed a frame address
+    // through it; settled, the call takes it from the stack pointer.
+    let looped = |argument: Expr, depth: u64| {
+        let mut call = call_of(Convention::SysV, Some(vec![argument]));
+        if let Stmt::Call { stack_depth, .. } = &mut call {
+            *stack_depth = depth;
+        }
+        vec![
+            call,
+            assign(1, plus(1, 1)),
+            Stmt::Brif {
+                at: None,
+                cond: Cond::Ne,
+                lhs: r(1),
+                rhs: Expr::Const(10),
+                target: 0x1010,
+            },
+        ]
+    };
+    let before = vec![
+        block(
+            0x1000,
+            vec![
+                assign(4, plus(4, -8)),
+                assign(5, r(4)),
+                assign(4, plus(4, -0x20)),
+                assign(1, Expr::Const(0)),
+                br(0x1010),
+            ],
+        ),
+        block(0x1010, looped(plus(5, -0x10), 0)),
+        block(0x1020, vec![ret(r(1))]),
+    ];
+    let after = vec![
+        block(0x1000, vec![assign(1, Expr::Const(0)), br(0x1010)]),
+        block(0x1010, looped(plus(4, -0x18), 0x28)),
+        block(0x1020, vec![ret(r(1))]),
+    ];
+    let application = followed(before, after);
+    // The frame pointer is offered as the settled stack pointer less its distance.
+    assert!(
+        super::candidates::candidates(&application).contains(&(r(5), plus(4, -8))),
+        "{:?}",
+        super::candidates::candidates(&application)
+    );
+    assert_eq!(
+        check(&application, 50_000_000, 1_000_000_000),
+        Verdict::Proved
+    );
+}
