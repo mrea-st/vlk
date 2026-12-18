@@ -861,6 +861,36 @@ pub fn written_register(word: &[u8], instruction: &mut Instruction) {
 /// The undefined instruction Go writes where control never arrives.
 const GO_UNDEFINED: u32 = 0xbea7_1700;
 
+/// Whether `instruction` takes two or more vectors, each of one 64-bit
+/// lane. The Advanced SIMD instructions whose vectors share a shape reserve
+/// that arrangement, as their scalar forms name D registers instead; those
+/// that take it, as `uaddlp v0.1d, v1.2s` and `pmull v0.1q, v1.1d, v2.1d`
+/// do, widen or narrow.
+fn same_single_doubles(instruction: &Instruction) -> bool {
+    let vectors: Vec<&Operand> = instruction
+        .operands
+        .iter()
+        .filter(|operand| {
+            matches!(
+                operand,
+                Operand::SIMDRegister(..)
+                    | Operand::SIMDRegisterElements(..)
+                    | Operand::SIMDRegisterElementsLane(..)
+                    | Operand::SIMDRegisterElementsMultipleLane(..)
+                    | Operand::SIMDRegisterGroup(..)
+                    | Operand::SIMDRegisterGroupLane(..)
+            )
+        })
+        .collect();
+    vectors.len() >= 2
+        && vectors.iter().all(|operand| {
+            matches!(
+                operand,
+                Operand::SIMDRegisterElements(a64::SIMDSizeCode::D, _, a64::SIMDSizeCode::D)
+            )
+        })
+}
+
 pub(super) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Option<String>) {
     let mut reader = ReaderBuilder::<u64, u8>::read_at(bytes, 0);
     let decoder = a64::InstDecoder::default();
@@ -875,6 +905,14 @@ pub(super) fn decode(bytes: &[u8], addr: u64) -> (Vec<Decoded<Instruction>>, Opt
             );
         };
         match decoder.decode(&mut reader) {
+            Ok(instruction) if same_single_doubles(&instruction) => {
+                return (
+                    decoded,
+                    Some(format!(
+                        "undecodable instruction at 0x{pc:x}: the 1D arrangement is reserved"
+                    )),
+                );
+            }
             Ok(mut instruction) => {
                 if let Some(word) = bytes.get((pc - addr) as usize..(next - addr) as usize) {
                     written_register(word, &mut instruction);

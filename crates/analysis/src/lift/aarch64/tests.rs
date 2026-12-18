@@ -1,6 +1,29 @@
 use rustc_hash::FxHashSet;
 
 #[test]
+fn vectors_of_one_64_bit_lane_decode_only_where_the_manual_allows_them() {
+    // add, sqadd, cmeq and fadd on .1d vectors are reserved.
+    for word in [0x0ee2_8420u32, 0x0ee2_0c20, 0x2ee2_8c20, 0x0e62_d420] {
+        let (decoded, stop) = super::decode(&word.to_le_bytes(), 0x1000);
+        assert!(decoded.is_empty(), "{word:#010x}");
+        assert!(stop.is_some(), "{word:#010x}");
+    }
+    // add d0, d1, d2; sqadd d0, d1, d2; uaddlp v0.1d, v1.2s; movi d0, #0;
+    // pmull v0.1q, v1.1d, v2.1d
+    for word in [
+        0x5ee2_8420u32,
+        0x5ee2_0c20,
+        0x2ea0_2820,
+        0x2f00_e400,
+        0x0ee2_e020,
+    ] {
+        let (decoded, stop) = super::decode(&word.to_le_bytes(), 0x1000);
+        assert!(stop.is_none(), "{word:#010x}: {stop:?}");
+        assert_eq!(decoded.len(), 1, "{word:#010x}");
+    }
+}
+
+#[test]
 fn the_undefined_word_of_go_decodes_as_a_trap_and_other_unknown_words_do_not() {
     let (decoded, stop) = super::decode(&0xbea7_1700u32.to_le_bytes(), 0x1000);
     assert!(stop.is_none(), "{stop:?}");
