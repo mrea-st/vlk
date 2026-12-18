@@ -15,6 +15,7 @@ mod mba;
 pub mod memory;
 pub mod parameters;
 pub mod read_once;
+pub mod signature;
 pub mod simplify;
 pub mod stack_bytes;
 pub mod stack_origins;

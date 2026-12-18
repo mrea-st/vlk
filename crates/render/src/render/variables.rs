@@ -1,198 +1,50 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::{FunctionIr, Stmt};
 
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
-use vlk_types::types::CType;
-
-/// Types values used exclusively as matching pointer arguments.
-pub(super) fn call_pointer_types(ir: &mut FunctionIr, symbols: &super::Symbols) {
-    let mut types = FxHashMap::<u16, CType>::default();
-    let mut rejected = FxHashSet::default();
-    let mut copies = Vec::new();
+/// The parameter and result types the symbols give the functions `ir`
+/// calls directly.
+pub(super) fn prototypes(
+    ir: &FunctionIr,
+    symbols: &super::Symbols,
+) -> vlk_analysis::passes::signature::Prototypes {
+    let mut prototypes = vlk_analysis::passes::signature::Prototypes::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let mut accepted = FxHashSet::default();
-        if let Stmt::Assign {
-            dest,
-            value: Expr::Reg { index, width: 64 },
-            ..
-        } = stmt
-            && dest.width == 64
-            && vlk_ir::ir::is_temp(dest.index)
-            && vlk_ir::ir::is_temp(*index)
-        {
-            copies.push((dest.index, *index));
-            accepted.insert(*index);
-        }
-        if let Stmt::Call {
-            target: Some(target),
-            through: None,
-            args: Some(args),
-            ..
-        } = stmt
-        {
-            let parameters: Option<Vec<&CType>> = match ir.callee_signatures.get(target) {
-                Some(signature) => Some(signature.params.iter().map(|(_, ty)| ty).collect()),
-                None => symbols
-                    .function_parameters
-                    .get(target)
-                    .map(|types| types.iter().collect())
-                    .or_else(|| {
-                        symbols
-                            .original_or_printed_function_name(*target)
-                            .and_then(|name| {
-                                let name = vlk_types::types::sanitize(name);
-                                symbols
-                                    .library_prototypes
-                                    .get(&name)
-                                    .or_else(|| {
-                                        vlk_prototypes::prototypes::of(
-                                            &name,
-                                            symbols.target_format
-                                                == Some(vlk_base::target::Format::MachO),
-                                        )
-                                    })
-                                    .map(|prototype| prototype.params.iter().collect())
-                            })
-                    }),
-            };
-            if let Some(parameters) = parameters
-                && parameters.len() <= args.len()
-            {
-                for (arg, ty) in args.iter().zip(parameters) {
-                    if let Expr::Reg { index, width: 64 } = arg
-                        && vlk_ir::ir::is_temp(*index)
-                        && ty.is_pointer()
-                    {
-                        accepted.insert(*index);
-                        pointer_constraint(&mut types, &mut rejected, *index, ty);
-                    } else {
-                        vlk_ir::ir::visit::expr_reads(arg, &mut rejected);
-                    }
-                }
-            }
-        }
-        if let Stmt::Call {
+        let Stmt::Call {
             target: Some(target),
             through: None,
             ..
         } = stmt
-            && let Some(output) = stmt.primary_call_output()
-            && output.dest.width == 64
-            && let Some(ty) = ir
-                .callee_signatures
-                .get(target)
-                .map(|signature| &signature.ret)
-                .or_else(|| symbols.function_returns.get(target))
-            && ty.is_pointer()
-        {
-            pointer_constraint(&mut types, &mut rejected, output.dest.index, ty);
-        }
-        if let Stmt::Ret {
-            value: Expr::Reg { index, width: 64 },
-            ..
-        } = stmt
-            && ir.ret_type.is_pointer()
-        {
-            accepted.insert(*index);
-            pointer_constraint(&mut types, &mut rejected, *index, &ir.ret_type);
-        }
-        if let Stmt::Brif {
-            cond: vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne,
-            lhs,
-            rhs,
-            ..
-        } = stmt
-        {
-            for (value, other) in [(lhs, rhs), (rhs, lhs)] {
-                if other == &Expr::Const(0)
-                    && let Expr::Reg { index, width: 64 } = value
-                    && types.get(index).is_some_and(CType::is_pointer)
-                {
-                    accepted.insert(*index);
-                }
-            }
-        }
-        for value in stmt.operands() {
-            if let Expr::Reg { index, width: 64 } = value
-                && accepted.contains(index)
-            {
-                continue;
-            }
-            vlk_ir::ir::visit::expr_reads(value, &mut rejected);
-        }
-        if let Stmt::Assign { dest, .. } = stmt
-            && dest.width != 64
-        {
-            rejected.insert(dest.index);
-        }
-        if let Stmt::Assign { dest, value, .. } = stmt
-            && vlk_analysis::analysis::variables::base(value)
-                == Some(vlk_arch::arch::stack_pointer(ir.isa))
-        {
-            rejected.insert(dest.index);
-        }
-        if let Stmt::Machine { outputs, .. } = stmt {
-            rejected.extend(outputs.iter().map(|output| output.index));
-        }
-        for output in stmt.call_outputs() {
-            if output.dest.width != 64 {
-                rejected.insert(output.dest.index);
-            }
-        }
-    }
-    loop {
-        let mut changed = false;
-        for &(dest, source) in &copies {
-            for (from, to) in [(dest, source), (source, dest)] {
-                if rejected.contains(&from) {
-                    changed |= rejected.insert(to);
-                }
-                if let Some(ty) = types.get(&from).cloned() {
-                    changed |= pointer_constraint(&mut types, &mut rejected, to, &ty);
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for (index, ty) in types {
-        if rejected.contains(&index)
-            || ir
-                .value_types
-                .get(&index)
-                .is_some_and(|given| !matches!(given, CType::Int { bytes: 8, .. }))
-        {
+        else {
             continue;
+        };
+        let parameters = symbols
+            .function_parameters
+            .get(target)
+            .cloned()
+            .or_else(|| {
+                symbols
+                    .original_or_printed_function_name(*target)
+                    .and_then(|name| {
+                        let name = vlk_types::types::sanitize(name);
+                        symbols
+                            .library_prototypes
+                            .get(&name)
+                            .or_else(|| {
+                                vlk_prototypes::prototypes::of(
+                                    &name,
+                                    symbols.target_format == Some(vlk_base::target::Format::MachO),
+                                )
+                            })
+                            .map(|prototype| prototype.params.clone())
+                    })
+            });
+        if let Some(parameters) = parameters {
+            prototypes.parameters.insert(*target, parameters);
         }
-        if !ir.pointer_values.contains(&index) {
-            ir.pointer_values.push(index);
+        if let Some(ty) = symbols.function_returns.get(target) {
+            prototypes.returns.insert(*target, ty.clone());
         }
-        ir.value_types.insert(index, ty);
     }
-}
-
-fn pointer_constraint(
-    types: &mut FxHashMap<u16, CType>,
-    rejected: &mut FxHashSet<u16>,
-    index: u16,
-    ty: &CType,
-) -> bool {
-    match types.get(&index) {
-        Some(previous) if previous == ty => false,
-        Some(previous)
-            if vlk_prototypes::prototypes::void_pointer(ty)
-                && !matches!(previous, CType::Pointer(target) if matches!(target.as_ref(), CType::Function { .. })) =>
-        {
-            false
-        }
-        Some(previous) if !vlk_prototypes::prototypes::void_pointer(previous) => {
-            rejected.insert(index)
-        }
-        _ => {
-            types.insert(index, ty.clone());
-            true
-        }
-    }
+    prototypes
 }
 
 pub(crate) fn mentions(text: &str, name: &str) -> bool {

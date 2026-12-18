@@ -25,7 +25,7 @@ use types::{
 use super::{
     CType, Ctx, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node, Reference, Rendered,
     SegmentBase, SegmentBaseRead, Stmt, Symbols, abi, block_entry_frame_offsets, calls, expr,
-    globals, indent, naming, narrow_registers, params, render_expr, render_nodes, stack_bytes,
+    globals, indent, naming, narrow_registers, render_expr, render_nodes, stack_bytes,
     stack_pointer, type_of, variables,
 };
 // A reviewed function names this path.
@@ -247,11 +247,17 @@ fn prepare(
             param.name = name.clone();
         }
     }
-    params::standard_main(&mut folded, symbols);
+    let name = symbols.original_or_printed_function_name(folded.addr);
+    vlk_analysis::passes::signature::standard_main(
+        &mut folded,
+        name.map(String::as_str),
+        symbols.target_format == Some(vlk_base::target::Format::MachO),
+    );
     stack_bytes::protect_parameter_names(&mut folded);
-    let float_entries = physical_float_parameters(&mut folded);
+    let float_entries = vlk_analysis::passes::signature::physical_float_parameters(&mut folded);
     let logical = abi::prepare(&mut folded, symbols);
-    variables::call_pointer_types(&mut folded, symbols);
+    let prototypes = variables::prototypes(&folded, symbols);
+    vlk_analysis::passes::signature::call_pointer_types(&mut folded, &prototypes);
     let incoming = if logical.is_none() {
         stack_bytes::prepare(&mut folded)
     } else {
@@ -354,7 +360,8 @@ impl Prepared {
                 }
             }
         };
-        variables::call_pointer_types(&mut split, symbols);
+        let prototypes = variables::prototypes(&split, symbols);
+        vlk_analysis::passes::signature::call_pointer_types(&mut split, &prototypes);
         let placement = match variables {
             Variables::Merged => super::initializers::Placement::Assignments,
             Variables::Split => super::initializers::Placement::Scoped,
@@ -1189,39 +1196,4 @@ pub(super) fn code_names(text: &str) -> impl Iterator<Item = &str> {
         }
         None
     })
-}
-
-fn physical_float_parameters(ir: &mut FunctionIr) -> rustc_hash::FxHashSet<u16> {
-    let mut captured = rustc_hash::FxHashSet::default();
-    if !ir.params.iter().any(|param| {
-        param.ty.is_sse_float() && vlk_arch::arch::vector_half(ir.isa, param.index).is_some()
-    }) {
-        return captured;
-    }
-    let reads = if ir.landing_pads.is_empty() {
-        vlk_analysis::ssa::entry_demands(ir, &[])
-    } else {
-        None
-    };
-    for param in &mut ir.params {
-        if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
-            continue;
-        }
-        let Some(precision) = param.ty.precision() else {
-            continue;
-        };
-        let supplied = vlk_ir::ir::semantics::mask(u32::from(precision.bits()));
-        if reads
-            .as_ref()
-            .is_none_or(|reads| reads.get(&param.index).copied().unwrap_or(0) & !supplied != 0)
-        {
-            param.ty = CType::U64;
-        } else if reads
-            .as_ref()
-            .is_some_and(|reads| reads.contains_key(&param.index))
-        {
-            captured.insert(param.index);
-        }
-    }
-    captured
 }

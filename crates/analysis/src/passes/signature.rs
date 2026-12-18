@@ -1,0 +1,331 @@
+//! What a function's signature and the values it passes say of their
+//! types: the parameters of `main`, float parameters the function reads as
+//! whole registers, and values used only as pointers a callee takes.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_types::types::CType;
+
+/// The parameter and result types the program's symbols give the functions
+/// a function calls, by address.
+#[derive(Debug, Default)]
+pub struct Prototypes {
+    pub parameters: FxHashMap<u64, Vec<CType>>,
+    pub returns: FxHashMap<u64, CType>,
+}
+
+/// Gives `main` the parameters and result the C standard names: `name` is
+/// what the program calls the function, and `apple` whether its loader
+/// passes the fourth, `apple`.
+pub fn standard_main(ir: &mut FunctionIr, name: Option<&str>, apple: bool) {
+    let name = name.or(ir.name.as_deref());
+    if !matches!(name, Some("main" | "_main")) {
+        return;
+    }
+    super::checked("passes::signature::standard_main", ir, |ir| {
+        name_main_parameters(ir, apple);
+    });
+}
+
+fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
+    let arguments = ir.convention.arguments();
+    let register_count = ir
+        .params
+        .iter()
+        .filter_map(|param| {
+            arguments
+                .iter()
+                .position(|index| *index == param.index)
+                .map(|position| position + 1)
+        })
+        .max()
+        .unwrap_or(0);
+    let stack_count = ir
+        .stack_params
+        .iter()
+        .map(|param| param.position.saturating_add(1))
+        .max()
+        .unwrap_or(0);
+    let count = register_count.max(stack_count);
+    let max_count = if apple { 4 } else { 3 };
+    if count > max_count {
+        return;
+    }
+    let count = if count == 1 { 2 } else { count };
+    for (position, name) in ["argc", "argv", "envp", "apple"]
+        .into_iter()
+        .enumerate()
+        .take(count)
+    {
+        let ty = if position == 0 {
+            vlk_types::types::CType::Named("int".into())
+        } else {
+            vlk_types::types::CType::pointer_to(vlk_types::types::CType::pointer_to(
+                vlk_types::types::CType::Named("char".into()),
+            ))
+        };
+        if let Some(param) = ir
+            .stack_params
+            .iter_mut()
+            .find(|param| param.position == position)
+        {
+            param.name = name.into();
+            param.ty = ty;
+        } else if let Some(index) = arguments.get(position) {
+            if let Some(param) = ir.params.iter_mut().find(|param| param.index == *index) {
+                param.name = name.into();
+                param.ty = ty;
+            } else {
+                ir.params.push(vlk_types::types::Param {
+                    index: *index,
+                    name: name.into(),
+                    ty,
+                });
+            }
+        } else if let Some(base) = ir.convention.stack_arguments() {
+            let size = u64::from(vlk_arch::arch::pointer_bytes(ir.isa));
+            let offset = base.saturating_add(
+                (position.saturating_sub(arguments.len()) as i64).saturating_mul(size as i64),
+            );
+            ir.stack_params.push(vlk_types::types::StackParam {
+                offset,
+                size,
+                name: name.into(),
+                ty,
+                position,
+            });
+        }
+    }
+    ir.params
+        .sort_by_key(|param| arguments.iter().position(|index| *index == param.index));
+    ir.stack_params.sort_by_key(|param| param.position);
+    ir.ret_type = vlk_types::types::CType::Named("int".into());
+    ir.declared_signature = None;
+    ir.variadic = false;
+}
+
+/// Types as whole registers the float parameters in vector registers that
+/// the function reads past their float bits, and gives the ones it reads
+/// only as floats.
+pub fn physical_float_parameters(ir: &mut FunctionIr) -> FxHashSet<u16> {
+    super::checked(
+        "passes::signature::physical_float_parameters",
+        ir,
+        float_parameters,
+    )
+}
+
+fn float_parameters(ir: &mut FunctionIr) -> FxHashSet<u16> {
+    let mut captured = FxHashSet::default();
+    if !ir.params.iter().any(|param| {
+        param.ty.is_sse_float() && vlk_arch::arch::vector_half(ir.isa, param.index).is_some()
+    }) {
+        return captured;
+    }
+    let reads = if ir.landing_pads.is_empty() {
+        crate::ssa::entry_demands(ir, &[])
+    } else {
+        None
+    };
+    for param in &mut ir.params {
+        if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
+            continue;
+        }
+        let Some(precision) = param.ty.precision() else {
+            continue;
+        };
+        let supplied = vlk_ir::ir::semantics::mask(u32::from(precision.bits()));
+        if reads
+            .as_ref()
+            .is_none_or(|reads| reads.get(&param.index).copied().unwrap_or(0) & !supplied != 0)
+        {
+            param.ty = CType::U64;
+        } else if reads
+            .as_ref()
+            .is_some_and(|reads| reads.contains_key(&param.index))
+        {
+            captured.insert(param.index);
+        }
+    }
+    captured
+}
+
+/// Types values used exclusively as matching pointer arguments.
+pub fn call_pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
+    super::checked("passes::signature::call_pointer_types", ir, |ir| {
+        pointer_types(ir, prototypes);
+    });
+}
+
+fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
+    let mut types = FxHashMap::<u16, CType>::default();
+    let mut rejected = FxHashSet::default();
+    let mut copies = Vec::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let mut accepted = FxHashSet::default();
+        if let Stmt::Assign {
+            dest,
+            value: Expr::Reg { index, width: 64 },
+            ..
+        } = stmt
+            && dest.width == 64
+            && vlk_ir::ir::is_temp(dest.index)
+            && vlk_ir::ir::is_temp(*index)
+        {
+            copies.push((dest.index, *index));
+            accepted.insert(*index);
+        }
+        if let Stmt::Call {
+            target: Some(target),
+            through: None,
+            args: Some(args),
+            ..
+        } = stmt
+        {
+            let parameters: Option<Vec<&CType>> = match ir.callee_signatures.get(target) {
+                Some(signature) => Some(signature.params.iter().map(|(_, ty)| ty).collect()),
+                None => prototypes
+                    .parameters
+                    .get(target)
+                    .map(|types| types.iter().collect()),
+            };
+            if let Some(parameters) = parameters
+                && parameters.len() <= args.len()
+            {
+                for (arg, ty) in args.iter().zip(parameters) {
+                    if let Expr::Reg { index, width: 64 } = arg
+                        && vlk_ir::ir::is_temp(*index)
+                        && ty.is_pointer()
+                    {
+                        accepted.insert(*index);
+                        pointer_constraint(&mut types, &mut rejected, *index, ty);
+                    } else {
+                        vlk_ir::ir::visit::expr_reads(arg, &mut rejected);
+                    }
+                }
+            }
+        }
+        if let Stmt::Call {
+            target: Some(target),
+            through: None,
+            ..
+        } = stmt
+            && let Some(output) = stmt.primary_call_output()
+            && output.dest.width == 64
+            && let Some(ty) = ir
+                .callee_signatures
+                .get(target)
+                .map(|signature| &signature.ret)
+                .or_else(|| prototypes.returns.get(target))
+            && ty.is_pointer()
+        {
+            pointer_constraint(&mut types, &mut rejected, output.dest.index, ty);
+        }
+        if let Stmt::Ret {
+            value: Expr::Reg { index, width: 64 },
+            ..
+        } = stmt
+            && ir.ret_type.is_pointer()
+        {
+            accepted.insert(*index);
+            pointer_constraint(&mut types, &mut rejected, *index, &ir.ret_type);
+        }
+        if let Stmt::Brif {
+            cond: vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne,
+            lhs,
+            rhs,
+            ..
+        } = stmt
+        {
+            for (value, other) in [(lhs, rhs), (rhs, lhs)] {
+                if other == &Expr::Const(0)
+                    && let Expr::Reg { index, width: 64 } = value
+                    && types.get(index).is_some_and(CType::is_pointer)
+                {
+                    accepted.insert(*index);
+                }
+            }
+        }
+        for value in stmt.operands() {
+            if let Expr::Reg { index, width: 64 } = value
+                && accepted.contains(index)
+            {
+                continue;
+            }
+            vlk_ir::ir::visit::expr_reads(value, &mut rejected);
+        }
+        if let Stmt::Assign { dest, .. } = stmt
+            && dest.width != 64
+        {
+            rejected.insert(dest.index);
+        }
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && crate::analysis::variables::base(value)
+                == Some(vlk_arch::arch::stack_pointer(ir.isa))
+        {
+            rejected.insert(dest.index);
+        }
+        if let Stmt::Machine { outputs, .. } = stmt {
+            rejected.extend(outputs.iter().map(|output| output.index));
+        }
+        for output in stmt.call_outputs() {
+            if output.dest.width != 64 {
+                rejected.insert(output.dest.index);
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for &(dest, source) in &copies {
+            for (from, to) in [(dest, source), (source, dest)] {
+                if rejected.contains(&from) {
+                    changed |= rejected.insert(to);
+                }
+                if let Some(ty) = types.get(&from).cloned() {
+                    changed |= pointer_constraint(&mut types, &mut rejected, to, &ty);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (index, ty) in types {
+        if rejected.contains(&index)
+            || ir
+                .value_types
+                .get(&index)
+                .is_some_and(|given| !matches!(given, CType::Int { bytes: 8, .. }))
+        {
+            continue;
+        }
+        if !ir.pointer_values.contains(&index) {
+            ir.pointer_values.push(index);
+        }
+        ir.value_types.insert(index, ty);
+    }
+}
+
+fn pointer_constraint(
+    types: &mut FxHashMap<u16, CType>,
+    rejected: &mut FxHashSet<u16>,
+    index: u16,
+    ty: &CType,
+) -> bool {
+    match types.get(&index) {
+        Some(previous) if previous == ty => false,
+        Some(previous)
+            if vlk_prototypes::prototypes::void_pointer(ty)
+                && !matches!(previous, CType::Pointer(target) if matches!(target.as_ref(), CType::Function { .. })) =>
+        {
+            false
+        }
+        Some(previous) if !vlk_prototypes::prototypes::void_pointer(previous) => {
+            rejected.insert(index)
+        }
+        _ => {
+            types.insert(index, ty.clone());
+            true
+        }
+    }
+}
