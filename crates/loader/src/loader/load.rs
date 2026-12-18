@@ -12,8 +12,8 @@ use super::discover::{self, Scan, estimate_sizes};
 use super::float_abi;
 use super::{Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, upsert};
 use super::{
-    bytes, classes, codeview, container, input, macho, objc, packed, plt, relocate, seh, universal,
-    unwind,
+    bytes, classes, codeview, container, dyld_cache, input, macho, objc, packed, plt, relocate,
+    seh, universal, unwind,
 };
 
 pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -55,6 +55,9 @@ pub fn load(
         packing,
         recovered,
         container,
+        authenticated: cache_authenticated,
+        outside,
+        fileset,
     } = match read_input(path, member) {
         Ok(file) => file,
         Err(error) => return Err(error),
@@ -123,14 +126,21 @@ pub fn load(
         relocated.to_mut().extend_from_slice(&got.bytes);
     }
     relocate::apply_dynamic(&file, &mut relocated);
-    let bindings = match macho::fixups::apply(&file, &mut relocated) {
-        Ok(bindings) => bindings,
+    let macho::fixups::Applied {
+        bindings,
+        authenticated: mut authenticated_pointers,
+    } = match macho::fixups::apply(&file, &mut relocated) {
+        Ok(applied) => applied,
         Err(cause) => return Err(Error::MachOFixups(cause)),
     };
+
+    authenticated_pointers.extend(cache_authenticated);
 
     let mut sections = Vec::new();
     let load_segments = elf_load_segments(&file, bytes, slice_offset);
     sections.extend(file_sections(&file, &bases, slice_offset));
+    sections.extend(outside.sections);
+    sections.extend(outside.strings);
 
     if !got.bytes.is_empty() {
         sections.push(Section {
@@ -160,7 +170,7 @@ pub fn load(
     let BranchRelocations {
         mut relocations,
         relocation_symbols,
-        outside,
+        outside: outside_symbols,
     } = branch_relocations(&file, &bases, bytes, &mut sections);
     relocations.extend(plt::local_branches(&file));
 
@@ -189,7 +199,29 @@ pub fn load(
     } else {
         BTreeMap::new()
     };
-    let mut functions = symbol_functions(&file, &bases, arm, outside);
+    let mut functions = symbol_functions(&file, &bases, arm, outside_symbols);
+    for (address, name) in outside.functions {
+        upsert(&mut functions, address, Some(name), None, NameSource::Plt);
+    }
+    let (modules, scope) = match fileset {
+        Some(fileset) => {
+            for symbol in fileset.symbols {
+                if symbol.code {
+                    upsert(
+                        &mut functions,
+                        symbol.address,
+                        Some(symbol.name),
+                        None,
+                        NameSource::Symtab,
+                    );
+                } else {
+                    data_symbols.entry(symbol.address).or_insert(symbol.name);
+                }
+            }
+            (fileset.modules, fileset.scope)
+        }
+        None => (Vec::new(), None),
+    };
     let entry = entry_point(&file, kind, arm, &mut arm_modes, &mut functions);
 
     retain_code_functions(&sections, &mut functions);
@@ -261,6 +293,10 @@ pub fn load(
         data_symbols,
         data_sizes,
         objc_selectors: BTreeMap::new(),
+        authenticated_pointers,
+        objc_selector_base: outside.selector_base,
+        modules,
+        scope,
         fragments: BTreeMap::new(),
         call_declarations: Default::default(),
         subprograms: Default::default(),
@@ -293,6 +329,7 @@ pub fn load(
     };
 
     image.imports.extend(got.imports);
+    image.imports.extend(outside.pointers);
     if let Some(table) = mips_table {
         image.global_pointer = Some(table.global_pointer);
         image.imports.extend(table.imports);
@@ -317,16 +354,45 @@ struct InputFile {
     packing: Option<packed::Report>,
     recovered: Option<Vec<u8>>,
     container: Option<container::Container>,
+    /// The signing data of the pointers a dyld shared cache image holds.
+    authenticated: BTreeMap<u64, super::Authentication>,
+    /// What a dyld shared cache image reaches in the cache's other images.
+    outside: dyld_cache::Outside,
+    /// What a kernel collection's entries hold beside the rebuilt file.
+    fileset: Option<Fileset>,
 }
 
-/// Reads the file at `path`, takes the member out of an archive and, when it
-/// is packed, unpacks it. The digest is of the file's bytes as read.
+struct Fileset {
+    symbols: Vec<macho::fileset::Symbol>,
+    modules: Vec<super::Module>,
+    scope: Option<usize>,
+}
+
+/// Reads the file at `path`, takes the member out of an archive or a dyld
+/// shared cache and, when it is packed, unpacks it. The digest is of the
+/// file's bytes as read, or for a cache of the image taken out of it.
 fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
+    if dyld_cache::is_cache(path) {
+        let rebuilt = dyld_cache::open(path, member)?;
+        return Ok(InputFile {
+            input: bytes::Bytes::Owned(rebuilt.bytes),
+            digest: rebuilt.digest,
+            packing: None,
+            recovered: None,
+            container: Some(rebuilt.container),
+            authenticated: rebuilt.authenticated,
+            outside: rebuilt.outside,
+            fileset: None,
+        });
+    }
     let input = match bytes::Bytes::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return Err(error),
     };
     let input_digest = input.digest();
+    if macho::fileset::is_fileset(&input) {
+        return read_fileset(&input, input_digest, member);
+    }
     let (input, container) = match container::select(&input, member)? {
         Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
         None => (input, None),
@@ -350,6 +416,58 @@ fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
         packing,
         recovered,
         container,
+        authenticated: BTreeMap::new(),
+        outside: dyld_cache::Outside::default(),
+        fileset: None,
+    })
+}
+
+/// A kernel collection rebuilt as one image. `member`, the id of one of
+/// its entries, limits listings to that entry.
+fn read_fileset(input: &[u8], digest: [u8; 32], member: Option<&str>) -> Result<InputFile> {
+    let rebuilt = macho::fileset::rebuild(input).map_err(Error::KernelCollection)?;
+    let modules: Vec<super::Module> = rebuilt
+        .entries
+        .into_iter()
+        .map(|entry| super::Module {
+            name: entry.id,
+            ranges: entry.ranges,
+        })
+        .collect();
+    let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
+    let (scope, container) = match member {
+        None => (None, None),
+        Some(member) => {
+            let Some(scope) = names.iter().position(|name| name == member) else {
+                return Err(Error::Member(format!(
+                    "no entry \"{member}\" in the kernel collection; entries: {}",
+                    names.join(", ")
+                )));
+            };
+            let container = container::Container {
+                format: "kernel collection",
+                member: member.to_owned(),
+                members: names,
+                notes: vec![
+                    "the whole collection is loaded; listings keep to the entry".to_owned(),
+                ],
+            };
+            (Some(scope), Some(container))
+        }
+    };
+    Ok(InputFile {
+        input: bytes::Bytes::Owned(rebuilt.bytes),
+        digest,
+        packing: None,
+        recovered: None,
+        container,
+        authenticated: BTreeMap::new(),
+        outside: dyld_cache::Outside::default(),
+        fileset: Some(Fileset {
+            symbols: rebuilt.symbols,
+            modules,
+            scope,
+        }),
     })
 }
 

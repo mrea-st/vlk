@@ -5,6 +5,15 @@ use std::collections::BTreeMap;
 use object::read::macho::Fixup;
 use object::{Object, ObjectSegment};
 
+/// What applying a file's chained fixups found.
+#[derive(Default)]
+pub(crate) struct Applied {
+    /// The pointers bound to other modules, by address.
+    pub(crate) bindings: BTreeMap<u64, Binding>,
+    /// The signing data of the authenticated pointers, by address.
+    pub(crate) authenticated: BTreeMap<u64, crate::loader::Authentication>,
+}
+
 pub(crate) struct Binding {
     pub(crate) name: String,
     pub(crate) addend: i64,
@@ -42,6 +51,14 @@ const POINTER_FORMATS: &[PointerFormat] = &[
         stride: 4,
         absolute_bits: None,
     },
+    // The kernel collection formats: an offset from the collection's
+    // `__TEXT`, with a cache level that names a collection.
+    PointerFormat {
+        value: 8,
+        next_mask: 0xfff,
+        stride: 4,
+        absolute_bits: None,
+    },
     PointerFormat {
         value: 9,
         next_mask: 0x7ff,
@@ -53,6 +70,12 @@ const POINTER_FORMATS: &[PointerFormat] = &[
         next_mask: 0x7ff,
         stride: 4,
         absolute_bits: Some(43),
+    },
+    PointerFormat {
+        value: 11,
+        next_mask: 0xfff,
+        stride: 1,
+        absolute_bits: None,
     },
     PointerFormat {
         value: 12,
@@ -69,13 +92,13 @@ fn pointer_format(value: u16) -> Option<&'static PointerFormat> {
 pub(in crate::loader) fn apply(
     file: &object::File<'_>,
     bytes: &mut std::borrow::Cow<'_, [u8]>,
-) -> Result<BTreeMap<u64, Binding>, String> {
-    let mut bindings = BTreeMap::new();
+) -> Result<Applied, String> {
+    let mut applied = Applied::default();
     let object::File::MachO64(macho) = file else {
-        return Ok(bindings);
+        return Ok(applied);
     };
     if !file.is_little_endian() {
-        return Ok(bindings);
+        return Ok(applied);
     }
     let endian = macho.endian();
     let mut commands = match macho.macho_load_commands() {
@@ -183,7 +206,7 @@ pub(in crate::loader) fn apply(
                 };
                 if end > file_size
                     || end > segment.size()
-                    || offset % 4 != 0
+                    || offset % description.stride.min(4) != 0
                     || offset % page_size + 8 > page_size
                     || visited
                         .range(offset.saturating_sub(7)..end)
@@ -204,6 +227,22 @@ pub(in crate::loader) fn apply(
                 if next != 0 && offset % page_size + next + 8 > page_size {
                     return Err(format!("pointer at {address:#x}: chain leaves its page"));
                 }
+                let auth = match pointer {
+                    Fixup::Rebase(rebase) => rebase.auth,
+                    Fixup::Bind(bind) => bind.auth,
+                    Fixup::KernelCacheRebase(rebase) => rebase.auth,
+                    _ => None,
+                };
+                if let Some(auth) = auth {
+                    applied.authenticated.insert(
+                        address,
+                        crate::loader::Authentication {
+                            key: crate::loader::PointerKey::from_bits(auth.key as u8),
+                            diversity: auth.diversity,
+                            address_diversity: auth.addr_div,
+                        },
+                    );
+                }
                 let value = match pointer {
                     Fixup::Rebase(rebase) => {
                         let Some(target) = rebase_value(base, format.0, raw, rebase) else {
@@ -211,8 +250,28 @@ pub(in crate::loader) fn apply(
                         };
                         target
                     }
+                    // Level 0 is the collection itself; the others are
+                    // collections it is loaded beside.
+                    Fixup::KernelCacheRebase(rebase) if rebase.cache_level == 0 => {
+                        let Some(target) = base.checked_add(rebase.target_offset) else {
+                            return Err(format!("pointer at {address:#x}: target overflow"));
+                        };
+                        target
+                    }
+                    Fixup::KernelCacheRebase(rebase) => {
+                        return Err(format!(
+                            "pointer at {address:#x}: target in kernel collection level {}",
+                            rebase.cache_level
+                        ));
+                    }
                     Fixup::Bind(bind) => {
-                        match bind_value(address, bind, &imports, &definitions, &mut bindings) {
+                        match bind_value(
+                            address,
+                            bind,
+                            &imports,
+                            &definitions,
+                            &mut applied.bindings,
+                        ) {
                             Ok(value) => value,
                             Err(error) => return Err(error),
                         }
@@ -235,7 +294,7 @@ pub(in crate::loader) fn apply(
             }
         }
     }
-    Ok(bindings)
+    Ok(applied)
 }
 
 /// The addresses of the symbols and exports the file defines itself, by

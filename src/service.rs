@@ -160,11 +160,14 @@ impl Binary {
     }
 
     /// Lists discovered functions with project names applied.
+    /// The functions, keeping to the module `--member` chose in a kernel
+    /// collection.
     pub fn functions(&self) -> Vec<Function> {
-        self.program
-            .image
+        let image = &self.program.image;
+        image
             .functions
             .values()
+            .filter(|function| image.in_scope(function.addr))
             .map(|function| {
                 let mut function = function.clone();
                 function.name = self.function_name(function.addr).map(str::to_owned);

@@ -84,10 +84,7 @@ fn print_functions_terminal(binary: &Binary, limit: usize, terminal: Terminal) {
     );
     println!(
         "{}\n",
-        terminal.muted(&format!(
-            "{} functions · {named} named",
-            image.functions.len()
-        ))
+        terminal.muted(&format!("{} functions · {named} named", functions.len()))
     );
     println!(
         "{}",
@@ -111,21 +108,21 @@ fn print_functions_terminal(binary: &Binary, limit: usize, terminal: Terminal) {
                 .map_or("?".to_owned(), |size| size.to_string()),
             terminal.muted(&format!("{sources:<22}")),
             format_args!(
-                "{}{}",
+                "{}{}{}",
                 function.name.as_deref().unwrap_or("<unnamed>"),
-                library_evidence(function)
+                library_evidence(function),
+                image
+                    .module_at(function.addr)
+                    .map_or(String::new(), |module| format!("  [{}]", module.name))
             ),
         );
     }
     println!();
-    let shown = image.functions.len().min(limit);
-    if shown < image.functions.len() {
+    let shown = functions.len().min(limit);
+    if shown < functions.len() {
         println!(
             "{}\n",
-            terminal.muted(&format!(
-                "Showing {shown} of {} functions",
-                image.functions.len()
-            ))
+            terminal.muted(&format!("Showing {shown} of {} functions", functions.len()))
         );
     }
 }
@@ -264,6 +261,9 @@ fn print_slices(image: &vlk::loader::Image) {
             container.member,
             container.members.len()
         );
+        for note in &container.notes {
+            println!("{note}");
+        }
     }
 }
 

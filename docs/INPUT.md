@@ -1,7 +1,8 @@
 # Raw bytes, archives and packed executables
 
 vlk recognizes ELF, PE, Mach-O and WebAssembly files by their headers. This page covers code without a
-recognized header, static libraries and ZIP files, and UPX-packed executables. Other packed Linux ELF and Windows PE files can be
+recognized header, static libraries and ZIP files, dyld shared caches and kernel collections, and
+UPX-packed executables. Other packed Linux ELF and Windows PE files can be
 unpacked by bounded emulation; see [running loaded code](EMULATION.md).
 
 ## Headerless code
@@ -66,6 +67,40 @@ File offsets that vlk reports are offsets in the member. Annotations go to
 `<archive>.<member>.vlk.json`, with `/` in the member name written as `_`, so each member keeps
 its own; the analysis cache key includes the member. The binary summary names the member, and
 scripts pass `{member: "..."}` to `vlk.open` and read `b.container`.
+
+## dyld shared caches
+
+A dyld shared cache holds the system libraries of macOS and iOS as one file and its subcaches
+(`.01`, `.02`, ..., `.symbols`), which must sit beside it. Open the main file and pick an image by
+its install path:
+
+```sh
+vlk --functions dyld_shared_cache_arm64e --member /usr/lib/libz.1.dylib
+```
+
+Without `--member`, the error lists the images. vlk rebuilds the image as a standalone Mach-O at
+its cache addresses: its segments, its pointers with the cache's slide information applied, and
+its symbols, exports and function starts. When the cache keeps local symbols, in the main file or
+in the `.symbols` subcache, they replace the image's placeholders; the binary summary says when it
+keeps none. Calls into other images, directly or through the cache's branch islands, and pointers
+to them are named from those images' exports, and a call takes the library prototype of its name.
+Selector and string literals the image reads from the cache's shared areas are kept, so
+Objective-C methods and `CFSTR` constants are named. File offsets are offsets in the rebuilt
+image. Annotations and the analysis cache follow the member, as for archives.
+
+## Kernel collections
+
+A kernel collection (`MH_FILESET`, the format of macOS and iOS kernelcaches) holds the kernel and
+its extensions in one Mach-O. vlk loads it whole, with every entry's sections, symbols and
+function starts, and the function listing shows each function's entry. `--member` with an
+entry's identifier keeps listings to that entry:
+
+```sh
+vlk --functions kernelcache --member com.apple.kernel
+```
+
+Calls between entries are followed as in any image. A kernelcache wrapped for the boot loader
+(IMG4 or IM4P, usually compressed) must be unwrapped to the Mach-O first.
 
 ## UPX recovery
 

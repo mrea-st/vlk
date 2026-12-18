@@ -24,7 +24,9 @@ fn string(image: &Image, address: u64, selector: bool) -> Option<String> {
     let Some(section) = image.section_at(address) else {
         return None;
     };
-    if selector && section.name != "__objc_methname" {
+    // A dyld shared cache image's selectors lie in another image, whose
+    // strings the loader copies.
+    if selector && section.name != "__objc_methname" && section.name != "__cache_strings" {
         return None;
     }
     let Some(section_offset) = address.checked_sub(section.vaddr) else {
@@ -111,13 +113,16 @@ fn methods(image: &mut Image, list: u64, owner: &str, kind: char) {
             continue;
         };
         let (name, implementation_address) = if small {
-            let name = relative(image, entry, 0).and_then(|address| {
-                if flags & 0x4000_0000 != 0 {
-                    Some(address)
-                } else {
-                    word(image, address, 0, 8)
-                }
-            });
+            // A list of a dyld shared cache gives its selectors as offsets
+            // from one address; other lists point at selector references.
+            let name = if flags & 0x4000_0000 != 0 {
+                image.objc_selector_base.and_then(|base| {
+                    let offset = word(image, entry, 0, 4)? as u32 as i32;
+                    base.checked_add_signed(i64::from(offset))
+                })
+            } else {
+                relative(image, entry, 0).and_then(|address| word(image, address, 0, 8))
+            };
             (name, relative(image, entry, 8))
         } else {
             (word(image, entry, 0, 8), word(image, entry, 16, 8))
@@ -190,7 +195,16 @@ pub fn read(image: &mut Image) {
             let Some(class) = class else {
                 continue;
             };
-            let Some(owner) = class_name(image, class) else {
+            // A category of a class of another module names it through
+            // the import its class pointer is bound to.
+            let owner = class_name(image, class).or_else(|| {
+                if name != "__objc_catlist" {
+                    return None;
+                }
+                let imported = image.imports.get(&address.checked_add(8)?)?;
+                imported.strip_prefix("_OBJC_CLASS_$_").map(str::to_owned)
+            });
+            let Some(owner) = owner else {
                 continue;
             };
             if name == "__objc_catlist" {
@@ -213,75 +227,4 @@ pub fn read(image: &mut Image) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn image() -> Image {
-        let mut image = Image::from_code(vlk_base::target::Isa::AArch64, 0x2000, vec![0; 1024]);
-        image.sections[0].size = 16;
-        image.sections.push(super::super::Section {
-            name: "__objc_methname".into(),
-            vaddr: 0x2010,
-            size: 1008,
-            file_offset: Some(16),
-            file_size: 1008,
-            loaded: true,
-            executable: false,
-            read_only: true,
-        });
-        image.bytes[0x100..0x105].copy_from_slice(b"test\0");
-        image
-    }
-
-    #[test]
-    fn method_list_formats_and_invalid_entries() {
-        for flags in [24u32, 0x8000_000c, 0xc000_000c] {
-            let mut image = image();
-            image.bytes[0x20..0x24].copy_from_slice(&flags.to_le_bytes());
-            image.bytes[0x24..0x28].copy_from_slice(&2u32.to_le_bytes());
-            for index in 0..2 {
-                let small = flags & 0x8000_0000 != 0;
-                let entry = 0x28 + index * if small { 12 } else { 24 };
-                let implementation_address = if index == 0 { 0x2300u64 } else { 0x2000 };
-                if small {
-                    let name = if flags & 0x4000_0000 != 0 {
-                        0x2100
-                    } else {
-                        0x2200
-                    };
-                    image.bytes[0x200..0x208].copy_from_slice(&0x2100u64.to_le_bytes());
-                    image.bytes[entry..entry + 4]
-                        .copy_from_slice(&((name - (0x2000 + entry) as i64) as i32).to_le_bytes());
-                    image.bytes[entry + 8..entry + 12].copy_from_slice(
-                        &((implementation_address as i64 - (0x2000 + entry + 8) as i64) as i32)
-                            .to_le_bytes(),
-                    );
-                } else {
-                    image.bytes[entry..entry + 8].copy_from_slice(&0x2100u64.to_le_bytes());
-                    image.bytes[entry + 16..entry + 24]
-                        .copy_from_slice(&implementation_address.to_le_bytes());
-                }
-            }
-            methods(&mut image, 0x2020, "Example", '-');
-            assert_eq!(
-                image.functions[&0x2000].name.as_deref(),
-                Some("-[Example test]")
-            );
-            assert_eq!(image.functions.len(), 1);
-            image.functions.clear();
-            image.bytes[0x24..0x28].copy_from_slice(&u32::MAX.to_le_bytes());
-            methods(&mut image, 0x2020, "Example", '-');
-            assert!(image.functions.is_empty());
-        }
-    }
-
-    #[test]
-    fn selector_comments_reject_control_text_and_unterminated_strings() {
-        let mut image = image();
-        image.bytes[0x100..0x105].copy_from_slice(b"*/x\0\0");
-        assert!(string(&image, 0x2100, true).is_none());
-        image.bytes[0x100..].fill(b'x');
-        assert!(string(&image, 0x2100, true).is_none());
-        assert!(word(&image, u64::MAX, 8, 8).is_none());
-    }
-}
+mod tests;

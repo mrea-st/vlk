@@ -41,6 +41,10 @@ pub enum Error {
     Architecture(String),
     #[error("Mach-O fixups: {0}")]
     MachOFixups(String),
+    #[error("dyld shared cache: {0}")]
+    DyldCache(String),
+    #[error("kernel collection: {0}")]
+    KernelCollection(String),
     #[error("WebAssembly module: {0}")]
     Wasm(String),
     #[error("not an address: \"{0}\" (use 0x-prefixed hex or decimal)")]

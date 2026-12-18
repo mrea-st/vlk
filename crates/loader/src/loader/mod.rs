@@ -5,6 +5,7 @@ mod codeview;
 mod container;
 pub mod discover;
 pub mod dwarf;
+mod dyld_cache;
 mod float_abi;
 pub mod go;
 mod image;
@@ -32,7 +33,8 @@ pub use bytes::hex;
 pub use container::Container;
 pub use discover::Scan;
 pub use image::{
-    ArmMode, Function, Image, NameSource, ParameterKinds, Pointer, Section, Summary, upsert,
+    ArmMode, Authentication, Function, Image, Module, NameSource, ParameterKinds, Pointer,
+    PointerKey, Section, Summary, upsert,
 };
 pub use input::{ByteOrder, RawArchitecture, RawOptions};
 #[cfg(kani)]

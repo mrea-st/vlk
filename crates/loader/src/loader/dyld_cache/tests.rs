@@ -1,0 +1,523 @@
+use std::mem::{offset_of, size_of};
+
+use object::read::{Object, ObjectSection, ObjectSegment, ObjectSymbol};
+use object::{LittleEndian as LE, macho};
+
+use super::*;
+
+type Header = macho::DyldCacheHeader<LE>;
+
+const BASE: u64 = 0x1_8000_0000;
+const IMAGE: u64 = BASE + 0x4000;
+const TEXT: u64 = IMAGE + 0x400;
+const DATA: u64 = BASE + 0x10000;
+/// The image's data segment starts past a pointer of the image before it.
+const SEGMENT: u64 = DATA + 0x10;
+const LINKEDIT: u64 = BASE + 0x20000;
+const PATH: &str = "/usr/lib/libexample.dylib";
+
+fn put(bytes: &mut Vec<u8>, at: usize, data: &[u8]) {
+    if bytes.len() < at + data.len() {
+        bytes.resize(at + data.len(), 0);
+    }
+    bytes[at..at + data.len()].copy_from_slice(data);
+}
+
+fn put32(bytes: &mut Vec<u8>, at: usize, value: u32) {
+    put(bytes, at, &value.to_le_bytes());
+}
+
+fn put64(bytes: &mut Vec<u8>, at: usize, value: u64) {
+    put(bytes, at, &value.to_le_bytes());
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slide {
+    V2,
+    V3,
+    V5,
+}
+
+/// The raw pointers of the data mapping's page: one of the image before at
+/// `DATA`, then the image's own plain pointer and signed pointer.
+fn pointers(slide: Slide) -> [u64; 3] {
+    let plain = TEXT + 0x10 - BASE;
+    let signed = TEXT + 0x20 - BASE;
+    match slide {
+        Slide::V2 => {
+            // Each delta counts four-byte steps in bits 40 to 55.
+            [BASE, (TEXT + 0x10) | 2 << 40, TEXT + 0x20]
+        }
+        Slide::V3 => [
+            BASE | 2 << 51,
+            (TEXT + 0x10) | 0x2a << 43 | 1 << 51,
+            1 << 63 | signed | 0x1234 << 32 | 1 << 48 | 2 << 49,
+        ],
+        Slide::V5 => [
+            2 << 52 | 2,
+            plain | 0x2a << 34 | 1 << 52,
+            1 << 63 | signed | 0x1234 << 34 | 1 << 50 | 1 << 51,
+        ],
+    }
+}
+
+fn slide_info(slide: Slide) -> Vec<u8> {
+    let mut info = Vec::new();
+    match slide {
+        Slide::V2 => {
+            put32(&mut info, 0, 2);
+            put32(&mut info, 4, 0x4000);
+            put32(&mut info, 8, 40);
+            put32(&mut info, 12, 1);
+            put32(&mut info, 16, 42);
+            put32(&mut info, 20, 2);
+            put64(&mut info, 24, 0x00ff_ff00_0000_0000);
+            put64(&mut info, 32, 0);
+            // Two chains through the page's extras: the first ends at the
+            // image before, the second holds the image's pointers.
+            put(&mut info, 40, &(0x8000u16).to_le_bytes());
+            put(&mut info, 42, &0u16.to_le_bytes());
+            put(&mut info, 44, &(0x8000u16 | 0x10 / 4).to_le_bytes());
+        }
+        Slide::V3 | Slide::V5 => {
+            put32(&mut info, 0, if slide == Slide::V3 { 3 } else { 5 });
+            put32(&mut info, 4, 0x4000);
+            put32(&mut info, 8, 1);
+            put64(&mut info, 16, BASE);
+            put(&mut info, 24, &0u16.to_le_bytes());
+        }
+    }
+    info
+}
+
+struct Cache {
+    bytes: Vec<u8>,
+}
+
+/// An exports trie with `_exported` at `TEXT + 0x10`.
+fn exports() -> Vec<u8> {
+    let mut trie = vec![0, 1];
+    trie.extend_from_slice(b"_exported\0");
+    trie.push(13);
+    trie.extend_from_slice(&[3, 0, 0x90, 0x08, 0]);
+    trie
+}
+
+fn nlist(name: u32, kind: u8, section: u8, value: u64) -> Vec<u8> {
+    let mut entry = Vec::new();
+    put32(&mut entry, 0, name);
+    entry.push(kind);
+    entry.push(section);
+    entry.extend_from_slice(&0u16.to_le_bytes());
+    entry.extend_from_slice(&value.to_le_bytes());
+    entry
+}
+
+fn command(cmd: u32, body: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    put32(&mut bytes, 0, cmd);
+    put32(&mut bytes, 4, (8 + body.len()) as u32);
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+fn segment(
+    name: &str,
+    address: u64,
+    size: u64,
+    offset: u64,
+    sections: &[(&str, u64, u64)],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut name16 = [0u8; 16];
+    name16[..name.len()].copy_from_slice(name.as_bytes());
+    body.extend_from_slice(&name16);
+    for value in [address, size, offset, size] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [5u32, 5, sections.len() as u32, 0] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    for &(section, address, size) in sections {
+        let mut name = [0u8; 16];
+        name[..section.len()].copy_from_slice(section.as_bytes());
+        body.extend_from_slice(&name);
+        body.extend_from_slice(&name16);
+        body.extend_from_slice(&address.to_le_bytes());
+        body.extend_from_slice(&size.to_le_bytes());
+        for value in [
+            if name16.starts_with(b"__TEXT") {
+                0x4000 + (address - IMAGE) as u32
+            } else {
+                0x8000 + (address - DATA) as u32
+            },
+            3,
+            0,
+            0,
+            if name16.starts_with(b"__TEXT") {
+                0x8000_0400
+            } else {
+                0
+            },
+            0,
+            0,
+            0,
+        ] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    command(macho::LC_SEGMENT_64.0, &body)
+}
+
+/// A cache of one image, with its data mapping slid by `slide` and, when
+/// `locals`, its local symbols kept apart from its symbol table.
+fn cache(slide: Slide, locals: bool) -> Cache {
+    let header_size = size_of::<Header>();
+    let mut bytes = vec![0; 0x10000];
+    put(&mut bytes, 0, b"dyld_v1  arm64e\0");
+    put32(
+        &mut bytes,
+        offset_of!(Header, mapping_offset),
+        header_size as u32,
+    );
+    put(&mut bytes, offset_of!(Header, uuid), &[7; 16]);
+    let mappings = header_size;
+    put32(
+        &mut bytes,
+        offset_of!(Header, mapping_with_slide_offset),
+        mappings as u32,
+    );
+    put32(&mut bytes, offset_of!(Header, mapping_with_slide_count), 3);
+    let slide_at = 0x10000;
+    let slide_bytes = slide_info(slide);
+    for (index, (address, size, offset, protection, slide)) in [
+        (BASE, 0x8000u64, 0u64, 5u32, None),
+        (DATA, 0x4000, 0x8000, 3, Some((slide_at, slide_bytes.len()))),
+        (LINKEDIT, 0x4000, 0xc000, 1, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = mappings + index * size_of::<macho::DyldCacheMappingAndSlideInfo<LE>>();
+        put64(&mut bytes, at, address);
+        put64(&mut bytes, at + 8, size);
+        put64(&mut bytes, at + 16, offset);
+        if let Some((slide_at, size)) = slide {
+            put64(&mut bytes, at + 24, slide_at as u64);
+            put64(&mut bytes, at + 32, size as u64);
+        }
+        put32(&mut bytes, at + 48, protection);
+        put32(&mut bytes, at + 52, protection);
+    }
+    let images = mappings + 3 * size_of::<macho::DyldCacheMappingAndSlideInfo<LE>>();
+    put32(&mut bytes, offset_of!(Header, images_offset), images as u32);
+    put32(&mut bytes, offset_of!(Header, images_count), 1);
+    put32(
+        &mut bytes,
+        offset_of!(Header, sub_cache_array_offset),
+        header_size as u32,
+    );
+    let path = images + 32;
+    put64(&mut bytes, images, IMAGE);
+    put32(&mut bytes, images + 24, path as u32);
+    put(&mut bytes, path, PATH.as_bytes());
+
+    // The shared string table holds a name of another image first.
+    let strings = b"\0_other\0_exported\0<redacted>\0".to_vec();
+    let mut symbols = Vec::new();
+    symbols.extend(nlist(18, macho::N_SECT.0, 1, TEXT + 0x30));
+    symbols.extend(nlist(8, macho::N_SECT.0 | macho::N_EXT.0, 1, TEXT + 0x10));
+    let linkedit_strings = 0xc000 + 0x100;
+    let linkedit_symbols = 0xc000 + 0x200;
+    let linkedit_exports = 0xc000 + 0x300;
+    let linkedit_starts = 0xc000 + 0x340;
+    put(&mut bytes, linkedit_strings, &strings);
+    put(&mut bytes, linkedit_symbols, &symbols);
+    put(&mut bytes, linkedit_exports, &exports());
+    put(&mut bytes, linkedit_starts, &[0x80, 0x08, 0x10, 0]);
+
+    let mut commands = Vec::new();
+    commands.extend(segment(
+        "__TEXT",
+        IMAGE,
+        0x4000,
+        0x4000,
+        &[("__text", TEXT, 0x100)],
+    ));
+    commands.extend(segment(
+        "__DATA_CONST",
+        SEGMENT,
+        0x18,
+        0x8010,
+        &[("__const", SEGMENT, 0x18)],
+    ));
+    commands.extend(segment("__LINKEDIT", LINKEDIT, 0x4000, 0xc000, &[]));
+    let mut symtab = Vec::new();
+    for value in [
+        linkedit_symbols as u32,
+        2,
+        linkedit_strings as u32,
+        strings.len() as u32,
+    ] {
+        symtab.extend_from_slice(&value.to_le_bytes());
+    }
+    commands.extend(command(macho::LC_SYMTAB.0, &symtab));
+    let mut dysymtab = vec![0u8; 72];
+    for (index, value) in [0u32, 1, 1, 1, 2, 0].into_iter().enumerate() {
+        put32(&mut dysymtab, index * 4, value);
+    }
+    commands.extend(command(macho::LC_DYSYMTAB.0, &dysymtab));
+    let linkedit_data = |cmd: u32, offset: usize, size: usize| {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(offset as u32).to_le_bytes());
+        body.extend_from_slice(&(size as u32).to_le_bytes());
+        command(cmd, &body)
+    };
+    commands.extend(linkedit_data(
+        macho::LC_DYLD_EXPORTS_TRIE.0,
+        linkedit_exports,
+        exports().len(),
+    ));
+    commands.extend(linkedit_data(
+        macho::LC_FUNCTION_STARTS.0,
+        linkedit_starts,
+        4,
+    ));
+    commands.extend(linkedit_data(macho::LC_CODE_SIGNATURE.0, 0xc000, 0x10));
+    let mut header = Vec::new();
+    for value in [
+        0xfeed_facfu32,
+        macho::CPU_TYPE_ARM64.0,
+        2,
+        macho::MH_DYLIB.0,
+        8,
+        commands.len() as u32,
+        MH_DYLIB_IN_CACHE,
+        0,
+    ] {
+        header.extend_from_slice(&value.to_le_bytes());
+    }
+    put(&mut bytes, 0x4000, &header);
+    put(&mut bytes, 0x4020, &commands);
+    // Code at the start of `__text`, to tell the copy from the cache.
+    put32(&mut bytes, 0x4400, 0xd65f_03c0);
+
+    for (index, raw) in pointers(slide).into_iter().enumerate() {
+        put64(
+            &mut bytes,
+            0x8000 + index * 8 + if index == 0 { 0 } else { 8 },
+            raw,
+        );
+    }
+    put(&mut bytes, slide_at, &slide_bytes);
+
+    if locals {
+        let at = 0x11000;
+        let names = b"\0_helper\0";
+        let local = nlist(1, macho::N_SECT.0, 1, TEXT + 0x30);
+        let mut info = Vec::new();
+        for value in [24u32, 1, 40, names.len() as u32, 52, 1] {
+            info.extend_from_slice(&value.to_le_bytes());
+        }
+        info.extend_from_slice(&local);
+        info.extend_from_slice(names);
+        info.resize(52, 0);
+        info.extend_from_slice(&(IMAGE - BASE).to_le_bytes());
+        info.extend_from_slice(&0u32.to_le_bytes());
+        info.extend_from_slice(&1u32.to_le_bytes());
+        put(&mut bytes, at, &info);
+        put64(
+            &mut bytes,
+            offset_of!(Header, local_symbols_offset),
+            at as u64,
+        );
+        put64(
+            &mut bytes,
+            offset_of!(Header, local_symbols_size),
+            info.len() as u64,
+        );
+    }
+    Cache { bytes }
+}
+
+fn rebuilt(slide: Slide, locals: bool) -> Rebuilt {
+    let cache = cache(slide, locals);
+    match rebuild(cache.bytes.as_slice(), &[], Some(PATH)) {
+        Ok(rebuilt) => rebuilt,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn word(file: &object::File<'_>, address: u64) -> u64 {
+    for section in file.sections() {
+        if let Some(bytes) = section.data_range(address, 8).ok().flatten() {
+            return u64::from_le_bytes(bytes.try_into().unwrap());
+        }
+    }
+    panic!("no section holds {address:#x}");
+}
+
+#[test]
+fn every_slide_version_decodes_the_image_pointers_and_nothing_outside() {
+    for slide in [Slide::V2, Slide::V3, Slide::V5] {
+        let rebuilt = rebuilt(slide, false);
+        let file = object::File::parse(rebuilt.bytes.as_slice()).unwrap();
+        let high = if slide == Slide::V2 { 0 } else { 0x2a << 56 };
+        assert_eq!(word(&file, SEGMENT), TEXT + 0x10 | high);
+        assert_eq!(word(&file, SEGMENT + 8), TEXT + 0x20);
+        let segment = file
+            .segments()
+            .find(|segment| segment.name() == Ok(Some("__DATA_CONST")))
+            .unwrap();
+        assert_eq!(segment.size(), 0x18);
+        let signed = rebuilt.authenticated.get(&(SEGMENT + 8)).copied();
+        if slide == Slide::V2 {
+            assert!(rebuilt.authenticated.is_empty());
+        } else {
+            assert_eq!(
+                signed,
+                Some(Authentication {
+                    key: PointerKey::Da,
+                    diversity: 0x1234,
+                    address_diversity: true,
+                })
+            );
+            assert_eq!(rebuilt.authenticated.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn the_rebuilt_file_keeps_the_image_symbols_exports_and_code() {
+    let rebuilt = rebuilt(Slide::V5, false);
+    let file = object::File::parse(rebuilt.bytes.as_slice()).unwrap();
+    let names: Vec<_> = file
+        .symbols()
+        .map(|symbol| (symbol.name().unwrap().to_owned(), symbol.address()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("<redacted>".to_owned(), TEXT + 0x30),
+            ("_exported".to_owned(), TEXT + 0x10)
+        ]
+    );
+    let exports: Vec<_> = file
+        .exports()
+        .unwrap()
+        .map(|export| {
+            let export = export.unwrap();
+            let object::read::NameOrOrdinal::Name(name) = export.name() else {
+                panic!("an export by ordinal");
+            };
+            let object::read::ExportTarget::Address { address } = export.target() else {
+                panic!("an export without an address");
+            };
+            (name.to_vec(), address)
+        })
+        .collect();
+    assert_eq!(exports, [(b"_exported".to_vec(), TEXT + 0x10)]);
+    let text = file.section_by_name("__text").unwrap();
+    assert_eq!(text.address(), TEXT);
+    assert_eq!(&text.data().unwrap()[..4], &0xd65f_03c0u32.to_le_bytes());
+    let object::File::MachO64(macho) = &file else {
+        panic!("not a 64-bit Mach-O file");
+    };
+    assert_eq!(
+        macho.macho_header().flags(macho.endian()).0 & MH_DYLIB_IN_CACHE,
+        0
+    );
+    let mut commands = macho.macho_load_commands().unwrap();
+    while let Some(command) = commands.next().unwrap() {
+        assert_ne!(command.cmd(), macho::LC_CODE_SIGNATURE);
+    }
+    // Only the strings the image's symbols use are kept.
+    assert!(!rebuilt.bytes.windows(6).any(|window| window == b"_other"));
+    assert_eq!(rebuilt.container.format, "dyld cache");
+    assert_eq!(rebuilt.container.members, [PATH]);
+}
+
+#[test]
+fn local_symbols_kept_apart_replace_the_placeholders() {
+    let rebuilt = rebuilt(Slide::V3, true);
+    let file = object::File::parse(rebuilt.bytes.as_slice()).unwrap();
+    let names: Vec<_> = file
+        .symbols()
+        .map(|symbol| symbol.name().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["_helper", "_exported"]);
+    assert!(
+        file.symbol_by_name("_helper")
+            .is_some_and(|symbol| symbol.is_local())
+    );
+    assert!(
+        file.symbol_by_name("_exported")
+            .is_some_and(|symbol| symbol.is_global())
+    );
+}
+
+#[test]
+fn a_cache_names_its_images_when_none_or_another_is_picked() {
+    let cache = cache(Slide::V5, false);
+    let error = rebuild(cache.bytes.as_slice(), &[], None)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("--member") && error.contains(PATH),
+        "{error}"
+    );
+    let error = rebuild(cache.bytes.as_slice(), &[], Some("/usr/lib/libnone.dylib"))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("no image") && error.contains(PATH),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_digest_follows_the_cache_and_the_image() {
+    let first = rebuilt(Slide::V5, false);
+    // Slide formats that decode to the same image give the same digest.
+    assert_eq!(first.digest, rebuilt(Slide::V3, false).digest);
+    let mut other = cache(Slide::V5, false);
+    put(&mut other.bytes, offset_of!(Header, uuid), &[8; 16]);
+    let other = rebuild(other.bytes.as_slice(), &[], Some(PATH))
+        .ok()
+        .unwrap();
+    assert_ne!(first.digest, other.digest);
+    let mut changed = cache(Slide::V5, false);
+    let at = (TEXT - BASE) as usize;
+    changed.bytes[at + 0x40] ^= 1;
+    let changed = rebuild(changed.bytes.as_slice(), &[], Some(PATH))
+        .ok()
+        .unwrap();
+    assert_ne!(first.digest, changed.digest);
+}
+
+#[test]
+fn loading_a_cache_file_analyzes_the_member() {
+    let cache = cache(Slide::V5, true);
+    let directory = std::env::temp_dir().join(format!("vlk-dyld-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("dyld_shared_cache_arm64e");
+    std::fs::write(&path, &cache.bytes).unwrap();
+    assert!(is_cache(&path));
+    let image = crate::loader::load(&path, None, Some(PATH), None, &|_| None, |_| false);
+    std::fs::remove_dir_all(&directory).unwrap();
+    let image = image.unwrap();
+    let named = |name: &str| {
+        image
+            .functions
+            .values()
+            .find(|function| function.name.as_deref() == Some(name))
+            .map(|function| function.addr)
+    };
+    assert_eq!(named("_exported"), Some(TEXT + 0x10));
+    assert_eq!(named("_helper"), Some(TEXT + 0x30));
+    assert!(image.functions.contains_key(&TEXT));
+    assert_eq!(image.container.as_ref().unwrap().member, PATH);
+    assert_eq!(image.authenticated_pointers.len(), 1);
+}

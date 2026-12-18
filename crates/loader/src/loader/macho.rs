@@ -1,5 +1,6 @@
 use object::read::macho::LoadCommandVariant;
 
+pub(super) mod fileset;
 pub(super) mod fixups;
 
 use super::{Image, NameSource, upsert};

@@ -168,6 +168,46 @@ pub struct ParameterKinds {
 
 pub type I386Scan = (u8, Option<u16>);
 
+/// A part of an image built of several, such as a kext of a kernel
+/// collection: its name and the address ranges of its segments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Module {
+    pub name: String,
+    pub ranges: Vec<std::ops::Range<u64>>,
+}
+
+/// The arm64e key a pointer is signed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerKey {
+    Ia,
+    Ib,
+    Da,
+    Db,
+}
+
+impl PointerKey {
+    /// The key the two-bit field of a signed pointer selects.
+    pub(super) fn from_bits(bits: u8) -> Self {
+        match bits & 3 {
+            0 => PointerKey::Ia,
+            1 => PointerKey::Ib,
+            2 => PointerKey::Da,
+            _ => PointerKey::Db,
+        }
+    }
+}
+
+/// How the loader signs an arm64e pointer it writes: the key, the constant
+/// discriminator, and whether the pointer's own address is blended into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Authentication {
+    pub key: PointerKey,
+    pub diversity: u16,
+    pub address_diversity: bool,
+}
+
 #[derive(Debug)]
 pub struct Image {
     /// Architectures and byte ranges in a universal Mach-O file.
@@ -222,6 +262,18 @@ pub struct Image {
     /// The size of each named datum whose size is known.
     pub data_sizes: BTreeMap<u64, u64>,
     pub objc_selectors: BTreeMap<u64, String>,
+    /// The signing data of the arm64e pointers the loader writes, by the
+    /// address of each. Decoded values hold the plain target: a signed
+    /// pointer authenticates to it.
+    pub authenticated_pointers: BTreeMap<u64, Authentication>,
+    /// The address the Objective-C method lists of a dyld shared cache
+    /// image give their selectors as offsets from.
+    pub objc_selector_base: Option<u64>,
+    /// The entries of a kernel collection: the kernel and each kext.
+    pub modules: Vec<Module>,
+    /// The module of `modules` that listings and work on every function
+    /// keep to, when one is chosen.
+    pub scope: Option<usize>,
     /// Code split off a function, such as its cold part, by start and size:
     /// it belongs to the functions that branch into it.
     pub fragments: BTreeMap<u64, u64>,
@@ -321,6 +373,24 @@ pub(super) struct LandingSite {
 }
 
 impl Image {
+    /// The module whose segments hold `address`.
+    pub fn module_at(&self, address: u64) -> Option<&Module> {
+        self.modules
+            .iter()
+            .find(|module| module.ranges.iter().any(|range| range.contains(&address)))
+    }
+
+    /// Whether `address` lies in the module listings keep to, or no module
+    /// is chosen.
+    pub fn in_scope(&self, address: u64) -> bool {
+        self.scope.is_none_or(|scope| {
+            self.modules[scope]
+                .ranges
+                .iter()
+                .any(|range| range.contains(&address))
+        })
+    }
+
     pub fn code_address(&self, address: u64) -> u64 {
         vlk_arch::arch::code_address(self.isa, address)
     }
@@ -428,6 +498,10 @@ impl Image {
             data_symbols: BTreeMap::new(),
             data_sizes: BTreeMap::new(),
             objc_selectors: BTreeMap::new(),
+            authenticated_pointers: BTreeMap::new(),
+            objc_selector_base: None,
+            modules: Vec::new(),
+            scope: None,
             fragments: BTreeMap::new(),
             call_declarations: Default::default(),
             subprograms: Default::default(),

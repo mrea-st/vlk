@@ -59,10 +59,14 @@ fn fixture(format: u16, pointers: &[u64], import_format: u32, addend: i64) -> Ve
 }
 
 fn decode(bytes: &[u8]) -> Result<(Vec<u8>, BTreeMap<u64, Binding>), String> {
+    decode_all(bytes).map(|(bytes, applied)| (bytes, applied.bindings))
+}
+
+fn decode_all(bytes: &[u8]) -> Result<(Vec<u8>, Applied), String> {
     let file = object::File::parse(bytes).unwrap();
     let mut patched = std::borrow::Cow::Borrowed(bytes);
     match apply(&file, &mut patched) {
-        Ok(bindings) => Ok((patched.into_owned(), bindings)),
+        Ok(applied) => Ok((patched.into_owned(), applied)),
         Err(error) => Err(error),
     }
 }
@@ -121,8 +125,19 @@ fn chain_links_and_import_addends_are_removed_from_image_words() {
 fn authenticated_targets_and_signed_arm64e_addends_survive() {
     for format in [1, 7, 9, 10, 12] {
         let auth = (1 << 63) | (0x5a5a << 32) | (7 << 48);
-        let (bytes, _) = decode(&fixture(format, &[auth | 0x888], 1, 0)).unwrap();
+        let (bytes, applied) = decode_all(&fixture(format, &[auth | 0x888], 1, 0)).unwrap();
         assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888);
+        assert_eq!(
+            applied.authenticated[&(BASE + 0x1000)],
+            crate::loader::Authentication {
+                key: crate::loader::PointerKey::Db,
+                diversity: 0x5a5a,
+                address_diversity: true,
+            },
+            "format {format}"
+        );
+        let (_, applied) = decode_all(&fixture(format, &[0x888], 1, 0)).unwrap();
+        assert!(applied.authenticated.is_empty());
         let (_, bindings) = decode(&fixture(format, &[auth | (1 << 62)], 3, -23)).unwrap();
         assert_eq!(bindings[&(BASE + 0x1000)].addend, -23);
         let raw = (1 << 62) | (0x7ffff << 32);
@@ -169,7 +184,7 @@ fn malformed_chains_fail_with_context() {
     let raw = (1 << 63) | (1 << 24);
     assert!(decode(&fixture(6, &[raw], 3, i64::MAX)).is_err());
     let mut bytes = original;
-    u16_at(&mut bytes, FIXUPS_OFFSET + 50, 8);
+    u16_at(&mut bytes, FIXUPS_OFFSET + 50, 13);
     assert!(decode(&bytes).is_err());
 }
 
@@ -227,4 +242,28 @@ fn self_binds_resolve_defined_symbols_with_their_addends() {
     let (patched, bindings) = decode(&bytes).unwrap();
     assert_eq!(pointer(&patched, 0x1000), BASE + 0x88c);
     assert!(bindings.is_empty());
+}
+
+#[test]
+fn kernel_collection_formats_add_the_text_base_and_keep_signing_data() {
+    for (format, stride) in [(8u16, 4u64), (11, 1)] {
+        let next = 8 / stride;
+        let plain = 0x888 | (next << 51);
+        let signed = 1 << 63 | 0x10 | 0x5a5a << 32 | 1 << 48 | 1 << 49;
+        let (bytes, applied) = decode_all(&fixture(format, &[plain, signed], 1, 0)).unwrap();
+        assert_eq!(pointer(&bytes, 0x1000), BASE + 0x888, "format {format}");
+        assert_eq!(pointer(&bytes, 0x1008), BASE + 0x10, "format {format}");
+        assert!(applied.bindings.is_empty());
+        assert_eq!(
+            applied.authenticated.keys().copied().collect::<Vec<_>>(),
+            [BASE + 0x1008]
+        );
+        assert_eq!(
+            applied.authenticated[&(BASE + 0x1008)].key,
+            crate::loader::PointerKey::Ib
+        );
+        // A target in another collection cannot be placed.
+        let other = 0x888 | 1 << 30;
+        assert!(decode(&fixture(format, &[other], 1, 0)).is_err());
+    }
 }

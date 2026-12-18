@@ -1,5 +1,6 @@
 //! Takes one executable or object out of a static library or a ZIP file
-//! (an Android or iOS package) before ordinary loading.
+//! (an Android or iOS package) before ordinary loading. A dyld shared
+//! cache, whose members are images, is taken apart in `dyld_cache`.
 
 use std::io::Read;
 
@@ -20,6 +21,9 @@ pub struct Container {
     pub member: String,
     /// The members that are executables or objects, in archive order.
     pub members: Vec<String>,
+    /// What the summary should say about how the member was taken out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// The member of `input` to analyze, when `input` is an archive: the one
@@ -72,6 +76,7 @@ pub(super) fn select(input: &[u8], member: Option<&str>) -> Result<Option<(Vec<u
             format,
             member: chosen.name.clone(),
             members: names,
+            notes: Vec::new(),
         },
     )))
 }
