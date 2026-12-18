@@ -1,4 +1,7 @@
-use super::{Expr, FrameAccess, FunctionIr, FxHashMap, Stmt, frame_after};
+use rustc_hash::FxHashMap;
+use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+
+use super::{FrameAccess, frame_after};
 
 /// Slots below are its own elements as `indexed_end` takes those above, down to a saved
 /// register, a non-element slot or the frame bottom. A buffer below already reaches up
@@ -121,10 +124,10 @@ pub(super) fn indexed_end(
 pub(super) fn buffer_extents(
     ir: &FunctionIr,
     sp: u16,
-    symbols: &super::super::Symbols,
+    call_names: &dyn Fn(&Stmt) -> Option<String>,
     accesses: &[FrameAccess],
 ) -> FxHashMap<i64, i64> {
-    use vlk_analysis::passes::stack_origins::{origin, origins, transfer};
+    use crate::passes::stack_origins::{origin, origins, transfer};
     let mut extents = FxHashMap::default();
     if ir.blocks.is_empty() {
         return extents;
@@ -157,24 +160,11 @@ pub(super) fn buffer_extents(
         let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
         for stmt in &block.stmts {
             if let Stmt::Call {
-                target,
-                through,
-                args: Some(args),
-                ..
+                args: Some(args), ..
             } = stmt
             {
-                let name = match through {
-                    Some(Expr::Load { addr, width: 8, .. })
-                        if let Expr::Const(slot) = addr.as_ref() =>
-                    {
-                        symbols.import_name(slot)
-                    }
-                    None => {
-                        target.and_then(|target| symbols.original_or_printed_function_name(target))
-                    }
-                    _ => None,
-                };
-                let name = name.map(|name| name.trim_start_matches('_'));
+                let name = call_names(stmt);
+                let name = name.as_deref().map(|name| name.trim_start_matches('_'));
                 let buffer = name
                     .and_then(vlk_prototypes::prototypes::effects::lookup)
                     .and_then(|effects| effects.buffer.as_ref());

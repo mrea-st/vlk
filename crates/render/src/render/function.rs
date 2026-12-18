@@ -24,9 +24,8 @@ use types::{
 
 use super::{
     CType, Ctx, Expr, FunctionIr, FunctionSymbols, FxHashMap, Locals, Node, Reference, Rendered,
-    SegmentBase, SegmentBaseRead, Stmt, Symbols, abi, block_entry_frame_offsets, calls, expr,
-    globals, indent, naming, narrow_registers, render_expr, render_nodes, stack_bytes,
-    stack_pointer, type_of, variables,
+    SegmentBase, SegmentBaseRead, Stmt, Symbols, abi, calls, expr, globals, indent, naming,
+    narrow_registers, render_expr, render_nodes, stack_bytes, stack_pointer, type_of, variables,
 };
 // A reviewed function names this path.
 use super::interface::Interface;
@@ -173,6 +172,7 @@ fn prepare_function(
         super::virtual_calls::keeps_target(ir, call, symbols)
     };
     let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
+    let call_names = super::locals::call_names(symbols);
     let inputs = vlk_analysis::passes::printing::Inputs {
         format: symbols.target_format,
         name: symbols
@@ -187,6 +187,7 @@ fn prepare_function(
             .filter(|((addr, _), _)| *addr == ir.addr)
             .map(|((_, index), ty)| (*index, ty.clone()))
             .collect(),
+        call_names: &call_names,
     };
     let prepared = vlk_analysis::passes::printing::prepare(ir, &inputs);
     PreparedFunction {
@@ -250,7 +251,7 @@ fn prepare(
         float_entries,
         plan,
         incoming,
-        objects,
+        frame,
     } = variant;
     naming::roles::name_parameters(&mut folded, symbols);
     for param in &mut folded.params {
@@ -281,7 +282,6 @@ fn prepare(
         .iter()
         .map(|block| block.start)
         .collect();
-    let frames = block_entry_frame_offsets(ir, stack_pointer(ir.isa));
     let variable_types = vlk_analysis::analysis::variables::variable_types(
         ir,
         &narrow_registers(ir),
@@ -289,14 +289,8 @@ fn prepare(
         vlk_analysis::analysis::variables::MixedAccess::Untyped,
     );
     let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
-    let mut locals = super::locals::stack_locals_with_roles(
-        ir,
-        &frames,
-        &variable_types,
-        symbols,
-        &roles,
-        &objects,
-    );
+    let mut locals =
+        super::locals::stack_locals_with_roles(ir, &frame, &variable_types, symbols, &roles);
     locals.bind_register_tops(original);
     let classification =
         super::structure::classify::capturing().then(|| (structured_ir.clone(), nodes.clone()));

@@ -105,6 +105,7 @@ use crate::render::naming::member_access;
 use crate::render::structure::{Node, structure_best};
 use vlk_analysis::analysis::refs::Reference;
 use vlk_analysis::analysis::widths::narrow_registers;
+#[cfg(test)]
 use vlk_analysis::passes::frame_slots::block_entry_frame_offsets;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::CType;
@@ -133,8 +134,8 @@ pub fn project_locals(
         vlk_arch::arch::stack_pointer(ir.isa),
     );
     let roles = naming::roles::infer(ir, &Symbols::default());
-    let locals =
-        locals::stack_locals_with_roles(ir, &frames, &types, &Symbols::default(), &roles, &[]);
+    let layout = vlk_analysis::passes::frame_objects::layout(ir, frames, &[], &|_| None);
+    let locals = locals::stack_locals_with_roles(ir, &layout, &types, &Symbols::default(), &roles);
     let mut seen = rustc_hash::FxHashSet::default();
     locals
         .declarations

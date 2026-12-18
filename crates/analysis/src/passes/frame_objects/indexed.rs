@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, VecDeque};
 
 use super::FrameAccess;
-use vlk_analysis::passes::frame_slots::frame_slot;
+use crate::passes::frame_slots::frame_slot;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 
 /// An offset from an escaped frame pointer can cross any inferred slot boundary.
@@ -210,16 +210,16 @@ pub(super) fn extents(ir: &FunctionIr, sp: u16) -> FxHashMap<i64, i64> {
     {
         return extents;
     }
-    let Some(ssa) = vlk_analysis::ssa::build(ir) else {
+    let Some(ssa) = crate::ssa::build(ir) else {
         return extents;
     };
     let Some(&renamed_sp) = ssa.entry.get(&sp) else {
         return extents;
     };
-    let Some(ranges) = vlk_analysis::ssa::ranges::Ranges::solve(&ssa) else {
+    let Some(ranges) = crate::ssa::ranges::Ranges::solve(&ssa) else {
         return extents;
     };
-    let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
+    let frames = crate::passes::frame_slots::block_entry_frame_offsets(ir, sp);
     let block_pairs = ir.blocks.iter().zip(&ssa.ir.blocks).enumerate();
     for (index, (block, renamed)) in block_pairs {
         let Some(mut frame) = frames[index] else {

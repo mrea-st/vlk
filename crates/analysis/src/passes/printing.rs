@@ -26,6 +26,8 @@ pub struct Inputs<'a> {
     pub prototypes: &'a dyn Fn(&FunctionIr) -> Prototypes,
     /// The types the program gives the function's registers.
     pub variable_types: Vec<(u16, CType)>,
+    /// The name the program gives the function a call reaches.
+    pub call_names: &'a dyn Fn(&Stmt) -> Option<String>,
 }
 
 /// A function made ready to print, and the variant of it that folds one
@@ -41,8 +43,8 @@ pub struct Variant {
     pub float_entries: FxHashSet<u16>,
     pub plan: Option<Plan>,
     pub incoming: Option<Incoming>,
-    /// The frame objects the frame registers were rebased onto.
-    pub objects: Vec<(i64, i64)>,
+    /// The objects the frame holds.
+    pub frame: super::frame_objects::Layout,
 }
 
 #[must_use]
@@ -92,11 +94,14 @@ fn variant(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     );
     types.extend(inputs.variable_types.iter().cloned());
     crate::analysis::variables::pointer_fields(&mut ir, &types);
+    let frames =
+        super::frame_slots::block_entry_frame_offsets(&ir, vlk_arch::arch::stack_pointer(ir.isa));
+    let frame = super::frame_objects::layout(&ir, frames, &objects, inputs.call_names);
     Variant {
         ir,
         float_entries,
         plan,
         incoming,
-        objects,
+        frame,
     }
 }

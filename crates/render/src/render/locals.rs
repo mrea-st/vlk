@@ -1,23 +1,21 @@
 mod accesses;
-mod buffers;
 mod caller_arguments;
 mod copies;
 mod debug;
-mod indexed;
 mod returns;
 mod storage;
 mod values;
 
-pub(crate) use accesses::offset_local;
-use accesses::{FrameAccess, build_regions, frame_accesses, frame_after, stack_arguments};
-use buffers::{buffer_extents, indexed_end, indexed_start, lowest_frame};
+use accesses::build_regions;
 pub(super) use caller_arguments::CallerArgument;
 pub(super) use returns::fold as fold_returns;
-use storage::{
-    declaration_order, merge_overlapping_slots, name_fields, name_storage, region_field,
-    type_storage,
-};
+use storage::{declaration_order, name_fields, name_storage, region_field, type_storage};
 pub(super) use values::fold as fold_values;
+pub(crate) use vlk_analysis::passes::frame_objects::{BUFFER_REACH, offset_local};
+use vlk_analysis::passes::frame_objects::{
+    FrameAccess, frame_accesses, frame_after, frame_operands, stack_arguments,
+};
+pub(super) use vlk_analysis::passes::frame_objects::{Layout, scalar_storage_size};
 
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
@@ -102,16 +100,6 @@ pub(crate) struct Locals {
     pub(super) caller_argument: Option<CallerArgument>,
 }
 
-/// The operands of `stmt` that may hold frame addresses the C names: none
-/// of `va_start` and `va_arg`, whose list and save area `va_list` names.
-pub(super) fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
-    if vlk_ir::ir::va_list::is_list_access(stmt) {
-        Vec::new()
-    } else {
-        stmt.operands()
-    }
-}
-
 impl Locals {
     pub(super) fn bind_register_tops(&mut self, ir: &FunctionIr) {
         let Some(saves) = vlk_analysis::analysis::variadic::register_saves(ir) else {
@@ -168,7 +156,30 @@ pub(crate) fn stack_locals(
     symbols: &super::Symbols,
 ) -> Locals {
     let roles = super::naming::roles::infer(ir, symbols);
-    stack_locals_with_roles(ir, frames, variables, symbols, &roles, &[])
+    let layout =
+        vlk_analysis::passes::frame_objects::layout(ir, frames.to_vec(), &[], &call_names(symbols));
+    stack_locals_with_roles(ir, &layout, variables, symbols, &roles)
+}
+
+/// The name the program gives the function a call reaches.
+pub(super) fn call_names(symbols: &super::Symbols) -> impl Fn(&Stmt) -> Option<String> + '_ {
+    |stmt| {
+        let Stmt::Call {
+            target, through, ..
+        } = stmt
+        else {
+            return None;
+        };
+        match through {
+            Some(Expr::Load { addr, width: 8, .. }) if let Expr::Const(slot) = addr.as_ref() => {
+                symbols.import_name(slot).cloned()
+            }
+            None => target
+                .and_then(|target| symbols.original_or_printed_function_name(target))
+                .cloned(),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn stack_slot_types(ir: &FunctionIr, symbols: &super::Symbols) -> Vec<(Expr, CType)> {
@@ -201,12 +212,12 @@ pub(super) fn stack_slot_types(ir: &FunctionIr, symbols: &super::Symbols) -> Vec
 
 pub(super) fn stack_locals_with_roles(
     ir: &FunctionIr,
-    frames: &[Option<i64>],
+    layout: &Layout,
     variables: &std::collections::BTreeMap<u16, CType>,
     symbols: &super::Symbols,
     roles: &super::naming::roles::Roles,
-    objects: &[(i64, i64)],
 ) -> Locals {
+    let frames = layout.frames.as_slice();
     let sp = stack_pointer(ir.isa);
     let empty_symbols = super::Symbols::default();
     let empty_symbols = super::FunctionSymbols::new(&empty_symbols);
@@ -279,16 +290,41 @@ pub(super) fn stack_locals_with_roles(
     };
     // `base` never changes, so what it prints can be kept throughout.
     let _kept = base.memo.keep();
-    let (accesses, elements) = frame_accesses(ir, sp, frames);
+    let Layout {
+        accesses,
+        argument_accesses,
+        enclosing: enclosing_slots,
+        buffers,
+        indexed,
+        frame_pointer_indexed,
+        frame_end,
+        ..
+    } = layout;
+    let frame_pointer_indexed = *frame_pointer_indexed;
+    let frame_end = *frame_end;
     let mut reserved = super::naming::roles::reserved(ir, symbols);
     reserved.extend((0..accesses.len()).map(|index| format!("local_{index}")));
-    let mut slot_names: FxHashMap<i64, Local> = FxHashMap::default();
+    let mut slot_names: FxHashMap<i64, Local> = layout
+        .objects
+        .values()
+        .map(|object| {
+            (
+                object.slot,
+                Local {
+                    name: String::new(),
+                    slot: object.slot,
+                    width: object.width,
+                    size: object.size,
+                    signed: object.signed,
+                    ty: None,
+                    fields: Vec::new(),
+                    views: Vec::new(),
+                },
+            )
+        })
+        .collect();
     let mut rendered: FxHashMap<String, Option<i64>> = FxHashMap::default();
-    // The slots some load extends with zeros below 32 bits, or takes as a
-    // buffer, and those some load extends with its sign.
-    let mut zero_loads = rustc_hash::FxHashSet::default();
-    let mut sign_loads = rustc_hash::FxHashSet::default();
-    for (slot, address, width, signed) in &accesses {
+    for (slot, address, width, _) in accesses {
         let Some(slot) = slot else {
             continue;
         };
@@ -298,34 +334,6 @@ pub(super) fn stack_locals_with_roles(
             vlk_analysis::passes::memory::spill_range(ir),
         ) {
             continue;
-        }
-        if !slot_names.contains_key(slot) {
-            let name = format!("local_{}", slot_names.len());
-            slot_names.insert(
-                *slot,
-                Local {
-                    name,
-                    slot: *slot,
-                    width: 0,
-                    size: 0,
-                    signed: true,
-                    ty: None,
-                    fields: Vec::new(),
-                    views: Vec::new(),
-                },
-            );
-        }
-        if let Some(local) = slot_names.get_mut(slot) {
-            local.width = local.width.max(*width);
-            match signed {
-                Some(true) => {
-                    sign_loads.insert(*slot);
-                }
-                Some(false) if *width < 4 => {
-                    zero_loads.insert(*slot);
-                }
-                _ => {}
-            }
         }
         let key = render_expr(address, &base);
         match rendered.get(&key) {
@@ -338,159 +346,21 @@ pub(super) fn stack_locals_with_roles(
             }
         }
     }
-    debug::extend(ir, &mut slot_names);
-    let extents = buffer_extents(ir, sp, symbols, &accesses);
-    let indexed_extents = indexed::extents(ir, sp);
-    let buffers: rustc_hash::FxHashSet<i64> = accesses
-        .iter()
-        .filter(|(_, _, width, _)| *width == 0)
-        .filter_map(|(slot, ..)| *slot)
-        .collect();
-    // Buffers read at an index may reach one another, as the fields of an
-    // array of records each indexed from their own address do.
-    let indexed: rustc_hash::FxHashSet<i64> = accesses
-        .iter()
-        .filter(|(_, _, width, signed)| *width == 0 && *signed == Some(false))
-        .filter_map(|(slot, ..)| *slot)
-        .collect();
-    // A leaf function may use the bytes below the stack pointer, too.
-    let bottom = accesses
-        .iter()
-        .filter_map(|(slot, ..)| *slot)
-        .fold(lowest_frame(ir, frames, sp).min(ir.frame_bottom), i64::min);
-    let mut merged_ranges: Vec<(i64, i64)> = objects.to_vec();
-    let argument_accesses = stack_arguments(ir, sp, frames);
     let in_parameter = |slot: i64| {
         ir.stack_params.iter().any(|param| {
             slot.checked_sub(param.offset)
                 .is_some_and(|within| within >= 0 && (within as u64) < param.size)
         })
     };
-    let frame_pointer_indexed =
-        !ir.variadic && !buffers.is_empty() && indexed::offsets_frame_pointer(ir, sp, frames);
-    let frame_end = if frame_pointer_indexed {
-        // An induction pointer can advance past the last access before its
-        // exit test. Keep such addresses in the same object as the frame.
-        argument_accesses
-            .iter()
-            .filter_map(|(_, slot, width)| slot.filter(|_| *width == 0))
-            .filter(|slot| {
-                !argument_accesses
-                    .iter()
-                    .any(|(_, at, width)| at == &Some(*slot) && *width > 0)
-                    && !in_parameter(*slot)
-            })
-            .max()
-            .unwrap_or(0)
-            .max(0)
-    } else {
-        0
-    };
-    if frame_pointer_indexed && bottom < 0 {
-        // Separate slots do not establish separate objects when a pointer
-        // reaches them at offsets whose bounds have not been proved.
-        merged_ranges.push((bottom, frame_end));
-    }
-    // Where the function's own storage ends: on MIPS it takes in the
-    // bytes the caller keeps for the arguments in registers.
-    let top = match vlk_analysis::passes::memory::spill_range(ir) {
-        Some((0, end)) if ir.isa == vlk_base::target::Isa::Mips32 => end,
-        _ => 0,
-    };
-    for (slot, _, width, signed) in &accesses {
-        let Some(slot) = slot else { continue };
-        if *slot >= top || *width != 0 {
-            continue;
-        }
-        // An address taken as a value may reach anything up to another buffer or the
-        // top of the frame; in a variadic function it may be the end of the register
-        // save area, which reaches below it instead.
-        let next = match signed {
-            Some(false) => indexed_end(
-                *slot,
-                elements.get(slot).copied().flatten(),
-                &accesses,
-                &buffers,
-                &indexed,
-                &ir.saved_slots,
-            ),
-            _ if !ir.variadic => indexed_end(
-                *slot,
-                None,
-                &accesses,
-                &buffers,
-                &Default::default(),
-                &ir.saved_slots,
-            ),
-            _ => slot_names
-                .keys()
-                .copied()
-                .filter(|next| next > slot)
-                .min()
-                .unwrap_or(0),
-        };
-        let proven = extents
-            .iter()
-            .filter(|(start, _)| **start >= *slot && (**start < next || **start == *slot))
-            .map(|(_, end)| *end)
-            .max();
-        let end =
-            if vlk_arch::arch::pointer_bytes(ir.isa) == 4 && proven.is_none() && signed.is_none() {
-                // An escaping pointer can advance across other local objects.
-                merged_ranges.push((bottom, top));
-                top
-            } else {
-                proven.unwrap_or(next)
-            };
-        let end = end.max(indexed_extents.get(slot).copied().unwrap_or(end));
-        if let Some(size) = end.checked_sub(*slot)
-            && size >= i64::from(slot_names[slot].width)
-            && (size > 8 || *signed == Some(false) || proven.is_some())
-            && size > 0
-            && let Some(local) = slot_names.get_mut(slot)
-        {
-            local.size = size;
-        }
-        // An index may be negative too: it reaches down to the bytes below
-        // as far as it reaches up.
-        if *signed == Some(false)
-            && let Some(start) = indexed_start(
-                *slot,
-                elements.get(slot).copied().flatten(),
-                &accesses,
-                &buffers,
-                &indexed,
-                &ir.saved_slots,
-                bottom,
-            )
-            && start < *slot
-        {
-            merged_ranges.push((start, end.max(slot.saturating_add(1))));
-        }
-    }
-    for (start, end) in merged_ranges {
-        let local = slot_names.entry(start).or_insert_with(|| Local {
-            name: String::new(),
-            slot: start,
-            width: 0,
-            size: 0,
-            signed: true,
-            ty: None,
-            fields: Vec::new(),
-            views: Vec::new(),
-        });
-        local.size = local.size.max(end.saturating_sub(start));
-    }
-    let enclosing_slots = merge_overlapping_slots(&mut slot_names, &sign_loads, &zero_loads);
     type_storage(ir, sp, frames, variables, symbols, &mut slot_names);
-    build_regions(&mut slot_names, &enclosing_slots, &accesses);
+    build_regions(&mut slot_names, enclosing_slots, accesses);
     slot_names.retain(|slot, _| !enclosing_slots.contains_key(slot));
-    let order = declaration_order(&accesses, &enclosing_slots, &slot_names);
+    let order = declaration_order(accesses, enclosing_slots, &slot_names);
     name_storage(
         ir,
         symbols,
         roles,
-        &accesses,
+        accesses,
         &order,
         &mut slot_names,
         &mut reserved,
@@ -590,11 +460,11 @@ pub(super) fn stack_locals_with_roles(
     }
     let mut parameter_reads = FxHashMap::default();
     let parameter_addresses =
-        scalar_parameter_addresses(ir, &argument_accesses, &base, &mut parameter_reads);
+        scalar_parameter_addresses(ir, argument_accesses, &base, &mut parameter_reads);
     let mut origins: FxHashMap<String, Option<i64>> = FxHashMap::default();
     let mut part_origins: FxHashMap<String, Option<i64>> = FxHashMap::default();
     let mut access_widths: FxHashMap<String, Vec<u8>> = FxHashMap::default();
-    for (address, slot, width) in &argument_accesses {
+    for (address, slot, width) in argument_accesses {
         let key = render_expr(address, &base);
         // A register-valued address consults parts, but not whole-slot names.
         if *width != 0 || !matches!(address, Expr::Reg { .. }) {
@@ -623,7 +493,7 @@ pub(super) fn stack_locals_with_roles(
     }
     let mut bounds = FxHashMap::default();
     // A boundary used only as an address can be one past an existing object.
-    for (address, slot, width) in &argument_accesses {
+    for (address, slot, width) in argument_accesses {
         let Some(slot) = slot else { continue };
         let key = render_expr(address, &base);
         if *width != 0
@@ -660,7 +530,7 @@ pub(super) fn stack_locals_with_roles(
         }
     }
     let mut bindings: FxHashMap<String, Option<(String, u8)>> = FxHashMap::default();
-    for (address, slot, width) in &argument_accesses {
+    for (address, slot, width) in argument_accesses {
         if *width == 0 {
             continue;
         }
@@ -769,27 +639,8 @@ pub(super) fn stack_locals_with_roles(
             .filter_map(|slot| slot_names.remove(&slot))
             .collect(),
     };
-    locals.caller_argument = locals.bind_caller_arguments(ir, &argument_accesses, symbols, &base);
+    locals.caller_argument = locals.bind_caller_arguments(ir, argument_accesses, symbols, &base);
     locals
-}
-
-pub(super) fn scalar_storage_size(ty: &CType) -> Option<u8> {
-    if ty.is_pointer() {
-        Some(8)
-    } else if ty.is_sse_float() {
-        Some(if ty.to_string().contains("double") {
-            8
-        } else {
-            4
-        })
-    } else {
-        ty.integer()
-            .and_then(|(bits, _)| matches!(bits, 8 | 16 | 32 | 64).then_some((bits / 8) as u8))
-    }
-}
-
-fn stack_offset(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
-    vlk_analysis::passes::frame_slots::checked_frame_slot(expr, frame, sp)
 }
 
 fn scalar_parameter_addresses(
@@ -1288,10 +1139,6 @@ impl Walk {
         }
     }
 }
-
-/// How far above a buffer's start another indexed place still counts as
-/// inside it.
-pub(crate) const BUFFER_REACH: i64 = 16;
 
 pub(super) fn bind_return_slot(ir: &FunctionIr, provider: &str, ctx: &mut Ctx<'_>) {
     let sp = stack_pointer(ir.isa);

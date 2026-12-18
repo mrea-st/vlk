@@ -8,6 +8,7 @@ pub mod dce;
 pub mod deobfuscation;
 pub mod division;
 pub mod frame;
+pub mod frame_objects;
 pub mod frame_registers;
 pub mod frame_slots;
 pub mod induction;
