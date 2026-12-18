@@ -16,12 +16,11 @@ int32_t frame_bounds(uint32_t a0, uint32_t a1) {
     int32_t v2 = (uintptr_t)(local_0 + 0x200);
     do {
         uint64_t v4 = (uint64_t)a1 * 0x19660d;
-        uint32_t v5 = v4 >> 32;
-        uint32_t v6 = v4;
+        uint32_t v5 = v4;
         *(uint32_t *)((uint32_t)v1) = a0;
         *(uint32_t *)((v1 + 4) & 0xffffffff) = a1;
-        a1 = v6 + 0x3c6ef35f;
-        a0 = v5 + a0 * 0x19660d + (a1 < v6);
+        a1 = v5 + 0x3c6ef35f;
+        a0 = (v4 >> 32) + a0 * 0x19660d + (a1 < v5);
         v1 = (v1 + 8) & 0xffffffff;
     } while ((uint32_t)v1 != (uint32_t)v2);
     int32_t result = 0;

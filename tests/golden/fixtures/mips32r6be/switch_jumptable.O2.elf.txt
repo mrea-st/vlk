@@ -12,37 +12,37 @@ extern uint32_t g; /* address: 0x30470 */
 /* ref: 0x10148 .rodata */
 /* ref: 0x30470 .bss */
 int d7(int x) {
-    int32_t v3;
+    int32_t v2;
 
     if ((uint32_t)x >= 10) {
-        v3 = -1;
+        v2 = -1;
     } else {
-        uint32_t v2 = 0x38440 + *(uint32_t *)((((uint64_t)x << 2) + 0x10148) & 0xffffffff);
+        uint32_t v1 = 0x38440 + *(uint32_t *)((((uint64_t)x << 2) + 0x10148) & 0xffffffff);
         switch (x) {
         case 0:
-            v3 = g;
+            v2 = g;
             break;
         case 1:
             g = g;
-            v3 = g + 1;
+            v2 = g + 1;
             break;
         case 2:
             g = g;
             g += 1;
-            v3 = g + 2;
+            v2 = g + 2;
             break;
         case 3:
             g = g;
             g += 1;
             g += 2;
-            v3 = g + 3;
+            v2 = g + 3;
             break;
         case 4:
             g = g;
             g += 1;
             g += 2;
             g += 3;
-            v3 = g + 4;
+            v2 = g + 4;
             break;
         case 5:
             g = g;
@@ -50,7 +50,7 @@ int d7(int x) {
             g += 2;
             g += 3;
             g += 4;
-            v3 = g + 5;
+            v2 = g + 5;
             break;
         case 6:
             g = g;
@@ -59,7 +59,7 @@ int d7(int x) {
             g += 3;
             g += 4;
             g += 5;
-            v3 = g + 6;
+            v2 = g + 6;
             break;
         case 7:
             g = g;
@@ -69,7 +69,7 @@ int d7(int x) {
             g += 4;
             g += 5;
             g += 6;
-            v3 = g + 7;
+            v2 = g + 7;
             break;
         case 8:
             g = g;
@@ -80,7 +80,7 @@ int d7(int x) {
             g += 5;
             g += 6;
             g += 7;
-            v3 = g + 8;
+            v2 = g + 8;
             break;
         case 9:
             g = g;
@@ -92,14 +92,14 @@ int d7(int x) {
             g += 6;
             g += 7;
             g += 8;
-            v3 = g + 9;
+            v2 = g + 9;
             break;
         default:
-            v3 = -1;
+            v2 = -1;
             break;
         }
     }
-    g = v3;
+    g = v2;
     return g;
 }
 -- references

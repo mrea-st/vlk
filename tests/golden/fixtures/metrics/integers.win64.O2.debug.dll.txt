@@ -24,8 +24,7 @@ signed char narrow_add(signed char a, signed char b) {
 -- decompile
 /* vlk pseudo-C: widen_mul @ 0x180001010 */
 unsigned short widen_mul(unsigned char a, unsigned char b) {
-    uint16_t v1 = b;
-    return v1 * a;
+    return b * a;
 }
 
 == 0x180001020 mixed_sign
@@ -46,8 +45,7 @@ _Bool in_range(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x180001040 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    uint8_t t1 = k & 0x1f;
-    return x << t1 | x >> (32 - t1 & 0x1f);
+    return x << (k & 0x1f) | x >> (32 - k & 0x1f);
 }
 
 == 0x180001050 popcount

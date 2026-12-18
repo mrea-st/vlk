@@ -114,9 +114,8 @@ int32_t factorial(int32_t a0) {
                 vector.low.u64 = vlk_mul_lanes32(vector_4.low.u64, vector.low.u64);
                 vector.high.u64 = vlk_mul_lanes32(vector_4.high.u64, vector.high.u64);
             } while (v11 != 0);
-            uint64_t v17 = vlk_mul_lanes32(vlk_mul_lanes32(vector.low.u64, vector_3.low.u64), vlk_mul_lanes32(vector.high.u64, vector_3.high.u64));
-            uint32_t v18 = v17 >> 32;
-            v2 = v17 * v18;
+            uint64_t v16 = vlk_mul_lanes32(vlk_mul_lanes32(vector.low.u64, vector_3.low.u64), vlk_mul_lanes32(vector.high.u64, vector_3.high.u64));
+            v2 = v16 * (v16 >> 32);
             if (v5 == v6) {
                 return v2;
             }

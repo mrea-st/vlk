@@ -42,7 +42,7 @@ int point_dot(struct point *a, struct point *b) {
 int array_sum(int *a, int n) {
     uintptr_t t1;
     uintptr_t v5;
-    uintptr_t v10;
+    uintptr_t v9;
 
     if (n >= 1) {
         uint32_t v1 = 0;
@@ -61,21 +61,20 @@ int array_sum(int *a, int n) {
                 vector.high.u64 = vlk_add_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, vector.high.u64);
                 if (v6 == 0) break;
             }
-            uint64_t v13 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v2 = v13 >> 32;
-            v2 = v13 + v2;
+            uint64_t v12 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+            v2 = v12 + (v12 >> 32);
             if (n == v1) {
                 return v2;
             }
         }
-        v10 = (uint32_t)(uintptr_t)a + (v1 << 2);
-        uint32_t v11 = n - v1;
+        v9 = (uint32_t)(uintptr_t)a + (v1 << 2);
+        uint32_t v10 = n - v1;
         while (true) {
-            uint32_t v14 = *(uint32_t *)(v10);
-            v10 = (v10 + 4) & 0xffffffff;
-            --v11;
-            v2 = v14 + v2;
-            if (v11 == 0) break;
+            uint32_t v13 = *(uint32_t *)(v9);
+            v9 = (v9 + 4) & 0xffffffff;
+            --v10;
+            v2 = v13 + v2;
+            if (v10 == 0) break;
         }
         return v2;
     }

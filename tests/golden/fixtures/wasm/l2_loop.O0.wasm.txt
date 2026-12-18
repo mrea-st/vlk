@@ -5,7 +5,6 @@
 0x10000029a 134 sum_skip_odd symtab
 0x100000320 143 find_first symtab
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -20,16 +19,12 @@ void __wasm_call_ctors(void) {
 /* vlk pseudo-C: sum_while @ 0x1000001c7 */
 int32_t sum_while(int32_t a0) {
     uint32_t result; /* [sp-8] */
-    int32_t local_1; /* [sp-c] */
+    int32_t i; /* [sp-c] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < a0;
-        if (v1 == 0) break;
-        result += local_1;
+    for (i = 0; i < a0; i++) {
+        result += i;
         *(uint32_t *)(0x10000) = result;
-        local_1 += 1;
     }
     return result;
 }
@@ -56,18 +51,14 @@ int32_t count_down(int32_t a0) {
 /* vlk pseudo-C: sum_skip_odd @ 0x10000029a */
 int32_t sum_skip_odd(int32_t a0) {
     uint32_t result; /* [sp-8] */
-    int32_t local_1; /* [sp-c] */
+    int32_t i; /* [sp-c] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < a0;
-        if (v1 == 0) break;
-        if ((local_1 & 0x1) != 0) {
-            result += local_1;
+    for (i = 0; i < a0; i++) {
+        if ((i & 0x1) != 0) {
+            result += i;
             *(uint32_t *)(0x10000) = result;
         }
-        local_1 += 1;
     }
     return result;
 }
@@ -79,8 +70,7 @@ int32_t find_first(uint32_t a0, int32_t a1, int32_t a2) {
     int32_t i; /* [sp-14] */
 
     for (i = 0; i < a1; i++) {
-        int32_t v3 = *(uint32_t *)((a0 + ((uint64_t)i << 2)) & 0xffffffff) == a2;
-        if (v3 != 0) {
+        if (*(uint32_t *)((a0 + ((uint64_t)i << 2)) & 0xffffffff) == a2) {
             return i;
         }
     }

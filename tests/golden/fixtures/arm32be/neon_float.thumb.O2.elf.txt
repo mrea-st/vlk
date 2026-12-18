@@ -543,11 +543,9 @@ void from_halves(float *out, unsigned short *a, int n) {
             uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a) << 48 | (*(uint64_t *)((uint32_t)(uintptr_t)a) >> 16 & 0xffff) << 32 | (*(uint64_t *)((uint32_t)(uintptr_t)a) >> 32 & 0xffff) << 16 | *(uint64_t *)((uint32_t)(uintptr_t)a) >> 48;
             a = (unsigned short *)((uint64_t)(uint32_t)(uintptr_t)a + 8);
             v1 = (uint32_t)v1 + 4;
-            uint16_t t1 = v2 >> 32;
             uint16_t t2 = v2 >> 48;
-            uint64_t t113 = (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t1) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t1) }).value) ? 0x7fc00000 : vlk_half_to_single(t1)) | (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t2) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t2) }).value) ? 0x7fc00000 : vlk_half_to_single(t2)) << 32;
-            t1 = v2 >> 16;
-            v2 = (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 & 0xffff) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 & 0xffff) }).value) ? 0x7fc00000 : vlk_half_to_single(v2 & 0xffff)) | (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t1) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t1) }).value) ? 0x7fc00000 : vlk_half_to_single(t1)) << 32;
+            uint64_t t113 = (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 >> 32 & 0xffff) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 >> 32 & 0xffff) }).value) ? 0x7fc00000 : vlk_half_to_single(v2 >> 32 & 0xffff)) | (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t2) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(t2) }).value) ? 0x7fc00000 : vlk_half_to_single(t2)) << 32;
+            v2 = (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 & 0xffff) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 & 0xffff) }).value) ? 0x7fc00000 : vlk_half_to_single(v2 & 0xffff)) | (isunordered(((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 >> 16 & 0xffff) }).value, ((union { uint32_t bits; float value; }){ .bits = vlk_half_to_single(v2 >> 16 & 0xffff) }).value) ? 0x7fc00000 : vlk_half_to_single(v2 >> 16 & 0xffff)) << 32;
             *(uint64_t *)((uint32_t)(uintptr_t)out) = v2 << 32 | v2 >> 32;
             *(uint64_t *)((uint32_t)(uintptr_t)out + 8) = t113 << 32 | t113 >> 32;
             out = (float *)((uint64_t)(uint32_t)(uintptr_t)out + 16);

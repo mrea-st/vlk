@@ -39,6 +39,5 @@ int sign_of(int x) {
     if (x > 0) {
         return 1;
     }
-    int32_t v2 = ((x < 0) == 0 ? 0 : 0xffffffff);
-    return v2;
+    return (x >= 0 ? 0 : 0xffffffff);
 }

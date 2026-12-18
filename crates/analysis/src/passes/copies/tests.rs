@@ -181,6 +181,26 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
             vec![0],
             Folds::Yes,
         ),
+        (
+            "a byte compare read at 8 bits".into(),
+            with_copy(
+                select(Cond::Lt, stack_load(4, true), Expr::Const(0)),
+                32,
+                returns(v(8)),
+            ),
+            &[inline_local_copies as Pass],
+            stack,
+            vec![5, 0x8000_0000],
+            Folds::Yes,
+        ),
+        (
+            "a word read at 8 bits".into(),
+            with_copy(stack_load(4, false), 32, returns(v(8))),
+            &[inline_local_copies as Pass],
+            stack,
+            vec![0x1234],
+            Folds::No,
+        ),
     ];
     for op in [BinOp::Sar, BinOp::DivS, BinOp::ModS] {
         for rhs in [
@@ -673,8 +693,8 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
 #[test]
 fn a_comparison_result_moves_into_its_one_reader() {
     // x1 = *(x8 + 4) < x3 ? 1 : 0; if (x1 == 0) goto 0x10. A value with no width
-    // of its own reads as a full word, so it moves only from a full register.
-    for (width, moved) in [(64, true), (32, false)] {
+    // of its own reads at the width of its register.
+    for width in [64, 32] {
         let flag = Expr::Select {
             cond: Cond::Lt,
             lhs: Box::new(Expr::Load {
@@ -711,12 +731,11 @@ fn a_comparison_result_moves_into_its_one_reader() {
             }],
         });
         inline_local_copies(&mut ir);
-        assert_eq!(
+        assert!(
             matches!(
                 ir.blocks[0].stmts.as_slice(),
                 [Stmt::Brif { lhs, .. }] if *lhs == flag
             ),
-            moved,
             "{}",
             ir.render()
         );

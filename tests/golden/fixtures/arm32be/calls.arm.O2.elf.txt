@@ -71,17 +71,16 @@ int square(int x) {
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x20150 */
 void *pick_op(int which) {
-    int32_t v1 = (which != 0 ? (uintptr_t)square : (uintptr_t)twice);
-    return (void *)v1;
+    return (void *)(which != 0 ? square : twice);
 }
 
 == 0x20178 apply_table
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20178 */
 int apply_table(unsigned int index, int x) {
-    uint32_t v3 = ((uint64_t)index * 0xaaaaaaab >> 32 >> 1) * 3;
-    uint32_t v4 = index - v3;
-    if (v4 + v3 != v3 && v4 == 1) {
+    uint32_t v2 = ((uint64_t)index * 0xaaaaaaab >> 32 >> 1) * 3;
+    uint32_t v3 = index - v2;
+    if (v3 + v2 != v2 && v3 == 1) {
         return square((uint32_t)x);
     }
     return twice((uint32_t)x);
@@ -106,30 +105,29 @@ int factorial(int n) {
         uint32_t v2 = (uint32_t)n - 1;
         struct vlk_vector vector = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
         uint32_t v5 = v2 & 0xfffffffc;
-        uint32_t v19 = v5;
+        uint32_t v18 = v5;
         struct vlk_vector vector_2 = { .low.u64 = (uint64_t)(uint32_t)n * 0x100000001, .high.u64 = (uint64_t)(uint32_t)n * 0x100000001 };
         n -= v5;
         struct vlk_vector vector_3 = { .low.u64 = vlk_add_lanes32(vector_2.low.u64, 0xffffffff00000000), .high.u64 = vlk_add_lanes32(vector_2.high.u64, 0xfffffffdfffffffe) };
         while (true) {
             vector.low.u64 = vlk_mul_lanes32(vector_3.low.u64, vector.low.u64);
             vector.high.u64 = vlk_mul_lanes32(vector_3.high.u64, vector.high.u64);
-            v19 -= 4;
+            v18 -= 4;
             vector_3.low.u64 = vlk_add_lanes32(vector_3.low.u64, 0xfffffffcfffffffc);
             vector_3.high.u64 = vlk_add_lanes32(vector_3.high.u64, 0xfffffffcfffffffc);
-            if (v19 == 0) break;
+            if (v18 == 0) break;
         }
-        uint64_t v20 = vlk_mul_lanes32(vector.low.u64, vector.high.u64);
-        v1 = v20 >> 32;
-        v1 = v20 * v1;
+        uint64_t v19 = vlk_mul_lanes32(vector.low.u64, vector.high.u64);
+        v1 = v19 * (v19 >> 32);
         if (v2 == v5) {
             return v1;
         }
     }
     while (true) {
         v1 = (uint32_t)n * v1;
-        uint32_t v18 = n;
+        uint32_t v17 = n;
         n = (uint32_t)n - 1;
-        if (v18 <= 2) break;
+        if (v17 <= 2) break;
     }
     return v1;
 }
@@ -186,7 +184,7 @@ int sum_varargs(int count, ...) {
     int32_t v9;
     uint64_t v14;
     uintptr_t v19;
-    uintptr_t v27;
+    uintptr_t v25;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x14]; } local_0; /* [sp-18] */
 
     local_0.f_0 = (uintptr_t)(local_0.gap_4 + 0x8);
@@ -196,36 +194,34 @@ int sum_varargs(int count, ...) {
         if ((uint32_t)count >= 8) {
             uint32_t v4 = (uintptr_t)(&local_0.f_0);
             uint32_t v5 = (uintptr_t)(&local_0.f_0);
-            uint32_t v29 = v1 + ((uint64_t)count << 2);
-            uint32_t v6 = v29;
-            if ((uintptr_t)(&local_0.f_0) < v29) {
-                v29 = v4 + 4;
+            uint32_t v27 = v1 + ((uint64_t)count << 2);
+            uint32_t v6 = v27;
+            if ((uintptr_t)(&local_0.f_0) < v27) {
+                v27 = v4 + 4;
             }
             if (v5 < v6) {
                 v5 = v1;
-                v6 = v29;
+                v6 = v27;
             }
             if (v5 >= v6) {
                 v2 = count & 0x7ffffffc;
                 struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
                 v9 = v1 + (v2 << 2);
-                uint32_t v30 = v2;
+                uint32_t v28 = v2;
                 while (true) {
                     struct vlk_vector vector_2 = { .low.u64 = (uint64_t)(uint32_t)v1 * 0x100000001, .high.u64 = (uint64_t)(uint32_t)v1 * 0x100000001 };
                     v1 = (uint32_t)v1 + 16;
-                    v30 -= 4;
+                    v28 -= 4;
                     v14 = vlk_add_lanes32(vector_2.high.u64, 0xc00000000);
                     v19 = vlk_add_lanes32(vector_2.low.u64, 0) & 0xffffffff;
                     struct vlk_vector vector_3 = { .low.u64 = *(uint64_t *)(v19), .high.u64 = *(uint64_t *)((v19 + 8) & 0xffffffff) };
                     vector.low.u64 = vlk_add_lanes32(vector_3.low.u64 << 32 | vector_3.low.u64 >> 32, vector.low.u64);
                     vector.high.u64 = vlk_add_lanes32(vector_3.high.u64 << 32 | vector_3.high.u64 >> 32, vector.high.u64);
-                    if (v30 == 0) break;
+                    if (v28 == 0) break;
                 }
-                uint64_t v33 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-                uint32_t v34 = v14 >> 32;
-                uint32_t v24 = v33 >> 32;
-                local_0.f_0 = v34 + 4;
-                v3 = v33 + v24;
+                uint64_t v31 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+                local_0.f_0 = (v14 >> 32) + 4;
+                v3 = v31 + (v31 >> 32);
                 if (count == v2) {
                     return v3;
                 }
@@ -237,15 +233,15 @@ int sum_varargs(int count, ...) {
             v3 = 0;
             v9 = v1;
         }
-        uint32_t v26 = count - v2;
-        v27 = (uint32_t)v9 + 4;
+        uint32_t v24 = count - v2;
+        v25 = (uint32_t)v9 + 4;
         while (true) {
-            local_0.f_0 = v27;
-            --v26;
-            uint32_t v35 = *(uint32_t *)((v27 - 4) & 0xffffffff);
-            v27 = (v27 + 4) & 0xffffffff;
-            v3 = v35 + v3;
-            if (v26 == 0) break;
+            local_0.f_0 = v25;
+            --v24;
+            uint32_t v32 = *(uint32_t *)((v25 - 4) & 0xffffffff);
+            v25 = (v25 + 4) & 0xffffffff;
+            v3 = v32 + v3;
+            if (v24 == 0) break;
         }
         return v3;
     }

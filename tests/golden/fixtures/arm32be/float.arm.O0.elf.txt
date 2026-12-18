@@ -63,7 +63,5 @@ int compare_doubles(double a, double b) {
     if (a < b) {
         return -1;
     }
-    int32_t v1 = b < a;
-    int32_t v2 = v1 != 0;
-    return v2;
+    return b < a;
 }

@@ -20,8 +20,7 @@ int alt_helper(int x) {
         return 0;
     }
     uint64_t v1 = ((uint64_t)(uint32_t)x - 1) * ((uint32_t)x - 2);
-    uint8_t v2 = v1 >> 32;
-    uint32_t v3 = v1;
-    uint32_t v4 = (v3 & 0xfffffffe) + (v3 >> 1 | (uint64_t)v2 << 31);
-    return x + (v3 * ((uint32_t)x - 3) >> 1) * 0x55555556 + v4 - 1;
+    uint32_t v2 = v1;
+    uint32_t v3 = (v2 & 0xfffffffe) + (v2 >> 1 | v1 >> 32 << 31);
+    return x + (v2 * ((uint32_t)x - 3) >> 1) * 0x55555556 + v3 - 1;
 }

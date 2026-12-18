@@ -24,9 +24,7 @@ signed char narrow_add(signed char a, signed char b) {
 -- decompile
 /* vlk pseudo-C: widen_mul @ 0x10010280 */
 unsigned short widen_mul(unsigned char a, unsigned char b) {
-    int32_t v3 = a;
-    int32_t v4 = b;
-    return v3 * v4;
+    return a * b;
 }
 
 == 0x100102c0 mixed_sign

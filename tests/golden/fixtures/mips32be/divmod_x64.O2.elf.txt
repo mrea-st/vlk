@@ -29,12 +29,11 @@ extern uint32_t g_3048c; /* address: 0x3048c */
 /* vlk pseudo-C: l3 @ 0x20150 */
 /* ref: 0x30488 .got */
 long long l3(long long x) {
-    uint64_t v8;
+    uint64_t v7;
 
-    int32_t v6 = (uint64_t)x >> 32;
     int32_t v1 = g_30488;
-    uint32_t v4 = ((uint32_t (*)())(uint32_t)v1)((uint32_t)v6, x & 0xffffffff, 0, 3);
-    int32_t v5 = (uint32_t)(v8); /* also returned by the call */
+    uint32_t v4 = ((uint32_t (*)())(uint32_t)v1)((uint64_t)x >> 32, x & 0xffffffff, 0, 3);
+    int32_t v5 = (uint32_t)(v7); /* also returned by the call */
     return (uint32_t)v5 | (uint64_t)v4 << 32;
 }
 -- references
@@ -45,12 +44,11 @@ long long l3(long long x) {
 /* vlk pseudo-C: l10 @ 0x20180 */
 /* ref: 0x30488 .got */
 long long l10(long long x) {
-    uint64_t v8;
+    uint64_t v7;
 
-    int32_t v6 = (uint64_t)x >> 32;
     int32_t v1 = g_30488;
-    uint32_t v4 = ((uint32_t (*)())(uint32_t)v1)((uint32_t)v6, x & 0xffffffff, 0, 10);
-    int32_t v5 = (uint32_t)(v8); /* also returned by the call */
+    uint32_t v4 = ((uint32_t (*)())(uint32_t)v1)((uint64_t)x >> 32, x & 0xffffffff, 0, 10);
+    int32_t v5 = (uint32_t)(v7); /* also returned by the call */
     return (uint32_t)v5 | (uint64_t)v4 << 32;
 }
 -- references
@@ -60,33 +58,31 @@ long long l10(long long x) {
 -- decompile
 /* vlk pseudo-C: h3 @ 0x201b0 */
 unsigned long long h3(unsigned long long x) {
-    uint32_t v15 = x;
-    uint32_t v16 = x >> 32;
-    uint32_t v1 = v15 + v16;
-    uint32_t v17 = v1 + (v1 < v15);
-    uint32_t v5 = (uint64_t)v17 * 0xaaaaaaab >> 32;
-    uint32_t v18 = v17 - ((v5 & 0xfffffffe) + (v5 >> 1));
-    uint32_t v10 = v15 - v18;
+    uint32_t v14 = x;
+    uint32_t v15 = x >> 32;
+    uint32_t v1 = v14 + v15;
+    uint32_t v16 = v1 + (v1 < v14);
+    uint32_t v5 = (uint64_t)v16 * 0xaaaaaaab >> 32;
+    uint32_t v17 = v16 - ((v5 & 0xfffffffe) + (v5 >> 1));
+    uint32_t v10 = v14 - v17;
     uint64_t v11 = (uint64_t)v10 * 0xaaaaaaab;
-    uint32_t v12 = v11 >> 32;
-    return v11 & 0xffffffff | (uint64_t)(v12 + v10 * 0xaaaaaaaa + (v16 - (v15 < v18)) * 0xaaaaaaab) << 32;
+    return v11 & 0xffffffff | ((v11 >> 32) + v10 * 0xaaaaaaaa + (v15 - (v14 < v17)) * 0xaaaaaaab) << 32;
 }
 
 == 0x20210 h10
 -- decompile
 /* vlk pseudo-C: h10 @ 0x20210 */
 unsigned long long h10(unsigned long long x) {
-    uint32_t v15 = x >> 32;
-    uint32_t v1 = (x & 0xffffffff) >> 1 | v15 << 31;
-    uint32_t v2 = v15 >> 1;
+    uint32_t v14 = x >> 32;
+    uint32_t v1 = (x & 0xffffffff) >> 1 | v14 << 31;
+    uint32_t v2 = v14 >> 1;
     uint32_t v3 = v1 + v2;
-    uint32_t v16 = v3 + (v3 < v1);
-    uint32_t v5 = (uint64_t)v16 * 0xcccccccd >> 32;
-    uint32_t v17 = v16 - ((v5 & 0xfffffffc) + (v5 >> 2));
-    uint32_t v10 = v1 - v17;
+    uint32_t v15 = v3 + (v3 < v1);
+    uint32_t v5 = (uint64_t)v15 * 0xcccccccd >> 32;
+    uint32_t v16 = v15 - ((v5 & 0xfffffffc) + (v5 >> 2));
+    uint32_t v10 = v1 - v16;
     uint64_t v11 = (uint64_t)v10 * 0xcccccccd;
-    uint32_t v12 = v11 >> 32;
-    return v11 & 0xffffffff | (uint64_t)(v12 + v10 * 0xcccccccc + (v2 - (v1 < v17)) * 0xcccccccd) << 32;
+    return v11 & 0xffffffff | ((v11 >> 32) + v10 * 0xcccccccc + (v2 - (v1 < v16)) * 0xcccccccd) << 32;
 }
 
 == 0x20280 u64
@@ -170,12 +166,11 @@ long long pdiv16l(long long x) {
 /* vlk pseudo-C: lmod10x @ 0x203a0 */
 /* ref: 0x3048c .got */
 long long lmod10x(long long x) {
-    uint64_t v8;
+    uint64_t v7;
 
-    int32_t v6 = (uint64_t)x >> 32;
     int32_t v1 = g_3048c;
-    uint32_t v4 = ((uint32_t (*)())(uint32_t)v1)((uint32_t)v6, x & 0xffffffff, 0, 10);
-    int32_t v5 = (uint32_t)(v8); /* also returned by the call */
+    uint32_t v4 = ((uint32_t (*)())(uint32_t)v1)((uint64_t)x >> 32, x & 0xffffffff, 0, 10);
+    int32_t v5 = (uint32_t)(v7); /* also returned by the call */
     return (uint32_t)v5 | (uint64_t)v4 << 32;
 }
 -- references

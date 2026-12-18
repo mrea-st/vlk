@@ -45,8 +45,7 @@ uint8_t sub_201240(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_201250 @ 0x201250 */
 uint32_t sub_201250(uint32_t a0, int32_t a1) {
-    uint8_t t1 = a1 & 0x1f;
-    return a0 << t1 | a0 >> (32 - t1 & 0x1f);
+    return a0 << (a1 & 0x1f) | a0 >> (32 - (uint32_t)a1 & 0x1f);
 }
 
 == 0x201260 -

@@ -1747,7 +1747,7 @@ void insert_bits(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
 int sum_words(int *a, int n) {
     uintptr_t t1;
     uintptr_t v5;
-    uintptr_t v10;
+    uintptr_t v9;
 
     if (n >= 1) {
         uint32_t v1 = 0;
@@ -1766,21 +1766,20 @@ int sum_words(int *a, int n) {
                 vector.high.u64 = vlk_add_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, vector.high.u64);
                 if (v6 == 0) break;
             }
-            uint64_t v13 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v2 = v13 >> 32;
-            v2 = v13 + v2;
+            uint64_t v12 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+            v2 = v12 + (v12 >> 32);
             if (n == v1) {
                 return v2;
             }
         }
-        v10 = (uint32_t)(uintptr_t)a + (v1 << 2);
-        uint32_t v11 = n - v1;
+        v9 = (uint32_t)(uintptr_t)a + (v1 << 2);
+        uint32_t v10 = n - v1;
         while (true) {
-            uint32_t v14 = *(uint32_t *)(v10);
-            v10 = (v10 + 4) & 0xffffffff;
-            --v11;
-            v2 = v14 + v2;
-            if (v11 == 0) break;
+            uint32_t v13 = *(uint32_t *)(v9);
+            v9 = (v9 + 4) & 0xffffffff;
+            --v10;
+            v2 = v13 + v2;
+            if (v10 == 0) break;
         }
         return v2;
     }
@@ -1794,7 +1793,7 @@ unsigned int sum_bytes(unsigned char *a, int n) {
     uint64_t v1;
     uintptr_t v7;
     uintptr_t v8;
-    uintptr_t v16;
+    uintptr_t v15;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x8]; } local_0; /* [sp-c] */
 
     int32_t v2 = 1;
@@ -1809,35 +1808,34 @@ unsigned int sum_bytes(unsigned char *a, int n) {
             v7 = (uintptr_t)(&local_0.f_0);
             v8 = (uint32_t)(uintptr_t)a;
             v3 = n & 0x7ffffffc;
-            uint32_t v19 = v3;
+            uint32_t v18 = v3;
             while (true) {
                 int32_t v10 = *(uint32_t *)(v8);
                 v8 = (v8 + 4) & 0xffffffff;
-                v19 -= 4;
+                v18 -= 4;
                 local_0.f_0 = v10;
                 uint64_t v11 = v1 & 0xffffffff00000000 | *(uint32_t *)((uint32_t)v7);
                 v11 = (v11 & 0xff) << 24 | (v11 >> 8 & 0xff) << 16 | (v11 >> 16 & 0xff) << 8 | v11 >> 24 & 0xff | v11 >> 32 << 56 | (v11 >> 40 & 0xff) << 48 | (v11 >> 48 & 0xff) << 40 | v11 >> 56 << 32;
-                uint64_t v20 = vlk_widen_low8_u(v11);
-                v1 = vlk_widen_low16_u(v20);
+                uint64_t v19 = vlk_widen_low8_u(v11);
+                v1 = vlk_widen_low16_u(v19);
                 vector.low.u64 = vlk_add_lanes32(vector.low.u64, v1);
-                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vlk_widen_high16_u(v20));
-                if (v19 == 0) break;
+                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vlk_widen_high16_u(v19));
+                if (v18 == 0) break;
             }
-            uint64_t v21 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v4 = v21 >> 32;
-            v4 = v21 + v4;
+            uint64_t v20 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+            v4 = v20 + (v20 >> 32);
             if (n == v3) {
                 return v4;
             }
         }
-        v16 = (uint32_t)(uintptr_t)a + v3;
-        uint32_t v17 = (uint32_t)n - v3;
+        v15 = (uint32_t)(uintptr_t)a + v3;
+        uint32_t v16 = (uint32_t)n - v3;
         while (true) {
-            uint32_t v18 = *(uint8_t *)(v16);
-            v16 = (v16 + 1) & 0xffffffff;
-            --v17;
-            v4 += v18;
-            if (v17 == 0) break;
+            uint32_t v17 = *(uint8_t *)(v15);
+            v15 = (v15 + 1) & 0xffffffff;
+            --v16;
+            v4 += v17;
+            if (v16 == 0) break;
         }
         return v4;
     }
@@ -1850,8 +1848,8 @@ unsigned int sum_bytes(unsigned char *a, int n) {
 int dot(short *a, short *b, int n) {
     uintptr_t v7;
     uintptr_t v8;
+    uintptr_t v13;
     uintptr_t v14;
-    uintptr_t v15;
 
     int32_t v2 = 1;
     if (n < 1) {
@@ -1876,24 +1874,23 @@ int dot(short *a, short *b, int n) {
                 vector.high.u64 = vlk_add_lanes32(vector.high.u64, vlk_mul_lanes32(vlk_widen_high16_s(v11), vlk_widen_high16_s(v10)));
                 if (v9 == 0) break;
             }
-            uint64_t v19 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v4 = v19 >> 32;
-            v4 = v19 + v4;
+            uint64_t v18 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+            v4 = v18 + (v18 >> 32);
             if (n == v3) {
                 return v4;
             }
         }
-        v14 = (uint32_t)(uintptr_t)a + (v3 << 1);
-        v15 = (uint64_t)(uint32_t)(uintptr_t)b + (v3 << 1);
-        uint32_t v16 = n - v3;
+        v13 = (uint32_t)(uintptr_t)a + (v3 << 1);
+        v14 = (uint64_t)(uint32_t)(uintptr_t)b + (v3 << 1);
+        uint32_t v15 = n - v3;
         while (true) {
-            int16_t v20 = *(int16_t *)(v14);
-            v14 = (v14 + 2) & 0xffffffff;
-            --v16;
-            int16_t v21 = *(int16_t *)((uint32_t)v15);
-            v15 = (uint64_t)(uint32_t)v15 + 2;
-            v4 = (uint32_t)(v21 * v20) + v4;
-            if (v16 == 0) break;
+            int16_t v19 = *(int16_t *)(v13);
+            v13 = (v13 + 2) & 0xffffffff;
+            --v15;
+            int16_t v20 = *(int16_t *)((uint32_t)v14);
+            v14 = (uint64_t)(uint32_t)v14 + 2;
+            v4 = (uint32_t)(v20 * v19) + v4;
+            if (v15 == 0) break;
         }
         return v4;
     }
@@ -1956,8 +1953,8 @@ int count_equal(int *a, int *b, int n) {
     uintptr_t t1;
     uintptr_t v7;
     uintptr_t v8;
+    uintptr_t v14;
     uintptr_t v15;
-    uintptr_t v16;
 
     int32_t v2 = 1;
     if (n < 1) {
@@ -1985,24 +1982,23 @@ int count_equal(int *a, int *b, int n) {
                 vector.high.u64 = vlk_sub_lanes32(vector.high.u64, vlk_equal_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v11));
                 if (v9 == 0) break;
             }
-            uint64_t v20 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v4 = v20 >> 32;
-            v4 = v20 + v4;
+            uint64_t v19 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+            v4 = v19 + (v19 >> 32);
             if (n == v3) {
                 return v4;
             }
         }
-        v15 = (uint32_t)(uintptr_t)a + (v3 << 2);
-        v16 = (uint32_t)(uintptr_t)b + ((uint64_t)v3 << 2);
-        uint32_t v17 = n - v3;
+        v14 = (uint32_t)(uintptr_t)a + (v3 << 2);
+        v15 = (uint32_t)(uintptr_t)b + ((uint64_t)v3 << 2);
+        uint32_t v16 = n - v3;
         while (true) {
-            int32_t v21 = *(uint32_t *)((uint32_t)v16);
-            v16 = (uint64_t)(uint32_t)v16 + 4;
-            int32_t v22 = *(uint32_t *)(v15);
-            v15 = (v15 + 4) & 0xffffffff;
-            v4 = (v22 == v21 ? (uint32_t)v4 + 1 : v4);
-            --v17;
-            if (v17 == 0) break;
+            int32_t v20 = *(uint32_t *)((uint32_t)v15);
+            v15 = (uint64_t)(uint32_t)v15 + 4;
+            int32_t v21 = *(uint32_t *)(v14);
+            v14 = (v14 + 4) & 0xffffffff;
+            v4 = (v21 == v20 ? (uint32_t)v4 + 1 : v4);
+            --v16;
+            if (v16 == 0) break;
         }
         return v4;
     }
@@ -2017,9 +2013,9 @@ void compare_masks(int *out, int *a, int *b, int n) {
     uintptr_t v5;
     uintptr_t v6;
     uintptr_t v7;
+    uintptr_t v11;
     uintptr_t v12;
     uintptr_t v13;
-    uintptr_t v14;
 
     if (n >= 1) {
         uint32_t v1 = 0;
@@ -2035,25 +2031,25 @@ void compare_masks(int *out, int *a, int *b, int n) {
                 v4 = 16;
             }
             if (v3 <= (v4 ^ 0xffffffff) || v3 == -v4) {
-                v12 = (uint32_t)(uintptr_t)a;
-                v13 = (uint32_t)(uintptr_t)b;
-                v14 = (uint32_t)(uintptr_t)out;
+                v11 = (uint32_t)(uintptr_t)a;
+                v12 = (uint32_t)(uintptr_t)b;
+                v13 = (uint32_t)(uintptr_t)out;
                 v1 = n & 0x7ffffffc;
-                uint32_t v21 = v1;
+                uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v16 = *(uint64_t *)(v13) << 32 | *(uint64_t *)(v13) >> 32;
-                    t1 = (v13 + 8) & 0xffffffff;
-                    uint64_t v17 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
-                    v13 = (v13 + 16) & 0xffffffff;
-                    v21 -= 4;
-                    uint64_t v18 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    uint64_t v15 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
+                    uint64_t v16 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
                     v12 = (v12 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_greater_equal_lanes32(v18, v16), .high.u64 = vlk_greater_equal_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v17) };
-                    *(uint64_t *)(v14) = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                    *(uint64_t *)((v14 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                    v14 = (v14 + 16) & 0xffffffff;
-                    if (v21 == 0) break;
+                    v20 -= 4;
+                    uint64_t v17 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    t1 = (v11 + 8) & 0xffffffff;
+                    v11 = (v11 + 16) & 0xffffffff;
+                    struct vlk_vector vector = { .low.u64 = vlk_greater_equal_lanes32(v17, v15), .high.u64 = vlk_greater_equal_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v16) };
+                    *(uint64_t *)(v13) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
+                    v13 = (v13 + 16) & 0xffffffff;
+                    if (v20 == 0) break;
                 }
                 if (n == v1) {
                     return;
@@ -2065,13 +2061,12 @@ void compare_masks(int *out, int *a, int *b, int n) {
         v7 = (uint32_t)(uintptr_t)out + ((uint64_t)v1 << 2);
         uint32_t v8 = n - v1;
         while (true) {
-            int32_t v24 = *(uint32_t *)((uint32_t)v6);
+            int32_t v23 = *(uint32_t *)((uint32_t)v6);
             v6 = (uint64_t)(uint32_t)v6 + 4;
             int32_t v10 = *(uint32_t *)((uint32_t)v5);
             v5 = (uint64_t)(uint32_t)v5 + 4;
-            int32_t v25 = (v10 >= v24 ? 0xffffffff : 0);
             --v8;
-            *(uint32_t *)((uint32_t)v7) = v25;
+            *(uint32_t *)((uint32_t)v7) = (v10 >= v23 ? 0xffffffff : 0);
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -2491,12 +2486,12 @@ void interleave(int *out, int *a, int *b, int n) {
 -- decompile
 /* vlk pseudo-C: deinterleave @ 0x214b0 */
 void deinterleave(int *even, int *odd, int *a, int n) {
-    uintptr_t v13;
+    uintptr_t v11;
+    uintptr_t v12;
     uintptr_t v14;
     uintptr_t v16;
+    uintptr_t v17;
     uintptr_t v18;
-    uintptr_t v19;
-    uintptr_t v20;
 
     if (n >= 1) {
         uint32_t v1 = 0;
@@ -2507,32 +2502,30 @@ void deinterleave(int *even, int *odd, int *a, int n) {
             uint32_t v5 = (uint32_t)(uintptr_t)even + ((uint64_t)n << 2);
             int32_t v6 = (uint32_t)(uintptr_t)odd < v3;
             int32_t v7 = (uint32_t)(uintptr_t)a < v5;
-            int32_t v26 = (uint32_t)(uintptr_t)even < v3;
-            int32_t v27 = (uint32_t)(uintptr_t)odd < v5;
-            int32_t v10 = (uint32_t)(uintptr_t)even < v2;
-            if ((v10 & v27) == 0) {
-                int32_t v11 = v26 & v7;
-                if ((v26 & v7) == 0) {
-                    v11 = v6 & v4;
+            int32_t v24 = (uint32_t)(uintptr_t)even < v3;
+            if ((((uint32_t)(uintptr_t)even < v2) & ((uint32_t)(uintptr_t)odd < v5)) == 0) {
+                int32_t v9 = v24 & v7;
+                if ((v24 & v7) == 0) {
+                    v9 = v6 & v4;
                 }
-                if (v11 == 0) {
-                    v18 = (uint32_t)(uintptr_t)a;
-                    v19 = (uint32_t)(uintptr_t)even;
-                    v20 = (uint32_t)(uintptr_t)odd;
+                if (v9 == 0) {
+                    v16 = (uint32_t)(uintptr_t)a;
+                    v17 = (uint32_t)(uintptr_t)even;
+                    v18 = (uint32_t)(uintptr_t)odd;
                     v1 = n & 0x7ffffffc;
-                    uint32_t v28 = v1;
+                    uint32_t v25 = v1;
                     while (true) {
-                        struct vlk_vector vector = { .low.u64 = *(uint32_t *)(v18) | (uint64_t)*(uint32_t *)((v18 + 8) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v18 + 16) & 0xffffffff) | (uint64_t)*(uint32_t *)((v18 + 24) & 0xffffffff) << 32 };
-                        struct vlk_vector vector_2 = { .low.u64 = *(uint32_t *)((v18 + 4) & 0xffffffff) | (uint64_t)*(uint32_t *)((v18 + 12) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v18 + 20) & 0xffffffff) | (uint64_t)*(uint32_t *)((v18 + 28) & 0xffffffff) << 32 };
-                        v18 = (v18 + 32) & 0xffffffff;
-                        v28 -= 4;
-                        *(uint64_t *)(v19) = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                        *(uint64_t *)((v19 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                        v19 = (v19 + 16) & 0xffffffff;
-                        *(uint64_t *)(v20) = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32;
-                        *(uint64_t *)((v20 + 8) & 0xffffffff) = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32;
-                        v20 = (v20 + 16) & 0xffffffff;
-                        if (v28 == 0) break;
+                        struct vlk_vector vector = { .low.u64 = *(uint32_t *)(v16) | (uint64_t)*(uint32_t *)((v16 + 8) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v16 + 16) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 24) & 0xffffffff) << 32 };
+                        struct vlk_vector vector_2 = { .low.u64 = *(uint32_t *)((v16 + 4) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 12) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v16 + 20) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 28) & 0xffffffff) << 32 };
+                        v16 = (v16 + 32) & 0xffffffff;
+                        v25 -= 4;
+                        *(uint64_t *)(v17) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                        *(uint64_t *)((v17 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
+                        v17 = (v17 + 16) & 0xffffffff;
+                        *(uint64_t *)(v18) = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32;
+                        *(uint64_t *)((v18 + 8) & 0xffffffff) = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32;
+                        v18 = (v18 + 16) & 0xffffffff;
+                        if (v25 == 0) break;
                     }
                     if (n == v1) {
                         return;
@@ -2540,19 +2533,19 @@ void deinterleave(int *even, int *odd, int *a, int n) {
                 }
             }
         }
-        v13 = (uint32_t)(uintptr_t)even + ((uint64_t)v1 << 2);
-        v14 = (uint32_t)(uintptr_t)odd + ((uint64_t)v1 << 2);
-        uint32_t v15 = n - v1;
-        v16 = (uint64_t)((uint32_t)(uintptr_t)a + (v1 << 3)) + 4;
+        v11 = (uint32_t)(uintptr_t)even + ((uint64_t)v1 << 2);
+        v12 = (uint32_t)(uintptr_t)odd + ((uint64_t)v1 << 2);
+        uint32_t v13 = n - v1;
+        v14 = (uint64_t)((uint32_t)(uintptr_t)a + (v1 << 3)) + 4;
         while (true) {
-            --v15;
-            *(uint32_t *)((uint32_t)v13) = *(uint32_t *)((v16 - 4) & 0xffffffff);
-            v13 = (uint64_t)(uint32_t)v13 + 4;
-            int32_t v29 = *(uint32_t *)((uint32_t)v16);
-            v16 = (uint64_t)(uint32_t)v16 + 8;
-            *(uint32_t *)((uint32_t)v14) = v29;
-            v14 = (uint64_t)(uint32_t)v14 + 4;
-            if (v15 == 0) break;
+            --v13;
+            *(uint32_t *)((uint32_t)v11) = *(uint32_t *)((v14 - 4) & 0xffffffff);
+            v11 = (uint64_t)(uint32_t)v11 + 4;
+            int32_t v26 = *(uint32_t *)((uint32_t)v14);
+            v14 = (uint64_t)(uint32_t)v14 + 8;
+            *(uint32_t *)((uint32_t)v12) = v26;
+            v12 = (uint64_t)(uint32_t)v12 + 4;
+            if (v13 == 0) break;
         }
         return;
     }
@@ -3342,9 +3335,8 @@ void float_equal(int *out, float *a, float *b, int n) {
             v15 = (uint64_t)(uint32_t)v15 + 4;
             float v19 = *(float *)((uint32_t)v14);
             v14 = (uint64_t)(uint32_t)v14 + 4;
-            int32_t v21 = v19 == (double)v18;
             --v17;
-            *(uint32_t *)((uint32_t)v16) = v21;
+            *(uint32_t *)((uint32_t)v16) = v19 == (double)v18;
             v16 = (uint64_t)(uint32_t)v16 + 4;
             if (v17 == 0) break;
         }

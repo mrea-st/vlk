@@ -57,11 +57,11 @@ uint32_t udiv64(uint32_t a0) {
 /* vlk pseudo-C: hdiv3 @ 0x20188 */
 uint32_t hdiv3(uint32_t a0, uint32_t a1) {
     uint32_t v1 = a1 + a0;
-    uint32_t v13 = v1 + (v1 < a1);
-    uint32_t v5 = (uint64_t)v13 * 0xaaaaaaab >> 32;
-    uint32_t v14 = v13 - ((v5 & 0xfffffffe) + (v5 >> 1));
-    uint32_t v10 = a1 - v14;
-    return ((uint64_t)v10 * 0xaaaaaaab >> 32) + v10 * 0xaaaaaaaa + (a0 - (a1 < v14)) * 0xaaaaaaab;
+    uint32_t v12 = v1 + (v1 < a1);
+    uint32_t v4 = (uint64_t)v12 * 0xaaaaaaab >> 32;
+    uint32_t v13 = v12 - ((v4 & 0xfffffffe) + (v4 >> 1));
+    uint32_t v9 = a1 - v13;
+    return ((uint64_t)v9 * 0xaaaaaaab >> 32) + v9 * 0xaaaaaaaa + (a0 - (a1 < v13)) * 0xaaaaaaab;
 }
 
 == 0x201e8 hdiv10
@@ -102,9 +102,8 @@ int32_t sdiv16(int32_t a0) {
 == 0x202a8 ldiv16
 -- decompile
 /* vlk pseudo-C: ldiv16 @ 0x202a8 */
-int32_t ldiv16(int32_t a0, uint32_t a1) {
-    int32_t v1 = a1 + ((uint32_t)(a0 >> 31) >> 28) < a1;
-    return (int32_t)((uint32_t)a0 + v1) >> 4;
+int32_t ldiv16(int32_t a0, int32_t a1) {
+    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 28) < a1)) >> 4;
 }
 
 == 0x202d0 smod3

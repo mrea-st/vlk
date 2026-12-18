@@ -54,8 +54,7 @@ float lerp(float a, float b, float t) {
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201a4 */
 int truncate_to_int(double x) {
-    int32_t v1 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
-    return v1;
+    return ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
 }
 
 == 0x201b8 widen
@@ -71,8 +70,7 @@ double widen(float x) {
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x201d4 */
 int compare_doubles(double a, double b) {
-    int32_t v3 = ((union { double value; uint64_t bits; }){ .value = a }).bits >> 32;
-    if (v3 == 0) {
+    if (((union { double value; uint64_t bits; }){ .value = a }).bits >> 32 == 0) {
         return 0;
     }
     return -1;

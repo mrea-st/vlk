@@ -44,8 +44,7 @@ int helper(int x) {
     if (v1 >= v2) {
         uint64_t v4 = (uint64_t)((uint32_t)x - 1) * ((uint32_t)x - 2);
         uint32_t v5 = v4;
-        uint8_t v6 = v4 >> 32;
-        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v6 & 0x1) != 0) << 31) * 3 - 1;
+        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v4 & 0x100000000) != 0) << 31) * 3 - 1;
     }
     return x;
 }
@@ -63,7 +62,7 @@ int pair_sum(struct pair *p) {
 /* vlk pseudo-C: sum_arr @ 0x20160 */
 int sum_arr(int *p, int n) {
     uintptr_t v5;
-    uintptr_t v11;
+    uintptr_t v10;
 
     if (n >= 1) {
         uint32_t v1 = 0;
@@ -81,21 +80,20 @@ int sum_arr(int *p, int n) {
                 vector.high.u64 = vlk_add_lanes32(vector_2.high.u64, vector.high.u64);
                 if (v6 == 0) break;
             }
-            uint64_t v14 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v2 = v14 >> 32;
-            v2 = v14 + v2;
+            uint64_t v13 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+            v2 = v13 + (v13 >> 32);
             if (n == v1) {
                 return v2;
             }
         }
-        v11 = (uint32_t)(uintptr_t)p + (v1 << 2);
-        uint32_t v12 = n - v1;
+        v10 = (uint32_t)(uintptr_t)p + (v1 << 2);
+        uint32_t v11 = n - v1;
         while (true) {
-            uint32_t v15 = *(uint32_t *)(v11);
-            v11 = (v11 + 4) & 0xffffffff;
-            --v12;
-            v2 = v15 + v2;
-            if (v12 == 0) break;
+            uint32_t v14 = *(uint32_t *)(v10);
+            v10 = (v10 + 4) & 0xffffffff;
+            --v11;
+            v2 = v14 + v2;
+            if (v11 == 0) break;
         }
         return v2;
     }

@@ -111,8 +111,7 @@ int32_t sub_180001000(uint32_t *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
 int32_t sub_180001110(int32_t a0, int32_t a1, uint32_t *a2) {
-    uint8_t v2 = (a1 == 0) | (a0 < 0);
-    if (v2 != 0) {
+    if (((a1 == 0) | (a0 < 0)) != 0) {
         return -1;
     }
     *a2 = (int64_t)a0 / a1;
@@ -161,8 +160,7 @@ int32_t sub_180001160(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
 int32_t sub_1800011a0(uint32_t *a0, int32_t a1) {
-    uint8_t v2 = (a1 <= 0) | (a0 == 0);
-    if (v2 != 0) {
+    if (((a1 <= 0) | (a0 == 0)) != 0) {
         return 0;
     }
     if (*a0 == 1) {

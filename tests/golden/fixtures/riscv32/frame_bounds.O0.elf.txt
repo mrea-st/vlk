@@ -12,8 +12,7 @@ unsigned long long frame_bounds(unsigned long long seed) {
     uintptr_t v7;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint8_t gap_8[0x4]; uint32_t f_c; uint8_t gap_10[0x200]; uint32_t f_210; uint32_t f_214; uint8_t gap_218[0x8]; } local_0; /* [sp-220] */
 
-    int32_t v12 = seed >> 32;
-    local_0.f_214 = v12;
+    local_0.f_214 = seed >> 32;
     local_0.f_210 = seed;
     local_0.f_c = (uintptr_t)(local_0.gap_10);
     do {
@@ -22,11 +21,11 @@ unsigned long long frame_bounds(unsigned long long seed) {
         *(uint32_t *)((v2 + 4) & 0xffffffff) = local_0.f_214;
         *(uint32_t *)(v2) = v1;
         uint32_t v3 = local_0.f_210;
-        uint32_t v13 = ((uint64_t)v3 * 0x19660d >> 32) + local_0.f_214 * 0x19660d;
+        uint32_t v12 = ((uint64_t)v3 * 0x19660d >> 32) + local_0.f_214 * 0x19660d;
         uint32_t v5 = v3 * 0x19660d;
-        uint32_t v14 = 0x3c6ef35f + v5;
-        local_0.f_210 = v14;
-        local_0.f_214 = v13 + (v14 < v5);
+        uint32_t v13 = 0x3c6ef35f + v5;
+        local_0.f_210 = v13;
+        local_0.f_214 = v12 + (v13 < v5);
         local_0.f_c = local_0.f_c;
         local_0.f_c += 8;
     } while (local_0.f_c != (uintptr_t)(&local_0.f_210));
@@ -35,9 +34,9 @@ unsigned long long frame_bounds(unsigned long long seed) {
     local_0.f_c = (uintptr_t)(local_0.gap_10);
     do {
         v7 = local_0.f_c;
-        int32_t v15 = *(uint32_t *)((v7 + 4) & 0xffffffff);
+        int32_t v14 = *(uint32_t *)((v7 + 4) & 0xffffffff);
         int32_t v9 = *(uint32_t *)(v7);
-        local_0.f_4 ^= v15;
+        local_0.f_4 ^= v14;
         local_0.f_0 ^= v9;
         local_0.f_c = local_0.f_c;
         local_0.f_c += 8;

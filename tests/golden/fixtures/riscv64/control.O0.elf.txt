@@ -93,25 +93,23 @@ int sparse(int x) {
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x11412 */
 int short_circuit(int *p, int n) {
-    int64_t local_0; /* [sp-28] */
+    int64_t result; /* [sp-28] */
     int64_t local_1; /* [sp-30] */
 
-    local_0 = 0;
+    result = 0;
     if (p != 0) {
-        local_0 = 0;
+        result = 0;
         if (0 >= n) {
-            int32_t v1 = local_0 & 0x1;
-            return v1;
+            return result & 0x1;
         }
-        int32_t v3 = *p;
+        int32_t v1 = *p;
         local_1 = 1;
-        if (v3 != 1) {
+        if (v1 != 1) {
             local_1 = (uint64_t)((int64_t)p[(int32_t)((uint32_t)n - 1)] - 1) < 1;
         }
-        local_0 = local_1;
+        result = local_1;
     }
-    int32_t v4 = local_0 & 0x1;
-    return v4;
+    return result & 0x1;
 }
 
 == 0x1146e skip_negatives

@@ -41,21 +41,20 @@ int square(int x) {
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x2013c */
 void *pick_op(int which) {
-    int32_t v1 = (which == 0 ? (uintptr_t)twice : (uintptr_t)square);
-    return (void *)v1;
+    return (which == 0 ? twice : square);
 }
 
 == 0x20158 apply_table
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20158 */
 int apply_table(unsigned int index, int x) {
-    uint32_t v3 = ((uint64_t)index * 0xaaaaaaab >> 32 >> 1) * 3;
-    int32_t v5 = index - v3;
-    int32_t v7 = x;
-    if (index != v3 && v5 == 1) {
-        return square((uint32_t)v7);
+    uint32_t v2 = ((uint64_t)index * 0xaaaaaaab >> 32 >> 1) * 3;
+    int32_t v4 = index - v2;
+    int32_t v6 = x;
+    if (index != v2 && v4 == 1) {
+        return square((uint32_t)v6);
     }
-    return twice((uint32_t)v7);
+    return twice((uint32_t)v6);
 }
 
 == 0x2017c apply_pointer

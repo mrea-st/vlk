@@ -97,12 +97,12 @@ int32_t factorial(int32_t a0) {
                 return v4;
             }
         }
-        int32_t v18 = v8 - 2;
-        uint32_t v19 = 0;
+        int32_t v17 = v8 - 2;
+        uint32_t v18 = 0;
         if (v8 >= 2) {
-            v19 = v18;
+            v18 = v17;
         }
-        uint32_t i = v19 + 1;
+        uint32_t i = v18 + 1;
         do {
             v4 = v8 * v4;
             --v8;

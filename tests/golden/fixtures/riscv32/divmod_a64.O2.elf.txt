@@ -151,11 +151,10 @@ int smod10(int x) {
 -- decompile
 /* vlk pseudo-C: lmod10 @ 0x11474 */
 long long lmod10(long long x) {
-    uint64_t v1;
+    uint64_t v6;
 
-    v1 = (uint64_t)x >> 32;
-    int32_t v3 = (uint32_t)(sub_1147c(x & 0xffffffff, (uint32_t)v1, 10, 0));
-    uint32_t v4 = (uint32_t)(v1); /* also returned by the call */
+    int32_t v3 = (uint32_t)(sub_1147c(x & 0xffffffff, (uint64_t)x >> 32, 10, 0));
+    uint32_t v4 = (uint32_t)(v6); /* also returned by the call */
     return (uint32_t)v3 | (uint64_t)v4 << 32;
 }
 
@@ -229,11 +228,10 @@ int32_t lnegate(int32_t x) {
 -- decompile
 /* vlk pseudo-C: lmod3 @ 0x11502 */
 long long lmod3(long long x) {
-    uint64_t v1;
+    uint64_t v6;
 
-    v1 = (uint64_t)x >> 32;
-    int32_t v3 = (uint32_t)(sub_1150a(x & 0xffffffff, (uint32_t)v1, 3, 0));
-    uint32_t v4 = (uint32_t)(v1); /* also returned by the call */
+    int32_t v3 = (uint32_t)(sub_1150a(x & 0xffffffff, (uint64_t)x >> 32, 3, 0));
+    uint32_t v4 = (uint32_t)(v6); /* also returned by the call */
     return (uint32_t)v3 | (uint64_t)v4 << 32;
 }
 
@@ -241,11 +239,10 @@ long long lmod3(long long x) {
 -- decompile
 /* vlk pseudo-C: ldiv3 @ 0x11514 */
 long long ldiv3(long long x) {
-    uint64_t v1;
+    uint64_t v6;
 
-    v1 = (uint64_t)x >> 32;
-    int32_t v3 = (uint32_t)(sub_1151c(x & 0xffffffff, (uint32_t)v1, 3, 0));
-    uint32_t v4 = (uint32_t)(v1); /* also returned by the call */
+    int32_t v3 = (uint32_t)(sub_1151c(x & 0xffffffff, (uint64_t)x >> 32, 3, 0));
+    uint32_t v4 = (uint32_t)(v6); /* also returned by the call */
     return (uint32_t)v3 | (uint64_t)v4 << 32;
 }
 
@@ -253,10 +250,9 @@ long long ldiv3(long long x) {
 -- decompile
 /* vlk pseudo-C: ldiv10 @ 0x11526 */
 long long ldiv10(long long x) {
-    uint64_t v1;
+    uint64_t v6;
 
-    v1 = (uint64_t)x >> 32;
-    int32_t v3 = (uint32_t)(sub_1152e(x & 0xffffffff, (uint32_t)v1, 10, 0));
-    uint32_t v4 = (uint32_t)(v1); /* also returned by the call */
+    int32_t v3 = (uint32_t)(sub_1152e(x & 0xffffffff, (uint64_t)x >> 32, 10, 0));
+    uint32_t v4 = (uint32_t)(v6); /* also returned by the call */
     return (uint32_t)v3 | (uint64_t)v4 << 32;
 }

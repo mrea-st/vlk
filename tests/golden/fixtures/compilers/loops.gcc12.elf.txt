@@ -69,11 +69,11 @@ int sum_until_zero(int *p, int n) {
     int32_t v2 = 0;
     uint64_t v3 = (uintptr_t)(p + n);
     do {
-        int32_t v5 = *p;
-        if (v5 == 0) {
+        int32_t v4 = *p;
+        if (v4 == 0) {
             break;
         }
-        v2 = (v5 >= 0 ? (uint32_t)v2 + v5 : v2);
+        v2 = (v4 >= 0 ? (uint32_t)v2 + v4 : v2);
         ++p;
     } while ((uintptr_t)p != v3);
     return v2;

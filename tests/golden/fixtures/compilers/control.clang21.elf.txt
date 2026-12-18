@@ -107,8 +107,7 @@ int matrix_trace(int *m, int n) {
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x201330 */
 int cleanup_on_error(int a, int b, int *out) {
-    uint8_t v2 = (b == 0) | (a < 0);
-    if (v2 != 0) {
+    if (((b == 0) | (a < 0)) != 0) {
         return -1;
     }
     *out = (int64_t)a / b;
@@ -157,8 +156,7 @@ int sparse(int x) {
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x2013b0 */
 int short_circuit(int *p, int n) {
-    uint8_t v2 = (n <= 0) | (p == 0);
-    if (v2 != 0) {
+    if (((n <= 0) | (p == 0)) != 0) {
         return 0;
     }
     if (*p == 1) {

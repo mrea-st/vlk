@@ -29,37 +29,37 @@ int32_t rect_area(uint32_t *a0) {
 -- decompile
 /* vlk pseudo-C: record_total @ 0x100000217 */
 int32_t record_total(uint32_t *a0, int32_t a1) {
-    uintptr_t v9;
-    uintptr_t v18;
+    uintptr_t v7;
+    uintptr_t v14;
 
     int32_t v1 = (uint32_t)(uintptr_t)a0;
     if (a1 >= 1) {
-        uint32_t v4 = a1 & 0x3;
+        uint32_t v3 = a1 & 0x3;
+        int32_t v4 = 0;
         int32_t v5 = 0;
-        int32_t v6 = 0;
         if ((uint32_t)a1 >= 4) {
-            int32_t v8 = a1 & 0x7ffffffc;
+            int32_t v6 = a1 & 0x7ffffffc;
+            v4 = 0;
+            v7 = (uint32_t)v1;
             v5 = 0;
-            v9 = (uint32_t)v1;
-            v6 = 0;
             do {
-                uint32_t v11 = *(uint32_t *)((v9 + 4) & 0xffffffff) * *(int16_t *)((v9 + 8) & 0xffffffff) + v6;
-                uint32_t v12 = *(uint32_t *)((v9 + 16) & 0xffffffff) * *(int16_t *)((v9 + 20) & 0xffffffff) + v11;
-                v6 = *(uint32_t *)((v9 + 40) & 0xffffffff) * *(int16_t *)((v9 + 44) & 0xffffffff) + (*(uint32_t *)((v9 + 28) & 0xffffffff) * *(int16_t *)((v9 + 32) & 0xffffffff) + v12);
-                v9 = (v9 + 48) & 0xffffffff;
-                v5 = (uint32_t)v5 + 4;
-            } while (v8 != v5);
-            if (v4 == 0) {
-                return v6;
+                uint32_t v9 = *(uint32_t *)((v7 + 4) & 0xffffffff) * *(int16_t *)((v7 + 8) & 0xffffffff) + v5;
+                uint32_t v10 = *(uint32_t *)((v7 + 16) & 0xffffffff) * *(int16_t *)((v7 + 20) & 0xffffffff) + v9;
+                v5 = *(uint32_t *)((v7 + 40) & 0xffffffff) * *(int16_t *)((v7 + 44) & 0xffffffff) + (*(uint32_t *)((v7 + 28) & 0xffffffff) * *(int16_t *)((v7 + 32) & 0xffffffff) + v10);
+                v7 = (v7 + 48) & 0xffffffff;
+                v4 = (uint32_t)v4 + 4;
+            } while (v6 != v4);
+            if (v3 == 0) {
+                return v5;
             }
         }
-        v18 = (uint32_t)v5 * 12 + v1 + 8;
+        v14 = (uint32_t)v4 * 12 + v1 + 8;
         do {
-            v6 = *(uint32_t *)((v18 - 4) & 0xffffffff) * *(int16_t *)(v18) + v6;
-            v18 = (v18 + 12) & 0xffffffff;
-            --v4;
-        } while (v4 != 0);
-        return v6;
+            v5 = *(uint32_t *)((v14 - 4) & 0xffffffff) * *(int16_t *)(v14) + v5;
+            v14 = (v14 + 12) & 0xffffffff;
+            --v3;
+        } while (v3 != 0);
+        return v5;
     }
     return 0;
 }

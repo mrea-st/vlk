@@ -2,7 +2,6 @@
 0x100000187 3 __wasm_call_ctors symtab
 0x10000018a 833 d7 symtab
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -16,106 +15,66 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: d7 @ 0x10000018a */
 int32_t d7(int32_t a0) {
-    int32_t local_0; /* [sp-8] */
-    int32_t local_1; /* [sp-c] */
-    int32_t local_2; /* [sp-10] */
-    int32_t local_3; /* [sp-14] */
-    int32_t local_4; /* [sp-18] */
-    int32_t local_5; /* [sp-1c] */
-    int32_t local_6; /* [sp-20] */
-    int32_t local_7; /* [sp-24] */
-    int32_t local_8; /* [sp-28] */
-    int32_t local_9; /* [sp-2c] */
+    int32_t i; /* [sp-8] */
+    int32_t i_2; /* [sp-c] */
+    int32_t i_3; /* [sp-10] */
+    int32_t i_4; /* [sp-14] */
+    int32_t i_5; /* [sp-18] */
+    int32_t i_6; /* [sp-1c] */
+    int32_t i_7; /* [sp-20] */
+    int32_t i_8; /* [sp-24] */
+    int32_t i_9; /* [sp-28] */
+    int32_t i_10; /* [sp-2c] */
 
     switch (a0) {
     case 0:
-        local_0 = 0;
-        while (true) {
-            int32_t v1 = local_0 >= 1;
-            if (v1 != 0) break;
-            *(uint32_t *)(0x10000) = local_0 + *(uint32_t *)(0x10000);
-            local_0 += 1;
+        for (i = 0; i < 1; i++) {
+            *(uint32_t *)(0x10000) = i + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 1:
-        local_1 = 0;
-        while (true) {
-            int32_t v22 = local_1 >= 2;
-            if (v22 != 0) break;
-            *(uint32_t *)(0x10000) = local_1 + *(uint32_t *)(0x10000);
-            local_1 += 1;
+        for (i_2 = 0; i_2 < 2; i_2++) {
+            *(uint32_t *)(0x10000) = i_2 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 2:
-        local_2 = 0;
-        while (true) {
-            int32_t v23 = local_2 >= 3;
-            if (v23 != 0) break;
-            *(uint32_t *)(0x10000) = local_2 + *(uint32_t *)(0x10000);
-            local_2 += 1;
+        for (i_3 = 0; i_3 < 3; i_3++) {
+            *(uint32_t *)(0x10000) = i_3 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 3:
-        local_3 = 0;
-        while (true) {
-            int32_t v24 = local_3 >= 4;
-            if (v24 != 0) break;
-            *(uint32_t *)(0x10000) = local_3 + *(uint32_t *)(0x10000);
-            local_3 += 1;
+        for (i_4 = 0; i_4 < 4; i_4++) {
+            *(uint32_t *)(0x10000) = i_4 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 4:
-        local_4 = 0;
-        while (true) {
-            int32_t v25 = local_4 >= 5;
-            if (v25 != 0) break;
-            *(uint32_t *)(0x10000) = local_4 + *(uint32_t *)(0x10000);
-            local_4 += 1;
+        for (i_5 = 0; i_5 < 5; i_5++) {
+            *(uint32_t *)(0x10000) = i_5 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 5:
-        local_5 = 0;
-        while (true) {
-            int32_t v26 = local_5 >= 6;
-            if (v26 != 0) break;
-            *(uint32_t *)(0x10000) = local_5 + *(uint32_t *)(0x10000);
-            local_5 += 1;
+        for (i_6 = 0; i_6 < 6; i_6++) {
+            *(uint32_t *)(0x10000) = i_6 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 6:
-        local_6 = 0;
-        while (true) {
-            int32_t v27 = local_6 >= 7;
-            if (v27 != 0) break;
-            *(uint32_t *)(0x10000) = local_6 + *(uint32_t *)(0x10000);
-            local_6 += 1;
+        for (i_7 = 0; i_7 < 7; i_7++) {
+            *(uint32_t *)(0x10000) = i_7 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 7:
-        local_7 = 0;
-        while (true) {
-            int32_t v28 = local_7 >= 8;
-            if (v28 != 0) break;
-            *(uint32_t *)(0x10000) = local_7 + *(uint32_t *)(0x10000);
-            local_7 += 1;
+        for (i_8 = 0; i_8 < 8; i_8++) {
+            *(uint32_t *)(0x10000) = i_8 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 8:
-        local_8 = 0;
-        while (true) {
-            int32_t v29 = local_8 >= 9;
-            if (v29 != 0) break;
-            *(uint32_t *)(0x10000) = local_8 + *(uint32_t *)(0x10000);
-            local_8 += 1;
+        for (i_9 = 0; i_9 < 9; i_9++) {
+            *(uint32_t *)(0x10000) = i_9 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     case 9:
-        local_9 = 0;
-        while (true) {
-            int32_t v30 = local_9 >= 10;
-            if (v30 != 0) break;
-            *(uint32_t *)(0x10000) = local_9 + *(uint32_t *)(0x10000);
-            local_9 += 1;
+        for (i_10 = 0; i_10 < 10; i_10++) {
+            *(uint32_t *)(0x10000) = i_10 + *(uint32_t *)(0x10000);
         }
         return *(uint32_t *)(0x10000);
     default:

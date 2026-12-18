@@ -60,8 +60,6 @@ double widen(float a0) {
 == 0x11194 compare_doubles
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x11194 */
-int32_t compare_doubles(double a0, double a1) {
-    uint32_t v1 = a0 < a1;
-    int32_t v2 = a1 < a0;
-    return -v1 | v2;
+int64_t compare_doubles(double a0, double a1) {
+    return -(uint32_t)(a0 < a1) | (a1 < a0);
 }

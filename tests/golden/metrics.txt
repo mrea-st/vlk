@@ -56,7 +56,7 @@ parameter sign | i386.O2 | 0/15
 parameter sign | win32.O0 | 0/23
 parameter sign | win32.O2 | 0/23
 parameter sign | win64.O0 | 128/187
-parameter sign | win64.O2 | 124/178
+parameter sign | win64.O2 | 125/178
 parameter sign | x86_64.O0 | 112/155
 parameter sign | x86_64.O2 | 106/153
 return void | aarch64.O0 | 159/166
@@ -70,7 +70,7 @@ return void | win64.O2 | 165/169
 return void | x86_64.O0 | 159/166
 return void | x86_64.O2 | 161/166
 return width | aarch64.O0 | 125/129
-return width | aarch64.O2 | 125/129
+return width | aarch64.O2 | 124/129
 return width | i386.O0 | 10/10
 return width | i386.O2 | 10/10
 return width | win32.O0 | 13/13
@@ -396,7 +396,7 @@ divmod_a64.win64.O2 0x1800010b0 sdiv16: ok
 divmod_a64.win64.O2 0x1800010c0 ldiv16: ok
 divmod_a64.win64.O2 0x1800010d0 smod3: ok
 divmod_a64.win64.O2 0x1800010f0 umod3: ok
-divmod_a64.win64.O2 0x180001110 umod10: parameter 0 signedness differs
+divmod_a64.win64.O2 0x180001110 umod10: ok
 divmod_a64.win64.O2 0x180001130 smod10: ok
 divmod_a64.win64.O2 0x180001150 lmod10: ok
 divmod_a64.win64.O2 0x180001180 umod10b: ok
@@ -577,7 +577,7 @@ float.aarch64.O2 0x21019c average: ok
 float.aarch64.O2 0x21022c lerp: ok
 float.aarch64.O2 0x210238 truncate_to_int: ok
 float.aarch64.O2 0x210240 widen: ok
-float.aarch64.O2 0x21024c compare_doubles: ok
+float.aarch64.O2 0x21024c compare_doubles: returns 8 bytes, expected 4
 float.win64.O0 0x180001000 average: ok
 float.win64.O0 0x180001090 lerp: ok
 float.win64.O0 0x1800010d0 truncate_to_int: ok

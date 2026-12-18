@@ -34,13 +34,12 @@ fn inline_local_copies_unchecked(ir: &mut FunctionIr) {
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut index = 0;
         while index < block.stmts.len() {
-            let Some((dest, value, width)) = (match &block.stmts[index] {
+            // A value of no width of its own, such as a constant or a
+            // choice between constants, has the width of its register.
+            let Some((dest, width, value)) = (match &block.stmts[index] {
                 Stmt::Assign { dest, value, .. } => {
                     let value = truncated(value, dest.width);
-                    // A value with no width of its own, such as a comparison's
-                    // result, reads as a full word.
-                    let width = expr_width(&value).or((dest.width == 64).then_some(64));
-                    width.map(|width| (dest.index, value, width))
+                    Some((dest.index, expr_width(&value).unwrap_or(dest.width), value))
                 }
                 _ => None,
             }) else {
@@ -632,7 +631,11 @@ pub(crate) fn substitute_register_in_expression(
     if let Expr::Reg { index, width: read } = expr {
         if *index == dest {
             let narrow_expression = matches!(expr_width(template), Some(32));
-            if *read != width && !(narrow_expression && *read > 32 && width <= 32) {
+            // A narrower read of a value that fits it reads the whole value.
+            let fits = *read < width
+                && crate::ssa::ranges::of(template).hi
+                    <= vlk_ir::ir::semantics::mask(u32::from(*read));
+            if *read != width && !fits && !(narrow_expression && *read > 32 && width <= 32) {
                 *ok = false;
                 return;
             }

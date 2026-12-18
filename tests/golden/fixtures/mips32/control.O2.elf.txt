@@ -120,7 +120,7 @@ int skip_negatives(int *p, int n) {
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x20300 */
 int find_pair(int *p, int n, int target) {
-    uintptr_t v11;
+    uintptr_t v9;
 
     int32_t v1 = -1;
     if (n <= 0) {
@@ -135,18 +135,18 @@ int find_pair(int *p, int n, int target) {
         uint32_t v7 = v5;
         v5 = (uint32_t)v5 + 1;
         if (v5 < n) {
-            uint32_t v10 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v7 << 2));
-            v11 = (uint32_t)v2;
-            uint32_t v12 = v3;
-            int32_t v13 = v6;
+            uint32_t v8 = *(uint32_t *)((uint32_t)(uintptr_t)p + (v7 << 2));
+            v9 = (uint32_t)v2;
+            uint32_t v10 = v3;
+            int32_t v11 = v6;
             do {
-                if (*(uint32_t *)((uint32_t)v11) + v10 == target) {
-                    return v13;
+                if (*(uint32_t *)((uint32_t)v9) + v8 == target) {
+                    return v11;
                 }
-                v11 = (uint64_t)(uint32_t)v11 + 4;
-                --v12;
-                v13 = (uint32_t)v13 + 1;
-            } while (v12 != 0);
+                v9 = (uint64_t)(uint32_t)v9 + 4;
+                --v10;
+                v11 = (uint32_t)v11 + 1;
+            } while (v10 != 0);
         }
         v6 += v4;
         v2 = (uint32_t)v2 + 4;

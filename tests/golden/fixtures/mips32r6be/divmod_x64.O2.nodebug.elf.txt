@@ -89,9 +89,8 @@ int32_t sdiv16x(int32_t a0) {
 == 0x20298 ldiv16x
 -- decompile
 /* vlk pseudo-C: ldiv16x @ 0x20298 */
-int32_t ldiv16x(int32_t a0, uint32_t a1) {
-    int32_t v1 = a1 + ((uint32_t)(a0 >> 31) >> 28) < a1;
-    return (int32_t)((uint32_t)a0 + v1) >> 4;
+int32_t ldiv16x(int32_t a0, int32_t a1) {
+    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 28) < a1)) >> 4;
 }
 
 == 0x202c0 umod3x
@@ -134,9 +133,8 @@ int32_t pmod16l(int32_t a0, uint32_t a1) {
 == 0x2035c pdiv16l
 -- decompile
 /* vlk pseudo-C: pdiv16l @ 0x2035c */
-int32_t pdiv16l(int32_t a0, uint32_t a1) {
-    int32_t v1 = a1 + ((uint32_t)(a0 >> 31) >> 28) < a1;
-    return (int32_t)((uint32_t)a0 + v1) >> 4;
+int32_t pdiv16l(int32_t a0, int32_t a1) {
+    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 28) < a1)) >> 4;
 }
 
 == 0x20384 lmod10x
@@ -167,9 +165,8 @@ int32_t pdiv64(int32_t a0) {
 == 0x20418 qdiv64
 -- decompile
 /* vlk pseudo-C: qdiv64 @ 0x20418 */
-int32_t qdiv64(int32_t a0, uint32_t a1) {
-    int32_t v1 = a1 + ((uint32_t)(a0 >> 31) >> 26) < a1;
-    return (int32_t)((uint32_t)a0 + v1) >> 6;
+int32_t qdiv64(int32_t a0, int32_t a1) {
+    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 26) < a1)) >> 6;
 }
 
 == 0x20440 pdiv10

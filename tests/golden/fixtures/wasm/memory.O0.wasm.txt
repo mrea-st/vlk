@@ -23,15 +23,10 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x10000020f */
 void copy_bytes(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t local_0; /* [sp-10] */
+    uint32_t i; /* [sp-10] */
 
-    local_0 = 0;
-    while (true) {
-        int32_t v1 = local_0 < a2;
-        if (v1 == 0) break;
-        uint8_t v4 = *(uint8_t *)(a1 + local_0);
-        *(uint8_t *)(a0 + local_0) = v4;
-        local_0 += 1;
+    for (i = 0; i < a2; i++) {
+        *(uint8_t *)(a0 + i) = *(uint8_t *)(a1 + i);
     }
 }
 
@@ -40,16 +35,11 @@ void copy_bytes(int32_t a0, int32_t a1, int32_t a2) {
 /* vlk pseudo-C: fill_bytes @ 0x100000282 */
 void fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
     uint8_t local_0; /* [sp-5] */
-    uint32_t local_1; /* [sp-10] */
+    uint32_t i; /* [sp-10] */
 
     local_0 = a1;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < a2;
-        if (v1 == 0) break;
-        uint8_t v4 = local_0;
-        *(uint8_t *)(a0 + local_1) = v4;
-        local_1 += 1;
+    for (i = 0; i < a2; i++) {
+        *(uint8_t *)(a0 + i) = local_0;
     }
 }
 
@@ -62,8 +52,7 @@ int32_t string_length(uint32_t a0) {
     result = 0;
     while (true) {
         int32_t v1 = *(uint8_t *)(a0 + result);
-        int32_t v5 = v1 == 0;
-        if (v5 != 0) break;
+        if (v1 == 0) break;
         result += 1;
     }
     return result;

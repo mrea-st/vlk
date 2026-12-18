@@ -110,21 +110,21 @@ unsigned long long abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, uint3
     uint32_t v3 = a8;
     uint32_t v5 = a2 + (a2 << 1);
     uint32_t v6 = a0 + v5;
-    uint32_t v9 = a1 + a3 * 3 + (v6 < v5) + ((uint64_t)a2 * 0x3 >> 32) + (a5 * 5 + ((uint64_t)a4 * 0x5 >> 32));
-    uint32_t v42 = a4 * 5 + v6;
-    uint32_t v15 = a6 * 7 + v42;
-    uint32_t v43 = (v42 < v6) + (a7 * 7 + ((uint64_t)a6 * 0x7 >> 32));
-    uint32_t v19 = *(uint32_t *)(v2);
-    uint32_t v44 = v43 + v9 + (v15 < v42);
-    uint32_t v23 = v3 * 11 + v15;
-    uint32_t v45 = *(uint32_t *)((v2 + 8) & 0xffffffff);
-    uint32_t v46 = v44 + (a9 * 11 + ((uint64_t)v3 * 0xb >> 32)) + (v23 < v15);
-    uint32_t v34 = v1 * 19 + v23;
-    uint32_t v47 = v46 + (a13 * 19 + ((uint64_t)v1 * 0x13 >> 32));
-    uint32_t v48 = v47 + (v34 < v23);
-    uint32_t v49 = v19 * 13 + v34;
-    uint32_t v40 = v49 + v45 * 17;
-    return v40 | ((v40 < v49) + ((v49 < v34) + (v48 + (*(uint32_t *)((v2 + 4) & 0xffffffff) * 13 + ((uint64_t)v19 * 0xd >> 32))) + (*(uint32_t *)((v2 + 12) & 0xffffffff) * 17 + ((uint64_t)v45 * 0x11 >> 32)))) << 32;
+    uint32_t v8 = a1 + a3 * 3 + (v6 < v5) + ((uint64_t)a2 * 0x3 >> 32) + (a5 * 5 + ((uint64_t)a4 * 0x5 >> 32));
+    uint32_t v39 = a4 * 5 + v6;
+    uint32_t v14 = a6 * 7 + v39;
+    uint32_t v40 = (v39 < v6) + (a7 * 7 + ((uint64_t)a6 * 0x7 >> 32));
+    uint32_t v17 = *(uint32_t *)(v2);
+    uint32_t v41 = v40 + v8 + (v14 < v39);
+    uint32_t v21 = v3 * 11 + v14;
+    uint32_t v42 = *(uint32_t *)((v2 + 8) & 0xffffffff);
+    uint32_t v43 = v41 + (a9 * 11 + ((uint64_t)v3 * 0xb >> 32)) + (v21 < v14);
+    uint32_t v31 = v1 * 19 + v21;
+    uint32_t v44 = v43 + (a13 * 19 + ((uint64_t)v1 * 0x13 >> 32));
+    uint32_t v45 = v44 + (v31 < v21);
+    uint32_t v46 = v17 * 13 + v31;
+    uint32_t v37 = v46 + v42 * 17;
+    return v37 | ((v37 < v46) + ((v46 < v31) + (v45 + (*(uint32_t *)((v2 + 4) & 0xffffffff) * 13 + ((uint64_t)v17 * 0xd >> 32))) + (*(uint32_t *)((v2 + 12) & 0xffffffff) * 17 + ((uint64_t)v42 * 0x11 >> 32)))) << 32;
 }
 
 == 0x11378 abi_exhaust_seven
@@ -191,21 +191,21 @@ unsigned long long abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a
     uint32_t v3 = a8;
     uint32_t v5 = a2 + (a2 << 1);
     uint32_t v6 = a0 + v5;
-    uint32_t v9 = a1 + a3 * 3 + (v6 < v5) + ((uint64_t)a2 * 0x3 >> 32) + (a5 * 5 + ((uint64_t)a4 * 0x5 >> 32));
-    uint32_t v42 = a4 * 5 + v6;
-    uint32_t v15 = a6 * 7 + v42;
-    uint32_t v43 = (v42 < v6) + (a7 * 7 + ((uint64_t)a6 * 0x7 >> 32));
-    uint32_t v19 = *(uint32_t *)(v2);
-    uint32_t v44 = v43 + v9 + (v15 < v42);
-    uint32_t v23 = v3 * 11 + v15;
-    uint32_t v45 = *(uint32_t *)((v2 + 8) & 0xffffffff);
-    uint32_t v46 = v44 + (a9 * 11 + ((uint64_t)v3 * 0xb >> 32)) + (v23 < v15);
-    uint32_t v34 = v1 * 19 + v23;
-    uint32_t v47 = v46 + (a13 * 19 + ((uint64_t)v1 * 0x13 >> 32));
-    uint32_t v48 = v47 + (v34 < v23);
-    uint32_t v49 = v19 * 13 + v34;
-    uint32_t v40 = v49 + v45 * 17;
-    return v40 | ((v40 < v49) + ((v49 < v34) + (v48 + (*(uint32_t *)((v2 + 4) & 0xffffffff) * 13 + ((uint64_t)v19 * 0xd >> 32))) + (*(uint32_t *)((v2 + 12) & 0xffffffff) * 17 + ((uint64_t)v45 * 0x11 >> 32)))) << 32;
+    uint32_t v8 = a1 + a3 * 3 + (v6 < v5) + ((uint64_t)a2 * 0x3 >> 32) + (a5 * 5 + ((uint64_t)a4 * 0x5 >> 32));
+    uint32_t v39 = a4 * 5 + v6;
+    uint32_t v14 = a6 * 7 + v39;
+    uint32_t v40 = (v39 < v6) + (a7 * 7 + ((uint64_t)a6 * 0x7 >> 32));
+    uint32_t v17 = *(uint32_t *)(v2);
+    uint32_t v41 = v40 + v8 + (v14 < v39);
+    uint32_t v21 = v3 * 11 + v14;
+    uint32_t v42 = *(uint32_t *)((v2 + 8) & 0xffffffff);
+    uint32_t v43 = v41 + (a9 * 11 + ((uint64_t)v3 * 0xb >> 32)) + (v21 < v14);
+    uint32_t v31 = v1 * 19 + v21;
+    uint32_t v44 = v43 + (a13 * 19 + ((uint64_t)v1 * 0x13 >> 32));
+    uint32_t v45 = v44 + (v31 < v21);
+    uint32_t v46 = v17 * 13 + v31;
+    uint32_t v37 = v46 + v42 * 17;
+    return v37 | ((v37 < v46) + ((v46 < v31) + (v45 + (*(uint32_t *)((v2 + 4) & 0xffffffff) * 13 + ((uint64_t)v17 * 0xd >> 32))) + (*(uint32_t *)((v2 + 12) & 0xffffffff) * 17 + ((uint64_t)v42 * 0x11 >> 32)))) << 32;
 }
 
 == 0x115d4 abi_exhaust_seven_aligned

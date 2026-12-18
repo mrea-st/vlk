@@ -108,8 +108,8 @@ uint32_t sub_1800010f0(uint32_t a0) {
 == 0x180001110 -
 -- decompile
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
-uint32_t sub_180001110(int32_t a0) {
-    uint64_t v2 = a0 & 0xffffffff;
+uint32_t sub_180001110(uint32_t a0) {
+    uint64_t v2 = a0;
     return a0 - ((0xcccccccd * v2 >> 35) + (0xcccccccd * v2 >> 35)) * 5;
 }
 

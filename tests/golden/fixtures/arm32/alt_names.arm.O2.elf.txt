@@ -24,8 +24,7 @@ int alt_helper(int x) {
     if (v1 >= v2) {
         uint64_t v4 = (uint64_t)((uint32_t)x - 1) * ((uint32_t)x - 2);
         uint32_t v5 = v4;
-        uint8_t v6 = v4 >> 32;
-        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v6 & 0x1) != 0) << 31) * 3 - 1;
+        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v4 & 0x100000000) != 0) << 31) * 3 - 1;
     }
     return x;
 }

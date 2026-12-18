@@ -73,18 +73,18 @@ int32_t apply_pointer(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: factorial @ 0x100e4 */
 int32_t factorial(int32_t a0) {
-    int32_t v4;
+    int32_t v2;
 
     if (a0 < 2) {
         return 1;
     }
-    int32_t v5 = 1;
+    int32_t v3 = 1;
     do {
-        v5 = (uint32_t)a0 * v5;
-        v4 = (uint32_t)a0 < 3;
+        v3 = (uint32_t)a0 * v3;
+        v2 = (uint32_t)a0 < 3;
         a0 = (uint32_t)a0 - 1;
-    } while (v4 == 0);
-    return v5;
+    } while (v2 == 0);
+    return v3;
 }
 
 == 0x10110 is_odd

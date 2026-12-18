@@ -77,8 +77,7 @@ float lerp(float a, float b, float t) {
 -- decompile
 /* vlk pseudo-C: truncate_to_int @ 0x201f0 */
 int truncate_to_int(double x) {
-    int32_t v1 = ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
-    return v1;
+    return ((union { double value; uint64_t bits; }){ .value = x }).bits >> 32;
 }
 
 == 0x201f8 widen

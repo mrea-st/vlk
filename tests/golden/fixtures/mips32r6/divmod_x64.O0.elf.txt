@@ -62,31 +62,29 @@ long long l10(long long x) {
 -- decompile
 /* vlk pseudo-C: h3 @ 0x201f0 */
 unsigned long long h3(unsigned long long x) {
-    int32_t v11 = x >> 32;
-    uint32_t v1 = v11;
+    uint32_t v1 = x >> 32;
     uint32_t v2 = x;
     uint32_t v3 = v2 + v1;
-    uint32_t v12 = v3 + (v3 < v2);
-    uint32_t v5 = (uint64_t)v12 * 0xaaaaaaab >> 32;
-    uint32_t v6 = v12 - ((v5 & 0xfffffffe) + (v5 >> 1));
-    uint32_t v13 = v2 - v6;
-    return v13 * 0xaaaaaaab | (((uint64_t)v13 * 0xaaaaaaab >> 32) + v13 * 0xaaaaaaaa + (v1 - (v2 < v6)) * 0xaaaaaaab) << 32;
+    uint32_t v10 = v3 + (v3 < v2);
+    uint32_t v5 = (uint64_t)v10 * 0xaaaaaaab >> 32;
+    uint32_t v6 = v10 - ((v5 & 0xfffffffe) + (v5 >> 1));
+    uint32_t v11 = v2 - v6;
+    return v11 * 0xaaaaaaab | (((uint64_t)v11 * 0xaaaaaaab >> 32) + v11 * 0xaaaaaaaa + (v1 - (v2 < v6)) * 0xaaaaaaab) << 32;
 }
 
 == 0x20278 h10
 -- decompile
 /* vlk pseudo-C: h10 @ 0x20278 */
 unsigned long long h10(unsigned long long x) {
-    int32_t v14 = x >> 32;
-    uint32_t v1 = v14;
+    uint32_t v1 = x >> 32;
     uint32_t v4 = (x & 0xffffffff) >> 1 | v1 << 31;
     uint32_t v5 = v1 >> 1;
-    uint32_t v15 = v4 + v5;
-    uint32_t v16 = v15 + (v15 < v4);
-    uint32_t v8 = (uint64_t)v16 * 0xcccccccd >> 32;
-    uint32_t v9 = v16 - ((v8 & 0xfffffffc) + (v8 >> 2));
-    uint32_t v17 = v4 - v9;
-    return v17 * 0xcccccccd | (((uint64_t)v17 * 0xcccccccd >> 32) + v17 * 0xcccccccc + (v5 - (v4 < v9)) * 0xcccccccd) << 32;
+    uint32_t v13 = v4 + v5;
+    uint32_t v14 = v13 + (v13 < v4);
+    uint32_t v8 = (uint64_t)v14 * 0xcccccccd >> 32;
+    uint32_t v9 = v14 - ((v8 & 0xfffffffc) + (v8 >> 2));
+    uint32_t v15 = v4 - v9;
+    return v15 * 0xcccccccd | (((uint64_t)v15 * 0xcccccccd >> 32) + v15 * 0xcccccccc + (v5 - (v4 < v9)) * 0xcccccccd) << 32;
 }
 
 == 0x20310 u64
@@ -107,12 +105,11 @@ int sdiv16x(int x) {
 -- decompile
 /* vlk pseudo-C: ldiv16x @ 0x20388 */
 long long ldiv16x(long long x) {
-    int32_t v7 = (uint64_t)x >> 32;
     uint32_t v1 = x;
-    int32_t v2 = v7;
+    int32_t v2 = (uint64_t)x >> 32;
     uint32_t v3 = v1 + ((uint32_t)(v2 >> 31) >> 28);
-    uint32_t v8 = (uint32_t)v2 + (v3 < v1);
-    return v3 >> 4 | v8 << 28 | (uint64_t)((int32_t)v8 >> 4) << 32;
+    uint32_t v5 = (uint32_t)v2 + (v3 < v1);
+    return v3 >> 4 | v5 << 28 | (uint64_t)((int32_t)v5 >> 4) << 32;
 }
 
 == 0x203e0 umod3x
@@ -148,9 +145,8 @@ int pmod8s(int x) {
 -- decompile
 /* vlk pseudo-C: pmod16l @ 0x204ec */
 long long pmod16l(long long x) {
-    int32_t v8 = (uint64_t)x >> 32;
     uint32_t v1 = x;
-    uint32_t v2 = v8;
+    uint32_t v2 = (uint64_t)x >> 32;
     uint32_t v3 = v1 + ((uint32_t)((int32_t)v2 >> 31) >> 28);
     uint32_t v4 = v3 & 0xfffffff0;
     return v1 - v4 | (uint64_t)(v2 - (v2 + (v3 < v1)) - (v1 < v4)) << 32;
@@ -160,12 +156,11 @@ long long pmod16l(long long x) {
 -- decompile
 /* vlk pseudo-C: pdiv16l @ 0x2054c */
 long long pdiv16l(long long x) {
-    int32_t v7 = (uint64_t)x >> 32;
     uint32_t v1 = x;
-    int32_t v2 = v7;
+    int32_t v2 = (uint64_t)x >> 32;
     uint32_t v3 = v1 + ((uint32_t)(v2 >> 31) >> 28);
-    uint32_t v8 = (uint32_t)v2 + (v3 < v1);
-    return v3 >> 4 | v8 << 28 | (uint64_t)((int32_t)v8 >> 4) << 32;
+    uint32_t v5 = (uint32_t)v2 + (v3 < v1);
+    return v3 >> 4 | v5 << 28 | (uint64_t)((int32_t)v5 >> 4) << 32;
 }
 
 == 0x205a4 lmod10x
@@ -189,14 +184,13 @@ long long lmod10x(long long x) {
 -- decompile
 /* vlk pseudo-C: umod10x @ 0x205f4 */
 unsigned long long umod10x(unsigned long long x) {
-    int32_t v10 = x >> 32;
     uint32_t v1 = x;
-    uint32_t v2 = v10;
+    uint32_t v2 = x >> 32;
     uint32_t v4 = v1 >> 1 | v2 << 31;
-    uint32_t v11 = v4 + (v2 >> 1);
-    uint32_t v12 = v11 + (v11 < v4);
-    uint32_t v9 = (uint64_t)v12 * 0xcccccccd >> 32;
-    return v1 & 0x1 | (v12 - ((v9 & 0x7ffffffc) + (v9 >> 2))) << 1 & 0xfffffffe;
+    uint32_t v10 = v4 + (v2 >> 1);
+    uint32_t v11 = v10 + (v10 < v4);
+    uint32_t v9 = (uint64_t)v11 * 0xcccccccd >> 32;
+    return v1 & 0x1 | (v11 - ((v9 & 0x7ffffffc) + (v9 >> 2))) << 1 & 0xfffffffe;
 }
 
 == 0x20670 pdiv64
@@ -210,12 +204,11 @@ int pdiv64(int x) {
 -- decompile
 /* vlk pseudo-C: qdiv64 @ 0x206ac */
 long long qdiv64(long long x) {
-    int32_t v7 = (uint64_t)x >> 32;
     uint32_t v1 = x;
-    int32_t v2 = v7;
+    int32_t v2 = (uint64_t)x >> 32;
     uint32_t v3 = v1 + ((uint32_t)(v2 >> 31) >> 26);
-    uint32_t v8 = (uint32_t)v2 + (v3 < v1);
-    return v3 >> 6 | v8 << 26 | (uint64_t)((int32_t)v8 >> 6) << 32;
+    uint32_t v5 = (uint32_t)v2 + (v3 < v1);
+    return v3 >> 6 | v5 << 26 | (uint64_t)((int32_t)v5 >> 6) << 32;
 }
 
 == 0x20704 pdiv10

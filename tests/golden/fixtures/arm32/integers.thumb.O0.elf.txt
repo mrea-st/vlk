@@ -40,8 +40,7 @@ long long mixed_sign(int a, unsigned int b) {
 _Bool in_range(int x, int lo, int hi) {
     uint8_t v1 = 0;
     if (x >= lo) {
-        uint8_t v3 = x <= hi;
-        return v3;
+        return x <= hi;
     }
     return v1;
 }

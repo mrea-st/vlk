@@ -191,7 +191,7 @@ int short_circuit(int *p, int n) {
 int skip_negatives(int *p, int n) {
     uintptr_t t1;
     uintptr_t v6;
-    uintptr_t v11;
+    uintptr_t v10;
 
     if (n >= 1) {
         uint32_t v1 = 0;
@@ -211,20 +211,19 @@ int skip_negatives(int *p, int n) {
                 if (v7 == 0) break;
             }
             uint64_t v9 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v2 = v9 >> 32;
-            v2 = v9 + v2;
+            v2 = v9 + (v9 >> 32);
             if (n == v1) {
                 return v2;
             }
         }
-        v11 = (uint32_t)(uintptr_t)p + (v1 << 2);
-        uint32_t v12 = n - v1;
+        v10 = (uint32_t)(uintptr_t)p + (v1 << 2);
+        uint32_t v11 = n - v1;
         while (true) {
-            int32_t v14 = *(uint32_t *)(v11);
-            v11 = (v11 + 4) & 0xffffffff;
-            --v12;
-            v2 = (v14 & (v14 >> 31 ^ 0xffffffff)) + v2;
-            if (v12 == 0) break;
+            int32_t v13 = *(uint32_t *)(v10);
+            v10 = (v10 + 4) & 0xffffffff;
+            --v11;
+            v2 = (v13 & (v13 >> 31 ^ 0xffffffff)) + v2;
+            if (v11 == 0) break;
         }
         return v2;
     }

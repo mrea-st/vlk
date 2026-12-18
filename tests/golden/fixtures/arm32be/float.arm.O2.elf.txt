@@ -63,8 +63,5 @@ double widen(float x) {
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x20160 */
 int compare_doubles(double a, double b) {
-    double t93 = a;
-    double t94 = b;
-    int32_t v1 = t94 < t93;
-    return (t93 < t94 ? 0xffffffff : v1);
+    return (a < b ? 0xffffffff : b < a);
 }
