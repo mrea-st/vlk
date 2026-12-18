@@ -363,10 +363,12 @@ fn address_difference(low: &Expr, high: &Expr) -> Option<i64> {
 pub(crate) type ScratchReads<B> = BTreeMap<(B, usize), BTreeSet<u16>>;
 
 /// A value read unnamed must stay in its register, except vector data a call of unknown
-/// float arguments could only take as a scalar, and a value in a register a call reads
-/// besides its arguments (`AArch64`'s indirect result, `SysV`'s vector count).
+/// float arguments could only take as a scalar, and a value the function computes with in
+/// a register a call reads besides its arguments (`AArch64`'s indirect result, `SysV`'s
+/// vector count). What a call returns there may be what the next call reads.
 fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, ScratchReads<usize>) {
     let vectors = vector_values(ssa);
+    let assigned = assigned_values(ssa);
     let mut implicit: FxHashSet<u16> = FxHashSet::default();
     let mut scratch: ScratchReads<usize> = BTreeMap::new();
     for (&(block, position), reads) in &ssa.implicit_reads {
@@ -381,7 +383,9 @@ fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, Scratch
         for (register, value) in reads {
             if preserved.iter().any(|(_, source)| source == register)
                 || (!(floats.contains(register) && vectors.contains(value))
-                    && !(extra.contains(register) && needed.contains(value)))
+                    && !(extra.contains(register)
+                        && needed.contains(value)
+                        && assigned.contains(value)))
             {
                 implicit.insert(*value);
             } else {
@@ -393,6 +397,32 @@ fn unnamed_reads(ssa: &Ssa, needed: &FxHashSet<u16>) -> (FxHashSet<u16>, Scratch
         }
     }
     (implicit, scratch)
+}
+
+/// The values assignments compute, directly or through φs of them alone.
+fn assigned_values(ssa: &Ssa) -> FxHashSet<u16> {
+    let mut assigned: FxHashSet<u16> = ssa
+        .ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            Stmt::Assign { dest, .. } => Some(dest.index),
+            _ => None,
+        })
+        .chain(ssa.phis.iter().flatten().map(|phi| phi.value))
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for phi in ssa.phis.iter().flatten() {
+            if assigned.contains(&phi.value) && phi.args.iter().any(|arg| !assigned.contains(arg)) {
+                assigned.remove(&phi.value);
+                changed = true;
+            }
+        }
+    }
+    assigned
 }
 
 #[cfg(test)]

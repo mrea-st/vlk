@@ -1748,3 +1748,64 @@ fn a_function_with_more_definitions_than_values_is_left_out() {
         assert_eq!(build(&ir).is_some(), count < limit, "{count}");
     }
 }
+
+#[test]
+fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
+    // rax = f(); if (rax < 0) { call [0x4000] }: the second call may be variadic and
+    // take its vector count in al, which then holds what f returned.
+    let call = |through: Option<Expr>, outputs: Vec<vlk_ir::ir::CallOutput>| Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: through.is_none().then_some(0x2000),
+        through,
+        convention: vlk_types::types::Convention::SysV,
+        args: None,
+        floats_named: false,
+        outputs,
+        clobbers: None,
+        via: None,
+        pushed_args: 0,
+        stack_depth: 0,
+        argument_bytes: None,
+        at: None,
+    };
+    let returned = vlk_ir::ir::CallOutput {
+        register: 0,
+        dest: RegRef {
+            index: 0,
+            width: 64,
+        },
+    };
+    let ir = with_blocks(
+        FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                call(None, vec![returned]),
+                Stmt::Brif {
+                    at: None,
+                    cond: vlk_ir::ir::Cond::Ge,
+                    lhs: Expr::reg(0, 64),
+                    rhs: Expr::Const(0),
+                    target: 0x30,
+                },
+            ],
+        ),
+        vec![
+            (
+                0x20,
+                vec![
+                    call(
+                        Some(Expr::Load {
+                            addr: Box::new(Expr::Const(0x4000)),
+                            width: 8,
+                            signed: false,
+                        }),
+                        Vec::new(),
+                    ),
+                    ret(Expr::Const(0)),
+                ],
+            ),
+            (0x30, vec![ret(Expr::Const(0))]),
+        ],
+    );
+    assert!(super::split::scratch_call_reads(&ir).is_empty());
+}
