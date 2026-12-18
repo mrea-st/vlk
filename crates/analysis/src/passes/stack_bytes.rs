@@ -19,13 +19,14 @@ struct Frame {
 }
 
 /// The incoming stack arguments' area as one byte array: the variable set to
-/// its start as the function's first statement, its size, the stack
-/// parameters in it and the accesses through it.
+/// its start as the function's first statement, its size, the offset of
+/// each stack parameter in it by the parameter's position, and the
+/// accesses through it.
 #[derive(Clone)]
 pub struct Incoming {
     pub register: u16,
     pub size: usize,
-    pub parameters: Vec<(usize, String)>,
+    pub parameters: Vec<(usize, usize)>,
     pub accesses: BTreeSet<(usize, u8)>,
 }
 
@@ -47,7 +48,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Incoming> {
 }
 
 struct IncomingParameters {
-    parameters: Vec<(usize, String)>,
+    parameters: Vec<(usize, usize)>,
     initialized: InitializedBytes,
     size: usize,
 }
@@ -79,7 +80,7 @@ fn incoming_parameters(ir: &FunctionIr, start: i64) -> Option<IncomingParameters
             return None;
         }
         initialized[offset..end].fill(true);
-        parameters.push((offset, param.name.clone()));
+        parameters.push((offset, param.position));
         size = size.max(end);
     }
     Some(IncomingParameters {
@@ -261,7 +262,7 @@ fn prepare_inner(ir: &mut FunctionIr) -> Option<Option<Incoming>> {
         .map(|param| {
             (
                 usize::try_from(param.offset - start).expect("validated incoming offset"),
-                param.name.clone(),
+                param.position,
             )
         })
         .collect();

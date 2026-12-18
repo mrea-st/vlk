@@ -1,4 +1,5 @@
 pub mod abi_objects;
+pub mod abi_plan;
 pub mod call_targets;
 pub mod coalesce;
 pub mod copies;
@@ -14,6 +15,7 @@ pub mod layout;
 mod mba;
 pub mod memory;
 pub mod parameters;
+pub mod printing;
 pub mod read_once;
 pub mod signature;
 pub mod simplify;

@@ -3,17 +3,16 @@
 //! own: a scalar keeps that parameter and each register word of an
 //! aggregate is captured from the logical parameter.
 
-use vlk_analysis::lift::pairs32::PARAMETER_BASE;
+use crate::lift::pairs32::PARAMETER_BASE;
 use vlk_ir::ir::FunctionIr;
-use vlk_types::types::{AbiLocation, CType, Param, Passing, ValueAbi};
+use vlk_types::types::{AbiLocation, Param, Passing, ValueAbi};
 
-use super::{Capture, Storage, abi_objects};
+use super::{Capture, Fixed, Storage, abi_objects};
 
 pub(super) fn storage(
     ir: &FunctionIr,
-    params: &mut [(String, CType)],
     arguments: &[ValueAbi],
-) -> Option<(Storage, Vec<Param>, Vec<usize>)> {
+) -> Option<(Storage, Vec<Param>, Vec<Fixed>)> {
     let mut storage = Storage::default();
     let mut kept = Vec::new();
     let mut fixed = Vec::new();
@@ -28,31 +27,32 @@ pub(super) fn storage(
                         .params
                         .iter()
                         .find(|param| param.index == index)
-                        .map(|param| (param.name.clone(), Some(param.clone()))),
+                        .map(|param| Some(param.clone())),
                     AbiLocation::Stack(_) => ir
                         .stack_params
                         .iter()
                         .find(|param| param.position == position)
-                        .map(|param| (param.name.clone(), None)),
+                        .map(|_| None),
                 },
                 [first, _] => match first.location {
                     AbiLocation::Register(index) => ir
                         .params
                         .iter()
                         .find(|param| param.index == PARAMETER_BASE + index)
-                        .map(|param| (param.name.clone(), Some(param.clone()))),
+                        .map(|param| Some(param.clone())),
                     AbiLocation::Stack(_) => return None,
                 },
                 _ => return None,
             };
-            if let Some((name, param)) = found {
-                params[position].0 = name;
-                fixed.push(position);
+            if let Some(param) = found {
+                fixed.push(Fixed {
+                    position,
+                    register: param.as_ref().map(|param| param.index),
+                });
                 kept.extend(param);
             }
             continue;
         }
-        let object = params[position].0.clone();
         let mut tail: Option<(u64, i64)> = None;
         for piece in pieces {
             match piece.location {
@@ -63,14 +63,12 @@ pub(super) fn storage(
                     };
                     storage.captures.push(Capture {
                         register,
-                        name: param.name.clone(),
-                        object: object.clone(),
                         piece: piece.clone(),
                         ty: param.ty.clone(),
                         parameter: position,
                         field: None,
                         parts: Vec::new(),
-                        direct: None,
+                        direct: false,
                     });
                 }
                 AbiLocation::Stack(offset) => {
@@ -85,7 +83,6 @@ pub(super) fn storage(
         }
         if let Some((start, base)) = tail {
             storage.objects.push(abi_objects::Object {
-                name: object,
                 offset: start,
                 size: value.size.checked_sub(start)?,
                 defined_bits: value
@@ -102,16 +99,6 @@ pub(super) fn storage(
             });
             storage.pointer_parameters.push(Some(position));
         }
-    }
-    // A word shares no name with a parameter, nor two parameters one name.
-    let mut names = std::collections::BTreeSet::new();
-    if !params
-        .iter()
-        .map(|(name, _)| name)
-        .chain(storage.captures.iter().map(|capture| &capture.name))
-        .all(|name| names.insert(name))
-    {
-        return None;
     }
     Some((storage, kept, fixed))
 }

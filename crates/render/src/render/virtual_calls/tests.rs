@@ -11,7 +11,10 @@ fn virtual_target_substitution_smt() {
         let (program, before) =
             crate::render::tests::fixture_function(&format!("cpp_virtual_{arch}.elf"), "any_area");
         let mut after = before.clone();
-        prepare(&mut after, &super::super::callee_names(&program));
+        let symbols = super::super::callee_names(&program);
+        vlk_analysis::passes::call_targets::inline_target_loads(&mut after, |ir, call| {
+            keeps_target(ir, call, &symbols)
+        });
         assert_eq!(
             after.blocks[0].stmts.len() + 1,
             before.blocks[0].stmts.len()

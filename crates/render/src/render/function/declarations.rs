@@ -142,7 +142,7 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
         }
     }
     if let Some(incoming) = incoming {
-        for declaration in incoming.declarations() {
+        for declaration in incoming.declarations(&ctx.interface.stack_params) {
             indent(1, out);
             out.push_str(&declaration);
             out.push('\n');

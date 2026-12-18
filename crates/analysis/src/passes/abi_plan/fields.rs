@@ -31,7 +31,7 @@ pub(super) fn captures(ir: &FunctionIr, plan: &mut Plan) {
         result.parts = result
             .pieces
             .iter()
-            .map(|(piece, _)| integer_members(ir, &result.ty.to_string(), piece))
+            .map(|piece| integer_members(ir, &result.ty.to_string(), piece))
             .collect();
     }
 }
@@ -60,7 +60,7 @@ fn integer_members(
         .filter(|definition| definition.name == ty)
         .count()
         != 1
-        || !vlk_analysis::analysis::layouts::usable(ir, definition, structure)
+        || !crate::analysis::layouts::usable(ir, definition, structure)
     {
         return Vec::new();
     }
@@ -186,7 +186,7 @@ fn projectable<'ir>(
         .captures
         .iter()
         .map(|capture| &capture.piece)
-        .chain(result.pieces.iter().map(|(piece, _)| piece))
+        .chain(&result.pieces)
         .any(|piece| {
             piece.object_offset != 0
                 || piece.bytes != 8
@@ -200,11 +200,7 @@ fn projectable<'ir>(
 
 /// Reads each 32-bit field of the arguments as a variable of its own
 /// where the body only joins such fields into the result's.
-pub(super) fn project(
-    ir: &mut FunctionIr,
-    plan: &mut Plan,
-    mut reserved: super::super::names::Names<'_>,
-) {
+pub(super) fn project(ir: &mut FunctionIr, plan: &mut Plan) {
     let Some(members) = projectable(ir, plan) else {
         return;
     };
@@ -214,27 +210,20 @@ pub(super) fn project(
         .iter()
         .map(|capture| capture.register)
         .collect();
-    let Some(words) = vlk_analysis::passes::word_pairs::project(ir, &registers) else {
+    let Some(words) = crate::passes::word_pairs::project(ir, &registers) else {
         return;
     };
-    reserved.extend(plan.reserved_names());
     let mut captures = Vec::new();
     for (capture, pair) in plan.captures.iter().zip(&words) {
         for (field, register) in fields.iter().zip(pair) {
-            let base = format!("{}_{}", capture.object, field);
-            if vlk_types::types::reserved_identifier(&base) {
-                reserved.insert(base.clone());
-            }
             captures.push(Capture {
                 register: *register,
-                name: super::vacant_name(&base, &mut reserved),
-                object: capture.object.clone(),
                 piece: capture.piece.clone(),
                 ty: vlk_types::types::CType::U32,
                 parameter: capture.parameter,
                 field: Some(field.clone()),
                 parts: Vec::new(),
-                direct: None,
+                direct: false,
             });
         }
     }

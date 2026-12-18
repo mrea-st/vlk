@@ -160,7 +160,6 @@ enum Variables {
 /// merged or split, for the folded function and for the copy-folding
 /// candidate if there is one.
 struct PreparedFunction {
-    variadic: Option<super::variadic::Plan>,
     baseline: Prepared,
     candidate: Option<Prepared>,
 }
@@ -170,25 +169,31 @@ fn prepare_function(
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
 ) -> PreparedFunction {
-    let original = ir;
-    let mut folded = ir.clone();
-    vlk_analysis::passes::copies::drop_self_copies(&mut folded);
-    super::virtual_calls::prepare(&mut folded, symbols);
-    vlk_analysis::passes::call_targets::inline_com_tables(&mut folded, symbols.target_format);
-    if let Some(facts) = super::variadic::facts(&folded, symbols) {
-        vlk_analysis::passes::va_list::recover(&mut folded, &facts);
-    }
-    let variadic = super::variadic::plan(&folded, symbols);
-    vlk_analysis::analysis::variadic::drop_register_saves(&mut folded);
-    vlk_analysis::passes::parameters::fold_saved_parameters(&mut folded);
-    let candidate = vlk_analysis::passes::parameters::mutable_copy_candidate(&folded)
-        .or_else(|| vlk_analysis::passes::parameters::integer_copy_candidate(&folded))
-        .or_else(|| vlk_analysis::passes::copies::integer_expression_candidate(&folded))
-        .or_else(|| vlk_analysis::passes::read_once::frame_load_candidate(&folded));
+    let keeps_target = |ir: &FunctionIr, call: &vlk_ir::ir::Stmt| {
+        super::virtual_calls::keeps_target(ir, call, symbols)
+    };
+    let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
+    let inputs = vlk_analysis::passes::printing::Inputs {
+        format: symbols.target_format,
+        name: symbols
+            .original_or_printed_function_name(ir.addr)
+            .map(String::as_str),
+        keeps_target: &keeps_target,
+        va_list: super::variadic::facts(ir, symbols),
+        prototypes: &prototypes,
+        variable_types: symbols
+            .variable_types
+            .iter()
+            .filter(|((addr, _), _)| *addr == ir.addr)
+            .map(|((_, index), ty)| (*index, ty.clone()))
+            .collect(),
+    };
+    let prepared = vlk_analysis::passes::printing::prepare(ir, &inputs);
     PreparedFunction {
-        baseline: prepare(original, folded, references, symbols),
-        candidate: candidate.map(|candidate| prepare(original, candidate, references, symbols)),
-        variadic,
+        baseline: prepare(ir, prepared.baseline, references, symbols),
+        candidate: prepared
+            .candidate
+            .map(|candidate| prepare(ir, candidate, references, symbols)),
     }
 }
 
@@ -200,14 +205,13 @@ impl PreparedFunction {
         data_ranges: &[(u64, u64)],
         variables: Variables,
     ) -> Rendered {
-        let variadic = self.variadic.as_ref();
         let baseline = self
             .baseline
-            .render(references, symbols, data_ranges, variadic, variables);
+            .render(references, symbols, data_ranges, variables);
         let Some(candidate) = &self.candidate else {
             return baseline;
         };
-        let candidate = candidate.render(references, symbols, data_ranges, variadic, variables);
+        let candidate = candidate.render(references, symbols, data_ranges, variables);
         if super::cost::casts(&candidate.code) <= super::cost::casts(&baseline.code)
             && candidate.code.lines().count() <= baseline.code.lines().count()
             && candidate.code.matches("goto ").count() <= baseline.code.matches("goto ").count()
@@ -231,60 +235,34 @@ struct Prepared {
     logical: Option<abi::Plan>,
     incoming: Option<stack_bytes::Plan>,
     float_entries: rustc_hash::FxHashSet<u16>,
+    variadic: Option<super::variadic::Plan>,
     classification: Option<(FunctionIr, Vec<Node>)>,
 }
 
 fn prepare(
     original: &FunctionIr,
-    mut folded: FunctionIr,
+    variant: vlk_analysis::passes::printing::Variant,
     references: &[Reference],
     symbols: &FunctionSymbols<'_>,
 ) -> Prepared {
-    // A saved parameter returned reads as the parameter now.
-    vlk_analysis::analysis::typing::apply_pointer_return(&mut folded);
+    let vlk_analysis::passes::printing::Variant {
+        ir: mut folded,
+        float_entries,
+        plan,
+        incoming,
+        objects,
+    } = variant;
     naming::roles::name_parameters(&mut folded, symbols);
     for param in &mut folded.params {
         if let Some(name) = symbols.variable_names.get(&(folded.addr, param.index)) {
             param.name = name.clone();
         }
     }
-    let name = symbols.original_or_printed_function_name(folded.addr);
-    vlk_analysis::passes::signature::standard_main(
-        &mut folded,
-        name.map(String::as_str),
-        symbols.target_format == Some(vlk_base::target::Format::MachO),
-    );
     stack_bytes::protect_parameter_names(&mut folded);
-    let float_entries = vlk_analysis::passes::signature::physical_float_parameters(&mut folded);
-    let logical = abi::prepare(&mut folded, symbols);
+    let variadic = super::variadic::plan(&folded, symbols);
+    let logical = plan.map(|plan| abi::Plan::named(plan, &folded, symbols));
     let interface = Interface::new(&folded, logical.as_ref());
-    let prototypes = variables::prototypes(&folded, symbols);
-    vlk_analysis::passes::signature::call_pointer_types(&mut folded, &prototypes);
-    let incoming = if logical.is_none() {
-        stack_bytes::prepare(&mut folded)
-    } else {
-        None
-    };
-    let objects = vlk_analysis::passes::frame_registers::rebase(&mut folded);
-    if !folded.debug_locals.is_empty()
-        && vlk_analysis::passes::copies::fold_stack_locals(&mut folded)
-    {
-        vlk_analysis::passes::read_once::fold_values_read_once(&mut folded);
-    }
-    let mut types = vlk_analysis::analysis::variables::variable_types(
-        &folded,
-        &narrow_registers(&folded),
-        interface.ret_type.precision(),
-        vlk_analysis::analysis::variables::MixedAccess::Untyped,
-    );
-    types.extend(
-        symbols
-            .variable_types
-            .iter()
-            .filter(|((addr, _), _)| *addr == folded.addr)
-            .map(|((_, index), ty)| (*index, ty.clone())),
-    );
-    vlk_analysis::analysis::variables::pointer_fields(&mut folded, &types);
+    let incoming = incoming.map(stack_bytes::Plan::new);
     let (mut nodes, structured) = super::structure::best_structure(&folded);
     let structured = match structured {
         std::borrow::Cow::Borrowed(_) => None,
@@ -330,6 +308,7 @@ fn prepare(
         logical,
         incoming,
         float_entries,
+        variadic,
         classification,
         structured,
         folded,
@@ -342,9 +321,9 @@ impl Prepared {
         references: &[Reference],
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
-        variadic: Option<&super::variadic::Plan>,
         variables: Variables,
     ) -> Rendered {
+        let variadic = self.variadic.as_ref();
         let structured_ir = self.structured.as_ref().unwrap_or(&self.folded);
         let mut nodes = self.nodes.clone();
         let mut logical = self.logical.clone();

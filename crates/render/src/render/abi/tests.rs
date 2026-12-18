@@ -1,7 +1,15 @@
 use super::*;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Expr, Operation};
-use vlk_types::types::{AbiProfile, DeclaredSignature, Definition, RegisterClass, SignatureAbi};
+use vlk_types::types::{
+    AbiLocation, AbiProfile, DeclaredSignature, Definition, Passing, RegisterClass, SignatureAbi,
+    ValueAbi,
+};
+
+fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
+    let plan = abi_plan::prepare(ir)?;
+    Some(Plan::named(plan, ir, symbols))
+}
 
 fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
     ValueAbi {
@@ -317,64 +325,6 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
     }
 }
 
-#[test]
-fn wide_scalar_types_require_a_known_spelling_and_matching_layout() {
-    let value = wide_result();
-    for name in [
-        "uint128_t",
-        "u128",
-        "i128",
-        "unknown",
-        "long double",
-        "__float128",
-    ] {
-        assert!(logical_type(&CType::Named(name.to_owned()), &value, true).is_none());
-        let mut ir = function(
-            8,
-            Expr::Apply {
-                op: Operation::Results,
-                args: vec![Expr::Const(1), Expr::Const(2)],
-            },
-        );
-        let signature = ir.declared_signature.as_mut().unwrap();
-        signature.ret = CType::Named(name.to_owned());
-        signature.abi.as_mut().unwrap().result = Some(value.clone());
-        assert!(prepare(&mut ir, &Symbols::default()).is_none());
-        assert_eq!(ir.params[0].name, "a0");
-        assert_eq!(ir.ret_type, CType::U64);
-    }
-    for name in ["__int128", "signed __int128", "__int128 signed"] {
-        assert_eq!(
-            logical_type(&CType::Named(name.to_owned()), &value, true),
-            Some(CType::Named("__int128".to_owned()))
-        );
-    }
-    let ty = CType::Named("unsigned __int128".to_owned());
-    let mut malformed = value.clone();
-    malformed.size = 8;
-    assert!(logical_type(&ty, &malformed, true).is_none());
-    malformed = value.clone();
-    malformed.alignment = 8;
-    assert!(logical_type(&ty, &malformed, true).is_none());
-    malformed = value.clone();
-    malformed.defined_bits = vec![(0, 64)];
-    assert!(logical_type(&ty, &malformed, true).is_none());
-    malformed = value.clone();
-    if let Passing::Direct(pieces) = &mut malformed.passing {
-        pieces[1].class = Some(RegisterClass::Simd);
-    }
-    assert!(logical_type(&ty, &malformed, true).is_none());
-    let mut stack = value;
-    stack.passing = Passing::Direct(vec![AbiPiece {
-        location: AbiLocation::Stack(8),
-        object_offset: 0,
-        bytes: 16,
-        class: None,
-    }]);
-    assert_eq!(logical_type(&ty, &stack, false), Some(ty.clone()));
-    assert!(logical_type(&ty, &stack, true).is_none());
-}
-
 /// `struct half { short lo; short hi; }` passed in r0 on 32-bit ARM, whose
 /// body returns the upper half of r0.
 fn halves(big_endian: bool) -> FunctionIr {
@@ -448,8 +398,11 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
             "{declarations:?}"
         );
     }
-    // A word named as a parameter would hide it.
+    // A word named as a parameter would hide it, so the parameter is renamed.
     let mut ir = halves(false);
     ir.params[0].name = "h".to_owned();
-    assert!(prepare(&mut ir, &Symbols::default()).is_none());
+    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
+    plan.resolve_names(FxHashSet::default(), Vec::new());
+    assert_eq!(plan.captures[0].name, "h");
+    assert_eq!(plan.params[0].0, "h_2");
 }

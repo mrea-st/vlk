@@ -111,20 +111,18 @@ fn method(call: &Stmt, symbols: &Symbols, ir: &FunctionIr) -> Option<Method> {
     })
 }
 
-/// Leaves the target of a call named by an API hash comment as it was found, and of
-/// a call printed as a method view, which needs the arguments.
-pub(super) fn prepare(ir: &mut FunctionIr, symbols: &Symbols) {
-    vlk_analysis::passes::call_targets::inline_target_loads(ir, |ir, call| {
-        let Stmt::Call { through, args, .. } = call else {
-            return false;
-        };
-        (args.is_none() && method(call, symbols, ir).is_some())
-            || through.as_ref().is_some_and(|through| {
-                symbols
-                    .api_hash_comments
-                    .contains_key(&(ir.addr, through.clone()))
-            })
-    });
+/// Whether a call keeps the load of its target: one named by an API hash
+/// comment, or printed as a method view, which needs the arguments.
+pub(super) fn keeps_target(ir: &FunctionIr, call: &Stmt, symbols: &Symbols) -> bool {
+    let Stmt::Call { through, args, .. } = call else {
+        return false;
+    };
+    (args.is_none() && method(call, symbols, ir).is_some())
+        || through.as_ref().is_some_and(|through| {
+            symbols
+                .api_hash_comments
+                .contains_key(&(ir.addr, through.clone()))
+        })
 }
 
 #[derive(Default)]

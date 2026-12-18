@@ -1,5 +1,6 @@
 use vlk_analysis::passes::stack_bytes::Incoming;
 use vlk_ir::ir::FunctionIr;
+use vlk_types::types::StackParam;
 
 /// The incoming stack arguments' area, printed as a byte array the
 /// parameters are copied into.
@@ -18,12 +19,17 @@ impl Plan {
         vlk_analysis::passes::stack_origins::address(self.register(), offset as i64)
     }
 
-    pub fn declarations(&self) -> Vec<String> {
+    pub fn declarations(&self, params: &[StackParam]) -> Vec<String> {
         let mut lines = vec![format!(
             "unsigned char {}[0x{:x}];",
             self.name, self.incoming.size
         )];
-        lines.extend(self.incoming.parameters.iter().map(|(offset, name)| {
+        lines.extend(self.incoming.parameters.iter().map(|&(offset, position)| {
+            let name = &params
+                .iter()
+                .find(|param| param.position == position)
+                .expect("a stack parameter in the incoming bytes")
+                .name;
             format!(
                 "__builtin_memcpy({} + 0x{offset:x}, &(uint64_t){{(uint64_t){name}}}, 8);",
                 self.name
@@ -33,11 +39,13 @@ impl Plan {
     }
 }
 
-pub(super) fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
-    vlk_analysis::passes::stack_bytes::prepare(ir).map(|incoming| Plan {
-        incoming,
-        name: String::new(),
-    })
+impl Plan {
+    pub fn new(incoming: Incoming) -> Self {
+        Self {
+            incoming,
+            name: String::new(),
+        }
+    }
 }
 
 pub(super) fn protect_parameter_names(ir: &mut FunctionIr) {
