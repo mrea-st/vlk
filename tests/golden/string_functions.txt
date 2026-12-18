@@ -248,7 +248,7 @@ aarch64.gcc.O3 string_copy: []; 15 lines
 aarch64.gcc.O3 short_compare: [{"function":"memcmp","bytes":3}]; 10 lines
 aarch64.gcc.O3 short_string_compare: [{"function":"strncmp","bytes":3}]; 10 lines
 aarch64.gcc.O3 word_length: []; 24 lines
-aarch64.gcc.O3 vector_compare: []; 254 lines
+aarch64.gcc.O3 vector_compare: []; 253 lines
 aarch64.gcc.O3 vector_length: []; 84 lines
 aarch64.gcc.O3 length_plus_one: []; 17 lines
 aarch64.gcc.O3 bounded_off_by_one: []; 21 lines
@@ -265,7 +265,7 @@ aarch64.gcc.O3.debug string_copy: []; 15 lines
 aarch64.gcc.O3.debug short_compare: [{"function":"memcmp","bytes":3}]; 8 lines
 aarch64.gcc.O3.debug short_string_compare: [{"function":"strncmp","bytes":3}]; 8 lines
 aarch64.gcc.O3.debug word_length: []; 24 lines
-aarch64.gcc.O3.debug vector_compare: []; 253 lines
+aarch64.gcc.O3.debug vector_compare: []; 252 lines
 aarch64.gcc.O3.debug vector_length: []; 84 lines
 aarch64.gcc.O3.debug length_plus_one: []; 17 lines
 aarch64.gcc.O3.debug bounded_off_by_one: []; 21 lines
