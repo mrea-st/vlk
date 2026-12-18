@@ -773,7 +773,9 @@ impl Product {
                     break;
                 }
                 let bounded = strategy == Strategy::Bounded;
-                if bounded && streak >= GIVE_UP {
+                // A group the other strategies leave undecided is split rather than given the
+                // bounded strategy's large limit, which one hard member uses up for all.
+                if bounded && (streak >= GIVE_UP || split) {
                     continue;
                 }
                 reply = solver.values(query, rlimit, strategy, names);

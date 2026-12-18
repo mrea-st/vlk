@@ -2282,6 +2282,52 @@ fn the_work_counted_for_a_check_is_the_same_each_time() {
 }
 
 #[test]
+fn a_group_of_invariant_candidates_left_undecided_is_split_rather_than_bounded() {
+    if !crate::smt::z3_available("invariant groups") {
+        return;
+    }
+    // r5 and r6 are sums the two sides write in the other order, which the loop
+    // keeps; nothing reads them, and the function returns r0, which both sides
+    // leave as it entered. A limit of ten units, and of one for the first
+    // attempt at a tenth of it, leaves every query of the word-level and integer
+    // strategies undecided, as a hard member leaves a group.
+    let function = |swapped: bool| {
+        let sum = |a: u16, b: u16| {
+            let (a, b) = if swapped { (b, a) } else { (a, b) };
+            raw_bin(BinOp::Add, r(a), r(b))
+        };
+        vec![
+            block(0, vec![assign(5, sum(2, 3)), assign(6, sum(7, 8)), br(1)]),
+            block(
+                1,
+                vec![
+                    assign(1, plus(1, -1)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: r(1),
+                        rhs: Expr::Const(0),
+                        target: 1,
+                    },
+                ],
+            ),
+            block(2, vec![ret(r(0))]),
+        ]
+    };
+    let (verdict, stats) = check_measured(
+        &application(function(false), function(true)),
+        10,
+        1_000_000_000,
+        None,
+        None,
+    );
+    assert_eq!(verdict, Verdict::Proved);
+    // The candidates are dropped one at a time: the bounded strategy's large
+    // limit is for a single equation.
+    assert_eq!(stats.queries[1], 0);
+}
+
+#[test]
 fn a_solver_past_its_deadline_stops_a_running_query_and_asks_no_more() {
     if !crate::smt::z3_available("solver deadline") {
         return;
