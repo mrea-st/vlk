@@ -31,7 +31,7 @@ int array_sum(int *a, int n) {
         uint32_t v3 = *a;
         ++a;
         v2 = v3 + v2;
-    } while ((uintptr_t)a != v1);
+    } while ((uint32_t)(uintptr_t)a != v1);
     return v2;
 }
 

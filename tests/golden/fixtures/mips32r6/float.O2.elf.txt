@@ -31,7 +31,7 @@ double average(double *values, int n) {
         double v4 = *values;
         ++values;
         v3 = v3 + v4;
-    } while ((uintptr_t)values != v1);
+    } while ((uint32_t)(uintptr_t)values != v1);
     return v3 / n;
 }
 

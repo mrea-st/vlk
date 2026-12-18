@@ -25,7 +25,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
             *dst = *src;
             ++dst;
             ++src;
-        } while ((uintptr_t)dst != v1);
+        } while ((uint32_t)(uintptr_t)dst != v1);
     }
 }
 

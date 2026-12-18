@@ -174,7 +174,7 @@ impl Printed {
             Printed::new(
                 format!("(uintptr_t){}", self.within(12, false).text),
                 Int::U64,
-                ALL,
+                self.exact,
                 12,
             )
         } else {

@@ -48,6 +48,6 @@ int sum_arr(int *p, int n) {
         uint32_t v4 = *p;
         ++p;
         v1 += v4;
-    } while ((uintptr_t)p != v3);
+    } while ((uint32_t)(uintptr_t)p != v3);
     return v1;
 }

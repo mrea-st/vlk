@@ -593,7 +593,7 @@ void scale_halves(short *out, short *a, short k, int n) {
             uint32_t v3 = (uintptr_t)out;
             uint32_t v2 = (uintptr_t)(a + (uint32_t)n);
             uint32_t v4 = v2;
-            if ((uintptr_t)out < v2) {
+            if ((uint32_t)(uintptr_t)out < v2) {
                 v2 = (uintptr_t)(out + (uint32_t)n);
             }
             if (v3 < v4) {
@@ -1296,7 +1296,7 @@ void widen_bytes(unsigned short *out, unsigned char *a, int n) {
             uint32_t v3 = (uintptr_t)out;
             uint32_t v2 = (uintptr_t)(a + (uint32_t)n);
             uint32_t v4 = v2;
-            if ((uintptr_t)out < v2) {
+            if ((uint32_t)(uintptr_t)out < v2) {
                 v2 = (uintptr_t)(out + (uint32_t)n);
             }
             if (v3 < v4) {
@@ -1555,7 +1555,7 @@ void shift_accumulate(int *out, int *a, int n) {
             uint32_t v3 = (uintptr_t)out;
             uint32_t v2 = (uintptr_t)(a + (uint32_t)n);
             uint32_t v4 = v2;
-            if ((uintptr_t)out < v2) {
+            if ((uint32_t)(uintptr_t)out < v2) {
                 v2 = (uintptr_t)(out + (uint32_t)n);
             }
             if (v3 < v4) {
@@ -2347,7 +2347,7 @@ void reverse_words(int *out, int *a, int n) {
             uint32_t v3 = (uintptr_t)out;
             uint32_t v2 = (uintptr_t)(a + (uint32_t)n);
             uint32_t v4 = v2;
-            if ((uintptr_t)out < v2) {
+            if ((uint32_t)(uintptr_t)out < v2) {
                 v2 = (uintptr_t)(out + (uint32_t)n);
             }
             if (v3 < v4) {
@@ -2423,10 +2423,10 @@ void interleave(int *out, int *a, int *b, int n) {
         uint32_t v1 = 0;
         if ((uint32_t)n >= 12) {
             uint32_t v2 = (uintptr_t)(out + (uint64_t)(uint32_t)n * 0x2);
-            int32_t v3 = (uintptr_t)b < v2;
-            int32_t v4 = (uintptr_t)out < (uint32_t)(b + (uint32_t)n);
-            int32_t v22 = (uintptr_t)a < v2;
-            int32_t v6 = (uintptr_t)out < (uint32_t)(a + (uint32_t)n);
+            int32_t v3 = (uint32_t)(uintptr_t)b < v2;
+            int32_t v4 = (uint32_t)(uintptr_t)out < (uint32_t)(b + (uint32_t)n);
+            int32_t v22 = (uint32_t)(uintptr_t)a < v2;
+            int32_t v6 = (uint32_t)(uintptr_t)out < (uint32_t)(a + (uint32_t)n);
             uint8_t t77 = (v6 & v22) == 0;
             if ((v6 & v22) == 0) {
                 t77 = (v4 & v3) == 0;
@@ -2498,12 +2498,12 @@ void deinterleave(int *even, int *odd, int *a, int n) {
         if ((uint32_t)n >= 12) {
             uint32_t v2 = (uintptr_t)(odd + (uint32_t)n);
             uint32_t v3 = (uintptr_t)(a + (uint64_t)(uint32_t)n * 0x2);
-            int32_t v4 = (uintptr_t)a < v2;
+            int32_t v4 = (uint32_t)(uintptr_t)a < v2;
             uint32_t v5 = (uintptr_t)(even + (uint32_t)n);
-            int32_t v6 = (uintptr_t)odd < v3;
-            int32_t v7 = (uintptr_t)a < v5;
-            int32_t v24 = (uintptr_t)even < v3;
-            if ((((uintptr_t)even < v2) & ((uintptr_t)odd < v5)) == 0) {
+            int32_t v6 = (uint32_t)(uintptr_t)odd < v3;
+            int32_t v7 = (uint32_t)(uintptr_t)a < v5;
+            int32_t v24 = (uint32_t)(uintptr_t)even < v3;
+            if ((((uint32_t)(uintptr_t)even < v2) & ((uint32_t)(uintptr_t)odd < v5)) == 0) {
                 int32_t v9 = v24 & v7;
                 if ((v24 & v7) == 0) {
                     v9 = v6 & v4;
@@ -2567,7 +2567,7 @@ void gather_rgb(unsigned char *gray, unsigned char *rgb, int n) {
             uint32_t v3 = (uintptr_t)gray;
             uint32_t v2 = (uintptr_t)(rgb + (uint64_t)(uint32_t)n * 0x3);
             uint32_t v4 = v2;
-            if ((uintptr_t)gray < v2) {
+            if ((uint32_t)(uintptr_t)gray < v2) {
                 v2 = (uintptr_t)(gray + (uint32_t)n);
             }
             if (v3 < v4) {
@@ -2928,10 +2928,10 @@ void saxpy(float *out, float *a, float *b, float k, int n) {
         uint32_t v1 = 0;
         if ((uint32_t)n >= 8) {
             uint32_t v2 = (uintptr_t)(out + (uint32_t)n);
-            int32_t v3 = (uintptr_t)b < v2;
-            int32_t v4 = (uintptr_t)out < (uint32_t)(b + (uint32_t)n);
-            int32_t v37 = (uintptr_t)a < v2;
-            int32_t v6 = (uintptr_t)out < (uint32_t)(a + (uint32_t)n);
+            int32_t v3 = (uint32_t)(uintptr_t)b < v2;
+            int32_t v4 = (uint32_t)(uintptr_t)out < (uint32_t)(b + (uint32_t)n);
+            int32_t v37 = (uint32_t)(uintptr_t)a < v2;
+            int32_t v6 = (uint32_t)(uintptr_t)out < (uint32_t)(a + (uint32_t)n);
             uint8_t t77 = (v6 & v37) == 0;
             if ((v6 & v37) == 0) {
                 t77 = (v4 & v3) == 0;

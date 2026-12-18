@@ -25,11 +25,11 @@ int64_t frame_bounds(int64_t a0) {
         *v4 = v1;
         v1 = v1 * 0x19660d + 0x3c6ef35f;
         ++v4;
-    } while ((uintptr_t)v4 != (uint32_t)v3);
+    } while ((uint32_t)(uintptr_t)v4 != (uint32_t)v3);
     int64_t result = 0;
     do {
         result = *v2 ^ result;
         ++v2;
-    } while ((uintptr_t)v2 != (uint32_t)v3);
+    } while ((uint32_t)(uintptr_t)v2 != (uint32_t)v3);
     return result;
 }

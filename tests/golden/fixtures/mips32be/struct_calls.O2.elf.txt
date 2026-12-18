@@ -110,7 +110,7 @@ int stream_run(struct stream *strm, int flush) {
     uintptr_t v1;
 
     v1 = *(uint32_t *)((uint8_t *)strm + 0x8);
-    if (v1 == 0 || *(uint32_t *)(v1) != (uintptr_t)strm) {
+    if (v1 == 0 || *(uint32_t *)(v1) != (uint32_t)(uintptr_t)strm) {
         return -2;
     }
     int32_t v5 = (uint32_t)(state_step(v1, (uint32_t)flush));

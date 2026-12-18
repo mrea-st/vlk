@@ -1105,9 +1105,15 @@ fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
     }
     if ctx.pointer_types.contains_key(&index) {
         let pointer = Printed::pointer(text, 13);
-        // A pointer holds no more bits than the target's addresses have.
+        // A pointer holds no more bits than the target's addresses have; the
+        // printed one, on a 64-bit host, agrees with them only in those bits.
         return if read < u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8 {
             pointer.address_integer().cast(read, false, ALL)
+        } else if read < 64 {
+            Printed {
+                exact: read,
+                ..pointer
+            }
         } else {
             pointer
         };

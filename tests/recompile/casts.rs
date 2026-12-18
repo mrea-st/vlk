@@ -560,6 +560,24 @@ fn a_pointer_on_a_32_bit_target_reads_as_its_whole_address() {
 }
 
 #[test]
+fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
+    // The host's pointer agrees with the target's address only in its low 32 bits.
+    let path = common::fixtures_dir().join("riscv32/control.O2.elf");
+    let mut binary = Binary::open(&path).expect("open RISC-V 32 control flow fixture");
+    let addr = binary
+        .image()
+        .functions
+        .values()
+        .find(|function| function.name.as_deref() == Some("skip_negatives"))
+        .expect("skip_negatives fixture function")
+        .addr;
+    let code = binary
+        .decompile(addr, None, None)
+        .expect("decompile skip_negatives");
+    assert!(code.contains("(uint32_t)(uintptr_t)p != v3"), "{code}");
+}
+
+#[test]
 fn integer_destinations_supply_outer_conversions() {
     let mut candidates = Vec::new();
     for isa in [Isa::X86_64, Isa::I386, Isa::AArch64, Isa::Arm32] {

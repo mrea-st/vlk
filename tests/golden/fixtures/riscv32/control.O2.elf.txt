@@ -92,7 +92,7 @@ int sparse(int x) {
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x11230 */
 int short_circuit(int *p, int n) {
-    if ((((uintptr_t)p < 1) | (n < 1)) != 0) {
+    if ((((uint32_t)(uintptr_t)p < 1) | (n < 1)) != 0) {
         return 0;
     }
     if (*p == 1) {
@@ -115,7 +115,7 @@ int skip_negatives(int *p, int n) {
         int32_t v4 = *p;
         ++p;
         v1 = (uint32_t)v1 + (v4 & -(0 < v4));
-    } while ((uintptr_t)p != v3);
+    } while ((uint32_t)(uintptr_t)p != v3);
     return v1;
 }
 
