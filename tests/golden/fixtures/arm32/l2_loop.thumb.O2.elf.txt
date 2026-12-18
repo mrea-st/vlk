@@ -166,7 +166,7 @@ int find_first(int *p, int n, int v) {
     if (n >= 1) {
         int32_t v1 = (uintptr_t)p;
         uint32_t v2 = -(uint32_t)n;
-        v3 = (uintptr_t)p + 0xc;
+        v3 = (uintptr_t)(p + 0x3);
         uint32_t v4 = 0;
         while (*(uint32_t *)((v3 - 12) & 0xffffffff) != v) {
             uint32_t v5 = v2 + v4;

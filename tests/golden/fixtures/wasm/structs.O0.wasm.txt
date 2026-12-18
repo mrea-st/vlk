@@ -71,14 +71,14 @@ void big_make(uint32_t *a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x10000032c */
 int32_t big_sum(uint32_t *a0) {
-    return *(uint32_t *)(a0) + *(uint32_t *)((uintptr_t)a0 + 0x4) + *(uint32_t *)((uintptr_t)a0 + 0x8) + *(uint32_t *)((uintptr_t)a0 + 0xc);
+    return *a0 + a0[1] + a0[2] + a0[3];
 }
 
 == 0x100000347 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x100000347 */
 int32_t word_low_byte(uint8_t *a0) {
-    return *(uint8_t *)(a0);
+    return *a0;
 }
 
 == 0x100000354 flags_level

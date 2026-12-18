@@ -46,7 +46,7 @@ int sum_till_neg(int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    v1 = (uintptr_t)p - 0x4;
+    v1 = (uintptr_t)(p - 0x1);
     uint32_t v2 = n & (n >> 31 ^ 0xffffffff);
     int32_t v3 = 0;
     while (true) {
@@ -71,7 +71,7 @@ int sum_until_zero(int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    v1 = (uintptr_t)p - 0x4;
+    v1 = (uintptr_t)(p - 0x1);
     int32_t v2 = 0;
     uint32_t v3 = n;
     while (true) {

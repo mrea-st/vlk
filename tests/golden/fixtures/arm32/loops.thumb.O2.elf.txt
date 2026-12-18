@@ -62,7 +62,7 @@ int sum_till_neg(int *p, int n) {
     if (n >= 1) {
         int32_t v2 = (uintptr_t)p;
         uint32_t v3 = -(uint32_t)n;
-        v4 = (uintptr_t)p + 0xc;
+        v4 = (uintptr_t)(p + 0x3);
         uint32_t v5 = (uint32_t)n - 1;
         int32_t v6 = 0;
         uint32_t v7 = 0;
@@ -117,7 +117,7 @@ int sum_until_zero(int *p, int n) {
     if (n >= 1) {
         int32_t v1 = (uintptr_t)p;
         uint32_t v2 = -(uint32_t)n;
-        v3 = (uintptr_t)p + 0xc;
+        v3 = (uintptr_t)(p + 0x3);
         uint32_t v4 = (uint32_t)n - 1;
         int32_t v5 = 0;
         uint32_t v6 = 0;

@@ -35,7 +35,7 @@ unsigned int address_add(unsigned int value) {
 /* vlk pseudo-C: address_store @ 0x100101a8 */
 unsigned int address_store(unsigned int *pointer, unsigned int value) {
     uint32_t v1 = value + 3;
-    *(uint32_t *)(pointer) = v1;
+    *pointer = v1;
     return v1;
 }
 

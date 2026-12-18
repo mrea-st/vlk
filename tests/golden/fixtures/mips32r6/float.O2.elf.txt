@@ -25,11 +25,11 @@ double average(double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    uint32_t v1 = (uintptr_t)values + ((uint64_t)n << 3);
+    uint32_t v1 = (uintptr_t)((uint8_t *)values + ((uint64_t)n << 3));
     double v3 = 0.0;
     do {
-        double v4 = *(double *)(values);
-        values = (double *)((uintptr_t)values + 0x8);
+        double v4 = *values;
+        ++values;
         v3 = v3 + v4;
     } while ((uintptr_t)values != v1);
     return v3 / n;

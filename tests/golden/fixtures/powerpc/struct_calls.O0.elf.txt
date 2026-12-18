@@ -14,12 +14,25 @@ void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 == 0x1001015c state_tally
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x1001015c */
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    struct stream *owner;
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
 void state_tally(struct state *s, unsigned char symbol) {
     uintptr_t v3;
 
-    v3 = (uintptr_t)s + (symbol << 2 & 0x3c);
+    v3 = (uintptr_t)((uint8_t *)s + (symbol << 2 & 0x3c));
     *(uint16_t *)((v3 + 24) & 0xffffffff) = *(uint16_t *)((v3 + 24) & 0xffffffff) + 1;
-    *(uint32_t *)(((uintptr_t)s + 0x8) & 0xffffffff) = *(uint32_t *)(((uintptr_t)s + 0x8) & 0xffffffff) + 1;
+    s->pending = s->pending + 1;
 }
 
 == 0x100101a8 state_fill
@@ -93,7 +106,7 @@ int stream_run(struct stream *strm, int flush) {
     uint32_t local_1; /* [sp-14] */
 
     local_0 = (uintptr_t)strm;
-    v1 = *(uint32_t *)(((uintptr_t)strm + 0x8) & 0xffffffff);
+    v1 = *(uint32_t *)((uint8_t *)strm + 0x8);
     local_1 = v1;
     if (v1 != 0 && *(uint32_t *)(v1) == (uintptr_t)strm) {
         int32_t v2 = (uint32_t)(state_step(v1, (uint32_t)flush));

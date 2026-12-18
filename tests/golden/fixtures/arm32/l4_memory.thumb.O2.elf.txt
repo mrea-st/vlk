@@ -20,7 +20,7 @@ extern uint32_t banner; /* address: 0x301c0 */
 struct point { __attribute__((aligned(4))) int x; int y; };
 int point_dot(struct point *a, struct point *b) {
     struct S1 *v1 = (struct S1 *)a;
-    return *(uint32_t *)(b) * v1->f_0 + *(uint32_t *)((uintptr_t)b + 0x4) * v1->f_4;
+    return b->x * v1->f_0 + b->y * v1->f_4;
 }
 
 == 0x20134 array_sum
@@ -36,7 +36,7 @@ int array_sum(int *a, int n) {
         uint32_t v3 = (uint32_t)n >> 2;
         uint32_t v4 = 0;
         if ((uint32_t)n >> 2 != 0) {
-            v5 = (uintptr_t)a - 0x10;
+            v5 = (uintptr_t)(a - 0x4);
             int32_t v6 = -(v3 << 2);
             v14 = 0;
             while (true) {
@@ -57,9 +57,9 @@ int array_sum(int *a, int n) {
         } else {
             v14 = 0;
         }
-        v14 += *(uint32_t *)(((uintptr_t)a + (v4 << 2)) & 0xffffffff);
+        v14 += *(uint32_t *)((uintptr_t)(a + v4) & 0xffffffff);
         if (v1 != 1) {
-            v13 = ((uintptr_t)a + (v4 << 2)) & 0xffffffff;
+            v13 = (uintptr_t)(a + v4) & 0xffffffff;
             v14 += *(uint32_t *)((v13 + 4) & 0xffffffff);
             if (v1 != 2) {
                 v14 += *(uint32_t *)((v13 + 8) & 0xffffffff);

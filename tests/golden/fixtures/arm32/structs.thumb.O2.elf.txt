@@ -15,8 +15,10 @@
 == 0x2011c rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x2011c */
+struct point { __attribute__((aligned(4))) int x; int y; };
+struct rect { __attribute__((aligned(4))) struct point min; struct point max; };
 int rect_area(struct rect *r) {
-    return (*(uint32_t *)((uintptr_t)r + 0x8) - *(uint32_t *)(r)) * (*(uint32_t *)(((uintptr_t)r + 0xc) & 0xffffffff) - *(uint32_t *)((uintptr_t)r + 0x4));
+    return ((uint32_t)r->max.x - r->min.x) * ((uint32_t)r->max.y - r->min.y);
 }
 
 == 0x2012c record_total

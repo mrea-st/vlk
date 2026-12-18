@@ -19,7 +19,7 @@ void __wasm_call_ctors(void) {
 int32_t item_weight(uint32_t *a0, uint32_t a1) {
     uintptr_t v1;
 
-    v1 = (uintptr_t)a0 + a1 * 12;
+    v1 = (uintptr_t)((uint8_t *)a0 + a1 * 12);
     return *(uint32_t *)((uint64_t)(uint32_t)v1 + 0x4) * *(int16_t *)((uint64_t)(uint32_t)v1 + 0x8);
 }
 
@@ -29,7 +29,7 @@ int32_t item_weight(uint32_t *a0, uint32_t a1) {
 void cell_set(uint32_t *a0, uint32_t a1, int32_t a2) {
     uintptr_t v2;
 
-    v2 = (uintptr_t)a0 + a1 * 12;
+    v2 = (uintptr_t)((uint8_t *)a0 + a1 * 12);
     *(uint32_t *)((uint64_t)(uint32_t)v2 + 0x8) = (uint32_t)a2 + 1;
     *(uint32_t *)((uint32_t)v2) = a2;
 }

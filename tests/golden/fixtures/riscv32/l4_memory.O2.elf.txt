@@ -13,8 +13,9 @@ extern uint32_t banner; /* address: 0x121b4 */
 == 0x11168 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x11168 */
+struct point { int x; int y; };
 int point_dot(struct point *a, struct point *b) {
-    return *(uint32_t *)(((uintptr_t)b + 0x4) & 0xffffffff) * *(uint32_t *)(((uintptr_t)a + 0x4) & 0xffffffff) + *(uint32_t *)(b) * *(uint32_t *)(a);
+    return (uint32_t)b->y * a->y + (uint32_t)b->x * a->x;
 }
 
 == 0x1117c array_sum
@@ -25,10 +26,10 @@ int array_sum(int *a, int n) {
     if (0 >= n) {
         return 0;
     }
-    uint32_t v3 = ((uint64_t)n << 2) + (uintptr_t)a;
+    uint32_t v3 = (uintptr_t)(((uint64_t)n << 2) + (uint8_t *)a);
     do {
-        uint32_t v4 = *(uint32_t *)(a);
-        a = (int *)((uintptr_t)a + 0x4);
+        uint32_t v4 = *a;
+        ++a;
         v1 += v4;
     } while ((uintptr_t)a != v3);
     return v1;

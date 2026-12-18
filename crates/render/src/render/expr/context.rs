@@ -120,6 +120,12 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// Whether a register read at `width` bits reads a whole address: all
+    /// 64 bits, or as many as the target's pointers have.
+    pub(in crate::render) fn whole_address(&self, width: u8) -> bool {
+        width == 64 || usize::from(width) == vlk_arch::arch::pointer_bytes(self.isa) as usize * 8
+    }
+
     pub(in crate::render) fn raw_vector(&self, index: u16) -> bool {
         vlk_arch::arch::vector_half(self.isa, index).is_some()
             && self

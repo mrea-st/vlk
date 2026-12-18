@@ -30,8 +30,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
         int32_t v4 = 0;
         if (n >> 2 != 0) {
             v2 = -(v2 << 2);
-            int32_t v6 = (uintptr_t)dst + 0x1;
-            int32_t v7 = (uintptr_t)src + 0x1;
+            int32_t v6 = (uintptr_t)(dst + 0x1);
+            int32_t v7 = (uintptr_t)(src + 0x1);
             int32_t v8 = -4;
             while (true) {
                 v9 = (uint32_t)v7 + v8;
@@ -50,13 +50,13 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
             }
             v4 = (uint32_t)v8 + 4;
         }
-        *(uint8_t *)(((uintptr_t)dst + v4) & 0xffffffff) = *(uint8_t *)(((uintptr_t)src + v4) & 0xffffffff);
+        *(uint8_t *)((uintptr_t)(dst + (uint32_t)v4) & 0xffffffff) = *(uint8_t *)((uintptr_t)(src + (uint32_t)v4) & 0xffffffff);
         if (v1 != 1) {
             int32_t v16 = (uint32_t)v4 + 1;
-            *(uint8_t *)(((uintptr_t)dst + v16) & 0xffffffff) = *(uint8_t *)(((uintptr_t)src + v16) & 0xffffffff);
+            *(uint8_t *)((uintptr_t)(dst + (uint32_t)v16) & 0xffffffff) = *(uint8_t *)((uintptr_t)(src + (uint32_t)v16) & 0xffffffff);
             if (v1 != 2) {
                 int32_t v18 = (uint32_t)v4 + 2;
-                *(uint8_t *)(((uintptr_t)dst + v18) & 0xffffffff) = *(uint8_t *)(((uintptr_t)src + v18) & 0xffffffff);
+                *(uint8_t *)((uintptr_t)(dst + (uint32_t)v18) & 0xffffffff) = *(uint8_t *)((uintptr_t)(src + (uint32_t)v18) & 0xffffffff);
                 return;
             }
             return;
@@ -114,14 +114,14 @@ int32_t pointer_distance(int *begin, int *end) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x20200 */
 int read_volatile(int *p) {
-    return *(uint32_t *)(p) + *(uint32_t *)(p);
+    return (uint32_t)*p + *p;
 }
 
 == 0x20208 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x20208 */
 void swap_ints(int *a, int *b) {
-    int32_t v1 = *(uint32_t *)(a);
-    *(uint32_t *)(a) = *(uint32_t *)(b);
-    *(uint32_t *)(b) = v1;
+    int32_t v1 = *a;
+    *a = *b;
+    *b = v1;
 }

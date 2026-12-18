@@ -29,7 +29,7 @@ double average(double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    v1 = ((uintptr_t)values - 0x8) & 0xffffffff;
+    v1 = (uintptr_t)(values - 0x1) & 0xffffffff;
     uint32_t v2 = n;
     double v3 = 0.0;
     do {

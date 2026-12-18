@@ -51,8 +51,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
                 }
             }
         }
-        v8 = (uintptr_t)src + (uint32_t)v1;
-        v9 = (uintptr_t)dst + (uint32_t)v1;
+        v8 = (uintptr_t)(src + (uint32_t)v1);
+        v9 = (uintptr_t)(dst + (uint32_t)v1);
         uint32_t v10 = n - v1;
         while (true) {
             uint8_t v12 = *(uint8_t *)((uint32_t)v8);
@@ -116,14 +116,14 @@ int32_t pointer_distance(int *begin, int *end) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x20208 */
 int read_volatile(int *p) {
-    return *(uint32_t *)(p) + *(uint32_t *)(p);
+    return (uint32_t)*p + *p;
 }
 
 == 0x20218 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x20218 */
 void swap_ints(int *a, int *b) {
-    int32_t v1 = *(uint32_t *)(a);
-    *(uint32_t *)(a) = *(uint32_t *)(b);
-    *(uint32_t *)(b) = v1;
+    int32_t v1 = *a;
+    *a = *b;
+    *b = v1;
 }

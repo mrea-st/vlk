@@ -54,7 +54,7 @@ int helper(int x) {
 /* vlk pseudo-C: pair_sum @ 0x20154 */
 struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
-    return *(uint32_t *)((uintptr_t)p + 0x4) + *(uint32_t *)(p);
+    return (uint32_t)p->b + p->a;
 }
 
 == 0x20160 sum_arr
@@ -88,7 +88,7 @@ int sum_arr(int *p, int n) {
                 return v2;
             }
         }
-        v9 = ((uintptr_t)p + (v1 << 2)) & 0xffffffff;
+        v9 = (uintptr_t)(p + v1) & 0xffffffff;
         uint32_t v10 = n - v1;
         while (true) {
             uint32_t v13 = *(uint32_t *)(v9);

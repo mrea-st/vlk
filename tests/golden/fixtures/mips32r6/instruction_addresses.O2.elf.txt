@@ -35,7 +35,7 @@ unsigned int address_add(unsigned int value) {
 /* vlk pseudo-C: address_store @ 0x20174 */
 unsigned int address_store(unsigned int *pointer, unsigned int value) {
     uint32_t v1 = value + 3;
-    *(uint32_t *)(pointer) = v1;
+    *pointer = v1;
     return v1;
 }
 
@@ -46,7 +46,7 @@ unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     uint32_t v1 = value & 0x1;
     int32_t v2 = (v1 != 0 ? value + 3 : 0);
     v1 = (v1 == 0 ? value ^ 0x55 : 0) | v2;
-    *(uint32_t *)(pointer) = v1;
+    *pointer = v1;
     return v1 + 7;
 }
 

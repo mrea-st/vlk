@@ -44,7 +44,7 @@ int sum_arr(int *p, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        result += *(uint32_t *)(((uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff);
+        result += *(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff);
     }
     return result;
 }

@@ -7,7 +7,7 @@ use vlk_types::types::CType;
 /// A pointer whose arithmetic C scales, cast to count bytes.
 pub(in crate::render) fn byte_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
     match expr {
-        Expr::Reg { index, width: 64 } if ctx.scaled.contains(index) => {
+        Expr::Reg { index, width } if ctx.whole_address(*width) && ctx.scaled.contains(index) => {
             Some(format!("(uint8_t *){}", ctx.register(*index, 64)))
         }
         Expr::Load { .. }
@@ -92,22 +92,26 @@ pub(super) fn byte_sum(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 }
 
 fn object_address(addr: &Expr, ctx: &Ctx<'_>) -> bool {
+    address_base(addr, ctx).is_some_and(|base| {
+        ctx.abi
+            .is_some_and(|abi| abi.pointers.iter().any(|binding| binding.register == base))
+    })
+}
+
+/// The register `p` of an address `p` or `p + k` that reads all of an address.
+fn address_base(addr: &Expr, ctx: &Ctx<'_>) -> Option<u16> {
     let base = match addr {
-        Expr::Reg { index, width: 64 } => *index,
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(_)) => {
-            let Expr::Reg { index, width: 64 } = lhs.as_ref() else {
-                return false;
-            };
-            *index
-        }
-        _ => return false,
+        } if matches!(rhs.as_ref(), Expr::Const(_)) => lhs.as_ref(),
+        base => base,
     };
-    ctx.abi
-        .is_some_and(|abi| abi.pointers.iter().any(|binding| binding.register == base))
+    match base {
+        Expr::Reg { index, width } if ctx.whole_address(*width) => Some(*index),
+        _ => None,
+    }
 }
 
 /// An object's address on a 32-bit target, without the masks that cut it to
@@ -122,7 +126,11 @@ pub(in crate::render) fn unmasked_object_address<'a>(
                 op: BinOp::And,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) && object_address(lhs, ctx) => {
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+                && (object_address(lhs, ctx)
+                    || address_base(lhs, ctx)
+                        .is_some_and(|base| ctx.pointer_types.contains_key(&base))) =>
+            {
                 Some(lhs)
             }
             _ => None,

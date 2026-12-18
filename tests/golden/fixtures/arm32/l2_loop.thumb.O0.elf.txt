@@ -76,7 +76,7 @@ int find_first(int *p, int n, int v) {
     int32_t i; /* [sp-14] */
 
     for (i = 0; i < n; i++) {
-        if (*(uint32_t *)(((uintptr_t)p + ((uint64_t)i << 2)) & 0xffffffff) == v) {
+        if (*(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff) == v) {
             return i;
         }
     }

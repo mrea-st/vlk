@@ -12,7 +12,7 @@
 int item_weight(struct item *items, int i) {
     uintptr_t v1;
 
-    v1 = (uintptr_t)items + (uint32_t)i * 12;
+    v1 = (uintptr_t)((uint8_t *)items + (uint32_t)i * 12);
     return *(uint32_t *)((v1 + 4) & 0xffffffff) * *(int16_t *)((v1 + 8) & 0xffffffff);
 }
 
@@ -22,7 +22,7 @@ int item_weight(struct item *items, int i) {
 void cell_set(struct cell *cells, int32_t i, int v) {
     uintptr_t v1;
 
-    v1 = (uintptr_t)cells + (uint32_t)i * 12;
+    v1 = (uintptr_t)((uint8_t *)cells + (uint32_t)i * 12);
     *(uint32_t *)((v1 + 8) & 0xffffffff) = (uint32_t)v + 1;
     *(uint32_t *)((uint32_t)v1) = v;
 }
@@ -37,8 +37,8 @@ int32_t item_last_key(struct item *items, int n) {
     int32_t v3 = 0;
     int32_t i = 0;
     do {
-        if (*(int32_t *)(((uintptr_t)items + (uint32_t)i * 12 + 4) & 0xffffffff) > 0) {
-            v3 = *(uint32_t *)(((uintptr_t)items + (uint32_t)i * 12) & 0xffffffff);
+        if (*(int32_t *)((uintptr_t)((uint8_t *)items + (uint64_t)(uint32_t)i * 0xc + 0x4) & 0xffffffff) > 0) {
+            v3 = *(uint32_t *)((uintptr_t)((uint8_t *)items + (uint32_t)i * 12) & 0xffffffff);
         }
         i = (uint32_t)i + 1;
     } while (i != ((uint32_t)n - 1 & 0x3fffffff) + 1);

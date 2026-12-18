@@ -14,8 +14,10 @@
 == 0x20150 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x20150 */
+struct point { int x; int y; };
+struct rect { struct point min; struct point max; };
 int rect_area(struct rect *r) {
-    return (*(uint32_t *)(((uintptr_t)r + 0xc) & 0xffffffff) - *(uint32_t *)(((uintptr_t)r + 0x4) & 0xffffffff)) * (*(uint32_t *)(((uintptr_t)r + 0x8) & 0xffffffff) - *(uint32_t *)(r));
+    return ((uint32_t)r->max.y - r->min.y) * ((uint32_t)r->max.x - r->min.x);
 }
 
 == 0x20170 record_total
@@ -28,8 +30,8 @@ int32_t record_total(struct record *items, int n) {
     int32_t v3 = 0;
     int32_t v6 = 0;
     do {
-        uint32_t v4 = *(uint32_t *)(((uintptr_t)items + (uint32_t)v6 * 12 + 4) & 0xffffffff);
-        uint32_t v5 = v4 * *(int16_t *)(((uintptr_t)items + (uint32_t)v6 * 12 + 8) & 0xffffffff);
+        uint32_t v4 = *(uint32_t *)((uintptr_t)((uint8_t *)items + (uint64_t)(uint32_t)v6 * 0xc + 0x4) & 0xffffffff);
+        uint32_t v5 = v4 * *(int16_t *)((uintptr_t)((uint8_t *)items + (uint64_t)(uint32_t)v6 * 0xc + 0x8) & 0xffffffff);
         v6 = (uint32_t)v6 + 1;
         v3 = v5 + v3;
     } while (v6 != ((uint32_t)n - 1 & 0x3fffffff) + 1);

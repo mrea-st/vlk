@@ -207,16 +207,20 @@ pub(super) fn global_pointer(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<S
 }
 
 /// `p`, `p + k` or `p - k` as a register index and byte offset.
-fn member_address(addr: &Expr) -> Option<(u16, i64)> {
+fn member_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<(u16, i64)> {
+    let base = |expr: &Expr| match expr {
+        Expr::Reg { index, width } if ctx.whole_address(*width) => Some(*index),
+        _ => None,
+    };
     match addr {
-        Expr::Reg { index, width: 64 } => Some((*index, 0)),
         Expr::Bin {
             op: BinOp::Add,
             lhs,
             rhs,
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width: 64 }, Expr::Const(delta)) => Some((*index, *delta as i64)),
-            (Expr::Const(delta), Expr::Reg { index, width: 64 }) => Some((*index, *delta as i64)),
+            (pointer, Expr::Const(delta)) | (Expr::Const(delta), pointer) => {
+                Some((base(pointer)?, *delta as i64))
+            }
             _ => None,
         },
         Expr::Bin {
@@ -224,12 +228,10 @@ fn member_address(addr: &Expr) -> Option<(u16, i64)> {
             lhs,
             rhs,
         } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, width: 64 }, Expr::Const(delta)) => {
-                Some((*index, -(*delta as i64)))
-            }
+            (pointer, Expr::Const(delta)) => Some((base(pointer)?, -(*delta as i64))),
             _ => None,
         },
-        _ => None,
+        pointer => Some((base(pointer)?, 0)),
     }
 }
 
@@ -295,7 +297,7 @@ impl Place {
 }
 
 pub(super) fn object_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
-    if let Some((base, offset)) = member_address(addr)
+    if let Some((base, offset)) = member_address(addr, ctx)
         && let Some(abi) = ctx.abi
         && let Some(binding) = abi.pointers.iter().find(|binding| binding.register == base)
         && let Some(offset) = i64::try_from(binding.offset)
@@ -409,7 +411,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
     if let Some(place) = array_member(addr, width, ctx) {
         return Some(place);
     }
-    if let Some((base, offset)) = member_address(addr)
+    if let Some((base, offset)) = member_address(addr, ctx)
         && let Some(pointee) = pointee_of(&Expr::reg(base, 64), ctx)
         && !ctx.arrays.contains_key(&pointee)
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
@@ -500,7 +502,9 @@ fn array_member(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         };
         // (i + c) * scale reaches c * scale past i * scale.
         let (value, inner) = match value {
-            Expr::Reg { index, width: 64 } if ctx.index_constants.contains_key(index) => {
+            Expr::Reg { index, width }
+                if ctx.whole_address(*width) && ctx.index_constants.contains_key(index) =>
+            {
                 let inner = ctx.index_constants[index];
                 (
                     Expr::bin(BinOp::Sub, value.clone(), Expr::Const(inner)),
@@ -728,7 +732,9 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
                 None
             }
         }
-        Expr::Reg { index, width: 64 } => ctx.element_types.get(index).cloned(),
+        Expr::Reg { index, width } if ctx.whole_address(*width) => {
+            ctx.element_types.get(index).cloned()
+        }
         Expr::Load { addr, width: 8, .. } => {
             if let Expr::Const(address) = addr.as_ref()
                 && let Some((_, CType::Pointer(target))) = ctx.globals.header_object(*address, 8)
@@ -869,7 +875,7 @@ pub(crate) fn element_pointer(expr: &Expr, ctx: &Ctx<'_>) -> Option<(String, u64
             };
             Some((name, size))
         }
-        Expr::Reg { index, width: 64 } => {
+        Expr::Reg { index, width } if ctx.whole_address(*width) => {
             let name = ctx.register(*index, 64);
             let Some(target) = pointer_target(expr, ctx) else {
                 return None;
@@ -988,7 +994,8 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
                     _ => (*other, 1),
                 };
                 if scale % size != 0 {
-                    if let Expr::Reg { index, width: 64 } = other
+                    if let Expr::Reg { index, width } = other
+                        && ctx.whole_address(*width)
                         && ctx
                             .scaled_offsets
                             .get(index)

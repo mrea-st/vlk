@@ -14,25 +14,51 @@ void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 == 0x200fc state_tally
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x200fc */
+struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
+struct state {
+    __attribute__((aligned(4))) struct stream *owner;
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
 void state_tally(struct state *s, unsigned char symbol) {
     uintptr_t v2;
 
-    v2 = ((uintptr_t)s + ((symbol & 0xf) << 2)) & 0xffffffff;
+    v2 = (uintptr_t)((uint8_t *)s + ((symbol & 0xf) << 2)) & 0xffffffff;
     uint16_t v3 = *(uint16_t *)((v2 + 24) & 0xffffffff);
-    uint32_t v4 = *(uint32_t *)(((uintptr_t)s + 0x8) & 0xffffffff);
+    uint32_t v4 = s->pending;
     *(uint16_t *)((v2 + 24) & 0xffffffff) = v3 + 1;
-    *(uint32_t *)(((uintptr_t)s + 0x8) & 0xffffffff) = v4 + 1;
+    s->pending = v4 + 1;
 }
 
 == 0x20114 state_fill
 -- decompile
 /* vlk pseudo-C: state_fill @ 0x20114 */
+struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
+struct state {
+    __attribute__((aligned(4))) struct stream *owner;
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
 int state_fill(struct state *s, int flush) {
     uintptr_t v2;
     uintptr_t v4;
     uintptr_t v6;
 
-    uint32_t v1 = *(uint32_t *)(((uintptr_t)s + 0x10) & 0xffffffff);
+    uint32_t v1 = s->lookahead;
     if (v1 <= 3) {
         v2 = (uintptr_t)s;
         v4 = *(uint32_t *)(v2);
@@ -91,11 +117,11 @@ int state_step(struct state *s, int flush) {
 int stream_run(struct stream *strm, int flush) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)(((uintptr_t)strm + 0x8) & 0xffffffff);
+    v1 = *(uint32_t *)((uint8_t *)strm + 0x8);
     if (v1 == 0 || *(uint32_t *)(v1) != (uintptr_t)strm) {
         return -2;
     }
     int32_t v3 = (uint32_t)(state_step(v1, (uint32_t)flush));
-    *(uint32_t *)(((uintptr_t)strm + 0xc) & 0xffffffff) = *(uint32_t *)((v1 + 8) & 0xffffffff) + *(uint32_t *)(((uintptr_t)strm + 0xc) & 0xffffffff);
+    *(uint32_t *)((uint8_t *)strm + 0xc) = *(uint32_t *)((v1 + 8) & 0xffffffff) + *(uint32_t *)((uint8_t *)strm + 0xc);
     return v3;
 }

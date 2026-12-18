@@ -75,9 +75,9 @@ int find_first(int *p, int n, int v) {
         return -1;
     }
     int32_t v1 = 0;
-    while (*(uint32_t *)(p) != v) {
+    while (*p != v) {
         v1 = (uint32_t)v1 + 1;
-        p = (int *)((uintptr_t)p + 0x4);
+        ++p;
         if (n == v1) {
             return -1;
         }

@@ -46,7 +46,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 uint32_t string_length(char *s) {
     uint32_t n; /* [sp-c] */
 
-    for (n = 0; *(uint8_t *)(((uintptr_t)s + n) & 0xffffffff) != 0; n++) {
+    for (n = 0; *(uint8_t *)((uintptr_t)(s + n) & 0xffffffff) != 0; n++) {
     }
     return n;
 }
@@ -82,7 +82,7 @@ int32_t pointer_distance(int *begin, int *end) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x10010404 */
 int read_volatile(int *p) {
-    return *(uint32_t *)(p) + *(uint32_t *)(p);
+    return (uint32_t)*p + *p;
 }
 
 == 0x10010444 swap_ints
@@ -91,7 +91,7 @@ int read_volatile(int *p) {
 void swap_ints(int *a, int *b) {
     uint32_t t; /* [sp-10] */
 
-    t = *(uint32_t *)(a);
-    *(uint32_t *)(a) = *(uint32_t *)(b);
-    *(uint32_t *)(b) = t;
+    t = *a;
+    *a = *b;
+    *b = t;
 }

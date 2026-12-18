@@ -68,13 +68,13 @@ int sum_until_zero(int *p, int n) {
         return 0;
     }
     do {
-        int32_t v2 = *(uint32_t *)(p);
+        int32_t v2 = *p;
         if (v2 == 0) {
             break;
         }
         n = (uint32_t)n - 1;
         v1 = (uint32_t)v1 + (v2 & -(0 < v2));
-        p = (int *)((uintptr_t)p + 0x4);
+        ++p;
     } while (n != 0);
     return v1;
 }

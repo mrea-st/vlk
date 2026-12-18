@@ -216,7 +216,7 @@ int skip_negatives(int *p, int n) {
                 return v2;
             }
         }
-        v10 = ((uintptr_t)p + (v1 << 2)) & 0xffffffff;
+        v10 = (uintptr_t)(p + v1) & 0xffffffff;
         uint32_t v11 = n - v1;
         while (true) {
             int32_t v13 = *(uint32_t *)(v10);

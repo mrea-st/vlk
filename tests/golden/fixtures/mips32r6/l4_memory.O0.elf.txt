@@ -31,7 +31,7 @@ int array_sum(int *a, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        result += *(uint32_t *)(((uintptr_t)a + ((uint64_t)i << 2)) & 0xffffffff);
+        result += *(uint32_t *)((uintptr_t)(a + (uint32_t)i) & 0xffffffff);
     }
     return result;
 }
