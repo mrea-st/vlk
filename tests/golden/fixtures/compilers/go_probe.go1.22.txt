@@ -1267,10 +1267,6 @@ void main_main(void) {
     int64_t v2 = results.r1;
     local_0 = v1;
     local_1 = v2;
-    local_2.f_0 = 0;
-    local_2.f_8 = 0;
-    local_2.f_8 = 0;
-    local_2.f_10 = 0;
     local_2.f_0 = 1;
     local_2.f_8 = 2;
     local_2.f_10 = 3;

@@ -885,3 +885,38 @@ fn accesses_through_a_register_of_unknown_value_stay() {
     rebase_frame_accesses(&mut ir);
     assert_eq!(ir.render(), before);
 }
+
+fn escaped_frame(between: Vec<Stmt>) -> FunctionIr {
+    // [sp-16] = sp-32 lets the frame be read through the pointer in [sp-16].
+    let mut stmts = vec![store(-16, slot(-32), 8), store(-8, Expr::reg(0, 64), 8)];
+    stmts.extend(between);
+    stmts.extend([
+        store(-8, Expr::reg(1, 64), 8),
+        Stmt::Ret {
+            value: load(-8, 8),
+            at: None,
+        },
+    ]);
+    FunctionIr::single_block(Isa::AArch64, stmts)
+}
+
+#[test]
+fn drops_a_store_overwritten_in_an_escaped_frame() {
+    let mut ir = escaped_frame(vec![assign(2, load(-16, 8))]);
+    drop_dead_frame_stores(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 4, "{}", ir.render());
+}
+
+#[test]
+fn keeps_a_store_a_pointer_may_read_in_an_escaped_frame() {
+    let mut ir = escaped_frame(vec![assign(
+        2,
+        Expr::Load {
+            addr: Box::new(load(-16, 8)),
+            width: 8,
+            signed: false,
+        },
+    )]);
+    drop_dead_frame_stores(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 5, "{}", ir.render());
+}

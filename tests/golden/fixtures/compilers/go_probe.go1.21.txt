@@ -1209,11 +1209,7 @@ void main_main(void) {
     int64_t v2 = results.r1;
     local_0 = v1;
     local_1 = v2;
-    local_2.f_0 = 0;
-    local_2.f_8 = 0;
-    local_2 = (__typeof__(local_2)){ 1, 0, 0 };
-    local_2.f_8 = 2;
-    local_2.f_10 = 3;
+    local_2 = (__typeof__(local_2)){ 1, 2, 3 };
     local_3 = main_sumSlice(&local_2.f_0, 3);
     local_4 = main_add(1, 2);
     runtime_printlock();

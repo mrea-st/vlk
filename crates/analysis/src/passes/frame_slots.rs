@@ -107,9 +107,9 @@ fn settle_unchecked(ir: &mut FunctionIr) {
     }
     let escapes = address_escapes(ir, &frames);
     rewrite_frame(ir, &frames);
+    frame::drop_dead_frame_stores(ir);
     // Code that has a slot's address may read or write it unseen.
     if !escapes {
-        frame::drop_dead_frame_stores(ir);
         copies::inline_local_copies(ir);
     }
     crate::passes::simplify::simplify(ir);

@@ -117,10 +117,8 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
             }
         }
     }
-    // An escaped frame address may be read through elsewhere, e.g. by a callee.
-    if escaped {
-        return;
-    }
+    // An escaped frame address may be read through elsewhere, e.g. by a callee,
+    // so a store is then dead only when overwritten before any such read.
     let overlaps = |slot: u64, width: u8| {
         let (start, end) = (slot as i64, slot as i64 + i64::from(width));
         read.iter().any(|(other, other_width)| {
@@ -131,8 +129,15 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
     let dead: rustc_hash::FxHashSet<(usize, usize)> = stores
         .into_iter()
         .filter(|(position, index, slot, width)| {
-            !overlaps(*slot, *width)
-                || overwritten(&ir.blocks[*position].stmts, *index, *slot, *width, sp)
+            (!escaped && !overlaps(*slot, *width))
+                || overwritten(
+                    &ir.blocks[*position].stmts,
+                    *index,
+                    *slot,
+                    *width,
+                    sp,
+                    escaped,
+                )
         })
         .map(|(position, index, _, _)| (position, index))
         .collect();
@@ -150,12 +155,21 @@ fn drop_dead_frame_stores_unchecked(ir: &mut FunctionIr) {
 }
 
 /// True when later stores in the block cover every byte of the store at
-/// `index` before anything reads them.
-fn overwritten(stmts: &[Stmt], index: usize, slot: u64, width: u8, sp: u16) -> bool {
+/// `index` before anything reads them. With `escaped`, a load through any address
+/// other than a slot may read them.
+fn overwritten(stmts: &[Stmt], index: usize, slot: u64, width: u8, sp: u16, escaped: bool) -> bool {
     let start = slot as i64;
     let end = start + i64::from(width);
     let mut covered = vec![false; usize::from(width)];
     for stmt in &stmts[index + 1..] {
+        if escaped
+            && stmt
+                .operands()
+                .into_iter()
+                .any(|value| loads_through_pointer(value, sp))
+        {
+            return false;
+        }
         let mut read = Vec::new();
         match stmt {
             Stmt::Store {
@@ -195,6 +209,15 @@ fn overwritten(stmts: &[Stmt], index: usize, slot: u64, width: u8, sp: u16) -> b
         }
     }
     false
+}
+
+fn loads_through_pointer(expr: &Expr, sp: u16) -> bool {
+    match expr {
+        Expr::Load { addr, .. } => frame_slot_of(addr, sp).is_none(),
+        _ => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| loads_through_pointer(child, sp)),
+    }
 }
 
 fn frame_slot_of(addr: &Expr, sp: u16) -> Option<u64> {

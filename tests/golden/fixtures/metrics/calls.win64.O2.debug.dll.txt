@@ -211,25 +211,23 @@ int sum_varargs(int count, ...) {
     uint64_t v5;
     uint64_t v7;
     uint64_t v14;
-    uint64_t v16;
     int64_t v3;
     int32_t v4;
     uint32_t v29;
-    void *local_0; /* [sp-8] */
+    void *local_3; /* [sp-8] */
 
-    local_0 = (void *)v5;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x10) = v7;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x18) = v14;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x20) = v16;
-    local_0 = ((uint8_t *)vlk_return_address_slot() + 0x10);
+    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x10) = v5;
+    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x18) = v7;
+    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x20) = v14;
+    local_3 = ((uint8_t *)vlk_return_address_slot() + 0x10);
     if (count <= 0) {
         return 0;
     }
-    uint64_t *v1 = local_0;
+    uint64_t *v1 = local_3;
     uint64_t v2 = 0;
     if ((uint32_t)count >= 13) {
         uint64_t v26 = (uintptr_t)((uint8_t *)v1 + (uint64_t)((uint32_t)count - 1) * 0x8 + 0x4);
-        if ((((uintptr_t)&local_0 < v26) & ((uintptr_t)v1 < (uintptr_t)vlk_return_address_slot())) == 0) {
+        if ((((uintptr_t)&local_3 < v26) & ((uintptr_t)v1 < (uintptr_t)vlk_return_address_slot())) == 0) {
             uint32_t v6 = count;
             uint8_t v27 = v6 & 0x3;
             v2 = (uint64_t)v6 - (v27 != 0 ? v27 : 4);
@@ -245,7 +243,7 @@ int sum_varargs(int count, ...) {
                 v1 += 0x4;
                 v9 -= 4;
             } while (v9 != 0);
-            local_0 = v1;
+            local_3 = v1;
             uint64_t v28 = vlk_add_lanes32(v8, v10);
             v4 = vlk_add_lanes32(v28 >> 32 | v28 >> 32 << 32, v28);
         } else {
@@ -265,7 +263,7 @@ int sum_varargs(int count, ...) {
         do {
             uint32_t *v18 = (uint32_t *)v3;
             v3 = (uint64_t)v3 + 8;
-            local_0 = (void *)v3;
+            local_3 = (void *)v3;
             v4 += *v18;
             --i;
         } while (v15 != i);
@@ -275,13 +273,13 @@ int sum_varargs(int count, ...) {
         uint32_t v20 = count - v29;
         uint32_t *v21 = (uint32_t *)((uint64_t)v3 + 16);
         do {
-            local_0 = v21 - 0x2;
+            local_3 = v21 - 0x2;
             v4 += v21[-4];
-            local_0 = v21;
+            local_3 = v21;
             v4 += v21[-2];
-            local_0 = v21 + 0x2;
+            local_3 = v21 + 0x2;
             v4 += *v21;
-            local_0 = v21 + 0x4;
+            local_3 = v21 + 0x4;
             v4 += v21[2];
             v21 += 0x8;
             v20 -= 4;
