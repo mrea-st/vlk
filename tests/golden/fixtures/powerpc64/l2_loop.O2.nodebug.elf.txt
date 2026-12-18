@@ -114,41 +114,41 @@ int64_t sum_skip_odd(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }
-    uint32_t v2 = a0 & 0x7;
+    uint32_t v1 = a0 & 0x7;
+    int32_t v2 = 0;
     int32_t v3 = 0;
-    int32_t v4 = 0;
     if ((uint32_t)a0 >= 8) {
         uint64_t i = (((uint32_t)(a0 & 0x7ffffff8) - 8) >> 3) + 1;
         do {
-            v4 = (uint32_t)v3 + v4;
-            v4 = (uint32_t)v4 + 1;
-            sink = v4;
-            v4 = (uint32_t)v3 + v4;
-            v4 = (uint32_t)v4 + 3;
-            sink = v4;
-            v4 = (uint32_t)v3 + v4;
-            v4 = (uint32_t)v4 + 5;
-            sink = v4;
-            v4 = (uint32_t)v3 + v4;
-            v3 = (uint32_t)v3 + 8;
-            v4 = (uint32_t)v4 + 7;
-            sink = v4;
+            v3 = (uint32_t)v2 + v3;
+            v3 = (uint32_t)v3 + 1;
+            sink = v3;
+            v3 = (uint32_t)v2 + v3;
+            v3 = (uint32_t)v3 + 3;
+            sink = v3;
+            v3 = (uint32_t)v2 + v3;
+            v3 = (uint32_t)v3 + 5;
+            sink = v3;
+            v3 = (uint32_t)v2 + v3;
+            v2 = (uint32_t)v2 + 8;
+            v3 = (uint32_t)v3 + 7;
+            sink = v3;
             --i;
         } while (i != 0);
-        if (v2 == 0) {
-            return v4;
+        if (v1 == 0) {
+            return v3;
         }
     }
-    uint64_t i_2 = (uint64_t)(v2 - 1) + 1;
+    uint64_t i_2 = (uint64_t)(v1 - 1) + 1;
     do {
-        if ((v3 & 0x1) > 0) {
-            v4 = (uint32_t)v4 + v3;
-            sink = v4;
+        if ((v2 & 0x1) > 0) {
+            v3 = (uint32_t)v3 + v2;
+            sink = v3;
         }
-        v3 = (uint32_t)v3 + 1;
+        v2 = (uint32_t)v2 + 1;
         --i_2;
     } while (i_2 != 0);
-    return v4;
+    return v3;
 }
 -- references
 0x10030560 .bss

@@ -7,7 +7,6 @@
 0x20698 204 skip_negatives symtab,dwarf
 0x20768 316 find_pair symtab,dwarf
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -16,24 +15,16 @@
 /* vlk pseudo-C: matrix_trace @ 0x20230 */
 int matrix_trace(int *m, int n) {
     int32_t result; /* [sp-20] */
-    int32_t local_1; /* [sp-24] */
-    int32_t local_2; /* [sp-28] */
+    int32_t i; /* [sp-24] */
+    int32_t j; /* [sp-28] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < n;
-        if (v1 == 0) break;
-        local_2 = 0;
-        while (true) {
-            int32_t v6 = local_2 < n;
-            if (v6 == 0) break;
-            if (local_1 == local_2) {
-                result += m[(int32_t)((uint32_t)local_1 * n + local_2)];
+    for (i = 0; i < n; i++) {
+        for (j = 0; j < n; j++) {
+            if (i == j) {
+                result += m[(int32_t)((uint32_t)i * n + j)];
             }
-            local_2 += 1;
         }
-        local_1 += 1;
     }
     return result;
 }
@@ -120,11 +111,10 @@ int short_circuit(int *p, int n) {
         if (v1 <= 0) {
             return result & 0x1;
         }
-        int32_t v4 = *p;
+        int32_t v3 = *p;
         local_1 = 1;
-        if (v4 != 1) {
-            int32_t v5 = (p[(int32_t)((uint32_t)n - 1)] ^ 0x1) == 0;
-            local_1 = v5;
+        if (v3 != 1) {
+            local_1 = (p[(int32_t)((uint32_t)n - 1)] ^ 0x1) == 0;
         }
         result = local_1;
     }
@@ -136,19 +126,13 @@ int short_circuit(int *p, int n) {
 /* vlk pseudo-C: skip_negatives @ 0x20698 */
 int skip_negatives(int *p, int n) {
     int32_t result; /* [sp-20] */
-    int32_t local_1; /* [sp-24] */
+    int32_t i; /* [sp-24] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < n;
-        if (v1 == 0) break;
-        int *v2 = p + local_1;
-        if (*v2 >= 0) {
-            int *v7 = p + local_1;
-            result += *v7;
+    for (i = 0; i < n; i++) {
+        if (p[i] >= 0) {
+            result += p[i];
         }
-        local_1 += 1;
     }
     return result;
 }
@@ -157,25 +141,15 @@ int skip_negatives(int *p, int n) {
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x20768 */
 int find_pair(int *p, int n, int target) {
-    int32_t local_0; /* [sp-2c] */
-    int32_t local_1; /* [sp-30] */
+    int32_t i; /* [sp-2c] */
+    int32_t j; /* [sp-30] */
 
-    local_0 = 0;
-    while (true) {
-        int32_t v1 = local_0 < n;
-        if (v1 == 0) break;
-        local_1 = (uint32_t)local_0 + 1;
-        while (true) {
-            int32_t v12 = local_1 < n;
-            if (v12 == 0) break;
-            int *v5 = p + local_0;
-            int *v7 = p + local_1;
-            if ((int32_t)((uint32_t)*v5 + *v7) == target) {
-                return (uint32_t)local_0 * n + local_1;
+    for (i = 0; i < n; i++) {
+        for (j = (uint32_t)i + 1; j < n; j++) {
+            if ((int32_t)((uint32_t)p[i] + p[j]) == target) {
+                return (uint32_t)i * n + j;
             }
-            local_1 += 1;
         }
-        local_0 += 1;
     }
     return -1;
 }

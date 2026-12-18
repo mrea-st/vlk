@@ -14,9 +14,9 @@
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x1001018c */
 int32_t matrix_trace(uint32_t a0, int32_t a1) {
-    uintptr_t v9;
-    uint32_t v10;
-    uint32_t v22;
+    uintptr_t v8;
+    uint32_t v9;
+    uint32_t v18;
     uint32_t j_2;
 
     uint8_t v1 = a1 == 1;
@@ -30,40 +30,40 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
     uint32_t v6 = ((v2 - 2) >> 1) + 1;
     uint32_t v7 = 0;
     do {
-        v9 = (uint64_t)(a0 + (v7 * a1 << 2)) + (v7 << 2);
+        v8 = (uint64_t)(a0 + (v7 * a1 << 2)) + (v7 << 2);
         if (v1 == 0) {
-            uint32_t v11 = 0;
-            uint32_t v21 = v4;
+            uint32_t v10 = 0;
+            uint32_t v17 = v4;
             uint32_t j = v6;
             do {
-                uint32_t v16 = 0;
-                if (v21 == 0xffffffff) {
-                    v16 = *(uint32_t *)((uint32_t)v9);
-                }
                 uint32_t v14 = 0;
-                if (v21 == 0) {
-                    v14 = *(uint32_t *)((uint32_t)v9);
+                if (v17 == 0xffffffff) {
+                    v14 = *(uint32_t *)((uint32_t)v8);
                 }
-                v3 += v16;
-                v11 += v14;
-                v21 -= 2;
+                uint32_t v13 = 0;
+                if (v17 == 0) {
+                    v13 = *(uint32_t *)((uint32_t)v8);
+                }
+                v3 += v14;
+                v10 += v13;
+                v17 -= 2;
                 --j;
             } while (j != 0);
-            v3 = v11 + v3;
-            v10 = v2;
+            v3 = v10 + v3;
+            v9 = v2;
             if (v5 != 0) {
                 goto L_100101c0;
             }
         } else {
-            v10 = 0;
+            v9 = 0;
         }
-        v22 = v7 - v10;
-        j_2 = a1 - v10;
+        v18 = v7 - v9;
+        j_2 = a1 - v9;
         do {
-            if (v22 == 0) {
-                v3 = *(uint32_t *)((uint32_t)v9) + v3;
+            if (v18 == 0) {
+                v3 = *(uint32_t *)((uint32_t)v8) + v3;
             }
-            --v22;
+            --v18;
             --j_2;
         } while (j_2 != 0);
     L_100101c0:
@@ -130,10 +130,8 @@ int32_t sparse(int32_t a0) {
 int32_t short_circuit(int32_t a0, int32_t a1) {
     if (a0 != 0) {
         if (a1 >= 1) {
-            uint8_t v3 = *(uint32_t *)((uint32_t)a0) == 1;
-            if (v3 == 0) {
-                uint8_t v7 = *(uint32_t *)((a0 + ((uint64_t)a1 << 2) - 4) & 0xffffffff) == 1;
-                if (v7 == 0) {
+            if (*(uint32_t *)((uint32_t)a0) != 1) {
+                if (*(uint32_t *)((a0 + ((uint64_t)a1 << 2) - 4) & 0xffffffff) != 1) {
                     return 0;
                 }
                 return 1;
@@ -150,7 +148,7 @@ int32_t short_circuit(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: skip_negatives @ 0x1001038c */
 int32_t skip_negatives(uint32_t a0, int32_t a1) {
     uintptr_t v4;
-    uintptr_t v12;
+    uintptr_t v11;
 
     uint8_t v1 = a1 == 1;
     if (a1 < 1) {
@@ -177,12 +175,12 @@ int32_t skip_negatives(uint32_t a0, int32_t a1) {
             return v3;
         }
     }
-    v12 = (v2 << 2) + a0 - 4;
+    v11 = (v2 << 2) + a0 - 4;
     uint32_t i = a1 - v2;
     do {
-        int32_t v14 = *(uint32_t *)((v12 + 4) & 0xffffffff);
-        v12 = (v12 + 4) & 0xffffffff;
-        v3 = (v14 & (v14 >> 31 ^ 0xffffffff)) + v3;
+        int32_t v13 = *(uint32_t *)((v11 + 4) & 0xffffffff);
+        v11 = (v11 + 4) & 0xffffffff;
+        v3 = (v13 & (v13 >> 31 ^ 0xffffffff)) + v3;
         --i;
     } while (i != 0);
     return v3;
@@ -192,7 +190,7 @@ int32_t skip_negatives(uint32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x10010428 */
 int32_t find_pair(int32_t a0, int32_t a1, int32_t a2) {
-    uintptr_t v9;
+    uintptr_t v8;
 
     int32_t v2 = -1;
     if (a1 <= 0) {
@@ -202,25 +200,24 @@ int32_t find_pair(int32_t a0, int32_t a1, int32_t a2) {
     uint32_t v4 = (uint32_t)a1 - 1;
     int32_t v5 = 0;
     do {
-        uint32_t v7 = v5;
+        uint32_t v6 = v5;
         v5 = (uint32_t)v5 + 1;
         if (v5 < a1) {
-            int32_t v8 = v7 << 2;
-            v9 = (uint64_t)(uint32_t)a0 + (uint32_t)v8;
-            uint32_t v10 = *(uint32_t *)((uint32_t)a0 + v8);
-            uint32_t v11 = v4 - v7;
-            uint32_t v12 = v5;
+            int32_t v7 = v6 << 2;
+            v8 = (uint64_t)(uint32_t)a0 + (uint32_t)v7;
+            uint32_t v9 = *(uint32_t *)((uint32_t)a0 + v7);
+            uint32_t v10 = v4 - v6;
+            uint32_t v11 = v5;
             do {
-                uint32_t v13 = *(uint32_t *)((v9 + 4) & 0xffffffff);
-                v9 = (uint64_t)(uint32_t)v9 + 4;
-                uint8_t v14 = v13 + v10 == a2;
-                if (v14 != 0) {
-                    int32_t v15 = v12 + v7 * a1;
-                    return v15;
+                uint32_t v12 = *(uint32_t *)((v8 + 4) & 0xffffffff);
+                v8 = (uint64_t)(uint32_t)v8 + 4;
+                if (v12 + v9 == a2) {
+                    int32_t v13 = v11 + v6 * a1;
+                    return v13;
                 }
-                ++v12;
-                --v11;
-            } while (v11 != 0);
+                ++v11;
+                --v10;
+            } while (v10 != 0);
         }
         v3 += 4;
     } while (v5 != a1);

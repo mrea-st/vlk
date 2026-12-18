@@ -13,7 +13,7 @@ extern uint32_t g; /* address: 0x10030520 */
 int d7(int x) {
     uint32_t v1 = -1;
     if (x > 4) {
-        uint8_t v14 = x == 7;
+        uint8_t v4 = x == 7;
         if (x < 7) {
             if (x == 5) {
                 g = g;
@@ -31,7 +31,7 @@ int d7(int x) {
                 g += 5;
                 v1 = g + 6;
             }
-        } else if (v14 != 0) {
+        } else if (v4 != 0) {
             g = g;
             g += 1;
             g += 2;
@@ -63,7 +63,7 @@ int d7(int x) {
             v1 = g + 9;
         }
     } else {
-        uint8_t v3 = x == 2;
+        uint8_t v2 = x == 2;
         if (x < 2) {
             if (x == 0) {
                 v1 = g;
@@ -71,7 +71,7 @@ int d7(int x) {
                 g = g;
                 v1 = g + 1;
             }
-        } else if (v3 != 0) {
+        } else if (v2 != 0) {
             g = g;
             g += 1;
             v1 = g + 2;

@@ -114,8 +114,7 @@ int short_circuit(int *p, int n) {
         if (v13 != 1) {
             int64_t v7 = (int32_t)((uint32_t)n - 1);
             int32_t v14 = p[v7];
-            uint8_t v9 = p[v7] == 1;
-            local_1 = v9;
+            local_1 = p[v7] == 1;
         }
         result = local_1;
     }

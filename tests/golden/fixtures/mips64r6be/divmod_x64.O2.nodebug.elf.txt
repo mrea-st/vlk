@@ -97,8 +97,7 @@ int32_t pmod8x(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: pmod8s @ 0x20358 */
 int32_t pmod8s(int32_t a0) {
-    int32_t v1 = (int32_t)(a0 + (((a0 >> 31) & 0xffffffff) >> 29)) & 0xfffffffffffffff8;
-    return (uint32_t)a0 - v1;
+    return a0 - (a0 + (((a0 >> 31) & 0xffffffff) >> 29) & 0xfffffffffffffff8);
 }
 
 == 0x20378 pmod16l

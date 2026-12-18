@@ -34,20 +34,19 @@ fn inline_local_copies_unchecked(ir: &mut FunctionIr) {
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut index = 0;
         while index < block.stmts.len() {
-            let Some((dest, value)) = (match &block.stmts[index] {
+            let Some((dest, value, width)) = (match &block.stmts[index] {
                 Stmt::Assign { dest, value, .. } => {
-                    Some((dest.index, truncated(value, dest.width)))
+                    let value = truncated(value, dest.width);
+                    // A value with no width of its own, such as a comparison's
+                    // result, reads as a full word.
+                    let width = expr_width(&value).or((dest.width == 64).then_some(64));
+                    width.map(|width| (dest.index, value, width))
                 }
                 _ => None,
             }) else {
                 index += 1;
                 continue;
             };
-            // The value's width must be known to check it against the read.
-            if expr_width(&value).is_none() {
-                index += 1;
-                continue;
-            }
             // The registers the value reads must not change before the use,
             // nor the memory it loads.
             let mut sources = rustc_hash::FxHashSet::default();
@@ -126,7 +125,7 @@ fn inline_local_copies_unchecked(ir: &mut FunctionIr) {
             }
             let mut substitution_valid = true;
             let mut folded = block.stmts[use_at].clone();
-            substitute_in_statement(&mut folded, dest, &value, &mut substitution_valid);
+            substitute_in_statement(&mut folded, dest, width, &value, &mut substitution_valid);
             if !substitution_valid {
                 index += 1;
                 continue;
@@ -158,7 +157,7 @@ pub(crate) fn comparison_preserved(cond: Cond, before: u32, lhs: &Expr, rhs: &Ex
 
 /// Replaces every read of `dest` in one statement with the value; clears `ok`
 /// when a read's width does not fit the value's.
-fn substitute_in_statement(stmt: &mut Stmt, dest: u16, value: &Expr, ok: &mut bool) {
+fn substitute_in_statement(stmt: &mut Stmt, dest: u16, width: u8, value: &Expr, ok: &mut bool) {
     if stmt
         .preserved_output_sources()
         .iter()
@@ -167,7 +166,6 @@ fn substitute_in_statement(stmt: &mut Stmt, dest: u16, value: &Expr, ok: &mut bo
         *ok = false;
         return;
     }
-    let width = expr_width(value).unwrap_or(64);
     if let Stmt::Switch { index, .. } = stmt {
         substitute_register_in_expression(index, dest, width, value, ok);
     } else {

@@ -1,4 +1,4 @@
-# compilers/rust_probe.rust1.100: elf x86_64 0x149f0, 542 functions, 0 lift failures, 0 unsupported, 1223 gotos
+# compilers/rust_probe.rust1.100: elf x86_64 0x149f0, 542 functions, 0 lift failures, 0 unsupported, 1222 gotos
 0x149f0 38 _start symtab,entry,unwind
 0x14a20 48 deregister_tm_clones symtab
 0x14a50 64 register_tm_clones symtab
@@ -645,14 +645,14 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
                     }
                 }
             }
-            uint64_t v39 = (uintptr_t)(a2 - 0x10);
-            if ((uintptr_t)v12 <= v39) {
+            uint64_t v38 = (uintptr_t)(a2 - 0x10);
+            if ((uintptr_t)v12 <= v38) {
                 do {
                     if ((uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(*v12, v7)) | vlk_sign_bits8(vlk_equal_lanes8(v12[1], v7)) << 8) != 0) {
                         return 1;
                     }
                     v12 += 0x2;
-                } while ((uintptr_t)v12 <= v39);
+                } while ((uintptr_t)v12 <= v38);
                 if ((uintptr_t)v12 >= (uintptr_t)a2) {
                     return 0;
                 }

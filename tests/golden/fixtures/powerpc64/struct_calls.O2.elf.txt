@@ -110,22 +110,18 @@ struct state {
 int state_step(struct state *s, int flush) {
     int32_t v2 = state_fill(s, flush);
     int32_t result = -1;
-    if (v2 == 0) {
-        uint8_t v5 = s->lookahead == 0;
-        if (v5 != 0) {
-            return result;
-        }
-        uint8_t v6 = s->window[s->position];
-        state_tally((void *)s, v6);
-        uint16_t v7 = s->level;
-        uint32_t v13 = s->position + 1;
+    if (v2 == 0 && s->lookahead != 0) {
+        uint8_t v4 = s->window[s->position];
+        state_tally((void *)s, v4);
+        uint16_t v5 = s->level;
+        uint32_t v10 = s->position + 1;
         s->lookahead += -1;
-        uint16_t v14 = s->bits;
-        s->position = v13;
-        int64_t v15 = s->start;
-        s->bits = v14 << 1 | v7 & 0xffffffff00000001;
-        if (v15 < 0) {
-            s->start = v13;
+        uint16_t v11 = s->bits;
+        s->position = v10;
+        int64_t v12 = s->start;
+        s->bits = v11 << 1 | v5 & 0xffffffff00000001;
+        if (v12 < 0) {
+            s->start = v10;
         }
         result = s->valid;
     }
@@ -159,13 +155,10 @@ struct stream {
 };
 int stream_run(struct stream *strm, int flush) {
     struct S2 *v1 = (struct S2 *)strm->state;
-    if (v1 != 0) {
-        uint8_t v3 = v1->f_0 == (uintptr_t)strm;
-        if (v3 != 0) {
-            int32_t v4 = state_step(v1, flush);
-            strm->total += v1->f_10;
-            return v4;
-        }
+    if (v1 != 0 && v1->f_0 == (uintptr_t)strm) {
+        int32_t v2 = state_step(v1, flush);
+        strm->total += v1->f_10;
+        return v2;
     }
     return -2;
 }

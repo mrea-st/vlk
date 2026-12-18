@@ -1,4 +1,4 @@
-# rust_probe: elf x86_64 0x14e70, 545 functions, 0 lift failures, 0 unsupported, 1241 gotos
+# rust_probe: elf x86_64 0x14e70, 545 functions, 0 lift failures, 0 unsupported, 1232 gotos
 0x14e70 38 _start symtab,entry,unwind
 0x14ea0 48 deregister_tm_clones symtab
 0x14ed0 64 register_tm_clones symtab
@@ -648,14 +648,14 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
                     }
                 }
             }
-            uint64_t v40 = (uintptr_t)(a2 - 0x10);
-            if ((uintptr_t)v12 <= v40) {
+            uint64_t v39 = (uintptr_t)(a2 - 0x10);
+            if ((uintptr_t)v12 <= v39) {
                 do {
                     if ((uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(*v12, v7)) | vlk_sign_bits8(vlk_equal_lanes8(v12[1], v7)) << 8) != 0) {
                         return 1;
                     }
                     v12 += 0x2;
-                } while ((uintptr_t)v12 <= v40);
+                } while ((uintptr_t)v12 <= v39);
                 if ((uintptr_t)v12 >= (uintptr_t)a2) {
                     return 0;
                 }

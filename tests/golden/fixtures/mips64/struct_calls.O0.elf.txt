@@ -4,7 +4,6 @@
 0x20370 308 state_step symtab,dwarf
 0x204a8 224 stream_run symtab,dwarf
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 struct S4 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
@@ -64,22 +63,19 @@ struct state {
     long start;
 };
 int state_fill(struct state *s, int flush) {
-    while (true) {
-        int32_t v1 = (uint64_t)(int32_t)s->lookahead < 4;
-        if (v1 == 0) break;
+    while ((uint64_t)(int32_t)s->lookahead < 4) {
         if (*(int32_t *)((uint8_t *)s->owner + 0x8) == 0) {
             return flush;
         }
-        uint64_t *v2 = (uint64_t *)s->owner;
-        uint8_t *v3 = (uint8_t *)*v2;
-        *v2 = (uintptr_t)(v3 + 0x1);
-        uint8_t v15 = *v3;
-        uint8_t *v10 = (uint8_t *)(s->window + ((int32_t)(s->position + s->lookahead) & 0xffffffff));
-        *v10 = v15;
-        int32_t *v11 = (int32_t *)s->owner;
-        v11[2] -= 1;
-        uint8_t *v16 = (uint8_t *)s;
-        *(uint32_t *)(v16 + 0x1c) = (uint32_t)*(int32_t *)(v16 + 0x1c) + 1;
+        uint64_t *v1 = (uint64_t *)s->owner;
+        uint8_t *v2 = (uint8_t *)*v1;
+        *v1 = (uintptr_t)(v2 + 0x1);
+        uint8_t v4 = *v2;
+        s->window[(int32_t)(s->position + s->lookahead) & 0xffffffff] = v4;
+        int32_t *v9 = (int32_t *)s->owner;
+        v9[2] -= 1;
+        uint8_t *v11 = (uint8_t *)s;
+        *(uint32_t *)(v11 + 0x1c) = (uint32_t)*(int32_t *)(v11 + 0x1c) + 1;
     }
     return 0;
 }
@@ -105,12 +101,11 @@ struct state {
 int state_step(struct state *s, int flush) {
     int64_t v3 = state_fill(s, flush);
     if (v3 == 0 && (int32_t)s->lookahead != 0) {
-        uint8_t *v5 = (uint8_t *)(s->window + s->position);
-        state_tally((void *)s, *v5);
+        int32_t v5 = s->window[s->position];
+        state_tally((void *)s, v5);
         s->position += 1;
         s->lookahead -= 1;
-        int32_t v12 = s->bits;
-        s->bits = s->level & 0x1 | v12 << 1;
+        s->bits = s->level & 0x1 | s->bits << 1;
         if (s->start < 0) {
             s->start = s->position;
         }

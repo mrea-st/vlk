@@ -92,6 +92,5 @@ double widen(double x) {
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x10010320 */
 int compare_doubles(double a, double b) {
-    int32_t v1 = (a < b ? -1 : b < a);
-    return v1;
+    return (a < b ? -1 : b < a);
 }

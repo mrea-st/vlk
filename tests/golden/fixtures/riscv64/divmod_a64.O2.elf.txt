@@ -98,8 +98,8 @@ long long ldiv16(long long x) {
 /* vlk pseudo-C: smod3 @ 0x11414 */
 int smod3(int x) {
     uint64_t v1 = (int64_t)x * 0x55555556;
-    int32_t v7 = (v1 >> 32) + (v1 >> 63);
-    return (uint32_t)x - v7 - ((uint64_t)v7 << 1);
+    int32_t v6 = (v1 >> 32) + (v1 >> 63);
+    return (uint32_t)x - v6 - ((uint64_t)v6 << 1);
 }
 
 == 0x11432 umod3

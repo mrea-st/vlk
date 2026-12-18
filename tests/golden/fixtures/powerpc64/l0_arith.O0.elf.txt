@@ -25,11 +25,11 @@ int scale(int x) {
 -- decompile
 /* vlk pseudo-C: pick @ 0x10010240 */
 int pick(int a, int b) {
-    int32_t v4 = a;
-    if (v4 <= b) {
+    int32_t v3 = a;
+    if (v3 <= b) {
         return b;
     }
-    return v4;
+    return v3;
 }
 
 == 0x10010290 negate

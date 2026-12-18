@@ -41,8 +41,7 @@ int square(int x) {
 /* ref: 0x407a0 .got */
 /* ref: 0x407a8 .got */
 void *pick_op(int which) {
-    uint64_t *v2 = (uint64_t *)((which != 0 ? 0x407a8 : 0) | (which == 0 ? 0x407a0 : 0));
-    return (void *)*v2;
+    return *(void **)((which != 0 ? 0x407a8 : 0x0) | (which == 0 ? 0x407a0 : 0x0));
 }
 -- references
 0x407a0 .got
@@ -54,8 +53,8 @@ void *pick_op(int which) {
 /* ref: 0x30768 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     int32_t v2 = (uint64_t)((int32_t)index & 0xffffffff) * 0xaaaaaaab >> 32;
-    int32_t v10 = ((uint64_t (*)())(table[(int32_t)(index - ((v2 & 0xfffffffffffffffe) + ((v2 & 0xffffffff) >> 1))) & 0xffffffff]))(x);
-    return v10;
+    int32_t v8 = ((uint64_t (*)())(table[(int32_t)(index - ((v2 & 0xfffffffffffffffe) + ((v2 & 0xffffffff) >> 1))) & 0xffffffff]))(x);
+    return v8;
 }
 -- references
 0x30768 .data.rel.ro
@@ -73,9 +72,9 @@ int apply_pointer(void *f, int x) {
 /* vlk pseudo-C: factorial @ 0x20418 */
 int factorial(int n) {
     if (n >= 2) {
-        int32_t v4 = factorial((uint32_t)n - 1);
-        uint32_t v8 = (uint32_t)n * v4;
-        return v8;
+        int32_t v3 = factorial((uint32_t)n - 1);
+        uint32_t v5 = (uint32_t)n * v3;
+        return v5;
     }
     return 1;
 }
@@ -84,10 +83,10 @@ int factorial(int n) {
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x204b0 */
 int is_odd(int n) {
-    uint32_t v4 = n;
+    uint32_t v2 = n;
     if (n != 0) {
-        uint32_t v5 = is_even((int32_t)(v4 - 1));
-        return v5;
+        uint32_t v3 = is_even((int32_t)(v2 - 1));
+        return v3;
     }
     return 0;
 }
@@ -96,10 +95,10 @@ int is_odd(int n) {
 -- decompile
 /* vlk pseudo-C: is_even @ 0x20538 */
 int is_even(int n) {
-    uint32_t v4 = n;
+    uint32_t v2 = n;
     if (n != 0) {
-        uint32_t v5 = is_odd((int32_t)(v4 - 1));
-        return v5;
+        uint32_t v3 = is_odd((int32_t)(v2 - 1));
+        return v3;
     }
     return 1;
 }

@@ -91,8 +91,8 @@ int32_t sub_105a8(int32_t a0) {
 int32_t copy(char *dst, const char *s) {
     size_t len = strlen(s);
     memcpy(dst, s, len + 1);
-    int32_t v8 = sub_104e0(dst, 1);
-    return v8;
+    int32_t v7 = sub_104e0(dst, 1);
+    return v7;
 }
 -- references
 0x20668 .got

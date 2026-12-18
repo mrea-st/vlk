@@ -1,7 +1,6 @@
 # powerpc64/switch_jumptable.O0.elf: elf powerpc64 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x10010200 948 d7 symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 extern uint32_t g; /* address: 0x100305c0 */
@@ -12,114 +11,74 @@ extern uint32_t g; /* address: 0x100305c0 */
 /* vlk pseudo-C: d7 @ 0x10010200 */
 /* ref: 0x100305c0 .bss */
 int d7(int x) {
-    int32_t local_0; /* [sp-10] */
-    int32_t local_1; /* [sp-14] */
-    int32_t local_2; /* [sp-18] */
-    int32_t local_3; /* [sp-1c] */
-    int32_t local_4; /* [sp-20] */
-    int32_t local_5; /* [sp-24] */
-    int32_t local_6; /* [sp-28] */
-    int32_t local_7; /* [sp-2c] */
-    int32_t local_8; /* [sp-30] */
-    int32_t local_9; /* [sp-34] */
+    int32_t i; /* [sp-10] */
+    int32_t i_2; /* [sp-14] */
+    int32_t i_3; /* [sp-18] */
+    int32_t i_4; /* [sp-1c] */
+    int32_t i_5; /* [sp-20] */
+    int32_t i_6; /* [sp-24] */
+    int32_t i_7; /* [sp-28] */
+    int32_t i_8; /* [sp-2c] */
+    int32_t i_9; /* [sp-30] */
+    int32_t i_10; /* [sp-34] */
 
     if (x == 0) {
-        local_0 = 0;
-        while (true) {
-            uint8_t v12 = local_0 < 1;
-            if (v12 == 0) break;
-            g += local_0;
-            local_0 += 1;
+        for (i = 0; i < 1; i++) {
+            g += i;
         }
         return g;
     }
     if (x == 1) {
-        local_1 = 0;
-        while (true) {
-            uint8_t v23 = local_1 < 2;
-            if (v23 == 0) break;
-            g += local_1;
-            local_1 += 1;
+        for (i_2 = 0; i_2 < 2; i_2++) {
+            g += i_2;
         }
         return g;
     }
     if (x == 2) {
-        local_2 = 0;
-        while (true) {
-            uint8_t v24 = local_2 < 3;
-            if (v24 == 0) break;
-            g += local_2;
-            local_2 += 1;
+        for (i_3 = 0; i_3 < 3; i_3++) {
+            g += i_3;
         }
         return g;
     }
     if (x == 3) {
-        local_3 = 0;
-        while (true) {
-            uint8_t v25 = local_3 < 4;
-            if (v25 == 0) break;
-            g += local_3;
-            local_3 += 1;
+        for (i_4 = 0; i_4 < 4; i_4++) {
+            g += i_4;
         }
         return g;
     }
     if (x == 4) {
-        local_4 = 0;
-        while (true) {
-            uint8_t v26 = local_4 < 5;
-            if (v26 == 0) break;
-            g += local_4;
-            local_4 += 1;
+        for (i_5 = 0; i_5 < 5; i_5++) {
+            g += i_5;
         }
         return g;
     }
     if (x == 5) {
-        local_5 = 0;
-        while (true) {
-            uint8_t v27 = local_5 < 6;
-            if (v27 == 0) break;
-            g += local_5;
-            local_5 += 1;
+        for (i_6 = 0; i_6 < 6; i_6++) {
+            g += i_6;
         }
         return g;
     }
     if (x == 6) {
-        local_6 = 0;
-        while (true) {
-            uint8_t v28 = local_6 < 7;
-            if (v28 == 0) break;
-            g += local_6;
-            local_6 += 1;
+        for (i_7 = 0; i_7 < 7; i_7++) {
+            g += i_7;
         }
         return g;
     }
     if (x == 7) {
-        local_7 = 0;
-        while (true) {
-            uint8_t v29 = local_7 < 8;
-            if (v29 == 0) break;
-            g += local_7;
-            local_7 += 1;
+        for (i_8 = 0; i_8 < 8; i_8++) {
+            g += i_8;
         }
         return g;
     }
     if (x == 8) {
-        local_8 = 0;
-        while (true) {
-            uint8_t v30 = local_8 < 9;
-            if (v30 == 0) break;
-            g += local_8;
-            local_8 += 1;
+        for (i_9 = 0; i_9 < 9; i_9++) {
+            g += i_9;
         }
         return g;
     }
     if (x == 9) {
-        local_9 = 0;
-        while (true) {
-            uint8_t v31 = local_9 < 10;
-            if (v31 == 0) break;
-            g += local_9;
-            local_9 += 1;
+        for (i_10 = 0; i_10 < 10; i_10++) {
+            g += i_10;
         }
         return g;
     }

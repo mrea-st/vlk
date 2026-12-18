@@ -97,8 +97,7 @@ unsigned int pmod8x(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: pmod8s @ 0x20358 */
 int pmod8s(int x) {
-    int32_t v1 = (int32_t)(x + (((x >> 31) & 0xffffffff) >> 29)) & 0xfffffffffffffff8;
-    return (uint32_t)x - v1;
+    return x - (x + (((x >> 31) & 0xffffffff) >> 29) & 0xfffffffffffffff8);
 }
 
 == 0x20378 pmod16l

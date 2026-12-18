@@ -76,7 +76,7 @@ uint64_t word_low_byte(uint64_t a0) {
 == 0x202f0 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x202f0 */
-int64_t flags_level(int64_t a0) {
+uint64_t flags_level(int64_t a0) {
     return ((int32_t)((uint64_t)a0 >> 32) < 0 ? a0 >> 56 & 0xf : (uint64_t)a0 >> 60);
 }
 

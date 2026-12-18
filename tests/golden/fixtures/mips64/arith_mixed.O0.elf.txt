@@ -4,7 +4,6 @@
 0x202f8 64 pair_sum symtab,dwarf
 0x20338 160 sum_arr symtab,dwarf
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -39,16 +38,11 @@ int pair_sum(struct pair *p) {
 /* vlk pseudo-C: sum_arr @ 0x20338 */
 int sum_arr(int *p, int n) {
     int32_t result; /* [sp-20] */
-    int32_t local_1; /* [sp-24] */
+    int32_t i; /* [sp-24] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < n;
-        if (v1 == 0) break;
-        int *v2 = p + local_1;
-        result += *v2;
-        local_1 += 1;
+    for (i = 0; i < n; i++) {
+        result += p[i];
     }
     return result;
 }

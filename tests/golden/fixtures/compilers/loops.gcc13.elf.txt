@@ -54,17 +54,17 @@ int sum_till_neg(int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    int32_t v2 = 0;
-    uint64_t v3 = (uintptr_t)(p + n);
+    int32_t v1 = 0;
+    uint64_t v2 = (uintptr_t)(p + n);
     do {
-        int32_t v4 = *p;
-        if (v4 < 0) {
+        int32_t v3 = *p;
+        if (v3 < 0) {
             break;
         }
         ++p;
-        v2 = (uint32_t)v2 + v4;
-    } while ((uintptr_t)p != v3);
-    return v2;
+        v1 = (uint32_t)v1 + v3;
+    } while ((uintptr_t)p != v2);
+    return v1;
 }
 
 == 0x201280 sum_until_zero

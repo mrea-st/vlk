@@ -3,7 +3,6 @@
 0x20268 124 cell_set symtab,dwarf
 0x202e8 200 item_last_key symtab,dwarf
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 struct S1 { uint8_t gap_0x0[0x8]; int32_t f_8; int16_t f_c; };
@@ -30,19 +29,13 @@ void cell_set(struct cell *cells, long i, int v) {
 /* vlk pseudo-C: item_last_key @ 0x202e8 */
 long item_last_key(struct item *items, int n) {
     int64_t result; /* [sp-28] */
-    int32_t local_1; /* [sp-2c] */
+    int32_t i; /* [sp-2c] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < n;
-        if (v1 == 0) break;
-        int32_t *v2 = (int32_t *)((uint8_t *)items + ((uint64_t)local_1 << 4));
-        if (v2[2] > 0) {
-            uint64_t *v3 = (uint64_t *)((uint8_t *)items + ((uint64_t)local_1 << 4));
-            result = *v3;
+    for (i = 0; i < n; i++) {
+        if (*(int32_t *)((uint8_t *)items + ((uint64_t)i << 4) + 0x8) > 0) {
+            result = *(uint64_t *)((uint8_t *)items + ((uint64_t)i << 4));
         }
-        local_1 += 1;
     }
     return result;
 }

@@ -33,10 +33,8 @@ long item_last_key(struct item *items, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        int32_t *v1 = (int32_t *)((uint8_t *)items + ((uint64_t)i << 4));
-        if (v1[2] > 0) {
-            uint64_t *v2 = (uint64_t *)((uint8_t *)items + ((uint64_t)i << 4));
-            result = *v2;
+        if (*(int32_t *)((uint8_t *)items + ((uint64_t)i << 4) + 0x8) > 0) {
+            result = *(uint64_t *)((uint8_t *)items + ((uint64_t)i << 4));
         }
     }
     return result;

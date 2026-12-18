@@ -199,13 +199,13 @@ int32_t sub_180001210(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001260 @ 0x180001260 */
 int32_t sub_180001260(int32_t a0, int64_t a1, int64_t a2, int64_t a3) {
-    uint64_t v4;
+    uint64_t v5;
     int64_t v3;
-    int32_t v5;
-    uint32_t v30;
+    int32_t v4;
+    uint32_t v29;
     void *local_0; /* [sp-8] */
 
-    local_0 = (void *)v4;
+    local_0 = (void *)v5;
     *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x10) = a1;
     *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x18) = a2;
     *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x20) = a3;
@@ -216,64 +216,64 @@ int32_t sub_180001260(int32_t a0, int64_t a1, int64_t a2, int64_t a3) {
     uint64_t *v1 = local_0;
     uint64_t v2 = 0;
     if ((uint32_t)a0 >= 13) {
-        uint64_t v27 = (uintptr_t)(v1 + ((uint32_t)a0 - 1));
-        if ((((uintptr_t)&local_0 < v27 + 4) & ((uintptr_t)v1 < (uintptr_t)((uint8_t *)&local_0 + 0x8))) == 0) {
-            uint32_t v7 = a0;
-            uint8_t v28 = v7 & 0x3;
-            v2 = (uint64_t)v7 - (v28 != 0 ? v28 : 4);
+        uint64_t v26 = (uintptr_t)((uint8_t *)v1 + (uint64_t)((uint32_t)a0 - 1) * 0x8 + 0x4);
+        if ((((uintptr_t)&local_0 < v26) & ((uintptr_t)v1 < (uintptr_t)((uint8_t *)&local_0 + 0x8))) == 0) {
+            uint32_t v6 = a0;
+            uint8_t v27 = v6 & 0x3;
+            v2 = (uint64_t)v6 - (v27 != 0 ? v27 : 4);
             v3 = (uintptr_t)(v1 + v2);
-            uint64_t v9 = 0;
-            uint64_t v10 = v2;
-            uint64_t v11 = 0;
+            uint64_t v8 = 0;
+            uint64_t v9 = v2;
+            uint64_t v10 = 0;
             do {
-                uint64_t v12 = v1[1];
+                uint64_t v11 = v1[1];
                 struct vlk_vector vector = { .low.u32 = v1[2], .high.u64 = v1[3] };
-                v11 = vlk_add_lanes32(v11, *v1 & 0xffffffff | v12 << 32);
-                v9 = vlk_add_lanes32(v9, vector.low.u32 | vector.high.u64 << 32);
+                v10 = vlk_add_lanes32(v10, *v1 & 0xffffffff | v11 << 32);
+                v8 = vlk_add_lanes32(v8, vector.low.u32 | vector.high.u64 << 32);
                 v1 += 0x4;
-                v10 -= 4;
-            } while (v10 != 0);
+                v9 -= 4;
+            } while (v9 != 0);
             local_0 = v1;
-            uint64_t v29 = vlk_add_lanes32(v9, v11);
-            v5 = vlk_add_lanes32(v29 >> 32 | v29 >> 32 << 32, v29);
+            uint64_t v28 = vlk_add_lanes32(v8, v10);
+            v4 = vlk_add_lanes32(v28 >> 32 | v28 >> 32 << 32, v28);
         } else {
-            v5 = 0;
+            v4 = 0;
             v3 = (uintptr_t)v1;
         }
     } else {
-        v5 = 0;
+        v4 = 0;
         v3 = (uintptr_t)v1;
     }
-    uint32_t v16 = a0 - v2 & 0x3;
-    if (v16 == 0) {
-        v30 = v2;
+    uint32_t v15 = a0 - v2 & 0x3;
+    if (v15 == 0) {
+        v29 = v2;
     } else {
-        v16 = -v16;
+        v15 = -v15;
         uint32_t i = 0;
         do {
-            uint32_t *v19 = (uint32_t *)v3;
+            uint32_t *v18 = (uint32_t *)v3;
             v3 = (uint64_t)v3 + 8;
             local_0 = (void *)v3;
-            v5 += *v19;
+            v4 += *v18;
             --i;
-        } while (v16 != i);
-        v30 = v2 - i;
+        } while (v15 != i);
+        v29 = v2 - i;
     }
     if ((uint32_t)(v2 - a0) <= 0xfffffffc) {
-        uint32_t v21 = a0 - v30;
-        uint32_t *v22 = (uint32_t *)((uint64_t)v3 + 16);
+        uint32_t v20 = a0 - v29;
+        uint32_t *v21 = (uint32_t *)((uint64_t)v3 + 16);
         do {
-            local_0 = v22 - 0x2;
-            v5 += v22[-4];
-            local_0 = v22;
-            v5 += v22[-2];
-            local_0 = v22 + 0x2;
-            v5 += *v22;
-            local_0 = v22 + 0x4;
-            v5 += v22[2];
-            v22 += 0x8;
-            v21 -= 4;
-        } while (v21 != 0);
+            local_0 = v21 - 0x2;
+            v4 += v21[-4];
+            local_0 = v21;
+            v4 += v21[-2];
+            local_0 = v21 + 0x2;
+            v4 += *v21;
+            local_0 = v21 + 0x4;
+            v4 += v21[2];
+            v21 += 0x8;
+            v20 -= 4;
+        } while (v20 != 0);
     }
-    return v5;
+    return v4;
 }

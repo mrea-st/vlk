@@ -41,8 +41,7 @@ int sum_till_neg(int *p, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        int *v1 = p + i;
-        local_2 = *v1;
+        local_2 = p[i];
         if (local_2 < 0) {
             return result;
         }
@@ -60,14 +59,11 @@ int sum_until_zero(int *p, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        int *v1 = p + i;
-        if (*v1 == 0) {
+        if (p[i] == 0) {
             return result;
         }
-        int *v7 = p + i;
-        if (*v7 >= 0) {
-            int *v8 = p + i;
-            result += *v8;
+        if (p[i] >= 0) {
+            result += p[i];
         }
     }
     return result;

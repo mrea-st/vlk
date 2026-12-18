@@ -52,11 +52,11 @@ int32_t pick_op(int32_t a0) {
 /* vlk pseudo-C: apply_table @ 0x10010244 */
 int32_t apply_table(uint32_t a0, int32_t a1) {
     int32_t v1 = a0 - ((uint64_t)a0 * 0xaaaaaaab >> 32 >> 1) * 3;
-    int32_t v3 = a1;
+    int32_t v2 = a1;
     if (v1 != 0 && v1 == 1) {
-        return square((uint32_t)v3);
+        return square((uint32_t)v2);
     }
-    return twice((uint32_t)v3);
+    return twice((uint32_t)v2);
 }
 
 == 0x10010294 apply_pointer
@@ -97,13 +97,12 @@ int32_t factorial(int32_t a0) {
                 return v4;
             }
         }
-        int32_t v19 = v8 - 2;
-        uint32_t v20 = 0;
-        uint8_t v16 = v8 < 2;
-        if (v16 == 0) {
-            v20 = v19;
+        int32_t v18 = v8 - 2;
+        uint32_t v19 = 0;
+        if (v8 >= 2) {
+            v19 = v18;
         }
-        uint32_t i = v20 + 1;
+        uint32_t i = v19 + 1;
         do {
             v4 = v8 * v4;
             --v8;
@@ -158,12 +157,12 @@ int32_t sum_varargs(int32_t a0, ...) {
     if (a0 <= 0) {
         { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
     }
-    uint32_t v5 = a0;
-    int32_t v6 = 0;
+    uint32_t v4 = a0;
+    int32_t v5 = 0;
     do {
-        uint32_t v8 = va_arg(varargs, int);
-        v6 = v8 + v6;
-        --v5;
-    } while (v5 != 0);
-    { uint64_t variadic_result = v6; va_end(varargs); return variadic_result; }
+        uint32_t v7 = va_arg(varargs, int);
+        v5 = v7 + v5;
+        --v4;
+    } while (v4 != 0);
+    { uint64_t variadic_result = v5; va_end(varargs); return variadic_result; }
 }

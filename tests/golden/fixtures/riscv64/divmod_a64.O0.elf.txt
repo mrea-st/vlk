@@ -152,8 +152,7 @@ long long lmod16(long long x) {
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x1180a */
 int smod4(int x) {
-    int32_t v2 = (int32_t)(((uint64_t)x << 1 >> 62) + x) & 0xfffffffffffffffc;
-    return (uint32_t)x - v2;
+    return x - ((int32_t)(((uint64_t)x << 1 >> 62) + x) & 0xfffffffffffffffc);
 }
 
 == 0x1182a negate

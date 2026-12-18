@@ -99,8 +99,7 @@ int sdiv10(int x) {
 -- decompile
 /* vlk pseudo-C: sdiv16 @ 0x10010438 */
 int sdiv16(int x) {
-    uint32_t v1 = (x < 0) & ((x & 0xf) != 0);
-    return (x >> 4) + v1;
+    return (uint32_t)(x >> 4) + ((x < 0) & ((x & 0xf) != 0));
 }
 
 == 0x10010444 ldiv16
@@ -180,8 +179,7 @@ long long lmod16(long long x) {
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x10010560 */
 int smod4(int x) {
-    uint32_t v1 = (x < 0) & ((x & 0x3) != 0);
-    return x - (((x >> 2) + v1) << 2);
+    return x - (((uint32_t)(x >> 2) + ((x < 0) & ((x & 0x3) != 0))) << 2);
 }
 
 == 0x10010574 negate

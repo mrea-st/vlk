@@ -18,8 +18,7 @@ int alt_sum3(int a, int b, int c) {
 int alt_helper(int x) {
     int32_t result = 0;
     for (int32_t i = 0; i < x; i = (uint32_t)i + 1) {
-        uint32_t v1 = (uint32_t)i * i;
-        result += v1;
+        result += (uint32_t)i * i;
     }
     return result;
 }

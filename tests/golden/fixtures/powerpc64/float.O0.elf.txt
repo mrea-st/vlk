@@ -66,8 +66,8 @@ double widen(double x) {
 /* vlk pseudo-C: compare_doubles @ 0x100103d0 */
 int compare_doubles(double a, double b) {
     if (!(a < b)) {
-        int32_t v5 = b < a;
-        return v5;
+        int32_t v3 = b < a;
+        return v3;
     }
     return -1;
 }

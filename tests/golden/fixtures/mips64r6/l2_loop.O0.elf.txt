@@ -59,9 +59,9 @@ int sum_skip_odd(int n) {
     for (i = 0; i < n; i++) {
         int32_t v1 = *(uint8_t *)&i;
         if ((v1 & 0x1) != 0) {
-            uint32_t v5 = (uint32_t)result + i;
-            result = v5;
-            sink = v5;
+            uint32_t v3 = (uint32_t)result + i;
+            result = v3;
+            sink = v3;
         }
     }
     return result;
@@ -76,8 +76,7 @@ int find_first(int *p, int n, int v) {
     int32_t i; /* [sp-2c] */
 
     for (i = 0; i < n; i++) {
-        int *v1 = p + i;
-        if (*v1 == v) {
+        if (p[i] == v) {
             return i;
         }
     }

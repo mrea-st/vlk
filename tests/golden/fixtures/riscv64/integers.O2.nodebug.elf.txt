@@ -38,8 +38,7 @@ uint64_t mixed_sign(uint64_t a0, uint64_t a1) {
 -- decompile
 /* vlk pseudo-C: in_range @ 0x11252 */
 int32_t in_range(int64_t a0, int64_t a1, int64_t a2) {
-    int32_t v3 = (a2 < a0) | (a0 < a1);
-    return v3 ^ 0x1;
+    return ((a2 < a0) | (a0 < a1)) ^ 0x1;
 }
 
 == 0x11262 rotate_left

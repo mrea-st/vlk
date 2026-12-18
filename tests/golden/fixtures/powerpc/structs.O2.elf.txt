@@ -23,7 +23,7 @@ int rect_area(struct rect *r) {
 /* vlk pseudo-C: record_total @ 0x100101ac */
 int32_t record_total(struct record *items, int n) {
     uintptr_t v4;
-    uintptr_t v11;
+    uintptr_t v10;
 
     uint8_t v1 = n == 1;
     if (n < 1) {
@@ -49,12 +49,12 @@ int32_t record_total(struct record *items, int n) {
             return v3;
         }
     }
-    v11 = v2 * 12 + (uint32_t)(uintptr_t)items - 8;
+    v10 = v2 * 12 + (uint32_t)(uintptr_t)items - 8;
     uint32_t i = n - v2;
     do {
-        uint32_t v13 = *(uint32_t *)((v11 + 12) & 0xffffffff);
-        v11 = (v11 + 12) & 0xffffffff;
-        v3 = v13 * *(int16_t *)((v11 + 4) & 0xffffffff) + v3;
+        uint32_t v12 = *(uint32_t *)((v10 + 12) & 0xffffffff);
+        v10 = (v10 + 12) & 0xffffffff;
+        v3 = v12 * *(int16_t *)((v10 + 4) & 0xffffffff) + v3;
         --i;
     } while (i != 0);
     return v3;

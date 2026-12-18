@@ -391,11 +391,10 @@ void scaled_unsigned(unsigned short *out, unsigned int *a, int n) {
         while (true) {
             uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a) << 32 | *(uint64_t *)((uint32_t)(uintptr_t)a) >> 32;
             t1 = (uint32_t)(uintptr_t)a + 8;
-            uint64_t v3 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
             a = (unsigned int *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
             v1 = (uint32_t)v1 + 4;
-            uint64_t v5 = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(v2, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(v3, 4), 0xffff0000ffff));
-            *(uint64_t *)((uint32_t)(uintptr_t)out) = v5 << 48 | (v5 >> 16 & 0xffff) << 32 | (v5 >> 32 & 0xffff) << 16 | v5 >> 48;
+            uint64_t v4 = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(v2, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, 4), 0xffff0000ffff));
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = v4 << 48 | (v4 >> 16 & 0xffff) << 32 | (v4 >> 32 & 0xffff) << 16 | v4 >> 48;
             out = (unsigned short *)((uint64_t)(uint32_t)(uintptr_t)out + 8);
             if (v1 > n) break;
         }
@@ -414,11 +413,10 @@ void scaled_to_unsigned(unsigned short *out, int *a, int n) {
         while (true) {
             uint64_t v2 = *(uint64_t *)((uint32_t)(uintptr_t)a) << 32 | *(uint64_t *)((uint32_t)(uintptr_t)a) >> 32;
             t1 = (uint32_t)(uintptr_t)a + 8;
-            uint64_t v3 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
             a = (int *)((uint64_t)(uint32_t)(uintptr_t)a + 16);
             v1 = (uint32_t)v1 + 4;
-            uint64_t v5 = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(v2, 12), vlk_shift_right_lanes_s32(v3, 12));
-            *(uint64_t *)((uint32_t)(uintptr_t)out) = v5 << 48 | (v5 >> 16 & 0xffff) << 32 | (v5 >> 32 & 0xffff) << 16 | v5 >> 48;
+            uint64_t v4 = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(v2, 12), vlk_shift_right_lanes_s32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, 12));
+            *(uint64_t *)((uint32_t)(uintptr_t)out) = v4 << 48 | (v4 >> 16 & 0xffff) << 32 | (v4 >> 32 & 0xffff) << 16 | v4 >> 48;
             out = (unsigned short *)((uint64_t)(uint32_t)(uintptr_t)out + 8);
             if (v1 > n) break;
         }

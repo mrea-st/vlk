@@ -37,8 +37,8 @@ int clamp(int x, int lo, int hi) {
 /* vlk pseudo-C: sign_of @ 0x1125e */
 int sign_of(int x) {
     if (0 >= x) {
-        int32_t v3 = (int64_t)x >> 63;
-        return v3;
+        int32_t v2 = (int64_t)x >> 63;
+        return v2;
     }
     return 1;
 }

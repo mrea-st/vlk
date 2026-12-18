@@ -6,7 +6,6 @@
 0x203b8 136 compare_doubles symtab,dwarf
 /* vlk prelude */
 #include <math.h>
-#include <stdbool.h>
 #include <stdint.h>
 
 #ifndef VLK_INT32_FROM_DOUBLE_OR_MAX
@@ -25,15 +24,11 @@ static inline int32_t vlk_int32_from_double_or_max(double x) {
 /* vlk pseudo-C: average @ 0x20210 */
 double average(double *values, int n) {
     double local_0; /* [sp-28] */
-    int32_t local_1; /* [sp-2c] */
+    int32_t i; /* [sp-2c] */
 
     local_0 = 0.0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < n;
-        if (v1 == 0) break;
-        local_0 = local_0 + values[local_1];
-        local_1 += 1;
+    for (i = 0; i < n; i++) {
+        local_0 = local_0 + values[i];
     }
     if (n <= 0) {
         return 0.0;
@@ -68,9 +63,8 @@ double widen(float x) {
 /* vlk pseudo-C: compare_doubles @ 0x203b8 */
 int compare_doubles(double a, double b) {
     if (!(a < b)) {
-        int32_t v3 = ((a <= b) | isunordered(a, b)) == 0;
-        int32_t v6 = v3;
-        return v6;
+        int32_t v5 = ((a <= b) | isunordered(a, b)) == 0;
+        return v5;
     }
     return -1;
 }

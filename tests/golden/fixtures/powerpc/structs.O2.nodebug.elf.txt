@@ -23,7 +23,7 @@ int32_t rect_area(uint32_t a0) {
 /* vlk pseudo-C: record_total @ 0x100101ac */
 int32_t record_total(uint32_t a0, int32_t a1) {
     uintptr_t v4;
-    uintptr_t v11;
+    uintptr_t v10;
 
     uint8_t v1 = a1 == 1;
     if (a1 < 1) {
@@ -49,12 +49,12 @@ int32_t record_total(uint32_t a0, int32_t a1) {
             return v3;
         }
     }
-    v11 = v2 * 12 + a0 - 8;
+    v10 = v2 * 12 + a0 - 8;
     uint32_t i = a1 - v2;
     do {
-        uint32_t v13 = *(uint32_t *)((v11 + 12) & 0xffffffff);
-        v11 = (v11 + 12) & 0xffffffff;
-        v3 = v13 * *(int16_t *)((v11 + 4) & 0xffffffff) + v3;
+        uint32_t v12 = *(uint32_t *)((v10 + 12) & 0xffffffff);
+        v10 = (v10 + 12) & 0xffffffff;
+        v3 = v12 * *(int16_t *)((v10 + 4) & 0xffffffff) + v3;
         --i;
     } while (i != 0);
     return v3;

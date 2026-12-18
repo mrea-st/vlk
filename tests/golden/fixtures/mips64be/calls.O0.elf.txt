@@ -12,7 +12,6 @@
 0x20730 188 sum_varargs symtab,dwarf
 /* vlk prelude */
 #include <stdarg.h>
-#include <stdbool.h>
 #include <stdint.h>
 
 extern uint64_t table[]; /* address: 0x307f0 */
@@ -54,8 +53,8 @@ void *pick_op(int which) {
 /* ref: 0x307f0 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     int32_t v3 = (uint64_t)((int32_t)index & 0xffffffff) * 0xaaaaaaab >> 32;
-    int32_t v11 = ((uint64_t (*)())(table[(int32_t)(index - ((v3 & 0xfffffffffffffffe) + ((v3 & 0xffffffff) >> 1))) & 0xffffffff]))(x);
-    return v11;
+    int32_t v9 = ((uint64_t (*)())(table[(int32_t)(index - ((v3 & 0xfffffffffffffffe) + ((v3 & 0xffffffff) >> 1))) & 0xffffffff]))(x);
+    return v9;
 }
 -- references
 0x307f0 .data.rel.ro
@@ -73,9 +72,9 @@ int apply_pointer(void *f, int x) {
 /* vlk pseudo-C: factorial @ 0x20438 */
 int factorial(int n) {
     if (n >= 2) {
-        int32_t v4 = factorial((uint32_t)n - 1);
-        uint32_t v8 = (uint32_t)n * v4;
-        return v8;
+        int32_t v3 = factorial((uint32_t)n - 1);
+        uint32_t v5 = (uint32_t)n * v3;
+        return v5;
     }
     return 1;
 }
@@ -84,10 +83,10 @@ int factorial(int n) {
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x204e8 */
 int is_odd(int n) {
-    uint32_t v4 = n;
+    uint32_t v2 = n;
     if (n != 0) {
-        uint32_t v5 = is_even((int32_t)(v4 - 1));
-        return v5;
+        uint32_t v3 = is_even((int32_t)(v2 - 1));
+        return v3;
     }
     return 0;
 }
@@ -96,10 +95,10 @@ int is_odd(int n) {
 -- decompile
 /* vlk pseudo-C: is_even @ 0x20588 */
 int is_even(int n) {
-    uint32_t v4 = n;
+    uint32_t v2 = n;
     if (n != 0) {
-        uint32_t v5 = is_odd((int32_t)(v4 - 1));
-        return v5;
+        uint32_t v3 = is_odd((int32_t)(v2 - 1));
+        return v3;
     }
     return 1;
 }
@@ -124,19 +123,15 @@ long call_sum9(long x) {
 int sum_varargs(int count, ...) {
     va_list varargs;
     va_start(varargs, count);
-    uint64_t v10;
+    uint64_t v9;
     int64_t local_0; /* [sp-48] */
     int32_t result; /* [sp-5c] */
-    int32_t local_2; /* [sp-60] */
+    int32_t i; /* [sp-60] */
 
-    local_0 = v10;
+    local_0 = v9;
     result = 0;
-    local_2 = 0;
-    while (true) {
-        int32_t v1 = local_2 < count;
-        if (v1 == 0) break;
+    for (i = 0; i < count; i++) {
         result += va_arg(varargs, int);
-        local_2 += 1;
     }
     { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
 }

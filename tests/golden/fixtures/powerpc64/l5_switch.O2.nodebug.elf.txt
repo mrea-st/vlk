@@ -47,9 +47,9 @@ int32_t c9();
 int32_t dense(int32_t a0) {
     if (a0 > 17) {
         if (a0 > 21) {
-            uint8_t v26 = a0 == 24;
+            uint8_t v7 = a0 == 24;
             if (a0 >= 24) {
-                if (v26 != 0) {
+                if (v7 != 0) {
                     c14();
                     return g_sink;
                 }
@@ -68,9 +68,9 @@ int32_t dense(int32_t a0) {
                 }
             }
         } else {
-            uint8_t v25 = a0 == 20;
+            uint8_t v6 = a0 == 20;
             if (a0 >= 20) {
-                if (v25 != 0) {
+                if (v6 != 0) {
                     c10();
                     return g_sink;
                 }
@@ -90,9 +90,9 @@ int32_t dense(int32_t a0) {
             }
         }
     } else if (a0 > 13) {
-        uint8_t v24 = a0 == 16;
+        uint8_t v5 = a0 == 16;
         if (a0 >= 16) {
-            if (v24 != 0) {
+            if (v5 != 0) {
                 c6();
                 return g_sink;
             }
@@ -111,9 +111,9 @@ int32_t dense(int32_t a0) {
             }
         }
     } else {
-        uint8_t v4 = a0 == 12;
+        uint8_t v1 = a0 == 12;
         if (a0 >= 12) {
-            if (v4 != 0) {
+            if (v1 != 0) {
                 c2();
                 return g_sink;
             }

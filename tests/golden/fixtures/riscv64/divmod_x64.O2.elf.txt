@@ -85,8 +85,8 @@ int umod3x(unsigned int x) {
 /* vlk pseudo-C: smod3x @ 0x1138e */
 int smod3x(int x) {
     uint64_t v1 = (int64_t)x * 0x55555556;
-    int32_t v7 = (v1 >> 32) + (v1 >> 63);
-    return (uint32_t)x - v7 - ((uint64_t)v7 << 1);
+    int32_t v6 = (v1 >> 32) + (v1 >> 63);
+    return (uint32_t)x - v6 - ((uint64_t)v6 << 1);
 }
 
 == 0x113ac pmod8x

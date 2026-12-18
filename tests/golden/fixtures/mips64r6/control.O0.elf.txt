@@ -111,11 +111,10 @@ int short_circuit(int *p, int n) {
         if (v1 <= 0) {
             return result & 0x1;
         }
-        int32_t v4 = *p;
+        int32_t v3 = *p;
         local_1 = 1;
-        if (v4 != 1) {
-            int32_t v5 = (p[(int32_t)((uint32_t)n - 1)] ^ 0x1) == 0;
-            local_1 = v5;
+        if (v3 != 1) {
+            local_1 = (p[(int32_t)((uint32_t)n - 1)] ^ 0x1) == 0;
         }
         result = local_1;
     }
@@ -131,10 +130,8 @@ int skip_negatives(int *p, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        int *v1 = p + i;
-        if (*v1 >= 0) {
-            int *v6 = p + i;
-            result += *v6;
+        if (p[i] >= 0) {
+            result += p[i];
         }
     }
     return result;
@@ -149,9 +146,7 @@ int find_pair(int *p, int n, int target) {
 
     for (i = 0; i < n; i++) {
         for (j = (uint32_t)i + 1; j < n; j++) {
-            int *v3 = p + i;
-            int *v5 = p + j;
-            if ((int32_t)((uint32_t)*v3 + *v5) == target) {
+            if ((int32_t)((uint32_t)p[i] + p[j]) == target) {
                 return (uint32_t)i * n + j;
             }
         }

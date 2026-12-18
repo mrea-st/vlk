@@ -36,9 +36,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
         return;
     }
     uint64_t v1 = n;
-    uint8_t v2 = n < 4;
-    uint8_t v4 = (uintptr_t)src - (uintptr_t)dst >= -31;
-    uint8_t v5 = v4 | v2;
+    uint8_t v5 = ((uintptr_t)src - (uintptr_t)dst >= -31) | (n < 4);
     if (v5 == 0) {
         if (n >= 32) {
             v7 = v1 & 0xffffffe0;

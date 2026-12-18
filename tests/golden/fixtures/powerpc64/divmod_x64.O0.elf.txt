@@ -74,10 +74,8 @@ long long ldiv16x(long long x) {
 -- decompile
 /* vlk pseudo-C: umod3x @ 0x100103e0 */
 int umod3x(unsigned int x) {
-    uint32_t v1 = x;
-    uint32_t v2 = (uint64_t)v1 * 0xaaaaaaab >> 32;
-    int32_t v6 = v1 - ((v2 >> 1) + (v2 & 0xfffffffe));
-    return v6;
+    int32_t v2 = (uint64_t)x * 0xaaaaaaab >> 32;
+    return x - (((uint32_t)v2 >> 1) + (v2 & 0xfffffffe));
 }
 
 == 0x10010420 smod3x
@@ -100,17 +98,15 @@ unsigned int pmod8x(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: pmod8s @ 0x10010490 */
 int pmod8s(int x) {
-    uint32_t v2 = (x < 0) & ((x & 0x7) != 0);
-    int32_t v3 = (x >> 3) + v2;
-    return x - ((uint64_t)v3 << 3 & 0xfffffff8);
+    int32_t v2 = (uint32_t)(x >> 3) + ((x < 0) & ((x & 0x7) != 0));
+    return x - ((uint64_t)v2 << 3 & 0xfffffff8);
 }
 
 == 0x100104c0 pmod16l
 -- decompile
 /* vlk pseudo-C: pmod16l @ 0x100104c0 */
 long long pmod16l(long long x) {
-    uint8_t v2 = (x < 0) & ((x & 0xf) != 0);
-    return x - (((uint64_t)(x >> 4) + v2) << 4);
+    return x - (((uint64_t)(x >> 4) + ((x < 0) & ((x & 0xf) != 0))) << 4);
 }
 
 == 0x100104f0 pdiv16l

@@ -28,8 +28,7 @@ double average(double *values, int n) {
 
     local_0 = 0.0;
     for (i = 0; i < n; i++) {
-        double *v1 = values + i;
-        local_0 = local_0 + *v1;
+        local_0 = local_0 + values[i];
     }
     if (n <= 0) {
         return 0.0;
@@ -64,8 +63,8 @@ double widen(float x) {
 /* vlk pseudo-C: compare_doubles @ 0x20390 */
 int compare_doubles(double a, double b) {
     if (((((b <= a) | isunordered(b, a)) != 0 ? -1 : 0) & 0x1) != 0) {
-        int32_t v7 = (b < a ? -1 : 0) & 0x1;
-        return v7;
+        int32_t v3 = (b < a ? -1 : 0) & 0x1;
+        return v3;
     }
     return -1;
 }

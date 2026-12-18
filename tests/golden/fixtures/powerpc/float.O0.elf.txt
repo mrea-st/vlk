@@ -6,7 +6,6 @@
 0x10010308 96 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
 #include <math.h>
-#include <stdbool.h>
 #include <stdint.h>
 
 #ifndef VLK_INT32_FROM_DOUBLE_SAT_NAN_MIN
@@ -31,21 +30,16 @@ double average(double *values, int n) {
 
     local_0 = (uintptr_t)values;
     total = 0.0;
-    i = 0;
-    while (true) {
-        uint8_t v1 = i < n;
-        if (v1 == 0) break;
+    for (i = 0; i < n; i++) {
         total = total + *(double *)((local_0 + ((uint64_t)i << 3)) & 0xffffffff);
-        i += 1;
     }
-    uint8_t v5 = n < 1;
-    if (v5 != 0) {
+    if (n < 1) {
         return 0.0;
     }
-    double v3 = total;
+    double v1 = total;
     *(uint32_t *)&local_3 = 0x43300000;
     *(uint32_t *)((uint8_t *)&local_3 + 0x4) = n ^ 0x80000000;
-    return v3 / (local_3 - 4.503601774854144e15);
+    return v1 / (local_3 - 4.503601774854144e15);
 }
 
 == 0x10010280 lerp

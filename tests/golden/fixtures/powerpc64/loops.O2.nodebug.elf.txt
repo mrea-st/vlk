@@ -14,9 +14,9 @@ int64_t count_bits(uint32_t a0) {
     int32_t result = 0;
     if (a0 != 0) {
         do {
-            uint32_t v3 = a0 & 0x1;
+            uint32_t v2 = a0 & 0x1;
             a0 >>= 1;
-            result += v3;
+            result += v2;
         } while (a0 != 0);
     }
     return result;
@@ -39,19 +39,19 @@ int64_t sum_till_neg(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
-    uint32_t *v3 = a0 - 0x1;
-    int32_t v4 = 0;
+    uint32_t *v2 = a0 - 0x1;
+    int32_t v3 = 0;
     uint64_t i = a1 & ~(a1 >> 31) & 0xffffffff;
     do {
-        int32_t v6 = v3[1];
-        ++v3;
-        if (v6 <= -1) {
+        int32_t v5 = v2[1];
+        ++v2;
+        if (v5 <= -1) {
             break;
         }
-        v4 = (uint32_t)v6 + v4;
+        v3 = (uint32_t)v5 + v3;
         --i;
     } while (i != 0);
-    return v4;
+    return v3;
 }
 
 == 0x100102e0 sum_until_zero

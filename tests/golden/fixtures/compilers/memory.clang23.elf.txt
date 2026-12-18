@@ -22,8 +22,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
     if (n == 0) {
         return;
     }
-    uint8_t v3 = (uintptr_t)src - (uintptr_t)dst >= -31;
-    uint8_t v4 = v3 | (n < 4);
+    uint8_t v4 = ((uintptr_t)src - (uintptr_t)dst >= -31) | (n < 4);
     if (v4 == 0) {
         if (n >= 32) {
             v6 = n & 0xffffffffffffffe0;

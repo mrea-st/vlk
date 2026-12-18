@@ -56,10 +56,10 @@ unsigned int rotate_left(unsigned int x, unsigned int k) {
 -- decompile
 /* vlk pseudo-C: popcount @ 0x203c0 */
 int popcount(unsigned int x) {
-    int32_t v3 = x;
+    int32_t v2 = x;
     int32_t result = 0;
-    while (v3 != 0) {
-        v3 = v3 & (int32_t)((uint32_t)v3 - 1);
+    while (v2 != 0) {
+        v2 = v2 & (int32_t)((uint32_t)v2 - 1);
         result = (uint32_t)result + 1;
     }
     return result;
@@ -69,28 +69,27 @@ int popcount(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: byte_swap @ 0x20438 */
 unsigned int byte_swap(unsigned int x) {
-    int32_t v2 = (int32_t)(((int32_t)x & 0xffffffff) >> 24) | (int32_t)(((int32_t)x & 0xffffffff) >> 8) & 0xff00;
-    return v2 | x << 8 & 0xff0000 | x << 24;
+    return (int32_t)(((int32_t)x & 0xffffffff) >> 24) | (int32_t)(((int32_t)x & 0xffffffff) >> 8) & 0xff00 | (int32_t)(x << 8) & 0xff0000 | x << 24;
 }
 
 == 0x20498 min3
 -- decompile
 /* vlk pseudo-C: min3 @ 0x20498 */
 int min3(int a, int b, int c) {
-    int32_t v3;
+    int32_t v1;
 
     if (a >= b) {
-        v3 = b;
+        v1 = b;
     } else {
-        v3 = a;
+        v1 = a;
     }
-    int32_t v11 = v3;
-    if (v3 >= c) {
-        int32_t v12 = c;
-        return v12;
+    int32_t v7 = v1;
+    if (v1 >= c) {
+        int32_t v8 = c;
+        return v8;
     }
-    int32_t v13 = v11;
-    return v13;
+    int32_t v9 = v7;
+    return v9;
 }
 
 == 0x20560 labs_value

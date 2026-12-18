@@ -669,3 +669,56 @@ fn a_stack_pointer_move_stays_before_the_call_entered_with_it() {
         );
     }
 }
+
+#[test]
+fn a_comparison_result_moves_into_its_one_reader() {
+    // x1 = *(x8 + 4) < x3 ? 1 : 0; if (x1 == 0) goto 0x10. A value with no width
+    // of its own reads as a full word, so it moves only from a full register.
+    for (width, moved) in [(64, true), (32, false)] {
+        let flag = Expr::Select {
+            cond: Cond::Lt,
+            lhs: Box::new(Expr::Load {
+                addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(8, 64), Expr::Const(4))),
+                width: 4,
+                signed: true,
+            }),
+            rhs: Box::new(Expr::reg(3, 64)),
+            then: Box::new(Expr::Const(1)),
+            els: Box::new(Expr::Const(0)),
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::Mips64,
+            vec![
+                Stmt::Assign {
+                    dest: RegRef { index: 1, width },
+                    value: flag.clone(),
+                    at: None,
+                },
+                Stmt::Brif {
+                    cond: Cond::Eq,
+                    lhs: Expr::reg(1, width),
+                    rhs: Expr::Const(0),
+                    target: 0x10,
+                    at: None,
+                },
+            ],
+        );
+        ir.blocks.push(Block {
+            start: 0x10,
+            stmts: vec![Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            }],
+        });
+        inline_local_copies(&mut ir);
+        assert_eq!(
+            matches!(
+                ir.blocks[0].stmts.as_slice(),
+                [Stmt::Brif { lhs, .. }] if *lhs == flag
+            ),
+            moved,
+            "{}",
+            ir.render()
+        );
+    }
+}

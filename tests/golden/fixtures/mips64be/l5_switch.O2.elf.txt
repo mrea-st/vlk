@@ -282,7 +282,7 @@ int sparse(int x) {
     case 300:
         return v1;
     default:;
-        int32_t v5 = -1;
-        return v5;
+        int32_t v2 = -1;
+        return v2;
     }
 }

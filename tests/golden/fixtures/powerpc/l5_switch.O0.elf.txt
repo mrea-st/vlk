@@ -53,78 +53,63 @@ int dense(int x) {
         c0();
         return g_sink;
     }
-    uint8_t v3 = local_0 == 11;
-    if (v3 != 0) {
+    if (local_0 == 11) {
         c1();
         return g_sink;
     }
-    uint8_t v18 = local_0 == 12;
-    if (v18 != 0) {
+    if (local_0 == 12) {
         c2();
         return g_sink;
     }
-    uint8_t v19 = local_0 == 13;
-    if (v19 != 0) {
+    if (local_0 == 13) {
         c3();
         return g_sink;
     }
-    uint8_t v20 = local_0 == 14;
-    if (v20 != 0) {
+    if (local_0 == 14) {
         c4();
         return g_sink;
     }
-    uint8_t v21 = local_0 == 15;
-    if (v21 != 0) {
+    if (local_0 == 15) {
         c5();
         return g_sink;
     }
-    uint8_t v22 = local_0 == 16;
-    if (v22 != 0) {
+    if (local_0 == 16) {
         c6();
         return g_sink;
     }
-    uint8_t v23 = local_0 == 17;
-    if (v23 != 0) {
+    if (local_0 == 17) {
         c7();
         return g_sink;
     }
-    uint8_t v24 = local_0 == 18;
-    if (v24 != 0) {
+    if (local_0 == 18) {
         c8();
         return g_sink;
     }
-    uint8_t v25 = local_0 == 19;
-    if (v25 != 0) {
+    if (local_0 == 19) {
         c9();
         return g_sink;
     }
-    uint8_t v26 = local_0 == 20;
-    if (v26 != 0) {
+    if (local_0 == 20) {
         c10();
         return g_sink;
     }
-    uint8_t v27 = local_0 == 21;
-    if (v27 != 0) {
+    if (local_0 == 21) {
         c11();
         return g_sink;
     }
-    uint8_t v28 = local_0 == 22;
-    if (v28 != 0) {
+    if (local_0 == 22) {
         c12();
         return g_sink;
     }
-    uint8_t v29 = local_0 == 23;
-    if (v29 != 0) {
+    if (local_0 == 23) {
         c13();
         return g_sink;
     }
-    uint8_t v30 = local_0 == 24;
-    if (v30 != 0) {
+    if (local_0 == 24) {
         c14();
         return g_sink;
     }
-    uint8_t v31 = local_0 == 25;
-    if (v31 != 0) {
+    if (local_0 == 25) {
         c15();
         return g_sink;
     }

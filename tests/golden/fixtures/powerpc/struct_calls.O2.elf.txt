@@ -64,27 +64,23 @@ int state_step(struct state *s, int flush) {
 
     v1 = (uint32_t)(uintptr_t)s;
     int32_t v2 = (uint32_t)(state_fill((uint32_t)(uintptr_t)s, (uint32_t)flush));
-    if (v2 != 0) {
+    if (v2 != 0 || *(uint32_t *)((v1 + 16) & 0xffffffff) == 0) {
         return -1;
     }
-    uint8_t v5 = *(uint32_t *)((v1 + 16) & 0xffffffff) == 0;
-    if (v5 != 0) {
-        return -1;
-    }
-    int32_t v6 = *(uint8_t *)(*(uint32_t *)((v1 + 4) & 0xffffffff) + *(uint32_t *)((v1 + 20) & 0xffffffff));
-    state_tally((void *)v1, v6);
-    uint32_t v7 = *(uint32_t *)((v1 + 20) & 0xffffffff);
-    uint16_t v11 = *(uint16_t *)((v1 + 88) & 0xffffffff) << 1 | *(uint32_t *)((v1 + 12) & 0xffffffff) & 0x1;
-    int32_t v9 = *(uint32_t *)((v1 + 96) & 0xffffffff);
+    int32_t v5 = *(uint8_t *)(*(uint32_t *)((v1 + 4) & 0xffffffff) + *(uint32_t *)((v1 + 20) & 0xffffffff));
+    state_tally((void *)v1, v5);
+    uint32_t v6 = *(uint32_t *)((v1 + 20) & 0xffffffff);
+    uint16_t v10 = *(uint16_t *)((v1 + 88) & 0xffffffff) << 1 | *(uint32_t *)((v1 + 12) & 0xffffffff) & 0x1;
+    int32_t v8 = *(uint32_t *)((v1 + 96) & 0xffffffff);
     *(uint32_t *)((v1 + 16) & 0xffffffff) = *(uint32_t *)((v1 + 16) & 0xffffffff) - 1;
-    int32_t v12 = v7 + 1;
-    *(uint32_t *)((v1 + 20) & 0xffffffff) = v12;
-    *(uint16_t *)((v1 + 88) & 0xffffffff) = v11;
-    if (v9 < 0) {
-        *(uint32_t *)((v1 + 96) & 0xffffffff) = v12;
+    int32_t v11 = v6 + 1;
+    *(uint32_t *)((v1 + 20) & 0xffffffff) = v11;
+    *(uint16_t *)((v1 + 88) & 0xffffffff) = v10;
+    if (v8 < 0) {
+        *(uint32_t *)((v1 + 96) & 0xffffffff) = v11;
     }
-    int32_t v13 = *(uint32_t *)((v1 + 92) & 0xffffffff);
-    return v13;
+    int32_t v12 = *(uint32_t *)((v1 + 92) & 0xffffffff);
+    return v12;
 }
 
 == 0x10010278 stream_run
@@ -96,14 +92,10 @@ int stream_run(struct stream *strm, int flush) {
 
     v1 = (uint32_t)(uintptr_t)strm;
     v2 = *(uint32_t *)((uint32_t)(uintptr_t)strm + 8);
-    if (v2 == 0) {
+    if (v2 == 0 || *(uint32_t *)(v2) != v1) {
         return -2;
     }
-    uint8_t v5 = *(uint32_t *)(v2) == v1;
-    if (v5 == 0) {
-        return -2;
-    }
-    int32_t v7 = (uint32_t)(state_step(v2, (uint32_t)flush));
+    int32_t v5 = (uint32_t)(state_step(v2, (uint32_t)flush));
     *(uint32_t *)((v1 + 12) & 0xffffffff) = *(uint32_t *)((v1 + 12) & 0xffffffff) + *(uint32_t *)((v2 + 8) & 0xffffffff);
-    return v7;
+    return v5;
 }

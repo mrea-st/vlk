@@ -3,7 +3,6 @@
 0x1001017c 84 cell_set symtab,dwarf,unwind
 0x100101d0 148 item_last_key symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -38,15 +37,10 @@ int32_t item_last_key(struct item *items, int n) {
 
     local_0 = (uintptr_t)items;
     key = 0;
-    i = 0;
-    while (true) {
-        uint8_t v1 = i < n;
-        if (v1 == 0) break;
-        uint8_t v3 = *(int32_t *)(local_0 + (uint32_t)i * 12 + 4) < 1;
-        if (v3 == 0) {
+    for (i = 0; i < n; i++) {
+        if (*(int32_t *)(local_0 + (uint32_t)i * 12 + 4) >= 1) {
             key = *(uint32_t *)(local_0 + (uint32_t)i * 12);
         }
-        i += 1;
     }
     return key;
 }

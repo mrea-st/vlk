@@ -18,8 +18,7 @@ int64_t add3(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: scale @ 0x100101f0 */
 int64_t scale(uint64_t a0) {
-    int32_t v3 = (a0 << 3 & 0xfffffff8) - a0 + 3;
-    return v3;
+    return (int32_t)((a0 << 3 & 0xfffffff8) - a0 + 3);
 }
 
 == 0x10010210 pick

@@ -47,9 +47,9 @@ void c9();
 int dense(int x) {
     if (x > 17) {
         if (x > 21) {
-            uint8_t v26 = x == 24;
+            uint8_t v7 = x == 24;
             if (x >= 24) {
-                if (v26 != 0) {
+                if (v7 != 0) {
                     c14();
                     return g_sink;
                 }
@@ -68,9 +68,9 @@ int dense(int x) {
                 }
             }
         } else {
-            uint8_t v25 = x == 20;
+            uint8_t v6 = x == 20;
             if (x >= 20) {
-                if (v25 != 0) {
+                if (v6 != 0) {
                     c10();
                     return g_sink;
                 }
@@ -90,9 +90,9 @@ int dense(int x) {
             }
         }
     } else if (x > 13) {
-        uint8_t v24 = x == 16;
+        uint8_t v5 = x == 16;
         if (x >= 16) {
-            if (v24 != 0) {
+            if (v5 != 0) {
                 c6();
                 return g_sink;
             }
@@ -111,9 +111,9 @@ int dense(int x) {
             }
         }
     } else {
-        uint8_t v4 = x == 12;
+        uint8_t v1 = x == 12;
         if (x >= 12) {
-            if (v4 != 0) {
+            if (v1 != 0) {
                 c2();
                 return g_sink;
             }

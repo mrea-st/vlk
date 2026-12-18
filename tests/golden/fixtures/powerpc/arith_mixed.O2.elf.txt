@@ -39,7 +39,7 @@ int pair_sum(struct pair *p) {
 /* vlk pseudo-C: sum_arr @ 0x100101ac */
 int sum_arr(int *p, int n) {
     uintptr_t v4;
-    uintptr_t v11;
+    uintptr_t v10;
 
     uint8_t v1 = n == 1;
     if (n < 1) {
@@ -65,12 +65,12 @@ int sum_arr(int *p, int n) {
             return v3;
         }
     }
-    v11 = (v2 << 2) + (uint32_t)(uintptr_t)p - 4;
+    v10 = (v2 << 2) + (uint32_t)(uintptr_t)p - 4;
     uint32_t i = n - v2;
     do {
-        uint32_t v13 = *(uint32_t *)((v11 + 4) & 0xffffffff);
-        v11 = (v11 + 4) & 0xffffffff;
-        v3 = v13 + v3;
+        uint32_t v12 = *(uint32_t *)((v10 + 4) & 0xffffffff);
+        v10 = (v10 + 4) & 0xffffffff;
+        v3 = v12 + v3;
         --i;
     } while (i != 0);
     return v3;

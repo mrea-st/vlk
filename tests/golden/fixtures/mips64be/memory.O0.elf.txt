@@ -8,7 +8,6 @@
 0x204f0 84 read_volatile symtab,dwarf
 0x20548 88 swap_ints symtab,dwarf
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 extern int grid[]; /* address: 0x305c0 */
@@ -18,15 +17,11 @@ extern int grid[]; /* address: 0x305c0 */
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x20210 */
 void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
-    uint64_t local_0; /* [sp-30] */
+    uint64_t i; /* [sp-30] */
 
-    local_0 = 0;
-    while (true) {
-        int32_t v1 = local_0 < n;
-        if (v1 == 0) break;
-        int64_t v2 = local_0;
-        dst[v2] = src[v2];
-        local_0 += 1;
+    for (i = 0; i < n; i++) {
+        int64_t v1 = i;
+        dst[v1] = src[v1];
     }
 }
 
@@ -34,15 +29,10 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x202a8 */
 void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
-    uint64_t local_0; /* [sp-30] */
+    uint64_t i; /* [sp-30] */
 
-    local_0 = 0;
-    while (true) {
-        int32_t v1 = local_0 < n;
-        if (v1 == 0) break;
-        uint8_t v3 = value;
-        dst[local_0] = v3;
-        local_0 += 1;
+    for (i = 0; i < n; i++) {
+        dst[i] = value;
     }
 }
 
@@ -62,8 +52,7 @@ unsigned long string_length(char *s) {
 /* vlk pseudo-C: grid_get @ 0x203b8 */
 /* ref: 0x305c0 .bss */
 int grid_get(int row, int col) {
-    int32_t *v2 = (int32_t *)(0x305c0 + ((row & 0x3) << 5) + ((col & 0x7) << 2));
-    return *v2;
+    return grid[(row & 0x3) * 8 + (col & 0x7)];
 }
 -- references
 0x305c0 .bss

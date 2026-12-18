@@ -112,14 +112,14 @@ int32_t skip_negatives(uint32_t *a0, int64_t a1) {
     if (a1 <= 0) {
         return 0;
     }
-    uint64_t v2 = (uintptr_t)(a0 + (int32_t)a1);
-    int32_t v3 = 0;
+    uint64_t v1 = (uintptr_t)(a0 + (int32_t)a1);
+    int32_t v2 = 0;
     do {
-        int32_t v4 = *a0;
+        int32_t v3 = *a0;
         ++a0;
-        v3 = (uint32_t)(v4 < 1 ? 0 : v4) + v3;
-    } while ((uintptr_t)a0 != v2);
-    return v3;
+        v2 = (uint32_t)(v3 < 1 ? 0 : v3) + v2;
+    } while ((uintptr_t)a0 != v1);
+    return v2;
 }
 
 == 0x20400 find_pair
@@ -138,18 +138,18 @@ int32_t find_pair(uint32_t *a0, int64_t a1, int64_t a2) {
             uint64_t v8 = v5;
             ++v5;
             if (v5 < v4) {
-                int32_t v11 = a0[v8];
-                uint64_t v12 = v6;
-                int32_t *v13 = (int32_t *)v2;
-                int32_t v14 = v7;
+                int32_t v9 = a0[v8];
+                uint64_t v10 = v6;
+                int32_t *v11 = (int32_t *)v2;
+                int32_t v12 = v7;
                 do {
-                    if ((int32_t)((uint32_t)*v13 + v11) == a2) {
-                        return v14;
+                    if ((int32_t)((uint32_t)*v11 + v9) == a2) {
+                        return v12;
                     }
-                    --v12;
-                    ++v13;
-                    v14 = (uint32_t)v14 + 1;
-                } while (v12 != 0);
+                    --v10;
+                    ++v11;
+                    v12 = (uint32_t)v12 + 1;
+                } while (v10 != 0);
             }
             v7 += v3;
             --v6;

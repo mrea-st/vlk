@@ -2210,8 +2210,8 @@ void reverse_words(int *out, int *a, int n) {
     uint32_t v4;
     uintptr_t v5;
     uintptr_t v6;
+    uintptr_t v10;
     uintptr_t v12;
-    uintptr_t v14;
 
     if (n >= 1) {
         if ((uint32_t)n >= 8) {
@@ -2230,10 +2230,8 @@ void reverse_words(int *out, int *a, int n) {
                     struct vlk_vector vector = { .low.u64 = *(uint64_t *)(v5), .high.u64 = *(uint64_t *)((v5 + 8) & 0xffffffff) };
                     v5 = (v5 - 16) & 0xffffffff;
                     v7 -= 4;
-                    vector.low.u64 = vector.low.u64 << 32 | vector.low.u64 >> 32;
-                    vector.high.u64 = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                    *(uint64_t *)(v6) = vector.high.u64;
-                    *(uint64_t *)((v6 + 8) & 0xffffffff) = vector.low.u64;
+                    *(uint64_t *)(v6) = vector.high.u64 << 32 | vector.high.u64 >> 32;
+                    *(uint64_t *)((v6 + 8) & 0xffffffff) = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     v6 = (v6 + 16) & 0xffffffff;
                     if (v7 == 0) break;
                 }
@@ -2246,15 +2244,15 @@ void reverse_words(int *out, int *a, int n) {
         } else {
             v4 = 0;
         }
-        v12 = (uint32_t)(uintptr_t)out + ((uint64_t)v4 << 2);
-        uint32_t v13 = n - v4;
-        v14 = (uint64_t)(uint32_t)(uintptr_t)a - 4;
+        v10 = (uint32_t)(uintptr_t)out + ((uint64_t)v4 << 2);
+        uint32_t v11 = n - v4;
+        v12 = (uint64_t)(uint32_t)(uintptr_t)a - 4;
         while (true) {
-            int32_t v16 = *(uint32_t *)((v14 + (v13 << 2)) & 0xffffffff);
-            --v13;
-            *(uint32_t *)((uint32_t)v12) = v16;
-            v12 = (uint64_t)(uint32_t)v12 + 4;
-            if (v13 == 0) break;
+            int32_t v14 = *(uint32_t *)((v12 + (v11 << 2)) & 0xffffffff);
+            --v11;
+            *(uint32_t *)((uint32_t)v10) = v14;
+            v10 = (uint64_t)(uint32_t)v10 + 4;
+            if (v11 == 0) break;
         }
         return;
     }
@@ -2583,8 +2581,8 @@ long long sum_longs(long long *a, int n) {
     uint32_t v1;
     uintptr_t v6;
     uintptr_t v11;
+    uint32_t v17;
     uint32_t v18;
-    uint32_t v19;
 
     if (n < 1) {
         int32_t v2 = 0;
@@ -2593,41 +2591,40 @@ long long sum_longs(long long *a, int n) {
     }
     if (n == 1) {
         v1 = 0;
-        v19 = 0;
         v18 = 0;
+        v17 = 0;
     } else {
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
         v6 = (uint32_t)(uintptr_t)a;
         v1 = n & 0x7ffffffe;
-        uint32_t v16 = v1;
+        uint32_t v15 = v1;
         while (true) {
             struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v6), .high.u64 = *(uint64_t *)((v6 + 8) & 0xffffffff) };
             v6 = (v6 + 16) & 0xffffffff;
-            v16 -= 2;
+            v15 -= 2;
             vector.low.u64 = vector_2.low.u64 + vector.low.u64;
             vector.high.u64 = vector_2.high.u64 + vector.high.u64;
-            if (v16 == 0) break;
+            if (v15 == 0) break;
         }
-        uint64_t v17 = vector.low.u64 + vector.high.u64;
-        v18 = v17 >> 32;
-        v19 = v17;
+        uint64_t v16 = vector.low.u64 + vector.high.u64;
+        v17 = v16 >> 32;
+        v18 = v16;
         if (n == v1) {
-            return v19 | (uint64_t)v18 << 32;
+            return v18 | (uint64_t)v17 << 32;
         }
     }
     v11 = (uint32_t)(uintptr_t)a + ((uint64_t)v1 << 3);
     uint32_t v12 = n - v1;
     while (true) {
         uint32_t v13 = *(uint32_t *)((uint32_t)v11);
-        uint32_t v20 = *(uint32_t *)((uint64_t)(uint32_t)v11 + 0x4);
+        uint32_t v19 = *(uint32_t *)((uint64_t)(uint32_t)v11 + 0x4);
         v11 = (uint64_t)(uint32_t)v11 + 8;
-        v19 += v13;
-        uint32_t v15 = v19 - v13 > (v13 ^ 0xffffffff);
-        v18 = v18 + v20 + v15;
+        v18 += v13;
+        v17 = v17 + v19 + (v18 - v13 > (v13 ^ 0xffffffff));
         --v12;
         if (v12 == 0) break;
     }
-    return v19 | (uint64_t)v18 << 32;
+    return v18 | (uint64_t)v17 << 32;
 }
 
 == 0x213ae to_float

@@ -22,7 +22,7 @@ int32_t point_dot(uint32_t a0, uint32_t a1) {
 /* vlk pseudo-C: array_sum @ 0x10010178 */
 int32_t array_sum(uint32_t a0, int32_t a1) {
     uintptr_t v4;
-    uintptr_t v11;
+    uintptr_t v10;
 
     uint8_t v1 = a1 == 1;
     if (a1 < 1) {
@@ -48,12 +48,12 @@ int32_t array_sum(uint32_t a0, int32_t a1) {
             return v3;
         }
     }
-    v11 = (v2 << 2) + a0 - 4;
+    v10 = (v2 << 2) + a0 - 4;
     uint32_t i = a1 - v2;
     do {
-        uint32_t v13 = *(uint32_t *)((v11 + 4) & 0xffffffff);
-        v11 = (v11 + 4) & 0xffffffff;
-        v3 = v13 + v3;
+        uint32_t v12 = *(uint32_t *)((v10 + 4) & 0xffffffff);
+        v10 = (v10 + 4) & 0xffffffff;
+        v3 = v12 + v3;
         --i;
     } while (i != 0);
     return v3;

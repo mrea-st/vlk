@@ -4,7 +4,6 @@
 0x20318 68 bump symtab,dwarf
 0x20360 64 banner_first symtab,dwarf
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 extern int g_counter; /* address: 0x303d0 */
@@ -24,16 +23,11 @@ int point_dot(struct point *a, struct point *b) {
 /* vlk pseudo-C: array_sum @ 0x20278 */
 int array_sum(int *a, int n) {
     int32_t result; /* [sp-20] */
-    int32_t local_1; /* [sp-24] */
+    int32_t i; /* [sp-24] */
 
     result = 0;
-    local_1 = 0;
-    while (true) {
-        int32_t v1 = local_1 < n;
-        if (v1 == 0) break;
-        int *v2 = a + local_1;
-        result += *v2;
-        local_1 += 1;
+    for (i = 0; i < n; i++) {
+        result += a[i];
     }
     return result;
 }

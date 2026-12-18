@@ -74,12 +74,11 @@ int state_fill(struct state *s, int flush) {
         uint8_t *v2 = (uint8_t *)*v1;
         *v1 = (uintptr_t)(v2 + 0x1);
         uint8_t v4 = *v2;
-        uint64_t v9 = (uint64_t)(int32_t)(s->position + s->lookahead) << 32;
-        s->window[v9 >> 32] = v4;
+        s->window[(uint64_t)(int32_t)(s->position + s->lookahead) << 32 >> 32] = v4;
         int32_t *v10 = (int32_t *)s->owner;
         v10[2] += -1;
-        uint8_t *v15 = (uint8_t *)s;
-        *(uint32_t *)(v15 + 0x1c) = (uint32_t)*(int32_t *)(v15 + 0x1c) + 1;
+        uint8_t *v14 = (uint8_t *)s;
+        *(uint32_t *)(v14 + 0x1c) = (uint32_t)*(int32_t *)(v14 + 0x1c) + 1;
     }
     result = 0;
     return result;
@@ -112,7 +111,7 @@ int state_step(struct state *s, int flush) {
         state_tally((void *)s, v4);
         s->position += 1;
         s->lookahead += -1;
-        s->bits = (int32_t)((uint64_t)(int16_t)s->bits << 1) | s->level & 0x1;
+        s->bits = s->bits << 1 | s->level & 0x1;
         if (s->start < 0) {
             s->start = s->position;
         }

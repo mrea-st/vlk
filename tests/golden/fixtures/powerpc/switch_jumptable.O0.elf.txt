@@ -1,7 +1,6 @@
 # powerpc/switch_jumptable.O0.elf: elf powerpc no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x10010110 976 d7 symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 extern uint32_t g; /* address: 0x100204e4 */
@@ -24,111 +23,62 @@ int d7(int x) {
     int j_10; /* [sp-34] */
 
     if (x == 0) {
-        j = 0;
-        while (true) {
-            uint8_t v12 = j > 0;
-            if (v12 != 0) break;
+        for (j = 0; j <= 0; j++) {
             g += j;
-            j += 1;
         }
         return g;
     }
-    uint8_t v3 = x == 1;
-    if (v3 != 0) {
-        j_2 = 0;
-        while (true) {
-            uint8_t v22 = j_2 > 1;
-            if (v22 != 0) break;
+    if (x == 1) {
+        for (j_2 = 0; j_2 <= 1; j_2++) {
             g += j_2;
-            j_2 += 1;
         }
         return g;
     }
-    uint8_t v23 = x == 2;
-    if (v23 != 0) {
-        j_3 = 0;
-        while (true) {
-            uint8_t v24 = j_3 > 2;
-            if (v24 != 0) break;
+    if (x == 2) {
+        for (j_3 = 0; j_3 <= 2; j_3++) {
             g += j_3;
-            j_3 += 1;
         }
         return g;
     }
-    uint8_t v25 = x == 3;
-    if (v25 != 0) {
-        j_4 = 0;
-        while (true) {
-            uint8_t v26 = j_4 > 3;
-            if (v26 != 0) break;
+    if (x == 3) {
+        for (j_4 = 0; j_4 <= 3; j_4++) {
             g += j_4;
-            j_4 += 1;
         }
         return g;
     }
-    uint8_t v27 = x == 4;
-    if (v27 != 0) {
-        j_5 = 0;
-        while (true) {
-            uint8_t v28 = j_5 > 4;
-            if (v28 != 0) break;
+    if (x == 4) {
+        for (j_5 = 0; j_5 <= 4; j_5++) {
             g += j_5;
-            j_5 += 1;
         }
         return g;
     }
-    uint8_t v29 = x == 5;
-    if (v29 != 0) {
-        j_6 = 0;
-        while (true) {
-            uint8_t v30 = j_6 > 5;
-            if (v30 != 0) break;
+    if (x == 5) {
+        for (j_6 = 0; j_6 <= 5; j_6++) {
             g += j_6;
-            j_6 += 1;
         }
         return g;
     }
-    uint8_t v31 = x == 6;
-    if (v31 != 0) {
-        j_7 = 0;
-        while (true) {
-            uint8_t v32 = j_7 > 6;
-            if (v32 != 0) break;
+    if (x == 6) {
+        for (j_7 = 0; j_7 <= 6; j_7++) {
             g += j_7;
-            j_7 += 1;
         }
         return g;
     }
-    uint8_t v33 = x == 7;
-    if (v33 != 0) {
-        j_8 = 0;
-        while (true) {
-            uint8_t v34 = j_8 > 7;
-            if (v34 != 0) break;
+    if (x == 7) {
+        for (j_8 = 0; j_8 <= 7; j_8++) {
             g += j_8;
-            j_8 += 1;
         }
         return g;
     }
-    uint8_t v35 = x == 8;
-    if (v35 != 0) {
-        j_9 = 0;
-        while (true) {
-            uint8_t v36 = j_9 > 8;
-            if (v36 != 0) break;
+    if (x == 8) {
+        for (j_9 = 0; j_9 <= 8; j_9++) {
             g += j_9;
-            j_9 += 1;
         }
         return g;
     }
-    uint8_t v37 = x == 9;
-    if (v37 != 0) {
-        j_10 = 0;
-        while (true) {
-            uint8_t v38 = j_10 > 9;
-            if (v38 != 0) break;
+    if (x == 9) {
+        for (j_10 = 0; j_10 <= 9; j_10++) {
             g += j_10;
-            j_10 += 1;
         }
         return g;
     }

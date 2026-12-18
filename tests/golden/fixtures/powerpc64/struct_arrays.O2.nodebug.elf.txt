@@ -52,32 +52,25 @@ int64_t item_last_key(struct S3 *a0, int32_t a1) {
             if (v12 >= 1) {
                 v4 = v8[8].f_0;
             }
-            uint8_t v15 = (int32_t)v7[1].f_8 < 1;
-            if (v15 == 0) {
+            if ((int32_t)v7[1].f_8 >= 1) {
                 v4 = v8[9].f_0;
             }
-            uint8_t v27 = (int32_t)v7[2].f_8 < 1;
-            if (v27 == 0) {
+            if ((int32_t)v7[2].f_8 >= 1) {
                 v4 = v8[10].f_0;
             }
-            uint8_t v28 = (int32_t)v7[3].f_8 < 1;
-            if (v28 == 0) {
+            if ((int32_t)v7[3].f_8 >= 1) {
                 v4 = v8[11].f_0;
             }
-            uint8_t v29 = (int32_t)v7[4].f_8 < 1;
-            if (v29 == 0) {
+            if ((int32_t)v7[4].f_8 >= 1) {
                 v4 = v8[12].f_0;
             }
-            uint8_t v30 = (int32_t)v7[5].f_8 < 1;
-            if (v30 == 0) {
+            if ((int32_t)v7[5].f_8 >= 1) {
                 v4 = v8[13].f_0;
             }
-            uint8_t v31 = (int32_t)v7[6].f_8 < 1;
-            if (v31 == 0) {
+            if ((int32_t)v7[6].f_8 >= 1) {
                 v4 = v8[14].f_0;
             }
-            uint8_t v32 = (int32_t)v7[7].f_8 < 1;
-            if (v32 == 0) {
+            if ((int32_t)v7[7].f_8 >= 1) {
                 v4 = v8[15].f_0;
             }
             v3 += 8;
@@ -88,12 +81,12 @@ int64_t item_last_key(struct S3 *a0, int32_t a1) {
             return v4;
         }
     }
-    struct S3 *v24 = a0 + (v3 - 0x1);
+    struct S3 *v16 = a0 + (v3 - 0x1);
     do {
-        int32_t v25 = v24[1].f_8;
-        ++v24;
-        if (v25 >= 1) {
-            v4 = v24->f_0;
+        int32_t v17 = v16[1].f_8;
+        ++v16;
+        if (v17 >= 1) {
+            v4 = v16->f_0;
         }
         --v5;
     } while (v5 != 0);

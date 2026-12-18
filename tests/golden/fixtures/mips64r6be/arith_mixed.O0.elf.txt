@@ -42,8 +42,7 @@ int sum_arr(int *p, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        int *v1 = p + i;
-        result += *v1;
+        result += p[i];
     }
     return result;
 }

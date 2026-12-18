@@ -27,8 +27,7 @@ int array_sum(int *a, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        int *v1 = a + i;
-        result += *v1;
+        result += a[i];
     }
     return result;
 }

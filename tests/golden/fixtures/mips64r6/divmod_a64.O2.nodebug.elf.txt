@@ -151,8 +151,7 @@ uint64_t lmod16(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x20458 */
 int32_t smod4(int32_t a0) {
-    int32_t v1 = (int32_t)(a0 + (((a0 >> 31) & 0xffffffff) >> 30)) & 0xfffffffffffffffc;
-    return (uint32_t)a0 - v1;
+    return a0 - (a0 + (((a0 >> 31) & 0xffffffff) >> 30) & 0xfffffffffffffffc);
 }
 
 == 0x20478 negate
