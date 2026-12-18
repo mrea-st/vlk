@@ -2439,6 +2439,24 @@ fn a_frame_store_nothing_reads_may_go() {
 }
 
 #[test]
+fn stores_left_after_others_go_keep_their_order() {
+    let used = assign(0, raw_bin(BinOp::Add, frame_load(8), frame_load(16)));
+    assert_eq!(
+        removal(
+            vec![
+                store(plus(4, 8), r(1)),
+                store(plus(4, 16), r(2)),
+                store(plus(4, 8), r(2)),
+                store(plus(4, 16), r(1)),
+                used.clone(),
+            ],
+            vec![store(plus(4, 8), r(2)), store(plus(4, 16), r(1)), used]
+        ),
+        Verdict::Proved
+    );
+}
+
+#[test]
 fn a_frame_store_something_may_read_stays_unproved() {
     let unchecked = |before: Vec<Stmt>, after: Vec<Stmt>| match removal(before, after) {
         Verdict::Unchecked(reason) => reason,

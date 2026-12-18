@@ -19,6 +19,10 @@ pub(super) fn stores_in_order(application: &Application) -> Option<Application> 
 
 fn follow(old: &Block, new: &mut Block) -> bool {
     let old: Vec<&Stmt> = old.stmts.iter().filter(|stmt| observable(stmt)).collect();
+    // Stores pair by position only between blocks that make as many.
+    if new.stmts.iter().filter(|stmt| observable(stmt)).count() != old.len() {
+        return false;
+    }
     let mut changed = false;
     let mut seen = 0;
     let mut start = 0;
