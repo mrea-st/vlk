@@ -238,6 +238,12 @@ fn render_inner(
             "__asm__ volatile (\"dc zva, %0\" : : \"r\"((uint64_t)({})) : \"memory\");",
             address()
         ),
+        MachineInstruction::ArmPacGeneric => format!(
+            "__asm__ (\".arch_extension pauth\\n\\tpacga %0, %1, %2\" : \"=r\"({}) : \"r\"((uint64_t)({})), \"r\"((uint64_t)({})));",
+            output(0),
+            input(0),
+            input(1)
+        ),
         MachineInstruction::ArmLoadAcquire { width } => {
             let suffix = match width {
                 1 => "b",

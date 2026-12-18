@@ -69,13 +69,26 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
             inputs.push(address);
             MachineInstruction::ArmCacheZero
         }
+        O::PACGA => {
+            let (Some(value), Some(modifier)) = (
+                lifter.operand(ins.operands[1], 64),
+                lifter.operand(ins.operands[2], 64),
+            ) else {
+                return false;
+            };
+            inputs.extend([value, modifier]);
+            dest = destination(ins.operands[0]);
+            MachineInstruction::ArmPacGeneric
+        }
         _ => return false,
     };
     let output = RegRef {
         index: vlk_ir::ir::temporaries::AARCH64_OUTPUTS,
         width: 64,
     };
-    lifter.out.preserve(Write::Memory);
+    if instruction != MachineInstruction::ArmPacGeneric {
+        lifter.out.preserve(Write::Memory);
+    }
     lifter.out.preserve(Write::Register(output.index, None));
     lifter.out.stmts.push(Stmt::Machine {
         at: None,
@@ -85,6 +98,7 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> bool {
             instruction,
             MachineInstruction::ArmSystem { write: false, .. }
                 | MachineInstruction::ArmLoadAcquire { .. }
+                | MachineInstruction::ArmPacGeneric
         ) {
             vec![output]
         } else {

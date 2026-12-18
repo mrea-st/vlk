@@ -28,10 +28,13 @@ pub(super) fn function_starts(
             offset += 4;
             continue;
         }
-        // `ret`, `retaa` and `brk #0` end a function. So does `br`, an
-        // indirect tail call, unless it dispatches a jump table, whose cases
-        // follow it.
-        if matches!(word, 0xd65f_03c0 | 0xd65f_0bff | 0xd420_0000) {
+        // `ret`, the authenticating returns and `brk #0` end a function. So
+        // does `br`, an indirect tail call, unless it dispatches a jump
+        // table, whose cases follow it.
+        if matches!(word, 0xd65f_03c0 | 0xd420_0000)
+            || word & 0xffff_fbe0 == 0xd65f_0be0
+            || word & 0xffc0_001f == 0x5500_001f
+        {
             closed = true;
         } else if word & 0xffff_fc1f == 0xd61f_0000 {
             let previous = offset.checked_sub(4).and_then(|at| read_word(bytes, at));

@@ -639,7 +639,13 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             lifter.out.stmts.push(Stmt::Trap { at: None });
             return true;
         }
-        O::RET | O::RETAA | O::RETAB => {
+        O::RET
+        | O::RETAA
+        | O::RETAB
+        | O::RETAASPPC
+        | O::RETABSPPC
+        | O::RETAASPPCR
+        | O::RETABSPPCR => {
             let value = Lifter::read_reg(0, 64);
             lifter.out.stmts.push(Stmt::Ret { value, at: None });
             return true;
@@ -689,6 +695,19 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         | O::AUTIBSP
         | O::AUTIBZ
         | O::AUTIB1716
+        | O::PACIASPPC
+        | O::PACIBSPPC
+        | O::PACNBIASPPC
+        | O::PACNBIBSPPC
+        | O::PACIA171615
+        | O::PACIB171615
+        | O::AUTIASPPC
+        | O::AUTIBSPPC
+        | O::AUTIASPPCR
+        | O::AUTIBSPPCR
+        | O::AUTIA171615
+        | O::AUTIB171615
+        | O::PACM
         | O::XPACI
         | O::XPACD
         | O::XPACLRI
@@ -805,6 +824,10 @@ fn outlined_body(
                 | O::RET
                 | O::RETAA
                 | O::RETAB
+                | O::RETAASPPC
+                | O::RETABSPPC
+                | O::RETAASPPCR
+                | O::RETABSPPCR
                 | O::BRK
                 | O::UDF
                 | O::SVC

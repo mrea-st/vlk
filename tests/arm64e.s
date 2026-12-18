@@ -107,3 +107,36 @@ _pointer_hints:
     autibz
     xpaclri
     ret
+.globl _return_hints
+_return_hints:
+    paciasppc
+    autiasppc _return_hints
+    pacibsppc
+    autibsppc _return_hints
+    pacnbiasppc
+    autiasppcr x16
+    pacnbibsppc
+    autibsppcr x16
+    pacia171615
+    autia171615
+    pacib171615
+    autib171615
+    pacm
+    add x0, x0, #5
+    retaasppc _return_hints
+.globl _return_b_pc
+_return_b_pc:
+    add x0, x0, #6
+    retabsppc _return_b_pc
+.globl _return_a_register
+_return_a_register:
+    add x0, x0, #3
+    retaasppcr x16
+.globl _return_b_register
+_return_b_register:
+    add x0, x0, #4
+    retabsppcr x16
+.globl _generic_code
+_generic_code:
+    pacga x0, x0, x1
+    ret

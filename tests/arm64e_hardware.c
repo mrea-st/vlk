@@ -6,6 +6,7 @@ extern uint64_t load_a(void *);
 extern uint64_t load_b(void *);
 extern uint64_t invoke_a(void *, uintptr_t);
 extern uint64_t invoke_b(void *, uintptr_t);
+extern uint64_t generic_code(uint64_t, uint64_t);
 static uint64_t answer(void) { return 42; }
 int main(void) {
     uint64_t data[3] = {11, 23, 37};
@@ -17,5 +18,6 @@ int main(void) {
     void *fa = ptrauth_sign_unauthenticated(fn, ptrauth_key_asia, 0);
     void *fb = ptrauth_sign_unauthenticated(fn, ptrauth_key_asib, 0);
     if (invoke_a(fa, 0) != 42 || invoke_b(fb, 0) != 42) return 3;
+    if ((uint32_t)generic_code(7, 9) != 0) return 4;
     return 0;
 }

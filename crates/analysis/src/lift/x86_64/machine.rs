@@ -84,6 +84,7 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
         | MachineInstruction::ArmLoadAcquire { .. }
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
+        | MachineInstruction::ArmPacGeneric
         | MachineInstruction::VaStart(_)
         | MachineInstruction::VaArg(_) => unreachable!(),
         MachineInstruction::Cpuid => {

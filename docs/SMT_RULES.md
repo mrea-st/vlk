@@ -100,6 +100,12 @@ significant byte first in the pass validation of big-endian code. It models the 
 page faults, volatile accesses, lifetimes or C pointer provenance. The rule checks do not model calls, atomics, arbitrary
 control-flow graphs or ABI object transformations.
 
+Authenticated pointer operations on arm64e are modeled as their value on successful
+authentication: the lifter gives signing, authenticating and stripping the pointer unchanged, so
+both sides of a rewrite see the same value. A failed authentication faults, which the model leaves
+out as it leaves out other faults. A generic authentication code (`pacga`) depends on a key the IR
+does not hold; it is a machine instruction whose output both sides take as the same unknown value.
+
 Single- and double-precision constant folding uses SMT floating-point operations with
 round-to-nearest-even arithmetic and explicit rounding modes for conversions. A conversion to an
 integer names its result for a NaN and for a rounded value below or above the integer type, each

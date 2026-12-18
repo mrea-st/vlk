@@ -756,6 +756,10 @@ pub enum MachineInstruction {
     ArmBarrier { kind: u8, option: u8 },
     /// DC ZVA: zero the cache block containing the input address.
     ArmCacheZero,
+    /// PACGA: the generic authentication code of the first input under the
+    /// second as modifier, in the output's upper 32 bits. The key is
+    /// processor state the IR does not hold.
+    ArmPacGeneric,
     /// `RCpc` acquire load: address input, zero-extended value output.
     ArmLoadAcquire { width: u8 },
     /// Exclusive-monitor memory access. Loads return one or two values;

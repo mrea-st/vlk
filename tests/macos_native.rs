@@ -125,7 +125,10 @@ fn every_native_fixture_function_prints_compilable_c() {
         for function in binary.functions() {
             let code = binary.decompile(function.addr, None, None).unwrap();
             assert!(!code.contains("unsupported"), "{code}");
-            assert!(!code.contains("__asm"), "{code}");
+            // A generic authentication code uses a key C cannot reach.
+            if function.name.as_deref() != Some("_generic_code") {
+                assert!(!code.contains("__asm"), "{code}");
+            }
             let source = directory.join(format!("{}.c", function.addr));
             fs::write(&source, format!("#include <stdint.h>\n{code}")).unwrap();
             let result = Command::new("clang")
@@ -164,6 +167,10 @@ fn signed_returns_and_pointer_loads_run_as_printed() {
         "invoke_b",
         "invoke_az",
         "invoke_bz",
+        "return_hints",
+        "return_b_pc",
+        "return_a_register",
+        "return_b_register",
     ] {
         let function = binary.find(name).unwrap();
         code.push_str(&binary.decompile(function.addr, None, None).unwrap());
@@ -179,6 +186,8 @@ int main(void) {
     for (uint64_t i = 0; i < 100; ++i) {
         if (signed_return(i) != i + 7 || signed_return_a(i) != i + 9) return 1;
         if (pointer_identity(i) != i || load_sp(i) != i) return 2;
+        if (return_hints(i) != i + 5 || return_b_pc(i) != i + 6) return 7;
+        if (return_a_register(i) != i + 3 || return_b_register(i) != i + 4) return 8;
     }
     if (load_a(values) != 23 || load_b(&values[1]) != 11) return 3;
     if (load_writeback(values) != (uintptr_t)&values[1] + 23) return 4;
@@ -202,6 +211,18 @@ int main(void) {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(Command::new(executable).status().unwrap().success());
+}
+
+#[test]
+fn a_generic_authentication_code_keeps_its_inputs_in_order() {
+    let mut binary = Binary::open(&common::fixtures_dir().join("arm64e.o")).unwrap();
+    let function = binary.find("generic_code").unwrap();
+    let code = binary.decompile(function.addr, None, None).unwrap();
+    assert!(code.contains("pacga %0, %1, %2"), "{code}");
+    assert!(
+        code.contains(r#""r"((uint64_t)(a0)), "r"((uint64_t)(a1))"#),
+        "{code}"
+    );
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

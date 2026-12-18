@@ -2,7 +2,7 @@
 # Mach-O objects need no macOS SDK, so this runs anywhere clang has the targets.
 set -eu
 cd "$(dirname "$0")/../.."
-clang --target=arm64e-apple-macos27.0 -c tests/arm64e.s -o tests/fixtures/arm64e.o
+clang --target=arm64e-apple-macos27.0 -march=armv9.5-a+pauth-lr -c tests/arm64e.s -o tests/fixtures/arm64e.o
 # Use the same source for both slices, without host-dependent executable linking.
 for arch in arm64 x86_64; do
     clang --target="$arch-apple-macos27.0" -O2 -fno-stack-protector -fno-vectorize -fno-slp-vectorize \

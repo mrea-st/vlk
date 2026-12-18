@@ -75,7 +75,8 @@ partial register writes, vector (SIMD) operations and atomic operations. Instruc
 machine state C cannot express (for example `cpuid` or `rdtsc`) are printed as compiler
 intrinsics such as `__rdtsc()`. An instruction vlk cannot translate is printed as
 `unsupported`. arm64e pointer-authentication instructions are lifted as if authentication
-succeeds: signing and authentication keep the address.
+succeeds: signing and authentication keep the address. `pacga` computes a code from a key C cannot
+read, so it is printed as inline assembly.
 
 A lifter translates one instruction at a time into the block being built, and keeps little state
 from one instruction to the next. The block ([lift/machine.rs](../crates/analysis/src/lift/machine.rs))
