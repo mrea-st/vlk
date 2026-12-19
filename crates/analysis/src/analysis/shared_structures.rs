@@ -452,6 +452,7 @@ struct Class {
 }
 
 struct Unifier<'a, 'f> {
+    pointer: u8,
     seeds: &'a BTreeMap<Node, Structure>,
     functions: &'a [&'f mut FunctionIr],
     facts: FactsCache,
@@ -567,7 +568,7 @@ impl Unifier<'_, '_> {
                 Evidence::Nothing => {}
                 Evidence::Fixed => return None,
                 Evidence::Layout { layout, accessed } => {
-                    class.layout = class.layout.merged(&layout, size)?;
+                    class.layout = class.layout.merged(&layout, size, self.pointer)?;
                     class.seeded |= self.seeds.contains_key(&node);
                     class.accessed += usize::from(accessed);
                 }
@@ -637,6 +638,9 @@ impl Unifier<'_, '_> {
 /// agrees, and then the fields of each class reached through several of its pointers.
 fn unify(flow: &Flow, functions: &[&mut FunctionIr], facts: FactsCache) -> Vec<Class> {
     let mut unifier = Unifier {
+        pointer: functions
+            .first()
+            .map_or(8, |ir| vlk_arch::arch::pointer_bytes(ir.isa)),
         seeds: &flow.seeds,
         functions,
         facts,
@@ -689,6 +693,9 @@ pub fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
         facts: FxHashMap::default(),
     };
     let classes = unify(&flow, functions, facts);
+    let pointer = functions
+        .first()
+        .map_or(8, |ir| vlk_arch::arch::pointer_bytes(ir.isa));
     let seeds = flow.seeds;
     let mut names: Vec<(String, Layout, Option<u64>)> = Vec::new();
     let mut serial = 1;
@@ -700,7 +707,7 @@ pub fn share(functions: &mut [&mut FunctionIr], data_ranges: &[(u64, u64)]) {
                 .filter(|node| matches!(node, Node::Register(..) | Node::Slot(..)))
                 .count()
                 < 2)
-            || class.layout.members() < 2
+            || class.layout.members(pointer) < 2
             || (!class.seeded && class.accessed < 2)
         {
             continue;

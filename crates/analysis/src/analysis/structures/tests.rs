@@ -849,9 +849,23 @@ fn a_field_one_function_reads_as_a_pointer_and_another_as_a_word_is_the_pointer(
     let as_pointer = Layout::scalars(vec![(0, pointer.clone()), (8, CType::U32)]);
     let as_word = Layout::scalars(vec![(0, CType::U64), (8, CType::U32)]);
     for (one, other) in [(&as_pointer, &as_word), (&as_word, &as_pointer)] {
-        let merged = one.merged(other, None).expect("one field read two ways");
+        let merged = one.merged(other, None, 8).expect("one field read two ways");
         assert_eq!(merged.fields, [(0, pointer.clone()), (8, CType::U32)]);
     }
     let narrow = Layout::scalars(vec![(0, CType::U32)]);
-    assert!(as_pointer.merged(&narrow, None).is_none());
+    assert!(as_pointer.merged(&narrow, None, 8).is_none());
+}
+
+#[test]
+fn on_a_32_bit_target_a_pointer_field_is_one_with_a_word_of_four_bytes() {
+    use super::members::Layout;
+    let pointer = CType::pointer_to(CType::int(1, false));
+    let as_pointer = Layout::scalars(vec![(0, pointer.clone()), (4, CType::U32)]);
+    let as_word = Layout::scalars(vec![(0, CType::U32), (4, CType::U32)]);
+    for (one, other) in [(&as_pointer, &as_word), (&as_word, &as_pointer)] {
+        let merged = one.merged(other, None, 4).expect("one field read two ways");
+        assert_eq!(merged.fields, [(0, pointer.clone()), (4, CType::U32)]);
+    }
+    let wide = Layout::scalars(vec![(0, CType::U64)]);
+    assert!(as_pointer.merged(&wide, None, 4).is_none());
 }

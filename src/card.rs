@@ -174,9 +174,13 @@ pub fn build(
                 a.ir.structures
                     .iter()
                     .map(|layout| {
-                        crate::render::structure_definition(layout, &a.ir.structures)
-                            .trim_end()
-                            .to_owned()
+                        crate::render::structure_definition(
+                            layout,
+                            &a.ir.structures,
+                            crate::arch::pointer_bytes(a.ir.isa),
+                        )
+                        .trim_end()
+                        .to_owned()
                     })
                     .collect()
             })

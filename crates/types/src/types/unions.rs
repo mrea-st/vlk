@@ -79,9 +79,9 @@ pub fn members(size: u8, views: &[(i64, u8, bool)]) -> Vec<String> {
 
 type Fields = Vec<(u64, super::CType)>;
 
-pub fn cells(fields: &[(u64, super::CType)]) -> Vec<(u64, u64, Fields)> {
+pub fn cells(fields: &[(u64, super::CType)], pointer: u8) -> Vec<(u64, u64, Fields)> {
     let width = |ty: &super::CType| match ty {
-        super::CType::Pointer(_) => 8,
+        super::CType::Pointer(_) => u64::from(pointer),
         _ => super::CType::pointer_to(ty.clone())
             .pointee_size()
             .map_or(0, u64::from),

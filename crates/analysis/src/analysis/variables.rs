@@ -734,9 +734,10 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
             _ => {}
         }
     }
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
     for structure in &mut ir.structures {
         // A field sharing its cell with others is a member of a union.
-        let shared: FxHashSet<u64> = vlk_types::types::unions::cells(&structure.fields)
+        let shared: FxHashSet<u64> = vlk_types::types::unions::cells(&structure.fields, pointer)
             .into_iter()
             .filter(|(_, _, fields)| fields.len() > 1)
             .flat_map(|(_, _, fields)| fields.into_iter().map(|(offset, _)| offset))

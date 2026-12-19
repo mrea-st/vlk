@@ -142,8 +142,8 @@ impl Layout {
     }
 
     /// How many members the structure declares.
-    pub(crate) fn members(&self) -> usize {
-        vlk_types::types::unions::cells(&self.fields).len() + self.arrays.len()
+    pub(crate) fn members(&self, pointer: u8) -> usize {
+        vlk_types::types::unions::cells(&self.fields, pointer).len() + self.arrays.len()
     }
 }
 
@@ -239,8 +239,14 @@ pub(super) fn place(
 
 /// Adds a field to the evidence of the others: a field read at the same width is
 /// signed when one of them extends its sign, and one read as a pointer elsewhere is
-/// that pointer, while a different width there conflicts.
-pub(crate) fn view(fields: &mut BTreeMap<u64, CType>, offset: u64, ty: &CType) -> bool {
+/// that pointer when it is as wide as `pointer`, the target's pointer, while a
+/// different width there conflicts.
+pub(crate) fn view(
+    fields: &mut BTreeMap<u64, CType>,
+    offset: u64,
+    ty: &CType,
+    pointer: u8,
+) -> bool {
     let Some(known) = fields.get_mut(&offset) else {
         fields.insert(offset, ty.clone());
         return true;
@@ -256,8 +262,8 @@ pub(crate) fn view(fields: &mut BTreeMap<u64, CType>, offset: u64, ty: &CType) -
             *known_signed |= signed;
             true
         }
-        (CType::Pointer(_), CType::Int { bytes: 8, .. }) => true,
-        (known @ CType::Int { bytes: 8, .. }, CType::Pointer(_)) => {
+        (CType::Pointer(_), word) if word_wide(word, pointer) => true,
+        (known, CType::Pointer(_)) if word_wide(known, pointer) => {
             *known = ty.clone();
             true
         }
@@ -265,9 +271,13 @@ pub(crate) fn view(fields: &mut BTreeMap<u64, CType>, offset: u64, ty: &CType) -
     }
 }
 
-fn width(ty: &CType) -> Option<u64> {
+fn word_wide(ty: &CType, pointer: u8) -> bool {
+    matches!(ty, CType::Int { bytes, .. } if *bytes == pointer)
+}
+
+fn width(ty: &CType, pointer: u8) -> Option<u64> {
     match ty {
-        CType::Pointer(_) => Some(8),
+        CType::Pointer(_) => Some(u64::from(pointer)),
         other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
     }
 }
@@ -289,7 +299,7 @@ impl Layout {
     /// or strides at one offset, members that overlap or that C would place elsewhere,
     /// or members past the element size of an array of them. A union one of them reads
     /// stays a union where the other reads one of its views or none.
-    pub(crate) fn merged(&self, other: &Layout, size: Option<u64>) -> Option<Layout> {
+    pub(crate) fn merged(&self, other: &Layout, size: Option<u64>, pointer: u8) -> Option<Layout> {
         let mut arrays: BTreeMap<u64, (u64, BTreeMap<u64, CType>, u64)> = BTreeMap::new();
         for array in self.arrays.iter().chain(&other.arrays) {
             let (stride, fields, reach) = arrays
@@ -300,7 +310,7 @@ impl Layout {
             }
             *reach = (*reach).max(array.reach);
             for (offset, ty) in &array.fields {
-                if !view(fields, *offset, ty) {
+                if !view(fields, *offset, ty, pointer) {
                     return None;
                 }
             }
@@ -319,28 +329,28 @@ impl Layout {
                 .next_back()
                 .filter(|(start, (stride, _, _))| offset - **start < *stride)
             {
-                if !view(element, offset - *start, ty) {
+                if !view(element, offset - *start, ty, pointer) {
                     return None;
                 }
                 continue;
             }
-            let width = width(ty)?;
+            let width = width(ty, pointer)?;
             if side == 0 {
                 fields.push((*offset, ty.clone()));
                 ours += 1;
                 continue;
             }
             let overlapping = |(known, ty): &(u64, CType)| {
-                width_or_zero(ty).saturating_add(*known) > *offset
+                width_or_zero(ty, pointer).saturating_add(*known) > *offset
                     && *known < offset.saturating_add(width)
             };
             let same = fields.iter().position(|(known, known_ty)| {
-                *known == *offset && width_or_zero(known_ty) == width
+                *known == *offset && width_or_zero(known_ty, pointer) == width
             });
             match same {
                 Some(at) => {
                     let mut one = BTreeMap::from([(0, fields[at].1.clone())]);
-                    if !view(&mut one, 0, ty) {
+                    if !view(&mut one, 0, ty, pointer) {
                         return None;
                     }
                     fields[at].1 = one.remove(&0).expect("the field viewed");
@@ -349,7 +359,7 @@ impl Layout {
                 None => fields.push((*offset, ty.clone())),
             }
         }
-        fields.sort_by_key(|(offset, ty)| (*offset, std::cmp::Reverse(width_or_zero(ty))));
+        fields.sort_by_key(|(offset, ty)| (*offset, std::cmp::Reverse(width_or_zero(ty, pointer))));
         let layout = Layout {
             fields,
             arrays: arrays
@@ -362,18 +372,18 @@ impl Layout {
                 })
                 .collect(),
         };
-        layout.placed(size).then_some(layout)
+        layout.placed(size, pointer).then_some(layout)
     }
 
     /// Whether every member sits where C would place it, none overlapping another but
     /// in a union cell, all within `size` when it is known.
-    pub(crate) fn placed(&self, size: Option<u64>) -> bool {
+    pub(crate) fn placed(&self, size: Option<u64>, pointer: u8) -> bool {
         let mut spans: Vec<(u64, u64, u64)> = Vec::new();
-        for (start, span, fields) in vlk_types::types::unions::cells(&self.fields) {
+        for (start, span, fields) in vlk_types::types::unions::cells(&self.fields, pointer) {
             let Some(views) = fields
                 .iter()
                 .map(|(offset, ty)| {
-                    let width = u8::try_from(width(ty)?).ok()?;
+                    let width = u8::try_from(width(ty, pointer)?).ok()?;
                     Some((i64::try_from(offset.checked_sub(start)?).ok()?, width))
                 })
                 .collect::<Option<Vec<(i64, u8)>>>()
@@ -393,7 +403,7 @@ impl Layout {
             let mut end = 0;
             let mut alignment = 1;
             for (offset, ty) in &array.fields {
-                let Some(width) = width(ty) else {
+                let Some(width) = width(ty, pointer) else {
                     return false;
                 };
                 if *offset < end
@@ -425,6 +435,6 @@ impl Layout {
     }
 }
 
-fn width_or_zero(ty: &CType) -> u64 {
-    width(ty).unwrap_or(0)
+fn width_or_zero(ty: &CType, pointer: u8) -> u64 {
+    width(ty, pointer).unwrap_or(0)
 }

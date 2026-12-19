@@ -24,10 +24,11 @@ pub(super) fn drop_unused_structures(
 pub fn structure_definition(
     structure: &vlk_types::types::Structure,
     known: &[vlk_types::types::Structure],
+    pointer: u8,
 ) -> String {
     let mut members = Vec::new();
     let mut end = 0;
-    let cells = vlk_types::types::unions::cells(&structure.fields);
+    let cells = vlk_types::types::unions::cells(&structure.fields, pointer);
     for (offset, size, fields) in &cells {
         let (offset, size) = (*offset, *size);
         if offset > end {

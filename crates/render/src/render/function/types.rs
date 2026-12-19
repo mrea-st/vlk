@@ -355,7 +355,10 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
         .collect();
     let mut array_members: FxHashMap<String, Vec<(i64, CType)>> = FxHashMap::default();
     for structure in &ir.structures {
-        for (start, size, fields) in vlk_types::types::unions::cells(&structure.fields) {
+        for (start, size, fields) in vlk_types::types::unions::cells(
+            &structure.fields,
+            vlk_arch::arch::pointer_bytes(ir.isa),
+        ) {
             let Ok(start) = i64::try_from(start) else {
                 continue;
             };

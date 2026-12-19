@@ -778,7 +778,11 @@ fn render_with(
     let mut definitions: Vec<(String, String)> = Vec::new();
     let definitions_at = out.len();
     for structure in &ir.structures {
-        let definition = structure_definition(structure, &ir.structures);
+        let definition = structure_definition(
+            structure,
+            &ir.structures,
+            vlk_arch::arch::pointer_bytes(ir.isa),
+        );
         out.push_str(&definition);
         definitions.push((structure.name.clone(), definition));
     }

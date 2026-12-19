@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
+use vlk_arch::arch::pointer_bytes;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::{CType, Structure};
 
@@ -305,8 +306,14 @@ fn slot_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec<Str
                     })
             })
             .filter_map(|(slot, _)| {
-                layout_aliases(&[], &frame.addresses(*slot), &touches, 2)
-                    .map(|fields| (*slot, fields))
+                layout_aliases(
+                    &[],
+                    &frame.addresses(*slot),
+                    &touches,
+                    2,
+                    pointer_bytes(ir.isa),
+                )
+                .map(|fields| (*slot, fields))
             })
             .collect()
     };
@@ -698,10 +705,22 @@ fn layout(ir: &FunctionIr, aliases: &[u16], touches: &[MemoryAccess]) -> Option<
         )
     });
     if !spilled {
-        return layout_aliases(aliases, &FxHashSet::default(), touches, 2);
+        return layout_aliases(
+            aliases,
+            &FxHashSet::default(),
+            touches,
+            2,
+            pointer_bytes(ir.isa),
+        );
     }
     let frame = FrameSlots::of(ir);
-    layout_aliases(aliases, &frame.holding(aliases), touches, 2)
+    layout_aliases(
+        aliases,
+        &frame.holding(aliases),
+        touches,
+        2,
+        pointer_bytes(ir.isa),
+    )
 }
 
 /// What the layouts of a function's pointers are read from, gathered once for the many
@@ -710,6 +729,7 @@ pub(super) struct Facts {
     pub(super) touches: Vec<MemoryAccess>,
     frame: FrameSlots,
     copies: CopySources,
+    pointer: u8,
 }
 
 impl Facts {
@@ -718,6 +738,7 @@ impl Facts {
             touches: memory_accesses(ir),
             copies: copy_sources(ir, &frame),
             frame,
+            pointer: pointer_bytes(ir.isa),
         }
     }
 
@@ -730,6 +751,7 @@ impl Facts {
             &self.frame.holding(&aliases),
             &self.touches,
             minimum,
+            self.pointer,
         )
     }
 
@@ -755,7 +777,13 @@ impl Facts {
 
     /// The fields read through the pointers a frame slot holds.
     pub(super) fn slot_layout(&self, slot: i64) -> Option<Layout> {
-        layout_aliases(&[], &self.frame.addresses(slot), &self.touches, 0)
+        layout_aliases(
+            &[],
+            &self.frame.addresses(slot),
+            &self.touches,
+            0,
+            self.pointer,
+        )
     }
 }
 
@@ -1059,6 +1087,7 @@ fn layout_aliases(
     slots: &FxHashSet<&Expr>,
     touches: &[MemoryAccess],
     minimum: usize,
+    pointer: u8,
 ) -> Option<Layout> {
     let holder = Holder { aliases, slots };
     let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
@@ -1121,7 +1150,7 @@ fn layout_aliases(
             let width = ty.integer().map_or(0, |(bits, _)| u64::from(bits / 8));
             offset.saturating_add(width) <= array.offset || *offset >= array.end()
         })
-    }) || layout.members() < minimum
+    }) || layout.members(pointer) < minimum
     {
         return None;
     }
