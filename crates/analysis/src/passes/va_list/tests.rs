@@ -238,6 +238,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
     for row in rows {
         let list = List {
             floating: row.floating,
+            pair: false,
             layout: row.layout,
             base: 100,
             sp: 0,
@@ -307,6 +308,7 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
 fn powerpc(floating: bool) -> List {
     List {
         floating,
+        pair: false,
         layout: Layout::PowerPc,
         base: -20,
         sp: 1,
@@ -461,6 +463,7 @@ fn walked(entry: Expr, second_store: bool) -> FunctionIr {
 fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     let list = List {
         floating: false,
+        pair: false,
         layout: Layout::Pointer { area: 0, word: 4 },
         base: -4,
         sp: 29,
@@ -854,6 +857,84 @@ fn each_va_arg_does_what_the_sequence_it_replaces_does() {
             &states,
         );
     }
+    // A `long long` there takes an even pair of registers: one past the
+    // count, rounded down to even, is the first, while the pair is left;
+    // the overflow area is rounded up to eight bytes. It is read a word at
+    // a time, the high word first.
+    let words = |at: Expr| {
+        Expr::bin(
+            BinOp::Or,
+            Expr::bin(BinOp::Shl, read(at.clone(), 4), Expr::Const(32)),
+            read(
+                Expr::bin(BinOp::And, plus(at, 4), Expr::Const(0xffff_ffff)),
+                4,
+            ),
+        )
+    };
+    let original = function(
+        Isa::PowerPc,
+        true,
+        vec![
+            vec![
+                set(1, 4, plus(read(field(0), 1), 1)),
+                branch(
+                    Cond::Hi,
+                    Expr::bin(BinOp::And, value(1, 4), Expr::Const(0xff)),
+                    7,
+                    2,
+                ),
+            ],
+            vec![
+                set(
+                    2,
+                    4,
+                    Expr::bin(
+                        BinOp::Add,
+                        read(field(8), 4),
+                        Expr::bin(
+                            BinOp::And,
+                            Expr::bin(BinOp::Shl, value(1, 4), Expr::Const(2)),
+                            Expr::Const(0x18),
+                        ),
+                    ),
+                ),
+                put(
+                    field(0),
+                    plus(Expr::bin(BinOp::And, value(1, 4), Expr::Const(6)), 2),
+                    1,
+                ),
+                set(9, 8, words(value(2, 4))),
+                jump(3),
+            ],
+            vec![
+                put(field(0), Expr::Const(8), 1),
+                set(
+                    4,
+                    4,
+                    Expr::bin(
+                        BinOp::And,
+                        plus(read(field(4), 4), 7),
+                        Expr::Const(0xffff_fff8),
+                    ),
+                ),
+                put(field(4), plus(value(4, 4), 8), 4),
+                set(9, 8, words(value(4, 4))),
+                jump(3),
+            ],
+            vec![give(value(9, 8))],
+        ],
+    );
+    let states: Vec<_> = (0..=255)
+        .map(|count| {
+            let word = vlk_eval::eval::hash(5, count) & !0xff | count;
+            (memory(&[(LIST_AT, word)]), Vec::new())
+        })
+        .collect();
+    same(
+        &original,
+        &argument(Isa::PowerPc, true, arg(Ir::PowerPc, false, 8)),
+        &states,
+    );
     // A pointer to the next argument: eight bytes a slot, or four with a
     // double rounded up to eight.
     let pointer_cases = [
@@ -1079,4 +1160,88 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         &started(Isa::Mips32, false, start, inputs),
         &states,
     );
+}
+
+#[test]
+fn word_pairs_are_read_at_once_where_nothing_between_changes_them() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let pointer = value(3, 4);
+    let low = read(
+        Expr::bin(
+            BinOp::And,
+            plus(pointer.clone(), 4),
+            Expr::Const(0xffff_ffff),
+        ),
+        4,
+    );
+    let block = |between: Vec<Stmt>| {
+        let mut stmts = vec![set(1, 4, low.clone())];
+        stmts.extend(between);
+        stmts.push(set(2, 4, read(pointer.clone(), 4)));
+        stmts.push(give(Expr::bin(
+            BinOp::Xor,
+            value(1, 4),
+            Expr::bin(BinOp::Shl, value(2, 4), Expr::Const(1)),
+        )));
+        function(Isa::PowerPc, true, vec![stmts])
+    };
+    let original = block(Vec::new());
+    let mut joined = original.clone();
+    join_word_pairs(&mut joined, sp, &mut FxHashSet::default());
+    let stmts = &joined.blocks[0].stmts;
+    assert_eq!(stmts.len(), 4, "{stmts:?}");
+    assert!(
+        matches!(&stmts[0], Stmt::Assign { value, .. } if word_pair(value).is_some()),
+        "{stmts:?}"
+    );
+    same(
+        &original,
+        &joined,
+        &[(memory(&[]), vec![(variable(3), AREA_AT)])],
+    );
+    for between in [
+        put(field(0), Expr::Const(1), 1),
+        set(3, 4, plus(pointer.clone(), 8)),
+    ] {
+        let original = block(vec![between]);
+        let mut joined = original.clone();
+        join_word_pairs(&mut joined, sp, &mut FxHashSet::default());
+        let stmts = |ir: &FunctionIr| -> Vec<Vec<Stmt>> {
+            ir.blocks.iter().map(|block| block.stmts.clone()).collect()
+        };
+        assert_eq!(stmts(&joined), stmts(&original));
+    }
+}
+
+#[test]
+fn an_access_runs_in_the_count_set_up_only_where_nothing_before_changes_the_list() {
+    let list = powerpc(false);
+    let setup = vec![put(field(0), Expr::Const(1), 1), jump(1)];
+    let plain = function(
+        Isa::PowerPc,
+        true,
+        vec![setup.clone(), vec![jump(2)], vec![give(Expr::Const(0))]],
+    );
+    assert_eq!(known_count(&plain, &list, 1, 2), Some(1));
+    let stored = function(
+        Isa::PowerPc,
+        true,
+        vec![
+            setup.clone(),
+            vec![put(field(0), Expr::Const(3), 1), jump(2)],
+            vec![give(Expr::Const(0))],
+        ],
+    );
+    assert_eq!(known_count(&stored, &list, 1, 2), None);
+    let looped = function(
+        Isa::PowerPc,
+        true,
+        vec![
+            setup,
+            vec![jump(2)],
+            vec![branch(vlk_ir::ir::Cond::Ne, value(1, 4), 0, 1)],
+            vec![give(Expr::Const(0))],
+        ],
+    );
+    assert_eq!(known_count(&looped, &list, 1, 2), None);
 }

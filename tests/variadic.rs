@@ -389,7 +389,7 @@ int main(void) {{
 }
 
 #[test]
-fn apple_lists_require_all_named_parameters() {
+fn apple_lists_start_after_all_named_parameters() {
     let dir = common::root().join("target/variadic-named-tests");
     fs::create_dir_all(&dir).unwrap();
     let source = dir.join("input.c");
@@ -425,10 +425,18 @@ int skipped(int count, int unused, ...) {
     let ir = binary.analysis(address, None).unwrap().ir.clone();
     let symbols = vlk::render::callee_names(binary.program());
     assert_eq!(symbols.variadic_functions.get(&address), Some(&2));
-    assert_eq!(ir.params.len(), 1);
+    // The debug information names the parameter the code never reads, so
+    // a list may only start past it.
+    assert_eq!(ir.params.len(), 2);
     let code = binary.decompile(address, None, None).unwrap();
-    assert!(!code.contains("va_start("), "{code}");
-    assert!(!code.contains("va_arg("), "{code}");
+    assert!(
+        code.contains("int skipped(int count, int unused, ...)"),
+        "{code}"
+    );
+    assert!(
+        !code.contains("va_start(") || code.contains("va_start(varargs, unused)"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -803,11 +811,6 @@ fn powerpc_lists_recompile() {
         &compiler,
         &POWERPC_TARGETS[1..],
         "-O0",
-    );
-    wide_pairs_keep_their_accesses(
-        "variadic-powerpc-pair-tests",
-        &compiler,
-        POWERPC_TARGETS[0].1,
     );
 }
 
@@ -1203,6 +1206,169 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
                 !code.contains("va_start("),
                 "{fixture} mutation {mutation}: {code}"
             );
+        }
+    }
+}
+
+/// Functions that read their list with and without a loop: a `long long`,
+/// which 32-bit `PowerPC` passes in an even pair of registers, a double, and
+/// single reads, which an optimizer makes from the count the list starts
+/// with. Each comes with a call that passes more arguments than the
+/// registers hold.
+const READS: &[(&str, &str, &str)] = &[
+    (
+        "sum_ll",
+        r#"long long sum_ll(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    long long total = 0;
+    for (int i = 0; i < count; i++) total += __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return total;
+}"#,
+        "sum_ll(count, 1LL << 40, -3LL, 0x123456789LL, -(1LL << 50), 7LL, 0xffffffffLL)",
+    ),
+    (
+        "sum_d",
+        r#"double sum_d(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    double total = 0;
+    for (int i = 0; i < count; i++) total += __builtin_va_arg(args, double);
+    __builtin_va_end(args);
+    return total;
+}"#,
+        "sum_d(count, 0.5, -1.25, 3.0, 1e10, -7.5, 0.125, 2.0, 9.75, -0.5, 4.0)",
+    ),
+    (
+        "first_ll",
+        r#"long long first_ll(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    long long value = __builtin_va_arg(args, long long);
+    __builtin_va_end(args);
+    return value + count;
+}"#,
+        "first_ll(count, -(1LL << 45) + 3)",
+    ),
+    (
+        "first_d",
+        r#"double first_d(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    double value = __builtin_va_arg(args, double);
+    __builtin_va_end(args);
+    return value * 2;
+}"#,
+        "first_d(count, -2.75)",
+    ),
+    (
+        "first_i",
+        r#"int first_i(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int value = __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return value + count;
+}"#,
+        "first_i(count, -40)",
+    ),
+    (
+        "maybe_i",
+        r#"int maybe_i(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int value = count > 0 ? __builtin_va_arg(args, int) : -1;
+    __builtin_va_end(args);
+    return value;
+}"#,
+        "maybe_i(count, 77)",
+    ),
+];
+
+#[test]
+fn single_and_wide_reads_recompile() {
+    for (name, target) in [
+        ("powerpc", "powerpc-unknown-linux-gnu"),
+        ("sysv", "x86_64-unknown-linux-gnu"),
+        ("aapcs", "aarch64-unknown-linux-gnu"),
+    ] {
+        let directory = format!("variadic-read-tests-{name}");
+        let Some(compiler) = cross_compiler(&directory, target) else {
+            continue;
+        };
+        let dir = common::root().join("target").join(&directory);
+        let source = dir.join("input.c");
+        let functions: Vec<&str> = READS.iter().map(|case| case.1).collect();
+        fs::write(&source, functions.join("\n")).unwrap();
+        for level in ["-O0", "-O2"] {
+            let object = dir.join(format!("{name}{level}.o"));
+            // A loop unrolled to read several arguments a pass is not
+            // recovered yet.
+            let output = Command::new(&compiler)
+                .args([
+                    "-target",
+                    target,
+                    level,
+                    "-g",
+                    "-fno-inline",
+                    "-fno-unroll-loops",
+                    "-c",
+                ])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut binary = Binary::open(&object).unwrap();
+            for &(function_name, function, call) in READS {
+                let address = binary.find(function_name).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                let tag = format!("{name}{level}-{function_name}");
+                assert!(code.contains("va_arg("), "{tag}: {code}");
+                assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
+                let driver = format!(
+                    r#"
+#include <stdint.h>
+#include <stdbool.h>
+{code}
+#define {function_name} expected
+{function}
+#undef {function_name}
+int main(void) {{
+    for (int count = 0; count <= 6; ++count) {{
+        if ({call} != ({call_expected})) return 1;
+    }}
+    return 0;
+}}
+"#,
+                    call_expected = call.replacen(function_name, "expected", 1),
+                );
+                let driver_path = dir.join(format!("{tag}-driver.c"));
+                fs::write(&driver_path, driver).unwrap();
+                let executable = dir.join(&tag);
+                let output = Command::new("clang")
+                    .args(["-O0", "-fwrapv", "-fno-strict-aliasing"])
+                    .arg(&driver_path)
+                    .arg("-o")
+                    .arg(&executable)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{tag}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(
+                    Command::new(&executable).status().unwrap().success(),
+                    "{tag}: {code}"
+                );
+            }
         }
     }
 }

@@ -288,7 +288,105 @@ impl Start {
 }
 
 impl Arg {
+    /// Whether the argument is an integer that takes two registers: a
+    /// `long long` in the 32-bit `PowerPC` list.
+    #[must_use]
+    pub fn is_register_pair(self) -> bool {
+        matches!(self.layout, Layout::PowerPc) && !self.float && self.width == 8
+    }
+
+    /// A `long long` in the 32-bit `PowerPC` list: the count is rounded up
+    /// to an even register, and the argument takes the pair from there
+    /// while one is left; past them the count is set to eight, and the
+    /// argument is read from the overflow area rounded up to eight bytes.
+    /// It is read a word at a time, the high word first.
+    fn expand_pair(self, list: &Expr, dest: RegRef, at: Option<u64>) -> Vec<Stmt> {
+        let store = |addr: Expr, value: Expr, width: u8| Stmt::Store {
+            at,
+            addr,
+            value,
+            width,
+        };
+        let descriptor = self.layout.descriptor();
+        let mask = self.layout.address_mask();
+        let stack_at = offset(list, descriptor.stack);
+        let stack = load(stack_at.clone(), descriptor.pointer);
+        let count_at = offset(list, descriptor.offsets[0].unwrap_or(0));
+        let count = load(count_at.clone(), descriptor.counter);
+        let aligned = Expr::bin(
+            BinOp::And,
+            Expr::bin(
+                BinOp::Add,
+                count.clone(),
+                Expr::bin(BinOp::And, count, Expr::Const(1)),
+            ),
+            Expr::Const(0xff),
+        );
+        let limit = descriptor.limits[0];
+        let in_registers = |then: Expr, els: Expr| {
+            select(
+                Cond::Cc,
+                aligned.clone(),
+                Expr::Const(limit as u64 - 1),
+                then,
+                els,
+            )
+        };
+        let top = load(offset(list, descriptor.tops[0]), descriptor.pointer);
+        let saved = masked(
+            Expr::bin(
+                BinOp::Add,
+                top,
+                Expr::bin(
+                    BinOp::Mul,
+                    aligned.clone(),
+                    Expr::Const(descriptor.slots[0].1 as u64),
+                ),
+            ),
+            mask,
+        );
+        let next = masked(
+            Expr::bin(BinOp::And, offset(&stack, 7), Expr::Const(!7)),
+            mask,
+        );
+        let past = offset(&next, 8);
+        let address = Expr::Reg {
+            index: dest.index,
+            width: 64,
+        };
+        let word = |addr: Expr| Expr::Load {
+            addr: Box::new(addr),
+            width: 4,
+            signed: false,
+        };
+        vec![
+            Stmt::Assign {
+                at,
+                dest,
+                value: in_registers(saved, next),
+            },
+            Stmt::Assign {
+                at,
+                dest,
+                value: Expr::bin(
+                    BinOp::Or,
+                    Expr::bin(BinOp::Shl, word(address.clone()), Expr::Const(32)),
+                    word(masked(offset(&address, 4), mask)),
+                ),
+            },
+            store(stack_at, in_registers(stack, past), descriptor.pointer),
+            store(
+                count_at,
+                in_registers(offset(&aligned, 2), Expr::Const(limit as u64)),
+                descriptor.counter,
+            ),
+        ]
+    }
+
     fn expand(self, list: &Expr, dest: RegRef, big_endian: bool, at: Option<u64>) -> Vec<Stmt> {
+        if self.is_register_pair() {
+            return self.expand_pair(list, dest, at);
+        }
         let store = |addr: Expr, value: Expr, width: u8| Stmt::Store {
             at,
             addr,
