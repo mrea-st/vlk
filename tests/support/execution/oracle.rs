@@ -1,0 +1,2101 @@
+//! Runs the printed C of real functions beside the IR interpreter on the
+//! same functions as lifted, before any pass: the interpreter on the lifted
+//! code stands for the machine code, so a difference is a fault of the
+//! passes, of structuring, typing or rendering, or of the harness.
+//!
+//! Both sides see the same world. Memory nothing wrote holds the image's
+//! loaded data at its own addresses, and elsewhere the trial's hash. Every
+//! call leaving the function is recorded and returns the values the
+//! interpreter gives a call of its ordinal: on the C side each callee is an
+//! absolute symbol at its binary address, where nothing is mapped, so the
+//! call faults into a recorder that returns to the caller.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use vlk::eval::{self, Data, DataRange, Outcome, trials};
+use vlk::ir::{Expr, FunctionIr, Stmt};
+use vlk::service::Binary;
+use vlk::target::Isa;
+use vlk::types::{CType, Convention};
+
+use crate::execution::{bound_globals, cache, compiler, replace_c_identifier};
+
+/// The bounds every integer parameter takes once, beside the hashed trials.
+pub const BOUNDARIES: u64 = 5;
+/// Where the imports are bound: each slot holds an address here, where
+/// nothing is mapped, so a call through it faults into the recorder.
+pub const IMPORTS: u64 = 0x4000_0000_0000;
+/// The most bytes of a string argument either side reads.
+pub const STRING: usize = 256;
+/// Where pointer parameters point, each to its own part.
+pub const REGION: u64 = crate::execution::REGION;
+pub const LEVEL: &str = "-O1";
+pub const BATCH: usize = 24;
+
+/// What a host needs to catch calls: its register access, the prefix of
+/// its assembler symbols, and the flags that let a call reach an absolute
+/// address.
+pub struct Host {
+    pub header: &'static str,
+    pub prefix: &'static str,
+    pub flags: &'static [&'static str],
+}
+
+pub fn host() -> Option<Host> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(Host {
+            header: include_str!("oracle/macos_aarch64.h"),
+            prefix: "_",
+            flags: &[],
+        })
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some(Host {
+            header: include_str!("oracle/macos_x86_64.h"),
+            prefix: "_",
+            flags: &[],
+        })
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some(Host {
+            header: include_str!("oracle/linux_x86_64.h"),
+            prefix: "",
+            // A call through the global offset table reaches any address.
+            flags: &["-fno-plt"],
+        })
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some(Host {
+            header: include_str!("oracle/linux_aarch64.h"),
+            prefix: "",
+            flags: &["-fno-plt"],
+        })
+    } else {
+        None
+    }
+}
+
+/// The host passes integer and float arguments each in their own run of
+/// registers, and on Apple's `AArch64` the further arguments of a variadic
+/// call on the stack.
+fn host_integer_registers() -> usize {
+    if cfg!(target_arch = "x86_64") { 6 } else { 8 }
+}
+
+fn variadic_on_stack() -> bool {
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Integer { bits: u32, signed: bool },
+    Pointer,
+    Float { bits: u32 },
+}
+
+impl Kind {
+    fn of(ty: &CType) -> Option<Self> {
+        if ty.is_pointer() || matches!(ty, CType::Array(_)) {
+            return Some(Self::Pointer);
+        }
+        if ty.is_sse_float() {
+            return match ty.to_string().as_str() {
+                "float" => Some(Self::Float { bits: 32 }),
+                "double" => Some(Self::Float { bits: 64 }),
+                _ => None,
+            };
+        }
+        if !crate::execution::integer(ty) {
+            return None;
+        }
+        let (bits, signed) = match ty {
+            CType::Int { bytes, signed } => (u32::from(*bytes) * 8, *signed),
+            _ => ty.integer()?,
+        };
+        Some(Self::Integer { bits, signed })
+    }
+
+    fn bits(self) -> u32 {
+        match self {
+            Self::Integer { bits, .. } | Self::Float { bits } => bits,
+            Self::Pointer => 64,
+        }
+    }
+}
+
+fn mask(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1 << bits) - 1
+    }
+}
+
+/// The shape of a call as the printed code makes it: the widths of its
+/// integer arguments, and of its float ones when the IR names them.
+#[derive(Debug, Clone, Default)]
+pub struct Site {
+    pub integers: Vec<u32>,
+    pub floats: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Callee {
+    pub address: u64,
+    /// The integer arguments it reads as strings.
+    pub strings: u32,
+    /// How many arguments it names, when it takes further ones.
+    pub named: Option<usize>,
+    /// The width of each integer parameter its declaration names, which
+    /// is all a caller must pass.
+    pub widths: Vec<u32>,
+}
+
+#[derive(Clone)]
+pub struct Case {
+    pub label: String,
+    pub address: u64,
+    pub lifted: FunctionIr,
+    pub sites: BTreeMap<u64, Site>,
+    /// The binary register and the kind of each parameter.
+    pub params: Vec<(u16, Kind)>,
+    pub ret: Option<Kind>,
+    /// The printed code with its definition named `vlk_function`.
+    pub code: String,
+    /// The callees it names, renamed for its translation unit alone.
+    pub callees: BTreeSet<String>,
+    pub param_types: Vec<String>,
+    pub ret_type: String,
+}
+
+/// Why a function is not compared, or how it compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Agree { trials: usize },
+    Disagree { detail: String },
+    NotComparable(String),
+}
+
+pub struct Unit {
+    pub path: PathBuf,
+    pub eval_convention: eval::Convention<'static>,
+    /// The hashed argument registers of each trial, and those the
+    /// convention sets on entry.
+    pub rows: Vec<Vec<(u16, u64)>>,
+    pub entry: Vec<(u16, u64)>,
+    /// The machine registers no parameter takes, which a second run sets
+    /// to other values.
+    pub others: Vec<u16>,
+    pub group: &'static str,
+    pub convention: Convention,
+    pub data: Data,
+    /// The data with the frame below the entry stack pointer filled, to
+    /// tell a run that reads frame memory nothing wrote.
+    pub framed: Data,
+    pub constants: Vec<Range<u64>>,
+    pub sizes: BTreeMap<u64, u64>,
+    pub callees: BTreeMap<String, Callee>,
+    pub names: BTreeMap<u64, String>,
+    /// How many instructions of each function the lifter does not model.
+    pub unsupported: BTreeMap<u64, usize>,
+    /// The functions settled before running, by label.
+    pub settled: Vec<(String, u64, Verdict)>,
+    pub cases: Vec<Case>,
+}
+
+pub fn label(path: &Path, function: &vlk::loader::Function) -> String {
+    format!(
+        "{} {} {}",
+        path.display(),
+        vlk::addr::format(function.addr),
+        function.name.as_deref().unwrap_or("-")
+    )
+}
+
+/// The loaded data of the image, as both sides hold it: relocated bytes,
+/// zero past what the file holds, and in each import slot an address
+/// where nothing is mapped.
+/// How much of the frame below the entry stack pointer `framed` fills.
+const FRAME: u64 = 0x1_0000;
+
+fn framed(data: &Data, isa: Isa) -> Data {
+    let top = eval::stack_top(isa);
+    let mut ranges = data.ranges().to_vec();
+    ranges.push(DataRange {
+        start: top - FRAME,
+        bytes: (top - FRAME..top)
+            .map(|address| eval::hash(crate::execution::OTHER_SEED, address) as u8)
+            .collect(),
+        read_only: false,
+    });
+    Data::new(ranges)
+}
+
+fn image_data(binary: &Binary, imports: &BTreeMap<u64, u64>) -> Data {
+    let image = binary.image();
+    let sections: Vec<&vlk::loader::Section> = if image.sections.iter().any(|s| s.loaded) {
+        image
+            .sections
+            .iter()
+            .filter(|section| section.loaded)
+            .collect()
+    } else {
+        image
+            .load_segments
+            .iter()
+            .filter(|segment| segment.loaded)
+            .collect()
+    };
+    let mut ranges: Vec<DataRange> = Vec::new();
+    let mut covered: Vec<Range<u64>> = Vec::new();
+    for section in sections {
+        if section.size == 0 || section.size > 1 << 28 {
+            continue;
+        }
+        let range = section.vaddr..section.vaddr + section.size;
+        // Sections the loader lays over one another keep the first.
+        if covered
+            .iter()
+            .any(|other| other.start < range.end && range.start < other.end)
+        {
+            continue;
+        }
+        let backed = image.section_file_size(section);
+        let mut bytes = image
+            .read_vaddr(section.vaddr, backed)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_else(|| vec![0; backed as usize]);
+        bytes.resize(section.size as usize, 0);
+        let pointer = vlk::arch::pointer_bytes(image.isa) as usize;
+        for (&slot, &bound) in imports.range(range.clone()) {
+            let at = (slot - section.vaddr) as usize;
+            if at + pointer <= bytes.len() {
+                bytes[at..at + pointer].copy_from_slice(&bound.to_le_bytes()[..pointer]);
+            }
+        }
+        covered.push(range);
+        ranges.push(DataRange {
+            start: section.vaddr,
+            bytes,
+            read_only: section.read_only || section.executable,
+        });
+    }
+    Data::new(ranges)
+}
+
+/// The string arguments a callee reads: those its analysis finds it
+/// reading as strings, and the `const char *` parameters of its library
+/// prototype.
+fn string_arguments(binary: &Binary, address: Option<u64>, name: &str) -> u32 {
+    let mut strings = address.map_or(0, |address| {
+        vlk::analysis::summary::parameter_kinds(binary.program(), address).strings
+    });
+    if let Some(prototype) = vlk::prototypes::for_image(name, binary.image()) {
+        for (position, ty) in prototype.integer_params().enumerate() {
+            if position < 32 && ty.to_string() == "const char *" {
+                strings |= 1 << position;
+            }
+        }
+    }
+    strings
+}
+
+pub fn prepare(path: &Path, label_path: &Path) -> Unit {
+    let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
+    let image = binary.image();
+    let isa = image.isa;
+    let convention = Convention::of(isa, image.format, image.go);
+    let group = crate::common::fixture_group(label_path, image);
+    let functions: Vec<vlk::loader::Function> = image.functions.values().cloned().collect();
+    let excluded = if !matches!(isa, Isa::X86_64 | Isa::AArch64)
+        || image.byte_order() == Some(object::Endianness::Big)
+    {
+        Some("a 32-bit or big-endian ISA (first version)")
+    } else if image.go {
+        Some("Go's internal convention (first version)")
+    } else {
+        None
+    };
+    if let Some(reason) = excluded {
+        return Unit {
+            path: label_path.to_owned(),
+            eval_convention: trials::convention(image),
+            rows: Vec::new(),
+            entry: Vec::new(),
+            others: Vec::new(),
+            group,
+            convention,
+            data: Data::default(),
+            framed: Data::default(),
+            constants: Vec::new(),
+            sizes: BTreeMap::new(),
+            callees: BTreeMap::new(),
+            names: BTreeMap::new(),
+            unsupported: BTreeMap::new(),
+            settled: functions
+                .iter()
+                .map(|function| {
+                    (
+                        label(label_path, function),
+                        function.addr,
+                        Verdict::NotComparable(reason.to_owned()),
+                    )
+                })
+                .collect(),
+            cases: Vec::new(),
+        };
+    }
+
+    let symbols = binary.symbols();
+    let mut callees: BTreeMap<String, Callee> = BTreeMap::new();
+    let mut names: BTreeMap<u64, String> = BTreeMap::new();
+    for (&address, name) in &symbols.functions {
+        let name = vlk::types::sanitize(name);
+        names.insert(address, name.clone());
+        callees.entry(name).or_insert(Callee {
+            address,
+            strings: 0,
+            named: None,
+            widths: Vec::new(),
+        });
+    }
+    let mut bound = BTreeMap::new();
+    let slots: BTreeMap<u64, String> = symbols
+        .import_slots
+        .iter()
+        .map(|(slot, name)| (*slot, vlk::types::sanitize(name)))
+        .collect();
+    for (index, (slot, name)) in slots.iter().enumerate() {
+        let address = IMPORTS + 0x10 * index as u64;
+        bound.insert(*slot, address);
+        names.entry(address).or_insert_with(|| name.clone());
+        callees.entry(name.clone()).or_insert(Callee {
+            address,
+            strings: 0,
+            named: None,
+            widths: Vec::new(),
+        });
+    }
+    for function in &functions {
+        let name = format!("sub_{:x}", function.addr);
+        names.entry(function.addr).or_insert_with(|| name.clone());
+        callees.entry(name).or_insert(Callee {
+            address: function.addr,
+            strings: 0,
+            named: None,
+            widths: Vec::new(),
+        });
+    }
+    let library: BTreeMap<String, (bool, usize, Vec<u32>)> = symbols
+        .library_prototypes
+        .iter()
+        .map(|(name, prototype)| {
+            let widths = prototype
+                .integer_params()
+                .map(|ty| Kind::of(ty).map_or(64, Kind::bits))
+                .collect();
+            (
+                vlk::types::sanitize(name),
+                (prototype.variadic, prototype.params.len(), widths),
+            )
+        })
+        .collect();
+    let variadic: BTreeMap<u64, usize> = symbols
+        .variadic_functions
+        .iter()
+        .map(|(address, named)| (*address, *named))
+        .collect();
+    let function_addresses: BTreeSet<u64> = functions.iter().map(|f| f.addr).collect();
+    for (name, callee) in &mut callees {
+        let known = function_addresses
+            .contains(&callee.address)
+            .then_some(callee.address);
+        callee.strings = string_arguments(&binary, known, name);
+        callee.named = library
+            .get(name)
+            .and_then(|(variadic, named, _)| variadic.then_some(*named))
+            .or_else(|| variadic.get(&callee.address).copied());
+        callee.widths = library
+            .get(name)
+            .map(|(_, _, widths)| widths.clone())
+            .unwrap_or_default();
+    }
+    let data = image_data(&binary, &bound);
+    let image = binary.image();
+    let constants = image.constant_sections.clone();
+    let sizes = image.data_sizes.clone();
+    let eval_convention = trials::convention(image);
+    let rows = (0..trials::TRIALS)
+        .map(|trial| trials::registers(image, trial))
+        .collect();
+    let entry = trials::entry_state(image);
+    let others = (0..vlk::ir::TEMP_BASE)
+        .filter(|index| {
+            *index != vlk::arch::stack_pointer(isa)
+                && crate::execution::machine_register(&vlk::ir::reg_name(isa, *index, 64))
+        })
+        .collect();
+
+    let mut settled = Vec::new();
+    let mut cases = Vec::new();
+    let mut unsupported = BTreeMap::new();
+    for function in &functions {
+        let label = label(label_path, function);
+        let lifted = vlk::analysis::lifted_ir(binary.program(), function).ok();
+        if let Some(lifted) = &lifted {
+            let count = lifted
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+                .count();
+            unsupported.insert(function.addr, count);
+        }
+        match case(&mut binary, function, lifted, &label, &callees) {
+            Ok(case) => cases.push(case),
+            Err(reason) => settled.push((label, function.addr, Verdict::NotComparable(reason))),
+        }
+    }
+    Unit {
+        path: label_path.to_owned(),
+        eval_convention,
+        rows,
+        entry,
+        others,
+        group,
+        convention,
+        framed: framed(&data, isa),
+        data,
+        constants,
+        sizes,
+        callees,
+        names,
+        unsupported,
+        settled,
+        cases,
+    }
+}
+
+fn case(
+    binary: &mut Binary,
+    function: &vlk::loader::Function,
+    lifted: Option<FunctionIr>,
+    label: &str,
+    callees: &BTreeMap<String, Callee>,
+) -> Result<Case, String> {
+    const UNPRINTED: &str = "does not lift or print";
+    let Some(lifted) = lifted else {
+        return Err(UNPRINTED.to_owned());
+    };
+    let Ok(analysis) = binary.analysis(function.addr, None) else {
+        return Err(UNPRINTED.to_owned());
+    };
+    let optimized = analysis.ir.clone();
+    let Ok(rendered) = binary.decompile_with_dependencies(function.addr, None, None) else {
+        return Err(UNPRINTED.to_owned());
+    };
+    // An import stub prints no definition; its callers print the import.
+    if !rendered.code.contains("/* vlk pseudo-C: ") {
+        return Err("prints no definition".to_owned());
+    }
+    if !rendered.segment_bases.is_empty() {
+        return Err("reads a segment base".to_owned());
+    }
+    if optimized.variadic {
+        return Err("takes further arguments (first version)".to_owned());
+    }
+    if !optimized.stack_params.is_empty() {
+        return Err("takes stack arguments (first version)".to_owned());
+    }
+    if crate::execution::returns_several(&rendered.code) {
+        return Err("returns a structure (first version)".to_owned());
+    }
+    let ret = match &optimized.ret_type {
+        CType::Void => None,
+        ty => match Kind::of(ty) {
+            Some(kind) => Some(kind),
+            None => return Err("returns a structure (first version)".to_owned()),
+        },
+    };
+    let mut params = Vec::new();
+    for param in &optimized.params {
+        match Kind::of(&param.ty) {
+            Some(kind) => params.push((param.index, kind)),
+            None => return Err("takes an argument the harness cannot pass".to_owned()),
+        }
+    }
+    if params.len() > 16 {
+        return Err("takes more than 16 arguments".to_owned());
+    }
+
+    let own = function_name(&rendered.code, function.addr)
+        .ok_or_else(|| "the printed definition is not found".to_owned())?;
+    let code = rename_definition(&rendered.code, &own)
+        .ok_or_else(|| "the printed definition is not found".to_owned())?;
+    let code = bound_globals(&code);
+    let inline: BTreeSet<&str> = rendered
+        .inline_functions
+        .iter()
+        .map(|inline| inline.function.as_str())
+        .collect();
+    let used: BTreeSet<String> = identifiers(&code)
+        .into_iter()
+        .filter(|name| callees.contains_key(name))
+        .collect();
+    if used.iter().any(|name| inline.contains(name.as_str())) {
+        return Err("a substituted library function and a real call share a name".to_owned());
+    }
+
+    let mut sites = BTreeMap::new();
+    for stmt in optimized.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt::Call {
+            at: Some(at),
+            args: Some(args),
+            floats_named,
+            convention,
+            ..
+        } = stmt
+        {
+            let floats = convention.float_arguments();
+            let is_float =
+                |arg: &Expr| matches!(arg, Expr::Reg { index, .. } if floats.contains(index));
+            let width = |arg: &Expr| vlk::ir::semantics::width(arg).min(64);
+            let (integers, float_args): (Vec<&Expr>, Vec<&Expr>) = if *floats_named {
+                let named = args.iter().take_while(|arg| !is_float(arg)).count();
+                (
+                    args[..named].iter().collect(),
+                    args[named..].iter().collect(),
+                )
+            } else {
+                (args.iter().collect(), Vec::new())
+            };
+            sites.insert(
+                *at,
+                Site {
+                    integers: integers.into_iter().map(width).collect(),
+                    floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
+                },
+            );
+        }
+    }
+
+    let mut lifted = lifted;
+    let results = Convention::of(lifted.isa, binary.image().format, false).results();
+    if let Some(kind) = ret {
+        let register = match kind {
+            Kind::Float { .. } => results[2],
+            _ => results[0],
+        };
+        for stmt in lifted.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let Stmt::Ret { value, .. } = stmt {
+                *value = Expr::reg(register, 64);
+            }
+        }
+    }
+    Ok(Case {
+        label: label.to_owned(),
+        address: function.addr,
+        lifted,
+        sites,
+        params,
+        ret,
+        code,
+        callees: used,
+        param_types: optimized
+            .params
+            .iter()
+            .map(|param| param.ty.to_string())
+            .collect(),
+        ret_type: optimized.ret_type.to_string(),
+    })
+}
+
+/// The name the printed definition of the function at `address` has: the
+/// identifier before the parameters on the first line after its marker
+/// that opens a body.
+fn function_name(code: &str, address: u64) -> Option<String> {
+    let marker = format!("@ {} */", vlk::addr::format(address));
+    let mut lines = code.lines();
+    lines.find(|line| line.starts_with("/* vlk pseudo-C: ") && line.ends_with(&marker))?;
+    let line = lines.find(|line| line.ends_with('{') && line.contains('('))?;
+    let before = &line[..line.find('(')?];
+    let start = before
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(0, |at| at + 1);
+    let name = &before[start..];
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The code with the function's own definition named `vlk_function`; every
+/// other use of its name is a call or its address, which the callee table
+/// catches.
+fn rename_definition(code: &str, name: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut after_marker = false;
+    let mut renamed = false;
+    for line in code.lines() {
+        if line.starts_with("/* vlk pseudo-C: ") {
+            after_marker = true;
+        } else if after_marker
+            && !renamed
+            && line.ends_with('{')
+            && line.contains(&format!("{name}("))
+        {
+            let replaced = replace_c_identifier(line, name, "vlk_function");
+            renamed = replaced != line;
+            out.push_str(&replaced);
+            out.push('\n');
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    renamed.then_some(out)
+}
+
+/// The identifiers of the code outside comments and literals.
+fn identifiers(code: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let bytes = code.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &code[index..];
+        if rest.starts_with("/*") {
+            index += rest.find("*/").map_or(rest.len(), |end| end + 2);
+        } else if rest.starts_with("//") {
+            index += rest.find('\n').unwrap_or(rest.len());
+        } else if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            index += 1;
+            while index < bytes.len() && bytes[index] != quote {
+                index += if bytes[index] == b'\\' { 2 } else { 1 };
+            }
+            index += 1;
+        } else if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
+            let end = rest
+                .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .unwrap_or(rest.len());
+            // A member's name is no callee.
+            let member =
+                code[..index].trim_end().ends_with('.') || code[..index].trim_end().ends_with("->");
+            if !member {
+                found.insert(rest[..end].to_owned());
+            }
+            index += end;
+        } else {
+            index += 1;
+        }
+    }
+    found
+}
+
+/// The translation unit of one function: its callees bound to the callee
+/// table's symbols once the prelude declares them, and an entry that calls
+/// it with the trial's arguments.
+pub fn translation_unit(case: &Case, index: usize, prefix: &str) -> String {
+    let function = format!("vlk_function_{index}");
+    let code = replace_c_identifier(&case.code, "vlk_function", &function);
+    const PRELUDE_END: &str = "/* end vlk prelude */\n";
+    let mut text = String::new();
+    match code.split_once(PRELUDE_END) {
+        // Each callee keeps the type its declaration gives it, under a
+        // name no header maps to a library symbol or a macro.
+        Some((prelude, body)) => {
+            text.push_str(prelude);
+            text.push_str(PRELUDE_END);
+            for name in &case.callees {
+                writeln!(
+                    text,
+                    "__typeof__({name}) vlk_callee_{name} __asm__(\"{prefix}vlk_callee_{name}\");\n#undef {name}\n#define {name} vlk_callee_{name}"
+                )
+                .expect("writing to a String");
+            }
+            text.push_str(body);
+        }
+        None => {
+            for name in &case.callees {
+                writeln!(text, "#define {name} vlk_callee_{name}").expect("writing to a String");
+            }
+            text.push_str(&code);
+        }
+    }
+    let arguments: Vec<String> = case
+        .params
+        .iter()
+        .zip(&case.param_types)
+        .enumerate()
+        .map(|(position, ((_, kind), ty))| match kind {
+            Kind::Integer { .. } => format!("({ty})vlk_a[{position}]"),
+            Kind::Pointer => format!("({ty})(uintptr_t)vlk_a[{position}]"),
+            Kind::Float { .. } => format!(
+                "({{ {ty} vlk_f; __builtin_memcpy(&vlk_f, &vlk_a[{position}], sizeof vlk_f); vlk_f; }})"
+            ),
+        })
+        .collect();
+    let call = format!("{function}({})", arguments.join(", "));
+    writeln!(
+        text,
+        "\nunsigned long long vlk_entry_{index}(const unsigned long long *vlk_a) {{"
+    )
+    .expect("writing to a String");
+    if case.ret.is_some() {
+        writeln!(
+            text,
+            "    {} vlk_r = {call};\n    unsigned long long vlk_bits = 0;\n    __builtin_memcpy(&vlk_bits, &vlk_r, sizeof vlk_r < 8 ? sizeof vlk_r : 8);\n    return vlk_bits;\n}}",
+            case.ret_type
+        )
+        .expect("writing to a String");
+    } else {
+        writeln!(text, "    {call};\n    return 0;\n}}").expect("writing to a String");
+    }
+    text
+}
+
+/// The callees as absolute symbols at their binary addresses, the table
+/// of their string arguments, the result keys, and the entries.
+pub fn callee_unit(unit: &Unit, host: &Host, entries: &[usize]) -> String {
+    let mut text = String::from("#include <stdint.h>\n");
+    text.push_str("struct vlk_callee { uint64_t address; uint32_t strings; };\n");
+    text.push_str("const struct vlk_callee vlk_callees[] = {\n");
+    let mut addresses = BTreeMap::new();
+    for callee in unit.callees.values() {
+        let strings = addresses.entry(callee.address).or_insert(0u32);
+        *strings |= callee.strings;
+    }
+    for (address, strings) in &addresses {
+        writeln!(text, "    {{0x{address:x}ULL, 0x{strings:x}}},").expect("writing to a String");
+    }
+    text.push_str("    {0, 0}\n};\n");
+    writeln!(
+        text,
+        "const unsigned vlk_callee_count = {};",
+        addresses.len()
+    )
+    .expect("writing to a String");
+    let keys: Vec<String> = unit
+        .convention
+        .results()
+        .iter()
+        .take(4)
+        .map(|register| format!("0x{:x}ULL", 0x2_0000 + u64::from(*register)))
+        .collect();
+    writeln!(
+        text,
+        "const uint64_t vlk_result_keys[4] = {{{}}};",
+        keys.join(", ")
+    )
+    .expect("writing to a String");
+    for index in entries {
+        writeln!(
+            text,
+            "unsigned long long vlk_entry_{index}(const unsigned long long *);"
+        )
+        .expect("writing to a String");
+    }
+    text.push_str("unsigned long long (*const vlk_entries[])(const unsigned long long *) = {\n");
+    for index in entries {
+        writeln!(text, "    [{index}] = vlk_entry_{index},").expect("writing to a String");
+    }
+    text.push_str("};\n");
+    let mut symbols = String::new();
+    for (name, callee) in &unit.callees {
+        writeln!(
+            symbols,
+            ".globl {prefix}vlk_callee_{name}\\n.set {prefix}vlk_callee_{name}, 0x{:x}\\n",
+            callee.address,
+            prefix = host.prefix
+        )
+        .expect("writing to a String");
+    }
+    writeln!(text, "__asm__(\n{});", quoted_lines(&symbols)).expect("writing to a String");
+    text
+}
+
+fn quoted_lines(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("    \"{line}\"\n"))
+        .collect()
+}
+
+/// The inputs of one trial: the seed the hash takes, the arguments as the
+/// C entry takes them, and the registers the interpreter starts with.
+#[derive(Debug, Clone)]
+pub struct Trial {
+    pub seed: u64,
+    pub arguments: Vec<u64>,
+    pub registers: Vec<(u16, u64)>,
+}
+
+const FLOATS: [f64; 12] = [
+    0.0, 1.0, -1.0, 0.5, 2.0, 3.25, -7.5, 100.0, 1e-3, 1e10, -0.0, 12345.678,
+];
+
+fn extend(value: u64, bits: u32, signed: bool) -> u64 {
+    let value = value & mask(bits);
+    if signed && bits < 64 && value >> (bits - 1) & 1 == 1 {
+        value | !mask(bits)
+    } else {
+        value
+    }
+}
+
+pub fn trials(case: &Case, rows: &[Vec<(u16, u64)>], entry: &[(u16, u64)]) -> Vec<Trial> {
+    let count = trials::TRIALS + BOUNDARIES;
+    (0..count)
+        .map(|seed| {
+            let mut arguments = Vec::new();
+            let mut registers = Vec::new();
+            for (position, (register, kind)) in case.params.iter().enumerate() {
+                let garbage = eval::hash(seed, 0x3000 + position as u64) & !0xffff_ffff;
+                let (argument, value) = match *kind {
+                    Kind::Pointer => {
+                        let pointer = REGION + 0x2000 + 0x2000 * (position as u64 % 6);
+                        (pointer, pointer)
+                    }
+                    Kind::Float { bits } => {
+                        let pick =
+                            FLOATS[eval::hash(seed, position as u64) as usize % FLOATS.len()];
+                        let value = if bits == 32 {
+                            u64::from((pick as f32).to_bits())
+                        } else {
+                            pick.to_bits()
+                        };
+                        (value, value)
+                    }
+                    Kind::Integer { bits, signed } => {
+                        let raw = if seed < trials::TRIALS {
+                            rows[seed as usize]
+                                .iter()
+                                .find(|(index, _)| index == register)
+                                .map_or_else(|| eval::hash(seed, u64::from(*register)), |row| row.1)
+                        } else {
+                            let bits = bits.min(64);
+                            let bound = match seed - trials::TRIALS {
+                                0 => 0,
+                                1 => 1,
+                                2 => mask(bits),
+                                3 => 1 << (bits - 1),
+                                _ => mask(bits - 1),
+                            };
+                            if bits <= 32 { bound | garbage } else { bound }
+                        };
+                        // The caller extends an integer narrower than 32
+                        // bits to 32; the bits above a 32-bit one are left
+                        // as they come.
+                        let value = if bits < 32 {
+                            extend(raw, bits, signed) & 0xffff_ffff | raw & !0xffff_ffff
+                        } else {
+                            raw
+                        };
+                        (raw, value)
+                    }
+                };
+                arguments.push(argument);
+                registers.push((*register, value));
+            }
+            registers.extend_from_slice(entry);
+            Trial {
+                seed,
+                arguments,
+                registers,
+            }
+        })
+        .collect()
+}
+
+/// A call as the interpreter makes it.
+#[derive(Debug, Clone)]
+pub struct IrCall {
+    pub at: Option<u64>,
+    pub target: Option<u64>,
+    pub integers: Vec<u64>,
+    pub floats: Vec<u64>,
+    pub stack: Vec<u64>,
+    /// The bytes of each string argument up to its end, or up to the first
+    /// byte of the frame nothing wrote, which has no defined value; and
+    /// whether the string ended there.
+    pub strings: BTreeMap<usize, (Vec<u8>, bool)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrRun {
+    pub outcome: Outcome,
+    pub calls: Vec<IrCall>,
+}
+
+pub fn interpret(
+    unit: &Unit,
+    data: &Data,
+    case: &Case,
+    trial: &Trial,
+    registers: &[(u16, u64)],
+) -> IrRun {
+    let isa = case.lifted.isa;
+    let top = eval::stack_top(isa);
+    let stack = top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN;
+    let integers = unit.convention.arguments();
+    let floats = unit.convention.float_arguments();
+    let offset = unit.convention.stack_arguments().unwrap_or(0) - unit.convention.pushed_by_call();
+    let sp = vlk::arch::stack_pointer(isa);
+    let strings: BTreeMap<u64, u32> = unit
+        .callees
+        .values()
+        .filter(|callee| callee.strings != 0)
+        .map(|callee| (callee.address, callee.strings))
+        .collect();
+    let setup = eval::Setup {
+        seed: trial.seed,
+        convention: eval::Convention {
+            arguments: unit.eval_convention.arguments,
+            clobbered: unit.eval_convention.clobbered,
+        },
+        registers,
+        memory: &[],
+        step_limit: trials::STEP_LIMIT,
+    };
+    let mut calls = Vec::new();
+    let outcome = eval::run_with_data(&case.lifted, &setup, data, &mut |call, at, state| {
+        let word = |address: u64| {
+            (0..8).fold(0u64, |word, byte| {
+                word | u64::from(state.byte(address.wrapping_add(byte))) << (8 * byte)
+            })
+        };
+        let base = state.register(sp).wrapping_add(offset as u64);
+        let mut read = BTreeMap::new();
+        let mask = call
+            .target
+            .and_then(|target| strings.get(&target))
+            .copied()
+            .unwrap_or(0);
+        for (position, register) in integers.iter().enumerate() {
+            if mask >> position & 1 == 0 {
+                continue;
+            }
+            let pointer = state.register(*register);
+            let mut bytes = Vec::new();
+            let mut ended = false;
+            for at in 0..STRING as u64 {
+                let address = pointer.wrapping_add(at);
+                if stack.contains(&address) && !state.written(address) {
+                    break;
+                }
+                let byte = state.byte(address);
+                bytes.push(byte);
+                if byte == 0 {
+                    ended = true;
+                    break;
+                }
+            }
+            read.insert(position, (bytes, ended));
+        }
+        calls.push(IrCall {
+            at,
+            target: call.target,
+            integers: integers
+                .iter()
+                .map(|index| state.register(*index))
+                .collect(),
+            floats: floats.iter().map(|index| state.register(*index)).collect(),
+            stack: (0..8)
+                .map(|slot| word(base.wrapping_add(8 * slot)))
+                .collect(),
+            strings: read,
+        });
+    });
+    IrRun { outcome, calls }
+}
+
+/// A call as the compiled code makes it.
+#[derive(Debug, Clone, Default)]
+pub struct CCall {
+    pub target: u64,
+    pub integers: Vec<u64>,
+    pub floats: Vec<u64>,
+    pub stack: Vec<u64>,
+    pub strings: BTreeMap<usize, Vec<u8>>,
+    /// The bytes integer arguments point to in the program's own data.
+    pub pointees: BTreeMap<usize, Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CRun {
+    pub top: u64,
+    pub calls: Vec<CCall>,
+    /// `v` and the value, or how the run stopped and where.
+    pub end: (String, u64),
+    pub returned_pointee: Option<Vec<u8>>,
+    pub written: BTreeMap<u64, u8>,
+}
+
+fn hex(word: &str) -> u64 {
+    u64::from_str_radix(word, 16).unwrap_or_else(|_| panic!("a hex value: {word}"))
+}
+
+fn bytes(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex bytes"))
+        .collect()
+}
+
+/// The runs the program printed, one per trial; a trial it did not finish
+/// ends as `stopped`.
+pub fn parse(output: &str, count: usize) -> Vec<CRun> {
+    let mut runs = Vec::new();
+    let mut run = CRun::default();
+    for line in output.lines() {
+        let mut words = line.split(' ');
+        let tag = words.next().unwrap_or_default();
+        let words: Vec<&str> = words.collect();
+        match tag {
+            "h" => run.top = hex(words[0]),
+            "c" => {
+                let values: Vec<u64> = words.iter().map(|word| hex(word)).collect();
+                run.calls.push(CCall {
+                    target: values[0],
+                    integers: values[2..10].to_vec(),
+                    floats: values[10..18].to_vec(),
+                    stack: values[18..26].to_vec(),
+                    ..CCall::default()
+                });
+            }
+            "s" | "p" => {
+                let (position, text) = (
+                    hex(words[0]) as usize,
+                    words.get(1).copied().unwrap_or_default(),
+                );
+                let call = run.calls.last_mut().expect("a call before its arguments");
+                if tag == "s" {
+                    call.strings.insert(position, bytes(text));
+                } else {
+                    call.pointees.insert(position, bytes(text));
+                }
+            }
+            "q" => run.returned_pointee = Some(bytes(words.first().copied().unwrap_or_default())),
+            "w" => {
+                let start = hex(words[0]);
+                for (offset, byte) in bytes(words.get(1).copied().unwrap_or_default())
+                    .into_iter()
+                    .enumerate()
+                {
+                    run.written.insert(start + offset as u64, byte);
+                }
+            }
+            "." => runs.push(std::mem::take(&mut run)),
+            _ => run.end = (tag.to_owned(), words.first().map_or(0, |word| hex(word))),
+        }
+    }
+    while runs.len() < count {
+        runs.push(CRun {
+            end: ("stopped".to_owned(), 0),
+            ..CRun::default()
+        });
+    }
+    runs
+}
+
+/// How one trial compared.
+#[derive(Debug, Clone)]
+pub enum Compared {
+    /// Both finished alike, with these values counted equal only after
+    /// canonicalization.
+    Agree(Vec<&'static str>),
+    Differ(String),
+    Skip(String),
+}
+
+struct Context<'a> {
+    unit: &'a Unit,
+    case: &'a Case,
+    seed: u64,
+    top: u64,
+    canonical: Vec<&'static str>,
+}
+
+impl Context<'_> {
+    fn ir_stack(&self, value: u64) -> bool {
+        let top = eval::stack_top(self.case.lifted.isa);
+        (top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN).contains(&value)
+    }
+
+    fn host_stack(&self, value: u64) -> bool {
+        (self.top.saturating_sub(1 << 26)..self.top).contains(&value)
+    }
+
+    /// Whether the binary's `ir` and the program's `c` name the same thing:
+    /// the same value, a place in either's frame, the same constant data
+    /// where the printed code holds it itself, or the same callee.
+    fn same_pointer(&mut self, ir: u64, c: u64, pointee: Option<&[u8]>) -> bool {
+        if ir == c {
+            return true;
+        }
+        if self.ir_stack(ir) && self.host_stack(c) {
+            self.canonical.push("frame address");
+            return true;
+        }
+        if let Some(pointee) = pointee
+            && self.constant(ir)
+        {
+            let length = self
+                .unit
+                .sizes
+                .get(&ir)
+                .map_or(pointee.len(), |size| pointee.len().min(*size as usize));
+            if (0..length as u64)
+                .all(|offset| self.unit.data.byte(ir + offset) == Some(pointee[offset as usize]))
+            {
+                self.canonical.push("constant data");
+                return true;
+            }
+        }
+        if let (Some(a), Some(b)) = (self.unit.names.get(&ir), self.unit.names.get(&c))
+            && a == b
+        {
+            self.canonical.push("callee alias");
+            return true;
+        }
+        false
+    }
+
+    fn constant(&self, address: u64) -> bool {
+        self.unit
+            .constants
+            .iter()
+            .any(|range| range.contains(&address))
+            || self
+                .unit
+                .data
+                .range(address)
+                .is_some_and(|range| range.read_only)
+    }
+
+    fn same_value(&mut self, ir: u64, c: u64, bits: u32, pointee: Option<&[u8]>) -> bool {
+        (ir ^ c) & mask(bits) == 0 || (bits == 64 && self.same_pointer(ir, c, pointee))
+    }
+
+    fn initial(&self, address: u64) -> u8 {
+        self.unit
+            .data
+            .byte(address)
+            .unwrap_or(eval::hash(self.seed, address) as u8)
+    }
+}
+
+fn shown(value: u64) -> String {
+    format!("0x{value:x}")
+}
+
+/// Compares one trial of the interpreter with the compiled code.
+pub fn compare(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) -> Compared {
+    let (value, trapped, memory) = match &ir.outcome {
+        Outcome::Unknown(reason) => {
+            return Compared::Skip(format!("the interpreter stopped: {reason}"));
+        }
+        Outcome::Return { value, memory, .. } => (Some(*value), false, memory),
+        Outcome::Trap { memory, .. } => (None, true, memory),
+    };
+    match c.end.0.as_str() {
+        "conflict" => {
+            return Compared::Skip("touches image data the host cannot map there".to_owned());
+        }
+        "unreachable" => return Compared::Skip("reaches memory no page can map".to_owned()),
+        "calls" if ir.calls.len() > 1000 => {
+            return Compared::Skip("makes more than 1000 calls".to_owned());
+        }
+        _ => {}
+    }
+    let mut context = Context {
+        unit,
+        case,
+        seed: trial.seed,
+        top: c.top,
+        canonical: Vec::new(),
+    };
+    let ended = matches!((&c.end.0[..], trapped), ("v", false) | ("trap", true));
+    if !ended {
+        return Compared::Differ(format!(
+            "the interpreter {} and the program {}",
+            if trapped {
+                "traps".to_owned()
+            } else {
+                format!("returns {}", shown(value.unwrap_or(0)))
+            },
+            match &c.end.0[..] {
+                "v" => format!("returns {}", shown(c.end.1)),
+                "trap" => format!("traps at {}", shown(c.end.1)),
+                other => other.to_owned(),
+            }
+        ));
+    }
+    if let Some(difference) = compare_calls(&mut context, ir, c) {
+        return Compared::Differ(difference);
+    }
+    if let (Some(value), Some(kind)) = (value, case.ret) {
+        let same = match kind {
+            Kind::Float { bits } => {
+                let nan = |bits_of: u64| match bits {
+                    32 => f32::from_bits(bits_of as u32).is_nan(),
+                    _ => f64::from_bits(bits_of).is_nan(),
+                };
+                (value ^ c.end.1) & mask(bits) == 0 || nan(value) && nan(c.end.1)
+            }
+            _ => context.same_value(value, c.end.1, kind.bits(), c.returned_pointee.as_deref()),
+        };
+        if !same {
+            return Compared::Differ(format!(
+                "returns {} where the interpreter returns {}",
+                shown(c.end.1 & mask(kind.bits())),
+                shown(value & mask(kind.bits()))
+            ));
+        }
+    }
+    let addresses: BTreeSet<u64> = memory.keys().chain(c.written.keys()).copied().collect();
+    let final_ir = |context: &Context, address: u64| {
+        memory
+            .get(&address)
+            .copied()
+            .unwrap_or_else(|| context.initial(address))
+    };
+    let final_c = |context: &Context, address: u64| {
+        c.written
+            .get(&address)
+            .copied()
+            .unwrap_or_else(|| context.initial(address))
+    };
+    let mut words: BTreeMap<u64, bool> = BTreeMap::new();
+    for address in addresses {
+        if final_ir(&context, address) == final_c(&context, address) {
+            continue;
+        }
+        let word = address & !7;
+        let equal = match words.get(&word) {
+            Some(equal) => *equal,
+            None => {
+                let read = |final_of: &dyn Fn(&Context, u64) -> u8| {
+                    (0..8).fold(0u64, |value, byte| {
+                        value | u64::from(final_of(&context, word + byte)) << (8 * byte)
+                    })
+                };
+                let (a, b) = (read(&final_ir), read(&final_c));
+                let equal = a != b && context.same_pointer(a, b, None);
+                if equal {
+                    context.canonical.push("pointer in memory");
+                }
+                words.insert(word, equal);
+                equal
+            }
+        };
+        if !equal {
+            return Compared::Differ(format!(
+                "leaves {:02x} at {} where the interpreter leaves {:02x}",
+                final_c(&context, address),
+                shown(address),
+                final_ir(&context, address)
+            ));
+        }
+    }
+    Compared::Agree(context.canonical)
+}
+
+fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> {
+    for (ordinal, (a, b)) in ir.calls.iter().zip(&c.calls).enumerate() {
+        let ordinal = ordinal + 1;
+        let target_same = match a.target {
+            Some(target) => context.same_pointer(target, b.target, None),
+            None => false,
+        };
+        if !target_same {
+            return Some(format!(
+                "call {ordinal} goes to {} where the interpreter's goes to {}",
+                shown(b.target),
+                a.target
+                    .map_or_else(|| "an unknown place".to_owned(), shown)
+            ));
+        }
+        let Some(site) = a.at.and_then(|at| context.case.sites.get(&at)) else {
+            continue;
+        };
+        let callee = context
+            .unit
+            .names
+            .get(&b.target)
+            .and_then(|name| context.unit.callees.get(name));
+        let named = callee.and_then(|callee| callee.named);
+        let mut host_stack = 0;
+        for (position, bits) in site.integers.iter().enumerate() {
+            let binary = if position < a.integers.len() {
+                a.integers[position]
+            } else {
+                match a.stack.get(position - a.integers.len()) {
+                    Some(value) => *value,
+                    None => continue,
+                }
+            };
+            let further = named.is_some_and(|named| position >= named);
+            let host = if (further && variadic_on_stack()) || position >= host_integer_registers() {
+                let value = b.stack.get(host_stack).copied();
+                host_stack += 1;
+                match value {
+                    Some(value) => value,
+                    None => continue,
+                }
+            } else {
+                b.integers[position]
+            };
+            let pointee = b.pointees.get(&position).map(Vec::as_slice);
+            let bits = callee
+                .and_then(|callee| callee.widths.get(position))
+                .map_or(*bits, |declared| (*bits).min(*declared));
+            if !context.same_value(binary, host, bits, pointee) {
+                return Some(format!(
+                    "call {ordinal} passes {} as argument {} where the interpreter passes {}",
+                    shown(host & mask(bits)),
+                    position + 1,
+                    shown(binary & mask(bits))
+                ));
+            }
+        }
+        if let Some(floats) = &site.floats
+            && !(named.is_some() && variadic_on_stack())
+        {
+            for (position, bits) in floats.iter().enumerate() {
+                let (Some(binary), Some(host)) = (a.floats.get(position), b.floats.get(position))
+                else {
+                    continue;
+                };
+                if (binary ^ host) & mask(*bits) != 0 {
+                    return Some(format!(
+                        "call {ordinal} passes {} as float argument {} where the interpreter passes {}",
+                        shown(host & mask(*bits)),
+                        position + 1,
+                        shown(binary & mask(*bits))
+                    ));
+                }
+            }
+        }
+        for (position, (bytes, ended)) in &a.strings {
+            let host = b.strings.get(position).cloned().unwrap_or_default();
+            let same = if *ended {
+                host == *bytes
+            } else {
+                host.starts_with(bytes)
+            };
+            if !same {
+                return Some(format!(
+                    "call {ordinal} passes the string {:?} as argument {} where the interpreter passes {:?}",
+                    String::from_utf8_lossy(&host),
+                    position + 1,
+                    String::from_utf8_lossy(bytes)
+                ));
+            }
+            context.canonical.push("string argument");
+        }
+    }
+    if ir.calls.len() != c.calls.len() {
+        return Some(format!(
+            "the program makes {} calls where the interpreter makes {}",
+            c.calls.len(),
+            ir.calls.len()
+        ));
+    }
+    None
+}
+
+/// Whether two runs of the interpreter agree on what the comparison reads.
+fn same_run(case: &Case, a: &IrRun, b: &IrRun) -> bool {
+    let bits = case.ret.map_or(0, Kind::bits);
+    let outcome = match (&a.outcome, &b.outcome) {
+        (
+            Outcome::Return {
+                value: x,
+                memory: m,
+                ..
+            },
+            Outcome::Return {
+                value: y,
+                memory: n,
+                ..
+            },
+        ) => (x ^ y) & mask(bits) == 0 && m == n,
+        (Outcome::Trap { memory: m, .. }, Outcome::Trap { memory: n, .. }) => m == n,
+        (Outcome::Unknown(_), Outcome::Unknown(_)) => true,
+        _ => false,
+    };
+    outcome
+        && a.calls.len() == b.calls.len()
+        && a.calls.iter().zip(&b.calls).all(|(x, y)| {
+            let site = x.at.and_then(|at| case.sites.get(&at));
+            x.target == y.target
+                && x.strings == y.strings
+                && site.is_none_or(|site| {
+                    site.integers.iter().enumerate().all(|(position, bits)| {
+                        x.integers
+                            .get(position)
+                            .zip(y.integers.get(position))
+                            .is_none_or(|(p, q)| (p ^ q) & mask(*bits) == 0)
+                    })
+                })
+        })
+}
+
+/// What the checks of one function found.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub label: String,
+    pub address: u64,
+    pub verdict: Verdict,
+    pub trials: usize,
+    pub canonical: BTreeMap<&'static str, usize>,
+    /// Why the trials not compared were left out.
+    pub skipped: BTreeMap<String, usize>,
+}
+
+fn flags(host: &Host) -> Vec<&'static str> {
+    let mut flags = crate::execution::FLAGS.to_vec();
+    flags.extend(["-fno-builtin", "-D_FORTIFY_SOURCE=0"]);
+    flags.extend(host.flags);
+    flags
+}
+
+fn digest(data: &Data) -> u64 {
+    let mut sum = 0xcbf2_9ce4_8422_2325u64;
+    for range in data.ranges() {
+        for byte in range
+            .start
+            .to_le_bytes()
+            .iter()
+            .chain(&range.bytes)
+            .chain(&[u8::from(range.read_only)])
+        {
+            sum = (sum ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    sum
+}
+
+pub fn write_image(data: &Data, path: &Path) {
+    let mut bytes = (data.ranges().len() as u64).to_le_bytes().to_vec();
+    for range in data.ranges() {
+        bytes.extend(range.start.to_le_bytes());
+        bytes.extend((range.bytes.len() as u64).to_le_bytes());
+        bytes.extend(u64::from(range.read_only).to_le_bytes());
+        bytes.extend(&range.bytes);
+    }
+    std::fs::write(path, bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+fn clang(scratch: &Path, arguments: &[&str]) -> std::process::Output {
+    crate::execution::COMPILATIONS.set(crate::execution::COMPILATIONS.get() + 1);
+    Command::new(compiler())
+        .current_dir(scratch)
+        .args(arguments)
+        .output()
+        .unwrap_or_else(|error| panic!("{}: {error}", compiler().display()))
+}
+
+pub fn run_program(program: &Path, image: &Path, input: &str) -> String {
+    use std::io::Write as _;
+    let mut child = crate::execution::program_command(program)
+        .arg(image)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
+    let mut stdin = child.stdin.take().expect("a pipe");
+    let input = input.to_owned();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).ok());
+    let output = child
+        .wait_with_output()
+        .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
+    writer.join().ok();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Compiles the functions of one batch, each in its own translation unit,
+/// and those that compile into one program with the driver; the others
+/// with the compiler's first error.
+fn build(
+    unit: &Unit,
+    host: &Host,
+    cases: &[(usize, &Case)],
+    scratch: &Path,
+) -> (Option<PathBuf>, BTreeMap<usize, String>) {
+    let flags = flags(host);
+    let mut failures = BTreeMap::new();
+    let files: Vec<(usize, String)> = cases
+        .iter()
+        .map(|(index, case)| {
+            let name = format!("f{index}.c");
+            std::fs::write(
+                scratch.join(&name),
+                translation_unit(case, *index, host.prefix),
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            (*index, name)
+        })
+        .collect();
+    let mut arguments: Vec<&str> = flags.clone();
+    arguments.extend(["-fsyntax-only", "-ferror-limit=0"]);
+    arguments.extend(files.iter().map(|(_, name)| name.as_str()));
+    let checked = clang(scratch, &arguments);
+    for line in String::from_utf8_lossy(&checked.stderr).lines() {
+        let Some((file, rest)) = line.split_once(".c:") else {
+            continue;
+        };
+        let Some(index) = file
+            .strip_prefix('f')
+            .and_then(|index| index.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if let Some((_, message)) = rest.split_once(": error: ") {
+            failures
+                .entry(index)
+                .or_insert_with(|| format!("the printed C does not compile: {message}"));
+        }
+    }
+    let alive: Vec<&(usize, String)> = files
+        .iter()
+        .filter(|(index, _)| !failures.contains_key(index))
+        .collect();
+    if alive.is_empty() {
+        return (None, failures);
+    }
+    let mut arguments: Vec<&str> = flags.clone();
+    arguments.extend(["-c", LEVEL]);
+    arguments.extend(alive.iter().map(|(_, name)| name.as_str()));
+    let compiled = clang(scratch, &arguments);
+    assert!(
+        compiled.status.success(),
+        "{} {LEVEL} rejects what it checked in {}:\n{}",
+        compiler().display(),
+        scratch.display(),
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let mut alive: Vec<usize> = alive.iter().map(|(index, _)| *index).collect();
+    std::fs::write(
+        scratch.join("driver.c"),
+        format!("{}\n{}", host.header, include_str!("oracle/driver.c")),
+    )
+    .expect("writing the driver");
+    loop {
+        std::fs::write(scratch.join("callees.c"), callee_unit(unit, host, &alive))
+            .expect("writing the callees");
+        let objects: Vec<String> = alive.iter().map(|index| format!("f{index}.o")).collect();
+        let mut arguments: Vec<&str> = vec![LEVEL, "-w", "-o", "program", "driver.c", "callees.c"];
+        arguments.extend(objects.iter().map(String::as_str));
+        if cfg!(target_os = "linux") {
+            arguments.push("-ldl");
+        }
+        let linked = clang(scratch, &arguments);
+        if linked.status.success() {
+            break;
+        }
+        // A name the printed code declares and leaves to its environment,
+        // such as the machine's stack pointer, has no definition here.
+        let stderr = String::from_utf8_lossy(&linked.stderr);
+        let undefined = undefined_symbols(&stderr, host.prefix);
+        let before = alive.len();
+        alive.retain(|index| {
+            let code = &cases
+                .iter()
+                .find(|(each, _)| each == index)
+                .expect("a case of the batch")
+                .1
+                .code;
+            let Some(name) = undefined.iter().find(|name| mentions(code, name)) else {
+                return true;
+            };
+            failures.insert(
+                *index,
+                format!("names what the printed C leaves undefined: {name}"),
+            );
+            false
+        });
+        assert!(
+            alive.len() < before,
+            "linking the oracle in {} fails:\n{stderr}",
+            scratch.display(),
+        );
+        if alive.is_empty() {
+            return (None, failures);
+        }
+    }
+    (Some(scratch.join("program")), failures)
+}
+
+/// The names a linker reports undefined, in any of the forms the usual
+/// linkers print, without the platform's symbol prefix.
+fn undefined_symbols(stderr: &str, prefix: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for line in stderr.lines() {
+        let line = line.trim();
+        let name = if let Some(rest) = line.strip_prefix('"') {
+            rest.split_once("\", referenced from").map(|(name, _)| name)
+        } else if let Some((_, rest)) = line.split_once("undefined symbol: ") {
+            Some(rest.trim())
+        } else if let Some((_, rest)) = line.split_once("undefined reference to `") {
+            rest.split_once('\'').map(|(name, _)| name)
+        } else {
+            None
+        };
+        if let Some(name) = name {
+            names.insert(name.strip_prefix(prefix).unwrap_or(name).to_owned());
+        }
+    }
+    names
+}
+
+/// Whether `code` mentions `name` as a whole identifier.
+fn mentions(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !code[..at].ends_with(identifier) && !code[at + name.len()..].starts_with(identifier)
+    })
+}
+
+/// Runs and compares every function of a unit: the printed code of each
+/// batch compiled together, each function's trials in one process.
+pub fn check(unit: &Unit, host: &Host, scratch: &Path) -> Vec<Checked> {
+    check_cases(unit, &unit.cases, host, scratch)
+}
+
+/// Runs and compares `cases`, functions of `unit`.
+pub fn check_cases(unit: &Unit, cases: &[Case], host: &Host, scratch: &Path) -> Vec<Checked> {
+    std::fs::create_dir_all(scratch)
+        .unwrap_or_else(|error| panic!("{}: {error}", scratch.display()));
+    let image = scratch.join("image.bin");
+    write_image(&unit.data, &image);
+    let image_digest = digest(&unit.data);
+    let indexed: Vec<(usize, &Case)> = cases.iter().enumerate().collect();
+    let batches: Vec<&[(usize, &Case)]> = indexed.chunks(BATCH).collect();
+    let checked = crate::common::in_parallel(&batches, |batch| {
+        let directory = scratch.join(format!("b{}", batch[0].0));
+        std::fs::create_dir_all(&directory).expect("a batch directory");
+        check_batch(unit, host, batch, &directory, &image, image_digest)
+    });
+    checked.into_iter().flatten().collect()
+}
+
+fn check_batch(
+    unit: &Unit,
+    host: &Host,
+    batch: &[(usize, &Case)],
+    scratch: &Path,
+    image: &Path,
+    image_digest: u64,
+) -> Vec<Checked> {
+    let sources: Vec<String> = batch
+        .iter()
+        .map(|(index, case)| translation_unit(case, *index, host.prefix))
+        .collect();
+    let entries: Vec<usize> = batch.iter().map(|(index, _)| *index).collect();
+    let program_text = format!(
+        "{}\n{}\n{}\n{}",
+        sources.join("\n"),
+        callee_unit(unit, host, &entries),
+        host.header,
+        include_str!("oracle/driver.c")
+    );
+    let flags = flags(host);
+    let cache = cache::Cache::new(&program_text, &(image_digest, LEVEL), &flags);
+    let mut built: Option<(Option<PathBuf>, BTreeMap<usize, String>)> = None;
+    let failures: BTreeMap<usize, String> = cache.get_or_compute("oracle syntax", &(), || {
+        built
+            .get_or_insert_with(|| build(unit, host, batch, scratch))
+            .1
+            .clone()
+    });
+    let mut results = Vec::new();
+    for (index, case) in batch {
+        let mut result = Checked {
+            label: case.label.clone(),
+            address: case.address,
+            verdict: Verdict::NotComparable(String::new()),
+            trials: 0,
+            canonical: BTreeMap::new(),
+            skipped: BTreeMap::new(),
+        };
+        if let Some(message) = failures.get(index) {
+            result.verdict = Verdict::NotComparable(message.clone());
+            results.push(result);
+            continue;
+        }
+        let trials = trials(case, &unit.rows, &unit.entry);
+        let mut runs = Vec::new();
+        let mut requests = String::new();
+        for trial in &trials {
+            let run = interpret(unit, &unit.data, case, trial, &trial.registers);
+            let mut others = trial.registers.clone();
+            for register in &unit.others {
+                if !others.iter().any(|(index, _)| index == register) {
+                    others.push((
+                        *register,
+                        eval::hash(
+                            crate::execution::OTHER_SEED + trial.seed,
+                            0x1_0000 + u64::from(*register),
+                        ),
+                    ));
+                }
+            }
+            let foreign = !same_run(
+                case,
+                &run,
+                &interpret(unit, &unit.data, case, trial, &others),
+            );
+            let unwritten = !same_run(
+                case,
+                &run,
+                &interpret(unit, &unit.framed, case, trial, &trial.registers),
+            );
+            write!(
+                requests,
+                "r {index:x} {:x} {:x}",
+                trial.seed,
+                trial.arguments.len()
+            )
+            .expect("writing to a String");
+            for argument in &trial.arguments {
+                write!(requests, " {argument:x}").expect("writing to a String");
+            }
+            requests.push('\n');
+            runs.push((run, foreign, unwritten));
+        }
+        let output: String = cache.get_or_compute_if(
+            "oracle run",
+            &(index, &requests),
+            || {
+                let program = built
+                    .get_or_insert_with(|| build(unit, host, batch, scratch))
+                    .0
+                    .clone()
+                    .expect("a program for a function that compiles");
+                run_program(&program, image, &requests)
+            },
+            |output: &String| !output.lines().any(|line| line.starts_with("timeout")),
+        );
+        let c_runs = parse(&output, trials.len());
+        let mut difference = None;
+        for ((trial, (run, foreign, unwritten)), c_run) in trials.iter().zip(&runs).zip(&c_runs) {
+            if *foreign {
+                *result
+                    .skipped
+                    .entry("reads a register that is not a parameter".to_owned())
+                    .or_default() += 1;
+                continue;
+            }
+            // Frame memory only a callee could have written, or none.
+            if *unwritten {
+                *result
+                    .skipped
+                    .entry("reads frame memory nothing wrote".to_owned())
+                    .or_default() += 1;
+                continue;
+            }
+            match compare(unit, case, trial, run, c_run) {
+                Compared::Agree(canonical) => {
+                    result.trials += 1;
+                    for name in canonical {
+                        *result.canonical.entry(name).or_default() += 1;
+                    }
+                }
+                Compared::Skip(reason) => *result.skipped.entry(reason).or_default() += 1,
+                Compared::Differ(detail) => {
+                    let arguments: Vec<String> =
+                        trial.arguments.iter().map(|value| shown(*value)).collect();
+                    difference.get_or_insert(format!(
+                        "trial {} ({}): {detail}",
+                        trial.seed,
+                        arguments.join(", ")
+                    ));
+                }
+            }
+        }
+        result.verdict = match difference {
+            Some(detail) => Verdict::Disagree { detail },
+            None if result.trials > 0 => Verdict::Agree {
+                trials: result.trials,
+            },
+            None => Verdict::NotComparable(
+                result
+                    .skipped
+                    .iter()
+                    .max_by_key(|(_, count)| **count)
+                    .map_or_else(|| "no trial".to_owned(), |(reason, _)| reason.clone()),
+            ),
+        };
+        results.push(result);
+    }
+    results
+}
+
+/// The counts of one set of binaries: N of M comparable functions agree,
+/// of T discovered.
+#[derive(Debug, Default, Clone)]
+pub struct Counts {
+    pub agree: usize,
+    pub comparable: usize,
+    pub discovered: usize,
+}
+
+impl Counts {
+    fn add(&mut self, verdict: &Verdict) {
+        self.discovered += 1;
+        match verdict {
+            Verdict::Agree { .. } => {
+                self.agree += 1;
+                self.comparable += 1;
+            }
+            Verdict::Disagree { .. } => self.comparable += 1,
+            Verdict::NotComparable(_) => {}
+        }
+    }
+
+    pub fn headline(&self) -> String {
+        format!(
+            "execution: {} of {} functions agree ({} comparable of {} discovered)",
+            self.agree, self.comparable, self.comparable, self.discovered
+        )
+    }
+}
+
+/// The reason a function is not compared, without the compiler's message.
+pub fn reason(text: &str) -> &str {
+    text.split_once(": ").map_or(text, |(reason, _)| reason)
+}
+
+/// The report of a set of units: the headline, the counts of each fixture
+/// group, the reasons functions are not compared, how often values counted
+/// equal only once canonicalized, and every disagreement and printed
+/// function that does not compile.
+/// A unit, the verdicts settled before running, and those of its runs.
+pub type UnitResults<'u> = (&'u Unit, Vec<(String, u64, Verdict)>, Vec<Checked>);
+
+pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
+    let mut total = Counts::default();
+    let mut groups: BTreeMap<&str, Counts> = BTreeMap::new();
+    let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut canonical: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut disagreements = Vec::new();
+    let mut uncompiled = Vec::new();
+    let mut trials = 0;
+    for (unit, settled, checked) in results {
+        let group = groups.entry(unit.group).or_default();
+        let verdicts = settled
+            .iter()
+            .map(|(label, _, verdict)| (label, verdict))
+            .chain(
+                checked
+                    .iter()
+                    .map(|checked| (&checked.label, &checked.verdict)),
+            );
+        for (label, verdict) in verdicts {
+            total.add(verdict);
+            group.add(verdict);
+            match verdict {
+                Verdict::Disagree { detail } => disagreements.push(format!("{label}: {detail}")),
+                Verdict::NotComparable(text) => {
+                    *reasons.entry(reason(text).to_owned()).or_default() += 1;
+                    if text.starts_with("the printed C does not compile") {
+                        uncompiled.push(format!("{label}: {text}"));
+                    }
+                }
+                Verdict::Agree { .. } => {}
+            }
+        }
+        for checked in checked {
+            trials += checked.trials;
+            for (name, count) in &checked.canonical {
+                *canonical.entry(name).or_default() += count;
+            }
+            for (name, count) in &checked.skipped {
+                *skipped.entry(name.clone()).or_default() += count;
+            }
+        }
+    }
+    let mut text = format!("{}\n", total.headline());
+    writeln!(text, "trials compared: {trials}").expect("writing to a String");
+    text.push_str("\nby fixture group:\n");
+    for (group, counts) in &groups {
+        writeln!(
+            text,
+            "  {group}: {} of {} agree ({} discovered)",
+            counts.agree, counts.comparable, counts.discovered
+        )
+        .expect("writing to a String");
+    }
+    text.push_str("\nnot comparable:\n");
+    for (reason, count) in &reasons {
+        writeln!(text, "  {reason}: {count}").expect("writing to a String");
+    }
+    text.push_str("\ntrials not compared:\n");
+    for (reason, count) in &skipped {
+        writeln!(text, "  {reason}: {count}").expect("writing to a String");
+    }
+    text.push_str("\nequal once canonicalized (trials):\n");
+    for (name, count) in &canonical {
+        writeln!(text, "  {name}: {count}").expect("writing to a String");
+    }
+    writeln!(text, "\ndisagree ({}):", disagreements.len()).expect("writing to a String");
+    for line in &disagreements {
+        writeln!(text, "  {line}").expect("writing to a String");
+    }
+    writeln!(
+        text,
+        "\nthe printed C does not compile ({}):",
+        uncompiled.len()
+    )
+    .expect("writing to a String");
+    for line in &uncompiled {
+        writeln!(text, "  {line}").expect("writing to a String");
+    }
+    (total, text)
+}
+
+/// The verdicts of the rewrite validation by fixture and function, as
+/// `tests/validate.rs` writes them to `target/validate-verdicts.tsv`: the
+/// fixtures validated, and every application checked as a whole; one
+/// checked only by its statements was proved by them.
+#[derive(Debug, Default)]
+pub struct Rewrites {
+    pub validated: BTreeSet<String>,
+    pub verdicts: BTreeMap<(String, u64), BTreeMap<String, usize>>,
+}
+
+impl Rewrites {
+    pub fn read(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut rewrites = Self::default();
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let [tag, function, _, _, verdict] = fields[..] else {
+                continue;
+            };
+            if verdict == "validated" {
+                rewrites.validated.insert(tag.to_owned());
+                continue;
+            }
+            let Some(function) = function
+                .strip_prefix("0x")
+                .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            else {
+                continue;
+            };
+            *rewrites
+                .verdicts
+                .entry((tag.to_owned(), function))
+                .or_default()
+                .entry(verdict.to_owned())
+                .or_default() += 1;
+        }
+        Some(rewrites)
+    }
+
+    /// Whether every rewrite of the function was proved, and whether one
+    /// was refuted; None where its fixture was not validated.
+    fn of(&self, tag: &str, function: u64) -> Option<(bool, bool, String)> {
+        if !self.validated.contains(tag) {
+            return None;
+        }
+        let verdicts = self.verdicts.get(&(tag.to_owned(), function));
+        let count = |name: &str| verdicts.and_then(|map| map.get(name)).copied().unwrap_or(0);
+        let all = count("not proved") + count("undecided") + count("unchecked") == 0;
+        let shown = format!(
+            "{} proved, {} not proved, {} undecided, {} unchecked",
+            count("proved"),
+            count("not proved"),
+            count("undecided"),
+            count("unchecked")
+        );
+        Some((all, count("not proved") > 0, shown))
+    }
+}
+
+/// One row per function, joining the execution verdict with the rewrite
+/// validation, and the summary lines that read the two together.
+pub fn correctness(results: &[UnitResults<'_>], rewrites: Option<&Rewrites>) -> (String, String) {
+    let mut table = String::from("fixture\taddress\tname\tlift\tsmt\texec\ttrials\n");
+    let (mut validated, mut proved, mut refuted, mut both) = (0, 0, 0, 0);
+    let mut rendering = Vec::new();
+    let mut unobserved = Vec::new();
+    let mut counts = Counts::default();
+    for (unit, settled, checked) in results {
+        let tag = unit.path.to_string_lossy();
+        let rows = settled
+            .iter()
+            .map(|(label, address, verdict)| (label, *address, verdict, 0))
+            .chain(checked.iter().map(|checked| {
+                (
+                    &checked.label,
+                    checked.address,
+                    &checked.verdict,
+                    checked.trials,
+                )
+            }));
+        for (label, address, verdict, trials) in rows {
+            counts.add(verdict);
+            let name = label.rsplit(' ').next().unwrap_or("-");
+            let lift = unit
+                .unsupported
+                .get(&address)
+                .map_or_else(|| "-".to_owned(), ToString::to_string);
+            let smt = rewrites.and_then(|rewrites| rewrites.of(&tag, address));
+            let exec = match verdict {
+                Verdict::Agree { .. } => "agree".to_owned(),
+                Verdict::Disagree { .. } => "disagree".to_owned(),
+                Verdict::NotComparable(text) => reason(text).to_owned(),
+            };
+            writeln!(
+                table,
+                "{tag}\t0x{address:x}\t{name}\t{lift}\t{}\t{exec}\t{trials}",
+                smt.as_ref()
+                    .map_or("not run", |(_, _, shown)| shown.as_str())
+            )
+            .expect("writing to a String");
+            if let Some((all, wrong, _)) = &smt {
+                validated += 1;
+                proved += usize::from(*all);
+                refuted += usize::from(*wrong);
+                let agree = matches!(verdict, Verdict::Agree { .. });
+                both += usize::from(*all && agree);
+                if *all && matches!(verdict, Verdict::Disagree { .. }) {
+                    rendering.push(label.clone());
+                }
+                if *wrong && agree {
+                    unobserved.push(label.clone());
+                }
+            }
+        }
+    }
+    let mut summary = format!("{}\n", counts.headline());
+    if rewrites.is_some() {
+        writeln!(
+            summary,
+            "rewrites:  {proved} of {validated} functions have every rewrite proved ({refuted} with a refuted rewrite)\nboth:      {both} functions agree in execution and have every rewrite proved"
+        )
+        .expect("writing to a String");
+        writeln!(
+            summary,
+            "\ndisagree with every rewrite proved, pointing at rendering or at the lifting and IR semantics the passes share ({}):",
+            rendering.len()
+        )
+        .expect("writing to a String");
+        for label in &rendering {
+            writeln!(summary, "  {label}").expect("writing to a String");
+        }
+        writeln!(
+            summary,
+            "\nproved wrong, not observed: agree with a refuted rewrite ({}):",
+            unobserved.len()
+        )
+        .expect("writing to a String");
+        for label in &unobserved {
+            writeln!(summary, "  {label}").expect("writing to a String");
+        }
+    } else {
+        summary.push_str("rewrites:  not run (no target/validate-verdicts.tsv)\n");
+    }
+    (table, summary)
+}

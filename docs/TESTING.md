@@ -48,6 +48,18 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   compile and behave as the IR does, and each comparison must run at least a set number of
   functions. How many qualified and ran, and why the others were left out, is written to
   `target/reports/recompile.txt` and `target/reports/recompile_memory.txt`.
+- **Execution.** [execution.rs](../tests/execution.rs) runs the printed C of every function of
+  the 64-bit little-endian test binaries beside the IR interpreter on the function as lifted,
+  before any optimization. Every call on both sides lands on an address nothing maps; the C
+  side records it from the fault and returns the values the interpreter gives that call, so
+  targets, arguments and string arguments are compared too, along with the result and the
+  memory written. The loaded sections of the image are read on both sides, and a write to a
+  read-only one traps. Each function either agrees, disagrees, or is not comparable for one
+  stated reason; at least a set number must agree. The report goes to
+  `target/reports/execution.txt`, and `target/reports/correctness.tsv` gives one row per
+  function beside the rewrite validation's verdicts when `target/validate-verdicts.tsv` exists.
+  For binaries outside the repository, list them in `VLK_EXECUTION_BINARIES` and run the
+  ignored test `printed_code_of_other_binaries_runs_as_their_machine_code_does`.
 - **Running against the source.** The functions of
   [functions.c](../tests/cases/source_functions/functions.c), built for x86-64 and AArch64 with
   and without optimization, are decompiled, compiled again and run beside the source on the same

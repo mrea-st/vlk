@@ -1,0 +1,276 @@
+//! The printed C of the fixtures' functions, run beside the IR interpreter
+//! on the functions as lifted, with every call caught on both sides; see
+//! tests/support/execution/oracle.rs. The report goes to
+//! target/reports/execution.txt.
+
+mod common;
+#[allow(
+    dead_code,
+    reason = "the oracle uses the compiler and cache of the recompile harness alone"
+)]
+#[path = "support/execution/mod.rs"]
+mod execution;
+#[path = "support/execution/oracle.rs"]
+mod oracle;
+
+use std::path::PathBuf;
+
+/// How many fixture functions must agree.
+const FLOOR: usize = 50;
+
+fn ready() -> Option<oracle::Host> {
+    if std::process::Command::new(execution::compiler())
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        vlk_base::skip_test(format!(
+            "execution: no `{}` to compile the printed C with",
+            execution::compiler().display()
+        ));
+        return None;
+    }
+    let host = oracle::host();
+    if host.is_none() {
+        vlk_base::skip_test("execution: no call recorder for this host");
+    }
+    host
+}
+
+/// Runs the oracle over `paths`, each with the label its functions are
+/// reported under, and writes the report `name` and the table `correctness`.
+fn run(paths: &[(PathBuf, PathBuf)], name: &str, correctness: &str) -> oracle::Counts {
+    let host = oracle::host().expect("a host the oracle runs on");
+    let scratch = execution::scratch_dir(name);
+    let mut results = Vec::new();
+    for (index, (path, label)) in paths.iter().enumerate() {
+        let mut unit = oracle::prepare(path, label);
+        let checked = oracle::check(&unit, &host, &scratch.join(index.to_string()));
+        let settled = std::mem::take(&mut unit.settled);
+        results.push((unit, settled, checked));
+    }
+    std::fs::remove_dir_all(&scratch).ok();
+    let borrowed: Vec<_> = results
+        .iter()
+        .map(|(unit, settled, checked)| (unit, settled.clone(), checked.clone()))
+        .collect();
+    let (counts, text) = oracle::report(&borrowed);
+    let rewrites = oracle::Rewrites::read(&common::root().join("target/validate-verdicts.tsv"));
+    let (table, summary) = oracle::correctness(&borrowed, rewrites.as_ref());
+    common::report(name, &format!("{summary}\n{text}"));
+    let path = common::root().join(format!("target/reports/{correctness}.tsv"));
+    std::fs::write(&path, table).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    eprintln!("{summary}");
+    counts
+}
+
+#[test]
+fn printed_code_runs_as_the_machine_code_does() {
+    if ready().is_none() {
+        return;
+    }
+    let paths: Vec<(PathBuf, PathBuf)> = common::fixtures()
+        .into_iter()
+        .map(|fixture| (common::fixtures_dir().join(&fixture), fixture))
+        .collect();
+    let counts = run(&paths, "execution", "correctness");
+    assert!(
+        counts.agree >= FLOOR,
+        "only {} functions agree, fewer than {FLOOR}; see target/reports/execution.txt",
+        counts.agree
+    );
+}
+
+/// The binaries `VLK_EXECUTION_BINARIES` names, separated by the path
+/// separator, which stay outside the repository.
+#[test]
+#[ignore = "set VLK_EXECUTION_BINARIES to the binaries to run"]
+fn printed_code_of_other_binaries_runs_as_their_machine_code_does() {
+    if ready().is_none() {
+        return;
+    }
+    let paths: Vec<(PathBuf, PathBuf)> = std::env::var_os("VLK_EXECUTION_BINARIES")
+        .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| (path.clone(), path))
+        .collect();
+    assert!(!paths.is_empty(), "VLK_EXECUTION_BINARIES names no binary");
+    run(&paths, "execution_binaries", "correctness_binaries");
+}
+
+/// The driver catches a direct call, a call through a pointer and a tail
+/// call where nothing is mapped, records their targets, arguments and
+/// string arguments, and returns to the caller with the values the
+/// interpreter gives each ordinal; memory nothing wrote holds the image's
+/// bytes or the trial's hash, and the run reports what it wrote.
+#[test]
+fn calls_fault_into_the_recorder_and_return_the_interpreters_values() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let scratch = execution::scratch_dir("execution-driver");
+    let function = r#"#define helper vlk_callee_helper
+#define compare vlk_callee_compare
+#define tail vlk_callee_tail
+#include <stdint.h>
+long helper(long, double);
+int compare(const char *, const char *);
+long tail(long);
+long vlk_function_0(long a, char *p, long (*through)(long)) {
+    char text[8] = "abc";
+    long r = helper(a + 1, 2.5);
+    r += compare(text, (const char *)(uintptr_t)0x200000000000);
+    p[3] = (char)*(volatile uint8_t *)(uintptr_t)0x200000000004;
+    r += through(r);
+    return tail(r);
+}
+unsigned long long vlk_entry_0(const unsigned long long *vlk_a) {
+    return (unsigned long long)vlk_function_0((long)vlk_a[0], (char *)(uintptr_t)vlk_a[1],
+                                              (long (*)(long))(uintptr_t)vlk_a[2]);
+}
+"#;
+    let prefix = host.prefix;
+    let callees = format!(
+        r#"#include <stdint.h>
+struct vlk_callee {{ uint64_t address; uint32_t strings; }};
+const struct vlk_callee vlk_callees[] = {{{{0x1000, 0}}, {{0x2000, 3}}, {{0x3000, 0}}, {{0, 0}}}};
+const unsigned vlk_callee_count = 3;
+const uint64_t vlk_result_keys[4] = {{0x20000, 0x20002, 0x20012, 0x20014}};
+unsigned long long vlk_entry_0(const unsigned long long *);
+unsigned long long (*const vlk_entries[])(const unsigned long long *) = {{vlk_entry_0, 0}};
+__asm__(".globl {prefix}vlk_callee_helper\n.set {prefix}vlk_callee_helper, 0x1000\n"
+        ".globl {prefix}vlk_callee_compare\n.set {prefix}vlk_callee_compare, 0x2000\n"
+        ".globl {prefix}vlk_callee_tail\n.set {prefix}vlk_callee_tail, 0x3000\n");
+"#
+    );
+    std::fs::write(scratch.join("f0.c"), function).expect("the function");
+    std::fs::write(scratch.join("callees.c"), callees).expect("the callees");
+    std::fs::write(
+        scratch.join("driver.c"),
+        format!(
+            "{}\n{}",
+            host.header,
+            include_str!("support/execution/oracle/driver.c")
+        ),
+    )
+    .expect("the driver");
+    let mut flags = execution::FLAGS.to_vec();
+    flags.extend([
+        "-fno-builtin",
+        oracle::LEVEL,
+        "-o",
+        "program",
+        "driver.c",
+        "callees.c",
+        "f0.c",
+    ]);
+    flags.extend(host.flags);
+    if cfg!(target_os = "linux") {
+        flags.push("-ldl");
+    }
+    let built = std::process::Command::new(execution::compiler())
+        .current_dir(&scratch)
+        .args(&flags)
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    // The image holds a string, and after it the byte 0x51.
+    let data = vlk::eval::Data::new(vec![vlk::eval::DataRange {
+        start: 0x2000_0000_0000,
+        bytes: b"xyz\0Q".to_vec(),
+        read_only: true,
+    }]);
+    let image = scratch.join("image.bin");
+    oracle::write_image(&data, &image);
+    let region = oracle::REGION + 0x2000;
+    let output = oracle::run_program(
+        &scratch.join("program"),
+        &image,
+        &format!("r 0 7 3 5 {region:x} 4000\n"),
+    );
+    std::fs::remove_dir_all(&scratch).ok();
+    let runs = oracle::parse(&output, 1);
+    let run = &runs[0];
+    let results = |ordinal: u64| vlk::eval::hash(7 ^ ordinal, 0x2_0000);
+    let targets: Vec<u64> = run.calls.iter().map(|call| call.target).collect();
+    assert_eq!(targets, [0x1000, 0x2000, 0x4000, 0x3000], "{output}");
+    assert_eq!(run.calls[0].integers[0], 6, "{output}");
+    assert_eq!(run.calls[0].floats[0], 2.5f64.to_bits(), "{output}");
+    assert_eq!(run.calls[1].strings[&0], b"abc\0", "{output}");
+    assert_eq!(run.calls[1].strings[&1], b"xyz\0", "{output}");
+    let first = results(1).wrapping_add(i64::from(results(2) as i32) as u64);
+    assert_eq!(run.calls[2].integers[0], first, "{output}");
+    assert_eq!(
+        run.calls[3].integers[0],
+        first.wrapping_add(results(3)),
+        "{output}"
+    );
+    assert_eq!(run.end, ("v".to_owned(), results(4)), "{output}");
+    assert_eq!(run.written, [(region + 3, b'Q')].into(), "{output}");
+}
+
+/// Printed code broken on purpose disagrees, one fault for each thing the
+/// oracle compares: a flipped comparison changes the result, swapped call
+/// arguments and a dropped call change the calls, and a dropped store
+/// changes memory. Each function agrees as printed.
+#[test]
+fn seeded_faults_disagree() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let faults = [
+        ("l1_branch_x64.o", 0x0, "a0 >= 0", "a0 < 0"),
+        (
+            "library_types_gcc",
+            0x16b0,
+            "execle(__path, __path, 0, a1)",
+            "execle(__path, __path, a1, 0)",
+        ),
+        ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "(a0 + 2)"),
+        ("cpp_virtual_x64.elf", 0x20_1440, "    a0->f_c = a2;\n", ""),
+    ];
+    let scratch = execution::scratch_dir("execution-seeded");
+    for (index, (fixture, address, from, to)) in faults.into_iter().enumerate() {
+        let path = common::fixtures_dir().join(fixture);
+        let unit = oracle::prepare(&path, std::path::Path::new(fixture));
+        let case = unit
+            .cases
+            .iter()
+            .find(|case| case.address == address)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{fixture} 0x{address:x} is not compared: {:?}",
+                    unit.settled.iter().find(|(_, at, _)| *at == address)
+                )
+            });
+        assert!(
+            case.code.contains(from),
+            "{fixture} 0x{address:x}: no `{from}`:\n{}",
+            case.code
+        );
+        let mut broken = case.clone();
+        broken.code = case.code.replacen(from, to, 1);
+        let checked = oracle::check_cases(
+            &unit,
+            &[case.clone(), broken],
+            &host,
+            &scratch.join(index.to_string()),
+        );
+        assert!(
+            matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
+            "{fixture} 0x{address:x} as printed: {:?}",
+            checked[0].verdict
+        );
+        assert!(
+            matches!(checked[1].verdict, oracle::Verdict::Disagree { .. }),
+            "{fixture} 0x{address:x} with `{from}` made `{to}`: {:?}",
+            checked[1].verdict
+        );
+    }
+    std::fs::remove_dir_all(&scratch).ok();
+}
