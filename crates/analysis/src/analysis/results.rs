@@ -180,6 +180,7 @@ fn further_result_registers(
 
 struct ResultReads<'a> {
     program: &'a Program,
+    addr: u64,
     results: &'a [u16],
     passed_on: bool,
     passes: u8,
@@ -211,22 +212,32 @@ impl ResultReads<'_> {
                     Stmt::Call { convention, .. } if convention.go_write_barrier()
                 );
                 // Another call writes them all; a return passes on those the caller
-                // returns. A callee whose arguments Go lists takes them from here.
+                // returns. A callee takes from here the arguments it reads, which
+                // for Go are those its arguments list. Elsewhere they are found
+                // from its body, so another call to the function itself would
+                // only repeat what is being decided.
                 if let Stmt::Call {
                     target: Some(callee),
                     through: None,
                     convention,
                     ..
                 } = stmt
-                    && convention.go_registers()
-                    && vlk_loader::loader::go::argument_registers(&self.program.image, *callee)
-                        .is_some()
-                    && let Some(taken) = super::summary::summary(self.program, *callee).arity
+                    && (if convention.go_registers() {
+                        vlk_loader::loader::go::argument_registers(&self.program.image, *callee)
+                            .is_some()
+                    } else {
+                        *callee != self.addr
+                    })
+                    && let summary = super::summary::summary(self.program, *callee)
+                    && let Some(taken) = summary.arity
                 {
                     for (position, register) in self.results.iter().enumerate() {
                         if pending & (1 << position) != 0
                             && convention.arguments()[..taken.min(convention.arguments().len())]
                                 .contains(register)
+                            && summary
+                                .inputs
+                                .is_none_or(|inputs| inputs.contains(*register))
                         {
                             self.furthest = self.furthest.max(position + 1);
                         }
@@ -369,6 +380,7 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
     }
     let mut search = ResultReads {
         program,
+        addr,
         results,
         passed_on,
         passes,

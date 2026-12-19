@@ -516,3 +516,22 @@ fn a_go_method_returns_the_results_its_type_lists() {
         None
     );
 }
+
+#[test]
+fn a_result_a_caller_passes_to_another_call_is_read() {
+    // grow_amortized returns a pair in x0 and x1, which its callers pass on
+    // to the error handler.
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/rust_probe_arm64");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    assert_eq!(super::further_results(&program, 0x1_0002_49f4), 1);
+    // A function its callers call again with the register as it left it
+    // shows nothing by that: whether it reads the register is inferred as
+    // much as what it returns there.
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/compilers/rust_probe.rust1.66");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    for addr in [0x1_0010, 0x1_3860] {
+        assert_eq!(super::further_results(&program, addr), 0, "{addr:#x}");
+    }
+}
