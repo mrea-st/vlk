@@ -17,7 +17,7 @@ pub(super) fn type_temporaries(ir: &mut FunctionIr) {
 }
 
 pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
-    if types.variadic || super::abi::has_aggregate(types) {
+    if super::abi::has_aggregate(types) {
         return;
     }
     place_named_parameters(&types.params, ir);

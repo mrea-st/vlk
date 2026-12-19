@@ -429,6 +429,21 @@ fn powerpc_object_constants_past_relocated_words_are_read() {
     assert!(code.contains("3.25e0"), "{code}");
 }
 
+/// A variadic function that returns a value in a pair of registers keeps
+/// the parameters its declaration names. Skipped without the compiler.
+#[test]
+fn powerpc_variadic_functions_returning_pairs_keep_their_parameters() {
+    let Some(mut binary) = object(
+        "powerpc-variadic-pairs",
+        "long long tripled(int count, ...) { return count * 3LL; }\n",
+    ) else {
+        vlk_base::skip_test("the variadic pair check: no compiler for the target on PATH");
+        return;
+    };
+    let code = decompiled(&mut binary, "tripled");
+    assert!(code.contains("long long tripled(int count, ...)"), "{code}");
+}
+
 /// A switch whose table holds the addresses of its cases, as code at a
 /// fixed address has it. Skipped without the compiler.
 #[test]
