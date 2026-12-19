@@ -207,7 +207,8 @@ impl Side {
             }
             name
         };
-        memory_value_read(expr, &self.registers, &mut read, resolved)
+        let value = memory_value_read(expr, &self.registers, &mut read, resolved);
+        script.normal_value(value)
     }
 
     /// The bytes `pending` of `load` as memory holds them at the load, the others zero, read

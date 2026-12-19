@@ -1,0 +1,213 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use super::super::{BITS, Script};
+use crate::smt::{constant, low};
+
+/// What z3 answers to each query, each with a bound of its own on the work.
+fn answers(queries: &[String]) -> Vec<String> {
+    queries
+        .iter()
+        .map(|query| {
+            let mut child = Command::new("z3")
+                .args(["-in", "-smt2"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start z3");
+            child
+                .stdin
+                .take()
+                .expect("z3 input")
+                .write_all(
+                    format!("(set-option :rlimit 50000000)\n{query}(check-sat)\n").as_bytes(),
+                )
+                .expect("write the query");
+            let output = child.wait_with_output().expect("z3 answers");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        })
+        .collect()
+}
+
+fn declared(names: &[&str]) -> String {
+    names
+        .iter()
+        .map(|name| format!("(declare-const {name} {BITS})\n"))
+        .collect()
+}
+
+const WIDTHS: [u32; 7] = [1, 6, 8, 16, 32, 63, 64];
+
+#[test]
+fn each_rule_keeps_the_low_bits_at_every_width() {
+    if !crate::smt::z3_available("low bits") {
+        return;
+    }
+    let mut queries = Vec::new();
+    let mut equal = |a: String, b: String| {
+        queries.push(format!(
+            "{}(assert (not (= {a} {b})))\n",
+            declared(&["a", "b"])
+        ));
+    };
+    for bits in WIDTHS.into_iter().filter(|&bits| bits < 64) {
+        for inner in WIDTHS.into_iter().filter(|&inner| inner >= bits) {
+            let mask = u64::MAX >> (64 - inner);
+            equal(
+                low(&format!("(bvand a {})", constant(mask)), bits),
+                low("a", bits),
+            );
+            for op in ["bvadd", "bvsub", "bvmul", "bvor", "bvxor"] {
+                equal(
+                    low(&format!("({op} {} b)", low("a", inner)), bits),
+                    low(&format!("({op} a b)"), bits),
+                );
+                equal(
+                    low(&format!("({op} b {})", low("a", inner)), bits),
+                    low(&format!("({op} b a)"), bits),
+                );
+            }
+            equal(
+                low(&format!("(bvshl {} b)", low("a", inner)), bits),
+                low("(bvshl a b)", bits),
+            );
+        }
+    }
+    for shift in [1, 8, 16, 32, 48, 63] {
+        for factor in [1u64 << shift, 3 << shift] {
+            let factor = constant(factor);
+            for inner in WIDTHS.into_iter().filter(|&inner| inner >= 64 - shift) {
+                let mask = u64::MAX >> (64 - inner);
+                equal(
+                    format!("(bvmul (bvand a {}) {factor})", constant(mask)),
+                    format!("(bvmul a {factor})"),
+                );
+                equal(
+                    format!("(bvmul {factor} {})", low("a", inner)),
+                    format!("(bvmul {factor} a)"),
+                );
+            }
+        }
+    }
+    let count = queries.len();
+    assert_eq!(answers(&queries), vec!["unsat"; count]);
+}
+
+/// A generator of numbers from a fixed seed, so that a failure repeats.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+}
+
+/// A random term over `a` and `b`, as text and as the definitions of `script` read it,
+/// with some of its parts defined there rather than written out.
+fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> (String, String) {
+    let leaf = depth == 0 || numbers.below(4) == 0;
+    let (text, defined) = if leaf {
+        let text = match numbers.below(4) {
+            0 => "a".to_owned(),
+            1 => "b".to_owned(),
+            2 => constant(u64::MAX >> numbers.below(64)),
+            _ => constant(numbers.below(1 << 20)),
+        };
+        (text.clone(), text)
+    } else {
+        match numbers.below(8) {
+            0 => {
+                let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
+                let (text, defined) = random(numbers, script, depth - 1);
+                (low(&text, bits), low(&defined, bits))
+            }
+            1 => {
+                let (text, defined) = random(numbers, script, depth - 1);
+                let count = constant(numbers.below(64));
+                (
+                    format!("(bvshl {text} {count})"),
+                    format!("(bvshl {defined} {count})"),
+                )
+            }
+            2 => {
+                // Products by a constant, as of a shift: products of two variables are
+                // kept as they are, and the solver shows little about them.
+                let (text, defined) = random(numbers, script, depth - 1);
+                let factor = constant(numbers.below(1 << 8) << numbers.below(48));
+                (
+                    format!("(bvmul {text} {factor})"),
+                    format!("(bvmul {defined} {factor})"),
+                )
+            }
+            choice => {
+                let op = ["bvadd", "bvsub", "bvand", "bvor", "bvxor"][(choice - 3) as usize];
+                let (first, first_defined) = random(numbers, script, depth - 1);
+                let (second, second_defined) = random(numbers, script, depth - 1);
+                (
+                    format!("({op} {first} {second})"),
+                    format!("({op} {first_defined} {second_defined})"),
+                )
+            }
+        }
+    };
+    if !leaf && numbers.below(2) == 0 {
+        let name = script.define(BITS, defined);
+        (text, name)
+    } else {
+        (text, defined)
+    }
+}
+
+#[test]
+fn normalized_terms_equal_the_terms_they_come_from() {
+    if !crate::smt::z3_available("low bits") {
+        return;
+    }
+    let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
+    let mut queries = Vec::new();
+    let mut narrowed = 0;
+    for _ in 0..300 {
+        let mut script = Script::default();
+        script.declare("a", BITS);
+        script.declare("b", BITS);
+        let (text, defined) = random(&mut numbers, &mut script, 5);
+        let name = script.define(BITS, low(&defined, 32));
+        let named = &script.definitions[script.named[&name]].2;
+        if *named != low(&defined, 32) {
+            narrowed += 1;
+        }
+        let (query, _) = script.query(&format!("(not (= {name} {}))", low(&text, 32)));
+        queries.push(query);
+    }
+    // Many of the terms have something to drop, so the rules are exercised.
+    assert!(narrowed > 50, "{narrowed}");
+    let answers = answers(&queries);
+    assert_eq!(answers.len(), queries.len(), "{answers:?}");
+    for (answer, query) in answers.iter().zip(&queries) {
+        assert_eq!(answer, "unsat", "{query}");
+    }
+}
+
+#[test]
+fn a_mask_the_low_part_drops_reads_as_the_value_masked() {
+    let mut script = Script::default();
+    script.declare("a", BITS);
+    script.declare("b", BITS);
+    let sum = script.define(BITS, "(bvadd a b)".to_owned());
+    let held = script.define(BITS, format!("(bvand {sum} {})", constant(0xffff_ffff)));
+    let masked = script.define(BITS, low(&format!("(bvxor {held} a)"), 32));
+    let plain = script.define(BITS, low(&format!("(bvxor {sum} a)"), 32));
+    assert_eq!(masked, plain);
+    // Bits above the low part keep the mask.
+    let wide = script.define(BITS, format!("(bvxor {held} a)"));
+    assert_ne!(wide, script.define(BITS, format!("(bvxor {sum} a)")));
+    // So does a product of two variables, read alike wherever it is.
+    let product = script.define(BITS, low(&format!("(bvmul {held} a)"), 32));
+    assert_ne!(
+        product,
+        script.define(BITS, low(&format!("(bvmul {sum} a)"), 32))
+    );
+}

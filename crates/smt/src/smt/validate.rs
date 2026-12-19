@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod integer;
+mod narrow;
 pub mod product;
 
 use super::{Value, condition, constant, low};
@@ -925,11 +926,19 @@ struct Script {
     /// Bodies the Horn clauses take for definitions instead of theirs, each equal to the
     /// definition's own in every model.
     horn_bodies: rustc_hash::FxHashMap<usize, String>,
+    /// Each definition and width it is read in the low bits of, with the definition
+    /// written by what those bits depend on where that differs from it.
+    narrowed: rustc_hash::FxHashMap<(String, u32), Option<String>>,
     fresh: usize,
 }
 
 impl Script {
     fn define(&mut self, sort: &'static str, body: String) -> String {
+        let body = if sort == MEMORY {
+            body
+        } else {
+            self.normalized(body)
+        };
         let digest = {
             let mut hasher = rustc_hash::FxHasher::default();
             (sort, &body).hash(&mut hasher);
@@ -1222,7 +1231,9 @@ impl Block {
 
     fn read(&mut self, expr: &Expr) -> Value {
         self.prepare(expr);
-        super::memory_value_resolved(expr, &self.registers, &self.memory, self.big_endian, &[])
+        let value =
+            super::memory_value_resolved(expr, &self.registers, &self.memory, self.big_endian, &[]);
+        self.script.normal_value(value)
     }
 
     fn assume_defined(&mut self, defined: &str) {
