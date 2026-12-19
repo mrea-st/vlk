@@ -43,6 +43,7 @@ pub enum NameSource {
     #[serde(rename = "function-starts")]
     FunctionStarts,
     Objc,
+    Swift,
     Plt,
     Prologue,
     /// A reachable call targets this address directly or through runtime startup.
@@ -64,6 +65,7 @@ impl fmt::Display for NameSource {
             NameSource::Unwind => "unwind",
             NameSource::FunctionStarts => "function-starts",
             NameSource::Objc => "objc",
+            NameSource::Swift => "swift",
             NameSource::Plt => "plt",
             NameSource::Prologue => "prologue",
             NameSource::Call => "call",

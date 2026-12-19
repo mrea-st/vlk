@@ -133,9 +133,10 @@ To run the test suite in the same pinned Linux environment, use `docker compose 
 This runs [make_fixtures.sh](../tests/scripts/make_fixtures.sh), which also calls the scripts for
 the other checked-in groups in [tests/scripts/](../tests/scripts/), each with the clang its
 fixtures were built with. Mach-O executables and libraries that link the macOS SDK's libraries
-cannot be built there and are kept as they are: the Objective-C, AArch64 Rust, Mach-O type library
-and Mach-O C++ library fixtures, built on macOS by `make_objc_fixtures.sh`,
-`make_arm64_lang_fixtures.sh`, `make_type_library_fixtures.sh` and `make_cpp_fixtures.sh`.
+cannot be built there and are kept as they are: the Objective-C, AArch64 Rust, Swift, Mach-O type
+library and Mach-O C++ library fixtures, built on macOS by `make_objc_fixtures.sh`,
+`make_arm64_lang_fixtures.sh`, `make_swift_fixtures.sh`, `make_type_library_fixtures.sh` and
+`make_cpp_fixtures.sh`.
 The fixtures in `tests/fixtures/compilers/` are built by the `compilers` service in
 [compose.yml](../compose.yml).
 Rebuild deliberately and review the changed bytes and the recorded toolchain versions.

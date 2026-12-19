@@ -22,6 +22,7 @@ mod plt;
 mod proofs;
 mod relocate;
 pub mod seh;
+mod swift;
 mod symbols;
 #[cfg(test)]
 mod tests;

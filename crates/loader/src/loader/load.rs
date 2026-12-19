@@ -13,7 +13,7 @@ use super::float_abi;
 use super::{Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, upsert};
 use super::{
     bytes, classes, codeview, container, dyld_cache, input, macho, objc, packed, plt, relocate,
-    seh, universal, unwind,
+    seh, swift, universal, unwind,
 };
 
 pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -1226,6 +1226,7 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
     image.add_arm_exception_index_functions();
     macho::add_functions(file, image);
     objc::read(image);
+    swift::read(image);
     image.exception_handlers = seh::read(image);
     seh::discover(image);
     image.exception_regions = unwind::exception_regions(image);
@@ -1251,7 +1252,11 @@ fn discover(image: &mut Image, file: &ObjFile, scan: Option<&'static dyn Scan>) 
         function.sources.iter().all(|source| {
             matches!(
                 source,
-                NameSource::Entry | NameSource::Unwind | NameSource::Plt | NameSource::Objc
+                NameSource::Entry
+                    | NameSource::Unwind
+                    | NameSource::Plt
+                    | NameSource::Objc
+                    | NameSource::Swift
             ) || (exported && *source == NameSource::Dynamic)
         })
     }) && let Some(scan) = scan

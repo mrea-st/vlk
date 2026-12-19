@@ -63,7 +63,8 @@ imports.
   PDB), the Go function table, unwind tables (which also give exact function sizes), and finally
   the calls and code patterns found while lifting.
 - Language metadata gives better names: Rust and C++ symbol demangling, Go type descriptors,
-  Objective-C class and method lists, and Windows exception (SEH) tables.
+  Objective-C class and method lists, Swift type descriptors (which name each type's metadata
+  accessor), and Windows exception (SEH) tables.
 - Debug information also provides the names and types of parameters, local variables and
   structure fields.
 
