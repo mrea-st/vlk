@@ -11,17 +11,17 @@ int64_t frame_bounds(uint64_t a0) {
     _Alignas(16) uint8_t local_0[0x200]; /* [sp-200] */
 
     uint64_t *v1 = (uint64_t *)(local_0);
-    int64_t v2 = (uintptr_t)(local_0 + 0x200);
+    uint64_t *v2 = (uint64_t *)(local_0 + 0x200);
     do {
         *v1 = a0;
         a0 = a0 * 0x19660d + 0x3c6ef35f;
         ++v1;
-    } while ((uintptr_t)v1 != v2);
+    } while (v1 != v2);
     int64_t result = 0;
     uint64_t *v5 = (uint64_t *)(local_0);
     do {
         result = *v5 ^ result;
         ++v5;
-    } while (v2 != (uintptr_t)v5);
+    } while (v2 != v5);
     return result;
 }

@@ -11,18 +11,18 @@ unsigned long long frame_bounds(unsigned long long seed) {
     _Alignas(16) uint8_t local_0[0x220]; /* [sp-220] */
 
     uint64_t *v1 = (uint64_t *)(local_0 + 0x20);
-    int64_t v2 = (uintptr_t)(local_0 + 0x220);
+    uint64_t *v2 = (uint64_t *)(local_0 + 0x220);
     do {
         *v1 = seed;
         ++v1;
         seed = seed * 0x19660d + 0x3c6ef35f;
-    } while ((uintptr_t)v1 != v2);
+    } while (v1 != v2);
     int64_t result = 0;
     uint64_t *v8 = (uint64_t *)(local_0 + 0x20);
     do {
         int64_t v7 = *v8;
         ++v8;
         result = v7 ^ result;
-    } while ((uintptr_t)v8 != v2);
+    } while (v8 != v2);
     return result;
 }

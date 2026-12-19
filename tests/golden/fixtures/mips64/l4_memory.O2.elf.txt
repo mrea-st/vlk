@@ -25,13 +25,13 @@ int array_sum(int *a, int n) {
     if (n <= 0) {
         return 0;
     }
-    uint64_t v1 = (uintptr_t)(a + n);
+    int *v1 = a + n;
     int32_t v2 = 0;
     do {
         uint32_t v3 = *a;
         ++a;
         v2 = v3 + v2;
-    } while ((uintptr_t)a != v1);
+    } while (a != v1);
     return v2;
 }
 

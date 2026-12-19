@@ -186,7 +186,7 @@ fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
     let exprs = [lhs, rhs];
     let mut sides = [side(lhs), side(rhs)];
     if reading == Reading::Equal
-        && bits == 64
+        && ctx.whole_address(bits as u8)
         && (sides[0].is_pointer() || sides[1].is_pointer())
         && sides
             .iter()

@@ -107,12 +107,12 @@ int32_t short_circuit(uint32_t *a0, int64_t a1) {
 int32_t skip_negatives(uint32_t *a0, int64_t a1) {
     int32_t result = 0;
     if (0 < a1) {
-        uint64_t v3 = (uintptr_t)(a0 + a1);
+        uint32_t *v3 = a0 + a1;
         do {
             int32_t v4 = *a0;
             ++a0;
             result = (uint32_t)result + (v4 & -(0 < v4));
-        } while ((uintptr_t)a0 != v3);
+        } while (a0 != v3);
     }
     return result;
 }

@@ -292,6 +292,10 @@ pub fn variable_types(
         };
         types.insert(index, ty);
     }
+    for (index, ty) in compared_pointers(ir, &ints, &types) {
+        ints.remove(&index);
+        types.insert(index, ty);
+    }
     let pointers: FxHashSet<u16> = types
         .iter()
         .filter(|(_, ty)| ty.is_pointer())
@@ -345,6 +349,121 @@ pub fn variable_types(
         }
     }
     types
+}
+
+/// The integers set only to an address and read only to compare for
+/// equality with pointers of one type, such as the end a loop's pointer
+/// stops at, as pointers of that type.
+fn compared_pointers(
+    ir: &FunctionIr,
+    ints: &FxHashSet<u16>,
+    types: &BTreeMap<u16, CType>,
+) -> Vec<(u16, CType)> {
+    #[derive(Default)]
+    struct Found {
+        reads: usize,
+        compared: usize,
+        ty: Option<Option<CType>>,
+        addresses: bool,
+        other_writes: bool,
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let type_of = |index: u16| {
+        types
+            .get(&index)
+            .or_else(|| {
+                ir.params
+                    .iter()
+                    .find(|param| param.index == index)
+                    .map(|param| &param.ty)
+            })
+            .filter(|ty| ty.is_pointer())
+    };
+    let address = |expr: &Expr| {
+        let register = |expr: &Expr| matches!(expr, Expr::Reg { index, .. } if *index == sp || type_of(*index).is_some());
+        match expr {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => register(lhs) || register(rhs),
+            other => register(other),
+        }
+    };
+    type Compare<'a> = dyn Fn(vlk_ir::ir::Cond, &Expr, &Expr, &mut FxHashMap<u16, Found>) + 'a;
+    let mut found: FxHashMap<u16, Found> = FxHashMap::default();
+    let compare =
+        |cond: vlk_ir::ir::Cond, lhs: &Expr, rhs: &Expr, found: &mut FxHashMap<u16, Found>| {
+            if !matches!(cond, vlk_ir::ir::Cond::Eq | vlk_ir::ir::Cond::Ne) {
+                return;
+            }
+            for (this, other) in [(lhs, rhs), (rhs, lhs)] {
+                if let (Expr::Reg { index, .. }, Expr::Reg { index: with, .. }) = (this, other)
+                    && ints.contains(index)
+                    && let Some(ty) = type_of(*with)
+                {
+                    let entry = found.entry(*index).or_default();
+                    entry.compared += 1;
+                    entry.ty = match entry.ty.take() {
+                        None => Some(Some(ty.clone())),
+                        Some(Some(seen)) if seen == *ty => Some(Some(seen)),
+                        Some(_) => Some(None),
+                    };
+                }
+            }
+        };
+    fn reads(expr: &Expr, found: &mut FxHashMap<u16, Found>, compare: &Compare<'_>) {
+        match expr {
+            Expr::Reg { index, .. } => found.entry(*index).or_default().reads += 1,
+            Expr::Select { cond, lhs, rhs, .. } => {
+                compare(*cond, lhs, rhs, found);
+                for child in vlk_ir::ir::visit::children(expr) {
+                    reads(child, found, compare);
+                }
+            }
+            other => {
+                for child in vlk_ir::ir::visit::children(other) {
+                    reads(child, found, compare);
+                }
+            }
+        }
+    }
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        match stmt {
+            Stmt::Assign { dest, value, .. } => {
+                let entry = found.entry(dest.index).or_default();
+                if address(value) {
+                    entry.addresses = true;
+                } else {
+                    entry.other_writes = true;
+                }
+            }
+            other => {
+                for written in vlk_ir::ir::visit::statement_writes(other) {
+                    found.entry(written).or_default().other_writes = true;
+                }
+            }
+        }
+        if let Stmt::Brif { cond, lhs, rhs, .. } = stmt {
+            compare(*cond, lhs, rhs, &mut found);
+        }
+        for operand in stmt.operands() {
+            reads(operand, &mut found, &compare);
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(index, found)| match found {
+            Found {
+                reads,
+                compared,
+                ty: Some(Some(ty)),
+                addresses: true,
+                other_writes: false,
+            } if ints.contains(&index) && reads == compared => Some((index, ty)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn derived_structure(ir: &FunctionIr, index: u16) -> Option<CType> {
@@ -1083,6 +1202,45 @@ mod tests {
         );
         let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
         assert_eq!(types[&value].to_string(), "float");
+    }
+
+    #[test]
+    fn an_address_only_compared_with_a_pointer_takes_its_type() {
+        // v1 = p + 16; if (p != v1) ...; with v1 read elsewhere too or not.
+        let (p, end) = (7, VARIABLE_BASE);
+        let typed = |also: Vec<Stmt>| {
+            let mut stmts = vec![
+                Stmt::Assign {
+                    dest: vlk_ir::ir::RegRef {
+                        index: end,
+                        width: 64,
+                    },
+                    value: Expr::bin(BinOp::Add, Expr::reg(p, 64), Expr::Const(16)),
+                    at: None,
+                },
+                Stmt::Brif {
+                    cond: vlk_ir::ir::Cond::Ne,
+                    lhs: Expr::reg(p, 64),
+                    rhs: Expr::reg(end, 64),
+                    target: 0,
+                    at: None,
+                },
+            ];
+            stmts.extend(also);
+            let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
+            ir.params = vec![vlk_types::types::Param {
+                index: p,
+                name: "p".into(),
+                ty: CType::pointer_to(CType::I32),
+            }];
+            variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped)[&end].clone()
+        };
+        assert_eq!(typed(Vec::new()), CType::pointer_to(CType::I32));
+        let counted = Stmt::Ret {
+            value: Expr::bin(BinOp::Shr, Expr::reg(end, 64), Expr::Const(2)),
+            at: None,
+        };
+        assert!(!typed(vec![counted]).is_pointer());
     }
 
     #[test]

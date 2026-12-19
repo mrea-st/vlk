@@ -113,12 +113,12 @@ int skip_negatives(int *p, int n) {
         return 0;
     }
     int32_t v2 = 0;
-    uint64_t v3 = (uintptr_t)(p + n);
+    int *v3 = p + n;
     do {
         int32_t v4 = *p;
         v2 = (v4 >= 0 ? (uint32_t)v2 + v4 : v2);
         ++p;
-    } while ((uintptr_t)p != v3);
+    } while (p != v3);
     return v2;
 }
 

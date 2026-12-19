@@ -560,8 +560,8 @@ fn a_pointer_on_a_32_bit_target_reads_as_its_whole_address() {
 }
 
 #[test]
-fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
-    // The host's pointer agrees with the target's address only in its low 32 bits.
+fn a_loop_end_compared_with_a_pointer_on_a_32_bit_target_is_a_pointer() {
+    // Two host pointers into one object are equal when the target's addresses are.
     let path = common::fixtures_dir().join("riscv32/control.O2.elf");
     let mut binary = Binary::open(&path).expect("open RISC-V 32 control flow fixture");
     let addr = binary
@@ -574,7 +574,10 @@ fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
     let code = binary
         .decompile(addr, None, None)
         .expect("decompile skip_negatives");
-    assert!(code.contains("(uint32_t)(uintptr_t)p != v3"), "{code}");
+    assert!(
+        code.contains("int *v3 = ") && code.contains("p != v3"),
+        "{code}"
+    );
 }
 
 #[test]

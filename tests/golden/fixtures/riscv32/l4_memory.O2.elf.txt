@@ -26,12 +26,12 @@ int array_sum(int *a, int n) {
     if (0 >= n) {
         return 0;
     }
-    uint32_t v3 = (uintptr_t)(((uint64_t)n << 2) + (uint8_t *)a);
+    int *v3 = (int *)((((uint64_t)n << 2) & 0xffffffff) + (uint8_t *)a);
     do {
         uint32_t v4 = *a;
         ++a;
         v1 += v4;
-    } while ((uint32_t)(uintptr_t)a != v3);
+    } while (a != v3);
     return v1;
 }
 

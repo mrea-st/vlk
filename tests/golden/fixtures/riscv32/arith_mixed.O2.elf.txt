@@ -43,11 +43,11 @@ int sum_arr(int *p, int n) {
     if (0 >= n) {
         return 0;
     }
-    uint32_t v3 = (uintptr_t)(((uint64_t)n << 2) + (uint8_t *)p);
+    int *v3 = (int *)((((uint64_t)n << 2) & 0xffffffff) + (uint8_t *)p);
     do {
         uint32_t v4 = *p;
         ++p;
         v1 += v4;
-    } while ((uint32_t)(uintptr_t)p != v3);
+    } while (p != v3);
     return v1;
 }

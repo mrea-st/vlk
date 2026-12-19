@@ -54,7 +54,7 @@ int sum_till_neg(int *p, int n) {
         return 0;
     }
     int32_t v1 = 0;
-    uint64_t v2 = (uintptr_t)(p + (n & 0xffffffff));
+    int *v2 = p + (n & 0xffffffff);
     do {
         int32_t v3 = *p;
         if (v3 < 0) {
@@ -62,7 +62,7 @@ int sum_till_neg(int *p, int n) {
         }
         ++p;
         v1 = (uint32_t)v1 + v3;
-    } while ((uintptr_t)p != v2);
+    } while (p != v2);
     return v1;
 }
 
@@ -74,7 +74,7 @@ int sum_until_zero(int *p, int n) {
         return 0;
     }
     int32_t v2 = 0;
-    uint64_t v3 = (uintptr_t)(p + (n & 0xffffffff));
+    int *v3 = p + (n & 0xffffffff);
     do {
         int32_t v4 = *p;
         if (v4 == 0) {
@@ -82,6 +82,6 @@ int sum_until_zero(int *p, int n) {
         }
         ++p;
         v2 = (uint32_t)v2 + (v4 < 0 ? 0 : v4);
-    } while ((uintptr_t)p != v3);
+    } while (p != v3);
     return v2;
 }

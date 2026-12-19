@@ -39,12 +39,12 @@ int pair_sum(struct pair *p) {
 int sum_arr(int *p, int n) {
     int32_t result = 0;
     if (0 < n) {
-        uint64_t v3 = (uintptr_t)(p + n);
+        int *v3 = p + n;
         do {
             uint32_t v4 = *p;
             ++p;
             result += v4;
-        } while ((uintptr_t)p != v3);
+        } while (p != v3);
     }
     return result;
 }

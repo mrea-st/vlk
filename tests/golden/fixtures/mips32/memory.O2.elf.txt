@@ -20,12 +20,12 @@ extern uint32_t g_3027c; /* address: 0x3027c */
 /* vlk pseudo-C: copy_bytes @ 0x20150 */
 void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
     if (n != 0) {
-        uint32_t v1 = (uintptr_t)(dst + n);
+        unsigned char *v1 = dst + n;
         do {
             *dst = *src;
             ++dst;
             ++src;
-        } while ((uint32_t)(uintptr_t)dst != v1);
+        } while (dst != v1);
     }
 }
 

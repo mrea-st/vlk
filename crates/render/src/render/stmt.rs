@@ -135,7 +135,11 @@ pub(super) fn conformed(
         printed
     };
     if let Some(ty) = pointer
-        && let Some(address) = expr::local_offset_integer(value, ctx)
+        && let Some(address) = expr::local_offset_integer(value, ctx).or_else(|| {
+            ctx.frame_bounds
+                .get(&expr::render_expr(value, ctx))
+                .cloned()
+        })
     {
         return format!("({ty})({address})");
     }

@@ -40,12 +40,12 @@ int32_t pair_sum(struct S1 *a0) {
 int32_t sum_arr(uint32_t *a0, int64_t a1) {
     int32_t result = 0;
     if (0 < a1) {
-        uint64_t v3 = (uintptr_t)(a0 + a1);
+        uint32_t *v3 = a0 + a1;
         do {
             uint32_t v4 = *a0;
             ++a0;
             result += v4;
-        } while ((uintptr_t)a0 != v3);
+        } while (a0 != v3);
     }
     return result;
 }

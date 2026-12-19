@@ -93,7 +93,7 @@ int short_circuit(int *p, int n) {
     uint32_t local_1; /* [sp-14] */
 
     result = 0;
-    if ((uint32_t)(uintptr_t)p != 0) {
+    if (p != 0) {
         result = 0;
         if (n < 1) {
             return result & 0x1;
