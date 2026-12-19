@@ -7,9 +7,10 @@
 //! operand of a product by a multiple of `2^s`, which reads its low `64 - s` bits. Two
 //! sides that compute the same low bits, one with such a mask and one without, give the
 //! solver one term rather than two it must show equal. A product of two variables keeps
-//! its operands, which the word-level strategy reads it as a function of; one with a
-//! conditional operand that has a constant value is written as the conditional of the
-//! two products.
+//! its operands, which the word-level strategy reads it as a function of.
+//!
+//! A remainder computed from its quotient, and one guarded against a divisor of zero, are
+//! written as the remainder, by its definition for every divisor.
 
 use super::{BITS, Script};
 use crate::smt::Value;
@@ -141,7 +142,7 @@ impl Script {
 
     /// `body` with each operand of a `low(.., k)` in it written by its low `k` bits alone.
     pub(super) fn normalized(&mut self, body: String) -> String {
-        if !body.contains("zero_extend") && !body.contains("bvmul") {
+        if !body.contains("zero_extend") && !body.contains("bvmul") && !body.contains("rem ") {
             return body;
         }
         let term = parse(&body);
@@ -166,28 +167,11 @@ impl Script {
         let Term::List(items) = &mut term else {
             unreachable!("built as a list")
         };
-        // A product with a conditional operand that has a constant value is the
-        // conditional of the two products, so that the solver multiplies by the constant
-        // alone, and the other product is the one a side computes without the condition.
-        if let [op, _, _] = items.as_slice()
-            && atom(op) == Some("bvmul")
+        if let Some(remainder) = self
+            .remainder(items)
+            .or_else(|| self.guarded_remainder(items))
         {
-            for at in [1, 2] {
-                let Some([test, then, otherwise]) = self.conditional(&items[at]) else {
-                    continue;
-                };
-                if constant(&then).is_none() && constant(&otherwise).is_none() {
-                    continue;
-                }
-                let product = |value: Term| {
-                    let mut product = items.clone();
-                    product[at] = value;
-                    Term::List(product)
-                };
-                let then = self.normal(&product(then));
-                let otherwise = self.normal(&product(otherwise));
-                return Term::List(vec![Term::Atom("ite".to_owned()), test, then, otherwise]);
-            }
+            return self.normal(&remainder);
         }
         // A product by a multiple of 2^s reads its other operand in the low 64 - s bits.
         if let [op, first, second] = items.as_mut_slice()
@@ -204,30 +188,112 @@ impl Script {
         term
     }
 
-    /// The test and values of `term` if it is a conditional, written out or defined.
-    fn conditional(&self, term: &Term) -> Option<[Term; 3]> {
-        let parsed;
-        let term = match atom(term) {
-            Some(name) => {
-                let &index = self.named.get(name)?;
-                let (_, sort, body) = &self.definitions[index];
-                if *sort != BITS || !body.starts_with("(ite ") {
-                    return None;
-                }
-                parsed = parse(body);
-                &parsed
-            }
-            None => term,
-        };
-        let Term::List(items) = term else {
+    /// `term`, or the body it names if it names a value.
+    fn expanded(&self, term: &Term) -> Term {
+        atom(term)
+            .and_then(|name| self.named.get(name))
+            .map(|&index| &self.definitions[index])
+            .filter(|(_, sort, _)| *sort == BITS)
+            .map_or_else(|| term.clone(), |(_, _, body)| parse(body))
+    }
+
+    fn same(&self, a: &Term, b: &Term) -> bool {
+        a == b || self.expanded(a) == self.expanded(b)
+    }
+
+    /// The operand `x` of the test `(= x 0)`.
+    fn zero_test(&self, test: &Term) -> Option<Term> {
+        let Term::List(items) = test else {
             return None;
         };
         match items.as_slice() {
-            [ite, test, then, otherwise] if atom(ite) == Some("ite") => {
-                Some([test.clone(), then.clone(), otherwise.clone()])
+            [eq, a, b] if atom(eq) == Some("=") && constant(b) == Some(0) => Some(a.clone()),
+            [eq, a, b] if atom(eq) == Some("=") && constant(a) == Some(0) => Some(b.clone()),
+            _ => None,
+        }
+    }
+
+    /// The operator and operands of `term`, written out or named, of two operands.
+    fn binary(&self, term: &Term) -> Option<(String, Term, Term)> {
+        let Term::List(items) = self.expanded(term) else {
+            return None;
+        };
+        let [op, a, b] = items.as_slice() else {
+            return None;
+        };
+        Some((atom(op)?.to_owned(), a.clone(), b.clone()))
+    }
+
+    /// `items` written as the remainder they are, or a product by `b` with what it
+    /// multiplies where `b` is zero left out, by the remainders' definitions, which
+    /// SMT-LIB gives for every divisor: `a` less `b` times the quotient, and `a` for a
+    /// divisor of zero. A target that divides with a quotient of zero for a divisor of
+    /// zero and takes the remainder by multiplying back and subtracting, and a pass that
+    /// writes that as the remainder, give the solver one term.
+    fn remainder(&self, items: &[Term]) -> Option<Term> {
+        let [op, first, second] = items else {
+            return None;
+        };
+        let list = |op: &str, a: &Term, b: &Term| {
+            Term::List(vec![Term::Atom(op.to_owned()), a.clone(), b.clone()])
+        };
+        match atom(op)? {
+            "bvmul" => {
+                for (conditional, factor) in [(first, second), (second, first)] {
+                    let Term::List(ite) = self.expanded(conditional) else {
+                        continue;
+                    };
+                    if let [name, test, _, value] = ite.as_slice()
+                        && atom(name) == Some("ite")
+                        && self
+                            .zero_test(test)
+                            .is_some_and(|tested| self.same(&tested, factor))
+                    {
+                        return Some(if conditional == first {
+                            list("bvmul", value, factor)
+                        } else {
+                            list("bvmul", factor, value)
+                        });
+                    }
+                }
+                None
+            }
+            "bvsub" => {
+                let (times, x, y) = self.binary(second)?;
+                if times != "bvmul" {
+                    return None;
+                }
+                [(x.clone(), y.clone()), (y, x)]
+                    .into_iter()
+                    .find_map(|(quotient, divisor)| {
+                        let (division, dividend, by) = self.binary(&quotient)?;
+                        let remainder = match division.as_str() {
+                            "bvudiv" => "bvurem",
+                            "bvsdiv" => "bvsrem",
+                            _ => return None,
+                        };
+                        (self.same(&dividend, first) && self.same(&by, &divisor))
+                            .then(|| list(remainder, first, &divisor))
+                    })
             }
             _ => None,
         }
+    }
+
+    /// `(ite (= b 0) a (rem a b))` as the remainder it is.
+    fn guarded_remainder(&self, items: &[Term]) -> Option<Term> {
+        let [ite, test, then, otherwise] = items else {
+            return None;
+        };
+        if atom(ite)? != "ite" {
+            return None;
+        }
+        let tested = self.zero_test(test)?;
+        let (remainder, dividend, divisor) = self.binary(otherwise)?;
+        (matches!(remainder.as_str(), "bvurem" | "bvsrem")
+            && self.same(&dividend, then)
+            && self.same(&divisor, &tested))
+        .then(|| otherwise.clone())
     }
 
     /// `term` written by what its low `bits` bits depend on, equal to it in those bits.

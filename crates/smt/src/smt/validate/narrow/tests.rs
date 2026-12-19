@@ -89,24 +89,31 @@ fn each_rule_keeps_the_low_bits_at_every_width() {
             }
         }
     }
-    // Under any test c; at a byte, as the rule holds at every width alike, and the
-    // solver shows little about products of two 64-bit variables.
-    let declarations = "(declare-const a (_ BitVec 8))\n(declare-const b (_ BitVec 8))\n\
-                        (declare-const c Bool)\n";
-    for value in ["#x00", "#x05", "#xff"] {
-        for (product, distributed) in [
-            (
-                format!("(bvmul (ite c {value} a) b)"),
-                format!("(ite c (bvmul {value} b) (bvmul a b))"),
-            ),
-            (
-                format!("(bvmul b (ite c a {value}))"),
-                format!("(ite c (bvmul b a) (bvmul b {value}))"),
-            ),
-        ] {
-            queries.push(format!(
-                "{declarations}(assert (not (= {product} {distributed})))\n"
-            ));
+    // The remainder rules at every width up to a byte, for every operand, a divisor of
+    // zero included: they follow from the remainder's definition alone, alike at every
+    // width.
+    for bits in 1..=8 {
+        let declarations = format!(
+            "(declare-const a (_ BitVec {bits}))\n(declare-const b (_ BitVec {bits}))\n\
+             (declare-const x (_ BitVec {bits}))\n"
+        );
+        let zero = format!("(= b (_ bv0 {bits}))");
+        let mut equal = |a: String, b: String| {
+            queries.push(format!("{declarations}(assert (not (= {a} {b})))\n"));
+        };
+        equal(
+            format!("(bvmul (ite {zero} x a) b)"),
+            "(bvmul a b)".to_owned(),
+        );
+        for (division, remainder) in [("bvudiv", "bvurem"), ("bvsdiv", "bvsrem")] {
+            equal(
+                format!("(bvsub a (bvmul ({division} a b) b))"),
+                format!("({remainder} a b)"),
+            );
+            equal(
+                format!("(ite {zero} a ({remainder} a b))"),
+                format!("({remainder} a b)"),
+            );
         }
     }
     for (answer, query) in answers(&queries).iter().zip(&queries) {

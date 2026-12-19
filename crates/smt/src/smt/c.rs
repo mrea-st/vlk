@@ -489,15 +489,11 @@ fn binary(
         ("^", _) => "bvxor",
         ("/", true) => "bvsdiv",
         ("/", false) => "bvudiv",
-        ("%", true) => "bvsdiv",
-        ("%", false) => "bvudiv",
+        ("%", true) => "bvsrem",
+        ("%", false) => "bvurem",
         (opcode, _) => return Err(format!("unsupported binary C operator: {opcode}")),
     };
-    let result = if opcode == "%" {
-        super::remainder(operator, &a, &b)
-    } else {
-        format!("({operator} {a} {b})")
-    };
+    let result = format!("({operator} {a} {b})");
     if matches!(opcode, "/" | "%") {
         defined = format!("(and {defined} (not (= {b} {})))", bv(0, bits));
         if signed {

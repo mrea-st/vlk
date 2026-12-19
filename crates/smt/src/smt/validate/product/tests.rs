@@ -7162,34 +7162,3 @@ fn a_remainder_and_the_subtraction_that_computes_it_are_one_value() {
         );
     }
 }
-
-#[test]
-fn a_remainder_is_the_dividend_less_the_divisor_times_the_quotient() {
-    if !crate::smt::z3_available("remainders") {
-        return;
-    }
-    // At every width up to a byte, for every operand, a divisor of zero included.
-    for bits in 1..=8 {
-        let query = format!(
-            "(declare-const a (_ BitVec {bits}))\n(declare-const b (_ BitVec {bits}))\n\
-             (assert (or (distinct (bvurem a b) {}) (distinct (bvsrem a b) {})))\n\
-             (check-sat)\n",
-            crate::smt::remainder("bvudiv", "a", "b"),
-            crate::smt::remainder("bvsdiv", "a", "b"),
-        );
-        let mut z3 = std::process::Command::new("z3")
-            .args(["-in", "-smt2"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("z3");
-        std::io::Write::write_all(&mut z3.stdin.take().expect("stdin"), query.as_bytes())
-            .expect("write the query");
-        let printed = z3.wait_with_output().expect("z3 output").stdout;
-        assert_eq!(
-            String::from_utf8_lossy(&printed).trim(),
-            "unsat",
-            "{bits} bits"
-        );
-    }
-}
