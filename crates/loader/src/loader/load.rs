@@ -12,8 +12,8 @@ use super::discover::{self, Scan, estimate_sizes};
 use super::float_abi;
 use super::{Architecture, ArmMode, Function, Image, NameSource, RawOptions, Section, upsert};
 use super::{
-    bytes, classes, codeview, container, dyld_cache, input, macho, objc, packed, plt, relocate,
-    seh, swift, universal, unwind,
+    bytes, classes, codeview, container, dyld_cache, img4, input, macho, objc, packed, plt,
+    relocate, seh, swift, universal, unwind,
 };
 
 pub(crate) fn limited_exports<T>(exports: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
@@ -393,12 +393,18 @@ fn read_input(path: &Path, member: Option<&str>) -> Result<InputFile> {
         Err(error) => return Err(error),
     };
     let input_digest = input.digest();
+    let (input, image4) = match img4::payload(&input)? {
+        Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
+        None => (input, None),
+    };
     if macho::fileset::is_fileset(&input) {
-        return read_fileset(&input, input_digest, member);
+        let mut file = read_fileset(&input, input_digest, member)?;
+        file.container = file.container.or(image4);
+        return Ok(file);
     }
     let (input, container) = match container::select(&input, member)? {
         Some((bytes, container)) => (bytes::Bytes::Owned(bytes), Some(container)),
-        None => (input, None),
+        None => (input, image4),
     };
     let (input, packing, recovered) = if let Some(mut report) = packed::detect(&input) {
         let recovered = match packed::unpack(&input, &mut report) {

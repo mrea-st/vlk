@@ -10,6 +10,7 @@ mod float_abi;
 pub mod go;
 mod image;
 pub mod image_reads;
+mod img4;
 mod input;
 pub mod language;
 pub mod library;
