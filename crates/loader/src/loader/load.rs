@@ -654,7 +654,10 @@ fn branch_relocations(
                     }
                 }
             } else {
-                physical(relocate::symbol_address(&symbol, bases), isa == Isa::Arm32)
+                physical(
+                    relocate::symbol_address(file, &symbol, bases),
+                    isa == Isa::Arm32,
+                )
             };
             relocations.insert(address, target);
         }
@@ -780,7 +783,7 @@ fn branch_or_table(
 /// and RISC-V branch types, and a RISC-V call of a symbol the object does not
 /// define.
 fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) -> bool {
-    let object::RelocationFlags::Elf { r_type } = relocation.flags() else {
+    let Some(r_type) = relocate::elf_type(file.architecture(), relocation, || None) else {
         return false;
     };
     match isa {
@@ -861,7 +864,7 @@ fn data_symbols(
             && !sym.is_undefined()
             && let Some(name) = symbol_name(&sym)
         {
-            let address = relocate::symbol_address(&sym, bases);
+            let address = relocate::symbol_address(file, &sym, bases);
             data_symbols.entry(address).or_insert(name);
             if sym.size() != 0 {
                 sizes.entry(address).or_insert(sym.size());
@@ -888,7 +891,7 @@ fn arm_modes(
         arm_modes.insert(0, ArmMode::Thumb);
     }
     for sym in file.symbols().chain(file.dynamic_symbols()) {
-        let address = relocate::symbol_address(&sym, bases);
+        let address = relocate::symbol_address(file, &sym, bases);
         if sym.kind() == object::SymbolKind::Text && !sym.is_undefined() {
             let thumb = only_thumb
                 || address & 1 != 0
@@ -901,7 +904,7 @@ fn arm_modes(
         }
     }
     for sym in file.symbols() {
-        let address = relocate::symbol_address(&sym, bases);
+        let address = relocate::symbol_address(file, &sym, bases);
         let mode = match sym.name().unwrap_or("").split('.').next().unwrap_or("") {
             "$a" => Some(ArmMode::Arm),
             "$t" => Some(ArmMode::Thumb),
@@ -945,7 +948,7 @@ fn symbol_functions(
         }
         add(
             &mut functions,
-            physical(relocate::symbol_address(&sym, bases), arm),
+            physical(relocate::symbol_address(file, &sym, bases), arm),
             symbol_name(&sym),
             (sym.size() > 0).then_some(sym.size()),
             NameSource::Symtab,

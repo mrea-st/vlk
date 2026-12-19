@@ -652,8 +652,17 @@ fn type_size(
     }
 }
 
-fn section(image: &Image, id: SectionId) -> &[u8] {
-    image.section_data(id.name()).unwrap_or(&[])
+/// The bytes of the debug section `id`. Mach-O names it `__` and the rest of
+/// its name, cut to the 16 bytes a section header holds.
+pub(crate) fn section(image: &Image, id: SectionId) -> &[u8] {
+    let name = id.name();
+    let data = if image.format == vlk_base::target::Format::MachO {
+        let name = format!("__{}", name.trim_start_matches('.'));
+        image.section_data(&name[..name.len().min(16)])
+    } else {
+        image.section_data(name)
+    };
+    data.unwrap_or(&[])
 }
 
 fn attribute_string(

@@ -62,7 +62,8 @@ pub(in crate::loader) fn reaches_through(
     architecture: object::Architecture,
     relocation: &object::Relocation,
 ) -> bool {
-    matches!(relocation.flags(), RelocationFlags::Elf { r_type } if usage(architecture, r_type).is_some())
+    super::elf_type(architecture, relocation, || None)
+        .is_some_and(|r_type| usage(architecture, r_type).is_some())
 }
 
 /// The entry a RISC-V instruction holding the high part of its distance
@@ -110,7 +111,7 @@ pub(in crate::loader) fn build(
             continue;
         }
         for (_, relocation) in section.relocations() {
-            let RelocationFlags::Elf { r_type } = relocation.flags() else {
+            let Some(r_type) = super::elf_type(file.architecture(), &relocation, || None) else {
                 continue;
             };
             let Some(use_) = usage(file.architecture(), r_type) else {
@@ -144,7 +145,7 @@ pub(in crate::loader) fn build(
         };
         let entry = address + got.bytes.len() as u64;
         let place = if !symbol.is_undefined() {
-            symbol_address(&symbol, bases)
+            symbol_address(file, &symbol, bases)
         } else if let Some(place) = externals.places.get(&index) {
             *place
         } else {
@@ -188,7 +189,7 @@ fn place(
     if symbol.is_undefined() {
         externals.places.get(&index).copied()
     } else {
-        Some(symbol_address(&symbol, bases))
+        Some(symbol_address(file, &symbol, bases))
     }
 }
 
@@ -209,7 +210,7 @@ pub(in crate::loader) fn patch(
     at: &Place,
     relocation: &object::Relocation,
 ) -> bool {
-    let RelocationFlags::Elf { r_type } = relocation.flags() else {
+    let Some(r_type) = super::elf_type(file.architecture(), relocation, || None) else {
         return false;
     };
     let Some(use_) = usage(file.architecture(), r_type) else {
@@ -221,14 +222,14 @@ pub(in crate::loader) fn patch(
     };
     let entry = symbol.and_then(|index| got.slots.get(&index).copied());
     let big = !file.is_little_endian();
-    // The REL formats of i386 and ARM keep the addend in the field.
-    let addend = if relocation.has_implicit_addend() {
+    let in_field = if super::field_holds_addend(file.architecture(), relocation) {
         read_u32(bytes, at.place)
             .map(|field| if big { field.swap_bytes() } else { field })
             .map_or(0, |field| i64::from(field as i32))
     } else {
-        relocation.addend()
+        0
     };
+    let addend = relocation.addend().wrapping_add(in_field);
     let field = match use_ {
         Use::EntryFromPlace => {
             entry.map(|entry| entry.wrapping_add_signed(addend).wrapping_sub(at.pc))

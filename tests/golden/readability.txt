@@ -1,6 +1,8 @@
 # fixture: function lines, prelude lines, declared variables, casts, register names, unsigned comments, traps, gotos, indirect calls, unknown values, deepest nesting summed over functions
 alt.o: 15 lines, 3 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 apple_narrow_arguments_arm64.o: 17 lines, 5 prelude lines, 1 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+apple_object_references_arm64.o: 21 lines, 10 prelude lines, 1 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+apple_object_references_x86_64.o: 20 lines, 10 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/aggregate_abi.arm.O0.elf: 330 lines, 3 prelude lines, 149 variables, 131 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/aggregate_abi.arm.O2.elf: 297 lines, 3 prelude lines, 183 variables, 123 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/aggregate_abi.thumb.O0.elf: 361 lines, 3 prelude lines, 167 variables, 147 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting

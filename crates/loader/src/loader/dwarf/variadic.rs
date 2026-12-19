@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use gimli::{Dwarf, EndianSlice, RunTimeEndian, SectionId};
+use gimli::{Dwarf, EndianSlice, RunTimeEndian};
 
 use crate::loader::Image;
 
@@ -15,12 +15,8 @@ pub fn functions(image: &Image) -> FxHashMap<u64, usize> {
         return found;
     }
     let dwarf = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
-        let name = match id {
-            SectionId::DebugStrOffsets => "__debug_str_offs".to_owned(),
-            _ => format!("__{}", id.name().trim_start_matches('.')),
-        };
         Ok(EndianSlice::new(
-            image.section_data(&name).unwrap_or(&[]),
+            super::section(image, id),
             super::order(image),
         ))
     });

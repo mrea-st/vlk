@@ -6,17 +6,105 @@ use object::{
     RelocationFlags, RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex,
 };
 
+/// The ELF type of `relocation`, or for a Mach-O `AArch64` relocation of an
+/// instruction the ELF type that does the same to it, so that one model
+/// applies both.
+pub(super) fn elf_type(
+    architecture: object::Architecture,
+    relocation: &object::Relocation,
+    instruction: impl FnOnce() -> Option<u32>,
+) -> Option<object::elf::RelocationType> {
+    match relocation.flags() {
+        RelocationFlags::Elf { r_type } => Some(r_type),
+        RelocationFlags::MachO { r_type, .. } => match architecture {
+            object::Architecture::Aarch64 => macho_aarch64_type(r_type, instruction),
+            object::Architecture::X86_64 => match r_type {
+                object::macho::X86_64_RELOC_GOT_LOAD => Some(object::elf::R_X86_64_REX_GOTPCRELX),
+                object::macho::X86_64_RELOC_GOT => Some(object::elf::R_X86_64_GOTPCREL),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the field `relocation` patches holds an addend to the one the
+/// relocation gives: it does in the REL formats and in Mach-O, but for a
+/// Mach-O `AArch64` instruction, whose addend is a relocation of its own.
+pub(super) fn field_holds_addend(
+    architecture: object::Architecture,
+    relocation: &object::Relocation,
+) -> bool {
+    use object::macho;
+    let instruction = architecture == object::Architecture::Aarch64
+        && matches!(
+            relocation.flags(),
+            RelocationFlags::MachO { r_type, .. } if !matches!(
+                r_type,
+                macho::ARM64_RELOC_UNSIGNED | macho::ARM64_RELOC_POINTER_TO_GOT
+            )
+        );
+    relocation.has_implicit_addend() && !instruction
+}
+
+/// The ELF type that does what the Mach-O `AArch64` relocation `r_type` does
+/// to an instruction. A page offset leaves its scale to the instruction it is
+/// in, whose word `instruction` gives: the size of the access of a load or
+/// store, none for an add.
+fn macho_aarch64_type(
+    r_type: object::macho::RelocationType,
+    instruction: impl FnOnce() -> Option<u32>,
+) -> Option<object::elf::RelocationType> {
+    use object::{elf, macho};
+    Some(match r_type {
+        macho::ARM64_RELOC_BRANCH26 => elf::R_AARCH64_CALL26,
+        macho::ARM64_RELOC_PAGE21 => elf::R_AARCH64_ADR_PREL_PG_HI21,
+        macho::ARM64_RELOC_GOT_LOAD_PAGE21 => elf::R_AARCH64_ADR_GOT_PAGE,
+        macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12 => elf::R_AARCH64_LD64_GOT_LO12_NC,
+        macho::ARM64_RELOC_PAGEOFF12 => {
+            let word = instruction()?;
+            // Add (immediate), and load or store with an unsigned offset,
+            // whose size is in bits 31:30, a vector's 128 bits also in bit 23.
+            if word & 0x1f00_0000 == 0x1100_0000 {
+                elf::R_AARCH64_ADD_ABS_LO12_NC
+            } else if word & 0x3b00_0000 == 0x3900_0000 {
+                match (word >> 30, word & (1 << 26) != 0 && word & (1 << 23) != 0) {
+                    (_, true) => elf::R_AARCH64_LDST128_ABS_LO12_NC,
+                    (0, _) => elf::R_AARCH64_LDST8_ABS_LO12_NC,
+                    (1, _) => elf::R_AARCH64_LDST16_ABS_LO12_NC,
+                    (2, _) => elf::R_AARCH64_LDST32_ABS_LO12_NC,
+                    _ => elf::R_AARCH64_LDST64_ABS_LO12_NC,
+                }
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// Base addresses for the sections of an ELF or COFF relocatable object,
 /// whose sections all start at zero: the allocated sections follow one another
-/// in file order, each at its alignment. Other files keep their addresses.
+/// in file order, each at its alignment. A Mach-O object's sections keep the
+/// addresses it gives them, as other files' do.
 pub(super) fn layout(file: &ObjFile) -> FxHashMap<SectionIndex, u64> {
     let mut bases = FxHashMap::default();
-    let relocatable = file.kind() == object::ObjectKind::Relocatable
-        && matches!(
-            file.format(),
-            object::BinaryFormat::Elf | object::BinaryFormat::Coff
-        );
-    if !relocatable {
+    if file.kind() != object::ObjectKind::Relocatable {
+        return bases;
+    }
+    if file.format() == object::BinaryFormat::MachO {
+        for section in file.sections() {
+            if allocated(&section) {
+                bases.insert(section.index(), section.address());
+            }
+        }
+        return bases;
+    }
+    if !matches!(
+        file.format(),
+        object::BinaryFormat::Elf | object::BinaryFormat::Coff
+    ) {
         return bases;
     }
     // MIPS and PowerPC code reaches what it names through a table of
@@ -70,16 +158,23 @@ pub(super) fn allocated<'data>(section: &impl ObjectSection<'data>) -> bool {
     )
 }
 
+/// Where `symbol` is once its section is at its base: as far into the
+/// section as it is in the file.
 pub(super) fn symbol_address<'data>(
+    file: &ObjFile,
     symbol: &impl ObjectSymbol<'data>,
     bases: &FxHashMap<SectionIndex, u64>,
 ) -> u64 {
-    let base = symbol
-        .section_index()
-        .and_then(|index| bases.get(&index))
-        .copied()
-        .unwrap_or(0);
-    base.wrapping_add(symbol.address())
+    let Some(index) = symbol.section_index() else {
+        return symbol.address();
+    };
+    let Some(base) = bases.get(&index) else {
+        return symbol.address();
+    };
+    let start = file
+        .section_by_index(index)
+        .map_or(0, |section| section.address());
+    base.wrapping_add(symbol.address().wrapping_sub(start))
 }
 
 /// The symbols an object refers to and leaves to another module, other than
@@ -210,7 +305,7 @@ fn riscv_high_parts(
                 };
                 *place
             } else {
-                symbol_address(&symbol, bases)
+                symbol_address(file, &symbol, bases)
             };
             let value = address.wrapping_add_signed(relocation.addend());
             high_parts.insert(base.wrapping_add(offset), value);
@@ -278,7 +373,7 @@ pub(super) fn apply(
             }
             let target = match relocation.target() {
                 RelocationTarget::Symbol(index) => match file.symbol_by_index(index) {
-                    Ok(symbol) if !symbol.is_undefined() => symbol_address(&symbol, bases)
+                    Ok(symbol) if !symbol.is_undefined() => symbol_address(file, &symbol, bases)
                         .wrapping_add(local_entry(&symbol, &relocation)),
                     Ok(symbol)
                         if symbol.name() == Ok(".TOC.")
@@ -291,12 +386,27 @@ pub(super) fn apply(
                         _ => continue,
                     },
                 },
+                // A Mach-O place holds the address in the section as the
+                // object places it, which the layout keeps.
+                RelocationTarget::Section(_) if file.format() == object::BinaryFormat::MachO => {
+                    continue;
+                }
                 RelocationTarget::Section(index) => match bases.get(&index) {
                     Some(base) => *base,
                     None if debug(index) => 0,
                     None => continue,
                 },
                 _ => continue,
+            };
+            // A Mach-O pair takes the address of one symbol from another's.
+            let target = match relocation.subtractor() {
+                None => target,
+                Some(index) => match file.symbol_by_index(index) {
+                    Ok(symbol) if !symbol.is_undefined() => {
+                        target.wrapping_sub(symbol_address(file, &symbol, bases))
+                    }
+                    _ => continue,
+                },
             };
             let Some(place) = usize::try_from(file_offset.saturating_add(offset)).ok() else {
                 continue;
@@ -355,7 +465,14 @@ pub(super) fn apply(
                 }
             };
             turn(bytes.to_mut());
-            patch(bytes.to_mut(), place, pc, target, &relocation);
+            patch(
+                file.architecture(),
+                bytes.to_mut(),
+                place,
+                pc,
+                target,
+                &relocation,
+            );
             turn(bytes.to_mut());
         }
     }
@@ -487,7 +604,7 @@ pub(super) fn apply_mips(
             };
             let pc = base.wrapping_add(offset);
             let displaced = symbol.name() == Ok("_gp_disp");
-            let defined = (!symbol.is_undefined()).then(|| symbol_address(&symbol, bases));
+            let defined = (!symbol.is_undefined()).then(|| symbol_address(file, &symbol, bases));
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
@@ -740,8 +857,16 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
     }
 }
 
-fn patch(bytes: &mut [u8], place: usize, pc: u64, symbol: u64, relocation: &object::Relocation) {
-    let implicit = if relocation.has_implicit_addend() {
+fn patch(
+    architecture: object::Architecture,
+    bytes: &mut [u8],
+    place: usize,
+    pc: u64,
+    symbol: u64,
+    relocation: &object::Relocation,
+) {
+    let r_type = elf_type(architecture, relocation, || read_u32(bytes, place));
+    let implicit = if field_holds_addend(architecture, relocation) {
         match relocation.size() {
             32 => read_u32(bytes, place).map(|value| i64::from(value as i32)),
             64 => read_u64(bytes, place).map(|value| value as i64),
@@ -753,7 +878,7 @@ fn patch(bytes: &mut [u8], place: usize, pc: u64, symbol: u64, relocation: &obje
     };
     let value = symbol.wrapping_add_signed(relocation.addend().wrapping_add(implicit));
     let relative = value.wrapping_sub(pc);
-    if let RelocationFlags::Elf { r_type } = relocation.flags()
+    if let Some(r_type) = r_type
         && let Some(()) = patch_aarch64(bytes, place, pc, value, r_type)
     {
         return;
@@ -769,7 +894,9 @@ fn patch(bytes: &mut [u8], place: usize, pc: u64, symbol: u64, relocation: &obje
         ) => write_u32(bytes, place, value as u32),
         (
             RelocationKind::Relative | RelocationKind::PltRelative,
-            object::RelocationEncoding::Generic | object::RelocationEncoding::X86Branch,
+            object::RelocationEncoding::Generic
+            | object::RelocationEncoding::X86Branch
+            | object::RelocationEncoding::X86RipRelative,
             32,
         ) => write_u32(bytes, place, relative as u32),
         (RelocationKind::Relative, object::RelocationEncoding::Generic, 64) => {

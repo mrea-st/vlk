@@ -636,3 +636,39 @@ fn constant_sections_leave_out_data_the_loader_writes() {
     );
     assert!(names("alt.o").is_empty());
 }
+
+/// A Mach-O object leaves calls, string addresses, table loads and imported
+/// data to relocations, and names its debug sections after its own scheme.
+#[test]
+fn macho_objects_apply_their_relocations_and_read_their_debug_types() {
+    for fixture in [
+        "apple_object_references_arm64.o",
+        "apple_object_references_x86_64.o",
+    ] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let mut code = |name: &str| {
+            let function = binary.find(name).unwrap();
+            binary.decompile(function.addr, None, None).unwrap()
+        };
+        let counter = code("counter_plus");
+        assert!(
+            ["shared_counter + delta", "delta + shared_counter"]
+                .iter()
+                .any(|sum| counter.contains(sum)),
+            "{fixture}: {counter}"
+        );
+        let greet = code("greet");
+        assert!(
+            greet.contains("printf(\"hello %s\\n\", who);"),
+            "{fixture}: {greet}"
+        );
+        assert!(greet.contains("return strlen(who);"), "{fixture}: {greet}");
+        let name_of = code("name_of");
+        assert!(name_of.contains("names"), "{fixture}: {name_of}");
+        let narrow = code("narrow_sum");
+        assert!(
+            narrow.contains("int narrow_sum(signed char a, unsigned short b)"),
+            "{fixture}: {narrow}"
+        );
+    }
+}

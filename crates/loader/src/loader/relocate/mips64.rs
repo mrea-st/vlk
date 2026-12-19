@@ -72,7 +72,7 @@ pub(super) fn apply(
                 continue;
             };
             let pc = base.wrapping_add(offset);
-            let defined = (!symbol.is_undefined()).then(|| symbol_address(&symbol, bases));
+            let defined = (!symbol.is_undefined()).then(|| symbol_address(file, &symbol, bases));
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());

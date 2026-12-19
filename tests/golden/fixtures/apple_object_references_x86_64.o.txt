@@ -1,0 +1,57 @@
+# apple_object_references_x86_64.o: macho x86_64 no entry, 6 functions, 2 lift failures, 0 unsupported, 0 gotos
+0x0 17 _counter_plus symtab,dynamic,unwind
+0x20 40 _greet symtab,dynamic,dwarf,unwind
+0x50 39 _name_of symtab,dynamic,dwarf,unwind
+0x80 9 _narrow_sum symtab,dynamic,dwarf,unwind
+0x1000 16 _strlen plt
+0x1010 16 _printf plt
+/* vlk prelude */
+/* vlk prelude for the macOS headers */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+extern uint32_t _names_rel[]; /* address: 0x94 */
+extern uint32_t shared_counter; /* address: 0x2000 */
+/* end vlk prelude */
+
+== 0x0 _counter_plus
+-- decompile
+/* vlk pseudo-C: _counter_plus @ 0x0 */
+int counter_plus(int delta) {
+    return delta + shared_counter;
+}
+
+== 0x20 _greet
+-- decompile
+/* vlk pseudo-C: _greet @ 0x20 */
+/* ref: 0x89 "hello %s\n" */
+unsigned long greet(char *who) {
+    printf("hello %s\n", who);
+    return strlen(who);
+}
+-- references
+0x89 "hello %s\n"
+
+== 0x50 _name_of
+-- decompile
+/* vlk pseudo-C: _name_of @ 0x50 */
+char *name_of(unsigned char index) {
+    return (char *)((int64_t)(int32_t)_names_rel[index - (uint32_t)(index * 171 >> 9) * 3 & 0xff] + 148);
+}
+
+== 0x80 _narrow_sum
+-- decompile
+/* vlk pseudo-C: _narrow_sum @ 0x80 */
+int narrow_sum(signed char a, unsigned short b) {
+    return a + b;
+}
+
+== 0x1000 _strlen
+-- decompile
+error: function at 0x1000: the function's bytes are outside the file
+
+== 0x1010 _printf
+-- decompile
+error: function at 0x1010: the function's bytes are outside the file

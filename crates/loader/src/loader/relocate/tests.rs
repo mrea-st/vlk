@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use super::patch_aarch64;
+use super::{macho_aarch64_type, patch_aarch64};
 use object::elf;
 use vlk_analysis::lift::riscv64::decode::Xlen;
 
@@ -325,4 +325,42 @@ fn powerpc_address_halves_fill_the_field_they_name() {
     super::patch_powerpc(&mut bytes, 2, 2, 0x1234_9678, elf::R_PPC_ADDR16_HA);
     super::patch_powerpc(&mut bytes, 6, 6, 0x1234_9678, elf::R_PPC_ADDR16_LO);
     assert_eq!(bytes, [0x3c, 0x80, 0x12, 0x35, 0x80, 0xc4, 0x96, 0x78]);
+}
+
+#[test]
+fn mach_o_instruction_relocations_take_the_elf_types_that_do_the_same() {
+    use object::macho;
+    let typed = |r_type, word: u32| macho_aarch64_type(r_type, || Some(word));
+    assert_eq!(
+        typed(macho::ARM64_RELOC_BRANCH26, 0x9400_0000),
+        Some(elf::R_AARCH64_CALL26)
+    );
+    assert_eq!(
+        typed(macho::ARM64_RELOC_PAGE21, 0x9000_0008),
+        Some(elf::R_AARCH64_ADR_PREL_PG_HI21)
+    );
+    assert_eq!(
+        typed(macho::ARM64_RELOC_GOT_LOAD_PAGEOFF12, 0xf940_0108),
+        Some(elf::R_AARCH64_LD64_GOT_LO12_NC)
+    );
+    // add x8, x8, #0; ldrb w0, [x8]; ldrh w0, [x8]; ldr w0, [x8];
+    // ldr x0, [x8]; str q0, [x8]: the page offset scales by the access.
+    for (word, expected) in [
+        (0x9100_0108, elf::R_AARCH64_ADD_ABS_LO12_NC),
+        (0x3940_0100, elf::R_AARCH64_LDST8_ABS_LO12_NC),
+        (0x7940_0100, elf::R_AARCH64_LDST16_ABS_LO12_NC),
+        (0xb940_0100, elf::R_AARCH64_LDST32_ABS_LO12_NC),
+        (0xf940_0100, elf::R_AARCH64_LDST64_ABS_LO12_NC),
+        (0x3d80_0100, elf::R_AARCH64_LDST128_ABS_LO12_NC),
+    ] {
+        assert_eq!(
+            typed(macho::ARM64_RELOC_PAGEOFF12, word),
+            Some(expected),
+            "{word:#x}"
+        );
+    }
+    // A page offset in an instruction of another kind, and a pointer, are
+    // not instruction relocations of these kinds.
+    assert_eq!(typed(macho::ARM64_RELOC_PAGEOFF12, 0xd503_201f), None);
+    assert_eq!(typed(macho::ARM64_RELOC_UNSIGNED, 0), None);
 }

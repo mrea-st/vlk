@@ -186,7 +186,7 @@ impl Image {
 fn unit_languages(image: &Image) -> Vec<(u64, u64, Language)> {
     let Ok(dwarf) = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
         Ok(EndianSlice::new(
-            image.section_data(id.name()).unwrap_or(&[]),
+            dwarf::section(image, id),
             dwarf::order(image),
         ))
     }) else {
@@ -233,7 +233,7 @@ fn symbol_languages(image: &Image) -> FxHashMap<u64, Language> {
     let bases = relocate::layout(&file);
     let symbols = file
         .symbols()
-        .map(|symbol| (relocate::symbol_address(&symbol, &bases), symbol))
+        .map(|symbol| (relocate::symbol_address(&file, &symbol, &bases), symbol))
         .chain(
             file.dynamic_symbols()
                 .map(|symbol| (symbol.address(), symbol)),
