@@ -604,11 +604,21 @@ fn case(
     }
 
     let mut lifted = lifted;
-    let results = Convention::of(lifted.isa, binary.image().format, false).results();
+    let convention = Convention::of(lifted.isa, binary.image().format, false);
     if let Some(kind) = ret {
+        // A float comes back in the first register that passes one, where
+        // the convention returns it in a register at all.
         let register = match kind {
-            Kind::Float { .. } => results[2],
-            _ => results[0],
+            Kind::Float { .. } => convention
+                .float_arguments()
+                .first()
+                .copied()
+                .filter(|register| convention.results().contains(register))
+                .ok_or_else(|| "returns a float in no register the convention names".to_owned())?,
+            _ => *convention
+                .results()
+                .first()
+                .ok_or_else(|| "returns a value in no register the convention names".to_owned())?,
         };
         for stmt in lifted.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let Stmt::Ret { value, .. } = stmt {
