@@ -9,7 +9,7 @@ use vlk_loader::loader::Image;
 use vlk_types::types::{CallKind, Convention};
 
 use super::Summaries;
-use super::constants::{Facts, Rules, apply, frame_load, value, word};
+use super::constants::{Facts, Rules, apply, value, word};
 
 /// A call as an instruction gives it, which [`Calls::settle`] completes
 /// once the blocks are known: the callee's convention where the target is
@@ -95,9 +95,8 @@ impl Calls {
         self.loaded.clear();
     }
 
-    /// Writes what is known into the statement at `index`. Returns whether
-    /// the statement was left out instead.
-    fn fold(&mut self, image: &Image, stmts: &mut Vec<Stmt>, index: usize) -> bool {
+    /// Writes what is known into the statement at `index`.
+    fn fold(&mut self, image: &Image, stmts: &mut [Stmt], index: usize) {
         // A register that keeps an address through the function, or holds
         // a copy of one in a register the function saves, is read as it.
         let fixed: Vec<(u16, Expr)> = self
@@ -112,15 +111,6 @@ impl Calls {
                     .map(|value| (*register, Expr::Const(*value)))
             })
             .collect();
-        // The reload of a register that keeps its value says nothing.
-        if let Stmt::Assign { dest, value, .. } = &stmts[index]
-            && self.rules.fixed.contains(&dest.index)
-            && self.known.registers.contains_key(&dest.index)
-            && frame_load(self.rules.frame, value)
-        {
-            stmts.remove(index);
-            return true;
-        }
         let stmt = &mut stmts[index];
         vlk_ir::ir::visit::replace_reads(stmt, &fixed);
         match stmt {
@@ -171,7 +161,6 @@ impl Calls {
             }
             _ => {}
         }
-        false
     }
 
     fn load(&mut self, image: &Image, stmt: &Stmt) {
@@ -312,8 +301,8 @@ impl Calls {
     ) -> bool {
         let mut index = from;
         while index < stmts.len() {
-            if self.rules.folds && self.fold(image, stmts, index) {
-                continue;
+            if self.rules.folds {
+                self.fold(image, stmts, index);
             }
             match &stmts[index] {
                 Stmt::Call { kind, .. } if *kind != CallKind::Syscall => {

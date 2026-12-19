@@ -183,10 +183,14 @@ fn what_is_known_is_written_into_the_statements_where_the_rules_fold() {
             if **addr == Expr::Const(gp + 8)),
         "{stmts:?}"
     );
-    assert_eq!(stmts.len(), 4, "{stmts:?}");
+    // The reload of gp stays for a save to pair with; gp keeps its value.
+    assert!(
+        matches!(&stmts[3], Stmt::Assign { dest, value: Expr::Load { .. }, .. } if dest.index == GP),
+        "{stmts:?}"
+    );
     assert!(
         matches!(
-            &stmts[3],
+            &stmts[4],
             Stmt::Br {
                 target: Some(START),
                 ..

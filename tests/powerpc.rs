@@ -396,13 +396,13 @@ fn powerpc_calls_pass_and_return_floats() {
 
 /// Compiles `source` for the target with debug information into an object
 /// in `directory` and opens it; None when no compiler for it is on PATH.
-fn object(directory: &str, source: &str) -> Option<Binary> {
+fn object(directory: &str, source: &str, optimization: &str) -> Option<Binary> {
     let scratch = common::root().join("target").join(directory);
     std::fs::create_dir_all(&scratch).expect("a scratch directory");
     let path = scratch.join("input.c");
     std::fs::write(&path, source).expect("a scratch file");
     let object = scratch.join("input.o");
-    compile(&path, &object, &["-O2", "-g"])
+    compile(&path, &object, &[optimization, "-g"])
         .then(|| Binary::open(&object).unwrap_or_else(|error| panic!("{error}")))
 }
 
@@ -421,6 +421,7 @@ fn powerpc_object_constants_past_relocated_words_are_read() {
     let Some(mut binary) = object(
         "powerpc-object-constants",
         "double scaled(double x) { return x * 3.25; }\n",
+        "-O2",
     ) else {
         vlk_base::skip_test("the object constant check: no compiler for the target on PATH");
         return;
@@ -436,12 +437,38 @@ fn powerpc_variadic_functions_returning_pairs_keep_their_parameters() {
     let Some(mut binary) = object(
         "powerpc-variadic-pairs",
         "long long tripled(int count, ...) { return count * 3LL; }\n",
+        "-O2",
     ) else {
         vlk_base::skip_test("the variadic pair check: no compiler for the target on PATH");
         return;
     };
     let code = decompiled(&mut binary, "tripled");
     assert!(code.contains("long long tripled(int count, ...)"), "{code}");
+}
+
+/// Position-independent code saves r30 on entry and restores it on return
+/// around the table of addresses it keeps there: the pair is the
+/// function's own bookkeeping, not a variable, even where the frame's
+/// address escapes as a variadic function's does. Skipped without the
+/// compiler.
+#[test]
+fn powerpc_table_register_saves_are_no_variables() {
+    let Some(mut binary) = object(
+        "powerpc-table-register-saves",
+        "double first(int count, ...) {\n\
+         __builtin_va_list list;\n\
+         __builtin_va_start(list, count);\n\
+         double value = __builtin_va_arg(list, double);\n\
+         __builtin_va_end(list);\n\
+         return value * count;\n\
+         }\n",
+        "-O0",
+    ) else {
+        vlk_base::skip_test("the table register check: no compiler for the target on PATH");
+        return;
+    };
+    let code = decompiled(&mut binary, "first");
+    assert!(!code.contains("[sp-8]"), "{code}");
 }
 
 /// A switch whose table holds the addresses of its cases, as code at a

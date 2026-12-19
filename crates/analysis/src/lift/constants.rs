@@ -73,8 +73,8 @@ fn slot(frame: &[u16], addr: &Expr) -> Option<Slot> {
 pub(super) struct Rules {
     pub at_entry: Known,
     /// Registers that hold one value through a function once its entry code
-    /// has set it: a read of one is written as the value, and its reload
-    /// from the frame is left out.
+    /// has set it: a read of one is written as the value, which its reload
+    /// from the frame keeps.
     pub fixed: &'static [u16],
     pub frame: &'static [u16],
     /// Registers a function saves in its frame and reads back: one read
