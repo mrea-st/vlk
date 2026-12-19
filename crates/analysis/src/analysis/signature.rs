@@ -447,8 +447,19 @@ fn add_register_parameters(
     if !recovered.known_inputs {
         return;
     }
+    // A result register returned as it came, and read nowhere else, tells
+    // of no argument: the function may as well return nothing.
+    let passed_through = |register: u16| {
+        convention.results().contains(&register)
+            && !convention.arguments().contains(&register)
+            && !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+                !matches!(stmt, Stmt::Ret { .. })
+                    && vlk_ir::ir::visit::statement_reads(stmt).contains(&register)
+            })
+    };
     for register in registers {
         if !recovered.inputs.contains(&register)
+            || passed_through(register)
             || signature.params.iter().any(|param| param.index == register)
         {
             continue;

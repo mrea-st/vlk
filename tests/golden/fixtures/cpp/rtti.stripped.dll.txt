@@ -274,8 +274,8 @@ int32_t virtual_base(int32_t a0) {
 
     local_0.f_50 = -2;
     sub_180001120((uint8_t *)&local_0 + 0x28, a0 & 0xffffffff, 1);
-    int64_t v2 = dispatch((uint8_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
-    sub_180001540(v2);
+    int32_t v2 = dispatch((uint8_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
+    sub_180001540();
     return v2;
 }
 
@@ -283,9 +283,7 @@ int32_t virtual_base(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001290 @ 0x180001290 */
 void sub_180001290(int64_t a0, int64_t a1) {
-    uint64_t v1;
-
-    sub_180001540(v1);
+    sub_180001540();
 }
 
 == 0x1800012b0 catch_one
@@ -466,7 +464,7 @@ int64_t catch_cleanup__catch_0(int64_t a0, uint32_t *a1) {
 == 0x180001510 -
 -- decompile
 /* vlk pseudo-C: sub_180001510 @ 0x180001510 */
-void sub_180001510(uint64_t unused_arg_0) {
+void sub_180001510(void) {
 }
 
 == 0x180001520 -
@@ -490,7 +488,7 @@ int64_t sub_180001530(uint32_t *a0) {
 == 0x180001540 -
 -- decompile
 /* vlk pseudo-C: sub_180001540 @ 0x180001540 */
-void sub_180001540(uint64_t unused_arg_0) {
+void sub_180001540(void) {
 }
 
 == 0x180001550 -
@@ -511,10 +509,8 @@ int64_t sub_180001560(uint32_t *a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001570 @ 0x180001570 */
 int64_t sub_180001570(int64_t a0, int32_t a1) {
-    uint64_t v1;
-
     if ((a1 & 0x1) != 0) {
-        sub_180001510(v1);
+        sub_180001510();
     }
     return a0;
 }
@@ -523,10 +519,8 @@ int64_t sub_180001570(int64_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_1800015a0 @ 0x1800015a0 */
 int64_t sub_1800015a0(int64_t a0, int32_t a1) {
-    uint64_t v1;
-
     if ((a1 & 0x1) != 0) {
-        sub_180001510(v1);
+        sub_180001510();
     }
     return a0;
 }
@@ -535,9 +529,9 @@ int64_t sub_1800015a0(int64_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_1800015d0 @ 0x1800015d0 */
 void *sub_1800015d0(void *a0, int32_t a1) {
-    int64_t v2 = sub_180001070(a0);
+    sub_180001070(a0);
     if ((a1 & 0x1) != 0) {
-        sub_180001510(v2);
+        sub_180001510();
     }
     return a0;
 }
@@ -546,10 +540,8 @@ void *sub_1800015d0(void *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001600 @ 0x180001600 */
 int64_t sub_180001600(int64_t a0, int32_t a1) {
-    uint64_t v1;
-
     if ((a1 & 0x1) != 0) {
-        sub_180001510(v1);
+        sub_180001510();
     }
     return a0;
 }
@@ -558,12 +550,10 @@ int64_t sub_180001600(int64_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001630 @ 0x180001630 */
 int64_t sub_180001630(uint64_t a0, int32_t a1) {
-    uint64_t v2;
-
     int64_t v1 = a0 - 24;
-    sub_180001540(v2);
+    sub_180001540();
     if ((a1 & 0x1) != 0) {
-        sub_180001510(v2);
+        sub_180001510();
     }
     return v1;
 }

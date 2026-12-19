@@ -350,7 +350,7 @@ compilers/switch_jumptable.gcc16.elf: 76 lines, 5 prelude lines, 8 variables, 1 
 cpp/rtti.debug.dll: 329 lines, 36 prelude lines, 6 variables, 61 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 6 nesting
 cpp/rtti.debug.dylib: 344 lines, 44 prelude lines, 24 variables, 41 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 3 nesting
 cpp/rtti.debug.elf: 299 lines, 35 prelude lines, 21 variables, 57 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
-cpp/rtti.stripped.dll: 341 lines, 35 prelude lines, 16 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 6 nesting
+cpp/rtti.stripped.dll: 331 lines, 35 prelude lines, 10 variables, 38 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 6 nesting
 cpp/rtti.stripped.dylib: 344 lines, 44 prelude lines, 24 variables, 41 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 3 nesting
 cpp/rtti.stripped.elf: 305 lines, 38 prelude lines, 24 variables, 43 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 3 nesting
 cpp_classes_a64.o: 37 lines, 32 prelude lines, 8 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 1 nesting
