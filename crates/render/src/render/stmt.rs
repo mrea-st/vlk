@@ -534,6 +534,14 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
             }
             // C keeps of the value what the destination is declared to hold.
             let declared = ctx.declared.get(&dest.index);
+            if let Some((_, bits)) = vlk_analysis::analysis::counters::step(stmt)
+                && declared.is_some_and(|declared| declared.signed && declared.bits == bits)
+                && stmt
+                    .origin()
+                    .is_some_and(|at| ctx.exact_steps.contains(&(at, dest.index)))
+            {
+                return format!("++{target};");
+            }
             let printed = expr::print_declared_value(value, ctx, declared.copied());
             let pointer = ctx.pointer_types.get(&dest.index).map(String::as_str);
             let bits = declared.map_or(64, |declared| declared.bits);

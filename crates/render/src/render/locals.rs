@@ -284,6 +284,7 @@ pub(super) fn stack_locals_with_roles(
         return_pointer_type: None,
         value_bits: FxHashMap::default(),
         read_once: Default::default(),
+        exact_steps: Default::default(),
         transfer_values: Default::default(),
         taken: Default::default(),
         memo: Default::default(),

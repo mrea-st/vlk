@@ -34,7 +34,7 @@ long record_total(struct record *items, int n) {
     do {
         int32_t v8 = *(int16_t *)((uint8_t *)items + (int64_t)((uint64_t)v10 * 0x18) + 0x10);
         uint64_t v9 = *(uint64_t *)((uint8_t *)items + (int64_t)((uint64_t)v10 * 0x18) + 0x8) * v8;
-        v10 = (uint64_t)v10 + 1;
+        ++v10;
         v2 += v9;
     } while (v10 != n);
     return v2;

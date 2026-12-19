@@ -61,7 +61,7 @@ int sum_until_zero(int *p, int n) {
         return 0;
     }
     int32_t v3 = 0;
-    for (int64_t i = 0; i < (uint32_t)n; i = (uint64_t)i + 1) {
+    for (int64_t i = 0; i < (uint32_t)n; i++) {
         int32_t v4 = p[i];
         if (v4 == 0) {
             break;

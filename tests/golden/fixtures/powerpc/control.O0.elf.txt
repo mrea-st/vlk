@@ -132,7 +132,7 @@ int find_pair(int *p, int n, int target) {
     int i; /* [sp-18] */
 
     for (i = 0; i < n; i++) {
-        for (int32_t j = (uint32_t)i + 1; j < n; j = (uint32_t)j + 1) {
+        for (int32_t j = (uint32_t)i + 1; j < n; j++) {
             v2 = (uintptr_t)p;
             if (*(uint32_t *)((v2 + ((uint64_t)i << 2)) & 0xffffffff) + *(uint32_t *)((v2 + ((uint64_t)j << 2)) & 0xffffffff) == target) {
                 return (uint32_t)i * n + j;

@@ -747,6 +747,7 @@ fn render_with(
             .then(|| interface.ret_type.to_string().trim_end().to_owned()),
         value_bits,
         read_once: Default::default(),
+        exact_steps: vlk_analysis::analysis::counters::exact_steps(ir),
         transfer_values: super::transfers::single_use_loads(ir),
         taken: Default::default(),
         memo: Default::default(),

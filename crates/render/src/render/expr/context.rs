@@ -111,6 +111,9 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) declared: FxHashMap<u16, Declared>,
     pub(in crate::render) value_bits: FxHashMap<u16, u32>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
+    /// Counter steps, by origin and register, that never pass the largest
+    /// value of the counter's signed width.
+    pub(in crate::render) exact_steps: rustc_hash::FxHashSet<(u64, u16)>,
     pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(u16, Expr)>,
     /// The functions whose address the body takes, to declare ahead of it.
     pub(in crate::render) taken: std::cell::RefCell<std::collections::BTreeSet<String>>,

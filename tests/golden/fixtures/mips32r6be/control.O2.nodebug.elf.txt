@@ -130,7 +130,7 @@ int32_t find_pair(uint32_t a0, int32_t a1, int32_t a2) {
     int32_t v6 = 1;
     do {
         uint32_t v7 = v5;
-        v5 = (uint32_t)v5 + 1;
+        ++v5;
         if (v5 < a1) {
             uint32_t v8 = *(uint32_t *)(a0 + (v7 << 2));
             v9 = (uint32_t)v2;

@@ -22,7 +22,7 @@ int matrix_trace(int *m, int n) {
     uint64_t v3 = -(int64_t)n;
     uint64_t v4 = (int64_t)n + 1;
     int32_t v5 = 0;
-    for (int64_t i = 0; i < n; i = (uint64_t)i + 1) {
+    for (int64_t i = 0; i < n; i++) {
         uint64_t v6 = v3 + i;
         int *v7 = m + i * v4;
         uint64_t j = i;

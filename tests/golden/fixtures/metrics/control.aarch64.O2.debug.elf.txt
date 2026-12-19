@@ -61,10 +61,10 @@ int matrix_trace(int *m, int n) {
         return 0;
     }
     int32_t v2 = 0;
-    for (int64_t i = 0; i < (uint32_t)n; i = (uint64_t)i + 1) {
+    for (int64_t i = 0; i < (uint32_t)n; i++) {
         uint32_t v4 = (uint64_t)i * n;
         int *v5 = m + i;
-        for (int64_t j = 0; j < (uint32_t)n; j = (uint64_t)j + 1) {
+        for (int64_t j = 0; j < (uint32_t)n; j++) {
             if (i == j) {
                 v2 = (uint32_t)v5[v4] + v2;
             }

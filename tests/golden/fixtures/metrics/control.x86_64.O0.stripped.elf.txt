@@ -141,7 +141,7 @@ int32_t sub_2014e0(uint32_t *a0, int32_t a1, int32_t a2) {
     int32_t i; /* [sp-24] */
 
     for (i = 0; i < a1; i++) {
-        for (int32_t j = (uint32_t)i + 1; j < a1; j = (uint32_t)j + 1) {
+        for (int32_t j = (uint32_t)i + 1; j < a1; j++) {
             if (a0[i] + a0[j] == a2) {
                 return (uint32_t)i * a1 + j;
             }

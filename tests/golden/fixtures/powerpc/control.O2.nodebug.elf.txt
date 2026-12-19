@@ -201,7 +201,7 @@ int32_t find_pair(int32_t a0, int32_t a1, int32_t a2) {
     int32_t v5 = 0;
     do {
         uint32_t v6 = v5;
-        v5 = (uint32_t)v5 + 1;
+        ++v5;
         if (v5 < a1) {
             int32_t v7 = v6 << 2;
             v8 = (uint64_t)(uint32_t)a0 + (uint32_t)v7;

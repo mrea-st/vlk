@@ -17,7 +17,7 @@ int32_t sub_201180(uint32_t a0, uint32_t a1, uint32_t a2) {
 /* vlk pseudo-C: sub_2011a0 @ 0x2011a0 */
 int32_t sub_2011a0(int32_t a0) {
     int32_t result = 0;
-    for (int32_t i = 0; i < a0; i = (uint32_t)i + 1) {
+    for (int32_t i = 0; i < a0; i++) {
         result = (uint32_t)i * i + result;
     }
     return result;

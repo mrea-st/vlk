@@ -7,6 +7,7 @@ mod com;
 mod constant_data;
 mod constant_spills;
 mod constant_tables;
+pub mod counters;
 mod dead_code;
 pub mod declarations;
 mod exceptions;

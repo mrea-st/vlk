@@ -1499,7 +1499,7 @@ struct vlk_results2 main_divmod(int64_t a0, int64_t a1) {
 /* vlk pseudo-C: main.sumSlice @ 0x87fd0 */
 int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
     int64_t result = 0;
-    for (int64_t v1 = 0; a1 > v1; v1 = (uint64_t)v1 + 1) {
+    for (int64_t v1 = 0; a1 > v1; v1++) {
         result = a0[v1] + result;
     }
     return result;

@@ -19,7 +19,7 @@ int sum3(int a, int b, int c) {
 /* vlk pseudo-C: helper @ 0x2101c8 */
 int helper(int x) {
     int32_t result = 0;
-    for (int32_t i = 0; i < x; i = (uint32_t)i + 1) {
+    for (int32_t i = 0; i < x; i++) {
         result += (uint32_t)i * i;
     }
     return result;
