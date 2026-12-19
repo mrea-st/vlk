@@ -1,4 +1,5 @@
-use vlk_ir::ir::{FunctionIr, Stmt};
+use rustc_hash::FxHashSet;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 
 /// The first address given to a copied block: no code lies this high, so
 /// the copies' starts never meet a real one.
@@ -124,7 +125,7 @@ fn is_straight_line_statement(stmt: &Stmt) -> bool {
 /// A test a compiler copied into several branches before shared code, made once in a
 /// block of its own they all jump to.
 pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
-    use vlk_ir::ir::{Cond, Expr};
+    use vlk_ir::ir::Cond;
     let original = ir;
     let starts = vlk_ir::ir::cfg::index(&ir.blocks);
     let settle = |target| super::short_circuit::follow_branches(ir, &starts, target);
@@ -147,6 +148,10 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
             continue;
         };
         let (taken, otherwise) = (settle(*target), settle(next.start));
+        let (lhs, rhs) = (
+            &stored_operand(&block.stmts, lhs),
+            &stored_operand(&block.stmts, rhs),
+        );
         let exit = if taken <= otherwise {
             (*cond, lhs.clone(), rhs.clone(), taken, otherwise)
         } else {
@@ -212,6 +217,71 @@ pub(super) fn merged_checks(ir: &FunctionIr) -> Option<FunctionIr> {
         after[position - 1] || !before.get(position - 1).copied().unwrap_or(false)
     });
     Some(ir)
+}
+
+/// A test operand that is the low bytes of a value the block stored and left
+/// in place, as the load of those bytes: the test then reads what a copy of it
+/// in a block that did not store them reads.
+fn stored_operand(stmts: &[Stmt], operand: &Expr) -> Expr {
+    use vlk_ir::ir::memory::{disjoint, loads_avoid};
+    let Expr::Bin {
+        op: BinOp::And,
+        lhs: value,
+        rhs: mask,
+    } = operand
+    else {
+        return operand.clone();
+    };
+    let Some(position) = stmts.len().checked_sub(1) else {
+        return operand.clone();
+    };
+    for (index, stmt) in stmts[..position].iter().enumerate().rev() {
+        let Stmt::Store {
+            addr,
+            value: stored,
+            width,
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        if **mask != Expr::Const(low_bytes(*width)) || stored != value.as_ref() {
+            continue;
+        }
+        let mut read = FxHashSet::default();
+        vlk_ir::ir::visit::expr_reads(value, &mut read);
+        vlk_ir::ir::visit::expr_reads(addr, &mut read);
+        let kept = stmts[index + 1..position].iter().all(|later| match later {
+            Stmt::Store {
+                addr: written,
+                width: written_width,
+                ..
+            } => {
+                disjoint(addr, *width, written, *written_width, None)
+                    && loads_avoid(value, written, *written_width, None)
+                    && loads_avoid(addr, written, *written_width, None)
+            }
+            Stmt::Assign { .. } => vlk_ir::ir::visit::statement_writes(later)
+                .iter()
+                .all(|register| !read.contains(register)),
+            _ => false,
+        });
+        if kept {
+            return Expr::Load {
+                addr: Box::new(addr.clone()),
+                width: *width,
+                signed: false,
+            };
+        }
+    }
+    operand.clone()
+}
+
+fn low_bytes(width: u8) -> u64 {
+    match width {
+        8.. => u64::MAX,
+        _ => (1 << (u32::from(width) * 8)) - 1,
+    }
 }
 
 fn reached(ir: &FunctionIr) -> Vec<bool> {
@@ -810,5 +880,107 @@ mod tests {
         let threaded = super::threaded(&ir).expect("the pads jump on to another block");
         let starts: Vec<u64> = threaded.blocks.iter().map(|block| block.start).collect();
         assert_eq!(starts, [0, 4, 8, 16, 24, 32]);
+    }
+
+    #[test]
+    fn a_test_of_bytes_its_block_just_stored_merges_with_a_test_that_loads_them() {
+        // A: *(u8 *)(r7 + 8) = r1; if ((r1 & 0xff) == 0xff) goto 40;
+        // B: if (*(u8 *)(r7 + 8) == 0xff) goto 40;  both otherwise go to 48.
+        let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(7, 64), Expr::Const(8));
+        let shape = |between: Vec<Stmt>| {
+            let mut stored = vec![Stmt::Store {
+                addr: slot.clone(),
+                value: Expr::reg(1, 64),
+                width: 1,
+                at: None,
+            }];
+            stored.extend(between);
+            stored.push(Stmt::Brif {
+                cond: Cond::Eq,
+                lhs: Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(1, 64), Expr::Const(0xff)),
+                rhs: Expr::Const(0xff),
+                target: 40,
+                at: None,
+            });
+            let jump = |target| Stmt::Br {
+                target: Some(target),
+                at: None,
+            };
+            let ret = |value| Stmt::Ret {
+                value: Expr::Const(value),
+                at: None,
+            };
+            let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+            ir.blocks = vec![
+                Block {
+                    start: 0,
+                    stmts: vec![Stmt::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::reg(0, 64),
+                        rhs: Expr::Const(0),
+                        target: 24,
+                        at: None,
+                    }],
+                },
+                Block {
+                    start: 8,
+                    stmts: stored,
+                },
+                Block {
+                    start: 16,
+                    stmts: vec![jump(48)],
+                },
+                Block {
+                    start: 24,
+                    stmts: vec![Stmt::Brif {
+                        cond: Cond::Eq,
+                        lhs: Expr::Load {
+                            addr: Box::new(slot.clone()),
+                            width: 1,
+                            signed: false,
+                        },
+                        rhs: Expr::Const(0xff),
+                        target: 40,
+                        at: None,
+                    }],
+                },
+                Block {
+                    start: 32,
+                    stmts: vec![jump(48)],
+                },
+                Block {
+                    start: 40,
+                    stmts: vec![ret(0)],
+                },
+                Block {
+                    start: 48,
+                    stmts: vec![ret(1)],
+                },
+            ];
+            ir
+        };
+        let merged = super::merged_checks(&shape(Vec::new())).expect("both test the stored byte");
+        assert!(merged.blocks.iter().any(|block| matches!(
+            block.stmts.as_slice(),
+            [Stmt::Brif { lhs: Expr::Load { .. }, target: 40, .. }]
+                if block.start >= COPY_ADDRESS_BASE
+        )));
+        // Once the byte or the stored value may have changed, the tests differ.
+        let overwritten = Stmt::Store {
+            addr: Expr::reg(6, 64),
+            value: Expr::Const(0),
+            width: 1,
+            at: None,
+        };
+        assert!(super::merged_checks(&shape(vec![overwritten])).is_none());
+        let reassigned = Stmt::Assign {
+            dest: vlk_ir::ir::RegRef {
+                index: 1,
+                width: 64,
+            },
+            value: Expr::Const(0),
+            at: None,
+        };
+        assert!(super::merged_checks(&shape(vec![reassigned])).is_none());
     }
 }
