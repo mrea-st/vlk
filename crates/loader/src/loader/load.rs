@@ -200,8 +200,11 @@ pub fn load(
         BTreeMap::new()
     };
     let mut functions = symbol_functions(&file, &bases, arm, outside_symbols);
-    for (address, name) in outside.functions {
-        upsert(&mut functions, address, Some(name), None, NameSource::Plt);
+    for (address, name) in outside.data {
+        data_symbols.entry(address).or_insert(name);
+    }
+    for (address, name, size) in outside.functions {
+        upsert(&mut functions, address, Some(name), size, NameSource::Plt);
     }
     let (modules, scope) = match fileset {
         Some(fileset) => {

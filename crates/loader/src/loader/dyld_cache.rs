@@ -438,9 +438,14 @@ impl Parsed<'_> {
     }
 
     fn exports(&self) -> Option<(u64, u64)> {
+        self.table(macho::LC_DYLD_EXPORTS_TRIE)
+    }
+
+    /// The offset and size of the table `command` names, when not empty.
+    fn table(&self, command: macho::LoadCommandType) -> Option<(u64, u64)> {
         self.tables
             .iter()
-            .find(|(command, _, size)| *command == macho::LC_DYLD_EXPORTS_TRIE && *size != 0)
+            .find(|(kind, _, size)| *kind == command && *size != 0)
             .map(|&(_, offset, size)| (offset, size))
     }
 }

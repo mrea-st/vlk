@@ -521,3 +521,29 @@ fn loading_a_cache_file_analyzes_the_member() {
     assert_eq!(image.container.as_ref().unwrap().member, PATH);
     assert_eq!(image.authenticated_pointers.len(), 1);
 }
+
+#[test]
+fn a_stub_between_images_leads_to_its_target_and_has_its_own_size() {
+    let mut cache = cache(Slide::V5, false);
+    let stub = (TEXT - BASE) as usize + 0x80;
+    // adrp x17, DATA; add x17, x17, #0x10; ldr x16, [x17]; braa x16, x17
+    for (index, word) in [0x9000_0071u32, 0x9100_4231, 0xf940_0230, 0xd71f_0a11]
+        .into_iter()
+        .enumerate()
+    {
+        put32(&mut cache.bytes, stub + index * 4, word);
+    }
+    // b +8
+    put32(&mut cache.bytes, stub + 0x10, 0x1400_0002);
+    let space = Space::new(cache.bytes.as_slice(), &[], Endianness::Little).unwrap();
+    assert_eq!(
+        outside::follow_stub(&space, TEXT + 0x80),
+        Some((TEXT + 0x10, 16))
+    );
+    assert_eq!(
+        outside::follow_stub(&space, TEXT + 0x90),
+        Some((TEXT + 0x98, 4))
+    );
+    // Code that is no stub leads nowhere.
+    assert_eq!(outside::follow_stub(&space, TEXT), None);
+}
