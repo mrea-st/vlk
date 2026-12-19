@@ -13,6 +13,7 @@ mod execution;
 #[path = "support/execution/oracle.rs"]
 mod oracle;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// How many fixture functions of each part must agree.
@@ -37,17 +38,21 @@ fn ready() -> Option<oracle::Host> {
     host
 }
 
-/// Runs the oracle over `paths`, each with the label its functions are
-/// reported under, and writes the report `name` and the table `correctness`.
-fn run(paths: &[(PathBuf, PathBuf)], name: &str, correctness: &str) -> oracle::Counts {
+/// A binary to run: where it is, the label its functions are reported
+/// under, and the functions to run, if not all.
+type Binary = (PathBuf, PathBuf, Option<BTreeSet<String>>);
+
+/// Runs the oracle over `binaries` and writes the report `name` and the
+/// table `correctness`.
+fn run(binaries: &[Binary], name: &str, correctness: &str) -> oracle::Counts {
     let host = oracle::host().expect("a host the oracle runs on");
     let scratch = execution::scratch_dir(name);
     // Each binary is prepared and checked on one thread, the binaries side
     // by side: preparing decompiles every function, which costs the most.
-    let indexed: Vec<(usize, &(PathBuf, PathBuf))> = paths.iter().enumerate().collect();
-    let results = common::in_parallel(&indexed, |(index, (path, label))| {
+    let indexed: Vec<(usize, &Binary)> = binaries.iter().enumerate().collect();
+    let results = common::in_parallel(&indexed, |(index, (path, label, only))| {
         let started = std::time::Instant::now();
-        let mut unit = oracle::prepare(path, label);
+        let mut unit = oracle::prepare(path, label, only.as_ref());
         let prepared = started.elapsed();
         let checked = oracle::check(&unit, &host, &scratch.join(index.to_string()));
         let settled = std::mem::take(&mut unit.settled);
@@ -108,11 +113,11 @@ fn printed_code_runs_as_the_machine_code_does(part: usize) {
     }
     let mut fixtures = common::fixtures();
     fixtures.sort();
-    let paths: Vec<(PathBuf, PathBuf)> = fixtures
+    let paths: Vec<Binary> = fixtures
         .into_iter()
         .enumerate()
         .filter(|(index, _)| index % FLOORS.len() == part)
-        .map(|(_, fixture)| (common::fixtures_dir().join(&fixture), fixture))
+        .map(|(_, fixture)| (common::fixtures_dir().join(&fixture), fixture, None))
         .collect();
     let counts = run(
         &paths,
@@ -127,22 +132,45 @@ fn printed_code_runs_as_the_machine_code_does(part: usize) {
     );
 }
 
-/// The binaries `VLK_EXECUTION_BINARIES` names, separated by the path
-/// separator, which stay outside the repository.
+/// Binaries outside the repository: every function of each binary
+/// `VLK_EXECUTION_BINARIES` names, separated by the path separator, and the
+/// functions `VLK_EXECUTION_FUNCTIONS` lists, a file with a line for each:
+/// the binary's path, relative to the file, a tab, and the function's name
+/// or its address in hexadecimal.
 #[test]
-#[ignore = "set VLK_EXECUTION_BINARIES to the binaries to run"]
+#[ignore = "set VLK_EXECUTION_BINARIES or VLK_EXECUTION_FUNCTIONS to the binaries to run"]
 fn printed_code_of_other_binaries_runs_as_their_machine_code_does() {
     if ready().is_none() {
         return;
     }
-    let paths: Vec<(PathBuf, PathBuf)> = std::env::var_os("VLK_EXECUTION_BINARIES")
+    let mut binaries: Vec<Binary> = std::env::var_os("VLK_EXECUTION_BINARIES")
         .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
-        .map(|path| (path.clone(), path))
+        .map(|path| (path.clone(), path, None))
         .collect();
-    assert!(!paths.is_empty(), "VLK_EXECUTION_BINARIES names no binary");
-    run(&paths, "execution_binaries", "correctness_binaries");
+    if let Some(list) = std::env::var_os("VLK_EXECUTION_FUNCTIONS").map(PathBuf::from) {
+        let text = std::fs::read_to_string(&list)
+            .unwrap_or_else(|error| panic!("{}: {error}", list.display()));
+        let mut listed: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let (binary, function) = line
+                .split_once('\t')
+                .unwrap_or_else(|| panic!("{}: no tab in `{line}`", list.display()));
+            listed
+                .entry(PathBuf::from(binary))
+                .or_default()
+                .insert(function.trim().to_owned());
+        }
+        let base = list.parent().unwrap_or(std::path::Path::new("."));
+        binaries.extend(
+            listed
+                .into_iter()
+                .map(|(binary, functions)| (base.join(&binary), binary, Some(functions))),
+        );
+    }
+    assert!(!binaries.is_empty(), "no binary to run");
+    run(&binaries, "execution_binaries", "correctness_binaries");
 }
 
 /// The driver catches a direct call, a call through a pointer and a tail
@@ -306,7 +334,7 @@ fn seeded_faults_disagree() {
     let scratch = execution::scratch_dir("execution-seeded");
     for (index, (fixture, address, from, to)) in faults.into_iter().enumerate() {
         let path = common::fixtures_dir().join(fixture);
-        let unit = oracle::prepare(&path, std::path::Path::new(fixture));
+        let unit = oracle::prepare(&path, std::path::Path::new(fixture), None);
         let case = unit
             .cases
             .iter()

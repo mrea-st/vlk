@@ -299,13 +299,28 @@ fn string_arguments(binary: &Binary, address: Option<u64>, name: &str) -> u32 {
     strings
 }
 
-pub fn prepare(path: &Path, label_path: &Path) -> Unit {
+/// Prepares the functions of the binary at `path` for running, reported
+/// under `label_path`: all of them, or those `only` names by name or by
+/// address in hexadecimal.
+pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) -> Unit {
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let image = binary.image();
     let isa = image.isa;
     let convention = Convention::of(isa, image.format, image.go);
     let group = crate::common::fixture_group(label_path, image);
     let functions: Vec<vlk::loader::Function> = image.functions.values().cloned().collect();
+    let attempted: Vec<&vlk::loader::Function> = functions
+        .iter()
+        .filter(|function| {
+            only.is_none_or(|only| {
+                only.contains(&format!("0x{:x}", function.addr))
+                    || function
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| only.contains(name))
+            })
+        })
+        .collect();
     let excluded = if !matches!(isa, Isa::X86_64 | Isa::AArch64)
         || image.byte_order() == Some(object::Endianness::Big)
     {
@@ -331,7 +346,7 @@ pub fn prepare(path: &Path, label_path: &Path) -> Unit {
             callees: BTreeMap::new(),
             names: BTreeMap::new(),
             unsupported: BTreeMap::new(),
-            settled: functions
+            settled: attempted
                 .iter()
                 .map(|function| {
                     (
@@ -438,7 +453,7 @@ pub fn prepare(path: &Path, label_path: &Path) -> Unit {
     let mut settled = Vec::new();
     let mut cases = Vec::new();
     let mut unsupported = BTreeMap::new();
-    for function in &functions {
+    for function in attempted {
         let label = label(label_path, function);
         let lifted = vlk::analysis::lifted_ir(binary.program(), function).ok();
         if let Some(lifted) = &lifted {
