@@ -260,6 +260,11 @@ impl Printed {
         }
     }
 
+    /// The value its outer integer casts of at least `bits` bits convert.
+    pub(crate) fn uncast(&self, bits: u32) -> Printed {
+        self.clone().without_casts(bits)
+    }
+
     fn without_casts(mut self, bits: u32) -> Printed {
         while self
             .conversion

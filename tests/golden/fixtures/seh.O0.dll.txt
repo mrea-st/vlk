@@ -137,7 +137,7 @@ L_180001185:
 == 0x180001190 seh_nested__finally_0
 -- decompile
 /* vlk pseudo-C: seh_nested__finally_0 @ 0x180001190 */
-int64_t seh_nested__finally_0(int64_t a0, uint64_t a1) {
+int32_t seh_nested__finally_0(int64_t a0, uint64_t a1) {
     return sub_1800011c0(a0 & 0xffffffffffffff00 | 0x1, a1 + 64);
 }
 

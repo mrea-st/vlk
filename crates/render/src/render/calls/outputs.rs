@@ -296,15 +296,25 @@ pub(in crate::render) struct Captured {
     /// The integer type of the variable as bits and sign, when the call's
     /// value is cast to it because it is not known to have it.
     cast: Option<(u32, bool)>,
+    /// The integer type the callee returns, as bits and sign, when known.
+    returns: Option<(u32, bool)>,
 }
 
 impl Captured {
     pub(in crate::render) fn new(value: String) -> Self {
-        Self { value, cast: None }
+        Self {
+            value,
+            cast: None,
+            returns: None,
+        }
     }
 
     pub(in crate::render) fn value(&self) -> &str {
         &self.value
+    }
+
+    pub(in crate::render) fn casts(&self) -> bool {
+        self.cast.is_some()
     }
 
     pub(in crate::render) fn text(&self) -> String {
@@ -332,7 +342,20 @@ impl Captured {
             && variable.text == name
             && let Some((bits, _)) = self.cast
         {
-            let operand = Printed::opaque(self.value.clone(), 13);
+            let operand = match self.returns {
+                Some((bits, signed)) => Printed::new(
+                    self.value.clone(),
+                    crate::render::int::Int::promoted(bits, signed),
+                    bits,
+                    13,
+                )
+                .ranging(if signed {
+                    crate::render::int::Range::Signed(bits)
+                } else {
+                    crate::render::int::Range::Unsigned(bits)
+                }),
+                None => Printed::opaque(self.value.clone(), 13),
+            };
             return variable.spelled_cast(text, operand, bits);
         }
         let Some(at) = only_word(&variable.text, name) else {
@@ -372,9 +395,14 @@ pub(in crate::render) fn captured(call: &Stmt, ctx: &Ctx<'_>) -> Option<Captured
         };
         let cast = !(u32::from(dest.width) >= declared.bits
             && matches!(ty, ValueType::Integer { bits, signed, .. } if bits == declared.bits && signed == declared.signed));
+        let returns = match ty {
+            ValueType::Integer { bits, signed, .. } if bits < 64 => Some((bits, signed)),
+            _ => None,
+        };
         return Some(Captured {
             value,
             cast: cast.then_some((declared.bits, declared.signed)),
+            returns,
         });
     }
     let value = assigned_value(output, value, &ty, ctx);
@@ -388,7 +416,11 @@ pub(in crate::render) fn captured(call: &Stmt, ctx: &Ctx<'_>) -> Option<Captured
         (declared.integer && declared.bits == 64 && known != Some((declared.bits, declared.signed)))
             .then_some((64, declared.signed))
     });
-    Some(Captured { value, cast })
+    Some(Captured {
+        value,
+        cast,
+        returns: None,
+    })
 }
 
 /// The return of the call itself, when `value` is every value the callee
@@ -457,7 +489,7 @@ pub(in crate::render) fn returned(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> O
     if let (Some(returned), Some(stored)) = (ctx.returned, ctx.declared.get(&dest.index))
         && returned.integer
         && stored.integer
-        && matches!(returned.bits, 32 | 64)
+        && matches!(returned.bits, 8 | 16 | 32 | 64)
         && u32::from(dest.width) >= returned.bits
         && stored.bits >= returned.bits
     {

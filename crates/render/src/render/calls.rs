@@ -440,7 +440,7 @@ pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::Re
         || ctx
             .declared
             .get(&output.dest.index)
-            .is_some_and(|declared| declared.integer && !matches!(declared.bits, 32 | 64))
+            .is_some_and(|declared| declared.integer && !matches!(declared.bits, 8 | 16 | 32 | 64))
         || precision(return_type(call, ctx)).is_some()
         || call
             .preserved_output_sources()
@@ -679,6 +679,9 @@ pub(super) fn call_in_reader(
     if condition && captured.text().len() > CONDITION_CALL {
         return None;
     }
+    // A byte or halfword kept from a call not known to return it reads
+    // better through its variable than through a cast.
+    let cast = (declared.bits < 32 && captured.casts()).then(|| captured.text());
     let mut rendered = String::new();
     let Some(first) = read_in(captured, dest, ctx, || {
         super::render_node(next, depth, &mut rendered, ctx);
@@ -690,7 +693,10 @@ pub(super) fn call_in_reader(
         return None;
     };
     let rest = &rendered[first.len()..];
-    if (!condition && rest != "\n") || first.trim_start().len() > LINE {
+    if (!condition && rest != "\n")
+        || first.trim_start().len() > LINE
+        || cast.is_some_and(|cast| first.contains(&cast))
+    {
         return None;
     }
     Some(rendered)

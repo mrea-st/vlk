@@ -12,39 +12,35 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
     let image = &program.image;
     use vlk_ir::ir::{BinOp, Expr};
     use vlk_types::types::CType;
-    if ir.ret_type == CType::Void || vlk_ir::ir::cfg::own_return(&ir.blocks).is_some() {
+    // Each return must give a call's result, as the loop checks.
+    if ir.ret_type == CType::Void {
         return;
     }
     let mut width = None;
     for block in &ir.blocks {
-        let [
-            ..,
-            call @ Stmt::Call { target, .. },
-            Stmt::Ret { value, .. },
-        ] = block.stmts.as_slice()
-        else {
-            if matches!(block.stmts.last(), Some(Stmt::Ret { .. })) {
-                return;
-            }
+        let Some(Stmt::Ret { value, .. }) = block.stmts.last() else {
             continue;
         };
-        let prototype = prototypes::called(image, call);
-        let returned = match value {
-            Expr::Reg { index, .. } => *index,
+        let (register, offset) = match value {
+            Expr::Reg { index, .. } => (*index, false),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
-            } if matches!(rhs.as_ref(), Expr::Const(_))
-                && prototype.is_some_and(|prototype| prototype.ret.integer().is_some()) =>
-            {
-                match lhs.as_ref() {
-                    Expr::Reg { index, .. } => *index,
-                    _ => return,
-                }
-            }
+            } if matches!(rhs.as_ref(), Expr::Const(_)) => match lhs.as_ref() {
+                Expr::Reg { index, .. } => (*index, true),
+                _ => return,
+            },
             _ => return,
         };
+        let Some(call @ Stmt::Call { target, .. }) = returning_call(ir, block, register) else {
+            return;
+        };
+        let prototype = prototypes::called(image, call);
+        if offset && !prototype.is_some_and(|prototype| prototype.ret.integer().is_some()) {
+            return;
+        }
+        let returned = register;
         let returned_type = match (prototype, target) {
             (Some(prototype), _) => prototype.ret.clone(),
             (None, Some(target)) => match returned_type(program, *target) {
@@ -70,8 +66,7 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         (Some(CType::Void), _) => {
             ir.ret_type = CType::Void;
             for block in &mut ir.blocks {
-                if let [.., Stmt::Call { .. }, Stmt::Ret { value, .. }] = block.stmts.as_mut_slice()
-                {
+                if let Some(Stmt::Ret { value, .. }) = block.stmts.last_mut() {
                     *value = Expr::constant(0);
                 }
             }
@@ -82,6 +77,33 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         (Some(CType::Int { .. }) | None, _) => {}
         (Some(given), _) => ir.ret_type = given,
     }
+}
+
+/// The call whose result `block`, ending in a return, returns in `register`:
+/// the call just before the return, or the only statement anywhere that
+/// sets the variable, which nothing but returns reads, so that the function
+/// passes the result on as the callee gives it.
+fn returning_call<'a>(
+    ir: &'a vlk_ir::ir::FunctionIr,
+    block: &'a vlk_ir::ir::Block,
+    register: u16,
+) -> Option<&'a Stmt> {
+    if let [.., call @ Stmt::Call { .. }, Stmt::Ret { .. }] = block.stmts.as_slice() {
+        return Some(call);
+    }
+    if register < vlk_ir::ir::VARIABLE_BASE {
+        return None;
+    }
+    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let mut definitions =
+        stmts().filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register));
+    let only = definitions.next()?;
+    let read_elsewhere = stmts().any(|stmt| {
+        !matches!(stmt, Stmt::Ret { .. })
+            && vlk_ir::ir::visit::statement_reads(stmt).contains(&register)
+    });
+    (definitions.next().is_none() && !read_elsewhere && matches!(only, Stmt::Call { .. }))
+        .then_some(only)
 }
 
 /// `None` for anything but an integer or nothing, and for a function already being

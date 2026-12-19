@@ -180,11 +180,11 @@ int32_t shapes_Counter_count_getter___Swift_Int(void) {
 == 0xa04 shapes.Counter.count.setter : Swift.Int
 -- decompile
 /* vlk pseudo-C: shapes.Counter.count.setter : Swift.Int @ 0xa04 */
-int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
+int32_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
     uint64_t v2;
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
-    int64_t v6 = swift_beginAccess(v2 + 16, local_0, 1, 0);
+    int32_t v6 = swift_beginAccess(v2 + 16, local_0, 1, 0);
     *(uint64_t *)(v2 + 0x10) = a0;
     return v6;
 }

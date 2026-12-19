@@ -256,7 +256,7 @@ int64_t same_file(int __fd, const char *__file) {
 == 0x14e0 restart_on
 -- decompile
 /* vlk pseudo-C: restart_on @ 0x14e0 */
-int64_t restart_on(int __sig, int64_t a1) {
+int restart_on(int __sig, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; uint8_t gap_8[0x80]; uint32_t f_88; uint8_t gap_8c[0x1c]; } local_0; /* [sp-a8] */
 
     uint64_t v2 = 18;
@@ -275,7 +275,7 @@ int64_t restart_on(int __sig, int64_t a1) {
 == 0x1550 wait_readable
 -- decompile
 /* vlk pseudo-C: wait_readable @ 0x1550 */
-int64_t wait_readable(int32_t a0, int64_t a1) {
+int wait_readable(int32_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0xa8]; } local_0; /* [sp-b8] */
 
     uint64_t v1 = 16;
@@ -297,7 +297,7 @@ int64_t wait_readable(int32_t a0, int64_t a1) {
 == 0x15e0 block_all
 -- decompile
 /* vlk pseudo-C: block_all @ 0x15e0 */
-int64_t block_all(sigset_t *__oldmask) {
+int block_all(sigset_t *__oldmask) {
     _Alignas(16) uint8_t local_0[0x98]; /* [sp-a8] */
 
     sigfillset((sigset_t *)(local_0));
@@ -307,7 +307,7 @@ int64_t block_all(sigset_t *__oldmask) {
 == 0x1640 wait_signal
 -- decompile
 /* vlk pseudo-C: wait_signal @ 0x1640 */
-int64_t wait_signal(pthread_cond_t *__cond, pthread_mutex_t *__mutex) {
+int wait_signal(pthread_cond_t *__cond, pthread_mutex_t *__mutex) {
     _Alignas(16) uint8_t local_0[0xc]; /* [sp-24] */
 
     pthread_condattr_init((pthread_condattr_t *)(local_0));

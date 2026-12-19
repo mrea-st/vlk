@@ -211,6 +211,22 @@ fn compared(cond: Cond, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Printed; 2] {
         return sides;
     }
     sides = sides.map(Printed::address_integer);
+    // Against zero an equality asks only whether the compared bits are
+    // clear, which any extension of them keeps: a value that fits in them
+    // needs no cast to their width.
+    if reading == Reading::Equal {
+        for index in 0..2 {
+            let bare = sides[index].uncast(bits);
+            if matches!(exprs[1 - index], Expr::Const(0))
+                && bare.kind == crate::render::int::ValueKind::Integer
+                && bare.exact >= bits
+                && (bare.signed_bits() <= bits || bare.unsigned_bits() <= bits)
+            {
+                sides[index] = bare;
+                return sides;
+            }
+        }
+    }
     // A cast changes the type the other operand is converted to.
     for _ in 0..2 {
         let ty = sides[0].ty.common(sides[1].ty);

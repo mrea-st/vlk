@@ -256,7 +256,7 @@ int64_t sub_1450(int __fd, const char *__file) {
 == 0x14e0 -
 -- decompile
 /* vlk pseudo-C: sub_14e0 @ 0x14e0 */
-int64_t sub_14e0(int __sig, int64_t a1) {
+int sub_14e0(int __sig, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; uint8_t gap_8[0x80]; uint32_t f_88; uint8_t gap_8c[0x1c]; } local_0; /* [sp-a8] */
 
     uint64_t v2 = 18;
@@ -275,7 +275,7 @@ int64_t sub_14e0(int __sig, int64_t a1) {
 == 0x1550 -
 -- decompile
 /* vlk pseudo-C: sub_1550 @ 0x1550 */
-int64_t sub_1550(int32_t a0, int64_t a1) {
+int sub_1550(int32_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0xa8]; } local_0; /* [sp-b8] */
 
     uint64_t v1 = 16;
@@ -297,7 +297,7 @@ int64_t sub_1550(int32_t a0, int64_t a1) {
 == 0x15e0 -
 -- decompile
 /* vlk pseudo-C: sub_15e0 @ 0x15e0 */
-int64_t sub_15e0(sigset_t *__oldmask) {
+int sub_15e0(sigset_t *__oldmask) {
     _Alignas(16) uint8_t local_0[0x98]; /* [sp-a8] */
 
     sigfillset((sigset_t *)(local_0));
@@ -307,7 +307,7 @@ int64_t sub_15e0(sigset_t *__oldmask) {
 == 0x1640 -
 -- decompile
 /* vlk pseudo-C: sub_1640 @ 0x1640 */
-int64_t sub_1640(pthread_cond_t *__cond, pthread_mutex_t *__mutex) {
+int sub_1640(pthread_cond_t *__cond, pthread_mutex_t *__mutex) {
     _Alignas(16) uint8_t local_0[0xc]; /* [sp-24] */
 
     pthread_condattr_init((pthread_condattr_t *)(local_0));

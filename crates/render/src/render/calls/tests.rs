@@ -823,3 +823,101 @@ fn a_callee_an_analysis_knows_returns_nothing_gives_no_result() {
     assert!(!text.contains("return sub_1000("), "{text}");
     assert!(text.contains("\n    sub_1000("), "{text}");
 }
+
+#[test]
+fn a_narrow_call_result_returned_from_several_sites_is_returned_directly() {
+    // if (a0) return sub_1000(); return sub_2000(); with each result
+    // returned in the one variable, as an 8- or 16-bit integer.
+    for bytes in [1, 2] {
+        let mut first = call(0x1000, vec![]);
+        let mut second = call(0x2000, vec![]);
+        for call in [&mut first, &mut second] {
+            if let Stmt::Call { outputs, .. } = call {
+                *outputs = vec![output(0, VARIABLE_BASE, 64)];
+            }
+        }
+        let ret = || Stmt::Ret {
+            value: Expr::reg(VARIABLE_BASE, 64),
+            at: None,
+        };
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Ne,
+                lhs: Expr::reg(7, 64),
+                rhs: Expr::Const(0),
+                target: 0x20,
+                at: None,
+            }],
+        );
+        ir.blocks.push(vlk_ir::ir::Block {
+            start: 0x10,
+            stmts: vec![first, ret()],
+        });
+        ir.blocks.push(vlk_ir::ir::Block {
+            start: 0x20,
+            stmts: vec![second, ret()],
+        });
+        ir.ret_type = CType::int(bytes, false);
+        let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+        assert!(text.contains("return sub_1000();"), "{text}");
+        assert!(text.contains("return sub_2000();"), "{text}");
+    }
+}
+
+/// `if (sub_1000() == 0) return 1; return 0;` with the result kept in a
+/// byte and tested only against zero.
+fn byte_result_tested_against_zero(symbols: &crate::render::Symbols) -> String {
+    let mut first = call(0x1000, vec![]);
+    if let Stmt::Call { outputs, .. } = &mut first {
+        *outputs = vec![output(0, VARIABLE_BASE, 64)];
+    }
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            first,
+            Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::bin(
+                    vlk_ir::ir::BinOp::And,
+                    Expr::reg(VARIABLE_BASE, 64),
+                    Expr::Const(0xff),
+                ),
+                rhs: Expr::Const(0),
+                target: 0x20,
+                at: None,
+            },
+        ],
+    );
+    let ret = |value| Stmt::Ret {
+        value: Expr::Const(value),
+        at: None,
+    };
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x10,
+        stmts: vec![ret(0)],
+    });
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x20,
+        stmts: vec![ret(1)],
+    });
+    ir.ret_type = CType::I32;
+    crate::render::render(&ir, &[], symbols, &[])
+}
+
+#[test]
+fn a_byte_result_tested_against_zero_takes_no_cast() {
+    let symbols = crate::render::Symbols {
+        function_returns: FxHashMap::from_iter([(0x1000, CType::int(1, true))]),
+        ..crate::render::Symbols::default()
+    };
+    let text = byte_result_tested_against_zero(&symbols);
+    assert!(text.contains("if (sub_1000() == 0)"), "{text}");
+}
+
+#[test]
+fn a_byte_result_of_a_wider_callee_keeps_its_variable() {
+    let text = byte_result_tested_against_zero(&crate::render::Symbols::default());
+    assert!(text.contains("uint8_t v1 = sub_1000();"), "{text}");
+    assert!(!text.contains("(uint8_t)"), "{text}");
+}

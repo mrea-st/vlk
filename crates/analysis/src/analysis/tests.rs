@@ -899,3 +899,74 @@ fn a_variadic_library_call_without_a_format_takes_its_fixed_arguments_and_more()
     assert_eq!(arguments(CallKind::Tail, 0x2000, &[]), None);
     assert_eq!(arguments(CallKind::Tail, 0x2000, &[7]), Some(2));
 }
+
+/// A function that returns what a declared callee returns, kept in a
+/// variable across a branch to the return, returns the callee's type: the
+/// upper half of a register after a call returning `int` is undefined.
+/// One that also uses the result otherwise keeps its type.
+#[test]
+fn a_callee_result_returned_from_another_block_gives_its_width() {
+    use vlk_ir::ir::{Block, Expr, FunctionIr, VARIABLE_BASE};
+    use vlk_types::types::{CType, Convention};
+    let mut program =
+        vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, Vec::new()));
+    program.image.imports.insert(0x1000, "sigaction".to_owned());
+    let mut outputs =
+        vlk_ir::ir::fallback_call_outputs(Convention::SysV, vlk_base::target::Isa::X86_64, None);
+    for output in &mut outputs {
+        output.dest.index = VARIABLE_BASE + output.register;
+    }
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            Stmt::Call {
+                kind: vlk_types::types::CallKind::Invoke,
+                target: None,
+                through: Some(Expr::Load {
+                    addr: Box::new(Expr::Const(0x1000)),
+                    width: 8,
+                    signed: false,
+                }),
+                convention: Convention::SysV,
+                args: Some(Vec::new()),
+                floats_named: true,
+                outputs,
+                clobbers: None,
+                via: None,
+                pushed_args: 0,
+                stack_depth: 0,
+                argument_bytes: None,
+                at: None,
+            },
+            Stmt::Br {
+                target: Some(0x10),
+                at: None,
+            },
+        ],
+    );
+    ir.blocks.push(Block {
+        start: 0x10,
+        stmts: vec![Stmt::Ret {
+            value: Expr::reg(VARIABLE_BASE, 64),
+            at: None,
+        }],
+    });
+    ir.ret_type = CType::I64;
+    let mut used = ir.clone();
+    super::call_return::apply_call_return(&mut ir, &program);
+    assert_eq!(ir.ret_type.to_string(), "int");
+
+    // A result the function also writes through is wider than the callee
+    // is declared to return, so its own type stays.
+    used.blocks[1].stmts.insert(
+        0,
+        Stmt::Store {
+            addr: Expr::reg(VARIABLE_BASE, 64),
+            value: Expr::Const(0),
+            width: 8,
+            at: None,
+        },
+    );
+    super::call_return::apply_call_return(&mut used, &program);
+    assert_eq!(used.ret_type, CType::I64);
+}

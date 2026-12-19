@@ -412,11 +412,11 @@ int32_t dispatch_multiple(uint64_t *a0) {
 == 0x8b4 _single
 -- decompile
 /* vlk pseudo-C: _single @ 0x8b4 */
-int64_t single(int64_t a0) {
+int32_t single(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
     sub_6f4(local_0, a0);
-    int64_t v2 = dispatch(local_0);
+    int32_t v2 = dispatch(local_0);
     sub_724(local_0);
     return v2;
 /* landing pad: an exception thrown by a call at 0x8d0-0x8d8 arrives here */
