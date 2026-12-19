@@ -67,7 +67,7 @@ fn selector_offsets_need_the_cache_base() {
     image.bytes[0x20..0x24].copy_from_slice(&0xc000_000cu32.to_le_bytes());
     image.bytes[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
     image.bytes[0x28..0x2c].copy_from_slice(&0x100u32.to_le_bytes());
-    image.bytes[0x30..0x34].copy_from_slice(&((0x2000 - 0x2030) as i32).to_le_bytes());
+    image.bytes[0x30..0x34].copy_from_slice(&(0x2000_i32 - 0x2030).to_le_bytes());
     methods(&mut image, 0x2020, "Example", '-');
     assert!(image.functions.is_empty());
     image.objc_selector_base = Some(0x2000);
@@ -110,8 +110,8 @@ fn categories_of_imported_classes_take_the_import_name() {
         .insert(0x2348, "_OBJC_CLASS_$_NSString".to_owned());
     image.bytes[0x20..0x24].copy_from_slice(&0x8000_000cu32.to_le_bytes());
     image.bytes[0x24..0x28].copy_from_slice(&1u32.to_le_bytes());
-    image.bytes[0x28..0x2c].copy_from_slice(&((0x2200 - 0x2028) as i32).to_le_bytes());
-    image.bytes[0x30..0x34].copy_from_slice(&((0x2000 - 0x2030) as i32).to_le_bytes());
+    image.bytes[0x28..0x2c].copy_from_slice(&(0x2200_i32 - 0x2028).to_le_bytes());
+    image.bytes[0x30..0x34].copy_from_slice(&(0x2000_i32 - 0x2030).to_le_bytes());
     image.bytes[0x200..0x208].copy_from_slice(&0x2100u64.to_le_bytes());
     read(&mut image);
     assert_eq!(

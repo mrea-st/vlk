@@ -582,7 +582,7 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
             let place = start
                 .checked_sub(vmaddr)
                 .map(|offset| segment.file_offset + offset)
-                .and_then(|place| Some(place as usize..(place + section.size.get(endian)) as usize))
+                .map(|place| place as usize..(place + section.size.get(endian)) as usize)
                 .filter(|place| place.end <= bytes.len());
             let Some(place) = place else {
                 continue;
@@ -915,7 +915,7 @@ fn linkedit<'data, R: ReadRef<'data>>(
     };
     let mut local_count = 0;
     if let Some((nlists, local_names)) = locals {
-        for nlist in nlists.chunks_exact(16) {
+        for nlist in nlists.as_chunks::<16>().0 {
             let name = endian.read_u32(nlist[..4].try_into().expect("4")) as usize;
             let name = local_names
                 .get(name..)
@@ -925,7 +925,7 @@ fn linkedit<'data, R: ReadRef<'data>>(
             local_count += 1;
         }
     }
-    for (index, nlist) in symbols.chunks_exact(16).enumerate() {
+    for (index, nlist) in symbols.as_chunks::<16>().0.iter().enumerate() {
         if replaced.contains(&(index as u32)) {
             continue;
         }
@@ -955,8 +955,8 @@ fn linkedit<'data, R: ReadRef<'data>>(
                 count * 4,
             )?;
             let mut entries = Vec::with_capacity(indirect.len());
-            for entry in indirect.chunks_exact(4) {
-                let index = endian.read_u32(entry.try_into().expect("4"));
+            for entry in indirect.as_chunks::<4>().0 {
+                let index = endian.read_u32(*entry);
                 let flags = (macho::INDIRECT_SYMBOL_LOCAL | macho::INDIRECT_SYMBOL_ABS).0;
                 let index = if index & flags != 0 {
                     index

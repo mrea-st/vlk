@@ -72,9 +72,9 @@ pub(super) fn names<'data, R: ReadRef<'data>>(
     let inside = |address: u64| image.ranges.iter().any(|range| range.contains(&address));
     let mut functions = BTreeMap::new();
     for (start, place) in &image.code {
-        let words = image.bytes[place.clone()].chunks_exact(4);
-        for (position, word) in words.enumerate() {
-            let word = u32::from_le_bytes(word.try_into().expect("4"));
+        let words = image.bytes[place.clone()].as_chunks::<4>().0;
+        for (position, word) in words.iter().enumerate() {
+            let word = u32::from_le_bytes(*word);
             let pc = start + position as u64 * 4;
             let Some(target) = branch_target(word, pc) else {
                 continue;
@@ -331,7 +331,7 @@ fn add_exports(index: &mut Index, endian: Endianness, trie: &[u8], base: u64) {
     }
 }
 
-/// The target of an AArch64 `b` or `bl` at `pc`.
+/// The target of an `AArch64` `b` or `bl` at `pc`.
 pub(super) fn branch_target(word: u32, pc: u64) -> Option<u64> {
     if word & 0x7c00_0000 != 0x1400_0000 {
         return None;
@@ -362,8 +362,8 @@ pub(super) fn follow_stub<'data, R: ReadRef<'data>>(
 ) -> Option<u64> {
     let code = space.read(address, STUB_INSTRUCTIONS * 4).ok()?;
     let mut registers = [None::<u64>; 32];
-    for (position, word) in code.chunks_exact(4).enumerate() {
-        let word = space.endian.read_u32(word.try_into().ok()?);
+    for (position, word) in code.as_chunks::<4>().0.iter().enumerate() {
+        let word = space.endian.read_u32(*word);
         let pc = address + position as u64 * 4;
         let rd = (word & 31) as usize;
         let rn = ((word >> 5) & 31) as usize;

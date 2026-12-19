@@ -77,7 +77,7 @@ fn slide_info(slide: Slide) -> Vec<u8> {
             // image before, the second holds the image's pointers.
             put(&mut info, 40, &(0x8000u16).to_le_bytes());
             put(&mut info, 42, &0u16.to_le_bytes());
-            put(&mut info, 44, &(0x8000u16 | 0x10 / 4).to_le_bytes());
+            put(&mut info, 44, &(0x8000u16 | (0x10 / 4)).to_le_bytes());
         }
         Slide::V3 | Slide::V5 => {
             put32(&mut info, 0, if slide == Slide::V3 { 3 } else { 5 });
@@ -363,7 +363,7 @@ fn every_slide_version_decodes_the_image_pointers_and_nothing_outside() {
         let rebuilt = rebuilt(slide, false);
         let file = object::File::parse(rebuilt.bytes.as_slice()).unwrap();
         let high = if slide == Slide::V2 { 0 } else { 0x2a << 56 };
-        assert_eq!(word(&file, SEGMENT), TEXT + 0x10 | high);
+        assert_eq!(word(&file, SEGMENT), (TEXT + 0x10) | high);
         assert_eq!(word(&file, SEGMENT + 8), TEXT + 0x20);
         let segment = file
             .segments()
