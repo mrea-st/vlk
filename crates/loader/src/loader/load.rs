@@ -1115,13 +1115,24 @@ fn constant_regions(
     bases: &FxHashMap<object::SectionIndex, u64>,
 ) -> Vec<std::ops::Range<u64>> {
     use object::SectionKind;
-    if file.kind() == object::ObjectKind::Relocatable {
-        return Vec::new();
-    }
-    let relocated: std::collections::BTreeSet<u64> = file
+    let mut relocated: std::collections::BTreeSet<u64> = file
         .dynamic_relocations()
         .map(|relocations| relocations.map(|(address, _)| address).collect())
         .unwrap_or_default();
+    // An object file's relocations still change the bytes they apply to.
+    if file.kind() == object::ObjectKind::Relocatable {
+        for section in file.sections() {
+            let base = bases
+                .get(&section.index())
+                .copied()
+                .unwrap_or(section.address());
+            relocated.extend(
+                section
+                    .relocations()
+                    .map(|(offset, _)| base.wrapping_add(offset)),
+            );
+        }
+    }
     let mut regions = Vec::new();
     for section in file.sections() {
         if !matches!(

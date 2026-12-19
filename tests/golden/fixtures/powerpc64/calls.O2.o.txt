@@ -16,10 +16,6 @@
 struct S1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
-extern uint64_t g_10860; /* address: 0x10860 */
-extern uint64_t g_10868; /* address: 0x10868 */
-extern uint64_t g_10870; /* address: 0x10870 */
-extern uint64_t g_10878; /* address: 0x10878 */
 extern uint8_t *sum_varargs_10490_arg_28; /* entry stack offset: 0x28 */
 
 #ifndef VLK_ADD_LANES32
@@ -140,8 +136,6 @@ int32_t apply_pointer(void *a0, int64_t a1) {
 == 0x10120 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x10120 */
-/* ref: 0x10860 .rodata.cst16 */
-/* ref: 0x10868 .rodata.cst16 */
 int64_t factorial(int64_t a0) {
     uint32_t v2;
 
@@ -168,7 +162,7 @@ int64_t factorial(int64_t a0) {
             struct vlk_vector vector_5 = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
             struct vlk_vector vector_6 = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
             struct vlk_vector vector_7 = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
-            struct vlk_vector vector_8 = { .low.u64 = vlk_add_lanes32(v18, g_10868), .high.u64 = vlk_add_lanes32(v18, g_10860) };
+            struct vlk_vector vector_8 = { .low.u64 = vlk_add_lanes32(v18, 0xfffffffdfffffffe), .high.u64 = vlk_add_lanes32(v18, 0xffffffff00000000) };
             struct vlk_vector vector_9 = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
             do {
                 vector.low.u64 = vlk_mul_lanes32(vector_8.low.u64, vector.low.u64);
@@ -206,7 +200,7 @@ int64_t factorial(int64_t a0) {
         v2 = (uint64_t)a0 - v65;
         uint32_t v67 = v65 - v6 - 4;
         uint64_t v86 = (v67 >> 2) + 1;
-        struct vlk_vector vector_10 = { .low.u64 = vlk_add_lanes32(v85, g_10868), .high.u64 = vlk_add_lanes32(v85, g_10860) };
+        struct vlk_vector vector_10 = { .low.u64 = vlk_add_lanes32(v85, 0xfffffffdfffffffe), .high.u64 = vlk_add_lanes32(v85, 0xffffffff00000000) };
         struct vlk_vector vector_11 = { .low.u64 = 0x100000001, .high.u64 = 0x100000000 | v81 & 0xffffffff };
         do {
             vector_11.low.u64 = vlk_mul_lanes32(vector_10.low.u64, vector_11.low.u64);
@@ -233,9 +227,6 @@ L_1030c:;
     } while (i != 0);
     return v81;
 }
--- references
-0x10860 .rodata.cst16
-0x10868 .rodata.cst16
 
 == 0x10370 is_odd
 -- decompile
@@ -274,8 +265,6 @@ int64_t call_sum9(int64_t a0) {
 == 0x10490 sum_varargs
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x10490 */
-/* ref: 0x10870 .rodata.cst16 */
-/* ref: 0x10878 .rodata.cst16 */
 int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7) {
     uint8_t *arg_28 = sum_varargs_10490_arg_28;
     uint64_t v32;
@@ -326,7 +315,7 @@ int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
                 v2 = v6 - v18;
                 v137 = v1 + (v2 << 3);
                 uint64_t v28 = ((v2 - 0x10) >> 4) + 1;
-                uint64_t v30 = g_10878;
+                uint64_t v30 = 8;
                 do {
                     v32 = (uintptr_t)v27;
                     uint64_t v33 = v27[1];
@@ -379,8 +368,8 @@ int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
             v137 = v1 + (v2 << 3);
             uint64_t v141 = ((v2 - v93 - 0x2) >> 1) + 1;
             struct vlk_vector vector_9 = { .low.u64 = vlk_interleave_high32(v95, 0), .high.u64 = vlk_interleave_low32(v95, 0) };
-            uint64_t v143 = g_10878;
-            int64_t v144 = g_10870;
+            uint64_t v143 = 8;
+            int64_t v144 = 0;
             do {
                 int64_t v145 = v140;
                 v140 = (uint64_t)v140 + 16;
@@ -445,6 +434,3 @@ L_10738:;
     }
     return v136;
 }
--- references
-0x10870 .rodata.cst16
-0x10878 .rodata.cst16

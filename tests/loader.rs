@@ -672,3 +672,30 @@ fn macho_objects_apply_their_relocations_and_read_their_debug_types() {
         );
     }
 }
+
+/// An ELF object's read-only data that no relocation writes holds its
+/// final bytes, as the constants a compiler pools there. Skipped without a
+/// compiler for the target.
+#[test]
+fn object_constants_that_no_relocation_writes_are_read() {
+    let scratch = common::root().join("target/object-constants");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("scaled.c");
+    std::fs::write(&source, "double scaled(double x) { return x * 3.25; }\n").unwrap();
+    let object = scratch.join("scaled.o");
+    let compiled = std::process::Command::new("clang")
+        .args(["--target=x86_64-unknown-linux-gnu", "-O2", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !compiled {
+        vlk_base::skip_test("the object constant check: no compiler for the target on PATH");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap();
+    let address = binary.find("scaled").unwrap().addr;
+    let code = binary.decompile(address, None, None).unwrap();
+    assert!(code.contains("3.25e0"), "{code}");
+}

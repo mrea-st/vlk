@@ -232,7 +232,7 @@ arm64_macho.o: 74 lines, 33 prelude lines, 24 variables, 7 casts, 0 registers, 0
 arm64_switch.elf: 9 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 arm64e.o: 97 lines, 29 prelude lines, 1 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 8 indirect calls, 0 unknowns, 0 nesting
 calls_a64.elf: 113 lines, 39 prelude lines, 17 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
-calls_a64.o: 112 lines, 40 prelude lines, 17 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
+calls_a64.o: 112 lines, 38 prelude lines, 17 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
 codeview/l4_memory.O0.dll: 26 lines, 6 prelude lines, 2 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 codeview/l4_memory.O0.obj: 24 lines, 6 prelude lines, 2 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 codeview/l4_memory.O0.stripped.dll: 27 lines, 8 prelude lines, 3 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1492,7 +1492,7 @@ powerpc64/arith_mixed.O2.nodebug.elf: 120 lines, 21 prelude lines, 43 variables,
 powerpc64/calls.O0.elf: 71 lines, 12 prelude lines, 11 variables, 16 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 4 nesting
 powerpc64/calls.O2.elf: 304 lines, 79 prelude lines, 104 variables, 44 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls, 1 unknowns, 10 nesting
 powerpc64/calls.O2.nodebug.elf: 311 lines, 80 prelude lines, 105 variables, 57 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls, 0 unknowns, 10 nesting
-powerpc64/calls.O2.o: 315 lines, 84 prelude lines, 105 variables, 57 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls, 0 unknowns, 10 nesting
+powerpc64/calls.O2.o: 311 lines, 80 prelude lines, 105 variables, 57 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 1 indirect calls, 0 unknowns, 10 nesting
 powerpc64/control.O0.elf: 112 lines, 3 prelude lines, 15 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 15 nesting
 powerpc64/control.O2.elf: 315 lines, 36 prelude lines, 83 variables, 27 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 0 indirect calls, 0 unknowns, 18 nesting
 powerpc64/control.O2.nodebug.elf: 315 lines, 36 prelude lines, 83 variables, 21 casts, 0 registers, 0 unsigned, 0 traps, 2 gotos, 0 indirect calls, 0 unknowns, 18 nesting
