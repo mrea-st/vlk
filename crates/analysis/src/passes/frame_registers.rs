@@ -61,40 +61,56 @@ fn rebase_addresses(ir: &mut FunctionIr, entries: Vec<Option<Origins>>, sp: u16)
     }
 }
 
-/// Drops the assignments of local addresses to variables nothing reads
-/// once their uses are rewritten: such an address goes nowhere, and kept,
-/// it would count as one taken.
+/// Drops the assignments of local addresses nothing reads before the
+/// variable is set again, once their uses are rewritten: such an address goes
+/// nowhere, and kept, it would count as one taken.
 fn drop_unread_frame_addresses(ir: &mut FunctionIr, sp: u16) {
-    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    if statements().any(|stmt| matches!(stmt, Stmt::Unsupported { .. })) {
+    use vlk_ir::ir::cfg::{live_in, live_outs, opaque};
+    if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(stmt, Stmt::Unsupported { .. }))
+    {
         return;
     }
-    let read: FxHashSet<u16> = statements()
+    let read: FxHashSet<u16> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
         .flat_map(vlk_ir::ir::visit::statement_reads)
         .collect();
-    let unread = |register: u16| {
-        vlk_ir::ir::is_temp(register)
-            && !read.contains(&register)
-            && !ir
-                .variable_registers
-                .get(&register)
-                .is_some_and(|physical| read.contains(physical))
-    };
-    let dropped: FxHashSet<u16> = statements()
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign { dest, value, .. }
-                if dest.width == 64 && base_register(value) == Some(sp) && unread(dest.index) =>
+    let live_out = live_outs(ir, &live_in(ir));
+    for (block, mut live) in ir.blocks.iter_mut().zip(live_out) {
+        if opaque(block) {
+            continue;
+        }
+        let mut keep = vec![true; block.stmts.len()];
+        for (position, stmt) in block.stmts.iter().enumerate().rev() {
+            if let Stmt::Assign { dest, value, .. } = stmt
+                && dest.width == 64
+                && base_register(value) == Some(sp)
+                && vlk_ir::ir::is_temp(dest.index)
+                && !live.contains(&dest.index)
+                && !ir
+                    .variable_registers
+                    .get(&dest.index)
+                    .is_some_and(|physical| read.contains(physical))
             {
-                Some(dest.index)
+                keep[position] = false;
+                continue;
             }
-            _ => None,
-        })
-        .collect();
-    for block in &mut ir.blocks {
-        block.stmts.retain(|stmt| {
-            !matches!(stmt, Stmt::Assign { dest, value, .. }
-                if dropped.contains(&dest.index) && base_register(value) == Some(sp))
-        });
+            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+            for written in &writes {
+                live.remove(written);
+            }
+            live.extend(reads);
+            if matches!(stmt, Stmt::Call { .. }) {
+                live.insert(sp);
+            }
+        }
+        let mut keep = keep.into_iter();
+        block.stmts.retain(|_| keep.next().unwrap_or(true));
     }
 }
 

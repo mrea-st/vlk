@@ -380,10 +380,9 @@ int32_t sub_201c30(int32_t a0) {
 int32_t sub_201c60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    void *v2 = local_0;
     sub_201b60(local_0, a0 & 0xffffffff);
-    int64_t v5 = (uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18);
-    return sub_201be0(v5);
+    void *v2 = (void *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18));
+    return sub_201be0(v2);
 }
 
 == 0x201c90 -

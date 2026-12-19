@@ -372,10 +372,9 @@ int multiple(int value) {
 int virtual_base(int value) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    void *v2 = local_0;
     Virtual__Virtual_201b60(local_0, value & 0xffffffff);
-    int64_t v5 = (uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18);
-    return dispatch(v5);
+    void *v2 = (void *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18));
+    return dispatch(v2);
 }
 
 == 0x201c90 catch_one

@@ -156,3 +156,28 @@ fn a_spill_stays_where_an_address_in_the_frame_leaves_the_function() {
         assert_eq!(rebased(stmts.clone()), stmts);
     }
 }
+
+#[test]
+fn a_frame_address_set_again_before_any_read_is_dropped() {
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(V1, frame(-32)),
+            store(
+                Expr::bin(BinOp::Add, Expr::reg(V1, 64), Expr::Const(8)),
+                Expr::Const(7),
+            ),
+            assign(V1, load(frame(-24))),
+            ret(Expr::reg(V1, 64)),
+        ],
+    );
+    rebase(&mut ir);
+    assert_eq!(
+        ir.blocks[0].stmts,
+        [
+            store(frame(-24), Expr::Const(7)),
+            assign(V1, load(frame(-24))),
+            ret(Expr::reg(V1, 64)),
+        ]
+    );
+}
