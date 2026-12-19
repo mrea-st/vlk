@@ -16,7 +16,7 @@ mod oracle;
 use std::path::PathBuf;
 
 /// How many fixture functions of each part must agree.
-const FLOORS: [usize; 4] = [1, 1, 1, 1];
+const FLOORS: [usize; 4] = [1300, 1300, 1900, 1600];
 
 fn ready() -> Option<oracle::Host> {
     if std::process::Command::new(execution::compiler())
