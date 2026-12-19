@@ -200,6 +200,8 @@ fn run_with_recovery(
     };
     let mut machine = Machine {
         strict_memory: Some(strict),
+        data: None,
+        faulted: false,
         source: None,
         isa: image.isa,
         big_endian: false,

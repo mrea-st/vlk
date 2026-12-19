@@ -188,6 +188,11 @@ impl Binary {
         &self.program
     }
 
+    /// The names and declarations the printed code uses.
+    pub fn symbols(&self) -> &render::Symbols {
+        &self.symbols
+    }
+
     pub fn unpacking(&self) -> Option<&crate::unpack::Report> {
         self.unpacking.as_ref()
     }

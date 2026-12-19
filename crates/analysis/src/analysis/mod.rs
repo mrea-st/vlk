@@ -104,5 +104,17 @@ pub fn analyze(
     optimize(program, lifted, deadline)
 }
 
+/// The function as lifted, before any pass: what its machine code does,
+/// for running beside what the passes and the printed code make of it.
+pub fn lifted_ir(program: &Program, function: &Function) -> Result<FunctionIr, Error> {
+    match lift_function(program, function) {
+        Ok(lifted) => Ok(lifted.ir),
+        Err(source) => Err(Error::Lift {
+            addr: function.addr,
+            source,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests;

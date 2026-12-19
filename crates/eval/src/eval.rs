@@ -42,6 +42,77 @@ pub struct Setup<'a> {
     pub step_limit: usize,
 }
 
+/// Bytes a run reads where it wrote nothing, in place of hashed ones, as
+/// the loaded data of an image: a write to a read-only range traps.
+#[derive(Debug, Default)]
+pub struct Data {
+    ranges: Vec<DataRange>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DataRange {
+    pub start: u64,
+    pub bytes: Vec<u8>,
+    pub read_only: bool,
+}
+
+impl Data {
+    /// # Panics
+    ///
+    /// When two ranges overlap.
+    #[must_use]
+    pub fn new(mut ranges: Vec<DataRange>) -> Self {
+        ranges.retain(|range| !range.bytes.is_empty());
+        ranges.sort_by_key(|range| range.start);
+        for pair in ranges.windows(2) {
+            assert!(
+                pair[0].start + pair[0].bytes.len() as u64 <= pair[1].start,
+                "data ranges overlap at 0x{:x}",
+                pair[1].start
+            );
+        }
+        Self { ranges }
+    }
+
+    #[must_use]
+    pub fn ranges(&self) -> &[DataRange] {
+        &self.ranges
+    }
+
+    /// The range holding `address`.
+    #[must_use]
+    pub fn range(&self, address: u64) -> Option<&DataRange> {
+        let after = self.ranges.partition_point(|range| range.start <= address);
+        let range = self.ranges.get(after.checked_sub(1)?)?;
+        (address - range.start < range.bytes.len() as u64).then_some(range)
+    }
+
+    #[must_use]
+    pub fn byte(&self, address: u64) -> Option<u8> {
+        self.range(address)
+            .map(|range| range.bytes[(address - range.start) as usize])
+    }
+
+    fn read_only(&self, address: u64, bytes: u64) -> bool {
+        (0..bytes).any(|offset| {
+            self.range(address.wrapping_add(offset))
+                .is_some_and(|range| range.read_only)
+        })
+    }
+}
+
+/// The machine as a call leaves it.
+pub trait CallState {
+    fn register(&self, index: u16) -> u64;
+    fn byte(&self, address: u64) -> u8;
+    /// Whether the run, or its setup, wrote the byte.
+    fn written(&self, address: u64) -> bool;
+}
+
+/// Sees each call as the run makes it, with the address of the instruction
+/// that makes it, before the call changes registers.
+pub type CallObserver<'o> = dyn FnMut(&Call, Option<u64>, &dyn CallState) + 'o;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub target: Option<u64>,
@@ -77,6 +148,9 @@ static NO_EXTENSIONS: vlk_ir::ir::ResultExtensions = vlk_ir::ir::ResultExtension
 
 struct Machine<'a> {
     strict_memory: Option<crate::emulation::Memory<'a>>,
+    data: Option<&'a Data>,
+    /// A store reached read-only data.
+    faulted: bool,
     source: Option<&'a MachineSource<'a>>,
     isa: vlk_base::target::Isa,
     big_endian: bool,
@@ -103,17 +177,42 @@ pub fn run(ir: &FunctionIr, setup: &Setup<'_>) -> Outcome {
 pub fn run_with_machine(ir: &FunctionIr, setup: &Setup<'_>, source: &MachineSource<'_>) -> Outcome {
     let mut machine = Machine::new(ir, setup);
     machine.source = Some(source);
-    match machine.execute(setup.step_limit) {
-        Ok(Some(value)) => Outcome::Return {
-            value,
-            calls: machine.calls,
-            memory: memory_outside_stack(&machine.memory, ir.isa),
-        },
-        Ok(None) => Outcome::Trap {
-            calls: machine.calls,
-            memory: memory_outside_stack(&machine.memory, ir.isa),
-        },
-        Err(reason) => Outcome::Unknown(reason),
+    machine.outcome(ir, setup.step_limit, &mut |_, _, _| {})
+}
+
+/// Runs `ir` over `data`, where memory nothing wrote holds its bytes, and
+/// shows each call to `observe`.
+pub fn run_with_data(
+    ir: &FunctionIr,
+    setup: &Setup<'_>,
+    data: &Data,
+    observe: &mut CallObserver<'_>,
+) -> Outcome {
+    let mut machine = Machine::new(ir, setup);
+    machine.source = Some(&|_, _| Err("machine state unavailable"));
+    machine.data = Some(data);
+    machine.outcome(ir, setup.step_limit, observe)
+}
+
+impl Machine<'_> {
+    fn outcome(
+        mut self,
+        ir: &FunctionIr,
+        step_limit: usize,
+        observe: &mut CallObserver<'_>,
+    ) -> Outcome {
+        match self.execute(step_limit, observe) {
+            Ok(Some(value)) => Outcome::Return {
+                value,
+                calls: self.calls,
+                memory: memory_outside_stack(&self.memory, ir.isa),
+            },
+            Ok(None) => Outcome::Trap {
+                calls: self.calls,
+                memory: memory_outside_stack(&self.memory, ir.isa),
+            },
+            Err(reason) => Outcome::Unknown(reason),
+        }
     }
 }
 
@@ -145,7 +244,7 @@ pub fn state_after_with_machine(
 ) -> Result<State, &'static str> {
     let mut machine = Machine::new(ir, setup);
     machine.source = Some(source);
-    if let Err(reason) = machine.execute(setup.step_limit) {
+    if let Err(reason) = machine.execute(setup.step_limit, &mut |_, _, _| {}) {
         return Err(reason);
     }
     Ok((machine.registers, machine.memory))
@@ -155,6 +254,8 @@ impl<'a> Machine<'a> {
     fn new(ir: &'a FunctionIr, setup: &'a Setup<'a>) -> Self {
         let mut machine = Machine {
             strict_memory: None,
+            data: None,
+            faulted: false,
             source: None,
             isa: ir.isa,
             big_endian: ir.big_endian,
@@ -263,6 +364,20 @@ pub fn hash(seed: u64, key: u64) -> u64 {
     value ^ (value >> 31)
 }
 
+impl CallState for Machine<'_> {
+    fn register(&self, index: u16) -> u64 {
+        Machine::register(self, index)
+    }
+
+    fn byte(&self, address: u64) -> u8 {
+        Machine::byte(self, address)
+    }
+
+    fn written(&self, address: u64) -> bool {
+        self.memory.contains_key(&address)
+    }
+}
+
 impl Machine<'_> {
     fn register(&self, index: u16) -> u64 {
         let value = self
@@ -283,7 +398,10 @@ impl Machine<'_> {
             .copied()
             .unwrap_or_else(|| match &self.strict_memory {
                 Some(memory) => memory.byte(addr),
-                None => hash(self.seed, addr) as u8,
+                None => self
+                    .data
+                    .and_then(|data| data.byte(addr))
+                    .unwrap_or_else(|| hash(self.seed, addr) as u8),
             })
     }
 
@@ -310,6 +428,13 @@ impl Machine<'_> {
     }
 
     fn store(&mut self, addr: u64, value: u64, bytes: u8) {
+        if self
+            .data
+            .is_some_and(|data| data.read_only(addr, u64::from(bytes)))
+        {
+            self.faulted = true;
+            return;
+        }
         if let Some(memory) = &self.strict_memory
             && !memory.check(addr, u64::from(bytes), /* write */ true)
         {
@@ -448,11 +573,11 @@ impl Machine<'_> {
     }
 
     /// A branch to a block, or out of the function: a tail call that returns its callee's result.
-    fn jump(&mut self, target: u64) -> Flow {
+    fn jump(&mut self, target: u64, at: Option<u64>, observe: &mut CallObserver<'_>) -> Flow {
         match self.block_indices_by_address.get(&target) {
             Some(index) => Flow::Block(*index),
             None => {
-                self.call(Some(target));
+                self.call(Some(target), at, observe);
                 Flow::Return(self.register(vlk_arch::arch::RETURN))
             }
         }
@@ -460,7 +585,7 @@ impl Machine<'_> {
 
     /// A call the code leaves by, passing what the convention passes; it
     /// changes what the convention lets it.
-    fn call(&mut self, target: Option<u64>) {
+    fn call(&mut self, target: Option<u64>, at: Option<u64>, observe: &mut CallObserver<'_>) {
         let target = target.map(|target| vlk_arch::arch::code_address(self.isa, target));
         let arguments = self
             .convention
@@ -468,7 +593,9 @@ impl Machine<'_> {
             .iter()
             .map(|index| self.register(*index))
             .collect();
-        self.calls.push(Call { target, arguments });
+        let call = Call { target, arguments };
+        observe(&call, at, self);
+        self.calls.push(call);
         let ordinal = self.calls.len() as u64;
         for index in self.convention.clobbered {
             self.registers.insert(
@@ -479,7 +606,11 @@ impl Machine<'_> {
     }
 
     /// Executes from the entry block; `Ok(None)` is a trap.
-    fn execute(&mut self, step_limit: usize) -> Result<Option<u64>, &'static str> {
+    fn execute(
+        &mut self,
+        step_limit: usize,
+        observe: &mut CallObserver<'_>,
+    ) -> Result<Option<u64>, &'static str> {
         let mut block = 0;
         let mut visits: FxHashMap<u64, u64> = FxHashMap::default();
         // How often each flag-only branch, by its target, has been decided:
@@ -539,7 +670,7 @@ impl Machine<'_> {
                             },
                             bits,
                         ) {
-                            next = match self.jump(*target) {
+                            next = match self.jump(*target, stmt.origin(), observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
                             };
@@ -550,7 +681,7 @@ impl Machine<'_> {
                         let count = branch_decisions_by_target.entry(*target).or_insert(0);
                         *count += 1;
                         if hash(self.seed, *target ^ (*count << 48)) & 1 == 1 {
-                            next = match self.jump(*target) {
+                            next = match self.jump(*target, stmt.origin(), observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
                             };
@@ -561,7 +692,7 @@ impl Machine<'_> {
                         target: Some(target),
                         ..
                     } => {
-                        next = match self.jump(*target) {
+                        next = match self.jump(*target, stmt.origin(), observe) {
                             Flow::Block(index) => index,
                             Flow::Return(value) => return Ok(Some(value)),
                         };
@@ -574,7 +705,7 @@ impl Machine<'_> {
                             Err(reason) => return Err(reason),
                         };
                         let target = vlk_arch::arch::code_address(self.isa, target);
-                        match self.jump(target) {
+                        match self.jump(target, stmt.origin(), observe) {
                             Flow::Block(index) => {
                                 next = index;
                                 break;
@@ -600,7 +731,7 @@ impl Machine<'_> {
                         else {
                             return Err("switch without a matching case");
                         };
-                        next = match self.jump(target) {
+                        next = match self.jump(target, stmt.origin(), observe) {
                             Flow::Block(index) => index,
                             Flow::Return(value) => return Ok(Some(value)),
                         };
@@ -642,7 +773,9 @@ impl Machine<'_> {
                                 .map(|index| self.register(*index))
                                 .collect(),
                         };
-                        self.calls.push(Call { target, arguments });
+                        let call = Call { target, arguments };
+                        observe(&call, stmt.origin(), self);
+                        self.calls.push(call);
                         // A register it changes holds a result, or else a
                         // value the caller cannot rely on, read as zero as
                         // the undefined value is.
@@ -717,6 +850,10 @@ impl Machine<'_> {
                         }
                     }
                     Stmt::Unsupported { .. } => return Err("unsupported instruction"),
+                }
+                // A write to read-only data faults, as on the processor.
+                if self.faulted {
+                    return Ok(None);
                 }
             }
             block = next;
@@ -987,3 +1124,6 @@ mod tests {
         assert!(!extended(returned(&ir, &[])));
     }
 }
+
+#[cfg(test)]
+mod data_tests;

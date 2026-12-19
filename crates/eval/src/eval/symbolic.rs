@@ -1087,6 +1087,8 @@ impl State {
             };
             let machine = super::Machine {
                 strict_memory: None,
+                data: None,
+                faulted: false,
                 source: None,
                 isa: binary.image().isa,
                 big_endian: false,
