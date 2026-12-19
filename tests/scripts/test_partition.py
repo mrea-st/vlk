@@ -8,7 +8,9 @@ INDEX counts from 1. The tests listed in TABLE, and the rest of each test
 binary it lists with `*`, go largest first to the partition with the least
 seconds so far. BINARIES is the binaries-metadata.json of the build: a table
 from an older run may list a binary since removed, which a filter must not
-name. The last partition also runs everything the table
+name. A test since removed or renamed can leave a partition with nothing to
+run; the job then passes, and the next table no longer lists it. The last
+partition also runs everything the table
 does not list, so a new test runs before it is listed; the row `* *` gives the
 seconds of that, and the last partition starts with them.
 

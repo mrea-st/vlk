@@ -137,7 +137,7 @@ jobs:
           -e CARGO_TERM_COLOR -e PARTITIONS -e VLK_REQUIRE_TOOLS=1 vlk-reference
           sh -c 'cargo nextest list --archive-file /tests/tests.tar.zst --extract-to . --extract-overwrite --list-type binaries-only > /dev/null
           && cargo nextest run --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json
-          --target-dir-remap target --profile ci
+          --target-dir-remap target --profile ci --no-tests=pass
           -E "$(uv run --no-project python -I tests/scripts/test_partition.py ${{ matrix.partition }} $PARTITIONS table.tsv target/nextest/binaries-metadata.json)"'
       - if: always()
         run: |
