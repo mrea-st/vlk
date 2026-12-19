@@ -1,7 +1,8 @@
 //! The payload of an Image4 file: an `IM4P`, or an `IMG4` that holds one
 //! with its manifest, as Apple's firmware and kernel caches come. Both are
 //! DER-encoded sequences, and the payload, an octet string, may be
-//! compressed with LZSS behind a `complzss` header.
+//! compressed with LZSS behind a `complzss` header, or with LZFSE, whose
+//! size a sequence after the payload declares.
 
 use vlk_base::error::{Error, Result};
 
@@ -29,9 +30,7 @@ pub(super) fn payload(input: &[u8]) -> Result<Option<(Vec<u8>, Container)>> {
     let (bytes, note) = if data.starts_with(b"complzss") {
         (lzss_payload(data)?, "decompressed from LZSS")
     } else if data.starts_with(b"bvx") {
-        return Err(Error::Packed(format!(
-            "the IM4P payload \"{kind}\" is compressed with LZFSE, which is not supported"
-        )));
+        (lzfse_payload(data, rest)?, "decompressed from LZFSE")
     } else {
         (data.to_vec(), "stored uncompressed")
     };
@@ -137,6 +136,49 @@ fn lzss_payload(data: &[u8]) -> Result<Vec<u8>> {
         return Err(malformed("LZSS data whose checksum does not match"));
     }
     Ok(bytes)
+}
+
+/// The bytes an LZFSE payload holds, as many as the compression sequence
+/// after it declares: the algorithm, one for LZFSE, and the size.
+fn lzfse_payload(data: &[u8], rest: &[u8]) -> Result<Vec<u8>> {
+    let (0x30, info, _) = element(rest).ok_or_else(|| malformed("LZFSE data without its size"))?
+    else {
+        return Err(malformed("LZFSE data without its size"));
+    };
+    let (algorithm, info) = integer(info).ok_or_else(|| malformed("an LZFSE algorithm"))?;
+    let (size, _) = integer(info).ok_or_else(|| malformed("an LZFSE size"))?;
+    if algorithm != 1 {
+        return Err(Error::Packed(format!(
+            "the IM4P payload is compressed with algorithm {algorithm}, which is not supported"
+        )));
+    }
+    if size > MAX_PAYLOAD {
+        return Err(Error::Packed(format!(
+            "the IM4P payload of {size} bytes is too large"
+        )));
+    }
+    let mut bytes = vec![0; size];
+    let produced = ferrosys_lzfse::decompress_lzfse(data, &mut bytes)
+        .map_err(|error| malformed(&format!("LZFSE data: {error}")))?;
+    if produced != size {
+        return Err(malformed("LZFSE data that ends before its size"));
+    }
+    Ok(bytes)
+}
+
+/// The first DER element of `bytes` as a non-negative integer, and the
+/// bytes after it.
+fn integer(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    let (0x02, digits, rest) = element(bytes)? else {
+        return None;
+    };
+    if digits.first().is_none_or(|first| first & 0x80 != 0) {
+        return None;
+    }
+    let value = digits.iter().try_fold(0usize, |value, &digit| {
+        value.checked_mul(0x100)?.checked_add(usize::from(digit))
+    })?;
+    Some((value, rest))
 }
 
 /// Decodes the LZSS of `source`, up to `size` bytes: each bit of a flag

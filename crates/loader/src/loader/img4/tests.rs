@@ -81,6 +81,28 @@ fn complzss(bytes: &[u8]) -> Vec<u8> {
     data
 }
 
+/// The compression sequence after an LZFSE payload: the algorithm, one,
+/// and the size.
+fn lzfse_info(size: usize) -> Vec<u8> {
+    let mut contents = der(0x02, &[1]);
+    let digits: Vec<u8> = (size as u32).to_be_bytes().to_vec();
+    contents.extend(der(0x02, &[[0].as_slice(), &digits].concat()));
+    der(0x30, &contents)
+}
+
+/// The sample, and its first thousand bytes, compressed with LZFSE: the
+/// whole into an entropy-coded block, the part into an LZVN one.
+const LZFSE: [(&[u8], usize); 2] = [
+    (
+        include_bytes!("../../../../../tests/fixtures/img4/sample.lzfse"),
+        usize::MAX,
+    ),
+    (
+        include_bytes!("../../../../../tests/fixtures/img4/small.lzfse"),
+        1000,
+    ),
+];
+
 fn sample() -> Vec<u8> {
     let mut bytes = b"\xcf\xfa\xed\xfe".to_vec();
     for round in 0..200u32 {
@@ -127,6 +149,46 @@ fn an_im4p_gives_its_payload_stored_or_decompressed() {
 }
 
 #[test]
+fn an_lzfse_payload_decompresses_to_its_declared_size() {
+    let bytes = sample();
+    for (data, length) in LZFSE {
+        let expected = &bytes[..length.min(bytes.len())];
+        assert!(data.starts_with(b"bvx"));
+        let (payload, container) = payload(&im4p("krnl", data, &lzfse_info(expected.len())))
+            .expect("a payload")
+            .expect("an Image4 file");
+        assert_eq!(payload, expected);
+        assert!(payload.starts_with(b"\xcf\xfa\xed\xfe"));
+        assert_eq!(container.notes, ["the payload was decompressed from LZFSE"]);
+    }
+}
+
+#[test]
+fn damaged_or_missized_lzfse_payloads_are_refused() {
+    let bytes = sample();
+    let (data, _) = LZFSE[0];
+    let info = lzfse_info(bytes.len());
+    for end in [4, 8, data.len() / 2, data.len() - 4] {
+        assert!(
+            payload(&im4p("krnl", &data[..end], &info)).is_err(),
+            "{end}"
+        );
+    }
+    assert!(payload(&im4p("krnl", data, &[])).is_err());
+    assert!(payload(&im4p("krnl", data, &lzfse_info(bytes.len() + 1))).is_err());
+    assert!(payload(&im4p("krnl", data, &lzfse_info(bytes.len() - 1))).is_err());
+    assert!(payload(&im4p("krnl", data, &lzfse_info(usize::MAX >> 1))).is_err());
+    let mut other = info.clone();
+    other[4] = 2;
+    assert!(payload(&im4p("krnl", data, &other)).is_err());
+    let mut damaged = data.to_vec();
+    for at in (8..damaged.len()).step_by(7) {
+        damaged[at] ^= 0x5a;
+        let _ = payload(&im4p("krnl", &damaged, &info));
+    }
+}
+
+#[test]
 fn an_img4_gives_the_payload_of_its_im4p() {
     let bytes = sample();
     let mut contents = der(0x16, b"IMG4");
@@ -139,7 +201,7 @@ fn an_img4_gives_the_payload_of_its_im4p() {
 }
 
 #[test]
-fn encrypted_damaged_and_lzfse_payloads_are_refused() {
+fn encrypted_and_damaged_payloads_are_refused() {
     let bytes = sample();
     let encrypted = im4p("krnl", &bytes, &der(0x04, b"a key bag"));
     assert!(payload(&encrypted).is_err());
@@ -148,7 +210,6 @@ fn encrypted_damaged_and_lzfse_payloads_are_refused() {
     damaged[last] ^= 0x55;
     assert!(payload(&im4p("krnl", &damaged, &[])).is_err());
     assert!(payload(&im4p("krnl", &damaged[..LZSS_HEADER - 1], &[])).is_err());
-    assert!(payload(&im4p("krnl", b"bvx2 and the rest", &[])).is_err());
 }
 
 #[test]

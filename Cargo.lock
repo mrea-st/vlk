@@ -302,6 +302,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrosys-lzfse"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156b878f8e7e82c953299c46d341a3978a64c0d0abae62fb90b118b94e59145"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -881,6 +890,7 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "cpp_demangle",
+ "ferrosys-lzfse",
  "flate2",
  "gimli",
  "iced-x86",
