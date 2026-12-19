@@ -396,7 +396,9 @@ impl Side {
 
     /// The value of `load` holding the bytes `found` where they go and the others from `rest`,
     /// or zero, as 64 bits. Each byte is widened and shifted to its place, so every operand
-    /// has one width, which the integer translation of the queries needs.
+    /// has one width, which the integer translation of the queries needs. Bytes that are
+    /// each in its place of one term are that term's low bits, as the solver need not join
+    /// a value stored and loaded again, which the integer translation cannot do cheaply.
     fn assemble(
         &self,
         script: &mut Script,
@@ -423,6 +425,9 @@ impl Side {
                 *byte
             };
             places[usize::from(place)] = Some(value.clone());
+        }
+        if let Some(whole) = whole(&places) {
+            return low(whole, u32::from(load.width) * 8);
         }
         let mut value = constant(0);
         for (place, byte) in places.into_iter().enumerate() {
@@ -674,6 +679,24 @@ fn compare(budget: &mut Option<usize>) -> bool {
 }
 
 /// The byte `byte` past `address`.
+/// The term whose bytes `places` are, each in its own place, if they are one term's.
+fn whole(places: &[Option<String>]) -> Option<&str> {
+    let first = places.first()?.as_deref()?;
+    let term = first.strip_prefix("((_ extract 7 0) ")?.strip_suffix(')')?;
+    places
+        .iter()
+        .enumerate()
+        .all(|(place, byte)| {
+            byte.as_deref()
+                == Some(&format!(
+                    "((_ extract {} {}) {term})",
+                    place * 8 + 7,
+                    place * 8
+                ))
+        })
+        .then_some(term)
+}
+
 fn byte_address(address: &str, byte: u8) -> String {
     if byte == 0 {
         address.to_owned()

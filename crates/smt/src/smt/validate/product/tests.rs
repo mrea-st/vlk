@@ -7162,3 +7162,27 @@ fn a_remainder_and_the_subtraction_that_computes_it_are_one_value() {
         );
     }
 }
+
+#[test]
+fn a_load_of_the_bytes_of_one_store_is_the_stored_value() {
+    let (mut script, mut side) = loading();
+    let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
+    side.store(&mut script, &format!("(bvadd {p} {})", constant(8)), &x, 8);
+    let mut load = |offset, width| {
+        let mut term = side
+            .read(&mut script, &load_of(plus(1, offset), width))
+            .term;
+        while let Some(&index) = script.named.get(&term) {
+            term = script.definitions[index].2.clone();
+        }
+        term
+    };
+    assert_eq!(load(8, 8), x);
+    let low = load(8, 4);
+    assert!(
+        low.starts_with("((_ zero_extend 32) ((_ extract 31 0) ") && !low.contains("bvshl"),
+        "{low}"
+    );
+    // Bytes from the middle of the stored value are not its low bits.
+    assert!(load(12, 4).contains("bvshl"));
+}
