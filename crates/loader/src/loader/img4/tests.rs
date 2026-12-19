@@ -94,11 +94,11 @@ fn lzfse_info(size: usize) -> Vec<u8> {
 /// whole into an entropy-coded block, the part into an LZVN one.
 const LZFSE: [(&[u8], usize); 2] = [
     (
-        include_bytes!("../../../../../tests/fixtures/img4/sample.lzfse"),
+        include_bytes!("../../../../../tests/data/img4/sample.lzfse"),
         usize::MAX,
     ),
     (
-        include_bytes!("../../../../../tests/fixtures/img4/small.lzfse"),
+        include_bytes!("../../../../../tests/data/img4/small.lzfse"),
         1000,
     ),
 ];
