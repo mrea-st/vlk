@@ -1158,8 +1158,10 @@ fn constant_regions(
         let Some(end) = start.checked_add(file_size.min(section.size())) else {
             continue;
         };
+        // A relocation writes a pointer, which may start before the section.
+        let reach = if file.is_64() { 7 } else { 3 };
         if relocated
-            .range(start.saturating_sub(7)..end)
+            .range(start.saturating_sub(reach)..end)
             .next()
             .is_none()
         {

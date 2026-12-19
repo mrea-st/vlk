@@ -394,6 +394,41 @@ fn powerpc_calls_pass_and_return_floats() {
     );
 }
 
+/// Compiles `source` for the target with debug information into an object
+/// in `directory` and opens it; None when no compiler for it is on PATH.
+fn object(directory: &str, source: &str) -> Option<Binary> {
+    let scratch = common::root().join("target").join(directory);
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let path = scratch.join("input.c");
+    std::fs::write(&path, source).expect("a scratch file");
+    let object = scratch.join("input.o");
+    compile(&path, &object, &["-O2", "-g"])
+        .then(|| Binary::open(&object).unwrap_or_else(|error| panic!("{error}")))
+}
+
+fn decompiled(binary: &mut Binary, name: &str) -> String {
+    let address = binary.find(name).expect("a function").addr;
+    binary
+        .decompile(address, None, None)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// A constant pooled in an object's read-only data right after the table
+/// of addresses the code reaches it through, which a relocation writes.
+/// Skipped without the compiler.
+#[test]
+fn powerpc_object_constants_past_relocated_words_are_read() {
+    let Some(mut binary) = object(
+        "powerpc-object-constants",
+        "double scaled(double x) { return x * 3.25; }\n",
+    ) else {
+        vlk_base::skip_test("the object constant check: no compiler for the target on PATH");
+        return;
+    };
+    let code = decompiled(&mut binary, "scaled");
+    assert!(code.contains("3.25e0"), "{code}");
+}
+
 /// A switch whose table holds the addresses of its cases, as code at a
 /// fixed address has it. Skipped without the compiler.
 #[test]
