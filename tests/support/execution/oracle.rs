@@ -158,6 +158,8 @@ pub struct Case {
     pub address: u64,
     pub lifted: FunctionIr,
     pub sites: BTreeMap<u64, Site>,
+    /// The instructions of its calls to functions that do not return.
+    pub ends: BTreeSet<u64>,
     /// The binary register and the kind of each parameter.
     pub params: Vec<(u16, Kind)>,
     pub ret: Option<Kind>,
@@ -165,6 +167,9 @@ pub struct Case {
     pub code: String,
     /// The callees it names, renamed for its translation unit alone.
     pub callees: BTreeSet<String>,
+    /// The image's data objects it names as a header declares them, such
+    /// as a library's stream copied into the image, by address.
+    pub objects: BTreeMap<String, u64>,
     pub param_types: Vec<String>,
     pub ret_type: String,
 }
@@ -539,9 +544,21 @@ fn case(
         .iter()
         .map(|inline| inline.function.as_str())
         .collect();
-    let used: BTreeSet<String> = identifiers(&code)
-        .into_iter()
-        .filter(|name| callees.contains_key(name))
+    let names = identifiers(&code);
+    let used: BTreeSet<String> = names
+        .iter()
+        .filter(|name| callees.contains_key(*name))
+        .cloned()
+        .collect();
+    let objects: BTreeMap<String, u64> = binary
+        .image()
+        .data_symbols
+        .iter()
+        .filter_map(|(address, symbol)| {
+            let name = symbol.split('@').next().unwrap_or(symbol);
+            (names.contains(name) && !used.contains(name) && !declares(&code, name))
+                .then(|| (name.to_owned(), *address))
+        })
         .collect();
     if used.iter().any(|name| inline.contains(name.as_str())) {
         return Err("a substituted library function and a real call share a name".to_owned());
@@ -593,15 +610,27 @@ fn case(
             }
         }
     }
+    // The lifter ends a call that does not return with a trap.
+    let ends = lifted
+        .blocks
+        .iter()
+        .flat_map(|block| block.stmts.windows(2))
+        .filter_map(|pair| match pair {
+            [Stmt::Call { at: Some(at), .. }, Stmt::Trap { .. }] => Some(*at),
+            _ => None,
+        })
+        .collect();
     Ok(Case {
         label: label.to_owned(),
         address: function.addr,
         lifted,
         sites,
+        ends,
         params,
         ret,
         code,
         callees: used,
+        objects,
         param_types: optimized
             .params
             .iter()
@@ -708,6 +737,14 @@ pub fn translation_unit(case: &Case, index: usize, prefix: &str) -> String {
                 writeln!(
                     text,
                     "__typeof__({name}) vlk_callee_{name} __asm__(\"{prefix}vlk_callee_{name}\");\n#undef {name}\n#define {name} vlk_callee_{name}"
+                )
+                .expect("writing to a String");
+            }
+            // An object a header declares is the image's, at its address.
+            for (name, address) in &case.objects {
+                writeln!(
+                    text,
+                    "typedef __typeof__({name}) vlk_object_{name};\n#undef {name}\n#define {name} (*(vlk_object_{name} *)(uintptr_t)0x{address:x}ULL)"
                 )
                 .expect("writing to a String");
             }
@@ -1647,6 +1684,21 @@ fn undefined_symbols(stderr: &str, prefix: &str) -> BTreeSet<String> {
     names
 }
 
+/// Whether `code` declares `name` itself, as a parameter or a variable:
+/// a type before it, and after it what ends a declarator.
+fn declares(code: &str, name: &str) -> bool {
+    let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices(name).any(|(at, _)| {
+        let before = code[..at].trim_end();
+        let after = code[at + name.len()..].trim_start();
+        !code[..at].ends_with(identifier)
+            && !code[at + name.len()..].starts_with(identifier)
+            && (before.ends_with(identifier) || before.ends_with('*'))
+            && !before.ends_with("return")
+            && after.starts_with(['=', ';', ',', ')', '['])
+    })
+}
+
 /// Whether `code` mentions `name` as a whole identifier.
 fn mentions(code: &str, name: &str) -> bool {
     code.match_indices(name).any(|(at, _)| {
@@ -1758,6 +1810,17 @@ fn check_batch(
             .expect("writing to a String");
             for argument in &trial.arguments {
                 write!(requests, " {argument:x}").expect("writing to a String");
+            }
+            // The run ends at a call the interpreter saw not return.
+            let ends: BTreeSet<u64> = run
+                .calls
+                .iter()
+                .filter(|call| call.at.is_some_and(|at| case.ends.contains(&at)))
+                .filter_map(|call| call.target)
+                .collect();
+            write!(requests, " {:x}", ends.len()).expect("writing to a String");
+            for target in &ends {
+                write!(requests, " {target:x}").expect("writing to a String");
             }
             requests.push('\n');
             runs.push((run, foreign, unwritten));

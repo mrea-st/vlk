@@ -174,6 +174,10 @@ static int vlk_callee_strings(uint64_t target) {
     return 0;
 }
 
+/* The callees this run ends at, as functions that do not return. */
+static uint64_t vlk_ends[16];
+static uint64_t vlk_end_count;
+
 static void vlk_record_call(vlk_context *context) {
     uint64_t target = vlk_pc(context);
     if (++vlk_ordinal > VLK_CALLS) {
@@ -215,6 +219,11 @@ static void vlk_record_call(vlk_context *context) {
             }
         }
         vlk_text("\n");
+    }
+    for (uint64_t i = 0; i < vlk_end_count; i++) {
+        if (vlk_ends[i] == target) {
+            vlk_finish("trap", target);
+        }
     }
     uint64_t integers[2], floats[2];
     for (int i = 0; i < 2; i++) {
@@ -362,6 +371,14 @@ int main(int argc, char **argv) {
         unsigned long long arguments[32] = {0};
         for (uint64_t i = 0; i < count && i < 32; i++) {
             if (scanf(" %llx", &arguments[i]) != 1) {
+                return 2;
+            }
+        }
+        if (scanf(" %" SCNx64, &vlk_end_count) != 1 || vlk_end_count > 16) {
+            return 2;
+        }
+        for (uint64_t i = 0; i < vlk_end_count; i++) {
+            if (scanf(" %" SCNx64, &vlk_ends[i]) != 1) {
                 return 2;
             }
         }

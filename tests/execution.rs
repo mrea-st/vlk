@@ -102,8 +102,9 @@ fn printed_code_of_other_binaries_runs_as_their_machine_code_does() {
 /// The driver catches a direct call, a call through a pointer and a tail
 /// call where nothing is mapped, records their targets, arguments and
 /// string arguments, and returns to the caller with the values the
-/// interpreter gives each ordinal; memory nothing wrote holds the image's
-/// bytes or the trial's hash, and the run reports what it wrote.
+/// interpreter gives each ordinal, or ends the run at a callee it is told
+/// does not return; memory nothing wrote holds the image's bytes or the
+/// trial's hash, and the run reports what it wrote.
 #[test]
 fn calls_fault_into_the_recorder_and_return_the_interpreters_values() {
     let Some(host) = ready() else {
@@ -191,10 +192,10 @@ __asm__(".globl {prefix}vlk_callee_helper\n.set {prefix}vlk_callee_helper, 0x100
     let output = oracle::run_program(
         &scratch.join("program"),
         &image,
-        &format!("r 0 7 3 5 {region:x} 4000\n"),
+        &format!("r 0 7 3 5 {region:x} 4000 0\nr 0 7 3 5 {region:x} 4000 1 2000\n"),
     );
     std::fs::remove_dir_all(&scratch).ok();
-    let runs = oracle::parse(&output, 1);
+    let runs = oracle::parse(&output, 2);
     let run = &runs[0];
     let results = |ordinal: u64| vlk::eval::hash(7 ^ ordinal, 0x2_0000);
     let targets: Vec<u64> = run.calls.iter().map(|call| call.target).collect();
@@ -212,6 +213,12 @@ __asm__(".globl {prefix}vlk_callee_helper\n.set {prefix}vlk_callee_helper, 0x100
     );
     assert_eq!(run.end, ("v".to_owned(), results(4)), "{output}");
     assert_eq!(run.written, [(region + 3, b'Q')].into(), "{output}");
+    // A run told that a callee does not return ends at its call.
+    let ended = &runs[1];
+    let targets: Vec<u64> = ended.calls.iter().map(|call| call.target).collect();
+    assert_eq!(targets, [0x1000, 0x2000], "{output}");
+    assert_eq!(ended.end, ("trap".to_owned(), 0x2000), "{output}");
+    assert!(ended.written.is_empty(), "{output}");
 }
 
 /// Printed code broken on purpose disagrees, one fault for each thing the
