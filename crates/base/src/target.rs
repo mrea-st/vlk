@@ -30,7 +30,7 @@ impl fmt::Display for Format {
 
 /// The floats a convention passes in float registers; the others go
 /// as integers of their size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum FloatAbi {
     Soft,
     Single,

@@ -10,7 +10,7 @@ const SHORTEST_GUESSED: usize = 3;
 
 const SMALL_CONSTANT: u64 = 0x10000;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reference {
     pub addr: u64,
     pub section: String,

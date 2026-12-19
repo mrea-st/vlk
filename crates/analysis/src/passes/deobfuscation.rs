@@ -6,7 +6,7 @@ mod dispatcher;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[derive(Debug, Default, Clone, Copy, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Simplification {
     pub simplified: bool,

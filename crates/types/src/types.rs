@@ -15,7 +15,7 @@ pub use convention::{CallKind, Convention, EntryAlignment, Extension};
 pub use names::{short_name, structure_prefix};
 pub use registers::Registers;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AbiProfile {
     SysV,
     Aapcs64,
@@ -24,7 +24,7 @@ pub enum AbiProfile {
     Aapcs32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AbiIssue {
     UnknownLayout,
     UnsupportedProfile,
@@ -45,19 +45,19 @@ impl fmt::Display for AbiIssue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RegisterClass {
     Integer,
     Simd,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AbiLocation {
     Register(u16),
     Stack(i64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AbiPiece {
     pub location: AbiLocation,
     pub object_offset: u64,
@@ -65,7 +65,7 @@ pub struct AbiPiece {
     pub class: Option<RegisterClass>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Passing {
     Direct(Vec<AbiPiece>),
     Indirect {
@@ -74,7 +74,7 @@ pub enum Passing {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ValueAbi {
     pub aggregate: bool,
     pub size: u64,
@@ -135,14 +135,14 @@ impl ValueAbi {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SignatureAbi {
     pub profile: AbiProfile,
     pub arguments: Vec<ValueAbi>,
     pub result: Option<ValueAbi>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeclaredSignature {
     /// Source parameters in logical order; hidden result addresses are separate.
     pub params: Vec<(String, CType)>,
@@ -151,7 +151,7 @@ pub struct DeclaredSignature {
     pub abi: Result<SignatureAbi, AbiIssue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CType {
     Void,
     Int {
@@ -452,14 +452,14 @@ impl fmt::Display for CType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Param {
     pub index: u16,
     pub name: String,
     pub ty: CType,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StackParam {
     /// Where it lies, from the stack pointer on entry.
     pub offset: i64,
@@ -470,13 +470,13 @@ pub struct StackParam {
     pub position: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
     pub register: u16,
     pub fields: Vec<(u64, CType)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Structure {
     pub name: String,
     pub fields: Vec<(u64, CType)>,
@@ -486,7 +486,7 @@ pub struct Structure {
     pub elements: Vec<u16>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Definition {
     pub name: String,
     /// Each member's declaration, `int a;`, with gaps where the layout
@@ -501,7 +501,7 @@ pub struct Definition {
     pub compatible_profiles: Vec<AbiProfile>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Member {
     pub structure: String,
     pub offset: i64,
@@ -512,7 +512,7 @@ pub struct Member {
 
 /// The width of a floating-point value, held as its bit pattern in the low
 /// 32 or 64 bits of a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Precision {
     Single,
     Double,
@@ -529,7 +529,7 @@ impl Precision {
 }
 
 /// A source variable whose storage has a fixed entry-stack offset.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DebugLocal {
     pub name: String,
     pub ty: CType,

@@ -305,3 +305,36 @@ fn decompile_keeps_dependencies_from_cached_analysis() {
     );
     assert_eq!(binary.decompile(addr, None, None).unwrap(), rendered.code);
 }
+
+#[test]
+fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
+    for name in [
+        "calls_a64.elf",
+        "cpp_virtual_x64.elf",
+        "riscv64/float.O2.elf",
+    ] {
+        let binary = fixture(name);
+        let render = |analysis: &Analysis| {
+            binary
+                .render_analysis(analysis, &BTreeMap::new(), None, &[], None)
+                .expect("the analysis renders")
+                .code
+        };
+        let mut compared = 0;
+        for function in binary.program.image.functions.values() {
+            let Ok(analysis) = analysis::analyze(&binary.program, function, None) else {
+                continue;
+            };
+            compared += 1;
+            let bytes = postcard::to_stdvec(&analysis).expect("an analysis encodes");
+            let back: Analysis = postcard::from_bytes(&bytes).expect("its bytes decode");
+            assert_eq!(
+                render(&back),
+                render(&analysis),
+                "{name} 0x{:x}",
+                function.addr
+            );
+        }
+        assert!(compared > 0, "{name}");
+    }
+}

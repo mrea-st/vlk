@@ -58,7 +58,7 @@ use vlk_types::types::CType;
 
 pub const UNKNOWN_SIZE: u64 = 256;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Analysis {
     pub import_parameters: std::collections::BTreeMap<u64, Vec<CType>>,
     pub unused_parameters: std::collections::BTreeMap<u64, prototypes::Prototype>,

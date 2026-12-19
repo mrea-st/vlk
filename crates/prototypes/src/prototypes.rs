@@ -60,7 +60,7 @@ pub struct LibraryFunction {
 }
 
 /// A header-defined IID or CLSID found as sixteen little-endian GUID bytes.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LibraryGuid {
     /// All matching header identifiers, in alphabetical order.
     pub names: Vec<String>,
@@ -85,7 +85,7 @@ pub use generated::{
     record_name,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prototype {
     pub params: Vec<CType>,
     pub parameter_names: Vec<String>,

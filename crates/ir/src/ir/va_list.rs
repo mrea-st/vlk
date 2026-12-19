@@ -4,7 +4,7 @@
 use super::{BinOp, Block, Cond, Expr, MachineInstruction, RegRef, Stmt};
 
 /// How an ABI lays out a variable argument list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     /// The x86-64 System V list: the integer and the floating-point
     /// register counts, 4 bytes each, as byte offsets into the register save
@@ -150,7 +150,7 @@ impl Layout {
 /// first `floats` floating-point argument registers, low half then high
 /// half where the area keeps 16 bytes of each; and, when `guarded`, the
 /// register whose low byte, when zero, leaves the floating-point saves out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Start {
     pub layout: Layout,
     /// The named integer and floating-point parameters.
@@ -165,7 +165,7 @@ pub struct Start {
 /// read as `signed` says, into the output, and the list then points past
 /// it. A list that is a pointer moves first and the argument is read
 /// through where it moved from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Arg {
     pub layout: Layout,
     pub float: bool,

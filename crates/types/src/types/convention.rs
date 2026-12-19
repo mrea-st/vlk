@@ -2,7 +2,7 @@ use super::Registers;
 
 /// The integer calling convention a call follows: which registers carry
 /// its arguments and which it may overwrite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Convention {
     Aapcs64,
     Aapcs32,
@@ -92,7 +92,7 @@ const TRANSFER: [u16; 32] = {
 
 /// What a function knows of its stack pointer on entry: it leaves
 /// `residue` when divided by `modulus`, a power of two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EntryAlignment {
     pub residue: u64,
     pub modulus: u64,
@@ -101,7 +101,7 @@ pub struct EntryAlignment {
 /// How a register holds an integer narrower than itself: its low `bits`,
 /// and up to bit `width` copies of the top one of those when `signed`, else
 /// zeros. The bits above `width`, if any, are not known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Extension {
     pub bits: u8,
     pub width: u8,
@@ -747,7 +747,7 @@ impl Convention {
 
 /// How control reaches a callee, which decides what the transfer pushes
 /// on the stack before the callee's first instruction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CallKind {
     /// A call that returns here.
     Invoke,

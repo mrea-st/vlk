@@ -24,7 +24,7 @@ use vlk_types::types::{
 
 /// How calls leave the narrow integers their callees are declared to
 /// return, as the convention has the callee extend them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ResultExtensions {
     /// By the function a call reaches directly.
     pub callees: std::collections::BTreeMap<u64, Extension>,
@@ -69,7 +69,7 @@ impl ResultExtensions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BinOp {
     Add,
     Sub,
@@ -93,7 +93,7 @@ pub enum BinOp {
 
 /// How two values compare, named after the condition codes a compare
 /// leaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum Cond {
     Eq,
@@ -177,7 +177,7 @@ impl Cond {
 }
 
 /// Zero, or the least or greatest value of an integer type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Limit {
     Zero,
     Least,
@@ -199,7 +199,7 @@ impl Limit {
 
 /// What a float-to-integer conversion gives for a NaN, and for a rounded
 /// value below or above its integer type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Unrepresentable {
     pub nan: Limit,
     pub below: Limit,
@@ -228,7 +228,7 @@ impl Unrepresentable {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Rounding {
     TowardZero,
     /// To the nearest, ties to even, as the default rounding mode does.
@@ -241,7 +241,7 @@ pub enum Rounding {
 
 /// Which AES round: encryption or decryption, and whether it is the last,
 /// which leaves out mixing the columns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AesRound {
     Encrypt,
     EncryptLast,
@@ -251,7 +251,7 @@ pub enum AesRound {
 }
 
 /// An operation on each pair of lanes of two vectors' halves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LaneOp {
     Add,
     Sub,
@@ -293,7 +293,7 @@ pub enum LaneOp {
     CountLeadingZeros,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Operation {
     /// IEEE arithmetic, rounding to nearest.
     FloatAdd(Precision),
@@ -517,7 +517,7 @@ impl Operation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Reg {
         index: u16,
@@ -651,7 +651,7 @@ impl Expr {
 
 use vlk_base::target::Isa;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Via {
     pub table: Table,
     /// The slot's index in the table: from the address point of a C++
@@ -662,7 +662,7 @@ pub struct Via {
     pub candidates: Vec<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Table {
     /// A C++ virtual table, read through the object.
     Vtable,
@@ -697,13 +697,13 @@ impl Via {
 }
 
 /// A register as the destination of a write, with the width in bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RegRef {
     pub index: u16,
     pub width: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CallOutput {
     pub register: u16,
     pub dest: RegRef,
@@ -730,9 +730,28 @@ pub fn fallback_call_outputs(
         .collect()
 }
 
+/// Named apart so that reading one back keeps no borrow of the bytes read.
+type Mnemonic = &'static str;
+
+/// A mnemonic read back as the one string kept for it, as the lifter names each
+/// with a single string; the mnemonics are few.
+fn interned<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Mnemonic, D::Error> {
+    static KNOWN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+    let mut known = KNOWN.lock().expect("mnemonic lock");
+    if let Some(found) = known.iter().find(|known| **known == text) {
+        return Ok(found);
+    }
+    let kept: &'static str = Box::leak(text.into_boxed_str());
+    known.push(kept);
+    Ok(kept)
+}
+
 /// A machine operation the IR keeps whole, with inputs and outputs,
 /// instead of expressing it in assignments.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MachineInstruction {
     /// `AArch64` system register encoded as o0:op1:CRn:CRm:op2.
     ArmSystem { register: u16, write: bool },
@@ -751,7 +770,11 @@ pub enum MachineInstruction {
     /// the nearest even, 1 toward zero, 2 down, 3 up, 4 to the nearest
     /// away), not as the IR's arithmetic does. The inputs are the bits of
     /// its operands, in order, and the output the bits of its result.
-    RiscvRounded { mnemonic: &'static str, mode: u8 },
+    RiscvRounded {
+        #[serde(deserialize_with = "interned")]
+        mnemonic: Mnemonic,
+        mode: u8,
+    },
     /// `AArch64` DMB (0), DSB (1), or ISB (2), with its domain/type option.
     ArmBarrier { kind: u8, option: u8 },
     /// DC ZVA: zero the cache block containing the input address.
@@ -797,7 +820,7 @@ pub enum MachineInstruction {
     VaArg(va_list::Arg),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AtomicOp {
     Add,
     Sub,
@@ -871,7 +894,7 @@ impl AtomicOp {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Ordering {
     Relaxed,
     Acquire,
@@ -892,7 +915,7 @@ impl Ordering {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Hash)]
+#[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Stmt {
     /// An indivisible machine operation. Outputs are simultaneous writes.
     Machine {
@@ -1198,21 +1221,21 @@ impl Stmt {
 
 /// The statements lifted from the code at `start`, up to the next branch
 /// or branch target.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     pub start: u64,
     pub stmts: Vec<Stmt>,
 }
 
 /// Elements of read-only data, each `width` bytes, from `address` on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConstantTable {
     pub address: u64,
     pub width: u8,
     pub values: Vec<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FunctionIr {
     pub isa: Isa,
     pub convention: Convention,
