@@ -238,7 +238,8 @@ pub(super) fn place(
 }
 
 /// Adds a field to the evidence of the others: a field read at the same width is
-/// signed when one of them extends its sign, while a different width there conflicts.
+/// signed when one of them extends its sign, and one read as a pointer elsewhere is
+/// that pointer, while a different width there conflicts.
 pub(crate) fn view(fields: &mut BTreeMap<u64, CType>, offset: u64, ty: &CType) -> bool {
     let Some(known) = fields.get_mut(&offset) else {
         fields.insert(offset, ty.clone());
@@ -253,6 +254,11 @@ pub(crate) fn view(fields: &mut BTreeMap<u64, CType>, offset: u64, ty: &CType) -
             CType::Int { bytes, signed },
         ) if known == bytes => {
             *known_signed |= signed;
+            true
+        }
+        (CType::Pointer(_), CType::Int { bytes: 8, .. }) => true,
+        (known @ CType::Int { bytes: 8, .. }, CType::Pointer(_)) => {
+            *known = ty.clone();
             true
         }
         (known, ty) => known == ty,

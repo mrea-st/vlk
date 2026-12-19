@@ -841,3 +841,17 @@ fn a_field_compared_as_a_signed_number_is_signed() {
         vec![(0x8, CType::int(4, true)), (0xc, CType::U32)]
     );
 }
+
+#[test]
+fn a_field_one_function_reads_as_a_pointer_and_another_as_a_word_is_the_pointer() {
+    use super::members::Layout;
+    let pointer = CType::pointer_to(CType::int(1, false));
+    let as_pointer = Layout::scalars(vec![(0, pointer.clone()), (8, CType::U32)]);
+    let as_word = Layout::scalars(vec![(0, CType::U64), (8, CType::U32)]);
+    for (one, other) in [(&as_pointer, &as_word), (&as_word, &as_pointer)] {
+        let merged = one.merged(other, None).expect("one field read two ways");
+        assert_eq!(merged.fields, [(0, pointer.clone()), (8, CType::U32)]);
+    }
+    let narrow = Layout::scalars(vec![(0, CType::U32)]);
+    assert!(as_pointer.merged(&narrow, None).is_none());
+}
