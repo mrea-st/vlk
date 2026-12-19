@@ -274,3 +274,46 @@ void *top(unsigned long n) { return invoke(n); }
     assert_eq!(actual, [first.clone(), first]);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn a_printed_program_tests_a_narrow_result_of_its_own_function_in_place() {
+    let mut binary = Binary::open(&common::fixtures_dir().join("rust_probe")).unwrap();
+    let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
+    let code: String = binary
+        .decompile_program(&addresses, None, None)
+        .unwrap()
+        .into_iter()
+        .flatten()
+        .collect();
+    let program = vlk::render::combine(&code);
+    let narrow = ["int8_t", "uint8_t", "int16_t", "uint16_t"];
+    // The functions the program defines, with the type each returns.
+    let returns: std::collections::HashMap<&str, &str> = program
+        .lines()
+        .filter(|line| line.ends_with(") {"))
+        .filter_map(|line| {
+            let (ty, rest) = line.split_once(' ')?;
+            Some((rest.split_once('(')?.0, ty))
+        })
+        .collect();
+    assert!(returns.values().any(|ty| narrow.contains(ty)));
+    // A short call kept in a variable of the type its definition returns,
+    // only to be tested against zero on the next line.
+    let lines: Vec<&str> = program.lines().collect();
+    let kept: Vec<&str> = lines
+        .windows(2)
+        .filter_map(|pair| {
+            let (ty, rest) = pair[0].trim_start().split_once(' ')?;
+            let (variable, call) = rest.strip_suffix(';')?.split_once(" = ")?;
+            let callee = call.split_once('(')?.0;
+            (narrow.contains(&ty)
+                && returns.get(callee) == Some(&ty)
+                && call.len() <= 60
+                && [" == 0) {", " != 0) {"]
+                    .iter()
+                    .any(|test| pair[1].trim_start() == format!("if ({variable}{test}")))
+            .then_some(pair[0])
+        })
+        .collect();
+    assert!(kept.is_empty(), "{kept:#?}");
+}

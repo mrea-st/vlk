@@ -183,7 +183,7 @@ pub(super) struct Placed {
     convention: crate::types::Convention,
     types: Vec<crate::types::CType>,
     order: Vec<usize>,
-    returns_nothing: bool,
+    returns: crate::types::CType,
 }
 
 /// The parameters of `ir` as its definition declares them, or None for a
@@ -253,7 +253,7 @@ fn placed_parameters(ir: &crate::ir::FunctionIr) -> Option<Placed> {
         convention: ir.convention,
         types,
         order,
-        returns_nothing: ir.ret_type == crate::types::CType::Void,
+        returns: ir.ret_type.clone(),
     })
 }
 
@@ -366,8 +366,10 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
             analysis
                 .callee_parameters
                 .insert(*target, placed.types.clone());
-            if placed.returns_nothing {
-                analysis.callee_voids.insert(*target);
+            if placed.returns == crate::types::CType::Void || placed.returns.integer().is_some() {
+                analysis
+                    .callee_returns
+                    .insert(*target, placed.returns.clone());
             }
             if placed
                 .order

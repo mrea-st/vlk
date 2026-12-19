@@ -49,13 +49,10 @@ impl<'symbols> FunctionSymbols<'symbols> {
                 .to_mut()
                 .extend(analysis.callee_parameters.clone());
         }
-        if !analysis.callee_voids.is_empty() {
-            view.function_returns.to_mut().extend(
-                analysis
-                    .callee_voids
-                    .iter()
-                    .map(|target| (*target, vlk_types::types::CType::Void)),
-            );
+        if !analysis.callee_returns.is_empty() {
+            view.function_returns
+                .to_mut()
+                .extend(analysis.callee_returns.clone());
         }
         if !analysis.callee_orders.is_empty() {
             view.function_orders

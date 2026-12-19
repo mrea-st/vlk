@@ -15,7 +15,7 @@ fn analysis(isa: Isa, address: u64, name: &str, statements: Vec<Stmt>) -> Analys
         ir,
         callee_parameters: Default::default(),
         callee_orders: Default::default(),
-        callee_voids: Default::default(),
+        callee_returns: Default::default(),
         unused_parameters: Default::default(),
         import_parameters: Default::default(),
         references: Vec::new(),
@@ -1138,6 +1138,43 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
         );
         assert!(!code.contains("narrow();"), "{code}");
     }
+}
+
+#[test]
+fn calls_take_the_integer_type_their_definition_returns() {
+    let mut callee = analysis(
+        Isa::X86_64,
+        0x1000,
+        "narrow",
+        vec![Stmt::Ret {
+            value: Expr::Const(1),
+            at: None,
+        }],
+    );
+    callee.ir.params.push(Param {
+        index: 7,
+        name: "value".into(),
+        ty: CType::int(2, false),
+    });
+    callee.ir.ret_type = CType::int(1, true);
+    let caller = analysis(
+        Isa::X86_64,
+        0x2000,
+        "caller",
+        vec![
+            call(Isa::X86_64, 0x1000, vec![Expr::Const(1)]),
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    let mut functions = vec![callee, caller];
+    crate::service::batch::share_parameters(&mut functions, &|_| false);
+    assert_eq!(
+        functions[1].callee_returns.get(&0x1000),
+        Some(&CType::int(1, true))
+    );
 }
 
 #[test]

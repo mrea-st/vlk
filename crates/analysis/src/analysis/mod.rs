@@ -67,8 +67,9 @@ pub struct Analysis {
     /// declares its parameters: the argument each parameter takes, in the
     /// order of the parameters.
     pub callee_orders: std::collections::BTreeMap<u64, Vec<usize>>,
-    /// The callees whose definitions return nothing.
-    pub callee_voids: std::collections::BTreeSet<u64>,
+    /// The callees whose definitions return nothing or an integer, with
+    /// the type they return.
+    pub callee_returns: std::collections::BTreeMap<u64, CType>,
     pub simplification: crate::passes::deobfuscation::Simplification,
     pub ir: FunctionIr,
     pub references: Vec<Reference>,

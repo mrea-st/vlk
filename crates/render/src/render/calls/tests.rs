@@ -807,7 +807,7 @@ fn a_callee_an_analysis_knows_returns_nothing_gives_no_result() {
         unused_parameters: Default::default(),
         callee_parameters: [(0x1000, vec![CType::U64])].into(),
         callee_orders: Default::default(),
-        callee_voids: [0x1000].into(),
+        callee_returns: [(0x1000, CType::Void)].into(),
         simplification: Default::default(),
         ir: ir.clone(),
         references: Vec::new(),
