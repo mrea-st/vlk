@@ -15,9 +15,10 @@ pub(super) fn zero_count(a: &str, bits: u32, leading: bool) -> String {
 }
 
 /// The 8-bit estimate the 9-bit `index` term chooses, as a decision on its
-/// bits from the top.
+/// bits from the top. The index is bound to a name, since the decision reads
+/// it at each of its hundreds of branches.
 fn estimate_table(index: &str, square_root: bool) -> String {
-    fn decide(index: &str, square_root: bool, bit: i32, chosen: u32) -> String {
+    fn decide(square_root: bool, bit: i32, chosen: u32) -> String {
         if bit < 0 {
             let lowest = if square_root { 128 } else { 256 };
             let value = if chosen < lowest {
@@ -27,13 +28,14 @@ fn estimate_table(index: &str, square_root: bool) -> String {
             };
             return constant(u64::from(value));
         }
-        format!(
-            "(ite (= ((_ extract {bit} {bit}) {index}) #b1) {} {})",
-            decide(index, square_root, bit - 1, chosen | 1 << bit),
-            decide(index, square_root, bit - 1, chosen)
-        )
+        let one = decide(square_root, bit - 1, chosen | 1 << bit);
+        let zero = decide(square_root, bit - 1, chosen);
+        if one == zero {
+            return one;
+        }
+        format!("(ite (= ((_ extract {bit} {bit}) index) #b1) {one} {zero})")
     }
-    decide(index, square_root, 8, 0)
+    format!("(let ((index {index})) {})", decide(square_root, 8, 0))
 }
 
 fn shift(value: String, by: u64) -> String {

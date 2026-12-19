@@ -615,6 +615,23 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
     proofs.check();
 }
 
+#[test]
+fn a_reciprocal_estimate_reads_its_operand_a_few_times() {
+    // The estimate is a decision over nine bits of its operand; written out at
+    // each of its branches, the operand was read some thousand times, and a
+    // Newton-Raphson step on the estimate repeated the whole of it again.
+    for square_root in [false, true] {
+        for float in [false, true] {
+            let estimate = Expr::Apply {
+                op: Operation::ReciprocalEstimate { square_root, float },
+                args: vec![Expr::reg(7, 64)],
+            };
+            let reads = term(&estimate).matches("r7").count();
+            assert!(reads <= 16, "{square_root} {float}: {reads}");
+        }
+    }
+}
+
 /// The digest kept verdicts are tied to covers the analysis code the check
 /// runs, and no module built only for tests, so editing a test keeps them.
 #[test]
