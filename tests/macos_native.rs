@@ -245,6 +245,50 @@ fn arm64e_hardware_validates_authenticated_returns_calls_and_loads() {
     assert!(Command::new(executable).status().unwrap().success());
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn printed_code_takes_narrow_and_stacked_arguments_as_apple_callers_pass_them() {
+    let fixture = common::fixtures_dir().join("apple_narrow_arguments_arm64.o");
+    let mut binary = Binary::open(&fixture).unwrap();
+    let mut code = String::from("#include <stdint.h>\n");
+    let names = ["widen", "clamp_byte", "pass_down", "scaled"];
+    for name in names {
+        let function = binary.find(name).unwrap();
+        code.push_str(&binary.decompile(function.addr, None, None).unwrap());
+    }
+    let source = common::root().join("target/macos-native-narrow.c");
+    let executable = source.with_extension("exe");
+    fs::write(&source, code).unwrap();
+    let result = Command::new("clang")
+        .args(["-std=c11", "-Werror=implicit-function-declaration"])
+        .args(names.map(|name| format!("-D{name}=printed_{name}")))
+        .arg("-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(source.with_extension("o"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = Command::new("clang")
+        .arg(common::root().join("tests/apple_narrow_arguments_driver.c"))
+        .arg(source.with_extension("o"))
+        .arg(&fixture)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(Command::new(executable).status().unwrap().success());
+}
+
 #[test]
 fn universal_linked_image_keeps_function_starts_and_imports() {
     let fixture = common::fixtures_dir().join("rust_probe_arm64_stripped");
