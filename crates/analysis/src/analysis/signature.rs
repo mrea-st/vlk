@@ -453,7 +453,7 @@ fn add_register_parameters(
         convention.results().contains(&register)
             && !convention.arguments().contains(&register)
             && !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                !matches!(stmt, Stmt::Ret { .. })
+                !matches!(stmt, Stmt::Ret { value: Expr::Reg { index, .. }, .. } if *index == register)
                     && vlk_ir::ir::visit::statement_reads(stmt).contains(&register)
             })
     };

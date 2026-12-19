@@ -1736,7 +1736,8 @@ fn a_spill_slot_holds_no_argument_past_an_instruction_that_writes_memory_unseen(
 #[test]
 fn a_result_register_only_returned_is_no_register_parameter() {
     // A function known only from calls to it, which returns at once, takes
-    // no rax; one that stores rax first takes it.
+    // no rax; one that stores rax first, or returns a value computed from
+    // it, takes it.
     let ret = Stmt::Ret {
         value: Expr::reg(0, 64),
         at: None,
@@ -1747,7 +1748,15 @@ fn a_result_register_only_returned_is_no_register_parameter() {
         width: 8,
         at: None,
     };
-    for (stmts, takes) in [(vec![ret.clone()], false), (vec![store, ret], true)] {
+    let incremented = Stmt::Ret {
+        value: Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(0, 64), Expr::Const(1)),
+        at: None,
+    };
+    for (stmts, takes) in [
+        (vec![ret.clone()], false),
+        (vec![store, ret], true),
+        (vec![incremented], true),
+    ] {
         let blocks = vec![Block { start: 0, stmts }];
         let mut signature = recover(&blocks, Isa::X86_64, Convention::Win64, false);
         super::add_register_parameters(
