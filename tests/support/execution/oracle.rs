@@ -954,6 +954,8 @@ pub struct IrCall {
 pub struct IrRun {
     pub outcome: Outcome,
     pub calls: Vec<IrCall>,
+    /// The starts of the blocks it entered.
+    pub blocks: BTreeSet<u64>,
 }
 
 pub fn interpret(
@@ -987,55 +989,80 @@ pub fn interpret(
         step_limit: trials::STEP_LIMIT,
     };
     let mut calls = Vec::new();
-    let outcome = eval::run_with_data(&case.lifted, &setup, data, &mut |call, at, state| {
-        let word = |address: u64| {
-            (0..8).fold(0u64, |word, byte| {
-                word | u64::from(state.byte(address.wrapping_add(byte))) << (8 * byte)
-            })
-        };
-        let base = state.register(sp).wrapping_add(offset as u64);
-        let mut read = BTreeMap::new();
-        let mask = call
-            .target
-            .and_then(|target| strings.get(&target))
-            .copied()
-            .unwrap_or(0);
-        for (position, register) in integers.iter().enumerate() {
-            if mask >> position & 1 == 0 {
-                continue;
-            }
-            let pointer = state.register(*register);
-            let mut bytes = Vec::new();
-            let mut ended = false;
-            for at in 0..STRING as u64 {
-                let address = pointer.wrapping_add(at);
-                if stack.contains(&address) && !state.written(address) {
-                    break;
+    let mut watched = Watched {
+        blocks: BTreeSet::new(),
+        on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
+            let word = |address: u64| {
+                (0..8).fold(0u64, |word, byte| {
+                    word | u64::from(state.byte(address.wrapping_add(byte))) << (8 * byte)
+                })
+            };
+            let base = state.register(sp).wrapping_add(offset as u64);
+            let mut read = BTreeMap::new();
+            let mask = call
+                .target
+                .and_then(|target| strings.get(&target))
+                .copied()
+                .unwrap_or(0);
+            for (position, register) in integers.iter().enumerate() {
+                if mask >> position & 1 == 0 {
+                    continue;
                 }
-                let byte = state.byte(address);
-                bytes.push(byte);
-                if byte == 0 {
-                    ended = true;
-                    break;
+                let pointer = state.register(*register);
+                let mut bytes = Vec::new();
+                let mut ended = false;
+                for at in 0..STRING as u64 {
+                    let address = pointer.wrapping_add(at);
+                    if stack.contains(&address) && !state.written(address) {
+                        break;
+                    }
+                    let byte = state.byte(address);
+                    bytes.push(byte);
+                    if byte == 0 {
+                        ended = true;
+                        break;
+                    }
                 }
+                read.insert(position, (bytes, ended));
             }
-            read.insert(position, (bytes, ended));
-        }
-        calls.push(IrCall {
-            at,
-            target: call.target,
-            integers: integers
-                .iter()
-                .map(|index| state.register(*index))
-                .collect(),
-            floats: floats.iter().map(|index| state.register(*index)).collect(),
-            stack: (0..8)
-                .map(|slot| word(base.wrapping_add(8 * slot)))
-                .collect(),
-            strings: read,
-        });
-    });
-    IrRun { outcome, calls }
+            calls.push(IrCall {
+                at,
+                target: call.target,
+                integers: integers
+                    .iter()
+                    .map(|index| state.register(*index))
+                    .collect(),
+                floats: floats.iter().map(|index| state.register(*index)).collect(),
+                stack: (0..8)
+                    .map(|slot| word(base.wrapping_add(8 * slot)))
+                    .collect(),
+                strings: read,
+            });
+        },
+    };
+    let outcome = eval::run_with_data(&case.lifted, &setup, data, &mut watched);
+    let blocks = watched.blocks;
+    IrRun {
+        outcome,
+        calls,
+        blocks,
+    }
+}
+
+/// The calls a run makes, to `on_call`, and the blocks it enters.
+struct Watched<F> {
+    on_call: F,
+    blocks: BTreeSet<u64>,
+}
+
+impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer for Watched<F> {
+    fn call(&mut self, call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState) {
+        (self.on_call)(call, at, state);
+    }
+
+    fn block(&mut self, start: u64) {
+        self.blocks.insert(start);
+    }
 }
 
 /// A call as the compiled code makes it.
@@ -1531,6 +1558,9 @@ pub struct Checked {
     pub canonical: BTreeMap<&'static str, usize>,
     /// Why the trials not compared were left out.
     pub skipped: BTreeMap<String, usize>,
+    /// How many of the function's blocks as lifted the compared trials
+    /// entered, of how many.
+    pub coverage: (usize, usize),
 }
 
 fn flags() -> Vec<&'static str> {
@@ -1869,6 +1899,7 @@ fn check_batch(
             trials: 0,
             canonical: BTreeMap::new(),
             skipped: BTreeMap::new(),
+            coverage: (0, case.lifted.blocks.len()),
         };
         if let Some(message) = failures.get(index) {
             result.verdict = Verdict::NotComparable(message.clone());
@@ -1978,6 +2009,7 @@ fn check_batch(
             }
         };
         let mut difference = None;
+        let mut covered: BTreeSet<u64> = BTreeSet::new();
         let unrun = CRun::default();
         let mut c_runs = c_runs.iter();
         for (trial, (run, foreign, unwritten, sent)) in trials.iter().zip(&runs) {
@@ -2001,7 +2033,11 @@ fn check_batch(
                     .or_default() += 1;
                 continue;
             }
-            match compare(unit, case, trial, run, c_run) {
+            let compared = compare(unit, case, trial, run, c_run);
+            if !matches!(compared, Compared::Skip(_)) {
+                covered.extend(&run.blocks);
+            }
+            match compared {
                 Compared::Agree(canonical) => {
                     result.trials += 1;
                     for name in canonical {
@@ -2020,6 +2056,7 @@ fn check_batch(
                 }
             }
         }
+        result.coverage.0 = covered.len();
         result.verdict = match difference {
             Some(detail) => Verdict::Disagree { detail },
             None if result.trials > 0 => Verdict::Agree {
@@ -2089,6 +2126,7 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     let mut disagreements = Vec::new();
     let mut uncompiled = Vec::new();
     let mut trials = 0;
+    let (mut entered, mut blocks) = (0, 0);
     for (unit, settled, checked) in results {
         let group = groups.entry(unit.group).or_default();
         let verdicts = settled
@@ -2115,6 +2153,10 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
         }
         for checked in checked {
             trials += checked.trials;
+            if !matches!(checked.verdict, Verdict::NotComparable(_)) {
+                entered += checked.coverage.0;
+                blocks += checked.coverage.1;
+            }
             for (name, count) in &checked.canonical {
                 *canonical.entry(name).or_default() += count;
             }
@@ -2125,6 +2167,11 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     }
     let mut text = format!("{}\n", total.headline());
     writeln!(text, "trials compared: {trials}").expect("writing to a String");
+    writeln!(
+        text,
+        "blocks the compared trials entered: {entered} of {blocks} in the functions compared"
+    )
+    .expect("writing to a String");
     text.push_str("\nby fixture group:\n");
     for (group, counts) in &groups {
         writeln!(
@@ -2224,7 +2271,7 @@ impl Rewrites {
 /// One row per function, joining the execution verdict with the rewrite
 /// validation, and the summary lines that read the two together.
 pub fn correctness(results: &[UnitResults<'_>], rewrites: Option<&Rewrites>) -> (String, String) {
-    let mut table = String::from("fixture\taddress\tname\tlift\tsmt\texec\ttrials\n");
+    let mut table = String::from("fixture\taddress\tname\tlift\tsmt\texec\ttrials\tblocks\n");
     let (mut validated, mut proved, mut refuted, mut both) = (0, 0, 0, 0);
     let mut rendering = Vec::new();
     let mut unobserved = Vec::new();
@@ -2233,16 +2280,17 @@ pub fn correctness(results: &[UnitResults<'_>], rewrites: Option<&Rewrites>) -> 
         let tag = unit.path.to_string_lossy();
         let rows = settled
             .iter()
-            .map(|(label, address, verdict)| (label, *address, verdict, 0))
+            .map(|(label, address, verdict)| (label, *address, verdict, 0, None))
             .chain(checked.iter().map(|checked| {
                 (
                     &checked.label,
                     checked.address,
                     &checked.verdict,
                     checked.trials,
+                    Some(checked.coverage),
                 )
             }));
-        for (label, address, verdict, trials) in rows {
+        for (label, address, verdict, trials, coverage) in rows {
             counts.add(verdict);
             let name = label.rsplit(' ').next().unwrap_or("-");
             let lift = unit
@@ -2257,9 +2305,13 @@ pub fn correctness(results: &[UnitResults<'_>], rewrites: Option<&Rewrites>) -> 
             };
             writeln!(
                 table,
-                "{tag}\t0x{address:x}\t{name}\t{lift}\t{}\t{exec}\t{trials}",
+                "{tag}\t0x{address:x}\t{name}\t{lift}\t{}\t{exec}\t{trials}\t{}",
                 smt.as_ref()
-                    .map_or("not run", |(_, _, shown)| shown.as_str())
+                    .map_or("not run", |(_, _, shown)| shown.as_str()),
+                coverage.map_or_else(
+                    || "-".to_owned(),
+                    |(entered, all)| format!("{entered}/{all}")
+                )
             )
             .expect("writing to a String");
             if let Some((all, wrong, _)) = &smt {

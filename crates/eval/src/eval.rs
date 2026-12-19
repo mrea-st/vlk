@@ -109,9 +109,30 @@ pub trait CallState {
     fn written(&self, address: u64) -> bool;
 }
 
-/// Sees each call as the run makes it, with the address of the instruction
-/// that makes it, before the call changes registers.
-pub type CallObserver<'o> = dyn FnMut(&Call, Option<u64>, &dyn CallState) + 'o;
+/// Sees a run as it goes.
+pub trait Observer {
+    /// Each call as the run makes it, with the address of the instruction
+    /// that makes it, before the call changes registers.
+    fn call(&mut self, call: &Call, at: Option<u64>, state: &dyn CallState) {
+        let _ = (call, at, state);
+    }
+
+    /// The start of each block as the run enters it.
+    fn block(&mut self, start: u64) {
+        let _ = start;
+    }
+}
+
+impl<F: FnMut(&Call, Option<u64>, &dyn CallState)> Observer for F {
+    fn call(&mut self, call: &Call, at: Option<u64>, state: &dyn CallState) {
+        self(call, at, state);
+    }
+}
+
+/// Observes nothing.
+pub struct Unobserved;
+
+impl Observer for Unobserved {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
@@ -177,16 +198,16 @@ pub fn run(ir: &FunctionIr, setup: &Setup<'_>) -> Outcome {
 pub fn run_with_machine(ir: &FunctionIr, setup: &Setup<'_>, source: &MachineSource<'_>) -> Outcome {
     let mut machine = Machine::new(ir, setup);
     machine.source = Some(source);
-    machine.outcome(ir, setup.step_limit, &mut |_, _, _| {})
+    machine.outcome(ir, setup.step_limit, &mut Unobserved)
 }
 
 /// Runs `ir` over `data`, where memory nothing wrote holds its bytes, and
-/// shows each call to `observe`.
+/// shows its calls and blocks to `observe`.
 pub fn run_with_data(
     ir: &FunctionIr,
     setup: &Setup<'_>,
     data: &Data,
-    observe: &mut CallObserver<'_>,
+    observe: &mut dyn Observer,
 ) -> Outcome {
     let mut machine = Machine::new(ir, setup);
     machine.source = Some(&|_, _| Err("machine state unavailable"));
@@ -199,7 +220,7 @@ impl Machine<'_> {
         mut self,
         ir: &FunctionIr,
         step_limit: usize,
-        observe: &mut CallObserver<'_>,
+        observe: &mut dyn Observer,
     ) -> Outcome {
         match self.execute(step_limit, observe) {
             Ok(Some(value)) => Outcome::Return {
@@ -244,7 +265,7 @@ pub fn state_after_with_machine(
 ) -> Result<State, &'static str> {
     let mut machine = Machine::new(ir, setup);
     machine.source = Some(source);
-    if let Err(reason) = machine.execute(setup.step_limit, &mut |_, _, _| {}) {
+    if let Err(reason) = machine.execute(setup.step_limit, &mut Unobserved) {
         return Err(reason);
     }
     Ok((machine.registers, machine.memory))
@@ -573,7 +594,7 @@ impl Machine<'_> {
     }
 
     /// A branch to a block, or out of the function: a tail call that returns its callee's result.
-    fn jump(&mut self, target: u64, at: Option<u64>, observe: &mut CallObserver<'_>) -> Flow {
+    fn jump(&mut self, target: u64, at: Option<u64>, observe: &mut dyn Observer) -> Flow {
         match self.block_indices_by_address.get(&target) {
             Some(index) => Flow::Block(*index),
             None => {
@@ -585,7 +606,7 @@ impl Machine<'_> {
 
     /// A call the code leaves by, passing what the convention passes; it
     /// changes what the convention lets it.
-    fn call(&mut self, target: Option<u64>, at: Option<u64>, observe: &mut CallObserver<'_>) {
+    fn call(&mut self, target: Option<u64>, at: Option<u64>, observe: &mut dyn Observer) {
         let target = target.map(|target| vlk_arch::arch::code_address(self.isa, target));
         let arguments = self
             .convention
@@ -594,7 +615,7 @@ impl Machine<'_> {
             .map(|index| self.register(*index))
             .collect();
         let call = Call { target, arguments };
-        observe(&call, at, self);
+        observe.call(&call, at, self);
         self.calls.push(call);
         let ordinal = self.calls.len() as u64;
         for index in self.convention.clobbered {
@@ -609,7 +630,7 @@ impl Machine<'_> {
     fn execute(
         &mut self,
         step_limit: usize,
-        observe: &mut CallObserver<'_>,
+        observe: &mut dyn Observer,
     ) -> Result<Option<u64>, &'static str> {
         let mut block = 0;
         let mut visits: FxHashMap<u64, u64> = FxHashMap::default();
@@ -620,6 +641,7 @@ impl Machine<'_> {
         let mut last_was_call = false;
         while let Some(current) = self.blocks.get(block) {
             *visits.entry(current.start).or_insert(0) += 1;
+            observe.block(current.start);
             let mut next = block + 1;
             for stmt in &current.stmts {
                 last_was_call = matches!(stmt, Stmt::Call { .. });
@@ -774,7 +796,7 @@ impl Machine<'_> {
                                 .collect(),
                         };
                         let call = Call { target, arguments };
-                        observe(&call, stmt.origin(), self);
+                        observe.call(&call, stmt.origin(), self);
                         self.calls.push(call);
                         // A register it changes holds a result, or else a
                         // value the caller cannot rely on, read as zero as

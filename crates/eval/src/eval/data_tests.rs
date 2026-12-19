@@ -65,12 +65,12 @@ fn returned(outcome: &Outcome) -> u64 {
 fn unwritten_memory_reads_the_data_then_the_hash() {
     let data = data();
     let ir = FunctionIr::single_block(ISA, vec![ret(load(0x1000, 8))]);
-    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut |_, _, _| {});
+    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut Unobserved);
     assert_eq!(returned(&outcome), u64::from_le_bytes(*b"constant"));
 
     // The last byte of a range, then three past its end.
     let ir = FunctionIr::single_block(ISA, vec![ret(load(0x2003, 4))]);
-    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut |_, _, _| {});
+    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut Unobserved);
     let hashed = (1..4).fold(0x44, |value, offset| {
         value | (hash(5, 0x2003 + offset) & 0xff) << (8 * offset)
     });
@@ -83,7 +83,7 @@ fn unwritten_memory_reads_the_data_then_the_hash() {
 fn written_memory_reads_over_the_data() {
     let data = data();
     let ir = FunctionIr::single_block(ISA, vec![store(0x2000, 0xaa, 1), ret(load(0x2000, 2))]);
-    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut |_, _, _| {});
+    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut Unobserved);
     assert_eq!(returned(&outcome), 0x22aa);
     let Outcome::Return { memory, .. } = outcome else {
         unreachable!("returned above")
@@ -92,7 +92,7 @@ fn written_memory_reads_over_the_data() {
 
     let ir = FunctionIr::single_block(ISA, vec![ret(load(0x2000, 1))]);
     let memory = [(0x2000, 0x77)];
-    let outcome = run_with_data(&ir, &setup(&memory), &data, &mut |_, _, _| {});
+    let outcome = run_with_data(&ir, &setup(&memory), &data, &mut Unobserved);
     assert_eq!(returned(&outcome), 0x77);
 }
 
@@ -106,7 +106,7 @@ fn a_store_to_read_only_data_traps() {
             ISA,
             vec![store(0x3000, 1, 1), store(addr, 0, 4), ret(Expr::Const(0))],
         );
-        let outcome = run_with_data(&ir, &setup(&[]), &data, &mut |_, _, _| {});
+        let outcome = run_with_data(&ir, &setup(&[]), &data, &mut Unobserved);
         assert_eq!(
             outcome,
             Outcome::Trap {
@@ -155,17 +155,22 @@ fn the_observer_sees_each_call_as_it_is_made() {
         ],
     );
     let mut seen = Vec::new();
-    let outcome = run_with_data(&ir, &setup(&[]), &data, &mut |call, at, state| {
-        let text: Vec<u8> = (0..9).map(|offset| state.byte(0x1000 + offset)).collect();
-        seen.push((
-            call.target,
-            at,
-            state.register(7),
-            text,
-            state.written(0x1_0000),
-            state.written(0x1000),
-        ));
-    });
+    let outcome = run_with_data(
+        &ir,
+        &setup(&[]),
+        &data,
+        &mut |call: &Call, at: Option<u64>, state: &dyn CallState| {
+            let text: Vec<u8> = (0..9).map(|offset| state.byte(0x1000 + offset)).collect();
+            seen.push((
+                call.target,
+                at,
+                state.register(7),
+                text,
+                state.written(0x1_0000),
+                state.written(0x1000),
+            ));
+        },
+    );
     assert_eq!(
         seen,
         [
@@ -194,4 +199,37 @@ fn the_observer_sees_each_call_as_it_is_made() {
     };
     let targets: Vec<_> = calls.iter().map(|call| call.target).collect();
     assert_eq!(targets, [Some(0x4000), Some(0x5000)]);
+}
+
+/// The observer sees the start of each block the run enters, as often as
+/// it enters it.
+#[test]
+fn the_observer_sees_each_block_entered() {
+    struct Blocks(Vec<u64>);
+    impl Observer for Blocks {
+        fn block(&mut self, start: u64) {
+            self.0.push(start);
+        }
+    }
+    let mut ir = FunctionIr::single_block(
+        ISA,
+        vec![Stmt::Br {
+            at: None,
+            target: Some(0x20),
+        }],
+    );
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x10,
+        stmts: vec![Stmt::Trap { at: None }],
+    });
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x20,
+        stmts: vec![Stmt::Ret {
+            value: Expr::Const(1),
+            at: None,
+        }],
+    });
+    let mut blocks = Blocks(Vec::new());
+    run_with_data(&ir, &setup(&[]), &data(), &mut blocks);
+    assert_eq!(blocks.0, [0, 0x20]);
 }
