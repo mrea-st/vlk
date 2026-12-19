@@ -33,6 +33,7 @@ fn put64(bytes: &mut Vec<u8>, at: usize, value: u64) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Slide {
+    V1,
     V2,
     V3,
     V5,
@@ -44,6 +45,7 @@ fn pointers(slide: Slide) -> [u64; 3] {
     let plain = TEXT + 0x10 - BASE;
     let signed = TEXT + 0x20 - BASE;
     match slide {
+        Slide::V1 => [BASE, TEXT + 0x10, TEXT + 0x20],
         Slide::V2 => {
             // Each delta counts four-byte steps in bits 40 to 55.
             [BASE, (TEXT + 0x10) | 2 << 40, TEXT + 0x20]
@@ -64,6 +66,18 @@ fn pointers(slide: Slide) -> [u64; 3] {
 fn slide_info(slide: Slide) -> Vec<u8> {
     let mut info = Vec::new();
     match slide {
+        Slide::V1 => {
+            put32(&mut info, 0, 1);
+            put32(&mut info, 4, 24);
+            put32(&mut info, 8, 1);
+            put32(&mut info, 12, 32);
+            put32(&mut info, 16, 1);
+            put32(&mut info, 20, 128);
+            put(&mut info, 24, &0u16.to_le_bytes());
+            // The words at 0, 0x10 and 0x18 start pointers.
+            put(&mut info, 32, &[0x51]);
+            info.resize(32 + 128, 0);
+        }
         Slide::V2 => {
             put32(&mut info, 0, 2);
             put32(&mut info, 4, 0x4000);
@@ -359,10 +373,14 @@ fn word(file: &object::File<'_>, address: u64) -> u64 {
 
 #[test]
 fn every_slide_version_decodes_the_image_pointers_and_nothing_outside() {
-    for slide in [Slide::V2, Slide::V3, Slide::V5] {
+    for slide in [Slide::V1, Slide::V2, Slide::V3, Slide::V5] {
         let rebuilt = rebuilt(slide, false);
         let file = object::File::parse(rebuilt.bytes.as_slice()).unwrap();
-        let high = if slide == Slide::V2 { 0 } else { 0x2a << 56 };
+        let high = if matches!(slide, Slide::V1 | Slide::V2) {
+            0
+        } else {
+            0x2a << 56
+        };
         assert_eq!(word(&file, SEGMENT), (TEXT + 0x10) | high);
         assert_eq!(word(&file, SEGMENT + 8), TEXT + 0x20);
         let segment = file
@@ -371,7 +389,7 @@ fn every_slide_version_decodes_the_image_pointers_and_nothing_outside() {
             .unwrap();
         assert_eq!(segment.size(), 0x18);
         let signed = rebuilt.authenticated.get(&(SEGMENT + 8)).copied();
-        if slide == Slide::V2 {
+        if matches!(slide, Slide::V1 | Slide::V2) {
             assert!(rebuilt.authenticated.is_empty());
         } else {
             assert_eq!(
@@ -546,4 +564,22 @@ fn a_stub_between_images_leads_to_its_target_and_has_its_own_size() {
     );
     // Code that is no stub leads nowhere.
     assert_eq!(outside::follow_stub(&space, TEXT), None);
+}
+
+#[test]
+fn the_pointers_of_every_slide_version_are_listed_with_their_targets() {
+    for slide in [Slide::V1, Slide::V2, Slide::V3, Slide::V5] {
+        let cache = cache(slide, false);
+        let space = Space::new(cache.bytes.as_slice(), &[], Endianness::Little).unwrap();
+        let image = rebuild_image(&space, None, IMAGE).unwrap();
+        let high = if matches!(slide, Slide::V1 | Slide::V2) {
+            0
+        } else {
+            0x2a << 56
+        };
+        assert_eq!(
+            image.pointers.into_iter().collect::<Vec<_>>(),
+            [(SEGMENT, (TEXT + 0x10) | high), (SEGMENT + 8, TEXT + 0x20)]
+        );
+    }
 }

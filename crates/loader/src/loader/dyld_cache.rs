@@ -201,8 +201,86 @@ struct Mapping<'data, R: ReadRef<'data>> {
     file_offset: u64,
     data: R,
     slide: DyldCacheSlideInfo<'data, Endianness>,
+    /// Slide information of the first version, which the cache's pointers
+    /// need not be decoded for: they hold their unslid targets.
+    bitmaps: Option<Bitmaps<'data>>,
     /// It holds only the branch stubs the builder puts between images.
     stubs: bool,
+}
+
+/// The first version of slide information: for each page, a bitmap of
+/// the four-byte words that start a pointer.
+struct Bitmaps<'data> {
+    /// For each page, the index of its bitmap.
+    pages: &'data [object::U16<Endianness>],
+    bitmaps: &'data [u8],
+    bitmap_size: usize,
+}
+
+impl<'data> Bitmaps<'data> {
+    /// The slide information at `offset` in `data`, when it is of the
+    /// first version.
+    fn read<R: ReadRef<'data>>(data: R, offset: u64, endian: Endianness) -> Result<Option<Self>> {
+        let header = data
+            .read_bytes_at(offset, 24)
+            .map_err(|()| malformed("slide information"))?;
+        let field = |at: usize| endian.read_u32(header[at..at + 4].try_into().expect("4"));
+        if field(0) != 1 {
+            return Ok(None);
+        }
+        let (pages_offset, pages_count) = (field(4), field(8));
+        let (bitmaps_offset, bitmaps_count, bitmap_size) = (field(12), field(16), field(20));
+        if bitmap_size == 0 {
+            return Err(malformed("slide information with empty bitmaps"));
+        }
+        let pages = data
+            .read_slice_at(offset + u64::from(pages_offset), pages_count as usize)
+            .map_err(|()| malformed("slide information pages"))?;
+        let bitmaps = data
+            .read_bytes_at(
+                offset + u64::from(bitmaps_offset),
+                u64::from(bitmaps_count) * u64::from(bitmap_size),
+            )
+            .map_err(|()| malformed("slide information bitmaps"))?;
+        Ok(Some(Self {
+            pages,
+            bitmaps,
+            bitmap_size: bitmap_size as usize,
+        }))
+    }
+
+    /// How many bytes of the mapping a bitmap covers: a bit for each word.
+    fn page_size(&self) -> u64 {
+        self.bitmap_size as u64 * 8 * 4
+    }
+
+    /// The offsets in the mapping of the words that start a pointer, on
+    /// the pages that hold the offsets `range`.
+    fn pointers(
+        &self,
+        endian: Endianness,
+        range: std::ops::Range<u64>,
+    ) -> impl Iterator<Item = u64> + '_ {
+        let first = (range.start / self.page_size()) as usize;
+        let last = range.end.div_ceil(self.page_size()) as usize;
+        let pages = self
+            .pages
+            .get(first..last.min(self.pages.len()))
+            .unwrap_or(&[]);
+        pages.iter().zip(first..).flat_map(move |(index, page)| {
+            let start = usize::from(index.get(endian)) * self.bitmap_size;
+            let bitmap = self
+                .bitmaps
+                .get(start..start + self.bitmap_size)
+                .unwrap_or(&[]);
+            let page_start = page as u64 * self.page_size();
+            bitmap.iter().enumerate().flat_map(move |(byte, bits)| {
+                (0..8)
+                    .filter(move |bit| bits >> bit & 1 == 1)
+                    .map(move |bit| page_start + (byte as u64 * 8 + bit) * 4)
+            })
+        })
+    }
 }
 
 /// The cache's address space, over all of its files.
@@ -218,25 +296,48 @@ impl<'data, R: ReadRef<'data>> Space<'data, R> {
             let header = macho::DyldCacheHeader::<Endianness>::parse(data).map_err(invalid)?;
             match header.mappings(endian, data).map_err(invalid)? {
                 object::read::macho::DyldCacheMappingSlice::V1(list) => {
-                    for mapping in list {
+                    // A cache of this form slides only its second mapping,
+                    // the writable data, with the information its header
+                    // points at.
+                    let slide_offset = header.slide_info_offset_unused.get(endian);
+                    let slide_size = header.slide_info_size_unused.get(endian);
+                    for (index, mapping) in list.iter().enumerate() {
+                        let bitmaps = if index == 1 && slide_size != 0 {
+                            Bitmaps::read(data, slide_offset, endian)?
+                        } else {
+                            None
+                        };
                         mappings.push(Mapping {
                             address: mapping.address.get(endian),
                             size: mapping.size.get(endian),
                             file_offset: mapping.file_offset.get(endian),
                             data,
                             slide: DyldCacheSlideInfo::None,
+                            bitmaps,
                             stubs: false,
                         });
                     }
                 }
                 object::read::macho::DyldCacheMappingSlice::V2(list) => {
                     for mapping in list {
+                        let slide_offset = mapping.slide_info_file_offset.get(endian);
+                        let bitmaps = if mapping.slide_info_file_size.get(endian) != 0 {
+                            Bitmaps::read(data, slide_offset, endian)?
+                        } else {
+                            None
+                        };
+                        let slide = if bitmaps.is_some() {
+                            DyldCacheSlideInfo::None
+                        } else {
+                            mapping.slide(endian, data).map_err(invalid)?
+                        };
                         mappings.push(Mapping {
                             address: mapping.address.get(endian),
                             size: mapping.size.get(endian),
                             file_offset: mapping.file_offset.get(endian),
                             data,
-                            slide: mapping.slide(endian, data).map_err(invalid)?,
+                            slide,
+                            bitmaps,
                             stubs: mapping
                                 .flags
                                 .get(endian)
@@ -545,6 +646,8 @@ struct Image<'data> {
     /// bytes.
     sections: Vec<(&'data [u8], u64, std::ops::Range<usize>)>,
     libraries: Vec<&'data [u8]>,
+    /// Its code is x86-64 rather than `AArch64`.
+    x86_64: bool,
 }
 
 fn rebuild_image<'data, R: ReadRef<'data>>(
@@ -640,6 +743,7 @@ fn rebuild_image<'data, R: ReadRef<'data>>(
         code,
         sections,
         libraries: parsed.libraries,
+        x86_64: header.cputype(endian) == macho::CPU_TYPE_X86_64,
     })
 }
 
@@ -657,6 +761,19 @@ fn slide_pointers<'data, R: ReadRef<'data>>(
         let start = range.start.max(mapping.address);
         let end = range.end.min(mapping.address + mapping.size);
         if start >= end {
+            continue;
+        }
+        if let Some(bitmaps) = &mapping.bitmaps {
+            for offset in bitmaps.pointers(endian, start - mapping.address..end - mapping.address) {
+                let address = mapping.address + offset;
+                if address < start || address + 8 > end {
+                    continue;
+                }
+                let place = (address - range.start) as usize;
+                let value = endian.read_u64(out[place..place + 8].try_into().expect("8"));
+                pointers.insert(address, value);
+                authenticated.remove(&address);
+            }
             continue;
         }
         let page_size = match mapping.slide {

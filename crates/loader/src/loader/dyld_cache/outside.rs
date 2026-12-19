@@ -91,23 +91,35 @@ pub(super) fn names<'data, R: ReadRef<'data>>(
     let inside = |address: u64| image.ranges.iter().any(|range| range.contains(&address));
     let mut functions = BTreeMap::new();
     let mut data = BTreeMap::new();
+    let reached = |address: u64, functions: &mut BTreeMap<_, _>, data: &mut BTreeMap<_, _>| {
+        if inside(address) {
+            return;
+        }
+        let Some(name) = index.name(address) else {
+            return;
+        };
+        if index.code(address).is_some() {
+            functions
+                .entry(address)
+                .or_insert_with(|| (name.to_owned(), index.size(address)));
+        } else {
+            data.entry(address).or_insert_with(|| name.to_owned());
+        }
+    };
     for (start, place) in &image.code {
+        if image.x86_64 {
+            for address in x86_64_references(&image.bytes[place.clone()], *start) {
+                reached(address, &mut functions, &mut data);
+            }
+            continue;
+        }
         let words = image.bytes[place.clone()].as_chunks::<4>().0;
         let mut pages = [None::<u64>; 32];
         for (position, word) in words.iter().enumerate() {
             let word = u32::from_le_bytes(*word);
             let pc = start + position as u64 * 4;
-            if let Some(address) = addressed(word, pc, &mut pages)
-                && !inside(address)
-                && let Some(name) = index.name(address)
-            {
-                if index.code(address).is_some() {
-                    functions
-                        .entry(address)
-                        .or_insert_with(|| (name.to_owned(), index.size(address)));
-                } else {
-                    data.entry(address).or_insert_with(|| name.to_owned());
-                }
+            if let Some(address) = addressed(word, pc, &mut pages) {
+                reached(address, &mut functions, &mut data);
             }
             let Some(target) = branch_target(word, pc) else {
                 continue;
@@ -421,6 +433,26 @@ fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
     };
     pages[rd] = None;
     address
+}
+
+/// The addresses the x86-64 code `bytes` at `start` reaches: the targets
+/// of its direct branches and the places its RIP-relative operands name.
+fn x86_64_references(bytes: &[u8], start: u64) -> Vec<u64> {
+    use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
+    let mut addresses = Vec::new();
+    for instruction in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
+        if instruction.is_invalid() {
+            continue;
+        }
+        if matches!(instruction.op0_kind(), OpKind::NearBranch64) {
+            addresses.push(instruction.near_branch64());
+        } else if instruction.is_ip_rel_memory_operand()
+            && instruction.memory_base() == Register::RIP
+        {
+            addresses.push(instruction.ip_rel_memory_address());
+        }
+    }
+    addresses
 }
 
 /// The target of an `AArch64` `b` or `bl` at `pc`.

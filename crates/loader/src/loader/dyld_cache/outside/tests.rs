@@ -50,3 +50,30 @@ fn a_page_and_an_offset_address_data() {
     assert_eq!(pages[8], None);
     assert_eq!(addressed(0xf940_0d00, pc + 20, &mut pages), None);
 }
+
+#[test]
+fn x86_64_code_reaches_its_branch_targets_and_rip_relative_places() {
+    let start = 0x7ff8_0000_1000;
+    let code = [
+        // call +0x100
+        &[0xe8, 0x00, 0x01, 0x00, 0x00][..],
+        // mov rax, [rip + 0x2000]
+        &[0x48, 0x8b, 0x05, 0x00, 0x20, 0x00, 0x00],
+        // lea rdi, [rip - 0x10]
+        &[0x48, 0x8d, 0x3d, 0xf0, 0xff, 0xff, 0xff],
+        // mov rax, [rbx + 8]
+        &[0x48, 0x8b, 0x43, 0x08],
+        // jmp -2
+        &[0xeb, 0xfe],
+    ]
+    .concat();
+    assert_eq!(
+        x86_64_references(&code, start),
+        [
+            start + 5 + 0x100,
+            start + 12 + 0x2000,
+            start + 19 - 0x10,
+            start + 23,
+        ]
+    );
+}
