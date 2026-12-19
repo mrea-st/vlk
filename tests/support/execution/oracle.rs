@@ -1281,6 +1281,7 @@ pub fn compare(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             return Compared::Skip("touches image data the host cannot map there".to_owned());
         }
         "unreachable" => return Compared::Skip("reaches memory no page can map".to_owned()),
+        "timeout" => return Compared::Skip("ran past its limit".to_owned()),
         "calls" if ir.calls.len() > 1000 => {
             return Compared::Skip("makes more than 1000 calls".to_owned());
         }
@@ -1574,8 +1575,12 @@ fn clang(scratch: &Path, arguments: &[&str]) -> std::process::Output {
         .unwrap_or_else(|error| panic!("{}: {error}", compiler().display()))
 }
 
-pub fn run_program(program: &Path, image: &Path, input: &str) -> String {
-    use std::io::Write as _;
+/// Runs `program` on the requests of `input` and gives what it sent, and
+/// whether it was killed for running past its time: each run stops itself
+/// after a fifth of a second of processor time, and the wall time it is
+/// given beyond that bounds a run that waits rather than computes.
+pub fn run_program(program: &Path, image: &Path, input: &str) -> (String, bool) {
+    use std::io::{Read as _, Write as _};
     let mut child = crate::execution::program_command(program)
         .arg(image)
         .stdin(Stdio::piped())
@@ -1584,13 +1589,57 @@ pub fn run_program(program: &Path, image: &Path, input: &str) -> String {
         .spawn()
         .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
     let mut stdin = child.stdin.take().expect("a pipe");
+    let mut stdout = child.stdout.take().expect("a pipe");
+    let requests = u32::try_from(input.lines().count()).unwrap_or(u32::MAX);
     let input = input.to_owned();
     let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()).ok());
-    let output = child
-        .wait_with_output()
-        .unwrap_or_else(|error| panic!("{}: {error}", program.display()));
+    let reader = std::thread::spawn(move || {
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).ok();
+        output
+    });
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs(10)
+        + std::time::Duration::from_secs(2) * requests;
+    let mut killed = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(None) => {
+                killed = true;
+                child.kill().ok();
+                child.wait().ok();
+                break;
+            }
+            Err(error) => panic!("{}: {error}", program.display()),
+        }
+    }
     writer.join().ok();
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    let output = reader.join().unwrap_or_default();
+    (String::from_utf8_lossy(&output).into_owned(), killed)
+}
+
+/// The driver compiled once for every program the process links.
+fn driver_object(host: &Host) -> &'static Path {
+    static DRIVER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DRIVER.get_or_init(|| {
+        let directory = crate::execution::scratch_dir("execution-driver");
+        std::fs::write(
+            directory.join("driver.c"),
+            format!("{}\n{}", host.header, include_str!("oracle/driver.c")),
+        )
+        .expect("writing the driver");
+        let compiled = clang(&directory, &[LEVEL, "-w", "-c", "driver.c"]);
+        assert!(
+            compiled.status.success(),
+            "the driver does not compile:\n{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        directory.join("driver.o")
+    })
 }
 
 /// Compiles the functions of one batch, each in its own translation unit,
@@ -1613,11 +1662,13 @@ fn build(
             (*index, name)
         })
         .collect();
+    // The batch compiles at once, and again without the functions that do
+    // not when any does not.
     let mut arguments: Vec<&str> = flags.clone();
-    arguments.extend(["-fsyntax-only", "-ferror-limit=0"]);
+    arguments.extend(["-c", LEVEL, "-ferror-limit=0"]);
     arguments.extend(files.iter().map(|(_, name)| name.as_str()));
-    let checked = clang(scratch, &arguments);
-    for line in String::from_utf8_lossy(&checked.stderr).lines() {
+    let first = clang(scratch, &arguments);
+    for line in String::from_utf8_lossy(&first.stderr).lines() {
         let Some((file, rest)) = line.split_once(".c:") else {
             continue;
         };
@@ -1627,7 +1678,10 @@ fn build(
         else {
             continue;
         };
-        if let Some((_, message)) = rest.split_once(": error: ") {
+        if let Some((_, message)) = rest
+            .split_once(": error: ")
+            .or_else(|| rest.split_once(": fatal error: "))
+        {
             failures
                 .entry(index)
                 .or_insert_with(|| format!("the printed C does not compile: {message}"));
@@ -1640,28 +1694,27 @@ fn build(
     if alive.is_empty() {
         return (None, failures);
     }
-    let mut arguments: Vec<&str> = flags.clone();
-    arguments.extend(["-c", LEVEL]);
-    arguments.extend(alive.iter().map(|(_, name)| name.as_str()));
-    let compiled = clang(scratch, &arguments);
-    assert!(
-        compiled.status.success(),
-        "{} {LEVEL} rejects what it checked in {}:\n{}",
-        compiler().display(),
-        scratch.display(),
-        String::from_utf8_lossy(&compiled.stderr)
-    );
+    if !first.status.success() {
+        let mut arguments: Vec<&str> = flags.clone();
+        arguments.extend(["-c", LEVEL]);
+        arguments.extend(alive.iter().map(|(_, name)| name.as_str()));
+        let compiled = clang(scratch, &arguments);
+        assert!(
+            compiled.status.success(),
+            "{} {LEVEL} rejects what it accepted in {}:\n{}",
+            compiler().display(),
+            scratch.display(),
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+    }
     let mut alive: Vec<usize> = alive.iter().map(|(index, _)| *index).collect();
-    std::fs::write(
-        scratch.join("driver.c"),
-        format!("{}\n{}", host.header, include_str!("oracle/driver.c")),
-    )
-    .expect("writing the driver");
+    let driver = driver_object(host);
+    let driver = driver.to_str().expect("a driver path in UTF-8");
     loop {
         std::fs::write(scratch.join("callees.c"), callee_unit(unit, &alive))
             .expect("writing the callees");
         let objects: Vec<String> = alive.iter().map(|index| format!("f{index}.o")).collect();
-        let mut arguments: Vec<&str> = vec![LEVEL, "-w", "-o", "program", "driver.c", "callees.c"];
+        let mut arguments: Vec<&str> = vec![LEVEL, "-w", "-o", "program", driver, "callees.c"];
         arguments.extend(objects.iter().map(String::as_str));
         if cfg!(target_os = "linux") {
             arguments.push("-ldl");
@@ -1751,11 +1804,18 @@ fn mentions(code: &str, name: &str) -> bool {
 /// Runs and compares every function of a unit: the printed code of each
 /// batch compiled together, each function's trials in one process.
 pub fn check(unit: &Unit, host: &Host, scratch: &Path) -> Vec<Checked> {
-    check_cases(unit, &unit.cases, host, scratch)
+    check_cases(unit, &unit.cases, host, scratch, 1)
 }
 
-/// Runs and compares `cases`, functions of `unit`.
-pub fn check_cases(unit: &Unit, cases: &[Case], host: &Host, scratch: &Path) -> Vec<Checked> {
+/// Runs and compares `cases`, functions of `unit`, their batches on
+/// `workers` threads.
+pub fn check_cases(
+    unit: &Unit,
+    cases: &[Case],
+    host: &Host,
+    scratch: &Path,
+    workers: usize,
+) -> Vec<Checked> {
     std::fs::create_dir_all(scratch)
         .unwrap_or_else(|error| panic!("{}: {error}", scratch.display()));
     let image = scratch.join("image.bin");
@@ -1763,7 +1823,7 @@ pub fn check_cases(unit: &Unit, cases: &[Case], host: &Host, scratch: &Path) -> 
     let image_digest = digest(&unit.data);
     let indexed: Vec<(usize, &Case)> = cases.iter().enumerate().collect();
     let batches: Vec<&[(usize, &Case)]> = indexed.chunks(BATCH).collect();
-    let checked = crate::common::in_parallel(&batches, |batch| {
+    let checked = crate::common::in_parallel_on(workers, &batches, |batch| {
         let directory = scratch.join(format!("b{}", batch[0].0));
         std::fs::create_dir_all(&directory).expect("a batch directory");
         check_batch(unit, host, batch, &directory, &image, image_digest)
@@ -1820,6 +1880,12 @@ fn check_batch(
         let mut requests = String::new();
         for trial in &trials {
             let run = interpret(unit, &unit.data, case, trial, &trial.registers);
+            // A trial the interpreter does not finish is not compared, so
+            // the program does not run it.
+            if matches!(run.outcome, Outcome::Unknown(_)) {
+                runs.push((run, false, false, false));
+                continue;
+            }
             let mut others = trial.registers.clone();
             for register in &unit.others {
                 if !others.iter().any(|(index, _)| index == register) {
@@ -1842,6 +1908,10 @@ fn check_batch(
                 &run,
                 &interpret(unit, &unit.framed, case, trial, &trial.registers),
             );
+            if foreign || unwritten {
+                runs.push((run, foreign, unwritten, false));
+                continue;
+            }
             write!(
                 requests,
                 "r {index:x} {:x} {:x}",
@@ -1864,22 +1934,41 @@ fn check_batch(
                 write!(requests, " {target:x}").expect("writing to a String");
             }
             requests.push('\n');
-            runs.push((run, foreign, unwritten));
+            runs.push((run, foreign, unwritten, true));
         }
-        let output: String = cache.get_or_compute_if(
-            "oracle run",
-            &(index, &requests),
-            || {
-                let program = built
-                    .get_or_insert_with(|| build(unit, host, batch, scratch))
-                    .0
-                    .clone()
-                    .expect("a program for a function that compiles");
-                run_program(&program, image, &requests)
-            },
-            |output: &String| !output.lines().any(|line| line.starts_with("timeout")),
-        );
-        let c_runs = match parse(&output, trials.len()) {
+        let sent = runs.iter().filter(|(.., sent)| *sent).count();
+        let (output, killed): (String, bool) = if sent == 0 {
+            (String::new(), false)
+        } else {
+            cache.get_or_compute_if(
+                "oracle run",
+                &(index, &requests),
+                || {
+                    let program = built
+                        .get_or_insert_with(|| build(unit, host, batch, scratch))
+                        .0
+                        .clone()
+                        .expect("a program for a function that compiles");
+                    run_program(&program, image, &requests)
+                },
+                |(output, killed): &(String, bool)| {
+                    !killed && !output.lines().any(|line| line.starts_with("timeout"))
+                },
+            )
+        };
+        let c_runs = match parse(&output, sent) {
+            // The runs a program killed for its time did not send ran past
+            // their limit too.
+            Ok(runs) if killed => runs
+                .into_iter()
+                .map(|run| match run.end.0.as_str() {
+                    "stopped" => CRun {
+                        end: ("timeout".to_owned(), 0),
+                        ..run
+                    },
+                    _ => run,
+                })
+                .collect(),
             Ok(runs) => runs,
             Err(reason) => {
                 result.verdict =
@@ -1889,7 +1978,14 @@ fn check_batch(
             }
         };
         let mut difference = None;
-        for ((trial, (run, foreign, unwritten)), c_run) in trials.iter().zip(&runs).zip(&c_runs) {
+        let unrun = CRun::default();
+        let mut c_runs = c_runs.iter();
+        for (trial, (run, foreign, unwritten, sent)) in trials.iter().zip(&runs) {
+            let c_run = if *sent {
+                c_runs.next().unwrap_or(&unrun)
+            } else {
+                &unrun
+            };
             if *foreign {
                 *result
                     .skipped

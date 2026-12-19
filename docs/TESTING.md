@@ -55,9 +55,11 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   targets, arguments and string arguments are compared too, along with the result and the
   memory written. The loaded sections of the image are read on both sides, and a write to a
   read-only one traps. Each function either agrees, disagrees, or is not comparable for one
-  stated reason; at least a set number must agree. The report goes to
-  `target/reports/execution.txt`, and `target/reports/correctness.tsv` gives one row per
-  function beside the rewrite validation's verdicts when `target/validate-verdicts.tsv` exists.
+  stated reason; at least a set number must agree. The fixtures run in four parts, each a
+  test of its own; part N's report goes to `target/reports/execution_N.txt`, and
+  `target/reports/correctness_N.tsv` gives one row per function beside the rewrite
+  validation's verdicts when `target/validate-verdicts.tsv` exists. A run of the compiled C
+  is bounded by processor and wall time, and one past either is not compared.
   For binaries outside the repository, list them in `VLK_EXECUTION_BINARIES` and run the
   ignored test `printed_code_of_other_binaries_runs_as_their_machine_code_does`.
 - **Running against the source.** The functions of

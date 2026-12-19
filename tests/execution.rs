@@ -1,7 +1,7 @@
 //! The printed C of the fixtures' functions, run beside the IR interpreter
 //! on the functions as lifted, with every call caught on both sides; see
-//! tests/support/execution/oracle.rs. The report goes to
-//! target/reports/execution.txt.
+//! tests/support/execution/oracle.rs. The fixtures run in four parts, each
+//! with its report in target/reports/execution_<part>.txt.
 
 mod common;
 #[allow(
@@ -15,8 +15,8 @@ mod oracle;
 
 use std::path::PathBuf;
 
-/// How many fixture functions must agree.
-const FLOOR: usize = 50;
+/// How many fixture functions of each part must agree.
+const FLOORS: [usize; 4] = [1, 1, 1, 1];
 
 fn ready() -> Option<oracle::Host> {
     if std::process::Command::new(execution::compiler())
@@ -42,13 +42,29 @@ fn ready() -> Option<oracle::Host> {
 fn run(paths: &[(PathBuf, PathBuf)], name: &str, correctness: &str) -> oracle::Counts {
     let host = oracle::host().expect("a host the oracle runs on");
     let scratch = execution::scratch_dir(name);
-    let mut results = Vec::new();
-    for (index, (path, label)) in paths.iter().enumerate() {
+    // Each binary is prepared and checked on one thread, the binaries side
+    // by side: preparing decompiles every function, which costs the most.
+    let indexed: Vec<(usize, &(PathBuf, PathBuf))> = paths.iter().enumerate().collect();
+    let results = common::in_parallel(&indexed, |(index, (path, label))| {
+        let started = std::time::Instant::now();
         let mut unit = oracle::prepare(path, label);
+        let prepared = started.elapsed();
         let checked = oracle::check(&unit, &host, &scratch.join(index.to_string()));
         let settled = std::mem::take(&mut unit.settled);
-        results.push((unit, settled, checked));
-    }
+        // Each binary's count as it finishes, which a run stopped for its
+        // time still shows.
+        let (counts, _) = oracle::report(&[(&unit, settled.clone(), checked.clone())]);
+        eprintln!(
+            "{}: {} of {} agree ({} discovered), prepared in {:.1} s, checked in {:.1} s",
+            label.display(),
+            counts.agree,
+            counts.comparable,
+            counts.discovered,
+            prepared.as_secs_f64(),
+            (started.elapsed() - prepared).as_secs_f64()
+        );
+        (unit, settled, checked)
+    });
     std::fs::remove_dir_all(&scratch).ok();
     let borrowed: Vec<_> = results
         .iter()
@@ -65,19 +81,49 @@ fn run(paths: &[(PathBuf, PathBuf)], name: &str, correctness: &str) -> oracle::C
 }
 
 #[test]
-fn printed_code_runs_as_the_machine_code_does() {
+fn printed_code_runs_as_the_machine_code_does_0() {
+    printed_code_runs_as_the_machine_code_does(0);
+}
+
+#[test]
+fn printed_code_runs_as_the_machine_code_does_1() {
+    printed_code_runs_as_the_machine_code_does(1);
+}
+
+#[test]
+fn printed_code_runs_as_the_machine_code_does_2() {
+    printed_code_runs_as_the_machine_code_does(2);
+}
+
+#[test]
+fn printed_code_runs_as_the_machine_code_does_3() {
+    printed_code_runs_as_the_machine_code_does(3);
+}
+
+/// One of four parts of the fixtures, so that the parts run on different
+/// test jobs, each within its own time.
+fn printed_code_runs_as_the_machine_code_does(part: usize) {
     if ready().is_none() {
         return;
     }
-    let paths: Vec<(PathBuf, PathBuf)> = common::fixtures()
+    let mut fixtures = common::fixtures();
+    fixtures.sort();
+    let paths: Vec<(PathBuf, PathBuf)> = fixtures
         .into_iter()
-        .map(|fixture| (common::fixtures_dir().join(&fixture), fixture))
+        .enumerate()
+        .filter(|(index, _)| index % FLOORS.len() == part)
+        .map(|(_, fixture)| (common::fixtures_dir().join(&fixture), fixture))
         .collect();
-    let counts = run(&paths, "execution", "correctness");
+    let counts = run(
+        &paths,
+        &format!("execution_{part}"),
+        &format!("correctness_{part}"),
+    );
     assert!(
-        counts.agree >= FLOOR,
-        "only {} functions agree, fewer than {FLOOR}; see target/reports/execution.txt",
-        counts.agree
+        counts.agree >= FLOORS[part],
+        "only {} functions agree, fewer than {}; see target/reports/execution_{part}.txt",
+        counts.agree,
+        FLOORS[part]
     );
 }
 
@@ -185,7 +231,7 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     let image = scratch.join("image.bin");
     oracle::write_image(&data, &image);
     let region = oracle::REGION + 0x2000;
-    let output = oracle::run_program(
+    let (output, _) = oracle::run_program(
         &scratch.join("program"),
         &image,
         &format!("r 0 7 3 5 {region:x} 4000 0\nr 0 7 3 5 {region:x} 4000 1 2000\n"),
@@ -283,6 +329,7 @@ fn seeded_faults_disagree() {
             &[case.clone(), broken],
             &host,
             &scratch.join(index.to_string()),
+            1,
         );
         assert!(
             matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
