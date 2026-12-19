@@ -1,24 +1,24 @@
 # swift_shapes_arm64.dylib: macho aarch64 no entry, 62 functions, 0 lift failures, 0 unsupported, 0 gotos
-0x990 4 _$s6shapes5PointV1xSivg symtab,dynamic,function-starts
-0x994 8 _$s6shapes5PointV1xSivs symtab,dynamic,function-starts
-0x99c 16 _$s6shapes5PointV1xSivM symtab,dynamic,function-starts
-0x9ac 8 _$s6shapes5PointV1ySivg symtab,dynamic,function-starts
-0x9b4 8 _$s6shapes5PointV1ySivs symtab,dynamic,function-starts
-0x9bc 16 _$s6shapes5PointV1ySivM symtab,dynamic,function-starts
-0x9cc 8 _$s6shapes7CounterC5countSivpfi symtab,dynamic,function-starts
-0x9d4 48 _$s6shapes7CounterC5countSivg symtab,dynamic,function-starts
-0xa04 60 _$s6shapes7CounterC5countSivs symtab,dynamic,function-starts
-0xa40 48 _$s6shapes7CounterC5countSivM symtab,dynamic,function-starts
-0xa70 12 _$s6shapes7CounterC5labelSSvpfi symtab,dynamic,function-starts
-0xa7c 72 _$s6shapes7CounterC5labelSSvg symtab,dynamic,function-starts
-0xac4 80 _$s6shapes7CounterC5labelSSvs symtab,dynamic,function-starts
-0xb14 48 _$s6shapes7CounterC5labelSSvM symtab,dynamic,function-starts
-0xb44 44 _$s6shapes7CounterCACycfC symtab,dynamic,function-starts
-0xb70 20 _$s6shapes7CounterCACycfc symtab,dynamic,function-starts
-0xb84 76 _$s6shapes7CounterC4bump2byS2i_tF symtab,dynamic,function-starts
-0xbd0 28 _$s6shapes7CounterCfd symtab,dynamic,function-starts
-0xbec 36 _$s6shapes7CounterCfD symtab,dynamic,function-starts
-0xc10 32 _$s6shapes4areaySdAA5ShapeOF symtab,dynamic,function-starts
+0x990 4 shapes.Point.x.getter : Swift.Int symtab,dynamic,function-starts
+0x994 8 shapes.Point.x.setter : Swift.Int symtab,dynamic,function-starts
+0x99c 16 shapes.Point.x.modify : Swift.Int symtab,dynamic,function-starts
+0x9ac 8 shapes.Point.y.getter : Swift.Int symtab,dynamic,function-starts
+0x9b4 8 shapes.Point.y.setter : Swift.Int symtab,dynamic,function-starts
+0x9bc 16 shapes.Point.y.modify : Swift.Int symtab,dynamic,function-starts
+0x9cc 8 variable initialization expression of shapes.Counter.count : Swift.Int symtab,dynamic,function-starts
+0x9d4 48 shapes.Counter.count.getter : Swift.Int symtab,dynamic,function-starts
+0xa04 60 shapes.Counter.count.setter : Swift.Int symtab,dynamic,function-starts
+0xa40 48 shapes.Counter.count.modify : Swift.Int symtab,dynamic,function-starts
+0xa70 12 variable initialization expression of shapes.Counter.label : Swift.String symtab,dynamic,function-starts
+0xa7c 72 shapes.Counter.label.getter : Swift.String symtab,dynamic,function-starts
+0xac4 80 shapes.Counter.label.setter : Swift.String symtab,dynamic,function-starts
+0xb14 48 shapes.Counter.label.modify : Swift.String symtab,dynamic,function-starts
+0xb44 44 shapes.Counter.__allocating_init() -> shapes.Counter symtab,dynamic,function-starts
+0xb70 20 shapes.Counter.init() -> shapes.Counter symtab,dynamic,function-starts
+0xb84 76 shapes.Counter.bump(by: Swift.Int) -> Swift.Int symtab,dynamic,function-starts
+0xbd0 28 shapes.Counter.deinit symtab,dynamic,function-starts
+0xbec 36 shapes.Counter.__deallocating_deinit symtab,dynamic,function-starts
+0xc10 32 shapes.area(shapes.Shape) -> Swift.Double symtab,dynamic,function-starts
 0xc30 8 - function-starts
 0xc38 12 - function-starts
 0xc44 52 - function-starts
@@ -29,20 +29,20 @@
 0xd0c 36 - function-starts
 0xd30 44 - function-starts
 0xd5c 20 - function-starts
-0xd70 196 _$s6shapes6recordySis4Int8V_SitF symtab,dynamic,function-starts
+0xd70 196 shapes.record(Swift.Int8, Swift.Int) -> Swift.Int symtab,dynamic,function-starts
 0xe34 280 - function-starts
 0xf4c 12 - function-starts
 0xf58 4 - function-starts
 0xf5c 32 - function-starts
 0xf7c 40 - function-starts
-0xfa4 16 _$s6shapes5PointVMa symtab,dynamic,function-starts,swift
+0xfa4 16 type metadata accessor for shapes.Point symtab,dynamic,function-starts,swift
 0xfb4 20 - function-starts
 0xfc8 72 - function-starts
 0x1010 68 - function-starts
 0x1054 8 - function-starts
 0x105c 8 - function-starts
-0x1064 16 _$s6shapes5ShapeOMa symtab,dynamic,function-starts,swift
-0x1074 32 _$s6shapes7CounterCMa symtab,dynamic,function-starts,swift
+0x1064 16 type metadata accessor for shapes.Shape symtab,dynamic,function-starts,swift
+0x1074 32 type metadata accessor for shapes.Counter symtab,dynamic,function-starts,swift
 0x1094 16 type metadata accessor for shapes.Tally function-starts,swift
 0x10a4 32 type metadata accessor for shapes.Ledger function-starts,swift
 0x10c4 80 - function-starts
@@ -75,7 +75,11 @@ struct S5 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
 struct S6 { uint64_t f_0; uint8_t f_8; };
 struct S7 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
 struct S8 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
-struct __s6shapes6recordySis4Int8V_SitF_s1 { uint8_t gap_0x0[0x10]; void *f_10; uint64_t f_18; };
+struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 {
+    uint8_t gap_0x0[0x10];
+    void *f_10;
+    uint64_t f_18;
+};
 struct sub_e34_s1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
@@ -92,8 +96,8 @@ uint64_t sub_e34();
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
 uint64_t swift_allocObject();
 int32_t sub_cec();
-uint64_t _s6shapes5PointV1ySivs();
 uint64_t objc_opt_self();
+uint64_t shapes_Point_y_setter___Swift_Int();
 uint64_t sub_10c4();
 uint64_t sub_f5c();
 uint64_t sub_f7c();
@@ -104,68 +108,68 @@ uint64_t swift_bridgeObjectRetain();
 uint64_t swift_deallocClassInstance();
 uint64_t swift_endAccess();
 uint64_t swift_getTypeByMangledNameInContext2();
-void _s6shapes5PointV1xSivg();
+void shapes_Point_x_getter___Swift_Int();
 /* end vlk prelude */
 
-== 0x990 _$s6shapes5PointV1xSivg
+== 0x990 shapes.Point.x.getter : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointV1xSivg @ 0x990 */
-int64_t _s6shapes5PointV1xSivg(int64_t a0) {
+/* vlk pseudo-C: shapes.Point.x.getter : Swift.Int @ 0x990 */
+int64_t shapes_Point_x_getter___Swift_Int(int64_t a0) {
     return a0;
 }
 
-== 0x994 _$s6shapes5PointV1xSivs
+== 0x994 shapes.Point.x.setter : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointV1xSivs @ 0x994 */
-int64_t _s6shapes5PointV1xSivs(int64_t a0) {
+/* vlk pseudo-C: shapes.Point.x.setter : Swift.Int @ 0x994 */
+int64_t shapes_Point_x_setter___Swift_Int(int64_t a0) {
     uint64_t v1;
 
     *(uint64_t *)(v1) = a0;
     return a0;
 }
 
-== 0x99c _$s6shapes5PointV1xSivM
+== 0x99c shapes.Point.x.modify : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointV1xSivM @ 0x99c */
-int32_t _s6shapes5PointV1xSivM(void) {
-    return (uintptr_t)_s6shapes5PointV1xSivg;
+/* vlk pseudo-C: shapes.Point.x.modify : Swift.Int @ 0x99c */
+int32_t shapes_Point_x_modify___Swift_Int(void) {
+    return (uintptr_t)shapes_Point_x_getter___Swift_Int;
 }
 
-== 0x9ac _$s6shapes5PointV1ySivg
+== 0x9ac shapes.Point.y.getter : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointV1ySivg @ 0x9ac */
-int64_t _s6shapes5PointV1ySivg(int64_t a0, int64_t a1) {
+/* vlk pseudo-C: shapes.Point.y.getter : Swift.Int @ 0x9ac */
+int64_t shapes_Point_y_getter___Swift_Int(int64_t a0, int64_t a1) {
     return a1;
 }
 
-== 0x9b4 _$s6shapes5PointV1ySivs
+== 0x9b4 shapes.Point.y.setter : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointV1ySivs @ 0x9b4 */
-int64_t _s6shapes5PointV1ySivs(int64_t a0) {
+/* vlk pseudo-C: shapes.Point.y.setter : Swift.Int @ 0x9b4 */
+int64_t shapes_Point_y_setter___Swift_Int(int64_t a0) {
     uint64_t v1;
 
     *(uint64_t *)(v1 + 0x8) = a0;
     return a0;
 }
 
-== 0x9bc _$s6shapes5PointV1ySivM
+== 0x9bc shapes.Point.y.modify : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointV1ySivM @ 0x9bc */
-int32_t _s6shapes5PointV1ySivM(void) {
-    return (uintptr_t)_s6shapes5PointV1xSivg;
+/* vlk pseudo-C: shapes.Point.y.modify : Swift.Int @ 0x9bc */
+int32_t shapes_Point_y_modify___Swift_Int(void) {
+    return (uintptr_t)shapes_Point_x_getter___Swift_Int;
 }
 
-== 0x9cc _$s6shapes7CounterC5countSivpfi
+== 0x9cc variable initialization expression of shapes.Counter.count : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5countSivpfi @ 0x9cc */
-int32_t _s6shapes7CounterC5countSivpfi(void) {
+/* vlk pseudo-C: variable initialization expression of shapes.Counter.count : Swift.Int @ 0x9cc */
+int32_t variable_initialization_expression_of_shapes_Counter_count___Swift_Int(void) {
     return 0;
 }
 
-== 0x9d4 _$s6shapes7CounterC5countSivg
+== 0x9d4 shapes.Counter.count.getter : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5countSivg @ 0x9d4 */
-int32_t _s6shapes7CounterC5countSivg(void) {
+/* vlk pseudo-C: shapes.Counter.count.getter : Swift.Int @ 0x9d4 */
+int32_t shapes_Counter_count_getter___Swift_Int(void) {
     uint64_t v3;
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
@@ -173,10 +177,10 @@ int32_t _s6shapes7CounterC5countSivg(void) {
     return *(uint64_t *)(v3 + 0x10);
 }
 
-== 0xa04 _$s6shapes7CounterC5countSivs
+== 0xa04 shapes.Counter.count.setter : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5countSivs @ 0xa04 */
-int64_t _s6shapes7CounterC5countSivs(int64_t a0) {
+/* vlk pseudo-C: shapes.Counter.count.setter : Swift.Int @ 0xa04 */
+int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
     uint64_t v2;
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
@@ -185,27 +189,27 @@ int64_t _s6shapes7CounterC5countSivs(int64_t a0) {
     return v6;
 }
 
-== 0xa40 _$s6shapes7CounterC5countSivM
+== 0xa40 shapes.Counter.count.modify : Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5countSivM @ 0xa40 */
-int32_t _s6shapes7CounterC5countSivM(int64_t a0) {
+/* vlk pseudo-C: shapes.Counter.count.modify : Swift.Int @ 0xa40 */
+int32_t shapes_Counter_count_modify___Swift_Int(int64_t a0) {
     uint64_t v2;
 
     swift_beginAccess(v2 + 16, a0, 33, 0);
     return 0x1118;
 }
 
-== 0xa70 _$s6shapes7CounterC5labelSSvpfi
+== 0xa70 variable initialization expression of shapes.Counter.label : Swift.String
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvpfi @ 0xa70 */
-int32_t _s6shapes7CounterC5labelSSvpfi(void) {
+/* vlk pseudo-C: variable initialization expression of shapes.Counter.label : Swift.String @ 0xa70 */
+int32_t variable_initialization_expression_of_shapes_Counter_label___Swift_String(void) {
     return 0;
 }
 
-== 0xa7c _$s6shapes7CounterC5labelSSvg
+== 0xa7c shapes.Counter.label.getter : Swift.String
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvg @ 0xa7c */
-int32_t _s6shapes7CounterC5labelSSvg(void) {
+/* vlk pseudo-C: shapes.Counter.label.getter : Swift.String @ 0xa7c */
+int32_t shapes_Counter_label_getter___Swift_String(void) {
     uint64_t v3;
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
@@ -215,10 +219,10 @@ int32_t _s6shapes7CounterC5labelSSvg(void) {
     return v5;
 }
 
-== 0xac4 _$s6shapes7CounterC5labelSSvs
+== 0xac4 shapes.Counter.label.setter : Swift.String
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvs @ 0xac4 */
-int32_t _s6shapes7CounterC5labelSSvs(int64_t a0, int64_t a1) {
+/* vlk pseudo-C: shapes.Counter.label.setter : Swift.String @ 0xac4 */
+int32_t shapes_Counter_label_setter___Swift_String(int64_t a0, int64_t a1) {
     uint64_t v1;
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-48] */
 
@@ -229,20 +233,20 @@ int32_t _s6shapes7CounterC5labelSSvs(int64_t a0, int64_t a1) {
     return swift_bridgeObjectRelease(v7);
 }
 
-== 0xb14 _$s6shapes7CounterC5labelSSvM
+== 0xb14 shapes.Counter.label.modify : Swift.String
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvM @ 0xb14 */
-int32_t _s6shapes7CounterC5labelSSvM(int64_t a0) {
+/* vlk pseudo-C: shapes.Counter.label.modify : Swift.String @ 0xb14 */
+int32_t shapes_Counter_label_modify___Swift_String(int64_t a0) {
     uint64_t v2;
 
     swift_beginAccess(v2 + 24, a0, 33, 0);
     return 0x1118;
 }
 
-== 0xb44 _$s6shapes7CounterCACycfC
+== 0xb44 shapes.Counter.__allocating_init() -> shapes.Counter
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterCACycfC @ 0xb44 */
-int64_t _s6shapes7CounterCACycfC(void) {
+/* vlk pseudo-C: shapes.Counter.__allocating_init() -> shapes.Counter @ 0xb44 */
+int64_t shapes_Counter___allocating_init_____shapes_Counter(void) {
     uint64_t v2;
 
     struct S1 *v4 = (struct S1 *)(swift_allocObject(v2, 40, 7));
@@ -252,10 +256,10 @@ int64_t _s6shapes7CounterCACycfC(void) {
     return (uintptr_t)v4;
 }
 
-== 0xb70 _$s6shapes7CounterCACycfc
+== 0xb70 shapes.Counter.init() -> shapes.Counter
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterCACycfc @ 0xb70 */
-int64_t _s6shapes7CounterCACycfc(void) {
+/* vlk pseudo-C: shapes.Counter.init() -> shapes.Counter @ 0xb70 */
+int64_t shapes_Counter_init_____shapes_Counter(void) {
     uint64_t v1;
 
     __builtin_memset((void *)(v1 + 0x10), 0x0, 16);
@@ -263,10 +267,10 @@ int64_t _s6shapes7CounterCACycfc(void) {
     return v1;
 }
 
-== 0xb84 _$s6shapes7CounterC4bump2byS2i_tF
+== 0xb84 shapes.Counter.bump(by: Swift.Int) -> Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterC4bump2byS2i_tF @ 0xb84 */
-int64_t _s6shapes7CounterC4bump2byS2i_tF(int64_t a0) {
+/* vlk pseudo-C: shapes.Counter.bump(by: Swift.Int) -> Swift.Int @ 0xb84 */
+int64_t shapes_Counter_bump_by__Swift_Int____Swift_Int(int64_t a0) {
     uint64_t v2;
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
@@ -280,30 +284,30 @@ int64_t _s6shapes7CounterC4bump2byS2i_tF(int64_t a0) {
     return v7;
 }
 
-== 0xbd0 _$s6shapes7CounterCfd
+== 0xbd0 shapes.Counter.deinit
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterCfd @ 0xbd0 */
-int32_t _s6shapes7CounterCfd(void) {
+/* vlk pseudo-C: shapes.Counter.deinit @ 0xbd0 */
+int32_t shapes_Counter_deinit(void) {
     uint64_t v3;
 
     swift_bridgeObjectRelease(*(uint64_t *)(v3 + 0x20));
     return v3;
 }
 
-== 0xbec _$s6shapes7CounterCfD
+== 0xbec shapes.Counter.__deallocating_deinit
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterCfD @ 0xbec */
-int32_t _s6shapes7CounterCfD(void) {
+/* vlk pseudo-C: shapes.Counter.__deallocating_deinit @ 0xbec */
+int32_t shapes_Counter___deallocating_deinit(void) {
     uint64_t v4;
 
     swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x20));
     return swift_deallocClassInstance(v4, 40, 7);
 }
 
-== 0xc10 _$s6shapes4areaySdAA5ShapeOF
+== 0xc10 shapes.area(shapes.Shape) -> Swift.Double
 -- decompile
-/* vlk pseudo-C: _$s6shapes4areaySdAA5ShapeOF @ 0xc10 */
-double _s6shapes4areaySdAA5ShapeOF(int64_t a0, int32_t a1) {
+/* vlk pseudo-C: shapes.area(shapes.Shape) -> Swift.Double @ 0xc10 */
+double shapes_area_shapes_Shape____Swift_Double(int64_t a0, int32_t a1) {
     return ((a1 & 0xff) == 1 ? a0 : a0 * 3.0) * a0;
 }
 
@@ -406,12 +410,12 @@ int64_t sub_d5c(void) {
     return v1;
 }
 
-== 0xd70 _$s6shapes6recordySis4Int8V_SitF
+== 0xd70 shapes.record(Swift.Int8, Swift.Int) -> Swift.Int
 -- decompile
-/* vlk pseudo-C: _$s6shapes6recordySis4Int8V_SitF @ 0xd70 */
+/* vlk pseudo-C: shapes.record(Swift.Int8, Swift.Int) -> Swift.Int @ 0xd70 */
 /* struct: a0 +0x10:uint64_t, +0x18:uint64_t */
 /* struct: a1 +0x10:uint64_t */
-int64_t _s6shapes6recordySis4Int8V_SitF(int64_t a0, int64_t a1) {
+int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int64_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { void *f_0; } local_0; /* [sp-38] */
     _Alignas(16) uint8_t local_1[0x28]; /* [sp-60] */
 
@@ -419,12 +423,12 @@ int64_t _s6shapes6recordySis4Int8V_SitF(int64_t a0, int64_t a1) {
     void *v4 = (void *)_swiftEmptyArrayStorage_41d8;
     local_0.f_0 = v4;
     swift_beginAccess(&local_0.f_0, local_1, 33, 0);
-    struct __s6shapes6recordySis4Int8V_SitF_s1 *v9 = (struct __s6shapes6recordySis4Int8V_SitF_s1 *)(sub_e34(0, 1, 1, v4));
+    struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *v9 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)(sub_e34(0, 1, 1, v4));
     uint64_t v10 = (uintptr_t)v9->f_10;
     uint64_t v11 = v9->f_18;
     int64_t v21 = v10 + 1;
     if (v10 >= v11 >> 1) {
-        v9 = (struct __s6shapes6recordySis4Int8V_SitF_s1 *)(sub_e34(v11 > 1, v21, 1, v9));
+        v9 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)(sub_e34(v11 > 1, v21, 1, v9));
     }
     v9->f_10 = (void *)v21;
     struct S2 *v13 = (struct S2 *)((uint8_t *)v9 + (v10 << 4));
@@ -549,10 +553,10 @@ struct S5 *sub_f7c(struct S5 *a0, uint32_t a1, int32_t a2) {
     return a0;
 }
 
-== 0xfa4 _$s6shapes5PointVMa
+== 0xfa4 type metadata accessor for shapes.Point
 -- decompile
-/* vlk pseudo-C: _$s6shapes5PointVMa @ 0xfa4 */
-int32_t _s6shapes5PointVMa(void) {
+/* vlk pseudo-C: type metadata accessor for shapes.Point @ 0xfa4 */
+int32_t type_metadata_accessor_for_shapes_Point(void) {
     return (uintptr_t)(&__s6shapes5PointVN);
 }
 
@@ -622,17 +626,17 @@ uint8_t *sub_105c(uint8_t *a0, int32_t a1) {
     return a0;
 }
 
-== 0x1064 _$s6shapes5ShapeOMa
+== 0x1064 type metadata accessor for shapes.Shape
 -- decompile
-/* vlk pseudo-C: _$s6shapes5ShapeOMa @ 0x1064 */
-int32_t _s6shapes5ShapeOMa(void) {
+/* vlk pseudo-C: type metadata accessor for shapes.Shape @ 0x1064 */
+int32_t type_metadata_accessor_for_shapes_Shape(void) {
     return (uintptr_t)(&__s6shapes5ShapeON);
 }
 
-== 0x1074 _$s6shapes7CounterCMa
+== 0x1074 type metadata accessor for shapes.Counter
 -- decompile
-/* vlk pseudo-C: _$s6shapes7CounterCMa @ 0x1074 */
-int32_t _s6shapes7CounterCMa(void) {
+/* vlk pseudo-C: type metadata accessor for shapes.Counter @ 0x1074 */
+int32_t type_metadata_accessor_for_shapes_Counter(void) {
     return objc_opt_self((&__s6shapes7CounterCN));
 }
 
@@ -667,7 +671,7 @@ int64_t sub_10c4(uint64_t *a0, uint64_t *a1) {
 -- decompile
 /* vlk pseudo-C: sub_1114 @ 0x1114 */
 int32_t sub_1114(int64_t a0) {
-    _s6shapes5PointV1ySivs(a0);
+    shapes_Point_y_setter___Swift_Int(a0);
     return a0;
 }
 

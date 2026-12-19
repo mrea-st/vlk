@@ -1,4 +1,9 @@
+mod swift;
+
 pub(crate) fn demangle(name: &str) -> Option<String> {
+    if let Some(text) = swift::demangle(name) {
+        return Some(text);
+    }
     let name = name
         .strip_prefix('_')
         .filter(|_| name.starts_with("__Z") || name.starts_with("__R"))

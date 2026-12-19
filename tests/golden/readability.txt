@@ -1743,7 +1743,7 @@ seh_cpp.O0.dll: 27 lines, 5 prelude lines, 2 variables, 0 casts, 0 registers, 0 
 seh_cpp.O2.dll: 19 lines, 5 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 shared_pointers_x64.so: 16 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 strings.o: 4 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-swift_shapes_arm64.dylib: 433 lines, 45 prelude lines, 58 variables, 74 casts, 0 registers, 0 unsigned, 3 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting
+swift_shapes_arm64.dylib: 433 lines, 49 prelude lines, 58 variables, 74 casts, 0 registers, 0 unsigned, 3 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting
 switch_jumptable.o: 85 lines, 5 prelude lines, 1 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 switch_jumptable_x64.o: 90 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 switch_value_table.o: 8 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
