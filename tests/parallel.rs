@@ -23,6 +23,7 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         "metrics/l0_arith.i386.O2.debug.elf",
         "arm32/control.arm.O2.elf",
         "arm32/control.thumb.O2.elf",
+        "metrics/struct_calls.x86_64.O2.stripped.elf",
     ] {
         let one = cli(fixture, 1, "--decompile", &[]);
         let many = cli(fixture, 4, "--decompile", &["*"]);
@@ -56,6 +57,31 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         assert_eq!(one.status.code(), many.status.code(), "{fixture}");
         assert_eq!(one.stderr, many.stderr, "{fixture}");
         assert_eq!(one.stdout, many.stdout, "{fixture}");
+    }
+}
+
+#[test]
+fn a_program_prints_each_function_alike_whatever_the_order_it_is_asked_in() {
+    for fixture in [
+        "metrics/struct_calls.x86_64.O2.stripped.elf",
+        "calls_a64.elf",
+    ] {
+        let path = common::fixtures_dir().join(fixture);
+        let mut forward = Binary::open(&path).unwrap();
+        let addresses: Vec<_> = forward.image().functions.keys().copied().collect();
+        let mut reversed = addresses.clone();
+        reversed.reverse();
+        let first = forward.decompile_program(&addresses, None, None).unwrap();
+        let mut backward = Binary::open(&path).unwrap();
+        let mut second = backward.decompile_program(&reversed, None, None).unwrap();
+        second.reverse();
+        for ((address, one), other) in addresses.iter().zip(first).zip(second) {
+            assert_eq!(
+                one.map_err(|error| error.to_string()),
+                other.map_err(|error| error.to_string()),
+                "{fixture} 0x{address:x}"
+            );
+        }
     }
 }
 

@@ -57,7 +57,8 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         let name = format!("{function}_{}", param.name);
         let touches = memory_accesses(ir);
         let sources = holders(ir, index, direct);
-        let mut found = array_from(&sources, index, direct, &touches, 2);
+        let mut found =
+            Strides::of(&sources, index, direct, &touches).and_then(|strides| strides.array(2));
         // An index the code scaled into a register of its own is put back
         // into the addresses, where it shows the size.
         if found.is_none()
@@ -198,7 +199,8 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
             continue;
         }
         let sources = holders(ir, variable, true);
-        let mut found = array_from(&sources, variable, true, &touches, 2);
+        let mut found =
+            Strides::of(&sources, variable, true, &touches).and_then(|strides| strides.array(2));
         if found.is_none()
             && let Some(blocks) = inline_indexes(ir, &sources)
         {
@@ -966,38 +968,6 @@ pub(crate) fn slot_pointers(ir: &FunctionIr) -> FxHashMap<Expr, CType> {
         .collect()
 }
 
-pub(super) fn layout_with_size(
-    ir: &FunctionIr,
-    base: u16,
-    touches: &[MemoryAccess],
-    size: u64,
-) -> Option<Vec<(u64, CType)>> {
-    if !(2..=MAX_STRUCTURE_SIZE).contains(&size) {
-        return None;
-    }
-    let holders = holders(ir, base, true);
-    let Some(touched) = split_touches(&holders, touches) else {
-        return None;
-    };
-    for split in touched
-        .iter()
-        .map(|(split, _)| split)
-        .chain(holders.definitions.values().flatten())
-    {
-        if split.scales.iter().any(|scale| !scale.is_multiple_of(size)) {
-            return None;
-        }
-    }
-    match arrange(size, base, true, &holders, &touched, 0) {
-        Some(array) => Some(array.fields),
-        None => None,
-    }
-}
-
-pub(super) fn array_size(ir: &FunctionIr, base: u16, touches: &[MemoryAccess]) -> Option<u64> {
-    array(ir, base, true, touches, 1).map(|array| array.size)
-}
-
 /// Where a pointer the aliases or the frame slots hold is read: in a whole register, or
 /// loaded whole from a slot that only ever holds it.
 struct Holder<'a> {
@@ -1215,23 +1185,237 @@ struct Array {
     phases: Vec<(u16, u64)>,
 }
 
-fn split_touches<'a>(
-    holders: &PointerSources<'_>,
-    touches: &'a [MemoryAccess],
-) -> Option<Vec<(AddressParts, &'a MemoryAccess)>> {
-    let mut touched = Vec::new();
-    for touch in touches {
-        match holders.split(&touch.addr) {
-            Some(split) => touched.push((split, touch)),
-            None if holders.exposes(&touch.addr) => return None,
-            None => {}
-        }
-    }
-    Some(touched)
+/// What the accesses through a pointer show of the array of structures it points
+/// into, apart from the IR they come from: each access split at the pointer or at a
+/// register stepping it, with its width and sign, and the definitions of those
+/// registers.
+pub(crate) struct Strides {
+    param: u16,
+    direct: bool,
+    definitions: BTreeMap<u16, Vec<AddressParts>>,
+    touched: Vec<(AddressParts, u8, Option<bool>)>,
 }
 
-/// The fields must sit where C would place them, so that the size is the structure's
-/// own and indexing by it moves as the code does.
+impl Strides {
+    /// None where an access uses the pointer in a way no split shows.
+    fn of(
+        holders: &PointerSources<'_>,
+        param: u16,
+        direct: bool,
+        touches: &[MemoryAccess],
+    ) -> Option<Self> {
+        let mut touched = Vec::new();
+        for touch in touches {
+            match holders.split(&touch.addr) {
+                Some(split) => touched.push((split, touch.width, touch.signed)),
+                None if holders.exposes(&touch.addr) => return None,
+                None => {}
+            }
+        }
+        Some(Self {
+            param,
+            direct,
+            definitions: holders.definitions.clone(),
+            touched,
+        })
+    }
+
+    pub(super) fn of_register(
+        ir: &FunctionIr,
+        base: u16,
+        touches: &[MemoryAccess],
+    ) -> Option<Self> {
+        Self::of(&holders(ir, base, true), base, true, touches)
+    }
+
+    fn splits(&self) -> impl Iterator<Item = &AddressParts> {
+        self.touched
+            .iter()
+            .map(|(split, _, _)| split)
+            .chain(self.definitions.values().flatten())
+    }
+
+    /// The fields of an element `size` bytes long.
+    pub(super) fn with_size(&self, size: u64) -> Option<Vec<(u64, CType)>> {
+        if !(2..=MAX_STRUCTURE_SIZE).contains(&size)
+            || self
+                .splits()
+                .any(|split| split.scales.iter().any(|scale| !scale.is_multiple_of(size)))
+        {
+            return None;
+        }
+        self.arrange(size, 0).map(|array| array.fields)
+    }
+
+    /// The element size the accesses show.
+    pub(super) fn size(&self) -> Option<u64> {
+        self.array(1).map(|array| array.size)
+    }
+
+    /// The fields must sit where C would place them, so that the size is the
+    /// structure's own and indexing by it moves as the code does.
+    fn array(&self, minimum: usize) -> Option<Array> {
+        let scale = self
+            .splits()
+            .flat_map(|split| split.scales.iter().copied())
+            .fold(0, gcd);
+        let sizes = 2..=MAX_STRUCTURE_SIZE;
+        if scale != 0 {
+            return sizes
+                .contains(&scale)
+                .then(|| self.arrange(scale, minimum))
+                .flatten();
+        }
+        // Without an index, the steps of a loop's pointer give the size, or a
+        // multiple of it when the loop handles several elements a turn: then
+        // the fields repeat within a step.
+        let step = self
+            .definitions
+            .iter()
+            .flat_map(|(register, splits)| {
+                splits
+                    .iter()
+                    .filter(move |split| split.base == Base::Register(*register))
+            })
+            .map(|split| split.constant.unsigned_abs())
+            .fold(0, gcd);
+        if !sizes.contains(&step) {
+            return None;
+        }
+        let Some(whole) = self.arrange(step, minimum) else {
+            return None;
+        };
+        let fields: FxHashMap<u64, &CType> = whole
+            .fields
+            .iter()
+            .map(|(offset, ty)| (*offset, ty))
+            .collect();
+        let period = (2..step).filter(|size| step % size == 0).find(|size| {
+            whole
+                .fields
+                .iter()
+                .all(|(offset, ty)| fields.get(&((offset + size) % step)) == Some(&ty))
+        });
+        match period {
+            Some(size) => self.arrange(size, minimum),
+            None => Some(whole),
+        }
+    }
+
+    fn arrange(&self, size: u64, minimum: usize) -> Option<Array> {
+        // Where in an element each pointer points; a register stepped by whole
+        // elements keeps its place.
+        let mut phases: FxHashMap<Base, u64> = FxHashMap::from_iter([(Base::Slot, 0)]);
+        if self.direct {
+            phases.insert(Base::Register(self.param), 0);
+        }
+        let within = |phase: u64, constant: i64| {
+            (i128::from(phase) + i128::from(constant)).rem_euclid(i128::from(size)) as u64
+        };
+        loop {
+            let mut progress = false;
+            for (register, splits) in &self.definitions {
+                let own = Base::Register(*register);
+                if phases.contains_key(&own) {
+                    continue;
+                }
+                if let Some(phase) = splits.iter().find_map(|split| {
+                    if split.base == own {
+                        return None;
+                    }
+                    let Some(from) = phases.get(&split.base) else {
+                        return None;
+                    };
+                    Some(within(*from, split.constant))
+                }) {
+                    phases.insert(own, phase);
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        for (register, splits) in &self.definitions {
+            let own = Base::Register(*register);
+            let Some(&phase) = phases.get(&own) else {
+                return None;
+            };
+            for split in splits {
+                let (from, to) = if split.base == own {
+                    (0, 0)
+                } else {
+                    let Some(&from) = phases.get(&split.base) else {
+                        return None;
+                    };
+                    (from, phase)
+                };
+                if within(from, split.constant) != to {
+                    return None;
+                }
+            }
+        }
+
+        let mut fields: BTreeMap<u64, (u8, Option<bool>)> = BTreeMap::new();
+        for (split, width, signed) in &self.touched {
+            if !matches!(*width, 1 | 2 | 4 | 8) {
+                return None;
+            }
+            let offset = within(phases[&split.base], split.constant);
+            let field = fields.entry(offset).or_insert((*width, *signed));
+            if field.0 != *width {
+                return None;
+            }
+            match (field.1, *signed) {
+                (Some(known), Some(signed)) if known != signed && *width < 4 => return None,
+                (None, signed) => field.1 = signed,
+                _ => {}
+            }
+        }
+        if fields.len() < minimum {
+            return None;
+        }
+        let mut end = 0;
+        for (offset, (width, _)) in &fields {
+            let width = u64::from(*width);
+            if *offset < end || !offset.is_multiple_of(width) || !size.is_multiple_of(width) {
+                return None;
+            }
+            let Some(next) = offset.checked_add(width) else {
+                return None;
+            };
+            end = next;
+        }
+        if end > size {
+            return None;
+        }
+        Some(Array {
+            size,
+            fields: fields
+                .into_iter()
+                .map(|(offset, (width, signed))| {
+                    (offset, field_type(width, signed.unwrap_or(false)))
+                })
+                .collect(),
+            elements: self
+                .definitions
+                .keys()
+                .filter(|register| phases[&Base::Register(**register)] == 0)
+                .copied()
+                .collect(),
+            phases: self
+                .definitions
+                .keys()
+                .filter_map(|register| {
+                    let phase = phases[&Base::Register(*register)];
+                    (phase != 0).then_some((*register, phase))
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The array `param` points into, from its accesses in `ir`.
 fn array(
     ir: &FunctionIr,
     param: u16,
@@ -1239,186 +1423,7 @@ fn array(
     touches: &[MemoryAccess],
     minimum: usize,
 ) -> Option<Array> {
-    array_from(&holders(ir, param, direct), param, direct, touches, minimum)
-}
-
-fn array_from(
-    holders: &PointerSources<'_>,
-    param: u16,
-    direct: bool,
-    touches: &[MemoryAccess],
-    minimum: usize,
-) -> Option<Array> {
-    let Some(touched) = split_touches(holders, touches) else {
-        return None;
-    };
-    let splits = || {
-        touched
-            .iter()
-            .map(|(split, _)| split)
-            .chain(holders.definitions.values().flatten())
-    };
-    let scale = splits()
-        .flat_map(|split| split.scales.iter().copied())
-        .fold(0, gcd);
-    let sizes = 2..=MAX_STRUCTURE_SIZE;
-    if scale != 0 {
-        return sizes
-            .contains(&scale)
-            .then(|| arrange(scale, param, direct, holders, &touched, minimum))
-            .flatten();
-    }
-    // Without an index, the steps of a loop's pointer give the size, or a
-    // multiple of it when the loop handles several elements a turn: then
-    // the fields repeat within a step.
-    let step = holders
-        .definitions
-        .iter()
-        .flat_map(|(register, splits)| {
-            splits
-                .iter()
-                .filter(move |split| split.base == Base::Register(*register))
-        })
-        .map(|split| split.constant.unsigned_abs())
-        .fold(0, gcd);
-    if !sizes.contains(&step) {
-        return None;
-    }
-    let Some(whole) = arrange(step, param, direct, holders, &touched, minimum) else {
-        return None;
-    };
-    let fields: FxHashMap<u64, &CType> = whole
-        .fields
-        .iter()
-        .map(|(offset, ty)| (*offset, ty))
-        .collect();
-    let period = (2..step).filter(|size| step % size == 0).find(|size| {
-        whole
-            .fields
-            .iter()
-            .all(|(offset, ty)| fields.get(&((offset + size) % step)) == Some(&ty))
-    });
-    match period {
-        Some(size) => arrange(size, param, direct, holders, &touched, minimum),
-        None => Some(whole),
-    }
-}
-
-fn arrange(
-    size: u64,
-    param: u16,
-    direct: bool,
-    holders: &PointerSources<'_>,
-    touched: &[(AddressParts, &MemoryAccess)],
-    minimum: usize,
-) -> Option<Array> {
-    // Where in an element each pointer points; a register stepped by whole
-    // elements keeps its place.
-    let mut phases: FxHashMap<Base, u64> = FxHashMap::from_iter([(Base::Slot, 0)]);
-    if direct {
-        phases.insert(Base::Register(param), 0);
-    }
-    let within = |phase: u64, constant: i64| {
-        (i128::from(phase) + i128::from(constant)).rem_euclid(i128::from(size)) as u64
-    };
-    loop {
-        let mut progress = false;
-        for (register, splits) in &holders.definitions {
-            let own = Base::Register(*register);
-            if phases.contains_key(&own) {
-                continue;
-            }
-            if let Some(phase) = splits.iter().find_map(|split| {
-                if split.base == own {
-                    return None;
-                }
-                let Some(from) = phases.get(&split.base) else {
-                    return None;
-                };
-                Some(within(*from, split.constant))
-            }) {
-                phases.insert(own, phase);
-                progress = true;
-            }
-        }
-        if !progress {
-            break;
-        }
-    }
-    for (register, splits) in &holders.definitions {
-        let own = Base::Register(*register);
-        let Some(&phase) = phases.get(&own) else {
-            return None;
-        };
-        for split in splits {
-            let (from, to) = if split.base == own {
-                (0, 0)
-            } else {
-                let Some(&from) = phases.get(&split.base) else {
-                    return None;
-                };
-                (from, phase)
-            };
-            if within(from, split.constant) != to {
-                return None;
-            }
-        }
-    }
-
-    let mut fields: BTreeMap<u64, (u8, Option<bool>)> = BTreeMap::new();
-    for (split, touch) in touched {
-        if !matches!(touch.width, 1 | 2 | 4 | 8) {
-            return None;
-        }
-        let offset = within(phases[&split.base], split.constant);
-        let field = fields.entry(offset).or_insert((touch.width, touch.signed));
-        if field.0 != touch.width {
-            return None;
-        }
-        match (field.1, touch.signed) {
-            (Some(known), Some(signed)) if known != signed && touch.width < 4 => return None,
-            (None, signed) => field.1 = signed,
-            _ => {}
-        }
-    }
-    if fields.len() < minimum {
-        return None;
-    }
-    let mut end = 0;
-    for (offset, (width, _)) in &fields {
-        let width = u64::from(*width);
-        if *offset < end || !offset.is_multiple_of(width) || !size.is_multiple_of(width) {
-            return None;
-        }
-        let Some(next) = offset.checked_add(width) else {
-            return None;
-        };
-        end = next;
-    }
-    if end > size {
-        return None;
-    }
-    Some(Array {
-        size,
-        fields: fields
-            .into_iter()
-            .map(|(offset, (width, signed))| (offset, field_type(width, signed.unwrap_or(false))))
-            .collect(),
-        elements: holders
-            .definitions
-            .keys()
-            .filter(|register| phases[&Base::Register(**register)] == 0)
-            .copied()
-            .collect(),
-        phases: holders
-            .definitions
-            .keys()
-            .filter_map(|register| {
-                let phase = phases[&Base::Register(*register)];
-                (phase != 0).then_some((*register, phase))
-            })
-            .collect(),
-    })
+    Strides::of(&holders(ir, param, direct), param, direct, touches)?.array(minimum)
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -1431,7 +1436,7 @@ pub enum Base {
     Slot,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct AddressParts {
     base: Base,
     scales: Vec<u64>,

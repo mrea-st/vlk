@@ -5,6 +5,7 @@ mod decompile;
 mod indicators;
 mod open;
 mod signatures;
+mod spill;
 
 pub use cache::Location as CacheLocation;
 
@@ -772,16 +773,17 @@ impl Binary {
         let program = &self.program;
         let image = &program.image;
         let analyses = &mut self.analyses;
-        let analysis = match batch::shared(program, &self.data_ranges, root_analysis, |address| {
-            let Some(function) = image.functions.get(&address) else {
-                return Ok(None);
+        let analysis =
+            match batch::shared(program, &self.data_ranges, root_analysis, None, |address| {
+                let Some(function) = image.functions.get(&address) else {
+                    return Ok(None);
+                };
+                cached(analyses, program, function, deadline)
+                    .map(|analysis| analysis.as_ref().ok().cloned())
+            }) {
+                Ok(analysis) => analysis,
+                Err(error) => return Err(error),
             };
-            cached(analyses, program, function, deadline)
-                .map(|analysis| analysis.as_ref().ok().cloned())
-        }) {
-            Ok(analysis) => analysis,
-            Err(error) => return Err(error),
-        };
         if let Err(error) = passed(deadline) {
             return Err(error);
         }

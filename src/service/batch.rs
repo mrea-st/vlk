@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::Binary;
+use super::spill::Spill;
+use crate::analysis::shared_structures::{Sharing, Summary};
 use crate::analysis::{self, Analysis};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
@@ -255,18 +257,19 @@ fn placed_parameters(ir: &crate::ir::FunctionIr) -> Option<Placed> {
     })
 }
 
-/// The code of one function, with its shared analysis where the request
-/// keeps it.
-type Rendered = Result<(String, Option<Analysis>)>;
+type Rendered = Result<String>;
+
+/// The analyses a request made, as made, by address.
+type Made = Vec<(u64, Result<Analysis, LiftError>)>;
 
 /// What every function of one request renders with.
 struct Request<'a> {
     originals: &'a Mutex<Held>,
+    spill: &'a Spill,
+    sharing: &'a Sharing,
     overrides: &'a std::collections::BTreeMap<u64, crate::types::DeclaredSignature>,
     identified: &'a FxHashMap<u64, String>,
     deadline: Option<Instant>,
-    /// Whether the request keeps its analyses for later requests.
-    kept: bool,
 }
 
 /// The functions that `ir` calls directly with known arguments.
@@ -412,10 +415,13 @@ pub(super) fn share_parameters(functions: &mut [Analysis], left_out: &dyn Fn(u64
 /// The analysis of `root` after it shared structure layouts, parameter
 /// types and declarations with the functions around it. `other` gives the
 /// analysis of one of those, or None for one to leave out.
+/// Where `sharing` is given, the analyses already hold the structures it shares;
+/// otherwise the neighborhood shares its own.
 pub(super) fn shared(
     program: &Program,
     data_ranges: &[(u64, u64)],
     root: Analysis,
+    sharing: Option<&Sharing>,
     mut other: impl FnMut(u64) -> Result<Option<Analysis>>,
 ) -> Result<Analysis> {
     let image = &program.image;
@@ -430,14 +436,16 @@ pub(super) fn shared(
             Err(error) => return Err(error),
         }
     }
-    // Each root shares layouts with the same bounded neighborhood as a single request.
-    // Merged layouts never become inputs to another function's neighborhood.
     functions.sort_by_key(|analysis| analysis.ir.addr);
-    let mut irs: Vec<_> = functions
-        .iter_mut()
-        .map(|analysis| &mut analysis.ir)
-        .collect();
-    analysis::shared_structures::share(&mut irs, data_ranges);
+    if sharing.is_none() {
+        // A single request shares layouts over its bounded neighborhood. Merged
+        // layouts never become inputs to another function's neighborhood.
+        let mut irs: Vec<_> = functions
+            .iter_mut()
+            .map(|analysis| &mut analysis.ir)
+            .collect();
+        analysis::shared_structures::share(&mut irs, data_ranges);
+    }
     for address in dependencies {
         if functions.iter().any(|analysis| analysis.ir.addr == address) {
             continue;
@@ -462,14 +470,17 @@ pub(super) fn shared(
         .expect("root belongs to its neighborhood"))
 }
 
+/// The analysis of `addr` with the structures the request shares: kept while
+/// functions still to render ask for it, read back from where the request
+/// stored it, or made now for a function the request did not store.
 fn original(
     program: &Program,
-    held: &Mutex<Held>,
+    request: &Request<'_>,
     addr: u64,
-    deadline: Option<Instant>,
 ) -> Result<Arc<Result<Analysis, LiftError>>> {
     let image = &program.image;
-    if let Err(error) = passed(deadline) {
+    let held = request.originals;
+    if let Err(error) = passed(request.deadline) {
         return Err(error);
     }
     if let Some(analysis) = held
@@ -480,18 +491,29 @@ fn original(
     {
         return Ok(Arc::clone(analysis));
     }
-    let Some(function) = image.functions.get(&addr) else {
-        return Err(Error::NoFunctionAt(addr));
+    let analyzed = match request.spill.load(addr) {
+        Some(Ok(analysis)) => analysis,
+        Some(Err(error)) => return Err(error),
+        None => {
+            let Some(function) = image.functions.get(&addr) else {
+                return Err(Error::NoFunctionAt(addr));
+            };
+            let analyzed = match analysis::analyze(program, function, request.deadline) {
+                Ok(analysis) => Ok(analysis),
+                Err(Error::Lift { source, .. }) => Err(source),
+                Err(error) => return Err(error),
+            };
+            // What asks for the function from here on reads its analysis; the few
+            // questions callers still ask of its body lift it again.
+            program.lifts.forget_function(addr);
+            analyzed
+        }
     };
-    let analyzed = match analysis::analyze(program, function, deadline) {
-        Ok(analysis) => Ok(analysis),
-        Err(Error::Lift { source, .. }) => Err(source),
-        Err(error) => return Err(error),
-    };
-    // What asks for the function from here on reads its analysis; the few
-    // questions callers still ask of its body lift it again.
-    program.lifts.forget_function(addr);
-    if let Err(error) = passed(deadline) {
+    let analyzed = analyzed.map(|mut analysis| {
+        request.sharing.apply(&mut analysis.ir);
+        analysis
+    });
+    if let Err(error) = passed(request.deadline) {
         return Err(error);
     }
     let mut held = held.lock().expect("analysis cache lock");
@@ -581,13 +603,18 @@ impl Binary {
         {
             return Err(error);
         }
-        let originals: Analyses = std::mem::take(&mut self.analyses)
-            .into_iter()
-            .map(|(addr, analysis)| (addr, Arc::new(analysis)))
-            .collect();
+        let spill = match Spill::new() {
+            Ok(spill) => spill,
+            Err(error) => return Err(error),
+        };
+        let kept = addresses.len() <= KEPT_ANALYSES;
+        let (sharing, made) = match self.share_program(addresses, &spill, kept, deadline) {
+            Ok(shared) => shared,
+            Err(error) => return Err(error),
+        };
         let originals = Mutex::new(Held {
-            analyses: originals,
-            wanted: (addresses.len() > KEPT_ANALYSES).then(|| {
+            analyses: Analyses::default(),
+            wanted: (!kept).then(|| {
                 Wanted::new(
                     addresses
                         .iter()
@@ -598,12 +625,9 @@ impl Binary {
         });
         let results = {
             let request = Request {
-                kept: originals
-                    .lock()
-                    .expect("analysis cache lock")
-                    .wanted
-                    .is_none(),
                 originals: &originals,
+                spill: &spill,
+                sharing: &sharing,
                 overrides: &overrides,
                 identified: &identified,
                 deadline,
@@ -627,34 +651,97 @@ impl Binary {
                 })
             }
         };
-        let mut originals = originals
-            .into_inner()
-            .expect("analysis cache lock")
-            .analyses;
-        if addresses.len() > KEPT_ANALYSES {
-            originals.clear();
-        }
-        for (addr, analysis) in originals {
-            let analysis = match Arc::try_unwrap(analysis) {
-                Ok(analysis) => analysis,
-                Err(analysis) => analysis.as_ref().clone(),
-            };
+        // The analyses as made, before the request shared its structures, serve
+        // later requests; what the request shared is its own.
+        for (addr, analysis) in made {
             self.analyses.entry(addr).or_insert(analysis);
         }
-        let mut output = Vec::with_capacity(results.len());
-        for (&addr, result) in std::iter::zip(addresses, results) {
-            match result {
-                Ok((code, analysis)) => {
-                    if let Some(analysis) = analysis {
-                        self.shared_analyses
-                            .insert(self.program.image.code_address(addr), Ok(analysis));
-                    }
-                    output.push(Ok(code));
+        Ok(results)
+    }
+
+    /// Analyses the functions of `addresses` and those around them, keeps each
+    /// analysis in `spill`, and unifies the structures they share along the
+    /// pointer flow between all of them. Gives back as well the analyses made
+    /// now when `kept`.
+    fn share_program(
+        &self,
+        addresses: &[u64],
+        spill: &Spill,
+        kept: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(Sharing, Made)> {
+        let image = &self.program.image;
+        let made = Mutex::new(Vec::new());
+        let summarize = |addr: u64, around: bool| -> Result<(Option<Summary>, Vec<u64>)> {
+            if let Err(error) = passed(deadline) {
+                return Err(error);
+            }
+            let analyzed = match self.analyses.get(&addr) {
+                Some(analysis) => std::borrow::Cow::Borrowed(analysis),
+                None => {
+                    let Some(function) = image.functions.get(&addr) else {
+                        return Ok((None, Vec::new()));
+                    };
+                    let analyzed = match analysis::analyze(&self.program, function, deadline) {
+                        Ok(analysis) => Ok(analysis),
+                        Err(Error::Lift { source, .. }) => Err(source),
+                        Err(error) => return Err(error),
+                    };
+                    // What asks for the function from here on reads its
+                    // analysis; the few questions callers still ask of its
+                    // body lift it again.
+                    self.program.lifts.forget_function(addr);
+                    std::borrow::Cow::Owned(analyzed)
                 }
-                Err(error) => output.push(Err(error)),
+            };
+            let found = match analyzed.as_ref() {
+                Ok(analysis) => (
+                    Some(Summary::of(&analysis.ir, &self.data_ranges)),
+                    if around {
+                        neighbors(&self.program, analysis)
+                    } else {
+                        Vec::new()
+                    },
+                ),
+                Err(_) => (None, Vec::new()),
+            };
+            if let Err(error) = spill.store(addr, &analyzed) {
+                return Err(error);
+            }
+            if kept && let std::borrow::Cow::Owned(analyzed) = analyzed {
+                made.lock().expect("analyses lock").push((addr, analyzed));
+            }
+            Ok(found)
+        };
+        let requested: Vec<u64> = addresses
+            .iter()
+            .map(|&addr| image.code_address(addr))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut summaries = Vec::new();
+        let mut around = std::collections::BTreeSet::new();
+        for found in crate::parallel::map(&requested, |&addr| summarize(addr, true)) {
+            match found {
+                Ok((summary, near)) => {
+                    summaries.extend(summary);
+                    around.extend(near);
+                }
+                Err(error) => return Err(error),
             }
         }
-        Ok(output)
+        let around: Vec<u64> = around
+            .into_iter()
+            .filter(|addr| !spill.holds(*addr))
+            .collect();
+        for found in crate::parallel::map(&around, |&addr| summarize(addr, false)) {
+            match found {
+                Ok((summary, _)) => summaries.extend(summary),
+                Err(error) => return Err(error),
+            }
+        }
+        let sharing = Sharing::of(&summaries.iter().collect::<Vec<_>>());
+        Ok((sharing, made.into_inner().expect("analyses lock")))
     }
 
     /// Renders `addresses` as one program: each function once the
@@ -701,12 +788,12 @@ impl Binary {
             }
             self.drop_lifts(&finished);
             let shared = if image.functions.contains_key(&addr) {
-                self.shared_one(addr, request.originals, request.deadline)
+                self.shared_one(addr, request)
             } else {
                 Err(Error::NoFunctionAt(addr))
             };
             let (placed, item, callees) = match shared {
-                Ok((analysis, fresh)) => {
+                Ok(analysis) => {
                     let placed = defined
                         .contains(&addr)
                         .then(|| placed_parameters(&analysis.ir))
@@ -716,7 +803,7 @@ impl Binary {
                         .collect::<std::collections::BTreeSet<_>>()
                         .into_iter()
                         .collect();
-                    (placed, Some((analysis, fresh)), callees)
+                    (placed, Some(analysis), callees)
                 }
                 Err(error @ (Error::Lift { .. } | Error::NoFunctionAt(_))) => {
                     finish(position, Err(error));
@@ -731,10 +818,10 @@ impl Binary {
                 addr,
                 placed,
                 position,
-                item.map(|(analysis, fresh)| (analysis, fresh, callees.clone())),
+                item.map(|analysis| (analysis, callees.clone())),
                 &callees,
             );
-            for (position, (analysis, fresh, callees)) in ready {
+            for (position, (analysis, callees)) in ready {
                 let parameters: FxHashMap<u64, Placed> = {
                     let pending = pending.lock().expect("pending lock");
                     callees
@@ -747,8 +834,7 @@ impl Binary {
                         .collect()
                 };
                 let addr = code[position];
-                let rendered =
-                    self.render_shared(addr, analysis, fresh, Some(&parameters), request);
+                let rendered = self.render_shared(addr, &analysis, Some(&parameters), request);
                 finish(position, rendered);
             }
         });
@@ -771,23 +857,9 @@ impl Binary {
     }
 
     /// The analysis of `addr` after it shared what it shares with the
-    /// functions around it, and whether it was made now rather than kept.
-    fn shared_one(
-        &self,
-        addr: u64,
-        originals: &Mutex<Held>,
-        deadline: Option<Instant>,
-    ) -> Result<(std::borrow::Cow<'_, Analysis>, bool)> {
-        if let Some(analysis) = self.shared_analyses.get(&addr) {
-            return match analysis {
-                Ok(analysis) => Ok((std::borrow::Cow::Borrowed(analysis), false)),
-                Err(source) => Err(Error::Lift {
-                    addr,
-                    source: source.clone(),
-                }),
-            };
-        }
-        let root = match original(&self.program, originals, addr, deadline) {
+    /// functions around it.
+    fn shared_one(&self, addr: u64, request: &Request<'_>) -> Result<Analysis> {
+        let root = match original(&self.program, request, addr) {
             Ok(root) => root,
             Err(error) => return Err(error),
         };
@@ -800,30 +872,31 @@ impl Binary {
                 });
             }
         };
-        match shared(&self.program, &self.data_ranges, root.clone(), |address| {
-            original(&self.program, originals, address, deadline)
-                .map(|analysis| analysis.as_ref().as_ref().ok().cloned())
-        }) {
-            Ok(analysis) => Ok((std::borrow::Cow::Owned(analysis), true)),
-            Err(error) => Err(error),
-        }
+        shared(
+            &self.program,
+            &self.data_ranges,
+            root.clone(),
+            Some(request.sharing),
+            |address| {
+                original(&self.program, request, address)
+                    .map(|analysis| analysis.as_ref().as_ref().ok().cloned())
+            },
+        )
     }
 
     fn render_one(&self, addr: u64, request: &Request<'_>) -> Rendered {
-        match self.shared_one(addr, request.originals, request.deadline) {
-            Ok((analysis, fresh)) => self.render_shared(addr, analysis, fresh, None, request),
+        match self.shared_one(addr, request) {
+            Ok(analysis) => self.render_shared(addr, &analysis, None, request),
             Err(error) => Err(error),
         }
     }
 
     /// Renders the shared analysis of `addr`, with its calls to the
-    /// definitions of `parameters` passing what those declare, and gives
-    /// the analysis back where the request keeps it.
+    /// definitions of `parameters` passing what those declare.
     fn render_shared(
         &self,
         addr: u64,
-        analysis: std::borrow::Cow<'_, Analysis>,
-        fresh: bool,
+        analysis: &Analysis,
         parameters: Option<&FxHashMap<u64, Placed>>,
         request: &Request<'_>,
     ) -> Rendered {
@@ -841,21 +914,18 @@ impl Binary {
             Vec::new()
         };
         let typed = parameters.map(|parameters| {
-            let mut typed = analysis.as_ref().clone();
+            let mut typed = analysis.clone();
             apply_parameters(&mut typed, parameters);
             typed
         });
         match self.render_analysis(
-            typed.as_ref().unwrap_or(&analysis),
+            typed.as_ref().unwrap_or(analysis),
             request.overrides,
             request.identified.get(&addr).map(String::as_str),
             &decoded_strings,
             request.deadline,
         ) {
-            Ok(rendered) => Ok((
-                rendered.code,
-                (request.kept && fresh).then(|| analysis.into_owned()),
-            )),
+            Ok(rendered) => Ok(rendered.code),
             Err(error) => Err(error),
         }
     }

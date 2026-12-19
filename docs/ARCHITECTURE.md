@@ -247,7 +247,10 @@ and keeps it for later requests on the same binary: summaries by address in
   analyzed function calls, outside cycles of calls, where it gathers over the passes.
 - The analyses of at most eight neighbors it shares structure layouts and parameter types with:
   callees it passes pointers to and, when it takes pointer parameters, its callers
-  ([batch.rs](../src/service/batch.rs)). What they share goes no further.
+  ([batch.rs](../src/service/batch.rs)). For a request of one function, the structure layouts
+  they share go no further; a request of several functions unifies the layouts once over all of
+  them and their neighbors, keeping each analysis in a file of its own until its function
+  renders ([spill.rs](../src/service/spill.rs)).
 - For a call through a slot of a C++ virtual table, the summaries of the functions that slot
   holds, in address order, until a fifth one that returns is found: a call with more than four
   candidates names none ([indirect.rs](../crates/analysis/src/analysis/indirect.rs)).

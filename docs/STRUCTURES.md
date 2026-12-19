@@ -49,9 +49,11 @@ alignments and strides of both agree; a conflict keeps two classes apart without
 the rest. A field one function reads signed is signed for all of them. A parameter read
 only at offset 0 that receives a pointer to a larger structure may point at its first
 member rather than the structure, so it is not joined with it. Unknown indirect calls
-connect nothing. Connections reach the functions that directly call or are called by the
-one printed, so the same source structure can print as different partial declarations in
-functions that share no caller or callee. Pointers are followed in full 64-bit registers
+connect nothing. A request for several functions shares structures program-wide, over the
+connections between all of them and the functions they call or are called by, while a
+request for one function shares them over that function's callers and callees only, so
+there the same source structure can print as different partial declarations in functions
+that share no caller or callee. Pointers are followed in full 64-bit registers
 and in frame slots whose address never leaves the function and which only full 8-byte
 stores write, as unoptimized code keeps its variables. A slot that holds a loaded pointer,
 such as one read from another structure's field, gets a structure of its own unless the
