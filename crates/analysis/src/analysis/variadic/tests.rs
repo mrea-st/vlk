@@ -316,6 +316,23 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
     assert_eq!(ir.blocks[0].stmts.len(), 3);
 }
 
+/// A variadic function that never reads its named parameter still names
+/// it: what its declaration names is not among the further arguments.
+#[test]
+fn a_declared_powerpc_parameter_is_named_unread() {
+    let mut ir = powerpc_entry(-0x70, |stmts| {
+        let Some(Stmt::Ret { value, .. }) = stmts.last_mut() else {
+            unreachable!()
+        };
+        *value = Expr::Const(0);
+    });
+    assert!(super::register_saves(&ir).is_none());
+    ir.variadic = true;
+    ir.params.truncate(1);
+    let saves = super::register_saves(&ir).unwrap();
+    assert_eq!(saves.unnamed, (1..8).collect::<Vec<u16>>());
+}
+
 #[test]
 fn a_powerpc_save_area_needs_every_save_and_its_address_taken() {
     let reject = |ir: FunctionIr| {

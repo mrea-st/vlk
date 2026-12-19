@@ -272,7 +272,16 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             .unwrap_or(registers.len());
         &registers[first..]
     };
+    // The parameters of a function known to be variadic are named, read or
+    // not.
     let unnamed = unread(arguments);
+    let named = unnamed
+        .iter()
+        .take_while(|register| {
+            ir.variadic && ir.params.iter().any(|param| param.index == **register)
+        })
+        .count();
+    let unnamed = &unnamed[named..];
     if unnamed.is_empty() || unnamed.len() == arguments.len() {
         return None;
     }
