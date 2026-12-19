@@ -2,9 +2,14 @@ use super::*;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
+/// A bound on the solver's work for each query, rather than on its time, which depends
+/// on the load of the machine: the largest query here takes about a fifth of it.
+const RLIMIT: u64 = 100_000_000;
+
 fn z3(script: &str) -> String {
+    let script = format!("(set-option :rlimit {RLIMIT})\n{script}");
     let mut child = Command::new("z3")
-        .args(["-in", "-smt2", "-T:60"])
+        .args(["-in", "-smt2"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

@@ -2213,8 +2213,8 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
         assert_eq!(reason, "time limit of 0 s");
     }
     // A store that differs only after half a million turns of a loop: the
-    // equations refute it at once, and the Horn clauses take longer than the
-    // limit leaves them. What the equations found before the limit stands.
+    // equations refute it at once, and the Horn clauses need more work than
+    // their limit leaves them. What the equations found before the limit stands.
     let deep = |stored: Expr| {
         vec![
             block(0, vec![assign(1, Expr::Const(0))]),
@@ -2245,7 +2245,11 @@ fn a_time_limit_leaves_what_it_cuts_short_undecided_and_never_refuted() {
             Expr::Const(0),
         )),
     );
-    assert!(not_proved(&limited(&refuted, Some(2))));
+    // The Horn clauses get a bound on their work far below what they need, which no
+    // load of the machine changes.
+    assert!(not_proved(
+        &check_measured(&refuted, 50_000_000, 1_000_000, None, None).0
+    ));
     let mut unmodeled = renamed(1);
     unmodeled.unmodeled = Some("the pass changed where exceptions unwind to");
     assert!(matches!(
@@ -4436,25 +4440,32 @@ fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
         );
         let (clause, _) = script.clause("true", &format!("(= {term} {term})"));
         assert!(!clause.contains("(bvsub "), "{addr:?}: {clause}");
-        // The body the clauses take is the load's value in every model.
+        // The body the clauses take is the load's value in every model, shown a byte at a
+        // time, which takes the solver a small part of the work the whole value does.
         let horn = script.body(index, true).to_owned();
-        let (query, _) = script.query(&format!("(distinct {term} {horn})"));
-        let mut z3 = std::process::Command::new("z3")
-            .args(["-in", "-smt2"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("z3");
-        let mut stdin = z3.stdin.take().expect("stdin");
-        std::io::Write::write_all(&mut stdin, format!("{query}(check-sat)\n").as_bytes())
+        for byte in 0..8 {
+            let part = |value: &str| format!("((_ extract {} {}) {value})", 8 * byte + 7, 8 * byte);
+            let (query, _) = script.query(&format!("(distinct {} {})", part(&term), part(&horn)));
+            let mut z3 = std::process::Command::new("z3")
+                .args(["-in", "-smt2"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("z3");
+            let mut stdin = z3.stdin.take().expect("stdin");
+            std::io::Write::write_all(
+                &mut stdin,
+                format!("(set-option :rlimit 50000000)\n{query}(check-sat)\n").as_bytes(),
+            )
             .expect("write the query");
-        drop(stdin);
-        let printed = z3.wait_with_output().expect("z3 output").stdout;
-        assert_eq!(
-            String::from_utf8_lossy(&printed).trim(),
-            "unsat",
-            "{addr:?}: {query}"
-        );
+            drop(stdin);
+            let printed = z3.wait_with_output().expect("z3 output").stdout;
+            assert_eq!(
+                String::from_utf8_lossy(&printed).trim(),
+                "unsat",
+                "{addr:?}, byte {byte}: {query}"
+            );
+        }
     }
 }
 
