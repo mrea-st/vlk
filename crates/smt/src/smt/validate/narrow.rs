@@ -1,4 +1,4 @@
-//! Terms read only through their low bits, written in one form.
+//! Terms the two sides may compute in different shapes, written in one form.
 //!
 //! The low `k` bits of a sum, difference, product, conjunction, disjunction or exclusive
 //! or depend only on the low `k` bits of its operands, as do those of a left shift on the
@@ -7,7 +7,9 @@
 //! operand of a product by a multiple of `2^s`, which reads its low `64 - s` bits. Two
 //! sides that compute the same low bits, one with such a mask and one without, give the
 //! solver one term rather than two it must show equal. A product of two variables keeps
-//! its operands, which the word-level strategy reads it as a function of.
+//! its operands, which the word-level strategy reads it as a function of; one with a
+//! conditional operand that has a constant value is written as the conditional of the
+//! two products.
 
 use super::{BITS, Script};
 use crate::smt::Value;
@@ -164,6 +166,29 @@ impl Script {
         let Term::List(items) = &mut term else {
             unreachable!("built as a list")
         };
+        // A product with a conditional operand that has a constant value is the
+        // conditional of the two products, so that the solver multiplies by the constant
+        // alone, and the other product is the one a side computes without the condition.
+        if let [op, _, _] = items.as_slice()
+            && atom(op) == Some("bvmul")
+        {
+            for at in [1, 2] {
+                let Some([test, then, otherwise]) = self.conditional(&items[at]) else {
+                    continue;
+                };
+                if constant(&then).is_none() && constant(&otherwise).is_none() {
+                    continue;
+                }
+                let product = |value: Term| {
+                    let mut product = items.clone();
+                    product[at] = value;
+                    Term::List(product)
+                };
+                let then = self.normal(&product(then));
+                let otherwise = self.normal(&product(otherwise));
+                return Term::List(vec![Term::Atom("ite".to_owned()), test, then, otherwise]);
+            }
+        }
         // A product by a multiple of 2^s reads its other operand in the low 64 - s bits.
         if let [op, first, second] = items.as_mut_slice()
             && atom(op) == Some("bvmul")
@@ -177,6 +202,32 @@ impl Script {
             }
         }
         term
+    }
+
+    /// The test and values of `term` if it is a conditional, written out or defined.
+    fn conditional(&self, term: &Term) -> Option<[Term; 3]> {
+        let parsed;
+        let term = match atom(term) {
+            Some(name) => {
+                let &index = self.named.get(name)?;
+                let (_, sort, body) = &self.definitions[index];
+                if *sort != BITS || !body.starts_with("(ite ") {
+                    return None;
+                }
+                parsed = parse(body);
+                &parsed
+            }
+            None => term,
+        };
+        let Term::List(items) = term else {
+            return None;
+        };
+        match items.as_slice() {
+            [ite, test, then, otherwise] if atom(ite) == Some("ite") => {
+                Some([test.clone(), then.clone(), otherwise.clone()])
+            }
+            _ => None,
+        }
     }
 
     /// `term` written by what its low `bits` bits depend on, equal to it in those bits.

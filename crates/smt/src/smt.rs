@@ -58,6 +58,13 @@ fn binary(op: &str, a: &str, b: &str) -> String {
     format!("({op} {a} {b})")
 }
 
+/// The remainder of `a` by `b`, written as `a` less `b` times the quotient `division`
+/// gives, which is the remainder for every `a` and `b`, zero included: so that a remainder
+/// and the subtraction a program computes one by are one term to the solver.
+pub(crate) fn remainder(division: &str, a: &str, b: &str) -> String {
+    format!("(bvsub {a} (bvmul ({division} {a} {b}) {b}))")
+}
+
 fn field(value: &str, offset: u32, bits: u32) -> String {
     format!(
         "((_ zero_extend {}) ((_ extract {} {offset}) {value}))",
@@ -554,32 +561,22 @@ pub(crate) fn memory_value_read(
                 BinOp::Sar => low(&binary("bvashr", &signed(&a, bits), &low(&b, 6)), bits),
                 BinOp::DivU | BinOp::ModU => {
                     defined.push(format!("(not (= {b} {}))", constant(0)));
-                    binary(
-                        if *op == BinOp::DivU {
-                            "bvudiv"
-                        } else {
-                            "bvurem"
-                        },
-                        &a,
-                        &b,
-                    )
+                    if *op == BinOp::DivU {
+                        binary("bvudiv", &a, &b)
+                    } else {
+                        remainder("bvudiv", &a, &b)
+                    }
                 }
                 BinOp::DivS | BinOp::ModS => {
                     let a = signed(&a, bits);
                     let b = signed(&b, bits);
                     defined.push(format!("(not (= {b} {}))", constant(0)));
-                    low(
-                        &binary(
-                            if *op == BinOp::DivS {
-                                "bvsdiv"
-                            } else {
-                                "bvsrem"
-                            },
-                            &a,
-                            &b,
-                        ),
-                        bits,
-                    )
+                    let value = if *op == BinOp::DivS {
+                        binary("bvsdiv", &a, &b)
+                    } else {
+                        remainder("bvsdiv", &a, &b)
+                    };
+                    low(&value, bits)
                 }
             }
         }

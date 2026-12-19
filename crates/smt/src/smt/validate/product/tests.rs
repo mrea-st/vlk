@@ -7117,3 +7117,79 @@ fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
         Verdict::Proved
     );
 }
+
+#[test]
+fn a_remainder_and_the_subtraction_that_computes_it_are_one_value() {
+    if !crate::smt::z3_available("remainders") {
+        return;
+    }
+    // As a 64-bit target divides with a quotient of zero for a divisor of zero and takes
+    // the remainder by a multiply and subtract, which a pass rewrites to the remainder.
+    let quotient = |op| {
+        select(
+            Cond::Eq,
+            r(1),
+            Expr::Const(0),
+            Expr::Const(0),
+            raw_bin(op, r(0), r(1)),
+        )
+    };
+    for (division, modulo) in [(BinOp::DivS, BinOp::ModS), (BinOp::DivU, BinOp::ModU)] {
+        let application = application(
+            vec![block(
+                0,
+                vec![ret(raw_bin(
+                    BinOp::Sub,
+                    r(0),
+                    raw_bin(BinOp::Mul, quotient(division), r(1)),
+                ))],
+            )],
+            vec![block(
+                0,
+                vec![ret(select(
+                    Cond::Eq,
+                    r(1),
+                    Expr::Const(0),
+                    r(0),
+                    raw_bin(modulo, r(0), r(1)),
+                ))],
+            )],
+        );
+        assert_eq!(
+            check(&application, 50_000_000, 1_000_000_000),
+            Verdict::Proved,
+            "{modulo:?}"
+        );
+    }
+}
+
+#[test]
+fn a_remainder_is_the_dividend_less_the_divisor_times_the_quotient() {
+    if !crate::smt::z3_available("remainders") {
+        return;
+    }
+    // At every width up to a byte, for every operand, a divisor of zero included.
+    for bits in 1..=8 {
+        let query = format!(
+            "(declare-const a (_ BitVec {bits}))\n(declare-const b (_ BitVec {bits}))\n\
+             (assert (or (distinct (bvurem a b) {}) (distinct (bvsrem a b) {})))\n\
+             (check-sat)\n",
+            crate::smt::remainder("bvudiv", "a", "b"),
+            crate::smt::remainder("bvsdiv", "a", "b"),
+        );
+        let mut z3 = std::process::Command::new("z3")
+            .args(["-in", "-smt2"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("z3");
+        std::io::Write::write_all(&mut z3.stdin.take().expect("stdin"), query.as_bytes())
+            .expect("write the query");
+        let printed = z3.wait_with_output().expect("z3 output").stdout;
+        assert_eq!(
+            String::from_utf8_lossy(&printed).trim(),
+            "unsat",
+            "{bits} bits"
+        );
+    }
+}

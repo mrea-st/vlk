@@ -89,8 +89,29 @@ fn each_rule_keeps_the_low_bits_at_every_width() {
             }
         }
     }
-    let count = queries.len();
-    assert_eq!(answers(&queries), vec!["unsat"; count]);
+    // Under any test c; at a byte, as the rule holds at every width alike, and the
+    // solver shows little about products of two 64-bit variables.
+    let declarations = "(declare-const a (_ BitVec 8))\n(declare-const b (_ BitVec 8))\n\
+                        (declare-const c Bool)\n";
+    for value in ["#x00", "#x05", "#xff"] {
+        for (product, distributed) in [
+            (
+                format!("(bvmul (ite c {value} a) b)"),
+                format!("(ite c (bvmul {value} b) (bvmul a b))"),
+            ),
+            (
+                format!("(bvmul b (ite c a {value}))"),
+                format!("(ite c (bvmul b a) (bvmul b {value}))"),
+            ),
+        ] {
+            queries.push(format!(
+                "{declarations}(assert (not (= {product} {distributed})))\n"
+            ));
+        }
+    }
+    for (answer, query) in answers(&queries).iter().zip(&queries) {
+        assert_eq!(answer, "unsat", "{query}");
+    }
 }
 
 /// A generator of numbers from a fixed seed, so that a failure repeats.
