@@ -1023,12 +1023,37 @@ impl Product {
     }
 }
 
+fn has_load(expr: &Expr) -> bool {
+    matches!(expr, Expr::Load { .. }) || vlk_ir::ir::visit::children(expr).into_iter().any(has_load)
+}
+
 impl Product {
     /// The symbols each side reads registers as that `invariant` makes equal across the
     /// two sides, with the undefined-bit masks: registers equal through a chain of its
     /// equations are one symbol, named after the least original register among them.
     fn shared(&self, invariant: &BTreeSet<usize>) -> Shared {
         let mut class: BTreeMap<(usize, u16), usize> = BTreeMap::new();
+        let mut classes = 0;
+        let mut join = |class: &mut BTreeMap<(usize, u16), usize>, a: u16, b: u16| {
+            let (a, b) = ((0, a), (1, b));
+            let joined = match (class.get(&a).copied(), class.get(&b).copied()) {
+                (Some(first), Some(second)) => {
+                    for value in class.values_mut() {
+                        if *value == second {
+                            *value = first;
+                        }
+                    }
+                    first
+                }
+                (Some(found), None) | (None, Some(found)) => found,
+                (None, None) => {
+                    classes += 1;
+                    classes
+                }
+            };
+            class.insert(a, joined);
+            class.insert(b, joined);
+        };
         let equal = invariant
             .iter()
             .filter_map(|&candidate| match &self.candidates[candidate] {
@@ -1050,22 +1075,44 @@ impl Product {
                     .filter(|&&register| poison::is(register))
                     .map(|&register| (register, register)),
             );
-        for (number, (a, b)) in equal.enumerate() {
-            let (a, b) = ((0, a), (1, b));
-            let joined = match (class.get(&a).copied(), class.get(&b).copied()) {
-                (Some(first), Some(second)) => {
-                    for value in class.values_mut() {
-                        if *value == second {
-                            *value = first;
-                        }
-                    }
-                    first
-                }
-                (Some(found), None) | (None, Some(found)) => found,
-                (None, None) => number,
+        for (a, b) in equal {
+            join(&mut class, a, b);
+        }
+        // A register of each side equal to one expression of the other side's registers,
+        // as a frame pointer is to the stack pointer plus its offset, when the two sides
+        // read each register of the expression as one symbol: the two registers are equal.
+        let mut through: [BTreeMap<String, (&Expr, Vec<u16>)>; 2] = Default::default();
+        for &candidate in invariant {
+            let (side, register, value) = match &self.candidates[candidate] {
+                (Expr::Reg { .. }, Expr::Reg { .. }) => continue,
+                (Expr::Reg { index, width: 64 }, value) => (0, *index, value),
+                (value, Expr::Reg { index, width: 64 }) => (1, *index, value),
+                _ => continue,
             };
-            class.insert(a, joined);
-            class.insert(b, joined);
+            through[side]
+                .entry(format!("{value:?}"))
+                .or_insert_with(|| (value, Vec::new()))
+                .1
+                .push(register);
+        }
+        for (key, (value, firsts)) in &through[0] {
+            let Some((_, seconds)) = through[1].get(key) else {
+                continue;
+            };
+            let mut read = BTreeSet::new();
+            super::registers_read(value, &mut read);
+            let alike = !has_load(value)
+                && read.iter().all(|&register| {
+                    class.contains_key(&(0, register))
+                        && class.get(&(0, register)) == class.get(&(1, register))
+                });
+            if alike {
+                for &a in firsts {
+                    for &b in seconds {
+                        join(&mut class, a, b);
+                    }
+                }
+            }
         }
         let mut names: BTreeMap<usize, u16> = BTreeMap::new();
         for (&(side, register), &joined) in &class {

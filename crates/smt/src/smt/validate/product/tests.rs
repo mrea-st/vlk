@@ -2893,6 +2893,56 @@ fn a_frame_slot_lies_outside_the_loaded_sections() {
 }
 
 #[test]
+fn registers_each_side_holds_as_one_frame_address_are_one_symbol() {
+    // The original keeps a frame address in r5 and the rewritten one in r9, which
+    // the loop reads.
+    let function = |register: u16| {
+        vec![
+            block(
+                0,
+                vec![assign(4, plus(4, -32)), assign(register, plus(4, 8)), br(1)],
+            ),
+            block(
+                1,
+                vec![
+                    store(r(register), r(1)),
+                    assign(1, plus(1, -1)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: r(1),
+                        rhs: Expr::Const(0),
+                        target: 1,
+                    },
+                ],
+            ),
+            block(2, vec![assign(4, plus(4, 32)), ret(r(0))]),
+        ]
+    };
+    let product = Product::new(&followed(function(5), function(9))).expect("a product");
+    let find = |wanted: &dyn Fn(&Candidate) -> bool| {
+        product
+            .candidates
+            .iter()
+            .position(wanted)
+            .expect("a candidate")
+    };
+    let register = |index: u16| move |expr: &Expr| *expr == r(index);
+    let stack = find(&|(a, b)| register(4)(a) && register(4)(b));
+    let first = find(&|(a, b)| register(5)(a) && !matches!(b, Expr::Reg { .. }));
+    let address = product.candidates[first].1.clone();
+    let second = find(&|(a, b)| *a == address && register(9)(b));
+    // With the two equations alone, and the stack pointer one symbol, r5 and r9
+    // are read as one symbol, as an equation between them would make them.
+    let shared = product.shared(&BTreeSet::from([stack, first, second]));
+    assert!(shared[0].contains_key(&5));
+    assert_eq!(shared[0].get(&5), shared[1].get(&9));
+    // Without the stack pointer as one symbol the addresses may differ.
+    let shared = product.shared(&BTreeSet::from([first, second]));
+    assert!(!shared[0].contains_key(&5));
+}
+
+#[test]
 fn a_store_through_an_address_outside_the_frame_leaves_the_frame_slots() {
     // *p = v + 3; return *p; with p spilled to a frame slot and reloaded.
     let open = || assign(4, plus(4, -32));
