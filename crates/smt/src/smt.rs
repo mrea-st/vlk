@@ -58,17 +58,6 @@ fn binary(op: &str, a: &str, b: &str) -> String {
     format!("({op} {a} {b})")
 }
 
-/// Saturating lanes wider than 32 bits are refused rather than approximated.
-pub(crate) fn lane_modeled(lane: LaneOp, bits: u8) -> bool {
-    bits <= 32
-        || !matches!(
-            lane,
-            LaneOp::AddSaturatingUnsigned
-                | LaneOp::AddSaturatingSigned
-                | LaneOp::SubSaturatingSigned
-        )
-}
-
 fn field(value: &str, offset: u32, bits: u32) -> String {
     format!(
         "((_ zero_extend {}) ((_ extract {} {offset}) {value}))",
@@ -195,10 +184,6 @@ fn operation(op: Operation, args: &[Value]) -> String {
             total
         }
         Operation::Lanes(lane, bits) => {
-            assert!(
-                lane_modeled(lane, bits),
-                "wide saturating lanes are not modeled"
-            );
             let bits = u32::from(bits);
             let mut result = constant(0);
             for offset in (0u32..64).step_by(bits as usize) {
@@ -218,6 +203,13 @@ fn operation(op: Operation, args: &[Value]) -> String {
                 let value = match lane {
                     LaneOp::Add => binary("bvadd", &a, &b),
                     LaneOp::Sub => binary("bvsub", &a, &b),
+                    // Multiplied at the lane's width, whose product's low
+                    // bits are all the lane keeps.
+                    LaneOp::Mul if bits < 64 => format!(
+                        "((_ zero_extend {}) (bvmul ((_ extract {top} 0) {a}) ((_ extract {top} 0) {b})))",
+                        64 - bits,
+                        top = bits - 1
+                    ),
                     LaneOp::Mul => binary("bvmul", &a, &b),
                     LaneOp::Equal => truth(binary("=", &a, &b)),
                     LaneOp::GreaterSigned => {
@@ -268,25 +260,43 @@ fn operation(op: Operation, args: &[Value]) -> String {
                         let negative = binary("bvslt", &count, &constant(0));
                         format!("(ite {negative} (bvlshr {a} (bvneg {count})) (bvshl {a} {count}))")
                     }
-                    LaneOp::AddSaturatingUnsigned => {
-                        let sum = binary("bvadd", &a, &b);
-                        let maximum = constant(vlk_ir::ir::semantics::mask(bits));
-                        format!("(ite (bvugt {sum} {maximum}) {maximum} {sum})")
-                    }
-                    LaneOp::SubSaturatingUnsigned => {
-                        format!("(ite (bvult {a} {b}) {} (bvsub {a} {b}))", constant(0))
-                    }
-                    LaneOp::AddSaturatingSigned | LaneOp::SubSaturatingSigned => {
-                        let operator = if lane == LaneOp::AddSaturatingSigned {
+                    // The exact sum or difference, two bits wider than a
+                    // 64-bit lane so that an unsigned sum stays positive,
+                    // held at the lane's limits.
+                    LaneOp::AddSaturatingUnsigned
+                    | LaneOp::AddSaturatingSigned
+                    | LaneOp::SubSaturatingUnsigned
+                    | LaneOp::SubSaturatingSigned => {
+                        let is_signed = matches!(
+                            lane,
+                            LaneOp::AddSaturatingSigned | LaneOp::SubSaturatingSigned
+                        );
+                        let operator = if matches!(
+                            lane,
+                            LaneOp::AddSaturatingSigned | LaneOp::AddSaturatingUnsigned
+                        ) {
                             "bvadd"
                         } else {
                             "bvsub"
                         };
-                        let result = binary(operator, &signed(&a, bits), &signed(&b, bits));
-                        let minimum = constant((1u64 << (bits - 1)).wrapping_neg());
-                        let maximum = constant((1u64 << (bits - 1)) - 1);
+                        let wide = |value: &str| {
+                            if is_signed {
+                                format!("((_ sign_extend 2) {})", signed(value, bits))
+                            } else {
+                                format!("((_ zero_extend 2) {value})")
+                            }
+                        };
+                        let result = binary(operator, &wide(&a), &wide(&b));
+                        let (minimum, maximum) = if is_signed {
+                            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                        } else {
+                            (0, (1i128 << bits) - 1)
+                        };
+                        let limit =
+                            |value: i128| format!("(_ bv{} 66)", value as u128 & ((1 << 66) - 1));
+                        let (minimum, maximum) = (limit(minimum), limit(maximum));
                         format!(
-                            "(ite (bvslt {result} {minimum}) {minimum} (ite (bvsgt {result} {maximum}) {maximum} {result}))"
+                            "((_ extract 63 0) (ite (bvslt {result} {minimum}) {minimum} (ite (bvsgt {result} {maximum}) {maximum} {result})))"
                         )
                     }
                     LaneOp::Average => format!(
@@ -803,8 +813,10 @@ impl Proofs {
             "an SMT test must exercise at least one obligation"
         );
 
-        // Bound solver work rather than elapsed time, which depends on system load.
-        let mut script = String::from("(set-option :rlimit 10000000)\n");
+        // Bound solver work rather than elapsed time, which depends on system
+        // load. Exact sums and products of 64-bit lanes need a few tens of
+        // millions.
+        let mut script = String::from("(set-option :rlimit 50000000)\n");
         for index in 0..64 {
             script.push_str(&format!("(declare-const r{index} (_ BitVec 64))\n"));
         }

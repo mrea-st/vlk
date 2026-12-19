@@ -272,10 +272,6 @@ fn integer_lanes_of_the_same_length_follow_the_manual() {
         for opc in 0..10 {
             for o1 in 0..2 {
                 for size in 0..4 {
-                    // Saturation of 64-bit lanes has no solver model.
-                    if size == 3 && !matches!((opc, o1), (1, 1) | (4, 0) | (8, 0)) {
-                        continue;
-                    }
                     for q in 0..2 {
                         let word = same(u, size, opc, o1, q);
                         if decode(word, false).is_none() {
@@ -389,12 +385,8 @@ fn doubling_multiplies_follow_the_manual() {
                 prove(&mut proofs, word, &registers(0, &lanes, bits));
             }
         }
-        // VQDMULL, VQDMLAL and VQDMLSL into q0; the solver has no model of
-        // the 64-bit saturating sums.
+        // VQDMULL, VQDMLAL and VQDMLSL into q0.
         for opc in [9u32, 11, 13] {
-            if opc != 13 && bits == 32 {
-                continue;
-            }
             let lanes: Vec<String> = (0..64 / bits)
                 .map(|index| {
                     let product = extended(
@@ -821,7 +813,7 @@ fn saturating_lanes_set_the_cumulative_flag() {
         return;
     }
     let mut proofs = Proofs::default();
-    for size in 0..3u32 {
+    for size in 0..4u32 {
         let bits = 8 << size;
         let width = 2 * bits + 2;
         for u in 0..2 {
@@ -848,6 +840,10 @@ fn saturating_lanes_set_the_cumulative_flag() {
                     .collect();
                 prove_cumulative(&mut proofs, word, &lanes);
             }
+        }
+        // The rest have no 64-bit lanes.
+        if size == 3 {
+            continue;
         }
         // VQABS and VQNEG.
         for opcode in [14, 15] {
@@ -906,19 +902,39 @@ fn saturating_lanes_set_the_cumulative_flag() {
             .collect();
         prove_cumulative(&mut proofs, same(u32::from(round), 1, 11, 0, 0), &lanes);
     }
-    // VQDMULL; the solver does not settle the accumulating forms, which the
-    // hardware tests cover.
-    let lanes: Vec<String> = (0..4)
-        .map(|index| {
-            let exact = doubled(&lane(2, index, bits), &lane(4, index, bits));
-            saturates(&exact, true, 2 * bits, width)
-        })
-        .collect();
-    prove_cumulative(
-        &mut proofs,
-        0xf280_0004 | 1 << 20 | 2 << 16 | 13 << 8,
-        &lanes,
-    );
+    // VQDMULL, and VQDMLAL and VQDMLSL, whose sum or difference with the
+    // accumulator saturates too.
+    for bits in [16u32, 32] {
+        let size = bits.trailing_zeros() - 3;
+        let width = 2 * bits + 2;
+        let extended = |lane: &str, bits: u32| format!("((_ sign_extend {}) {lane})", width - bits);
+        for opc in [9u32, 11, 13] {
+            let lanes: Vec<String> = (0..64 / bits)
+                .map(|index| {
+                    let exact = format!(
+                        "(bvmul {} (bvmul {} {}))",
+                        constant(2, width),
+                        extended(&lane(2, index, bits), bits),
+                        extended(&lane(4, index, bits), bits)
+                    );
+                    let product = saturates(&exact, true, 2 * bits, width);
+                    let saturated = extended(&saturate_to(&exact, true, 2 * bits, width), 2 * bits);
+                    let accumulated = extended(&lane(0, index, 2 * bits), 2 * bits);
+                    let sum = match opc {
+                        9 => format!("(bvadd {accumulated} {saturated})"),
+                        11 => format!("(bvsub {accumulated} {saturated})"),
+                        _ => return product,
+                    };
+                    format!("(or {product} {})", saturates(&sum, true, 2 * bits, width))
+                })
+                .collect();
+            prove_cumulative(
+                &mut proofs,
+                0xf280_0004 | size << 20 | 2 << 16 | opc << 8,
+                &lanes,
+            );
+        }
+    }
     proofs.check();
 }
 

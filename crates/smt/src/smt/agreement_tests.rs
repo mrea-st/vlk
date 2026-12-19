@@ -194,13 +194,7 @@ fn operation(random: &mut Random) -> Operation {
             }
         }
         24 => Operation::LaneMask(random.pick(&[8, 16, 32, 64])),
-        25 => {
-            let wide: Vec<_> = LANES
-                .into_iter()
-                .filter(|lane| super::lane_modeled(*lane, 64))
-                .collect();
-            Operation::Lanes(random.pick(&wide), 64)
-        }
+        25 => Operation::Lanes(random.pick(&LANES), 64),
         _ => Operation::Lanes(random.pick(&LANES), lane),
     }
 }
@@ -582,12 +576,7 @@ fn constant_operations_agree_with_the_interpreter() {
             operations.push(Operation::Lanes(lane, bits));
         }
     }
-    operations.extend(
-        LANES
-            .into_iter()
-            .filter(|lane| super::lane_modeled(*lane, 64))
-            .map(|lane| Operation::Lanes(lane, 64)),
-    );
+    operations.extend(LANES.into_iter().map(|lane| Operation::Lanes(lane, 64)));
     for op in operations {
         for a in [0, 1, u64::MAX, 0x8080_7fff_00ff_0180, 0x1234_5678_9abc_def0] {
             for b in [0, 1, 8, 31, 64, u64::MAX, 0x7fff_8000_ffff_0001] {

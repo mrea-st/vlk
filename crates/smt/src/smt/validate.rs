@@ -845,8 +845,8 @@ fn unmodeled(expr: &Expr) -> Option<Operation> {
 
 pub(super) fn modeled(op: Operation) -> bool {
     match op {
-        Operation::Lanes(lane, bits) => super::lane_modeled(lane, bits),
-        Operation::FloatAdd(_)
+        Operation::Lanes(..)
+        | Operation::FloatAdd(_)
         | Operation::FloatSub(_)
         | Operation::FloatMul(_)
         | Operation::FloatDiv(_)
