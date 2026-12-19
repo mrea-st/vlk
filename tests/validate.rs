@@ -456,6 +456,8 @@ fn hex(digest: &validate::Digest) -> String {
 struct Checked {
     site: &'static str,
     index: usize,
+    /// The entry of the function the application rewrote.
+    function: Option<u64>,
     verdict: Verdict,
     assumptions: Vec<&'static str>,
 }
@@ -489,6 +491,7 @@ fn check_one(
         return Checked {
             site: application.site,
             index: application.index,
+            function: application.before.first().map(|block| block.start),
             verdict,
             assumptions: application.assumptions(),
         };
@@ -545,6 +548,7 @@ fn check_one(
     Checked {
         site: application.site,
         index: application.index,
+        function: application.before.first().map(|block| block.start),
         verdict,
         assumptions: application.assumptions(),
     }
@@ -692,6 +696,11 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         std::fs::File::create(common::root().join("target/validate-profile.tsv"))
             .expect("create the profile"),
     );
+    // Every application checked whole, by function, for joining with the
+    // execution oracle's report; one checked only by its statements was
+    // proved by them.
+    let mut verdicts = std::fs::File::create(common::root().join("target/validate-verdicts.tsv"))
+        .expect("create the verdicts");
     let slow = Mutex::new(
         std::fs::File::create(common::root().join("target/validate-slow.tsv"))
             .expect("create the slow queries"),
@@ -802,6 +811,11 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 }
             }
         };
+        std::io::Write::write_all(
+            &mut verdicts,
+            format!("{tag}\t-\t-\t-\tvalidated\n").as_bytes(),
+        )
+        .expect("write the verdicts");
         validate::begin(&tag);
         decompile(fixture, &mut || statement_checks(validate::collect()));
         statement_checks(validate::take());
@@ -854,11 +868,27 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
             for Checked {
                 site,
                 index,
+                function,
                 verdict,
                 assumptions,
             } in checked
             {
                 found.insert(index);
+                std::io::Write::write_all(
+                    &mut verdicts,
+                    format!(
+                        "{tag}\t{}\t{site}\t{index}\t{}\n",
+                        function.map_or_else(|| "-".to_owned(), |entry| format!("0x{entry:x}")),
+                        match &verdict {
+                            Verdict::Proved => "proved",
+                            Verdict::NotProved { .. } => "not proved",
+                            Verdict::Unknown { .. } => "undecided",
+                            Verdict::Unchecked(_) => "unchecked",
+                        }
+                    )
+                    .as_bytes(),
+                )
+                .expect("write the verdicts");
                 assert_eq!(
                     again.fingerprints.get(&index),
                     fingerprints.get(&index),

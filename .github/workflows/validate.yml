@@ -186,6 +186,7 @@ jobs:
           path: |
             validate.log
             target/validate-profile.tsv
+            target/validate-verdicts.tsv
             target/validate/not-proved-*.txt
           retention-days: 7
       - if: always()
