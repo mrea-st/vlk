@@ -18,6 +18,8 @@
 0x240 21 _qdiv64 symtab,dynamic,unwind
 0x260 29 _pdiv10 symtab,dynamic,unwind
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 /* end vlk prelude */
 

@@ -18,7 +18,7 @@ import re
 import subprocess
 import tempfile
 
-HEADERS = """assert.h ctype.h dirent.h dlfcn.h errno.h fcntl.h fnmatch.h glob.h
+HEADERS = """assert.h ctype.h dirent.h dlfcn.h err.h errno.h fcntl.h fnmatch.h glob.h
 grp.h iconv.h inttypes.h langinfo.h libgen.h locale.h math.h netdb.h poll.h
 pthread.h pwd.h regex.h sched.h semaphore.h setjmp.h signal.h spawn.h stdio.h
 stdlib.h string.h strings.h sys/event.h sys/file.h sys/ioctl.h sys/mman.h
@@ -485,6 +485,17 @@ def declaring_headers(primary, portable):
     return result
 
 
+def listed_declarations(path):
+    """The names each header declares, as the headers table of the data file
+    at `path` lists them, in the form `header_declarations` returns."""
+    found = {}
+    for names in json.loads(path.read_text())["headers"].values():
+        for name, (shared, other) in names.items():
+            for header in shared + other:
+                found.setdefault(header, {"names": {}})["names"][name] = None
+    return found
+
+
 def default_declarations(clang, target, headers, functions):
     """The functions whose declaration, as the headers make it with the default
     feature macros, differs from the one in `functions`."""
@@ -579,12 +590,17 @@ def main():
         data[kind] = {k: v for k, v in sorted(arm[kind].items()) if x64[kind].get(k) == v}
     for target in data["source"]["targets"]:
         verify_target(args.clang, target, HEADERS, data, sdk)
+    # The headers printed code includes, compiled as it is; those that
+    # declare a name on Linux too, as its dataset lists them, first.
+    common = STANDARD_HEADERS + ["stdarg.h", "sys/types.h"]
+    macos = header_declarations(args.clang, sdk, "arm64-apple-macos", sorted(set(HEADERS + common)))
+    headers = declaring_headers(macos, listed_declarations(default_output("linux")))
     # One entry per line keeps generated diffs reviewable.
     text = '{\n"version":1,\n"source":' + json.dumps(data["source"], separators=(",", ":"))
     for kind in arm:
         entries = [json.dumps(k) + ":" + json.dumps(v, separators=(",", ":")) for k, v in data[kind].items()]
         text += ',\n"' + kind + '":{\n' + ",\n".join(entries) + "\n}"
-    args.output.write_text(text + "\n}\n")
+    args.output.write_text(text + headers_text(headers) + "\n}\n")
     print({kind: len(data[kind]) for kind in arm})
 
 
@@ -677,12 +693,17 @@ def write_targets(output, result):
         targets.append(encode(target) + ":{\n" + ",\n".join(sections) + "\n}")
     text += ",\n".join(targets) + "\n}"
     if "headers" in result:
-        sections = [
-            encode(kind) + ":{\n" + ",\n".join(encode(name) + ":" + encode(headers) for name, headers in sorted(names.items())) + "\n}"
-            for kind, names in sorted(result["headers"].items())
-        ]
-        text += ',\n"headers":{\n' + ",\n".join(sections) + "\n}"
+        text += headers_text(result["headers"])
     output.write_text(text + "\n}\n")
+
+
+def headers_text(headers):
+    encode = lambda value: json.dumps(value, separators=(",", ":"), sort_keys=True)
+    sections = [
+        encode(kind) + ":{\n" + ",\n".join(encode(name) + ":" + encode(found) for name, found in sorted(names.items())) + "\n}"
+        for kind, names in sorted(headers.items())
+    ]
+    return ',\n"headers":{\n' + ",\n".join(sections) + "\n}"
 
 
 def generate_platform(args):

@@ -51,6 +51,8 @@
 0xb1c 12 ___cxa_begin_catch plt
 0xb28 12 ___cxa_end_catch plt
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 
 struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };

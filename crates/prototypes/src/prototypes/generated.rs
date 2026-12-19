@@ -25,6 +25,8 @@ struct Source<'a> {
     records: FxHashMap<&'a str, &'a RawValue>,
     #[serde(default, borrow)]
     variables: FxHashMap<&'a str, &'a RawValue>,
+    #[serde(borrow)]
+    headers: super::headers::Headers<'a>,
 }
 
 #[derive(Deserialize)]
@@ -51,7 +53,11 @@ pub fn variable(name: &str, image: &Image) -> Option<super::LibraryVariable> {
         name: name.to_owned(),
         ty: super::parse_type(variable.ty),
         size: variable.size,
-        header: super::headers::header(super::headers::Declared::Variable, name),
+        header: super::headers::header(
+            super::headers::Platform::of(Some(image.format)),
+            super::headers::Declared::Variable,
+            name,
+        ),
     })
 }
 
@@ -607,12 +613,22 @@ fn image_library(image: &Image) -> Option<&'static Library> {
 }
 
 static MACOS: OnceLock<Library> = OnceLock::new();
+static MACOS_HEADERS: OnceLock<super::headers::Headers<'static>> = OnceLock::new();
+
+/// The headers that declare each C library name, from the macOS dataset.
+pub(super) fn macos_headers() -> &'static super::headers::Headers<'static> {
+    library();
+    MACOS_HEADERS
+        .get()
+        .expect("the macOS dataset lists the declaring headers")
+}
 
 fn library() -> &'static Library {
     MACOS.get_or_init(|| {
         let source: Source<'static> =
             serde_json::from_str(include_str!("macos.json")).expect("valid generated type library");
         assert_eq!(source.version, 1, "supported type library version");
+        let _ = MACOS_HEADERS.set(source.headers);
         let functions = source
             .functions
             .into_iter()

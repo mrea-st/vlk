@@ -62,6 +62,8 @@
 0x1190 12 _swift_endAccess plt
 0x119c 12 _swift_getTypeByMangledNameInContext2 plt
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 #include <string.h>
 

@@ -9,6 +9,8 @@
 0x1000009c0 32 ___use_block_block_invoke symtab,function-starts
 0x1000009e0 15 _main symtab,dynamic,entry,function-starts
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 
 extern uint64_t g_1000021e0; /* address: 0x1000021e0 */

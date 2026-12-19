@@ -4,6 +4,8 @@
 0x50 12 _pair_sum symtab,dynamic
 0x5c 164 _sum_arr symtab,dynamic
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 
 struct S1 { uint32_t f_0; uint32_t f_4; };

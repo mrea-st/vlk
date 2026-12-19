@@ -551,3 +551,41 @@ fn functions_the_headers_declare_have_their_prototypes() {
     let accept = library.prototype("accept").unwrap();
     assert_eq!(accept.params[1].to_string(), "struct sockaddr *");
 }
+
+#[test]
+fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
+    #[derive(serde::Deserialize)]
+    struct Data {
+        source: serde_json::Value,
+    }
+    let macos: Data = serde_json::from_str(include_str!("../macos.json")).unwrap();
+    let linux: Data = serde_json::from_str(include_str!("../linux.json")).unwrap();
+    let standard = &macos.source["standard_headers"];
+    let linux: Vec<&str> = linux.source["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    // Of the generator's headers, <sys/event.h> is macOS's alone.
+    let missing: Vec<&String> = macos.source["headers"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|header| {
+            !header.starts_with("clang/")
+                && *header != "sys/event.h"
+                && !standard
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|other| other.as_str() == Some(header.as_str()))
+                && !linux.contains(&header.as_str())
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "linux.json predates {missing:?}: regenerate it with \
+         tests/scripts/generate_type_library.py --platform linux"
+    );
+}

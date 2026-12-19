@@ -27,6 +27,7 @@ use super::{
     SegmentBase, SegmentBaseRead, Stmt, Symbols, abi, calls, expr, globals, indent, naming,
     narrow_registers, render_expr, render_nodes, stack_bytes, stack_pointer, type_of, variables,
 };
+use vlk_prototypes::prototypes::headers::Platform;
 // A reviewed function names this path.
 use super::interface::Interface;
 pub(super) use super::names::vacant_name;
@@ -97,7 +98,7 @@ fn render_unaligned(
                 let declaration = super::support::prototype(name, prototype, symbols.target_format);
                 super::prelude::combine(&format!(
                     "{}{}",
-                    super::support::definitions(&declaration),
+                    super::support::definitions(&declaration, Platform::of(symbols.target_format)),
                     super::prelude::section(&declaration)
                 ))
             }
@@ -111,7 +112,10 @@ fn render_unaligned(
     }
     if let Some(code) = super::forwarding::render(ir, symbols) {
         return Rendered {
-            code: super::prelude::combine(&format!("{}{code}", super::support::definitions(&code))),
+            code: super::prelude::combine(&format!(
+                "{}{code}",
+                super::support::definitions(&code, Platform::of(symbols.target_format))
+            )),
             segment_bases: Vec::new(),
             inline_functions: Vec::new(),
         };
@@ -935,7 +939,10 @@ fn render_with(
         0,
         &super::prelude::section(&super::float_conversions::definitions(ir, &out)),
     );
-    out.insert_str(0, &super::support::definitions(&out));
+    out.insert_str(
+        0,
+        &super::support::definitions(&out, Platform::of(symbols.target_format)),
+    );
     let rendered = Rendered {
         inline_functions: ctx.inline_functions.take(),
         code: super::prelude::combine(&if variadic.is_some() {

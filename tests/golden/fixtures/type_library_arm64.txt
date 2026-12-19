@@ -6,7 +6,9 @@
 0x1000005ec 12 _getgrgid_r plt
 0x1000005f8 12 _wcslen plt
 /* vlk prelude */
-#include <stddef.h>
+/* vlk prelude for the macOS headers */
+
+#include <iconv.h>
 #include <stdint.h>
 
 struct group {

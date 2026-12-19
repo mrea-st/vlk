@@ -9,6 +9,8 @@
 0x1000009a4 8 _main symtab,dynamic,entry,function-starts
 0x1000009ac 12 _objc_msgSend plt
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 
 extern uint64_t g_100008138; /* address: 0x100008138 */

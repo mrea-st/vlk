@@ -8,11 +8,23 @@ mod structures;
 const START: &str = "/* vlk prelude */\n";
 const END: &str = "/* end vlk prelude */\n";
 const PROJECT: &str = "/* vlk project declarations */\n";
+/// Marks a prelude whose declarations give way to the macOS headers'.
+const MACOS: &str = "/* vlk prelude for the macOS headers */";
 
 #[derive(Default)]
 pub struct Prelude {
     definitions: BTreeSet<String>,
     structures: structures::StructureTagNames,
+    platform: headers::Platform,
+}
+
+/// The line that marks a prelude for `platform`'s headers, as its own
+/// definition.
+pub(super) fn platform_mark(platform: headers::Platform) -> String {
+    match platform {
+        headers::Platform::Linux => String::new(),
+        headers::Platform::MacOs => format!("{MACOS}\n\n"),
+    }
 }
 
 impl Prelude {
@@ -42,6 +54,10 @@ impl Prelude {
                 let mut current = String::new();
                 let mut conditional_depth = 0usize;
                 for line in definition.lines() {
+                    if line == MACOS {
+                        self.platform = headers::Platform::MacOs;
+                        continue;
+                    }
                     if line.starts_with("#if") {
                         conditional_depth += 1;
                     } else if line.starts_with("#endif") {
@@ -161,13 +177,19 @@ impl Prelude {
                 if let Some((kind, name, typed)) = library_declaration(definition)
                     && !replaced.contains(definition)
                     && if typed {
-                        headers::declared_on_both(kind, name, included.iter().copied())
+                        headers::declared_on_both(
+                            self.platform,
+                            kind,
+                            name,
+                            included.iter().copied(),
+                        )
                     } else {
-                        headers::declared(kind, name, included.iter().copied())
+                        headers::declared(self.platform, kind, name, included.iter().copied())
                     }
                 {
                     replaced.insert(definition);
-                    if let Some(header) = headers::needed(kind, name, included.iter().copied())
+                    if let Some(header) =
+                        headers::needed(self.platform, kind, name, included.iter().copied())
                         && !added.contains(&header)
                     {
                         added.push(header);
@@ -269,6 +291,10 @@ impl Prelude {
             }
         }
         let mut output = START.to_owned();
+        if self.platform == headers::Platform::MacOs {
+            output.push_str(MACOS);
+            output.push_str("\n\n");
+        }
         let mut previous: Option<(u8, bool)> = None;
         for definition in ordered {
             let group = match definition_order(definition) {
@@ -293,8 +319,8 @@ impl Prelude {
 /// from the signature data as `int (name)(int);`, which it marks, or
 /// without parameters. Where a header the code includes declares it, the
 /// declaration gives way to that header's, which it could conflict with.
-/// One from the signature data agrees with the Linux header's, so it gives
-/// way only to a header that declares it on either system.
+/// One from the signature data agrees with the platform's header, so it
+/// gives way only to a header that declares it on both systems.
 fn library_declaration(definition: &str) -> Option<(headers::Declared, &str, bool)> {
     if let Some((record, _)) = definition.split_once(" {")
         && (record.starts_with("struct ") || record.starts_with("union "))
@@ -459,6 +485,27 @@ mod tests {
         let kept = combine(&format!("{own}{headers}int f(void) {{ return 0; }}\n"));
         assert!(kept.contains("struct vlk_state {"), "{kept}");
         assert!(kept.contains("uint64_t helper();"), "{kept}");
+    }
+
+    #[test]
+    fn a_prelude_for_macos_gives_way_to_the_macos_headers() {
+        // <err.h> declares errc and <wchar.h> defines struct tm on macOS
+        // only.
+        let own = "uint64_t errc();\n\nstruct tm {\n    int tm_sec;\n};\n";
+        let headers = section("#include <err.h>\n#include <wchar.h>\n");
+        let code = |platform| {
+            let own = section(&format!("{}{own}", platform_mark(platform)));
+            combine(&format!("{own}{headers}int f(void) {{ return 0; }}\n"))
+        };
+        let linux = code(headers::Platform::Linux);
+        assert!(linux.contains("uint64_t errc();"), "{linux}");
+        assert!(linux.contains("struct tm {"), "{linux}");
+        let macos = code(headers::Platform::MacOs);
+        assert!(!macos.contains("errc"), "{macos}");
+        assert!(!macos.contains("struct tm {"), "{macos}");
+        // The mark stays, for the output to be combined again.
+        let again = combine(&format!("{own}{macos}", own = section(own)));
+        assert!(!again.contains("errc"), "{again}");
     }
 
     #[test]

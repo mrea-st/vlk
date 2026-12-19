@@ -1,9 +1,10 @@
 use super::function::code_names;
-use vlk_prototypes::prototypes::headers::{Declared, header, needed};
+use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed};
 
-pub(super) fn definitions(code: &str) -> String {
+pub(super) fn definitions(code: &str, platform: Platform) -> String {
     let names_in_code: rustc_hash::FxHashSet<&str> = code_names(code).collect();
-    let mut definitions = String::from("#include <stdint.h>\n\n");
+    let mut definitions = super::prelude::platform_mark(platform);
+    definitions.push_str("#include <stdint.h>\n\n");
     let mut included: Vec<&str> = code
         .lines()
         .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
@@ -49,11 +50,11 @@ pub(super) fn definitions(code: &str) -> String {
     let mut types: Vec<&str> = names_in_code
         .iter()
         .copied()
-        .filter(|name| header(Declared::Type, name).is_some())
+        .filter(|name| header(platform, Declared::Type, name).is_some())
         .collect();
     types.sort_unstable();
     for name in types {
-        if let Some(header) = needed(Declared::Type, name, included.iter().copied()) {
+        if let Some(header) = needed(platform, Declared::Type, name, included.iter().copied()) {
             definitions.push_str(&format!("#include <{header}>\n\n"));
             included.push(header);
         }
@@ -70,7 +71,12 @@ pub(super) fn header_declares_import(name: &str, symbols: &super::Symbols) -> bo
     matches!(
         symbols.target_format,
         Some(vlk_base::target::Format::Elf | vlk_base::target::Format::MachO)
-    ) && header(Declared::Function, name).is_some()
+    ) && header(
+        Platform::of(symbols.target_format),
+        Declared::Function,
+        name,
+    )
+    .is_some()
         && (symbols
             .import_thunks
             .iter()
@@ -160,7 +166,7 @@ mod tests {
     use super::*;
 
     fn includes(code: &str) -> Vec<String> {
-        definitions(code)
+        definitions(code, Platform::Linux)
             .lines()
             .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
             .map(str::to_owned)

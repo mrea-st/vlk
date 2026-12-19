@@ -11,6 +11,8 @@
 0x12ea 54 _call_sum9 symtab,dynamic,entry
 0x1320 192 _sum_varargs symtab,dynamic
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdbool.h>
 #include <stdint.h>
 

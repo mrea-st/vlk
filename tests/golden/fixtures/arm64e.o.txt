@@ -23,6 +23,8 @@
 0x170 8 _return_b_register symtab,dynamic
 0x178 8 _generic_code symtab,dynamic
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 
 #ifndef VLK_PACGA

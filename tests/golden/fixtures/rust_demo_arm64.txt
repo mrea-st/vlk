@@ -670,6 +670,8 @@
 0x100035a14 12 _write plt
 0x100035a20 12 _writev plt
 /* vlk prelude */
+/* vlk prelude for the macOS headers */
+
 #include <stdint.h>
 
 uint64_t stdio___print();
