@@ -214,6 +214,9 @@ pub fn read(image: &mut Image) {
                     }
                 }
             } else {
+                if let Some(ro) = class_ro(image, class) {
+                    ivars(image, ro, &owner);
+                }
                 for (class, kind) in [(Some(class), '-'), (word(image, class, 0, 8), '+')] {
                     if let Some(ro) = class.and_then(|class| class_ro(image, class))
                         && let Some(list) = word(image, ro, 32, 8)
@@ -222,6 +225,45 @@ pub fn read(image: &mut Image) {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Names each instance variable's offset variable, which code reads to
+/// reach the variable, as the compiler's symbol for it does:
+/// `_OBJC_IVAR_$_Class.name`.
+fn ivars(image: &mut Image, ro: u64, owner: &str) {
+    let Some(list) = word(image, ro, 48, 8).filter(|list| *list != 0) else {
+        return;
+    };
+    let (Some(stride), Some(count)) = (word(image, list, 0, 4), word(image, list, 4, 4)) else {
+        return;
+    };
+    if stride & 0xffff != 32 {
+        return;
+    }
+    let Some(section) = image.section_at(list) else {
+        return;
+    };
+    if count.saturating_mul(32).saturating_add(8)
+        > section.size.saturating_sub(list - section.vaddr)
+    {
+        return;
+    }
+    for index in 0..count {
+        let entry = list + 8 + index * 32;
+        let (Some(offset), Some(name)) = (word(image, entry, 0, 8), word(image, entry, 8, 8))
+        else {
+            continue;
+        };
+        let Some(name) = string(image, name, false) else {
+            continue;
+        };
+        if offset != 0 {
+            image
+                .data_symbols
+                .entry(offset)
+                .or_insert_with(|| format!("_OBJC_IVAR_$_{owner}.{name}"));
         }
     }
 }

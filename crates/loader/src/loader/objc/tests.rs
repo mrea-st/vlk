@@ -119,3 +119,32 @@ fn categories_of_imported_classes_take_the_import_name() {
         Some("-[NSString test]")
     );
 }
+
+#[test]
+fn instance_variables_name_their_offset_variables() {
+    let mut named = image();
+    named.bytes[0x110..0x116].copy_from_slice(b"_count");
+    named.bytes[0x116] = 0;
+    // class_ro_t at 0x2300, whose ivars point at a list of two at 0x2340.
+    named.bytes[0x330..0x338].copy_from_slice(&0x2340u64.to_le_bytes());
+    named.bytes[0x340..0x344].copy_from_slice(&32u32.to_le_bytes());
+    named.bytes[0x344..0x348].copy_from_slice(&2u32.to_le_bytes());
+    for (index, (offset, name)) in [(0x2380u64, 0x2110u64), (0x2388, 0x2100)]
+        .into_iter()
+        .enumerate()
+    {
+        let entry = 0x348 + index * 32;
+        named.bytes[entry..entry + 8].copy_from_slice(&offset.to_le_bytes());
+        named.bytes[entry + 8..entry + 16].copy_from_slice(&name.to_le_bytes());
+    }
+    ivars(&mut named, 0x2300, "Counter");
+    assert_eq!(named.data_symbols[&0x2380], "_OBJC_IVAR_$_Counter._count");
+    assert_eq!(named.data_symbols[&0x2388], "_OBJC_IVAR_$_Counter.test");
+    // A list whose entries are not ivar_t is left alone.
+    let mut other = image();
+    other.bytes[0x330..0x338].copy_from_slice(&0x2340u64.to_le_bytes());
+    other.bytes[0x340..0x344].copy_from_slice(&24u32.to_le_bytes());
+    other.bytes[0x344..0x348].copy_from_slice(&1u32.to_le_bytes());
+    ivars(&mut other, 0x2300, "Counter");
+    assert!(other.data_symbols.is_empty());
+}
