@@ -111,13 +111,14 @@ fn calls_fault_into_the_recorder_and_return_the_interpreters_values() {
         return;
     };
     let scratch = execution::scratch_dir("execution-driver");
-    let function = r#"#define helper vlk_callee_helper
-#define compare vlk_callee_compare
-#define tail vlk_callee_tail
-#include <stdint.h>
+    let function = r#"#include <stdint.h>
 long helper(long, double);
 int compare(const char *, const char *);
 long tail(long);
+/* end vlk prelude */
+#define helper (*(__typeof__(helper) *)(uintptr_t)0x1000)
+#define compare (*(__typeof__(compare) *)(uintptr_t)0x2000)
+#define tail (*(__typeof__(tail) *)(uintptr_t)0x3000)
 long vlk_function_0(long a, char *p, long (*through)(long)) {
     char text[8] = "abc";
     long r = helper(a + 1, 2.5);
@@ -131,20 +132,14 @@ unsigned long long vlk_entry_0(const unsigned long long *vlk_a) {
                                               (long (*)(long))(uintptr_t)vlk_a[2]);
 }
 "#;
-    let prefix = host.prefix;
-    let callees = format!(
-        r#"#include <stdint.h>
-struct vlk_callee {{ uint64_t address; uint32_t strings; }};
-const struct vlk_callee vlk_callees[] = {{{{0x1000, 0}}, {{0x2000, 3}}, {{0x3000, 0}}, {{0, 0}}}};
+    let callees = r#"#include <stdint.h>
+struct vlk_callee { uint64_t address; uint32_t strings; };
+const struct vlk_callee vlk_callees[] = {{0x1000, 0}, {0x2000, 3}, {0x3000, 0}, {0, 0}};
 const unsigned vlk_callee_count = 3;
-const uint64_t vlk_result_keys[4] = {{0x20000, 0x20002, 0x20012, 0x20014}};
+const uint64_t vlk_result_keys[4] = {0x20000, 0x20002, 0x20012, 0x20014};
 unsigned long long vlk_entry_0(const unsigned long long *);
-unsigned long long (*const vlk_entries[])(const unsigned long long *) = {{vlk_entry_0, 0}};
-__asm__(".globl {prefix}vlk_callee_helper\n.set {prefix}vlk_callee_helper, 0x1000\n"
-        ".globl {prefix}vlk_callee_compare\n.set {prefix}vlk_callee_compare, 0x2000\n"
-        ".globl {prefix}vlk_callee_tail\n.set {prefix}vlk_callee_tail, 0x3000\n");
-"#
-    );
+unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_entry_0, 0};
+"#;
     std::fs::write(scratch.join("f0.c"), function).expect("the function");
     std::fs::write(scratch.join("callees.c"), callees).expect("the callees");
     std::fs::write(
@@ -166,7 +161,6 @@ __asm__(".globl {prefix}vlk_callee_helper\n.set {prefix}vlk_callee_helper, 0x100
         "callees.c",
         "f0.c",
     ]);
-    flags.extend(host.flags);
     if cfg!(target_os = "linux") {
         flags.push("-ldl");
     }

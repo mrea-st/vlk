@@ -36,13 +36,11 @@ pub const REGION: u64 = crate::execution::REGION;
 pub const LEVEL: &str = "-O1";
 pub const BATCH: usize = 24;
 
-/// What a host needs to catch calls: its register access, the prefix of
-/// its assembler symbols, and the flags that let a call reach an absolute
-/// address.
+/// What a host needs to catch calls: its register access, and the prefix
+/// of its symbols in the messages of its linker.
 pub struct Host {
     pub header: &'static str,
     pub prefix: &'static str,
-    pub flags: &'static [&'static str],
 }
 
 pub fn host() -> Option<Host> {
@@ -50,26 +48,21 @@ pub fn host() -> Option<Host> {
         Some(Host {
             header: include_str!("oracle/macos_aarch64.h"),
             prefix: "_",
-            flags: &[],
         })
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Some(Host {
             header: include_str!("oracle/macos_x86_64.h"),
             prefix: "_",
-            flags: &[],
         })
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some(Host {
             header: include_str!("oracle/linux_x86_64.h"),
             prefix: "",
-            // A call through the global offset table reaches any address.
-            flags: &["-fno-plt"],
         })
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         Some(Host {
             header: include_str!("oracle/linux_aarch64.h"),
             prefix: "",
-            flags: &["-fno-plt"],
         })
     } else {
         None
@@ -165,8 +158,8 @@ pub struct Case {
     pub ret: Option<Kind>,
     /// The printed code with its definition named `vlk_function`.
     pub code: String,
-    /// The callees it names, renamed for its translation unit alone.
-    pub callees: BTreeSet<String>,
+    /// The callees it names, by the address their calls go to.
+    pub callees: BTreeMap<String, u64>,
     /// The image's data objects it names as a header declares them, such
     /// as a library's stream copied into the image, by address.
     pub objects: BTreeMap<String, u64>,
@@ -545,10 +538,23 @@ fn case(
         .map(|inline| inline.function.as_str())
         .collect();
     let names = identifiers(&code);
-    let used: BTreeSet<String> = names
+    let host = if cfg!(target_arch = "x86_64") {
+        Some(Isa::X86_64)
+    } else if cfg!(target_arch = "aarch64") {
+        Some(Isa::AArch64)
+    } else {
+        None
+    };
+    if ["asm", "__asm", "__asm__"]
         .iter()
-        .filter(|name| callees.contains_key(*name))
-        .cloned()
+        .any(|keyword| names.contains(*keyword))
+        && host != Some(binary.image().isa)
+    {
+        return Err("prints inline assembly of an ISA the host does not run".to_owned());
+    }
+    let used: BTreeMap<String, u64> = names
+        .iter()
+        .filter_map(|name| Some((name.clone(), callees.get(name)?.address)))
         .collect();
     let objects: BTreeMap<String, u64> = binary
         .image()
@@ -556,11 +562,11 @@ fn case(
         .iter()
         .filter_map(|(address, symbol)| {
             let name = symbol.split('@').next().unwrap_or(symbol);
-            (names.contains(name) && !used.contains(name) && !declares(&code, name))
+            (names.contains(name) && !used.contains_key(name) && !declares(&code, name))
                 .then(|| (name.to_owned(), *address))
         })
         .collect();
-    if used.iter().any(|name| inline.contains(name.as_str())) {
+    if used.keys().any(|name| inline.contains(name.as_str())) {
         return Err("a substituted library function and a real call share a name".to_owned());
     }
 
@@ -722,41 +728,37 @@ fn identifiers(code: &str) -> BTreeSet<String> {
 /// The translation unit of one function: its callees bound to the callee
 /// table's symbols once the prelude declares them, and an entry that calls
 /// it with the trial's arguments.
-pub fn translation_unit(case: &Case, index: usize, prefix: &str) -> String {
+pub fn translation_unit(case: &Case, index: usize) -> String {
     let function = format!("vlk_function_{index}");
     let code = replace_c_identifier(&case.code, "vlk_function", &function);
     const PRELUDE_END: &str = "/* end vlk prelude */\n";
-    let mut text = String::new();
-    match code.split_once(PRELUDE_END) {
-        // Each callee keeps the type its declaration gives it, under a
-        // name no header maps to a library symbol or a macro.
-        Some((prelude, body)) => {
-            text.push_str(prelude);
-            text.push_str(PRELUDE_END);
-            for name in &case.callees {
-                writeln!(
-                    text,
-                    "__typeof__({name}) vlk_callee_{name} __asm__(\"{prefix}vlk_callee_{name}\");\n#undef {name}\n#define {name} vlk_callee_{name}"
-                )
-                .expect("writing to a String");
-            }
-            // An object a header declares is the image's, at its address.
-            for (name, address) in &case.objects {
-                writeln!(
-                    text,
-                    "typedef __typeof__({name}) vlk_object_{name};\n#undef {name}\n#define {name} (*(vlk_object_{name} *)(uintptr_t)0x{address:x}ULL)"
-                )
-                .expect("writing to a String");
-            }
-            text.push_str(body);
-        }
-        None => {
-            for name in &case.callees {
-                writeln!(text, "#define {name} vlk_callee_{name}").expect("writing to a String");
-            }
-            text.push_str(&code);
-        }
+    let (prelude, body) = code.split_once(PRELUDE_END).unwrap_or(("", &code));
+    let mut text = String::from(prelude);
+    text.push_str(PRELUDE_END);
+    // A callee keeps the type its declaration gives it and is reached
+    // through a pointer to its address, which nothing maps, so that its
+    // calls fault into the recorder. A pointer needs no symbol, which a
+    // position-independent executable could not reach at a fixed address,
+    // and the empty assembly hides the address from the compiler, which
+    // would otherwise take a call to address zero for one that never runs.
+    for (name, address) in &case.callees {
+        writeln!(
+            text,
+            "typedef __typeof__({name}) vlk_callee_{name};\n\
+             static inline vlk_callee_{name} *vlk_address_{name}(void) {{ uintptr_t address = 0x{address:x}ULL; __asm__(\"\" : \"+r\"(address)); return (vlk_callee_{name} *)address; }}\n\
+             #undef {name}\n#define {name} (*vlk_address_{name}())"
+        )
+        .expect("writing to a String");
     }
+    // An object a header declares is the image's, at its address.
+    for (name, address) in &case.objects {
+        writeln!(
+            text,
+            "typedef __typeof__({name}) vlk_object_{name};\n#undef {name}\n#define {name} (*(vlk_object_{name} *)(uintptr_t)0x{address:x}ULL)"
+        )
+        .expect("writing to a String");
+    }
+    text.push_str(body);
     let arguments: Vec<String> = case
         .params
         .iter()
@@ -791,7 +793,7 @@ pub fn translation_unit(case: &Case, index: usize, prefix: &str) -> String {
 
 /// The callees as absolute symbols at their binary addresses, the table
 /// of their string arguments, the result keys, and the entries.
-pub fn callee_unit(unit: &Unit, host: &Host, entries: &[usize]) -> String {
+pub fn callee_unit(unit: &Unit, entries: &[usize]) -> String {
     let mut text = String::from("#include <stdint.h>\n");
     text.push_str("struct vlk_callee { uint64_t address; uint32_t strings; };\n");
     text.push_str("const struct vlk_callee vlk_callees[] = {\n");
@@ -835,24 +837,7 @@ pub fn callee_unit(unit: &Unit, host: &Host, entries: &[usize]) -> String {
         writeln!(text, "    [{index}] = vlk_entry_{index},").expect("writing to a String");
     }
     text.push_str("};\n");
-    let mut symbols = String::new();
-    for (name, callee) in &unit.callees {
-        writeln!(
-            symbols,
-            ".globl {prefix}vlk_callee_{name}\\n.set {prefix}vlk_callee_{name}, 0x{:x}\\n",
-            callee.address,
-            prefix = host.prefix
-        )
-        .expect("writing to a String");
-    }
-    writeln!(text, "__asm__(\n{});", quoted_lines(&symbols)).expect("writing to a String");
     text
-}
-
-fn quoted_lines(text: &str) -> String {
-    text.lines()
-        .map(|line| format!("    \"{line}\"\n"))
-        .collect()
 }
 
 /// The inputs of one trial: the seed the hash takes, the arguments as the
@@ -1487,10 +1472,9 @@ pub struct Checked {
     pub skipped: BTreeMap<String, usize>,
 }
 
-fn flags(host: &Host) -> Vec<&'static str> {
+fn flags() -> Vec<&'static str> {
     let mut flags = crate::execution::FLAGS.to_vec();
     flags.extend(["-fno-builtin", "-D_FORTIFY_SOURCE=0"]);
-    flags.extend(host.flags);
     flags
 }
 
@@ -1558,17 +1542,14 @@ fn build(
     cases: &[(usize, &Case)],
     scratch: &Path,
 ) -> (Option<PathBuf>, BTreeMap<usize, String>) {
-    let flags = flags(host);
+    let flags = flags();
     let mut failures = BTreeMap::new();
     let files: Vec<(usize, String)> = cases
         .iter()
         .map(|(index, case)| {
             let name = format!("f{index}.c");
-            std::fs::write(
-                scratch.join(&name),
-                translation_unit(case, *index, host.prefix),
-            )
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            std::fs::write(scratch.join(&name), translation_unit(case, *index))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
             (*index, name)
         })
         .collect();
@@ -1617,7 +1598,7 @@ fn build(
     )
     .expect("writing the driver");
     loop {
-        std::fs::write(scratch.join("callees.c"), callee_unit(unit, host, &alive))
+        std::fs::write(scratch.join("callees.c"), callee_unit(unit, &alive))
             .expect("writing the callees");
         let objects: Vec<String> = alive.iter().map(|index| format!("f{index}.o")).collect();
         let mut arguments: Vec<&str> = vec![LEVEL, "-w", "-o", "program", "driver.c", "callees.c"];
@@ -1740,17 +1721,17 @@ fn check_batch(
 ) -> Vec<Checked> {
     let sources: Vec<String> = batch
         .iter()
-        .map(|(index, case)| translation_unit(case, *index, host.prefix))
+        .map(|(index, case)| translation_unit(case, *index))
         .collect();
     let entries: Vec<usize> = batch.iter().map(|(index, _)| *index).collect();
     let program_text = format!(
         "{}\n{}\n{}\n{}",
         sources.join("\n"),
-        callee_unit(unit, host, &entries),
+        callee_unit(unit, &entries),
         host.header,
         include_str!("oracle/driver.c")
     );
-    let flags = flags(host);
+    let flags = flags();
     let cache = cache::Cache::new(&program_text, &(image_digest, LEVEL), &flags);
     let mut built: Option<(Option<PathBuf>, BTreeMap<usize, String>)> = None;
     let failures: BTreeMap<usize, String> = cache.get_or_compute("oracle syntax", &(), || {
