@@ -100,7 +100,9 @@ impl State {
 }
 
 enum Decision {
-    Direct(u64, Via),
+    /// A call to a known function, and the table and offset it was read
+    /// from, if any.
+    Direct(u64, Option<(u64, u64)>),
     Import(u64),
     Slot(Via),
 }
@@ -593,7 +595,10 @@ fn slot_functions(program: &Program, slot: u64) -> Vec<u64> {
 
 const MAX_CANDIDATES: usize = 4;
 
-fn via(program: &Program, from: Option<(u64, u64)>) -> Via {
+/// What the call read its target from. `go` is whether the calling code is
+/// Go, whose function values and interface tables only Go code calls
+/// through.
+fn via(program: &Program, from: Option<(u64, u64)>, go: bool) -> Via {
     let image = &program.image;
     let make = |table, slot| Via {
         table,
@@ -614,7 +619,7 @@ fn via(program: &Program, from: Option<(u64, u64)>) -> Via {
     // Go's interface table and Rust's trait-object table start with three words:
     // the interface and type, then the hash; the drop function, size and alignment.
     let method = offset >= 3 * w && offset % w == 0;
-    if image.go {
+    if go {
         if offset == 0 {
             return make(Table::FuncValue, 0);
         }
@@ -907,17 +912,21 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         }
     }
     let summaries = |target| super::summary(program, target);
+    let go = blocks
+        .first()
+        .is_some_and(|block| image.go_code(block.start));
     for (index, position, decision) in decisions.into_iter().rev() {
         let stmts = &mut blocks[index].stmts;
         let Stmt::Call {
             kind,
             through: Some(through),
+            convention,
             ..
         } = &stmts[position]
         else {
             continue;
         };
-        let kind = *kind;
+        let (kind, convention) = (*kind, *convention);
         let through = through.clone();
         match decision {
             Decision::Direct(target, found) => {
@@ -931,7 +940,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                     );
                 }
                 if let Stmt::Call { via, .. } = &mut call {
-                    *via = Some(Box::new(found));
+                    *via = Some(Box::new(self::via(program, found, go)));
                 }
                 stmts[position] = call;
                 // A tail call's results go to this function's caller.
@@ -951,7 +960,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                     width: vlk_arch::arch::pointer_bytes(image.isa),
                     signed: false,
                 };
-                stmts[position] = crate::lift::call_through(kind, image, imported);
+                stmts[position] = crate::lift::call_through_as(kind, image, imported, convention);
                 remove_call_target_assignments(stmts, position, &through);
             }
             Decision::Slot(found) => {
@@ -1042,10 +1051,7 @@ fn decide(
     let mut loads = 0;
     match tracker.eval(state, through, site, &mut loads) {
         Value::Const(target, from) if image.functions.contains_key(&image.code_address(target)) => {
-            Some(Decision::Direct(
-                image.code_address(target),
-                via(program, from),
-            ))
+            Some(Decision::Direct(image.code_address(target), from))
         }
         Value::Import(slot) => Some(Decision::Import(slot)),
         Value::Sym(name @ Base::Def(..), 0) if !vtables(program).is_empty() => {

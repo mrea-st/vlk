@@ -11,12 +11,17 @@ use vlk_types::types::{CallKind, Convention};
 use super::Summaries;
 use super::constants::{Facts, Rules, apply, frame_load, value, word};
 
+/// A call as an instruction gives it, which [`Calls::settle`] completes
+/// once the blocks are known: the callee's convention where the target is
+/// known, the platform's until then.
 pub(super) fn bare(kind: CallKind, image: &Image, target: Option<u64>) -> Stmt {
     Stmt::Call {
         kind,
         target,
         through: None,
-        convention: Convention::of(image.isa, image.format, image.go),
+        convention: target.map_or(Convention::of(image.isa, image.format, false), |target| {
+            crate::lift::convention_of(image, target)
+        }),
         args: None,
         floats_named: false,
         clobbers: None,
@@ -449,7 +454,7 @@ pub(crate) fn call(
         _ => None,
     };
     if let Some(barrier) = barrier
-        && image.go
+        && target.is_some_and(|target| image.go_code(target))
         && name.is_some_and(|name| name.starts_with("runtime.gcWriteBarrier"))
     {
         return Stmt::Call {
@@ -652,14 +657,15 @@ fn append_float_arguments(
     true
 }
 
-/// A call to the address `through` computes. One through an import's slot
-/// passes the arguments its prototype takes.
+/// A call to the address `through` computes, under the platform's
+/// convention. One through an import's slot passes the arguments its
+/// prototype takes.
 pub(crate) fn call_through(kind: CallKind, image: &Image, through: Expr) -> Stmt {
     call_through_as(
         kind,
         image,
         through,
-        Convention::of(image.isa, image.format, image.go),
+        Convention::of(image.isa, image.format, false),
     )
 }
 

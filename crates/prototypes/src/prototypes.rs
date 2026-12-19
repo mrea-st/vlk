@@ -439,7 +439,7 @@ pub fn called(image: &Image, stmt: &Stmt) -> Option<&'static Prototype> {
     };
     if function.sources.contains(&NameSource::Plt) {
         for_image(name, image)
-    } else if image.go && name.starts_with("runtime.") {
+    } else if image.go_code(*target) && name.starts_with("runtime.") {
         unprototyped_runtime_table().get(name)
     } else {
         runtime(name)

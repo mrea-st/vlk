@@ -1371,8 +1371,19 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
         .insert(0x1000, "_ZTV5Shape".into());
     assert!(vtables(&program).contains(&0x1008));
     assert_eq!(slot_functions(&program, 1), vec![0x20]);
-    let virtual_slot = via(&program, Some((0x1008, 4)));
+    let virtual_slot = via(&program, Some((0x1008, 4)), false);
     assert_eq!((virtual_slot.table, virtual_slot.slot), (Table::Vtable, 1));
-    let method = via(&program, Some((0x1010, 12)));
+    let method = via(&program, Some((0x1010, 12)), false);
     assert_eq!((method.table, method.slot), (Table::TraitObject, 0));
+    // In an image with Go code, only Go code calls through a function
+    // value; C linked in calls through a plain pointer.
+    program.image.go = true;
+    assert_eq!(
+        via(&program, Some((0x1010, 0)), true).table,
+        Table::FuncValue
+    );
+    assert_eq!(
+        via(&program, Some((0x1010, 0)), false).table,
+        Table::Pointer
+    );
 }
