@@ -12,7 +12,7 @@
 
 extern uint32_t sink; /* address: 0x20680 */
 
-uint64_t sub_104e0();
+int32_t sub_104e0();
 uint64_t sub_105a8();
 /* end vlk prelude */
 

@@ -76,9 +76,9 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-uint64_t sub_2011c0();
-uint64_t sub_2011d0();
-uint64_t sub_201230();
+int32_t sub_2011d0();
+int32_t sub_201230();
+void sub_2011c0();
 /* end vlk prelude */
 
 == 0x2011c0 -
@@ -120,7 +120,7 @@ int32_t sub_2011d0(struct S2 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_201230 @ 0x201230 */
 int32_t sub_201230(struct S3 *a0, int64_t a1) {
-    if (((int32_t)(sub_2011d0(a0, a1))) == 0) {
+    if (sub_2011d0(a0, a1) == 0) {
         if (a0->f_1c == 0) {
             return -1;
         }

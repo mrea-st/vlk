@@ -65,9 +65,9 @@ struct S4 {
 struct S5 { uint8_t gap_0x0[0x10]; struct S4 *f_10; uint64_t f_18; };
 struct state_fill_s1 { uint8_t *f_0; int32_t f_8; };
 
-uint64_t state_fill();
-uint64_t state_step();
-uint64_t state_tally();
+int32_t state_fill();
+int32_t state_step();
+void state_tally();
 /* end vlk prelude */
 
 == 0x20210 state_tally

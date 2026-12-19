@@ -26,10 +26,10 @@ struct S3 { uint8_t gap_0x0[0x8]; uint32_t f_8; uint32_t f_c; };
 
 extern uint64_t g_204610; /* address: 0x204610 */
 
-uint64_t sub_201420();
-uint64_t sub_201430();
-uint64_t sub_201440();
-uint64_t sub_201470();
+int32_t sub_201420();
+int32_t sub_201430();
+int32_t sub_201440();
+int32_t sub_201470();
 void sub_201560();
 /* end vlk prelude */
 

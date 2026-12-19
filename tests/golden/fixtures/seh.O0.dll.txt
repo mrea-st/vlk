@@ -12,9 +12,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t choose_filter();
+int32_t choose_filter();
+int32_t sub_180001100();
 uint64_t imported_value();
-uint64_t sub_180001100();
 uint64_t sub_1800011c0();
 /* end vlk prelude */
 

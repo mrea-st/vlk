@@ -15,7 +15,7 @@
 
 extern uint64_t g_26b8; /* address: 0x26b8 */
 
-uint64_t sub_1506();
+int32_t sub_1506();
 uint64_t sub_153c();
 /* end vlk prelude */
 

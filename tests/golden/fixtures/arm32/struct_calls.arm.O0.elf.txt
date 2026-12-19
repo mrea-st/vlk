@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t state_fill();
+int state_fill();
 uint64_t state_step();
 void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 /* end vlk prelude */
@@ -72,7 +72,7 @@ int state_step(struct state *s, int flush) {
     uint32_t local_0; /* [sp-10] */
 
     local_0 = (uintptr_t)s;
-    int32_t v1 = (uint32_t)(state_fill(s, (uint32_t)flush));
+    int32_t v1 = state_fill(s, (uint32_t)flush);
     if (v1 == 0 && *(uint32_t *)(local_0 + 16) != 0) {
         int32_t v2 = *(uint8_t *)(*(uint32_t *)(local_0 + 4) + *(uint32_t *)(local_0 + 20));
         state_tally((void *)local_0, v2);

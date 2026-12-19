@@ -15,7 +15,7 @@
 
 extern uint32_t g_24d4; /* address: 0x24d4 */
 
-uint64_t sub_139c();
+int32_t sub_139c();
 uint64_t sub_13cc();
 /* end vlk prelude */
 

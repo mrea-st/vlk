@@ -26,11 +26,11 @@ struct S3 { uint8_t gap_0x0[0x8]; uint32_t f_8; uint32_t f_c; };
 
 extern uint64_t g_2315c8; /* address: 0x2315c8 */
 
-uint64_t sub_2103f8();
-uint64_t sub_21040c();
-uint64_t sub_210418();
-uint64_t sub_210438();
+int32_t sub_21040c();
+int32_t sub_210438();
 uint64_t sub_210530();
+void sub_2103f8();
+void sub_210418();
 /* end vlk prelude */
 
 == 0x210394 -

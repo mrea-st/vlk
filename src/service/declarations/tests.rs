@@ -1178,6 +1178,39 @@ fn calls_take_the_integer_type_their_definition_returns() {
 }
 
 #[test]
+fn calls_take_the_integer_type_returned_by_a_definition_whose_parameters_need_nothing() {
+    let mut callee = analysis(
+        Isa::X86_64,
+        0x1000,
+        "narrow",
+        vec![Stmt::Ret {
+            value: Expr::Const(1),
+            at: None,
+        }],
+    );
+    callee.ir.ret_type = CType::int(1, false);
+    let caller = analysis(
+        Isa::X86_64,
+        0x2000,
+        "caller",
+        vec![
+            call(Isa::X86_64, 0x1000, vec![]),
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    let mut functions = vec![callee, caller];
+    crate::service::batch::share_parameters(&mut functions, &|_| false);
+    assert_eq!(
+        functions[1].callee_returns.get(&0x1000),
+        Some(&CType::int(1, false))
+    );
+    assert!(functions[1].callee_parameters.is_empty());
+}
+
+#[test]
 fn pointer_parameters_the_debug_information_types_are_shared() {
     use crate::types::DeclaredSignature;
     let bytes = CType::pointer_to(CType::Named("unsigned char".into()));

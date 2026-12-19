@@ -15,7 +15,7 @@
 
 extern uint32_t sink; /* address: 0x30610 */
 
-uint64_t sub_103b4();
+int32_t sub_103b4();
 uint64_t sub_10464();
 /* end vlk prelude */
 

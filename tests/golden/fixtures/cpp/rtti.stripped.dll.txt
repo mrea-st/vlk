@@ -62,20 +62,20 @@ extern uint8_t Root_vtable_0; /* address: 0x180002008 */
 extern uint8_t Single_vtable_0; /* address: 0x180002028 */
 extern uint8_t Virtual_vtable_24; /* address: 0x180002088 */
 
+int32_t dispatch();
+int32_t sub_180001060();
+int32_t sub_180001100();
+int64_t sub_180001070();
+int64_t sub_180001170();
+int64_t sub_180001630();
 uint64_t _imported_value__YAHH_Z();
-uint64_t dispatch();
-uint64_t sub_180001000();
 uint64_t sub_180001040();
-uint64_t sub_180001060();
-uint64_t sub_180001070();
 uint64_t sub_1800010b0();
-uint64_t sub_180001100();
 uint64_t sub_180001120();
-uint64_t sub_180001170();
-uint64_t sub_180001520();
 uint64_t sub_180001600();
-uint64_t sub_180001630();
+void sub_180001000();
 void sub_180001510();
+void sub_180001520();
 void sub_180001540();
 /* end vlk prelude */
 

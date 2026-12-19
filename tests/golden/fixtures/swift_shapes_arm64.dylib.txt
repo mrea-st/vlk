@@ -90,16 +90,16 @@ extern uint8_t __s6shapes7CounterCN; /* address: 0x81d0 */
 
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
-uint64_t malloc_size();
+int64_t sub_10c4();
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
-uint64_t sub_e34();
+int64_t sub_e34();
 /* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
 uint64_t swift_allocObject();
 int32_t sub_cec();
+int32_t sub_f5c();
+uint64_t malloc_size();
 uint64_t objc_opt_self();
 uint64_t shapes_Point_y_setter___Swift_Int();
-uint64_t sub_10c4();
-uint64_t sub_f5c();
 uint64_t sub_f7c();
 uint64_t swift_allocObject();
 uint64_t swift_beginAccess();

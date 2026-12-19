@@ -8,8 +8,8 @@
 
 struct S1 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
 
-uint64_t state_fill();
-uint64_t state_step();
+int state_fill();
+int state_step();
 void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 /* end vlk prelude */
 

@@ -61,17 +61,17 @@ extern uint8_t Single_vtable_0; /* address: 0x202e58 */
 extern uint8_t Virtual_vtable_0; /* address: 0x202ee0 */
 extern uint8_t Virtual_vtable_16; /* address: 0x202f18 */
 
+int32_t sub_201a30();
+int32_t sub_201a60();
+int32_t sub_201a78();
+int32_t sub_201a80();
+int32_t sub_201ad0();
+int32_t sub_201b08();
+int32_t sub_201b60();
+int32_t sub_201b90();
+int32_t sub_201be0();
+int32_t sub_201dc0();
 uint64_t imported_value();
-uint64_t sub_201a30();
-uint64_t sub_201a60();
-uint64_t sub_201a78();
-uint64_t sub_201a80();
-uint64_t sub_201ad0();
-uint64_t sub_201b08();
-uint64_t sub_201b60();
-uint64_t sub_201b90();
-uint64_t sub_201be0();
-uint64_t sub_201dc0();
 uint64_t vlk_exception_selector(void);
 uint64_t vlk_exception_value(void);
 void (_Unwind_Resume)(void *);

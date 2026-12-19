@@ -23,8 +23,8 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-uint64_t state_fill();
-uint64_t state_step();
+int state_fill();
+int state_step();
 void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 /* end vlk prelude */
 
@@ -119,7 +119,7 @@ struct state {
     long start;
 };
 int state_step(struct state *s, int flush) {
-    if (((int32_t)(state_fill(s, flush))) == 0) {
+    if (state_fill(s, flush) == 0) {
         if (s->lookahead == 0) {
             return -1;
         }

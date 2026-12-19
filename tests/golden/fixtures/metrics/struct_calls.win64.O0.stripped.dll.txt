@@ -61,9 +61,9 @@ struct S4 {
 };
 struct S5 { uint8_t gap_0x0[0x10]; struct S4 *f_10; uint32_t f_18; };
 
-uint64_t sub_180001000();
-uint64_t sub_180001040();
-uint64_t sub_1800010d0();
+int32_t sub_180001040();
+int32_t sub_1800010d0();
+void sub_180001000();
 /* end vlk prelude */
 
 == 0x180001000 -

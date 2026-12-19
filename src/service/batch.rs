@@ -351,6 +351,7 @@ impl<T> Pending<T> {
 
 /// Types the calls `analysis` makes to the definitions of `parameters`.
 fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
+    apply_returns(analysis, parameters);
     for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let crate::ir::Stmt::Call {
             target: Some(target),
@@ -366,11 +367,6 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
             analysis
                 .callee_parameters
                 .insert(*target, placed.types.clone());
-            if placed.returns == crate::types::CType::Void || placed.returns.integer().is_some() {
-                analysis
-                    .callee_returns
-                    .insert(*target, placed.returns.clone());
-            }
             if placed
                 .order
                 .iter()
@@ -385,20 +381,51 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
     }
 }
 
+/// Gives the calls `analysis` makes to the definitions of `parameters` the type
+/// those return, where it is nothing or an integer.
+fn apply_returns(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
+    for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let crate::ir::Stmt::Call {
+            target: Some(target),
+            through: None,
+            args: Some(args),
+            convention,
+            ..
+        } = stmt
+            && let Some(placed) = parameters.get(target)
+            && *convention == placed.convention
+            && args.len() == placed.types.len()
+            && (placed.returns == crate::types::CType::Void || placed.returns.integer().is_some())
+        {
+            analysis
+                .callee_returns
+                .insert(*target, placed.returns.clone());
+        }
+    }
+}
+
 /// Shares with the calls between `functions` the parameter types a call
 /// cannot pass without knowing them: promoted integers, floats, and the
 /// pointers the debug information types, which a caller's buffer converts
-/// to only when the call knows its type.
+/// to only when the call knows its type, and to every call the type its
+/// definition returns where that is nothing or an integer, as a batch does.
 /// A function `left_out` names shares nothing: a linkage stub, whose
 /// import's own declaration types the calls, or a Go function, whose
 /// parameters Go's own metadata types.
 pub(super) fn share_parameters(functions: &mut [Analysis], left_out: &dyn Fn(u64) -> bool) {
-    let parameters: FxHashMap<u64, Placed> = functions
+    let placed: FxHashMap<u64, Placed> = functions
         .iter()
         .filter(|analysis| !left_out(analysis.ir.addr))
         .filter_map(|analysis| {
+            placed_parameters(&analysis.ir).map(|placed| (analysis.ir.addr, placed))
+        })
+        .collect();
+    let parameters: FxHashMap<u64, Placed> = functions
+        .iter()
+        .filter_map(|analysis| {
             let declared_types = analysis.ir.declared_signature.is_some();
-            placed_parameters(&analysis.ir)
+            placed
+                .get(&analysis.ir.addr)
                 .filter(|placed| {
                     placed.types.iter().any(|ty| {
                         crate::types::promoted_parameter(ty)
@@ -406,11 +433,12 @@ pub(super) fn share_parameters(functions: &mut [Analysis], left_out: &dyn Fn(u64
                             || (declared_types && ty.is_pointer())
                     })
                 })
-                .map(|placed| (analysis.ir.addr, placed))
+                .map(|placed| (analysis.ir.addr, placed.clone()))
         })
         .collect();
     for analysis in functions {
         apply_parameters(analysis, &parameters);
+        apply_returns(analysis, &placed);
     }
 }
 

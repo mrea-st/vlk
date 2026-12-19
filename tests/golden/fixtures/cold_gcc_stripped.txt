@@ -33,8 +33,8 @@ int (__snprintf_chk)(char *, size_t, int, size_t, const char *, ...);
 int main(int, char **, char **);
 int32_t sub_11d0();
 int32_t sub_1200();
+int32_t sub_1290();
 uint64_t __gmon_start__();
-uint64_t sub_1290();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void (__cxa_finalize)(void *);
 void (__stack_chk_fail)(void);

@@ -68,9 +68,9 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-uint64_t sub_180001000();
-uint64_t sub_180001010();
-uint64_t sub_180001070();
+int32_t sub_180001010();
+int32_t sub_180001070();
+void sub_180001000();
 /* end vlk prelude */
 
 == 0x180001000 -

@@ -12,10 +12,10 @@
 /* vlk prelude */
 #include <stdint.h>
 
+int32_t choose_filter();
 int32_t sub_180001110();
-uint64_t choose_filter();
 uint64_t imported_value();
-uint64_t sub_1800010b0();
+void sub_1800010b0();
 /* end vlk prelude */
 
 == 0x180001000 choose_filter

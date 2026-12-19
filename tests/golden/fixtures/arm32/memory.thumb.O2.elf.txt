@@ -15,7 +15,7 @@ struct S1 { uint8_t gap_0x0[0x3]; uint8_t f_3; uint8_t f_4; uint8_t f_5; uint8_t
 
 extern int grid[]; /* address: 0x30214 */
 
-uint64_t grid_get();
+int grid_get();
 /* end vlk prelude */
 
 == 0x2013c copy_bytes

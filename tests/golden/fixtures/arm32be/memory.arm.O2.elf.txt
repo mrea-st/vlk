@@ -13,8 +13,8 @@
 
 extern int grid[]; /* address: 0x3022c */
 
-uint64_t grid_get();
-uint64_t string_length();
+int grid_get();
+uint32_t string_length();
 /* end vlk prelude */
 
 == 0x2013c copy_bytes

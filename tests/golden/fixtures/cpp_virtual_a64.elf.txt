@@ -26,11 +26,11 @@ struct S3 { uint8_t gap_0x0[0x8]; uint32_t f_8; uint32_t f_c; };
 
 extern uint64_t _ZL4used; /* address: 0x2315c8 */
 
-uint64_t Rect__Rect();
-uint64_t Rect__scaled();
-uint64_t Square__Square();
+int32_t Rect__scaled();
+int32_t Square__area();
 uint64_t Square___Square();
-uint64_t Square__area();
+void Rect__Rect();
+void Square__Square();
 /* end vlk prelude */
 
 == 0x210394 __cxa_pure_virtual

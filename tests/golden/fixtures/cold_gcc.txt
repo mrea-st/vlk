@@ -32,9 +32,9 @@ int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(v
 int (__snprintf_chk)(char *, size_t, int, size_t, const char *, ...);
 int main(int, char **, char **);
 int32_t deregister_tm_clones();
+int32_t lookup();
 int32_t register_tm_clones();
 uint64_t __gmon_start__();
-uint64_t lookup();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void (__cxa_finalize)(void *);
 void (__stack_chk_fail)(void);

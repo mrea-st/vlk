@@ -79,9 +79,9 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-uint64_t sub_2101cc();
-uint64_t sub_2101f0();
-uint64_t sub_21025c();
+int32_t sub_2101f0();
+int32_t sub_21025c();
+void sub_2101cc();
 /* end vlk prelude */
 
 == 0x2101cc -
