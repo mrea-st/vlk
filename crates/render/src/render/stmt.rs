@@ -136,8 +136,11 @@ pub(super) fn conformed(
     };
     if let Some(ty) = pointer
         && let Some(address) = expr::local_offset_integer(value, ctx).or_else(|| {
+            // An end of a local already printed as one, as a loop's bound is; an
+            // address printed otherwise may lie outside every local.
             ctx.frame_bounds
                 .get(&expr::render_expr(value, ctx))
+                .filter(|bound| **bound == printed.text)
                 .cloned()
         })
     {
