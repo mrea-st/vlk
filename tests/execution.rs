@@ -112,6 +112,7 @@ fn calls_fault_into_the_recorder_and_return_the_interpreters_values() {
     };
     let scratch = execution::scratch_dir("execution-driver");
     let function = r#"#include <stdint.h>
+#include <stdio.h>
 long helper(long, double);
 int compare(const char *, const char *);
 long tail(long);
@@ -121,6 +122,7 @@ long tail(long);
 #define tail (*(__typeof__(tail) *)(uintptr_t)0x3000)
 long vlk_function_0(long a, char *p, long (*through)(long)) {
     char text[8] = "abc";
+    fputs("1 2 3\n", stdout);
     long r = helper(a + 1, 2.5);
     r += compare(text, (const char *)(uintptr_t)0x200000000000);
     p[3] = (char)*(volatile uint8_t *)(uintptr_t)0x200000000004;
@@ -189,7 +191,7 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
         &format!("r 0 7 3 5 {region:x} 4000 0\nr 0 7 3 5 {region:x} 4000 1 2000\n"),
     );
     std::fs::remove_dir_all(&scratch).ok();
-    let runs = oracle::parse(&output, 2);
+    let runs = oracle::parse(&output, 2).unwrap_or_else(|reason| panic!("{reason}\n{output}"));
     let run = &runs[0];
     let results = |ordinal: u64| vlk::eval::hash(7 ^ ordinal, 0x2_0000);
     let targets: Vec<u64> = run.calls.iter().map(|call| call.target).collect();
@@ -213,6 +215,26 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     assert_eq!(targets, [0x1000, 0x2000], "{output}");
     assert_eq!(ended.end, ("trap".to_owned(), 0x2000), "{output}");
     assert!(ended.written.is_empty(), "{output}");
+}
+
+/// Each run reaches the oracle as a frame of its length and its records:
+/// a frame the program did not finish ends the output, and anything else
+/// that does not read as records is a reason, not a panic.
+#[test]
+fn the_runs_records_read_only_as_whole_frames() {
+    let runs = oracle::parse("= 7\nv 2a\n.\n= 9\nv", 2).expect("one whole frame");
+    assert_eq!(runs[0].end, ("v".to_owned(), 0x2a));
+    assert_eq!(runs[1].end, ("stopped".to_owned(), 0));
+    for (output, reason) in [
+        ("1 2 3\n= 7\nv 2a\n.\n", "outside a frame"),
+        ("= 5\nv 2a\n", "does not end its run"),
+        ("= 7\nh 2g\n.\n", "not a hexadecimal value"),
+        ("= 6\nc 1\n.\n", "is short"),
+        ("= b\noverflow\n.\n", "outgrew"),
+    ] {
+        let error = oracle::parse(output, 1).expect_err(output);
+        assert!(error.contains(reason), "{output}: {error}");
+    }
 }
 
 /// Printed code broken on purpose disagrees, one fault for each thing the

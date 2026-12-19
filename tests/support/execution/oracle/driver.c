@@ -9,6 +9,7 @@
    and the keys of the result registers. */
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -55,6 +56,11 @@ static volatile uint64_t vlk_stop_address;
 static void *vlk_program_base;
 static char vlk_output[VLK_OUTPUT];
 static size_t vlk_length;
+/* Whether the records of this run outgrew vlk_output. */
+static int vlk_overflow;
+/* Where the records go: the standard output the driver was given, which
+   the code it runs cannot write to. */
+static int vlk_records;
 
 static uint64_t vlk_hash(uint64_t seed, uint64_t key) {
     uint64_t value = seed ^ (key * 0x9e3779b97f4a7c15ULL);
@@ -64,8 +70,30 @@ static uint64_t vlk_hash(uint64_t seed, uint64_t key) {
 }
 
 static void vlk_text(const char *text) {
-    while (*text && vlk_length < VLK_OUTPUT - 1) {
+    while (*text) {
+        if (vlk_length == VLK_OUTPUT) {
+            vlk_overflow = 1;
+            return;
+        }
         vlk_output[vlk_length++] = *text++;
+    }
+}
+
+/* Sends the records of one run as a frame: its length, then the records. */
+static void vlk_send(void) {
+    char header[32];
+    int length = snprintf(header, sizeof header, "= %zx\n", vlk_length);
+    const char *parts[2] = {header, vlk_output};
+    size_t sizes[2] = {(size_t)length, vlk_length};
+    for (int i = 0; i < 2; i++) {
+        size_t sent = 0;
+        while (sent < sizes[i]) {
+            ssize_t wrote = write(vlk_records, parts[i] + sent, sizes[i] - sent);
+            if (wrote <= 0) {
+                exit(2);
+            }
+            sent += (size_t)wrote;
+        }
     }
 }
 
@@ -346,6 +374,12 @@ int main(int argc, char **argv) {
         return 2;
     }
     vlk_read_image(argv[1]);
+    vlk_records = dup(1);
+    int null = open("/dev/null", O_WRONLY);
+    if (vlk_records < 0 || null < 0 || dup2(null, 1) < 0) {
+        return 2;
+    }
+    close(null);
     Dl_info program;
     if (!dladdr((const void *)&vlk_read_image, &program)) {
         return 2;
@@ -383,6 +417,7 @@ int main(int argc, char **argv) {
             }
         }
         vlk_length = 0;
+        vlk_overflow = 0;
         vlk_ordinal = 0;
         vlk_stop = 0;
         if (sigsetjmp(vlk_jump, 1) == 0) {
@@ -398,9 +433,12 @@ int main(int argc, char **argv) {
         while (vlk_page_count > 0) {
             munmap((void *)vlk_pages[--vlk_page_count], vlk_page_size);
         }
+        if (vlk_overflow) {
+            vlk_length = 0;
+            vlk_text("overflow\n");
+        }
         vlk_text(".\n");
-        fwrite(vlk_output, 1, vlk_length, stdout);
-        fflush(stdout);
+        vlk_send();
     }
     return 0;
 }

@@ -1050,29 +1050,77 @@ pub struct CRun {
     pub written: BTreeMap<u64, u8>,
 }
 
-fn hex(word: &str) -> u64 {
-    u64::from_str_radix(word, 16).unwrap_or_else(|_| panic!("a hex value: {word}"))
+fn hex(word: &str) -> Result<u64, String> {
+    u64::from_str_radix(word, 16).map_err(|_| format!("`{word}` is not a hexadecimal value"))
 }
 
-fn bytes(text: &str) -> Vec<u8> {
+fn bytes(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return Err(format!("`{text}` is not hexadecimal bytes"));
+    }
     (0..text.len() / 2)
-        .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hex bytes"))
+        .map(|at| {
+            u8::from_str_radix(&text[2 * at..2 * at + 2], 16)
+                .map_err(|_| format!("`{text}` is not hexadecimal bytes"))
+        })
         .collect()
 }
 
-/// The runs the program printed, one per trial; a trial it did not finish
-/// ends as `stopped`.
-pub fn parse(output: &str, count: usize) -> Vec<CRun> {
+/// The runs the program sent, one per trial, each a frame of its length
+/// and its records; a trial it did not finish ends as `stopped`, and a
+/// frame that does not read as records gives the reason.
+pub fn parse(output: &str, count: usize) -> Result<Vec<CRun>, String> {
     let mut runs = Vec::new();
+    let mut rest = output;
+    while let Some(header) = rest.strip_prefix("= ") {
+        let Some((length, after)) = header.split_once('\n') else {
+            break;
+        };
+        let length = usize::try_from(hex(length)?).map_err(|error| error.to_string())?;
+        // A frame the program did not finish sending ends the output.
+        let Some(frame) = after.get(..length) else {
+            break;
+        };
+        runs.push(parse_run(frame)?);
+        rest = &after[length..];
+    }
+    if !rest.is_empty() && !rest.starts_with("= ") {
+        return Err("the program sent output outside a frame".to_owned());
+    }
+    while runs.len() < count {
+        runs.push(CRun {
+            end: ("stopped".to_owned(), 0),
+            ..CRun::default()
+        });
+    }
+    Ok(runs)
+}
+
+fn parse_run(frame: &str) -> Result<CRun, String> {
     let mut run = CRun::default();
-    for line in output.lines() {
+    let Some(records) = frame.strip_suffix(".\n") else {
+        return Err("a frame does not end its run".to_owned());
+    };
+    for line in records.lines() {
         let mut words = line.split(' ');
         let tag = words.next().unwrap_or_default();
         let words: Vec<&str> = words.collect();
+        let word = |at: usize| {
+            words
+                .get(at)
+                .copied()
+                .ok_or_else(|| format!("the record `{line}` is short"))
+        };
         match tag {
-            "h" => run.top = hex(words[0]),
+            "h" => run.top = hex(word(0)?)?,
             "c" => {
-                let values: Vec<u64> = words.iter().map(|word| hex(word)).collect();
+                let values = words
+                    .iter()
+                    .map(|word| hex(word))
+                    .collect::<Result<Vec<u64>, String>>()?;
+                if values.len() < 26 {
+                    return Err(format!("the record `{line}` is short"));
+                }
                 run.calls.push(CCall {
                     target: values[0],
                     integers: values[2..10].to_vec(),
@@ -1082,38 +1130,40 @@ pub fn parse(output: &str, count: usize) -> Vec<CRun> {
                 });
             }
             "s" | "p" => {
-                let (position, text) = (
-                    hex(words[0]) as usize,
-                    words.get(1).copied().unwrap_or_default(),
-                );
-                let call = run.calls.last_mut().expect("a call before its arguments");
+                let position =
+                    usize::try_from(hex(word(0)?)?).map_err(|error| error.to_string())?;
+                let text = bytes(words.get(1).copied().unwrap_or_default())?;
+                let call = run
+                    .calls
+                    .last_mut()
+                    .ok_or_else(|| format!("the record `{line}` follows no call"))?;
                 if tag == "s" {
-                    call.strings.insert(position, bytes(text));
+                    call.strings.insert(position, text);
                 } else {
-                    call.pointees.insert(position, bytes(text));
+                    call.pointees.insert(position, text);
                 }
             }
-            "q" => run.returned_pointee = Some(bytes(words.first().copied().unwrap_or_default())),
+            "q" => run.returned_pointee = Some(bytes(words.first().copied().unwrap_or_default())?),
             "w" => {
-                let start = hex(words[0]);
-                for (offset, byte) in bytes(words.get(1).copied().unwrap_or_default())
+                let start = hex(word(0)?)?;
+                for (offset, byte) in bytes(words.get(1).copied().unwrap_or_default())?
                     .into_iter()
                     .enumerate()
                 {
                     run.written.insert(start + offset as u64, byte);
                 }
             }
-            "." => runs.push(std::mem::take(&mut run)),
-            _ => run.end = (tag.to_owned(), words.first().map_or(0, |word| hex(word))),
+            "overflow" => return Err("the records of a run outgrew the driver's buffer".to_owned()),
+            _ => {
+                let at = match words.first() {
+                    Some(word) => hex(word)?,
+                    None => 0,
+                };
+                run.end = (tag.to_owned(), at);
+            }
         }
     }
-    while runs.len() < count {
-        runs.push(CRun {
-            end: ("stopped".to_owned(), 0),
-            ..CRun::default()
-        });
-    }
-    runs
+    Ok(run)
 }
 
 /// How one trial compared.
@@ -1819,7 +1869,15 @@ fn check_batch(
             },
             |output: &String| !output.lines().any(|line| line.starts_with("timeout")),
         );
-        let c_runs = parse(&output, trials.len());
+        let c_runs = match parse(&output, trials.len()) {
+            Ok(runs) => runs,
+            Err(reason) => {
+                result.verdict =
+                    Verdict::NotComparable(format!("the program's records do not read: {reason}"));
+                results.push(result);
+                continue;
+            }
+        };
         let mut difference = None;
         for ((trial, (run, foreign, unwritten)), c_run) in trials.iter().zip(&runs).zip(&c_runs) {
             if *foreign {
