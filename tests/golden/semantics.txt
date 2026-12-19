@@ -1,8 +1,8 @@
-# 36530 functions, 408201 compared runs
+# 36601 functions, 409041 compared runs
 # runs left unfinished:
 #   cache maintenance requires external memory state (Go): 3
 #   exclusive access requires an external memory monitor (Go): 1299
-#   machine state unavailable (C and C++): 144
+#   machine state unavailable (C and C++): 156
 #   machine state unavailable (Go): 881
 #   machine state unavailable (Rust): 72
 #   step limit (C and C++): 3383

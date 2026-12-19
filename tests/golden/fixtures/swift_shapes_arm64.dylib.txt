@@ -1,0 +1,725 @@
+# swift_shapes_arm64.dylib: macho aarch64 no entry, 62 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x990 4 _$s6shapes5PointV1xSivg symtab,dynamic,function-starts
+0x994 8 _$s6shapes5PointV1xSivs symtab,dynamic,function-starts
+0x99c 16 _$s6shapes5PointV1xSivM symtab,dynamic,function-starts
+0x9ac 8 _$s6shapes5PointV1ySivg symtab,dynamic,function-starts
+0x9b4 8 _$s6shapes5PointV1ySivs symtab,dynamic,function-starts
+0x9bc 16 _$s6shapes5PointV1ySivM symtab,dynamic,function-starts
+0x9cc 8 _$s6shapes7CounterC5countSivpfi symtab,dynamic,function-starts
+0x9d4 48 _$s6shapes7CounterC5countSivg symtab,dynamic,function-starts
+0xa04 60 _$s6shapes7CounterC5countSivs symtab,dynamic,function-starts
+0xa40 48 _$s6shapes7CounterC5countSivM symtab,dynamic,function-starts
+0xa70 12 _$s6shapes7CounterC5labelSSvpfi symtab,dynamic,function-starts
+0xa7c 72 _$s6shapes7CounterC5labelSSvg symtab,dynamic,function-starts
+0xac4 80 _$s6shapes7CounterC5labelSSvs symtab,dynamic,function-starts
+0xb14 48 _$s6shapes7CounterC5labelSSvM symtab,dynamic,function-starts
+0xb44 44 _$s6shapes7CounterCACycfC symtab,dynamic,function-starts
+0xb70 20 _$s6shapes7CounterCACycfc symtab,dynamic,function-starts
+0xb84 76 _$s6shapes7CounterC4bump2byS2i_tF symtab,dynamic,function-starts
+0xbd0 28 _$s6shapes7CounterCfd symtab,dynamic,function-starts
+0xbec 36 _$s6shapes7CounterCfD symtab,dynamic,function-starts
+0xc10 32 _$s6shapes4areaySdAA5ShapeOF symtab,dynamic,function-starts
+0xc30 8 - function-starts
+0xc38 12 - function-starts
+0xc44 52 - function-starts
+0xc78 68 - function-starts
+0xcbc 48 - function-starts
+0xcec 4 - function-starts
+0xcf0 28 - function-starts
+0xd0c 36 - function-starts
+0xd30 44 - function-starts
+0xd5c 20 - function-starts
+0xd70 196 _$s6shapes6recordySis4Int8V_SitF symtab,dynamic,function-starts
+0xe34 280 - function-starts
+0xf4c 12 - function-starts
+0xf58 4 - function-starts
+0xf5c 32 - function-starts
+0xf7c 40 - function-starts
+0xfa4 16 _$s6shapes5PointVMa symtab,dynamic,function-starts,swift
+0xfb4 20 - function-starts
+0xfc8 72 - function-starts
+0x1010 68 - function-starts
+0x1054 8 - function-starts
+0x105c 8 - function-starts
+0x1064 16 _$s6shapes5ShapeOMa symtab,dynamic,function-starts,swift
+0x1074 32 _$s6shapes7CounterCMa symtab,dynamic,function-starts,swift
+0x1094 16 type metadata accessor for shapes.Tally function-starts,swift
+0x10a4 32 type metadata accessor for shapes.Ledger function-starts,swift
+0x10c4 80 - function-starts
+0x1114 4 - function-starts
+0x1118 4 - function-starts
+0x111c 4 - function-starts
+0x1120 4 - function-starts
+0x1124 12 _malloc_size plt
+0x1130 12 _memcpy plt
+0x113c 12 _memmove plt
+0x1148 12 _objc_opt_self plt
+0x1154 12 _swift_allocObject plt
+0x1160 12 _swift_beginAccess plt
+0x116c 12 _swift_bridgeObjectRelease plt
+0x1178 12 _swift_bridgeObjectRetain plt
+0x1184 12 _swift_deallocClassInstance plt
+0x1190 12 _swift_endAccess plt
+0x119c 12 _swift_getTypeByMangledNameInContext2 plt
+/* vlk prelude */
+#include <stdint.h>
+#include <string.h>
+
+struct S1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; uint64_t f_20; };
+struct S2 { uint8_t gap_0x0[0x20]; uint8_t f_20; uint8_t gap_0x21[0x7]; uint64_t f_28; };
+struct S3 { uint8_t gap_0x0[0x10]; int64_t f_10; uint64_t f_18; };
+struct S4 { uint32_t f_0; uint8_t gap_0x4[0xc]; uint8_t f_10; };
+struct S5 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
+struct S6 { uint64_t f_0; uint8_t f_8; };
+struct S7 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
+struct S8 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
+struct __s6shapes6recordySis4Int8V_SitF_s1 { uint8_t gap_0x0[0x10]; void *f_10; uint64_t f_18; };
+struct sub_e34_s1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
+struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
+
+extern uint64_t _swiftEmptyArrayStorage_41d8; /* address: 0x41d8 */
+extern uint8_t __s6shapes5PointVN; /* address: 0x4068 */
+extern uint8_t __s6shapes5ShapeON; /* address: 0x4100 */
+extern uint8_t __s6shapes7CounterCN; /* address: 0x81d0 */
+
+/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
+/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
+uint64_t malloc_size();
+/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
+uint64_t sub_e34();
+/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
+uint64_t swift_allocObject();
+int32_t sub_cec();
+uint64_t _s6shapes5PointV1ySivs();
+uint64_t objc_opt_self();
+uint64_t sub_10c4();
+uint64_t sub_f5c();
+uint64_t sub_f7c();
+uint64_t swift_allocObject();
+uint64_t swift_beginAccess();
+uint64_t swift_bridgeObjectRelease();
+uint64_t swift_bridgeObjectRetain();
+uint64_t swift_deallocClassInstance();
+uint64_t swift_endAccess();
+uint64_t swift_getTypeByMangledNameInContext2();
+void _s6shapes5PointV1xSivg();
+/* end vlk prelude */
+
+== 0x990 _$s6shapes5PointV1xSivg
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointV1xSivg @ 0x990 */
+int64_t _s6shapes5PointV1xSivg(int64_t a0) {
+    return a0;
+}
+
+== 0x994 _$s6shapes5PointV1xSivs
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointV1xSivs @ 0x994 */
+int64_t _s6shapes5PointV1xSivs(int64_t a0) {
+    uint64_t v1;
+
+    *(uint64_t *)(v1) = a0;
+    return a0;
+}
+
+== 0x99c _$s6shapes5PointV1xSivM
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointV1xSivM @ 0x99c */
+int32_t _s6shapes5PointV1xSivM(void) {
+    return (uintptr_t)_s6shapes5PointV1xSivg;
+}
+
+== 0x9ac _$s6shapes5PointV1ySivg
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointV1ySivg @ 0x9ac */
+int64_t _s6shapes5PointV1ySivg(int64_t a0, int64_t a1) {
+    return a1;
+}
+
+== 0x9b4 _$s6shapes5PointV1ySivs
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointV1ySivs @ 0x9b4 */
+int64_t _s6shapes5PointV1ySivs(int64_t a0) {
+    uint64_t v1;
+
+    *(uint64_t *)(v1 + 0x8) = a0;
+    return a0;
+}
+
+== 0x9bc _$s6shapes5PointV1ySivM
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointV1ySivM @ 0x9bc */
+int32_t _s6shapes5PointV1ySivM(void) {
+    return (uintptr_t)_s6shapes5PointV1xSivg;
+}
+
+== 0x9cc _$s6shapes7CounterC5countSivpfi
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5countSivpfi @ 0x9cc */
+int32_t _s6shapes7CounterC5countSivpfi(void) {
+    return 0;
+}
+
+== 0x9d4 _$s6shapes7CounterC5countSivg
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5countSivg @ 0x9d4 */
+int32_t _s6shapes7CounterC5countSivg(void) {
+    uint64_t v3;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
+
+    swift_beginAccess(v3 + 16, local_0, 0, 0);
+    return *(uint64_t *)(v3 + 0x10);
+}
+
+== 0xa04 _$s6shapes7CounterC5countSivs
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5countSivs @ 0xa04 */
+int64_t _s6shapes7CounterC5countSivs(int64_t a0) {
+    uint64_t v2;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
+
+    int64_t v6 = swift_beginAccess(v2 + 16, local_0, 1, 0);
+    *(uint64_t *)(v2 + 0x10) = a0;
+    return v6;
+}
+
+== 0xa40 _$s6shapes7CounterC5countSivM
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5countSivM @ 0xa40 */
+int32_t _s6shapes7CounterC5countSivM(int64_t a0) {
+    uint64_t v2;
+
+    swift_beginAccess(v2 + 16, a0, 33, 0);
+    return 0x1118;
+}
+
+== 0xa70 _$s6shapes7CounterC5labelSSvpfi
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvpfi @ 0xa70 */
+int32_t _s6shapes7CounterC5labelSSvpfi(void) {
+    return 0;
+}
+
+== 0xa7c _$s6shapes7CounterC5labelSSvg
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvg @ 0xa7c */
+int32_t _s6shapes7CounterC5labelSSvg(void) {
+    uint64_t v3;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
+
+    swift_beginAccess(v3 + 24, local_0, 0, 0);
+    int32_t v5 = *(uint64_t *)(v3 + 0x18);
+    swift_bridgeObjectRetain(*(uint64_t *)(v3 + 0x20));
+    return v5;
+}
+
+== 0xac4 _$s6shapes7CounterC5labelSSvs
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvs @ 0xac4 */
+int32_t _s6shapes7CounterC5labelSSvs(int64_t a0, int64_t a1) {
+    uint64_t v1;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-48] */
+
+    swift_beginAccess(v1 + 24, local_0, 1, 0);
+    int64_t v7 = *(uint64_t *)(v1 + 0x20);
+    *(uint64_t *)(v1 + 0x18) = a0;
+    *(uint64_t *)(v1 + 0x20) = a1;
+    return swift_bridgeObjectRelease(v7);
+}
+
+== 0xb14 _$s6shapes7CounterC5labelSSvM
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC5labelSSvM @ 0xb14 */
+int32_t _s6shapes7CounterC5labelSSvM(int64_t a0) {
+    uint64_t v2;
+
+    swift_beginAccess(v2 + 24, a0, 33, 0);
+    return 0x1118;
+}
+
+== 0xb44 _$s6shapes7CounterCACycfC
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterCACycfC @ 0xb44 */
+int64_t _s6shapes7CounterCACycfC(void) {
+    uint64_t v2;
+
+    struct S1 *v4 = (struct S1 *)(swift_allocObject(v2, 40, 7));
+    v4->f_10 = 0;
+    v4->f_18 = 0;
+    v4->f_20 = 0xe000000000000000;
+    return (uintptr_t)v4;
+}
+
+== 0xb70 _$s6shapes7CounterCACycfc
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterCACycfc @ 0xb70 */
+int64_t _s6shapes7CounterCACycfc(void) {
+    uint64_t v1;
+
+    __builtin_memset((void *)(v1 + 0x10), 0x0, 16);
+    *(uint64_t *)(v1 + 0x20) = 0xe000000000000000;
+    return v1;
+}
+
+== 0xb84 _$s6shapes7CounterC4bump2byS2i_tF
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterC4bump2byS2i_tF @ 0xb84 */
+int64_t _s6shapes7CounterC4bump2byS2i_tF(int64_t a0) {
+    uint64_t v2;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
+
+    swift_beginAccess(v2 + 16, local_0, 1, 0);
+    int64_t v6 = *(uint64_t *)(v2 + 0x10);
+    int64_t v7 = (uint64_t)v6 + a0;
+    if (((v6 ^ (int64_t)((uint64_t)v6 + a0)) & (a0 ^ (int64_t)((uint64_t)v6 + a0))) < 0) {
+        __builtin_trap();
+    }
+    *(uint64_t *)(v2 + 0x10) = v7;
+    return v7;
+}
+
+== 0xbd0 _$s6shapes7CounterCfd
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterCfd @ 0xbd0 */
+int32_t _s6shapes7CounterCfd(void) {
+    uint64_t v3;
+
+    swift_bridgeObjectRelease(*(uint64_t *)(v3 + 0x20));
+    return v3;
+}
+
+== 0xbec _$s6shapes7CounterCfD
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterCfD @ 0xbec */
+int32_t _s6shapes7CounterCfD(void) {
+    uint64_t v4;
+
+    swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x20));
+    return swift_deallocClassInstance(v4, 40, 7);
+}
+
+== 0xc10 _$s6shapes4areaySdAA5ShapeOF
+-- decompile
+/* vlk pseudo-C: _$s6shapes4areaySdAA5ShapeOF @ 0xc10 */
+double _s6shapes4areaySdAA5ShapeOF(int64_t a0, int32_t a1) {
+    return ((a1 & 0xff) == 1 ? a0 : a0 * 3.0) * a0;
+}
+
+== 0xc30 -
+-- decompile
+/* vlk pseudo-C: sub_c30 @ 0xc30 */
+int64_t sub_c30(int64_t a0) {
+    uint64_t v1;
+
+    *(uint8_t *)(v1) = a0;
+    return a0;
+}
+
+== 0xc38 -
+-- decompile
+/* vlk pseudo-C: sub_c38 @ 0xc38 */
+int64_t sub_c38(void) {
+    return _swiftEmptyArrayStorage_41d8;
+}
+
+== 0xc44 -
+-- decompile
+/* vlk pseudo-C: sub_c44 @ 0xc44 */
+int32_t sub_c44(void) {
+    uint64_t v3;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
+
+    swift_beginAccess(v3 + 16, local_0, 0, 0);
+    return swift_bridgeObjectRetain(*(uint64_t *)(v3 + 0x10));
+}
+
+== 0xc78 -
+-- decompile
+/* vlk pseudo-C: sub_c78 @ 0xc78 */
+int32_t sub_c78(int64_t a0) {
+    uint64_t v2;
+    _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
+
+    swift_beginAccess(v2 + 16, local_0, 1, 0);
+    int64_t v6 = *(uint64_t *)(v2 + 0x10);
+    *(uint64_t *)(v2 + 0x10) = a0;
+    return swift_bridgeObjectRelease(v6);
+}
+
+== 0xcbc -
+-- decompile
+/* vlk pseudo-C: sub_cbc @ 0xcbc */
+int32_t sub_cbc(int64_t a0) {
+    uint64_t v2;
+
+    swift_beginAccess(v2 + 16, a0, 33, 0);
+    return 0xcec;
+}
+
+== 0xcec -
+-- decompile
+/* vlk pseudo-C: sub_cec @ 0xcec */
+int32_t sub_cec(void) {
+    return swift_endAccess();
+}
+
+== 0xcf0 -
+-- decompile
+/* vlk pseudo-C: sub_cf0 @ 0xcf0 */
+int32_t sub_cf0(void) {
+    uint64_t v3;
+
+    swift_bridgeObjectRelease(*(uint64_t *)(v3 + 0x10));
+    return v3;
+}
+
+== 0xd0c -
+-- decompile
+/* vlk pseudo-C: sub_d0c @ 0xd0c */
+int32_t sub_d0c(void) {
+    uint64_t v4;
+
+    swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x10));
+    return swift_deallocClassInstance(v4, 24, 7);
+}
+
+== 0xd30 -
+-- decompile
+/* vlk pseudo-C: sub_d30 @ 0xd30 */
+int64_t sub_d30(void) {
+    uint64_t v2;
+
+    uint64_t *v4 = (uint64_t *)(swift_allocObject(v2, 24, 7));
+    v4[2] = _swiftEmptyArrayStorage_41d8;
+    return (uintptr_t)v4;
+}
+
+== 0xd5c -
+-- decompile
+/* vlk pseudo-C: sub_d5c @ 0xd5c */
+int64_t sub_d5c(void) {
+    uint64_t v1;
+
+    *(uint64_t *)(v1 + 0x10) = _swiftEmptyArrayStorage_41d8;
+    return v1;
+}
+
+== 0xd70 _$s6shapes6recordySis4Int8V_SitF
+-- decompile
+/* vlk pseudo-C: _$s6shapes6recordySis4Int8V_SitF @ 0xd70 */
+/* struct: a0 +0x10:uint64_t, +0x18:uint64_t */
+/* struct: a1 +0x10:uint64_t */
+int64_t _s6shapes6recordySis4Int8V_SitF(int64_t a0, int64_t a1) {
+    _Alignas(16) struct __attribute__((packed)) { void *f_0; } local_0; /* [sp-38] */
+    _Alignas(16) uint8_t local_1[0x28]; /* [sp-60] */
+
+    uint8_t v2 = a0;
+    void *v4 = (void *)_swiftEmptyArrayStorage_41d8;
+    local_0.f_0 = v4;
+    swift_beginAccess(&local_0.f_0, local_1, 33, 0);
+    struct __s6shapes6recordySis4Int8V_SitF_s1 *v9 = (struct __s6shapes6recordySis4Int8V_SitF_s1 *)(sub_e34(0, 1, 1, v4));
+    uint64_t v10 = (uintptr_t)v9->f_10;
+    uint64_t v11 = v9->f_18;
+    int64_t v21 = v10 + 1;
+    if (v10 >= v11 >> 1) {
+        v9 = (struct __s6shapes6recordySis4Int8V_SitF_s1 *)(sub_e34(v11 > 1, v21, 1, v9));
+    }
+    v9->f_10 = (void *)v21;
+    struct S2 *v13 = (struct S2 *)((uint8_t *)v9 + (v10 << 4));
+    v13->f_20 = v2;
+    v13->f_28 = a1;
+    swift_endAccess(local_1);
+    int64_t v22 = (uintptr_t)v9->f_10;
+    swift_bridgeObjectRelease(v9);
+    return v22;
+}
+
+== 0xe34 -
+-- decompile
+/* vlk pseudo-C: sub_e34 @ 0xe34 */
+int64_t sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
+    uint64_t v1;
+    uint64_t v12;
+    int64_t v4;
+    struct sub_e34_s1 *result;
+
+    uint8_t v2 = a0;
+    if ((a2 & 0x1) == 0) {
+        v4 = a1;
+    } else {
+        int64_t v3 = a3->f_18;
+        v4 = (uint64_t)v3 >> 1;
+        if (v4 < a1) {
+            if ((int64_t)((uint64_t)v4 + 0x4000000000000000) < 0) {
+                __builtin_trap();
+            }
+            v4 = ((int64_t)(v3 & 0xfffffffffffffffe) > a1 ? v3 & 0xfffffffffffffffe : a1);
+        }
+    }
+    uint64_t v5 = a3->f_10;
+    v1 = (v4 > (int64_t)v5 ? v4 : v5);
+    if (v1 == 0) {
+        result = (struct sub_e34_s1 *)_swiftEmptyArrayStorage_41d8;
+    } else {
+        uint64_t v19 = v1 << 4;
+        int64_t v7 = v19 + 32;
+        uint8_t v8 = v19 >= -32;
+        if (v1 >> 60 != 0 || v8 != 0) {
+            __builtin_trap();
+        }
+        void *v10 = (void *)(sub_10c4(0x82d8, 0x11f0));
+        {
+            uint64_t call_values[2];
+            call_values[0] = swift_allocObject(v10, v7, 7);
+            call_values[1] = v12; /* also returned by the call */
+            a0 = call_values[0];
+            a1 = call_values[1];
+        }
+        result = (struct sub_e34_s1 *)a0;
+        int64_t v20 = malloc_size();
+        v1 = (uint64_t)((v20 < 32 ? (int64_t)((uint64_t)v20 - 17) : (int64_t)((uint64_t)v20 - 32)) >> 4) << 1;
+        result->f_10 = v5;
+        result->f_18 = v1;
+    }
+    uint64_t dst = (uintptr_t)((uint8_t *)result + 0x20);
+    if ((v2 & 0x1) == 0) {
+        memcpy((void *)dst, (uint8_t *)a3 + 0x20, v5 << 4);
+    } else {
+        v1 = (uintptr_t)((uint8_t *)a3 + 0x20 + (v5 << 4));
+        if (result != a3 || dst >= v1) {
+            memmove((void *)dst, (uint8_t *)a3 + 0x20, v5 << 4);
+        }
+        a3->f_10 = 0;
+    }
+    swift_bridgeObjectRelease(a3);
+    return (uintptr_t)result;
+}
+
+== 0xf4c -
+-- decompile
+/* vlk pseudo-C: sub_f4c @ 0xf4c */
+/* struct: a0 +0x0:uint64_t, +0x8:uint64_t */
+/* struct: a1 +0x0:uint64_t, +0x8:uint64_t */
+double sub_f4c(uint64_t a0, uint64_t a1) {
+    struct vlk_vector vector = { .low.f64 = *(double *)(a1), .high.s64 = *(uint64_t *)(a1 + 0x8) };
+    *(uint64_t *)(a0) = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
+    *(uint64_t *)(a0 + 0x8) = vector.high.s64;
+    return vector.low.f64;
+}
+
+== 0xf58 -
+-- decompile
+/* vlk pseudo-C: sub_f58 @ 0xf58 */
+int64_t sub_f58(int64_t a0) {
+    return a0;
+}
+
+== 0xf5c -
+-- decompile
+/* vlk pseudo-C: sub_f5c @ 0xf5c */
+int32_t sub_f5c(struct S4 *a0, int32_t a1) {
+    if (a1 == 0 || a0->f_10 == 0) {
+        return 0;
+    }
+    return a0->f_0 + 1;
+}
+
+== 0xf7c -
+-- decompile
+/* vlk pseudo-C: sub_f7c @ 0xf7c */
+struct S5 *sub_f7c(struct S5 *a0, uint32_t a1, int32_t a2) {
+    uint8_t v1;
+
+    if (a1 == 0) {
+        if (a2 == 0) {
+            return a0;
+        }
+        v1 = 0;
+    } else {
+        a0->f_0 = (uint64_t)a1 - 1;
+        a0->f_8 = 0;
+        if (a2 == 0) {
+            return a0;
+        }
+        v1 = 1;
+    }
+    a0->f_10 = v1;
+    return a0;
+}
+
+== 0xfa4 _$s6shapes5PointVMa
+-- decompile
+/* vlk pseudo-C: _$s6shapes5PointVMa @ 0xfa4 */
+int32_t _s6shapes5PointVMa(void) {
+    return (uintptr_t)(&__s6shapes5PointVN);
+}
+
+== 0xfb4 -
+-- decompile
+/* vlk pseudo-C: sub_fb4 @ 0xfb4 */
+struct S6 *sub_fb4(struct S6 *a0, struct S6 *a1) {
+    int64_t v1 = a1->f_0;
+    a0->f_8 = a1->f_8;
+    a0->f_0 = v1;
+    return a0;
+}
+
+== 0xfc8 -
+-- decompile
+/* vlk pseudo-C: sub_fc8 @ 0xfc8 */
+uint32_t sub_fc8(struct S7 *a0, uint32_t a1) {
+    switch (a1) {
+    case 0:
+        return 0;
+    case 1 ... 254:;
+        uint32_t v1 = a0->f_8;
+        return (v1 > 1 ? v1 ^ 0xff : 0xffffffff) + 1;
+    default:
+        if (a0->f_9 == 0) {
+            uint32_t v3 = a0->f_8;
+            return (v3 > 1 ? v3 ^ 0xff : 0xffffffff) + 1;
+        }
+        return a0->f_0 + 254 + 1;
+    }
+}
+
+== 0x1010 -
+-- decompile
+/* vlk pseudo-C: sub_1010 @ 0x1010 */
+struct S8 *sub_1010(struct S8 *a0, uint32_t a1, uint32_t a2) {
+    if (a1 > 254) {
+        a0->f_8 = 0;
+        a0->f_0 = (uint64_t)a1 - 255;
+        if (a2 >= 255) {
+            a0->f_9 = 1;
+        }
+        return a0;
+    }
+    if (a2 >= 255) {
+        a0->f_9 = 0;
+    }
+    if (a1 == 0) {
+        return a0;
+    }
+    a0->f_8 = -a1;
+    return a0;
+}
+
+== 0x1054 -
+-- decompile
+/* vlk pseudo-C: sub_1054 @ 0x1054 */
+int32_t sub_1054(uint8_t *a0) {
+    return a0[8];
+}
+
+== 0x105c -
+-- decompile
+/* vlk pseudo-C: sub_105c @ 0x105c */
+uint8_t *sub_105c(uint8_t *a0, int32_t a1) {
+    a0[8] = a1;
+    return a0;
+}
+
+== 0x1064 _$s6shapes5ShapeOMa
+-- decompile
+/* vlk pseudo-C: _$s6shapes5ShapeOMa @ 0x1064 */
+int32_t _s6shapes5ShapeOMa(void) {
+    return (uintptr_t)(&__s6shapes5ShapeON);
+}
+
+== 0x1074 _$s6shapes7CounterCMa
+-- decompile
+/* vlk pseudo-C: _$s6shapes7CounterCMa @ 0x1074 */
+int32_t _s6shapes7CounterCMa(void) {
+    return objc_opt_self((&__s6shapes7CounterCN));
+}
+
+== 0x1094 type metadata accessor for shapes.Tally
+-- decompile
+/* vlk pseudo-C: type metadata accessor for shapes.Tally @ 0x1094 */
+int32_t type_metadata_accessor_for_shapes_Tally(void) {
+    return 0x4178;
+}
+
+== 0x10a4 type metadata accessor for shapes.Ledger
+-- decompile
+/* vlk pseudo-C: type metadata accessor for shapes.Ledger @ 0x10a4 */
+int32_t type_metadata_accessor_for_shapes_Ledger(void) {
+    return objc_opt_self(0x8278);
+}
+
+== 0x10c4 -
+-- decompile
+/* vlk pseudo-C: sub_10c4 @ 0x10c4 */
+int64_t sub_10c4(uint64_t *a0, uint64_t *a1) {
+    int64_t v2 = *a0;
+    if (v2 == 0 || (v2 & 0x1) != 0) {
+        int64_t v3 = *a1;
+        v2 = swift_getTypeByMangledNameInContext2((uint8_t *)a1 + (int32_t)v3, v3 >> 32, 0, 0);
+        *a0 = v2;
+    }
+    return v2;
+}
+
+== 0x1114 -
+-- decompile
+/* vlk pseudo-C: sub_1114 @ 0x1114 */
+int32_t sub_1114(int64_t a0) {
+    _s6shapes5PointV1ySivs(a0);
+    return a0;
+}
+
+== 0x1118 -
+-- decompile
+/* vlk pseudo-C: sub_1118 @ 0x1118 */
+int32_t sub_1118(void) {
+    return sub_cec();
+}
+
+== 0x111c -
+-- decompile
+/* vlk pseudo-C: sub_111c @ 0x111c */
+int32_t sub_111c(struct S5 *a0, int64_t a1, int64_t a2) {
+    sub_f7c(a0, a1, a2);
+    return (uintptr_t)a0;
+}
+
+== 0x1120 -
+-- decompile
+/* vlk pseudo-C: sub_1120 @ 0x1120 */
+int32_t sub_1120(struct S4 *a0, int64_t a1) {
+    return sub_f5c(a0, a1);
+}
+
+== 0x1124 _malloc_size
+-- decompile
+
+== 0x1130 _memcpy
+-- decompile
+
+== 0x113c _memmove
+-- decompile
+
+== 0x1148 _objc_opt_self
+-- decompile
+
+== 0x1154 _swift_allocObject
+-- decompile
+
+== 0x1160 _swift_beginAccess
+-- decompile
+
+== 0x116c _swift_bridgeObjectRelease
+-- decompile
+
+== 0x1178 _swift_bridgeObjectRetain
+-- decompile
+
+== 0x1184 _swift_deallocClassInstance
+-- decompile
+
+== 0x1190 _swift_endAccess
+-- decompile
+
+== 0x119c _swift_getTypeByMangledNameInContext2
+-- decompile

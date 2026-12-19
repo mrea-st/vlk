@@ -1,4 +1,4 @@
-# arm64e.o: macho aarch64 no entry, 18 functions, 0 lift failures, 0 unsupported, 0 gotos
+# arm64e.o: macho aarch64 no entry, 23 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x0 12 _signed_return symtab,dynamic
 0xc 12 _signed_return_a symtab,dynamic
 0x18 12 _authenticated_return symtab,dynamic
@@ -17,8 +17,26 @@
 0xdc 16 _invoke_az symtab,dynamic
 0xec 16 _invoke_bz symtab,dynamic
 0xfc 40 _pointer_hints symtab,dynamic
+0x124 60 _return_hints symtab,dynamic
+0x160 8 _return_b_pc symtab,dynamic
+0x168 8 _return_a_register symtab,dynamic
+0x170 8 _return_b_register symtab,dynamic
+0x178 8 _generic_code symtab,dynamic
 /* vlk prelude */
 #include <stdint.h>
+
+#ifndef VLK_PACGA
+#define VLK_PACGA
+#if defined(__aarch64__)
+static inline uint64_t vlk_pacga(uint64_t value, uint64_t modifier) {
+    uint64_t code;
+    __asm__ (".arch_extension pauth\n\tpacga %0, %1, %2" : "=r"(code) : "r"(value), "r"(modifier));
+    return code;
+}
+#else
+uint64_t vlk_pacga(uint64_t value, uint64_t modifier);
+#endif
+#endif
 /* end vlk prelude */
 
 == 0x0 _signed_return
@@ -145,4 +163,40 @@ int32_t invoke_bz(void *a0) {
 /* vlk pseudo-C: _pointer_hints @ 0xfc */
 int64_t pointer_hints(int64_t a0) {
     return a0;
+}
+
+== 0x124 _return_hints
+-- decompile
+/* vlk pseudo-C: _return_hints @ 0x124 */
+int64_t return_hints(uint64_t a0) {
+    return a0 + 5;
+}
+
+== 0x160 _return_b_pc
+-- decompile
+/* vlk pseudo-C: _return_b_pc @ 0x160 */
+int64_t return_b_pc(uint64_t a0) {
+    return a0 + 6;
+}
+
+== 0x168 _return_a_register
+-- decompile
+/* vlk pseudo-C: _return_a_register @ 0x168 */
+int64_t return_a_register(uint64_t a0) {
+    return a0 + 3;
+}
+
+== 0x170 _return_b_register
+-- decompile
+/* vlk pseudo-C: _return_b_register @ 0x170 */
+int64_t return_b_register(uint64_t a0) {
+    return a0 + 4;
+}
+
+== 0x178 _generic_code
+-- decompile
+/* vlk pseudo-C: _generic_code @ 0x178 */
+int64_t generic_code(int64_t a0, int64_t a1) {
+    uint64_t t81 = vlk_pacga((uint64_t)(a0), (uint64_t)(a1));
+    return t81;
 }

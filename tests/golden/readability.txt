@@ -1,5 +1,6 @@
 # fixture: function lines, prelude lines, declared variables, casts, register names, unsigned comments, traps, gotos, indirect calls, unknown values, deepest nesting summed over functions
 alt.o: 15 lines, 3 prelude lines, 4 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+apple_narrow_arguments_arm64.o: 17 lines, 3 prelude lines, 1 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 arm32/aggregate_abi.arm.O0.elf: 330 lines, 3 prelude lines, 149 variables, 131 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/aggregate_abi.arm.O2.elf: 297 lines, 3 prelude lines, 183 variables, 123 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 arm32/aggregate_abi.thumb.O0.elf: 361 lines, 3 prelude lines, 167 variables, 147 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
@@ -227,7 +228,7 @@ arm64_loops0.o: 49 lines, 3 prelude lines, 9 variables, 2 casts, 0 registers, 0 
 arm64_loops_stripped.o: 62 lines, 3 prelude lines, 12 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 7 nesting
 arm64_macho.o: 74 lines, 31 prelude lines, 24 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 arm64_switch.elf: 9 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-arm64e.o: 72 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 8 indirect calls, 0 unknowns, 0 nesting
+arm64e.o: 93 lines, 16 prelude lines, 1 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 8 indirect calls, 0 unknowns, 0 nesting
 calls_a64.elf: 113 lines, 39 prelude lines, 17 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
 calls_a64.o: 112 lines, 40 prelude lines, 17 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
 codeview/l4_memory.O0.dll: 26 lines, 6 prelude lines, 2 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
@@ -1740,6 +1741,7 @@ seh_cpp.O0.dll: 27 lines, 5 prelude lines, 2 variables, 0 casts, 0 registers, 0 
 seh_cpp.O2.dll: 19 lines, 5 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 shared_pointers_x64.so: 16 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
 strings.o: 4 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+swift_shapes_arm64.dylib: 433 lines, 43 prelude lines, 58 variables, 74 casts, 0 registers, 0 unsigned, 3 traps, 0 gotos, 0 indirect calls, 0 unknowns, 13 nesting
 switch_jumptable.o: 85 lines, 5 prelude lines, 1 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 switch_jumptable_x64.o: 90 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 switch_value_table.o: 8 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting

@@ -1,0 +1,37 @@
+# apple_narrow_arguments_arm64.o: macho aarch64 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x0 8 _widen symtab,dynamic
+0x8 12 _clamp_byte symtab,dynamic
+0x14 16 _pass_down symtab,dynamic
+0x24 72 _scaled symtab,dynamic
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x0 _widen
+-- decompile
+/* vlk pseudo-C: _widen @ 0x0 */
+int32_t widen(uint32_t a0, uint32_t a1) {
+    return a1 + a0;
+}
+
+== 0x8 _clamp_byte
+-- decompile
+/* vlk pseudo-C: _clamp_byte @ 0x8 */
+int32_t clamp_byte(int32_t a0, int32_t a1) {
+    return (a0 < a1 ? a0 : a1);
+}
+
+== 0x14 _pass_down
+-- decompile
+/* vlk pseudo-C: _pass_down @ 0x14 */
+int32_t pass_down(int32_t a0, int32_t a1) {
+    return (uint32_t)((a1 & 0xffff) + (int8_t)a0) * 3;
+}
+
+== 0x24 _scaled
+-- decompile
+/* vlk pseudo-C: _scaled @ 0x24 */
+int32_t scaled(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, int64_t a8) {
+    uint32_t v1 = (uint8_t)a8;
+    return (int8_t)((uint64_t)a8 >> 8) * 10 + (a5 * 6 + (a0 + (a1 << 1) + a2 * 3 + (a3 << 2) + a4 * 5) - a6 + (a6 << 3) + (a7 << 3) + v1 * 9);
+}

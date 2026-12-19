@@ -125,7 +125,9 @@ fn every_native_fixture_function_prints_compilable_c() {
         for function in binary.functions() {
             let code = binary.decompile(function.addr, None, None).unwrap();
             assert!(!code.contains("unsupported"), "{code}");
-            // A generic authentication code uses a key C cannot reach.
+            // A generic authentication code uses a key C cannot reach,
+            // through an instruction on the target and a provided function
+            // elsewhere.
             if function.name.as_deref() != Some("_generic_code") {
                 assert!(!code.contains("__asm"), "{code}");
             }
@@ -220,8 +222,23 @@ fn a_generic_authentication_code_keeps_its_inputs_in_order() {
     let code = binary.decompile(function.addr, None, None).unwrap();
     assert!(code.contains("pacga %0, %1, %2"), "{code}");
     assert!(
-        code.contains(r#""r"((uint64_t)(a0)), "r"((uint64_t)(a1))"#),
+        code.contains("vlk_pacga((uint64_t)(a0), (uint64_t)(a1))"),
         "{code}"
+    );
+    // The instruction is compiled where the target has it.
+    let source = common::root().join("target/macos-native-pacga.c");
+    fs::write(&source, &code).unwrap();
+    let result = Command::new("clang")
+        .args(["--target=aarch64-unknown-none", "-ffreestanding", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(source.with_extension("o"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
 }
 

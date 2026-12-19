@@ -1,6 +1,11 @@
 use super::expr::{Ctx, render_expr, render_word};
 use vlk_ir::ir::{Expr, MachineInstruction, RegRef};
 
+/// A generic authentication code, made with a key only the machine the
+/// code runs on holds: the instruction on `AArch64`, and elsewhere a
+/// function the environment provides.
+pub(super) const PACGA_DEFINITION: &str = "#ifndef VLK_PACGA\n#define VLK_PACGA\n#if defined(__aarch64__)\nstatic inline uint64_t vlk_pacga(uint64_t value, uint64_t modifier) {\n    uint64_t code;\n    __asm__ (\".arch_extension pauth\\n\\tpacga %0, %1, %2\" : \"=r\"(code) : \"r\"(value), \"r\"(modifier));\n    return code;\n}\n#else\nuint64_t vlk_pacga(uint64_t value, uint64_t modifier);\n#endif\n#endif\n\n";
+
 fn expected_in_output(inputs: &[Expr], outputs: &[RegRef], width: u8, ctx: &Ctx<'_>) -> bool {
     let [result] = outputs else {
         return false;
@@ -238,12 +243,9 @@ fn render_inner(
             "__asm__ volatile (\"dc zva, %0\" : : \"r\"((uint64_t)({})) : \"memory\");",
             address()
         ),
-        MachineInstruction::ArmPacGeneric => format!(
-            "__asm__ (\".arch_extension pauth\\n\\tpacga %0, %1, %2\" : \"=r\"({}) : \"r\"((uint64_t)({})), \"r\"((uint64_t)({})));",
-            output(0),
-            input(0),
-            input(1)
-        ),
+        MachineInstruction::ArmPacGeneric => {
+            format!("{} = vlk_pacga({}, {});", output(0), word(0), word(1))
+        }
         MachineInstruction::ArmLoadAcquire { width } => {
             let suffix = match width {
                 1 => "b",

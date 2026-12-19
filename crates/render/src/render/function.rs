@@ -914,6 +914,14 @@ fn render_with(
     out.insert_str(definitions_at, &super::prelude::section(&globals));
     let debug = debug_definitions(ir, &out, &ctx.arrays, &symbols.user_definitions);
     out.insert_str(definitions_at, &debug);
+    if uses_machine_instruction(ir, |instruction| {
+        matches!(instruction, MachineInstruction::ArmPacGeneric)
+    }) {
+        out.insert_str(
+            0,
+            &super::prelude::section(super::machine::PACGA_DEFINITION),
+        );
+    }
     if vector_groups
         .iter()
         .any(|group| mentions.contains(&group.name))
