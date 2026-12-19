@@ -1017,7 +1017,10 @@ pub(crate) fn apply_void_return(ir: &mut FunctionIr) {
                     used_elsewhere |= reads_register(lhs, arch::RETURN);
                     used_elsewhere |= reads_register(rhs, arch::RETURN);
                 }
-                Stmt::BrifFlags { .. } | Stmt::Br { .. } | Stmt::Trap { .. } => {}
+                Stmt::BrifFlags { .. }
+                | Stmt::Br { .. }
+                | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. } => {}
                 Stmt::BrIndirect { target, .. } => {
                     used_elsewhere |= reads_register(target, arch::RETURN)
                 }

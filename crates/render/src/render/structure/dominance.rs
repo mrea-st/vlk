@@ -456,6 +456,7 @@ impl<'a> Graph<'a> {
             Some(
                 stmt @ (Stmt::Ret { .. }
                 | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. }
                 | Stmt::BrIndirect { .. }
                 | Stmt::Br { target: None, .. }),
             ) => out.push(Node::Stmt(stmt.clone())),
@@ -868,7 +869,11 @@ fn labels_in(nodes: &[Node], found: &mut Vec<u64>) {
 fn ends(nodes: &[Node]) -> bool {
     match nodes.last() {
         Some(Node::Stmt(
-            Stmt::Ret { .. } | Stmt::Br { .. } | Stmt::BrIndirect { .. } | Stmt::Trap { .. },
+            Stmt::Ret { .. }
+            | Stmt::Br { .. }
+            | Stmt::BrIndirect { .. }
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. },
         ))
         | Some(Node::Break { .. })
         | Some(Node::Continue { .. }) => true,

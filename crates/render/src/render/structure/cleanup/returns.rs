@@ -105,7 +105,8 @@ pub(crate) fn inline_return_tails(nodes: &mut Vec<Node>) {
                     | Stmt::Call { .. }
                     | Stmt::Unsupported { .. }
                     | Stmt::Ret { .. }
-                    | Stmt::Trap { .. },
+                    | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. },
                 ) => {}
                 Node::Stmt(Stmt::Brif { target, .. }) => {
                     let Some(tail) = known.get(target) else {

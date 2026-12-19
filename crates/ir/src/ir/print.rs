@@ -311,6 +311,7 @@ fn render_stmt(stmt: &Stmt, isa: Isa) -> String {
         ),
         Stmt::Unsupported { text, .. } => format!("unsupported: {text}"),
         Stmt::Trap { .. } => "trap".to_owned(),
+        Stmt::ExceptionReturn { .. } => "exception return".to_owned(),
     }
 }
 

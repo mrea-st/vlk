@@ -82,7 +82,7 @@ impl Structurer<'_> {
             }
             if matches!(
                 block.stmts.last(),
-                Some(Stmt::Ret { .. }) | Some(Stmt::Trap { .. })
+                Some(Stmt::Ret { .. }) | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. })
             ) {
                 return None;
             }
@@ -236,7 +236,8 @@ impl Structurer<'_> {
                     | Stmt::BrIndirect { .. }
                     | Stmt::Switch { .. }
                     | Stmt::Ret { .. }
-                    | Stmt::Trap { .. },
+                    | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. },
                 ) => return false,
                 _ => {}
             }
@@ -665,6 +666,7 @@ impl Structurer<'_> {
             Some(
                 Stmt::Ret { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
                     | Stmt::Br { .. }
                     | Stmt::BrIndirect { .. }
                     | Stmt::Switch { .. }

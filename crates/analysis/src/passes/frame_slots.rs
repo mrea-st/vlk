@@ -853,7 +853,7 @@ pub fn block_entry_frame_offsets(ir: &FunctionIr, sp: u16) -> Vec<Option<i64>> {
                 }
                 Some(Stmt::Ret { .. })
                 | Some(Stmt::BrIndirect { .. })
-                | Some(Stmt::Trap { .. }) => {}
+                | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
                 _ => {
                     if position + 1 < ir.blocks.len() {
                         successors.push(position + 1);

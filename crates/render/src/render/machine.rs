@@ -5,6 +5,9 @@ use vlk_ir::ir::{Expr, MachineInstruction, RegRef};
 /// code runs on holds: the instruction on `AArch64`, and elsewhere a
 /// function the environment provides.
 pub(super) const PACGA_DEFINITION: &str = "#ifndef VLK_PACGA\n#define VLK_PACGA\n#if defined(__aarch64__)\nstatic inline uint64_t vlk_pacga(uint64_t value, uint64_t modifier) {\n    uint64_t code;\n    __asm__ (\".arch_extension pauth\\n\\tpacga %0, %1, %2\" : \"=r\"(code) : \"r\"(value), \"r\"(modifier));\n    return code;\n}\n#else\nuint64_t vlk_pacga(uint64_t value, uint64_t modifier);\n#endif\n#endif\n\n";
+/// A return from an exception: the instruction on `AArch64`, and elsewhere
+/// a function the environment provides.
+pub(super) const EXCEPTION_RETURN_DEFINITION: &str = "#ifndef VLK_EXCEPTION_RETURN\n#define VLK_EXCEPTION_RETURN\n#if defined(__aarch64__)\nstatic inline __attribute__((noreturn)) void vlk_exception_return(void) {\n    __asm__ volatile (\"eret\");\n    __builtin_unreachable();\n}\n#else\n__attribute__((noreturn)) void vlk_exception_return(void);\n#endif\n#endif\n\n";
 
 fn expected_in_output(inputs: &[Expr], outputs: &[RegRef], width: u8, ctx: &Ctx<'_>) -> bool {
     let [result] = outputs else {

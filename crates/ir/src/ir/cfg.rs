@@ -266,6 +266,7 @@ pub fn closed(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], closure
                 Some(
                     Stmt::Ret { .. }
                         | Stmt::Trap { .. }
+                        | Stmt::ExceptionReturn { .. }
                         | Stmt::Br {
                             target: Some(_),
                             ..
@@ -346,7 +347,9 @@ pub fn normal_successors(
                 out.extend(find(*target));
             }
         }
-        Some(Stmt::Ret { .. }) | Some(Stmt::BrIndirect { .. }) | Some(Stmt::Trap { .. }) => {}
+        Some(Stmt::Ret { .. })
+        | Some(Stmt::BrIndirect { .. })
+        | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
         Some(Stmt::Br { target: None, .. }) if unknown_branch == UnknownBranch::Stop => {}
         _ => out.extend(fallthrough),
     }

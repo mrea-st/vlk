@@ -608,7 +608,10 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
         Stmt::Unsupported { .. } => {
             constants.clear();
         }
-        Stmt::Br { .. } | Stmt::BrifFlags { .. } | Stmt::Trap { .. } => {}
+        Stmt::Br { .. }
+        | Stmt::BrifFlags { .. }
+        | Stmt::Trap { .. }
+        | Stmt::ExceptionReturn { .. } => {}
     }
 }
 

@@ -1612,6 +1612,9 @@ impl State {
                 }
             }
             Stmt::Trap { .. } => return Ok(Some(Step::Stopped("trap".to_owned()))),
+            Stmt::ExceptionReturn { .. } => {
+                return Ok(Some(Step::Stopped("exception return".to_owned())));
+            }
             Stmt::Unsupported { text, .. } => {
                 return Err(invalid(format!("unsupported instruction: {text}")).into());
             }

@@ -1478,7 +1478,7 @@ fn can_return(blocks: &[Block]) -> bool {
             Some(Stmt::Ret { .. } | Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }) => {
                 return true;
             }
-            Some(Stmt::Trap { .. }) => {}
+            Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
             last => {
                 let next = &successors[index];
                 // Code that runs off the end of what was lifted may go anywhere.

@@ -100,7 +100,7 @@ fn cyclic_edges_match_start_map_dispatch() {
                             }
                             Some(Stmt::Ret { .. })
                             | Some(Stmt::BrIndirect { .. })
-                            | Some(Stmt::Trap { .. }) => {}
+                            | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
                             _ => next.push(position + 1),
                         }
                         next.retain(|position| *position < blocks.len());

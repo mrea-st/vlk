@@ -780,7 +780,7 @@ fn fate(
     if successors[index].is_empty()
         && !matches!(
             blocks[index].stmts.last(),
-            Some(Stmt::Trap { .. } | Stmt::Ret { .. })
+            Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } | Stmt::Ret { .. })
         )
     {
         return Fate::Read;
@@ -819,7 +819,7 @@ fn event(stmt: &Stmt) -> Option<Fate> {
             })
         }
         Stmt::Ret { .. } => Some(Fate::Returned),
-        Stmt::Trap { .. } => Some(Fate::Unused),
+        Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => Some(Fate::Unused),
         Stmt::Unsupported { .. } => Some(Fate::Read),
         // A call whose arguments are unknown may take the result as one,
         // where the return register is also the first argument.

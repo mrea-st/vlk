@@ -131,7 +131,7 @@ fn follow(
 ) -> Result<bool, &'static str> {
     let out = "a removed statement is followed out of the blocks";
     match stmt {
-        Stmt::Ret { .. } | Stmt::Trap { .. } => Ok(true),
+        Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => Ok(true),
         Stmt::Br { target, .. } => {
             let Some(next) = target.and_then(|target| index.get(&target)) else {
                 return Err(out);

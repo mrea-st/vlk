@@ -240,7 +240,12 @@ fn ends_unknown(blocks: &[Block], index: usize) -> bool {
         Some(Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. }) => {
             !known(target) || index + 1 == blocks.len()
         }
-        Some(Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::Switch { .. }) => false,
+        Some(
+            Stmt::Ret { .. }
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. }
+            | Stmt::Switch { .. },
+        ) => false,
         _ => index + 1 == blocks.len(),
     }
 }

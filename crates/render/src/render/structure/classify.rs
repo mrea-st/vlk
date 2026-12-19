@@ -555,6 +555,7 @@ fn stmt_kind(stmt: &Stmt) -> &'static str {
         Stmt::Call { .. } => "call",
         Stmt::Ret { .. } => "return",
         Stmt::Trap { .. } => "trap",
+        Stmt::ExceptionReturn { .. } => "exception return",
         Stmt::Brif { .. } => "if goto",
         Stmt::BrifFlags { .. } => "if flags goto",
         Stmt::Switch { .. } => "switch goto",

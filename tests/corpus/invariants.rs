@@ -96,6 +96,7 @@ fn ir_runs_off_the_end(ir: &FunctionIr, reachable: &FxHashSet<usize>) -> bool {
             Some(
                 Stmt::Ret { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
                     | Stmt::Br { .. }
                     | Stmt::BrIndirect { .. }
                     | Stmt::Switch { .. }
@@ -122,6 +123,7 @@ fn falls_through(nodes: &[Node]) -> bool {
             Stmt::Ret { .. }
                 | Stmt::Call { .. }
                 | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. }
                 | Stmt::Br { .. }
                 | Stmt::BrIndirect { .. }
                 | Stmt::Switch { .. }
@@ -162,7 +164,12 @@ fn reachable(ir: &FunctionIr) -> FxHashSet<usize> {
                 pending.extend(cases.iter().filter_map(|(_, target)| position(target)));
                 pending.extend(default.as_ref().and_then(position));
             }
-            Some(Stmt::Ret { .. } | Stmt::BrIndirect { .. } | Stmt::Trap { .. }) => {}
+            Some(
+                Stmt::Ret { .. }
+                | Stmt::BrIndirect { .. }
+                | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. },
+            ) => {}
             _ => pending.push(next),
         }
     }
@@ -264,6 +271,7 @@ fn dropped_effects(ir: &FunctionIr, nodes: &[Node], reachable: &FxHashSet<usize>
                     | Stmt::Machine { .. }
                     | Stmt::Unsupported { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
                     | Stmt::Ret { .. }
             )
         })
@@ -362,7 +370,8 @@ fn unassigned_reads(ir: &FunctionIr, isa: Isa) -> FxHashSet<u16> {
             | Stmt::BrifFlags { .. }
             | Stmt::Br { .. }
             | Stmt::Unsupported { .. }
-            | Stmt::Trap { .. } => {}
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. } => {}
         }
     }
     let exempt: &[u16] = match isa {

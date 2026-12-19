@@ -405,6 +405,7 @@ pub(crate) fn prune_unreachable(nodes: &mut Vec<Node>) {
                     | Stmt::Switch { .. }
                     | Stmt::Ret { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
             ) {
                 reachable = false;
             }
@@ -620,6 +621,7 @@ pub(super) fn ends(nodes: &[Node], break_leaves: bool) -> bool {
                 | Stmt::BrIndirect { .. }
                 | Stmt::Switch { .. }
                 | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. }
         ),
         Some(Node::Continue { .. }) => true,
         Some(Node::Break { .. }) => break_leaves,

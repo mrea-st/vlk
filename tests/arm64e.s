@@ -140,3 +140,10 @@ _return_b_register:
 _generic_code:
     pacga x0, x0, x1
     ret
+
+// Restores two registers from the frame an exception handler saved and
+// returns from the exception, authenticating where it returns to.
+.globl _exception_return
+_exception_return:
+    ldp x0, x1, [sp], #16
+    eretaa

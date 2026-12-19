@@ -73,7 +73,13 @@ pub(in crate::render) fn merged(ir: &FunctionIr) -> Option<FunctionIr> {
         })
         || !matches!(
             ir.blocks.last().and_then(|block| block.stmts.last()),
-            Some(Stmt::Ret { .. } | Stmt::Br { .. } | Stmt::Trap { .. } | Stmt::Switch { .. })
+            Some(
+                Stmt::Ret { .. }
+                    | Stmt::Br { .. }
+                    | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
+                    | Stmt::Switch { .. }
+            )
         )
     {
         return None;

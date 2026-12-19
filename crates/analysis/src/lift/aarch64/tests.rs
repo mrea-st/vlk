@@ -791,3 +791,21 @@ fn a_subtract_with_carry_after_a_compare_compares_the_whole_pair() {
         }
     }
 }
+
+#[test]
+fn an_exception_return_ends_its_block_with_nothing_after_it() {
+    // eret, eretaa, eretab
+    for word in [0xd69f_03e0, 0xd69f_0bff, 0xd69f_0fff] {
+        let ir = lifted(&[word, RET]);
+        let first = &ir.blocks[0];
+        assert!(
+            matches!(first.stmts.as_slice(), [Stmt::ExceptionReturn { .. }]),
+            "{word:#x}: {:?}",
+            first.stmts
+        );
+        assert!(
+            vlk_ir::ir::cfg::all_successors(&ir)[0].is_empty(),
+            "{word:#x}"
+        );
+    }
+}

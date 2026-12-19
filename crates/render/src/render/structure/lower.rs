@@ -89,6 +89,7 @@ impl Lowering {
                     | Stmt::Br { .. }
                     | Stmt::Ret { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
                     | Stmt::BrIndirect { .. }
                     | Stmt::Switch { .. } => self.leave(stmt.clone()),
                     Stmt::Brif { .. } | Stmt::BrifFlags { .. } => {

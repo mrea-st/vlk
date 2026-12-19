@@ -639,6 +639,10 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             lifter.out.stmts.push(Stmt::Trap { at: None });
             return true;
         }
+        O::ERET | O::ERETAA | O::ERETAB => {
+            lifter.out.stmts.push(Stmt::ExceptionReturn { at: None });
+            return true;
+        }
         O::RET
         | O::RETAA
         | O::RETAB
@@ -828,6 +832,9 @@ fn outlined_body(
                 | O::RETABSPPC
                 | O::RETAASPPCR
                 | O::RETABSPPCR
+                | O::ERET
+                | O::ERETAA
+                | O::ERETAB
                 | O::BRK
                 | O::UDF
                 | O::SVC

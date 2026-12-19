@@ -129,6 +129,7 @@ pub(in crate::lift) fn split_shared_calls(
                     ..
                 } | Stmt::Ret { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
             )
         );
         // The first call of the block whose format the block does not set.
@@ -181,6 +182,7 @@ pub(in crate::lift) fn split_shared_calls(
                 Stmt::Br { .. }
                     | Stmt::Ret { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
                     | Stmt::BrIndirect { .. }
                     | Stmt::Switch { .. }
             )

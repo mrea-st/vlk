@@ -834,6 +834,7 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                         | Stmt::Switch { .. }
                         | Stmt::Ret { .. }
                         | Stmt::Trap { .. }
+                        | Stmt::ExceptionReturn { .. }
                 )
             }) {
                 return false;
@@ -844,7 +845,7 @@ fn closed_normal_flow(blocks: &[Block], edges: Edges) -> bool {
                 })
             };
             match last {
-                Stmt::Ret { .. } | Stmt::Trap { .. } => true,
+                Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => true,
                 Stmt::Br {
                     target: Some(target),
                     ..
@@ -1012,7 +1013,10 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
             .find(|(writes, reads)| writes.contains(&register) || reads.contains(&register))
         {
             Some((_, reads)) => !reads.contains(&register),
-            None => matches!(stmts.last(), Some(Stmt::Ret { .. } | Stmt::Trap { .. })),
+            None => matches!(
+                stmts.last(),
+                Some(Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. })
+            ),
         };
         if !vlk_ir::ir::visit::statement_writes_register(&stmts[position], register) && !overwritten
         {

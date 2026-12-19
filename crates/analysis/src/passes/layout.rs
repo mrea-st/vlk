@@ -41,7 +41,9 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
                 }
                 next.extend(default.and_then(|target| position.get(&target).copied()));
             }
-            Some(Stmt::Ret { .. }) | Some(Stmt::BrIndirect { .. }) | Some(Stmt::Trap { .. }) => {}
+            Some(Stmt::Ret { .. })
+            | Some(Stmt::BrIndirect { .. })
+            | Some(Stmt::Trap { .. } | Stmt::ExceptionReturn { .. }) => {}
             _ => next.extend(following),
         }
         next.dedup();
@@ -82,6 +84,7 @@ pub fn normalize_layout(ir: &mut FunctionIr) {
                 Stmt::Ret { .. }
                 | Stmt::BrIndirect { .. }
                 | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. }
                 | Stmt::Switch { .. },
             ) => {}
             // A block that fell through keeps going where it went before.

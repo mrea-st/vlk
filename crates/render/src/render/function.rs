@@ -926,6 +926,17 @@ fn render_with(
             &super::prelude::section(super::machine::PACGA_DEFINITION),
         );
     }
+    if ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(stmt, Stmt::ExceptionReturn { .. }))
+    {
+        out.insert_str(
+            0,
+            &super::prelude::section(super::machine::EXCEPTION_RETURN_DEFINITION),
+        );
+    }
     if vector_groups
         .iter()
         .any(|group| mentions.contains(&group.name))

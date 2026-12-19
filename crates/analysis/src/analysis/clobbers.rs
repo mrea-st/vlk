@@ -877,7 +877,7 @@ pub(crate) fn clobbers_knowing(
                     block_terminated = true;
                     break;
                 }
-                Stmt::Trap { .. } => {
+                Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => {
                     block_terminated = true;
                     break;
                 }

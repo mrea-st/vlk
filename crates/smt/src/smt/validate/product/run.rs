@@ -653,6 +653,12 @@ pub(super) fn run(
                 }
                 ended = true;
             }
+            (Stmt::ExceptionReturn { .. }, Stmt::ExceptionReturn { .. }) => {
+                if let Some(undefined) = undefined_after(&path, &before, &after) {
+                    obligations.push((what.clone(), undefined));
+                }
+                ended = true;
+            }
             (Stmt::Trap { .. }, Stmt::Trap { .. }) => {
                 obligations.push((
                     what.clone(),
@@ -1610,7 +1616,10 @@ pub(super) fn left_on_entry(
                     targets.extend(*default);
                     ended = true;
                 }
-                Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::BrIndirect { .. } => ended = true,
+                Stmt::Ret { .. }
+                | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. }
+                | Stmt::BrIndirect { .. } => ended = true,
                 _ => {}
             }
             if ended {

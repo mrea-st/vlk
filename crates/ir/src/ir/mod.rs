@@ -995,6 +995,10 @@ pub enum Stmt {
     },
     /// A trap the CPU cannot return from (`int3`, `ud2`, `brk`).
     Trap { at: Option<u64> },
+    /// A return from an exception (`eret`): control goes on where the
+    /// exception was taken, from the state it saved, and never comes back
+    /// to the code after it or reaches the function's caller.
+    ExceptionReturn { at: Option<u64> },
 }
 
 impl Stmt {
@@ -1018,7 +1022,8 @@ impl Stmt {
             | Self::Ret { at, .. }
             | Self::Machine { at, .. }
             | Self::Unsupported { at, .. }
-            | Self::Trap { at } => *at,
+            | Self::Trap { at }
+            | Self::ExceptionReturn { at } => *at,
         }
     }
 
@@ -1036,7 +1041,8 @@ impl Stmt {
             | Self::Ret { at, .. }
             | Self::Machine { at, .. }
             | Self::Unsupported { at, .. }
-            | Self::Trap { at } => *at = address,
+            | Self::Trap { at }
+            | Self::ExceptionReturn { at } => *at = address,
         }
     }
 
@@ -1164,7 +1170,8 @@ impl Stmt {
             Stmt::BrifFlags { .. }
             | Stmt::Br { .. }
             | Stmt::Unsupported { .. }
-            | Stmt::Trap { .. } => Vec::new(),
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. } => Vec::new(),
         }
     }
 
@@ -1183,7 +1190,8 @@ impl Stmt {
             Stmt::BrifFlags { .. }
             | Stmt::Br { .. }
             | Stmt::Unsupported { .. }
-            | Stmt::Trap { .. } => Vec::new(),
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. } => Vec::new(),
         }
     }
 }

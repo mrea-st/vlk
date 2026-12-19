@@ -809,7 +809,8 @@ pub fn qualifies(ir: &FunctionIr, no_references: bool, mode: Mode) -> Result<(),
             | Stmt::Br { .. }
             | Stmt::Switch { .. }
             | Stmt::Ret { .. }
-            | Stmt::Trap { .. } => {}
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. } => {}
         }
         for operand in stmt.operands() {
             if let Err(reason) = pure(operand, memory) {

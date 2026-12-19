@@ -787,9 +787,11 @@ fn expressions_mut(stmt: &mut Stmt) -> Vec<&mut Expr> {
             .chain(args.iter_mut().flatten())
             .collect(),
         Stmt::Machine { inputs, .. } => inputs.iter_mut().collect(),
-        Stmt::BrifFlags { .. } | Stmt::Br { .. } | Stmt::Unsupported { .. } | Stmt::Trap { .. } => {
-            Vec::new()
-        }
+        Stmt::BrifFlags { .. }
+        | Stmt::Br { .. }
+        | Stmt::Unsupported { .. }
+        | Stmt::Trap { .. }
+        | Stmt::ExceptionReturn { .. } => Vec::new(),
     }
 }
 
@@ -802,9 +804,11 @@ fn expressions(stmt: &Stmt) -> Vec<&Expr> {
         Stmt::Switch { index, .. } => vec![index],
         Stmt::Call { through, args, .. } => through.iter().chain(args.iter().flatten()).collect(),
         Stmt::Machine { inputs, .. } => inputs.iter().collect(),
-        Stmt::BrifFlags { .. } | Stmt::Br { .. } | Stmt::Unsupported { .. } | Stmt::Trap { .. } => {
-            Vec::new()
-        }
+        Stmt::BrifFlags { .. }
+        | Stmt::Br { .. }
+        | Stmt::Unsupported { .. }
+        | Stmt::Trap { .. }
+        | Stmt::ExceptionReturn { .. } => Vec::new(),
     }
 }
 
@@ -1303,7 +1307,10 @@ impl Block {
             | Stmt::BrIndirect { .. }
             | Stmt::Switch { .. }
             | Stmt::Ret { .. }
-            | Stmt::Trap { .. } => self.lost = Some("a statement after the end of its block"),
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. } => {
+                self.lost = Some("a statement after the end of its block")
+            }
         }
     }
 

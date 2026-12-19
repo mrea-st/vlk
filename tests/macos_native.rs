@@ -125,10 +125,13 @@ fn every_native_fixture_function_prints_compilable_c() {
         for function in binary.functions() {
             let code = binary.decompile(function.addr, None, None).unwrap();
             assert!(!code.contains("unsupported"), "{code}");
-            // A generic authentication code uses a key C cannot reach,
-            // through an instruction on the target and a provided function
-            // elsewhere.
-            if function.name.as_deref() != Some("_generic_code") {
+            // A generic authentication code uses a key C cannot reach, and an
+            // exception return a state it cannot name: each goes through an
+            // instruction on the target and a provided function elsewhere.
+            if !matches!(
+                function.name.as_deref(),
+                Some("_generic_code" | "_exception_return")
+            ) {
                 assert!(!code.contains("__asm"), "{code}");
             }
             let source = directory.join(format!("{}.c", function.addr));
@@ -227,6 +230,32 @@ fn a_generic_authentication_code_keeps_its_inputs_in_order() {
     );
     // The instruction is compiled where the target has it.
     let source = common::root().join("target/macos-native-pacga.c");
+    fs::write(&source, &code).unwrap();
+    let result = Command::new("clang")
+        .args(["--target=aarch64-unknown-none", "-ffreestanding", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(source.with_extension("o"))
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn an_exception_return_ends_the_function_as_the_instruction() {
+    let mut binary = Binary::open(&common::fixtures_dir().join("arm64e.o")).unwrap();
+    let function = binary.find("exception_return").unwrap();
+    let code = binary.decompile(function.addr, None, None).unwrap();
+    assert!(code.contains("__asm__ volatile (\"eret\")"), "{code}");
+    assert!(
+        code.contains(") {\n    vlk_exception_return();\n}\n"),
+        "{code}"
+    );
+    let source = common::root().join("target/macos-native-exception-return.c");
     fs::write(&source, &code).unwrap();
     let result = Command::new("clang")
         .args(["--target=aarch64-unknown-none", "-ffreestanding", "-c"])

@@ -138,6 +138,7 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
             Node::Stmt(two),
         ) => comparable_statement(one) == comparable_statement(two),
         (Node::Stmt(Stmt::Trap { .. }), Node::Stmt(Stmt::Trap { .. }))
+        | (Node::Stmt(Stmt::ExceptionReturn { .. }), Node::Stmt(Stmt::ExceptionReturn { .. }))
         | (Node::Break { .. }, Node::Break { .. })
         | (Node::Continue { .. }, Node::Continue { .. }) => true,
         _ => false,
@@ -317,7 +318,8 @@ fn same_place(ir: &FunctionIr, index: &FxHashMap<u64, usize>, one: u64, other: u
     };
     match (stmts(one), stmts(other)) {
         (Some([Stmt::Ret { value: a, .. }]), Some([Stmt::Ret { value: b, .. }])) => a == b,
-        (Some([Stmt::Trap { .. }]), Some([Stmt::Trap { .. }])) => true,
+        (Some([Stmt::Trap { .. }]), Some([Stmt::Trap { .. }]))
+        | (Some([Stmt::ExceptionReturn { .. }]), Some([Stmt::ExceptionReturn { .. }])) => true,
         _ => false,
     }
 }

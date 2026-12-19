@@ -698,6 +698,7 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
         } => super::machine::render(*instruction, inputs, outputs, ctx),
         Stmt::Unsupported { text, .. } => format!("/* unsupported: {text} */"),
         Stmt::Trap { .. } => "__builtin_trap();".to_owned(),
+        Stmt::ExceptionReturn { .. } => "vlk_exception_return();".to_owned(),
     }
 }
 

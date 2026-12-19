@@ -857,6 +857,7 @@ impl Machine<'_> {
                         }));
                     }
                     Stmt::Trap { .. } => return Ok(None),
+                    Stmt::ExceptionReturn { .. } => return Err("an exception return"),
                     Stmt::Machine {
                         instruction,
                         inputs,

@@ -261,6 +261,7 @@ impl Features {
                     Stmt::Call { .. } => "call",
                     Stmt::Ret { .. } => "return",
                     Stmt::Trap { .. } => "trap",
+                    Stmt::ExceptionReturn { .. } => "eret",
                     Stmt::Machine { .. } => "machine",
                     Stmt::Unsupported { .. } => "unsupported",
                 };

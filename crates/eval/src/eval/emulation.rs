@@ -1166,6 +1166,11 @@ impl Runner<'_> {
                     return Err(stop);
                 }
             }
+            Stmt::ExceptionReturn { .. } => {
+                return Err(Stop::Error(
+                    "an exception return, which a process cannot run".to_owned(),
+                ));
+            }
             Stmt::Trap { .. } => {
                 if self.windows.is_some()
                     && self

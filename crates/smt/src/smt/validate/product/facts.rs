@@ -60,7 +60,11 @@ pub(super) fn unwinds(
 fn ends(stmt: &Stmt) -> bool {
     matches!(
         stmt,
-        Stmt::Br { .. } | Stmt::Switch { .. } | Stmt::Ret { .. } | Stmt::Trap { .. }
+        Stmt::Br { .. }
+            | Stmt::Switch { .. }
+            | Stmt::Ret { .. }
+            | Stmt::Trap { .. }
+            | Stmt::ExceptionReturn { .. }
     )
 }
 
@@ -151,9 +155,11 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
                     }
                     escapes
                 }
-                Stmt::Brif { .. } | Stmt::Switch { .. } | Stmt::Br { .. } | Stmt::Trap { .. } => {
-                    false
-                }
+                Stmt::Brif { .. }
+                | Stmt::Switch { .. }
+                | Stmt::Br { .. }
+                | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. } => false,
             };
             if escapes {
                 return false;

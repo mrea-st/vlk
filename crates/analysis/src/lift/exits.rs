@@ -105,6 +105,7 @@ pub(super) fn resolve_exits(
                     | Stmt::BrIndirect { .. }
                     | Stmt::Switch { .. }
                     | Stmt::Trap { .. }
+                    | Stmt::ExceptionReturn { .. }
             )
         )
     {

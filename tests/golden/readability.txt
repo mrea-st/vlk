@@ -230,7 +230,7 @@ arm64_loops0.o: 49 lines, 3 prelude lines, 9 variables, 2 casts, 0 registers, 0 
 arm64_loops_stripped.o: 62 lines, 3 prelude lines, 12 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 7 nesting
 arm64_macho.o: 74 lines, 33 prelude lines, 24 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 arm64_switch.elf: 9 lines, 5 prelude lines, 1 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
-arm64e.o: 93 lines, 18 prelude lines, 1 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 8 indirect calls, 0 unknowns, 0 nesting
+arm64e.o: 97 lines, 29 prelude lines, 1 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 8 indirect calls, 0 unknowns, 0 nesting
 calls_a64.elf: 113 lines, 39 prelude lines, 17 variables, 10 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
 calls_a64.o: 112 lines, 40 prelude lines, 17 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 2 indirect calls, 0 unknowns, 7 nesting
 codeview/l4_memory.O0.dll: 26 lines, 6 prelude lines, 2 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting

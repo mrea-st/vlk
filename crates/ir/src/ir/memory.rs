@@ -758,7 +758,10 @@ fn follow<S: Clone + PartialEq>(
                     }
                     ended = true;
                 }
-                Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::BrIndirect { .. } => ended = true,
+                Stmt::Ret { .. }
+                | Stmt::Trap { .. }
+                | Stmt::ExceptionReturn { .. }
+                | Stmt::BrIndirect { .. } => ended = true,
                 Stmt::Call {
                     kind,
                     at,

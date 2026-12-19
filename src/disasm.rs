@@ -286,7 +286,12 @@ fn aarch64(bytes: &[u8], addr: u64, max_lines: usize, extent: Extent) -> Vec<Raw
                 if extent == Extent::FirstExit
                     && matches!(
                         instruction.opcode,
-                        a64::Opcode::RET | a64::Opcode::RETAA | a64::Opcode::RETAB
+                        a64::Opcode::RET
+                            | a64::Opcode::RETAA
+                            | a64::Opcode::RETAB
+                            | a64::Opcode::ERET
+                            | a64::Opcode::ERETAA
+                            | a64::Opcode::ERETAB
                     )
                 {
                     break;

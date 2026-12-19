@@ -17,7 +17,7 @@ pub(super) fn promote(ir: &mut FunctionIr) {
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
-            matches!(stmt, Stmt::Trap { .. })
+            matches!(stmt, Stmt::Trap { .. } | Stmt::ExceptionReturn { .. })
                 || matches!(stmt, Stmt::Assign { dest, value, .. } if dest.index == sp
                     && (dest.width != 64 || !full_frame_register(value, sp) || super::stack_pointer_delta(value, sp).is_none()))
         })
