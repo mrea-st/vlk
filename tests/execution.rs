@@ -291,6 +291,29 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     assert!(ended.written.is_empty(), "{output}");
 }
 
+/// A callee's printed declaration gives the widths a call passes, and
+/// whether it may pass more than it names.
+#[test]
+fn a_declaration_gives_each_parameters_width() {
+    let code = "struct S1; int8_t f(struct S1 *a0, int32_t a1, double a2, uint8_t a3);\n\
+                void g(void);\n\
+                void h();\n\
+                int printf(const char *__format, ...);\n\
+                int64_t k(int64_t (*a0)(int, int), unsigned int a1);\n";
+    let declared = |name| oracle::declaration(code, name).expect("a declaration");
+    let f = declared("f");
+    assert_eq!(
+        (f.integers, f.floats, f.further),
+        (vec![64, 32, 8], vec![64], false)
+    );
+    assert_eq!(declared("g"), oracle::Declared::default());
+    assert!(declared("h").further);
+    let printf = declared("printf");
+    assert_eq!((printf.integers, printf.further), (vec![64], true));
+    assert_eq!(declared("k").integers, vec![64, 32]);
+    assert!(oracle::declaration(code, "m").is_none());
+}
+
 /// Each run reaches the oracle as a frame of its length and its records:
 /// a frame the program did not finish ends the output, and anything else
 /// that does not read as records is a reason, not a panic.

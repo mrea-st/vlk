@@ -213,6 +213,7 @@ fn run_with_recovery(
         blocks: &[],
         block_indices_by_address: FxHashMap::default(),
         result_extensions: &super::NO_EXTENSIONS,
+        undefined_read: std::cell::Cell::new(None),
     };
     let physical = physical_registers(image.isa);
     let stack = match initialize_registers(&mut machine, image, options, &physical) {

@@ -160,6 +160,9 @@ pub struct Case {
     pub code: String,
     /// The callees it names, by the address their calls go to.
     pub callees: BTreeMap<String, u64>,
+    /// The parameters the printed code declares for each callee it names,
+    /// by address.
+    pub declared: BTreeMap<u64, Declared>,
     /// The image's data objects it names as a header declares them, such
     /// as a library's stream copied into the image, by address.
     pub objects: BTreeMap<String, u64>,
@@ -659,6 +662,10 @@ fn case(
         ends,
         params,
         ret,
+        declared: used
+            .iter()
+            .filter_map(|(name, address)| Some((*address, declaration(&code, name)?)))
+            .collect(),
         code,
         callees: used,
         objects,
@@ -669,6 +676,81 @@ fn case(
             .collect(),
         ret_type: optimized.ret_type.to_string(),
     })
+}
+
+/// The parameters a printed declaration gives a callee.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declared {
+    /// The width of each integer parameter, in order.
+    pub integers: Vec<u32>,
+    /// The width of each float parameter, in order.
+    pub floats: Vec<u32>,
+    /// Whether a call may pass more: the declaration has no prototype or
+    /// takes further arguments.
+    pub further: bool,
+}
+
+/// The parameters the printed code's declaration of `name` gives.
+pub fn declaration(code: &str, name: &str) -> Option<Declared> {
+    let opened = |line: &str| {
+        [' ', '*'].iter().find_map(|before| {
+            line.find(&format!("{before}{name}("))
+                .map(|at| at + name.len() + 2)
+        })
+    };
+    let (line, opened) = code
+        .lines()
+        .filter(|line| !line.starts_with(char::is_whitespace) && line.ends_with(");"))
+        .find_map(|line| Some((line, opened(line)?)))?;
+    let inner = line[opened..].strip_suffix(");")?;
+    let mut params = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                params.push(inner[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    params.push(inner[start..].trim());
+    let mut declared = Declared::default();
+    match params.as_slice() {
+        [""] => {
+            declared.further = true;
+            return Some(declared);
+        }
+        ["void"] => return Some(declared),
+        _ => {}
+    }
+    for param in params {
+        if param == "..." {
+            declared.further = true;
+            continue;
+        }
+        if param.contains('*') {
+            declared.integers.push(64);
+            continue;
+        }
+        let words: Vec<&str> = param.split_whitespace().collect();
+        let ty = words[..words.len().saturating_sub(1).max(1)].join(" ");
+        match ty.trim_start_matches("const ") {
+            "float" => declared.floats.push(32),
+            "double" => declared.floats.push(64),
+            "int8_t" | "uint8_t" | "char" | "signed char" | "unsigned char" | "bool" | "_Bool" => {
+                declared.integers.push(8);
+            }
+            "int16_t" | "uint16_t" | "short" | "unsigned short" => declared.integers.push(16),
+            "int32_t" | "uint32_t" | "int" | "unsigned" | "unsigned int" => {
+                declared.integers.push(32);
+            }
+            _ => declared.integers.push(64),
+        }
+    }
+    Some(declared)
 }
 
 /// The name the printed definition of the function at `address` has: the
@@ -837,13 +919,27 @@ pub fn callee_unit(unit: &Unit, entries: &[usize]) -> String {
         addresses.len()
     )
     .expect("writing to a String");
-    let keys: Vec<String> = unit
-        .convention
-        .results()
+    // Two integer results, then two float ones, keyed as the interpreter
+    // keys the registers it sets; a convention with fewer leaves zeros.
+    let results = unit.convention.results();
+    let floats = unit.convention.float_arguments();
+    let (float_results, integer_results): (Vec<u16>, Vec<u16>) = results
         .iter()
-        .take(4)
-        .map(|register| format!("0x{:x}ULL", 0x2_0000 + u64::from(*register)))
-        .collect();
+        .partition(|register| floats.contains(register));
+    let key = |registers: &[u16], at: usize| {
+        registers
+            .get(at)
+            .map_or(0, |register| 0x2_0000 + u64::from(*register))
+    };
+    let keys: Vec<String> = [
+        key(&integer_results, 0),
+        key(&integer_results, 1),
+        key(&float_results, 0),
+        key(&float_results, 1),
+    ]
+    .iter()
+    .map(|key| format!("0x{key:x}ULL"))
+    .collect();
     writeln!(
         text,
         "const uint64_t vlk_result_keys[4] = {{{}}};",
@@ -971,6 +1067,9 @@ pub struct IrRun {
     pub calls: Vec<IrCall>,
     /// The starts of the blocks it entered.
     pub blocks: BTreeSet<u64>,
+    /// The first stack byte it read that nothing wrote, as a callee the
+    /// oracle stands in for would have through a pointer.
+    pub undefined: Option<u64>,
 }
 
 pub fn interpret(
@@ -1006,6 +1105,7 @@ pub fn interpret(
     let mut calls = Vec::new();
     let mut watched = Watched {
         blocks: BTreeSet::new(),
+        undefined: None,
         on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
             let word = |address: u64| {
                 (0..8).fold(0u64, |word, byte| {
@@ -1056,18 +1156,21 @@ pub fn interpret(
         },
     };
     let outcome = eval::run_with_data(&case.lifted, &setup, data, &mut watched);
-    let blocks = watched.blocks;
+    let (blocks, undefined) = (watched.blocks, watched.undefined);
     IrRun {
         outcome,
         calls,
         blocks,
+        undefined,
     }
 }
 
-/// The calls a run makes, to `on_call`, and the blocks it enters.
+/// The calls a run makes, to `on_call`, the blocks it enters and the
+/// first stack byte it reads that nothing wrote.
 struct Watched<F> {
     on_call: F,
     blocks: BTreeSet<u64>,
+    undefined: Option<u64>,
 }
 
 impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer for Watched<F> {
@@ -1077,6 +1180,10 @@ impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer fo
 
     fn block(&mut self, start: u64) {
         self.blocks.insert(start);
+    }
+
+    fn undefined_read(&mut self, address: u64) {
+        self.undefined = Some(address);
     }
 }
 
@@ -1257,7 +1364,20 @@ impl Context<'_> {
             self.canonical.push("frame address");
             return true;
         }
-        if let Some(pointee) = pointee
+        // A frame address with the same value added on both sides, such as
+        // a callee's result: the two differ as the two stacks' tops do,
+        // give or take the frames' layouts.
+        let shift = eval::stack_top(self.case.lifted.isa).wrapping_sub(self.top);
+        if shift.wrapping_add(1 << 20) >= 1 << 21
+            && ir.wrapping_sub(c).wrapping_sub(shift).wrapping_add(1 << 16) < 1 << 17
+        {
+            self.canonical.push("frame address plus a value");
+            return true;
+        }
+        // A string literal ends in a terminator the image's bytes need not
+        // have, as a string with its length kept apart does not.
+        if let Some(pointee) = pointee.map(|pointee| pointee.strip_suffix(&[0]).unwrap_or(pointee))
+            && !pointee.is_empty()
             && self.constant(ir)
         {
             let length = self
@@ -1309,8 +1429,20 @@ fn shown(value: u64) -> String {
     format!("0x{value:x}")
 }
 
-/// Compares one trial of the interpreter with the compiled code.
+/// Compares one trial of the interpreter with the compiled code. A
+/// difference in a trial whose machine code read stack memory nothing
+/// wrote shows nothing: the machine leaves those bytes undefined, and the
+/// compiled code reads its own.
 pub fn compare(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) -> Compared {
+    match compare_run(unit, case, trial, ir, c) {
+        Compared::Differ(_) if ir.undefined.is_some() => {
+            Compared::Skip("reads stack memory nothing wrote".to_owned())
+        }
+        compared => compared,
+    }
+}
+
+fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) -> Compared {
     let (value, trapped, memory) = match &ir.outcome {
         Outcome::Unknown(reason) => {
             return Compared::Skip(format!("the interpreter stopped: {reason}"));
@@ -1446,8 +1578,20 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
             .get(&b.target)
             .and_then(|name| context.unit.callees.get(name));
         let named = callee.and_then(|callee| callee.named);
+        // The printed declaration says what the compiled call passes: a
+        // narrow parameter leaves the bits above it undefined, and no
+        // argument past the last parameter.
+        let declared = context.case.declared.get(&b.target);
         let mut host_stack = 0;
         for (position, bits) in site.integers.iter().enumerate() {
+            let declared = match declared {
+                Some(declared) => match declared.integers.get(position) {
+                    Some(width) => Some(*width),
+                    None if declared.further => None,
+                    None => break,
+                },
+                None => None,
+            };
             let binary = if position < a.integers.len() {
                 a.integers[position]
             } else {
@@ -1470,7 +1614,9 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
             let pointee = b.pointees.get(&position).map(Vec::as_slice);
             let bits = callee
                 .and_then(|callee| callee.widths.get(position))
-                .map_or(*bits, |declared| (*bits).min(*declared));
+                .into_iter()
+                .chain(&declared)
+                .fold(*bits, |bits, declared| bits.min(*declared));
             if !context.same_value(binary, host, bits, pointee) {
                 return Some(format!(
                     "call {ordinal} passes {} as argument {} where the interpreter passes {}",
@@ -1488,12 +1634,20 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
                 else {
                     continue;
                 };
-                if (binary ^ host) & mask(*bits) != 0 {
+                let bits = match declared {
+                    Some(declared) => match declared.floats.get(position) {
+                        Some(width) => (*bits).min(*width),
+                        None if declared.further => *bits,
+                        None => break,
+                    },
+                    None => *bits,
+                };
+                if (binary ^ host) & mask(bits) != 0 {
                     return Some(format!(
                         "call {ordinal} passes {} as float argument {} where the interpreter passes {}",
-                        shown(host & mask(*bits)),
+                        shown(host & mask(bits)),
                         position + 1,
-                        shown(binary & mask(*bits))
+                        shown(binary & mask(bits))
                     ));
                 }
             }

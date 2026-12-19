@@ -121,6 +121,12 @@ pub trait Observer {
     fn block(&mut self, start: u64) {
         let _ = start;
     }
+
+    /// The first stack byte the run read that neither it nor its setup
+    /// wrote, whose value the machine leaves undefined, once the run ends.
+    fn undefined_read(&mut self, address: u64) {
+        let _ = address;
+    }
 }
 
 impl<F: FnMut(&Call, Option<u64>, &dyn CallState)> Observer for F {
@@ -183,6 +189,7 @@ struct Machine<'a> {
     blocks: &'a [Block],
     block_indices_by_address: FxHashMap<u64, usize>,
     result_extensions: &'a vlk_ir::ir::ResultExtensions,
+    undefined_read: std::cell::Cell<Option<u64>>,
 }
 
 /// Supplies raw instruction outputs in their declared order. For `WriteFlags`,
@@ -222,7 +229,11 @@ impl Machine<'_> {
         step_limit: usize,
         observe: &mut dyn Observer,
     ) -> Outcome {
-        match self.execute(step_limit, observe) {
+        let executed = self.execute(step_limit, observe);
+        if let Some(address) = self.undefined_read.get() {
+            observe.undefined_read(address);
+        }
+        match executed {
             Ok(Some(value)) => Outcome::Return {
                 value,
                 calls: self.calls,
@@ -288,6 +299,7 @@ impl<'a> Machine<'a> {
             blocks: &ir.blocks,
             block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
             result_extensions: &ir.result_extensions,
+            undefined_read: std::cell::Cell::new(None),
         };
         // The caller extended the narrow integers the declaration takes.
         for (&register, extension) in &ir.entry_extensions {
@@ -327,14 +339,16 @@ fn memory_outside_stack(
     memory: &FxHashMap<u64, u8>,
     isa: vlk_base::target::Isa,
 ) -> BTreeMap<u64, u8> {
-    let top = stack_top(isa);
     memory
         .iter()
-        .filter(|(addr, _)| {
-            !(top - vlk_arch::arch::STACK_SPAN..top + vlk_arch::arch::STACK_SPAN).contains(*addr)
-        })
+        .filter(|(addr, _)| !in_stack(**addr, isa))
         .map(|(addr, byte)| (*addr, *byte))
         .collect()
+}
+
+fn in_stack(addr: u64, isa: vlk_base::target::Isa) -> bool {
+    let top = stack_top(isa);
+    (top - vlk_arch::arch::STACK_SPAN..top + vlk_arch::arch::STACK_SPAN).contains(&addr)
 }
 
 /// The NaN an x86 SSE operation gives, where the processor running the
@@ -444,7 +458,15 @@ impl Machine<'_> {
         }
         (0..u64::from(bytes)).fold(0, |value, offset| {
             let place = self.place(offset, bytes);
-            value | (u64::from(self.byte(addr.wrapping_add(offset))) << (8 * place))
+            let at = addr.wrapping_add(offset);
+            if self.undefined_read.get().is_none()
+                && self.strict_memory.is_none()
+                && !self.memory.contains_key(&at)
+                && in_stack(at, self.isa)
+            {
+                self.undefined_read.set(Some(at));
+            }
+            value | (u64::from(self.byte(at)) << (8 * place))
         })
     }
 
