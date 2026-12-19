@@ -941,3 +941,26 @@ fn a_byte_pointer_less_a_variable_offset_needs_no_cast_to_its_own_type() {
     let difference = text(&[bytes.clone(), CType::pointer_to(CType::Void)]);
     assert!(!difference.contains("return a0 - a1;"), "{difference}");
 }
+
+/// On a 32-bit target the host's pointer agrees with the target's address only in
+/// its low 32 bits, so a pointer compared with an integer is compared at that width.
+#[test]
+fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
+    let mut ir = function(
+        vec![Stmt::Ret {
+            value: Expr::Select {
+                cond: Cond::Ne,
+                lhs: Box::new(Expr::reg(7, 32)),
+                rhs: Box::new(Expr::reg(6, 32)),
+                then: Box::new(Expr::Const(1)),
+                els: Box::new(Expr::Const(0)),
+            },
+            at: None,
+        }],
+        &[pointer(), CType::U32],
+    );
+    ir.isa = Isa::RiscV32;
+    ir.ret_type = CType::U32;
+    let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
+    assert!(code.contains("(uint32_t)(uintptr_t)a0 != a1"), "{code}");
+}
