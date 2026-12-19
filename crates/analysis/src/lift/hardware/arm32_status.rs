@@ -46,6 +46,12 @@ const FUNCTIONS: &[&str] = &[
     "vmov s0, r0\nmov r1, #0x00c00000\nvmsr fpscr, r1\nvcvtr.s32.f32 s0, s0\nvmov r0, s0",
     "vmrs r2, fpscr\nvmov d0, r0, r1\nmov r1, #0x00800000\nvmsr fpscr, r1\nvcvtr.s32.f64 s0, d0\nvmov r0, s0\nvmsr fpscr, r2",
     "vmrs r3, fpscr\nvmov d0, r0, r1\nvqadd.s32 d0, d0, d0\nvmrs r0, fpscr\nvmsr fpscr, r3",
+    // Instructions whose results the rounding mode or default NaN written
+    // before them do not change.
+    "vmov s0, r0\nvmov s1, r1\nmov r2, #0x02c00000\nvmsr fpscr, r2\nvcmp.f32 s0, s1\nvmrs APSR_nzcv, fpscr\nmov r0, #0\nmovgt r0, #1\nmovvs r0, #2\nmoveq r0, #3\nmovmi r0, #4",
+    "vmov s0, r0\nmov r2, #0x02400000\nvmsr fpscr, r2\nvcvt.f64.s32 d1, s0\nvneg.f64 d1, d1\nvmov r0, r1, d1\neor r0, r0, r1",
+    "vmov s0, r0\nmov r2, #0x00800000\nvmsr fpscr, r2\nvcvt.f64.f32 d1, s0\nvabs.f64 d1, d1\nvmov r0, r1, d1\neor r0, r0, r1",
+    "vmov s0, r0\nmov r2, #0x00c00000\nvmsr fpscr, r2\nvcvt.f32.s16 s0, s0, #3\nvcvt.u32.f32 s1, s0\nvmov r0, s0\nvmov r1, s1\neor r0, r0, r1",
 ];
 
 /// Single and double bits, lanes at their limits, and counts.

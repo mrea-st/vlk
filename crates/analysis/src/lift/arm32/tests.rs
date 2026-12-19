@@ -1019,3 +1019,35 @@ fn high_multiplies_give_the_top_word_of_the_accumulated_product() {
         }
     }
 }
+
+#[test]
+fn floating_point_after_a_status_write_lifts_where_its_modes_do_not_change_the_result() {
+    const RETURN: u32 = 0xe12f_ff1e;
+    // mov r1, #0x00c00000 (round toward zero); mov r1, #0x00010000 (a
+    // vector length of two); vmsr fpscr, r1; vmsr fpscr, r0
+    let (toward_zero, length, write, unknown) =
+        (0xe3a0_1503u32, 0xe3a0_1801, 0xeee1_1a10, 0xeee1_0a10);
+    for (code, lifts) in [
+        // vcmp.f32 s0, s1; vmrs APSR_nzcv, fpscr
+        (vec![toward_zero, write, 0xeeb4_0a60, 0xeef1_fa10], true),
+        // vcvt.f64.s32 d0, s0, which is exact
+        (vec![toward_zero, write, 0xeeb8_0bc0], true),
+        // vcvt.f32.s32 s0, s0, which rounds
+        (vec![toward_zero, write, 0xeeb8_0ac0], false),
+        // vadd.f32 s0, s0, s1
+        (vec![toward_zero, write, 0xee30_0a20], false),
+        // vmov.f32 s0, s1 on vectors of two
+        (vec![length, write, 0xeeb0_0a60], false),
+        // vmov.f32 s0, s1, and vmov r0, s0, after a value not known
+        (vec![unknown, 0xeeb0_0a60], false),
+        (vec![unknown, 0xee10_0a10], true),
+    ] {
+        let ir = lifted(words(&[code.as_slice(), &[RETURN]].concat()), false);
+        assert_eq!(
+            !ir.render().contains("unsupported"),
+            lifts,
+            "{code:x?}\n{}",
+            ir.render()
+        );
+    }
+}

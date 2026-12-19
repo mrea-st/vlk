@@ -22,10 +22,15 @@ use vlk_ir::ir::temporaries::{
     ARM32_COMPARE_LEFT as COMPARE_LEFT, ARM32_COMPARE_RIGHT as COMPARE_RIGHT,
     ARM32_FLOAT_STATUS as STATUS,
 };
-/// The status register's half-precision format, default NaN, flush to
-/// zero and rounding bits.
-pub(super) const MODE: u32 = 0x07c0_0000;
+/// The status register's fields that change what floating-point
+/// instructions compute: the vector length and stride, which make the
+/// arithmetic and moves operate on short vectors, the rounding mode, flush
+/// to zero, default NaN and the half-precision format.
+const LENGTH_AND_STRIDE: u32 = 0x0037_0000;
+const ROUNDING: u32 = 3 << 22;
 const FLUSH: u32 = 1 << 24;
+const DEFAULT_NAN: u32 = 1 << 25;
+const HALF_FORMAT: u32 = 1 << 26;
 
 /// An S register, or a D register.
 #[derive(Clone, Copy)]
@@ -584,45 +589,67 @@ fn constant_in(lifter: &Lifter<'_>, core: u8) -> Option<u32> {
 }
 
 impl Instruction {
-    /// Whether the status register's mode bits can change the result.
-    fn follows_mode(&self) -> bool {
-        !matches!(
-            self,
-            Self::Unary {
-                op: Unary::Move | Unary::Absolute | Unary::Negate,
+    /// The status register's fields whose values other than the defaults
+    /// change the result, as the manual's pseudocode reads them. The lifted
+    /// operations round to nearest without flushing, keep NaN operands'
+    /// payloads and act on single registers, so these are lifted only with
+    /// those fields at their defaults, but for VCVTR, which takes the
+    /// rounding mode from the status register.
+    fn mode_fields(&self) -> u32 {
+        let rounds = |p: Precision, bits: u8| {
+            let digits = match p {
+                Precision::Single => 24,
+                Precision::Double => 53,
+            };
+            if bits > digits { ROUNDING } else { 0 }
+        };
+        match *self {
+            Self::Arithmetic { .. }
+            | Self::Unary {
+                op: Unary::SquareRoot,
                 ..
-            } | Self::Immediate { .. }
-                | Self::ToInteger {
-                    rounding: Rounding::TowardZero,
-                    ..
-                }
-                | Self::ReadFlags
-                | Self::ReadStatus { .. }
-                | Self::WriteStatus { .. }
-                | Self::Transfer { .. }
-                | Self::Multiple { .. }
-                | Self::CoreSingle { .. }
-                | Self::CorePair { .. }
-        )
+            } => LENGTH_AND_STRIDE | ROUNDING | FLUSH | DEFAULT_NAN,
+            Self::Unary { .. } | Self::Immediate { .. } => LENGTH_AND_STRIDE,
+            Self::Convert { d, .. } => match d.precision {
+                Precision::Single => ROUNDING | FLUSH | DEFAULT_NAN,
+                Precision::Double => FLUSH | DEFAULT_NAN,
+            },
+            Self::FromInteger { d, .. } => rounds(d.precision, 32),
+            Self::ToInteger {
+                rounding: Rounding::TowardZero,
+                ..
+            } => 0,
+            Self::ToInteger { .. } | Self::Compare { .. } => FLUSH,
+            Self::Fixed {
+                d,
+                to_fixed: false,
+                bits,
+                ..
+            } => rounds(d.precision, bits),
+            Self::Half { to_half: true, .. } => HALF_FORMAT | ROUNDING | FLUSH | DEFAULT_NAN,
+            Self::Half { to_half: false, .. } => HALF_FORMAT | DEFAULT_NAN,
+            Self::Fixed { .. }
+            | Self::ReadFlags
+            | Self::ReadStatus { .. }
+            | Self::WriteStatus { .. }
+            | Self::Transfer { .. }
+            | Self::Multiple { .. }
+            | Self::CoreSingle { .. }
+            | Self::CorePair { .. } => 0,
+        }
     }
 
     pub(super) fn execute(self, lifter: &mut Lifter<'_>, pc: u64, thumb: bool) {
         let mode = match lifter.float_control {
             FloatControl::Unwritten => Some(0),
-            FloatControl::Written(value) => Some(value & MODE),
+            FloatControl::Written(value) => Some(value),
             FloatControl::Unknown => None,
         };
-        // VCVTR rounds as the status register says.
-        let rounds = matches!(
-            self,
-            Self::ToInteger {
-                rounding: Rounding::NearestEven,
-                ..
-            }
-        ) && mode.is_some_and(|mode| mode & FLUSH == 0);
-        if self.follows_mode() && mode != Some(0) && !rounds {
+        if mode.map_or(self.mode_fields() != 0, |mode| {
+            mode & self.mode_fields() != 0
+        }) {
             lifter.out.stmts.push(Stmt::unsupported(format!(
-                "ARM {self} after a write of the floating-point status register's rounding, flushing or NaN handling"
+                "ARM {self} after a write of the floating-point status register's vector length, rounding, flushing or NaN handling, which the lifted operations do not follow"
             )));
             return;
         }
