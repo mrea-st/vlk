@@ -218,6 +218,6 @@ int64_t generic_code(int64_t a0, int64_t a1) {
 == 0x180 _exception_return
 -- decompile
 /* vlk pseudo-C: _exception_return @ 0x180 */
-int32_t exception_return(int64_t a0, int64_t a1) {
+int32_t exception_return(uint64_t a0, uint64_t a1) {
     vlk_exception_return();
 }

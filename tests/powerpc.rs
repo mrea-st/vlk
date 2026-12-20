@@ -233,7 +233,7 @@ fn powerpc_imports_are_named_and_unnamed_code_is_found() {
     assert!(code.contains("strlen("), "{code}");
     let forward = binary.find("forward").unwrap().addr;
     let code = binary.decompile(forward, None, None).unwrap();
-    assert!(code.contains("return puts(__s);"), "{code}");
+    assert!(code.contains("return puts(s);"), "{code}");
     let chain = binary.find("chain").unwrap().addr;
     let code = binary.decompile(chain, None, None).unwrap();
     assert!(code.contains("sub_"), "{code}");

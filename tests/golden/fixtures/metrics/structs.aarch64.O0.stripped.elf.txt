@@ -82,7 +82,7 @@ int32_t sub_21036c(int32_t a0) {
 == 0x210384 -
 -- decompile
 /* vlk pseudo-C: sub_210384 @ 0x210384 */
-int32_t sub_210384(int64_t a0) {
+int32_t sub_210384(int32_t a0) {
     uint32_t local_0; /* [sp-4] */
 
     local_0 = a0;

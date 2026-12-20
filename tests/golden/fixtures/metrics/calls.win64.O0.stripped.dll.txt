@@ -98,7 +98,7 @@ int32_t sub_180001120(uint32_t a0) {
 == 0x180001160 -
 -- decompile
 /* vlk pseudo-C: sub_180001160 @ 0x180001160 */
-int32_t sub_180001160(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
+int32_t sub_180001160(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
     return a0 + a1 + a2 + a3 + (uint32_t)a4 + (uint32_t)a5 + (uint32_t)a6 + (uint32_t)a7 + (uint32_t)a8;
 }
 

@@ -653,7 +653,17 @@ fn narrow_only(
     if uses.writes {
         !uses.wide_write
     } else {
+        // A parameter read whole, as a store of it to a slot only its low
+        // half is read back from, still needs no more than that half.
         uses.reads_narrow
+            || ir.params.iter().any(|param| param.index == register)
+                && entry
+                    .or_else(|| {
+                        demands
+                            .get_or_init(|| crate::ssa::entry_demands(ir, &[]))
+                            .as_ref()
+                    })
+                    .is_some_and(|entry| entry.get(&register).copied().unwrap_or(0) >> 32 == 0)
     }
 }
 

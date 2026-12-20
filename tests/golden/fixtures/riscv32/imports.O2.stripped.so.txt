@@ -22,11 +22,11 @@ uint64_t sub_13cc();
 == 0x1378 report
 -- decompile
 /* vlk pseudo-C: report @ 0x1378 */
-int32_t report(const char *__s) {
-    int32_t s = (uintptr_t)__s;
-    puts(__s);
-    uint32_t len = (uint32_t)(strlen((const char *)(uintptr_t)(uint32_t)s));
-    return ((uint32_t)(sub_139c((uint32_t)s, 3))) + len;
+int32_t report(const char *s) {
+    int32_t s_2 = (uintptr_t)s;
+    puts(s);
+    uint32_t len = (uint32_t)(strlen((const char *)(uintptr_t)(uint32_t)s_2));
+    return ((uint32_t)(sub_139c((uint32_t)s_2, 3))) + len;
 }
 
 == 0x139c -
@@ -55,8 +55,8 @@ int32_t sub_139c(uint32_t a0, uint32_t a1) {
 == 0x13c6 forward
 -- decompile
 /* vlk pseudo-C: forward @ 0x13c6 */
-int forward(const char *__s) {
-    return puts(__s);
+int forward(const char *s) {
+    return puts(s);
 }
 
 == 0x13c8 chain

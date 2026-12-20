@@ -13,7 +13,7 @@ uint64_t tail_target();
 == 0x111dc tail_target
 -- decompile
 /* vlk pseudo-C: tail_target @ 0x111dc */
-int32_t tail_target(uint64_t a0) {
+int32_t tail_target(uint32_t a0) {
     return a0 * 3 + 1;
 }
 

@@ -26,24 +26,24 @@ struct group; int (getgrgid_r)(unsigned int, struct group *, char *, size_t, str
 == 0x100000568 _library_group
 -- decompile
 /* vlk pseudo-C: _library_group @ 0x100000568 */
-int32_t library_group(struct group *__resultbuf) {
-    getgrgid_r(7, __resultbuf, 0x0, 0, 0x0);
-    return __resultbuf->gr_gid;
+int32_t library_group(struct group *resultbuf) {
+    getgrgid_r(7, resultbuf, 0x0, 0, 0x0);
+    return resultbuf->gr_gid;
 }
 
 == 0x1000005a0 _library_wide_length
 -- decompile
 /* vlk pseudo-C: _library_wide_length @ 0x1000005a0 */
-size_t library_wide_length(const int *__s) {
-    return wcslen(__s);
+size_t library_wide_length(const int *s) {
+    return wcslen(s);
 }
 
 == 0x1000005a4 _library_group_at
 -- decompile
 /* vlk pseudo-C: _library_group_at @ 0x1000005a4 */
-int32_t library_group_at(struct group *__resultbuf, int64_t a1) {
-    getgrgid_r(7, __resultbuf, 0x0, 0, 0x0);
-    return __resultbuf[a1].gr_gid;
+int32_t library_group_at(struct group *resultbuf, int64_t a1) {
+    getgrgid_r(7, resultbuf, 0x0, 0, 0x0);
+    return resultbuf[a1].gr_gid;
 }
 
 == 0x1000005e4 _main

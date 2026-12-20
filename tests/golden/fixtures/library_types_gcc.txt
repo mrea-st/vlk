@@ -228,10 +228,10 @@ int32_t frame_dummy(void) {
 == 0x13f0 file_size
 -- decompile
 /* vlk pseudo-C: file_size @ 0x13f0 */
-int64_t file_size(const char *__file) {
+int64_t file_size(const char *file) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x30]; int64_t f_30; uint8_t gap_38[0x70]; } local_0; /* [sp-a8] */
 
-    if (stat(__file, (struct stat *)(local_0.gap_0)) != 0) {
+    if (stat(file, (struct stat *)(local_0.gap_0)) != 0) {
         return -1;
     }
     return local_0.f_30;
@@ -240,12 +240,12 @@ int64_t file_size(const char *__file) {
 == 0x1450 same_file
 -- decompile
 /* vlk pseudo-C: same_file @ 0x1450 */
-int64_t same_file(int __fd, const char *__file) {
+int64_t same_file(int fd, const char *file) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x80]; } local_0; /* [sp-138] */
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x90]; } local_1; /* [sp-a8] */
 
-    if (fstat(__fd, (struct stat *)(&local_0.f_0)) == 0) {
-        int32_t v6 = stat(__file, (struct stat *)(&local_1.f_0));
+    if (fstat(fd, (struct stat *)(&local_0.f_0)) == 0) {
+        int32_t v6 = stat(file, (struct stat *)(&local_1.f_0));
         if (v6 == 0 && local_0.f_0 == local_1.f_0) {
             return local_0.f_8 == local_1.f_8;
         }
@@ -256,7 +256,7 @@ int64_t same_file(int __fd, const char *__file) {
 == 0x14e0 restart_on
 -- decompile
 /* vlk pseudo-C: restart_on @ 0x14e0 */
-int restart_on(int __sig, int64_t a1) {
+int restart_on(int sig, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; uint8_t gap_8[0x80]; uint32_t f_88; uint8_t gap_8c[0x1c]; } local_0; /* [sp-a8] */
 
     uint64_t v2 = 18;
@@ -269,7 +269,7 @@ int restart_on(int __sig, int64_t a1) {
         --v2;
     } while (v2 != 0);
     local_0.f_88 = 0x10000000;
-    return sigaction(__sig & 0xffffffff, (const struct sigaction *)((uint8_t *)&local_0), 0x0);
+    return sigaction(sig & 0xffffffff, (const struct sigaction *)((uint8_t *)&local_0), 0x0);
 }
 
 == 0x1550 wait_readable
@@ -297,29 +297,29 @@ int wait_readable(int32_t a0, int64_t a1) {
 == 0x15e0 block_all
 -- decompile
 /* vlk pseudo-C: block_all @ 0x15e0 */
-int block_all(sigset_t *__oldmask) {
+int block_all(sigset_t *oldmask) {
     _Alignas(16) uint8_t local_0[0x98]; /* [sp-a8] */
 
     sigfillset((sigset_t *)(local_0));
-    return pthread_sigmask(0, (const sigset_t *)(local_0), __oldmask);
+    return pthread_sigmask(0, (const sigset_t *)(local_0), oldmask);
 }
 
 == 0x1640 wait_signal
 -- decompile
 /* vlk pseudo-C: wait_signal @ 0x1640 */
-int wait_signal(pthread_cond_t *__cond, pthread_mutex_t *__mutex) {
+int wait_signal(pthread_cond_t *cond, pthread_mutex_t *mutex) {
     _Alignas(16) uint8_t local_0[0xc]; /* [sp-24] */
 
     pthread_condattr_init((pthread_condattr_t *)(local_0));
-    pthread_cond_init(__cond, (const pthread_condattr_t *)(local_0));
-    return pthread_cond_wait(__cond, __mutex);
+    pthread_cond_init(cond, (const pthread_condattr_t *)(local_0));
+    return pthread_cond_wait(cond, mutex);
 }
 
 == 0x16b0 run_clean
 -- decompile
 /* vlk pseudo-C: run_clean @ 0x16b0 */
-int run_clean(const char *__path, int64_t a1) {
-    return execle(__path, __path, 0, a1);
+int run_clean(const char *path, int64_t a1) {
+    return execle(path, path, 0, a1);
 }
 
 == 0x16d0 report

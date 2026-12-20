@@ -415,7 +415,7 @@ int64_t sub_d5c(void) {
 /* vlk pseudo-C: shapes.record(Swift.Int8, Swift.Int) -> Swift.Int @ 0xd70 */
 /* struct: a0 +0x10:uint64_t, +0x18:uint64_t */
 /* struct: a1 +0x10:uint64_t */
-int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int64_t a0, int64_t a1) {
+int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { void *f_0; } local_0; /* [sp-38] */
     _Alignas(16) uint8_t local_1[0x28]; /* [sp-60] */
 

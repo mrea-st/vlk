@@ -400,6 +400,17 @@ pub(in crate::render) fn infer_with_nodes(
 }
 
 fn usable_parameter_name(name: &str) -> Option<&str> {
+    // A header spells its parameters in the identifiers C reserves for the
+    // implementation; the code that passes the value takes the plain name.
+    let name = if name.starts_with("__")
+        || name
+            .strip_prefix('_')
+            .is_some_and(|rest| rest.starts_with(|character: char| character.is_ascii_uppercase()))
+    {
+        name.trim_start_matches('_')
+    } else {
+        name
+    };
     if crate::render::globals::identifier(name) != name
         || name.strip_prefix('a').is_some_and(|suffix| {
             !suffix.is_empty() && suffix.chars().all(|character| character.is_ascii_digit())

@@ -1245,3 +1245,83 @@ fn an_access_runs_in_the_count_set_up_only_where_nothing_before_changes_the_list
     );
     assert_eq!(known_count(&looped, &list, 1, 2), None);
 }
+
+#[test]
+fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
+    use vlk_ir::ir::va_list::Layout as Ir;
+    use vlk_types::types::CType;
+    let read = Stmt::Machine {
+        at: None,
+        instruction: MachineInstruction::VaArg(Arg {
+            layout: Ir::SysV,
+            float: false,
+            width: 4,
+            signed: false,
+        }),
+        inputs: vec![Expr::reg(7, 64)],
+        outputs: vec![RegRef {
+            index: 9,
+            width: 64,
+        }],
+    };
+    let signed = |ir: &FunctionIr| {
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match stmt {
+                Stmt::Machine {
+                    instruction: MachineInstruction::VaArg(arg),
+                    ..
+                } => Some(arg.signed),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let program = |ret_type, uses: Vec<Stmt>| {
+        let mut stmts = vec![read.clone()];
+        stmts.extend(uses);
+        let mut ir = FunctionIr::single_block(Isa::X86_64, stmts);
+        ir.ret_type = ret_type;
+        ir
+    };
+    let sum = Stmt::Assign {
+        dest: RegRef {
+            index: 0,
+            width: 64,
+        },
+        value: Expr::bin(BinOp::Add, Expr::reg(9, 64), Expr::reg(6, 64)),
+        at: None,
+    };
+    let ret = Stmt::Ret {
+        value: Expr::reg(0, 64),
+        at: None,
+    };
+    // Used through a sum that only an `int` result keeps.
+    let mut ir = program(CType::I32, vec![sum.clone(), ret.clone()]);
+    sign_unextended_arguments(&mut ir);
+    assert!(signed(&ir));
+    // A 64-bit result keeps the bits the extension sets.
+    let mut ir = program(CType::U64, vec![sum, ret]);
+    sign_unextended_arguments(&mut ir);
+    assert!(!signed(&ir));
+    // So does a 64-bit store of it, though a 32-bit one does not.
+    for (width, expected) in [(8, false), (4, true)] {
+        let mut ir = program(
+            CType::Void,
+            vec![
+                Stmt::Store {
+                    addr: Expr::reg(6, 64),
+                    value: Expr::reg(9, 64),
+                    width,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+        );
+        sign_unextended_arguments(&mut ir);
+        assert_eq!(signed(&ir), expected, "{width}");
+    }
+}

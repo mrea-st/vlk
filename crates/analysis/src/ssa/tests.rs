@@ -490,6 +490,13 @@ fn entry_demands_cover_every_bit_the_function_reads() {
         argument_bytes: None,
         at: None,
     };
+    let with_args = |arguments: Option<Vec<Expr>>| {
+        let mut changed = call.clone();
+        if let Stmt::Call { args, .. } = &mut changed {
+            *args = arguments;
+        }
+        changed
+    };
     /// A name, the function, the result bits read, and the demands
     /// expected of some entry registers, or none when no demand holds.
     type Row = (String, FunctionIr, Vec<u64>, Option<Vec<(u16, u64)>>);
@@ -827,22 +834,36 @@ fn entry_demands_cover_every_bit_the_function_reads() {
             Some(vec![(4, u64::MAX)]),
         ),
         (
-            "a spill across a call".into(),
-            with_inserted(spill_then(stack_load(-8, 1)), 1, call),
+            "a spill across a call of known arguments".into(),
+            with_inserted(spill_then(stack_load(-8, 1)), 1, call.clone()),
             vec![u64::MAX],
-            Some(vec![(7, 0xffff_ffff)]),
+            Some(vec![(7, 0xff)]),
         ),
         (
-            "a store far below the stack".into(),
+            "a spill across a call that may read any argument".into(),
             FunctionIr::single_block(
                 Isa::X86_64,
                 vec![
-                    store(stack_at(-2 * span), Expr::reg(7, 64), 8),
-                    ret(Expr::reg(7, 8)),
+                    store(stack_at(-8), Expr::reg(3, 64), 4),
+                    with_args(None),
+                    ret(stack_load(-8, 1)),
                 ],
             ),
-            vec![0xff],
-            Some(vec![(7, u64::MAX)]),
+            vec![u64::MAX],
+            Some(vec![(3, 0xffff_ffff)]),
+        ),
+        (
+            "a word stored as a stack argument a call reads half of".into(),
+            FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    store(stack_at(-8), Expr::reg(7, 64), 8),
+                    with_args(Some(vec![stack_load(-8, 4)])),
+                    ret(Expr::Const(0)),
+                ],
+            ),
+            vec![u64::MAX],
+            Some(vec![(7, 0xffff_ffff)]),
         ),
     ];
     for (offset, width, expected) in [

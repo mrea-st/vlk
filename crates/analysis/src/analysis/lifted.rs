@@ -525,7 +525,8 @@ fn stack_slot_parameter(
         }
         (_, Some(element)) => CType::pointer_to(CType::int(element, false)),
         (Some(width), None) if *width < 8 => CType::int(*width, false),
-        _ => CType::I64,
+        // Unsigned, as a word in an argument register is.
+        _ => CType::int(vlk_arch::arch::pointer_bytes(isa), false),
     };
     StackParam {
         offset,

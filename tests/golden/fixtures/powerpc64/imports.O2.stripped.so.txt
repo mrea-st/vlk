@@ -25,10 +25,10 @@ uint64_t sub_105e0();
 == 0x104a0 report
 -- decompile
 /* vlk pseudo-C: report @ 0x104a0 */
-int32_t report(const char *__s) {
-    puts(__s);
-    size_t len = strlen(__s);
-    int32_t v4 = sub_10510(__s, 3);
+int32_t report(const char *s) {
+    puts(s);
+    size_t len = strlen(s);
+    int32_t v4 = sub_10510(s, 3);
     return v4 + len;
 }
 
@@ -55,8 +55,8 @@ int64_t sub_10510(uint8_t *a0, int32_t a1) {
 == 0x10570 forward
 -- decompile
 /* vlk pseudo-C: forward @ 0x10570 */
-int forward(const char *__s) {
-    return puts(__s);
+int forward(const char *s) {
+    return puts(s);
 }
 
 == 0x105b0 chain

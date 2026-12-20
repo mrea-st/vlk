@@ -22,7 +22,7 @@ struct sub_2013e0_a2 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
 == 0x2012a0 -
 -- decompile
 /* vlk pseudo-C: sub_2012a0 @ 0x2012a0 */
-int64_t sub_2012a0(uint64_t a0, int64_t a1, uint64_t a2) {
+int64_t sub_2012a0(uint64_t a0, int32_t a1, uint64_t a2) {
     return a0 + a2;
 }
 
@@ -75,14 +75,14 @@ double sub_2013e0(struct S2 *a0, double a1, struct sub_2013e0_a2 a2) {
 == 0x201420 -
 -- decompile
 /* vlk pseudo-C: sub_201420 @ 0x201420 */
-int64_t sub_201420(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int64_t a6, int64_t a7) {
+int64_t sub_201420(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + a6 * 13 + a7 * 17 + a5 * 19;
 }
 
 == 0x201480 -
 -- decompile
 /* vlk pseudo-C: sub_201480 @ 0x201480 */
-int64_t sub_201480(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+int64_t sub_201480(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9) {
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a7 * 19 + a8 * 23 + a9 * 29;
 }
 
@@ -99,13 +99,13 @@ struct S1 *sub_201500(struct S1 *result, uint64_t a1, uint64_t a2, uint64_t a3) 
 == 0x201540 -
 -- decompile
 /* vlk pseudo-C: sub_201540 @ 0x201540 */
-int64_t sub_201540(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int64_t a6, int64_t a7) {
+int64_t sub_201540(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + a6 * 13 + a7 * 17 + a5 * 19;
 }
 
 == 0x2015a0 -
 -- decompile
 /* vlk pseudo-C: sub_2015a0 @ 0x2015a0 */
-int64_t sub_2015a0(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+int64_t sub_2015a0(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9) {
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + a7 * 19 + a8 * 23 + a9 * 29;
 }

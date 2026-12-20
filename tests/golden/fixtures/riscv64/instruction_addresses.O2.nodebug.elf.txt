@@ -41,7 +41,7 @@ int32_t address_store(uint32_t *a0, uint32_t a1) {
 == 0x11234 address_branch
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x11234 */
-int32_t address_branch(uint32_t *a0, uint64_t a1) {
+int32_t address_branch(uint32_t *a0, uint32_t a1) {
     int32_t v2;
 
     if ((a1 & 0x1) == 0) {

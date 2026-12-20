@@ -70,7 +70,7 @@ int64_t sub_210254(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 == 0x210290 -
 -- decompile
 /* vlk pseudo-C: sub_210290 @ 0x210290 */
-int64_t sub_210290(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct sub_210290_a7 a7, int64_t a8) {
+int64_t sub_210290(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct sub_210290_a7 a7, uint64_t a8) {
     return a8 * 29 + (a7.f_8 * 23 + (a7.f_0 * 19 + (a5 * 13 + (a4 * 11 + (a1 * 3 + a0 + a2 * 5 - a3 + (a3 << 3))) + a6 * 17)));
 }
 
@@ -96,6 +96,6 @@ int64_t sub_2102fc(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 == 0x210338 -
 -- decompile
 /* vlk pseudo-C: sub_210338 @ 0x210338 */
-int64_t sub_210338(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct sub_210338_a7 a7, int64_t a8) {
+int64_t sub_210338(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, struct sub_210338_a7 a7, uint64_t a8) {
     return a8 * 29 + (a7.f_8 * 23 + (a7.f_0 * 19 + (a5 * 13 + (a4 * 11 + (a1 * 3 + a0 + a2 * 5 - a3 + (a3 << 3))) + a6 * 17)));
 }

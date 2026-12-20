@@ -21,10 +21,10 @@ uint64_t sub_105a8();
 /* vlk pseudo-C: report @ 0x10470 */
 /* ref: 0x20660 .got */
 /* ref: 0x20668 .got */
-int32_t report(const char *__s) {
-    puts(__s);
-    size_t len = strlen(__s);
-    int32_t v4 = sub_104e0(__s, 3);
+int32_t report(const char *s) {
+    puts(s);
+    size_t len = strlen(s);
+    int32_t v4 = sub_104e0(s, 3);
     return v4 + len;
 }
 -- references
@@ -57,8 +57,8 @@ int32_t sub_104e0(const char *a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: forward @ 0x10538 */
 /* ref: 0x20660 .got */
-int32_t forward(const char *__s) {
-    int32_t v1 = puts(__s);
+int32_t forward(const char *s) {
+    int32_t v1 = puts(s);
     return v1;
 }
 -- references

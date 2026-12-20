@@ -184,7 +184,14 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }))
+            // A call whose arguments are known reads its stack arguments
+            // through them; any other may read the frame below its own.
+            .any(|stmt| {
+                matches!(
+                    stmt,
+                    Stmt::Call { args: None, .. } | Stmt::Unsupported { .. }
+                )
+            })
     {
         return None;
     }

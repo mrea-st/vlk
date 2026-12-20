@@ -305,6 +305,66 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
             None,
         ),
         (
+            "x1 stored to a stack argument the call reads the low half of",
+            call_width_case(|ir| {
+                let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+                let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-8i64 as u64));
+                ir.blocks[0].stmts[0] = other_call(
+                    Some(vec![Expr::Load {
+                        addr: Box::new(slot.clone()),
+                        width: 4,
+                        signed: true,
+                    }]),
+                    Vec::new(),
+                );
+                ir.blocks[0].stmts.insert(
+                    0,
+                    Stmt::Store {
+                        addr: slot,
+                        value: Expr::reg(1, 64),
+                        width: 8,
+                        at: None,
+                    },
+                );
+                ir.blocks[0].stmts[2] = Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                };
+            }),
+            CType::I32,
+            None,
+        ),
+        (
+            "x1 stored to a stack argument the call reads whole",
+            call_width_case(|ir| {
+                let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+                let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-8i64 as u64));
+                ir.blocks[0].stmts[0] = other_call(
+                    Some(vec![Expr::Load {
+                        addr: Box::new(slot.clone()),
+                        width: 8,
+                        signed: false,
+                    }]),
+                    Vec::new(),
+                );
+                ir.blocks[0].stmts.insert(
+                    0,
+                    Stmt::Store {
+                        addr: slot,
+                        value: Expr::reg(1, 64),
+                        width: 8,
+                        at: None,
+                    },
+                );
+                ir.blocks[0].stmts[2] = Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                };
+            }),
+            CType::I64,
+            None,
+        ),
+        (
             "an instruction of unknown effect",
             call_width_case(|ir| {
                 ir.blocks[0].stmts.insert(

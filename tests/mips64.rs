@@ -270,7 +270,7 @@ fn mips64_imports_are_named_and_unnamed_code_is_found() {
         let forward = binary.find("forward").unwrap().addr;
         let code = binary.decompile(forward, None, None).unwrap();
         // The caller sign-extends the int it returns, as the ABI asks.
-        assert!(code.contains("puts(__s)"), "{code}");
+        assert!(code.contains("puts(s)"), "{code}");
         let chain = binary.find("chain").unwrap().addr;
         let code = binary.decompile(chain, None, None).unwrap();
         assert!(code.contains("sub_"), "{code}");

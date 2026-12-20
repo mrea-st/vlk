@@ -186,10 +186,10 @@ int64_t matrix_trace(uint32_t *a0, int32_t a1) {
 == 0x10010630 cleanup_on_error
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x10010630 */
-int64_t cleanup_on_error(int64_t a0, int32_t a1, uint32_t *a2) {
-    if ((int32_t)a0 >= 0) {
+int64_t cleanup_on_error(int32_t a0, int32_t a1, uint32_t *a2) {
+    if (a0 >= 0) {
         if (a1 != 0) {
-            *a2 = (__int128)(int64_t)(int32_t)a0 / (int64_t)a1;
+            *a2 = (__int128)(int64_t)a0 / (int64_t)a1;
             return 0;
         }
         return -1;
@@ -201,7 +201,7 @@ int64_t cleanup_on_error(int64_t a0, int32_t a1, uint32_t *a2) {
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x10010670 */
 /* ref: 0x100001c8 .rodata */
-int64_t fallthrough(int64_t a0) {
+int64_t fallthrough(int32_t a0) {
     if ((uint32_t)a0 <= 3) {
         return g_100001c8[a0 & 0xffffffff];
     }

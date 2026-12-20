@@ -95,7 +95,7 @@ int32_t sub_2104a0(uint32_t a0) {
 == 0x2104ec -
 -- decompile
 /* vlk pseudo-C: sub_2104ec @ 0x2104ec */
-int64_t sub_2104ec(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, int64_t a8) {
+int64_t sub_2104ec(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
     return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8;
 }
 

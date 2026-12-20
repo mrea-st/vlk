@@ -770,6 +770,7 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts) -> Option<()> {
             {
                 continue;
             }
+            sign_unextended_arguments(&mut rewritten);
             *ir = rewritten;
             return Some(());
         }
@@ -2355,7 +2356,53 @@ fn recover_access_from(
     true
 }
 
-/// The width and the sign of the argument `stmt` reads.
+/// Reads as signed each narrow argument whose uses, all of them, need no
+/// bit above its width: the extension is then unobservable, and the signed
+/// type is the one an argument promoted to `int` most likely has.
+fn sign_unextended_arguments(ir: &mut FunctionIr) {
+    fn narrow_reads(ir: &mut FunctionIr) -> impl Iterator<Item = (&mut Arg, u16)> {
+        ir.blocks
+            .iter_mut()
+            .flat_map(|block| &mut block.stmts)
+            .filter_map(|stmt| match stmt {
+                Stmt::Machine {
+                    instruction: MachineInstruction::VaArg(arg),
+                    outputs,
+                    ..
+                } if !arg.signed && !arg.float && arg.width < 8 => {
+                    Some((arg, outputs.first()?.index))
+                }
+                _ => None,
+            })
+    }
+    if narrow_reads(ir).next().is_none() {
+        return;
+    }
+    let Some(mut ssa) = crate::ssa::build(ir) else {
+        return;
+    };
+    let returns: Vec<u64> = ir
+        .ret_type
+        .integer()
+        .map(|(bits, _)| vlk_ir::ir::semantics::mask(bits))
+        .into_iter()
+        .collect();
+    let demand = crate::ssa::demanded_bits(&ssa, Some(&returns), &Default::default());
+    let low: Vec<bool> = narrow_reads(&mut ssa.ir)
+        .map(|(arg, output)| {
+            let width = u32::from(arg.width) * 8;
+            demand.get(&output).copied().unwrap_or(0) & !vlk_ir::ir::semantics::mask(width) == 0
+        })
+        .collect();
+    let mut reads: Vec<_> = narrow_reads(ir).collect();
+    if reads.len() != low.len() {
+        return;
+    }
+    for ((arg, _), low) in reads.iter_mut().zip(low) {
+        arg.signed |= low;
+    }
+}
+
 /// Whether `stmt` uses no more of the argument than its low `width` bytes.
 fn only_low_bits(stmt: &Stmt, width: u8) -> bool {
     fn reads_argument(expr: &Expr) -> bool {

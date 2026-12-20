@@ -49,16 +49,16 @@ parameter width | win64.O0 | 187/200
 parameter width | win64.O2 | 178/194
 parameter width | x86_64.O0 | 155/161
 parameter width | x86_64.O2 | 153/161
-parameter sign | aarch64.O0 | 120/170
-parameter sign | aarch64.O2 | 115/166
+parameter sign | aarch64.O0 | 121/170
+parameter sign | aarch64.O2 | 116/166
 parameter sign | i386.O0 | 0/14
 parameter sign | i386.O2 | 0/14
 parameter sign | win32.O0 | 0/22
 parameter sign | win32.O2 | 0/22
-parameter sign | win64.O0 | 128/187
-parameter sign | win64.O2 | 125/178
-parameter sign | x86_64.O0 | 109/155
-parameter sign | x86_64.O2 | 106/153
+parameter sign | win64.O0 | 142/187
+parameter sign | win64.O2 | 139/178
+parameter sign | x86_64.O0 | 106/155
+parameter sign | x86_64.O2 | 103/153
 return void | aarch64.O0 | 159/166
 return void | aarch64.O2 | 159/166
 return void | i386.O0 | 10/10
@@ -97,10 +97,10 @@ aggregate_abi.aarch64.O0 0x2102f8 abi_hfa2_adjust: 3 parameters, expected 2; ret
 aggregate_abi.aarch64.O0 0x210330 abi_hfa3_adjust: 4 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.aarch64.O0 0x210378 abi_hfa4_adjust: 5 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.aarch64.O0 0x2103c8 abi_exhaust_five: 8 parameters, expected 7
-aggregate_abi.aarch64.O0 0x210468 abi_exhaust_seven: parameter 8 signedness differs
+aggregate_abi.aarch64.O0 0x210468 abi_exhaust_seven: ok
 aggregate_abi.aarch64.O0 0x21053c abi_indirect_make: 3 parameters, expected 2
 aggregate_abi.aarch64.O0 0x210588 abi_exhaust_five_aligned: 8 parameters, expected 7
-aggregate_abi.aarch64.O0 0x210628 abi_exhaust_seven_aligned: parameter 8 signedness differs
+aggregate_abi.aarch64.O0 0x210628 abi_exhaust_seven_aligned: ok
 aggregate_abi.aarch64.O2 0x210214 abi_pair_adjust: 3 parameters, expected 2
 aggregate_abi.aarch64.O2 0x210220 abi_mixed_adjust: 4 parameters, expected 3
 aggregate_abi.aarch64.O2 0x210234 abi_hfa1_adjust: returns double, expected an aggregate
@@ -108,32 +108,32 @@ aggregate_abi.aarch64.O2 0x21023c abi_hfa2_adjust: 4 parameters, expected 2
 aggregate_abi.aarch64.O2 0x210244 abi_hfa3_adjust: 5 parameters, expected 2
 aggregate_abi.aarch64.O2 0x21024c abi_hfa4_adjust: 6 parameters, expected 2
 aggregate_abi.aarch64.O2 0x210254 abi_exhaust_five: 8 parameters, expected 7
-aggregate_abi.aarch64.O2 0x210290 abi_exhaust_seven: parameter 8 signedness differs
+aggregate_abi.aarch64.O2 0x210290 abi_exhaust_seven: ok
 aggregate_abi.aarch64.O2 0x2102e4 abi_indirect_make: 3 parameters, expected 2
 aggregate_abi.aarch64.O2 0x2102fc abi_exhaust_five_aligned: 8 parameters, expected 7
-aggregate_abi.aarch64.O2 0x210338 abi_exhaust_seven_aligned: parameter 8 signedness differs
+aggregate_abi.aarch64.O2 0x210338 abi_exhaust_seven_aligned: ok
 aggregate_abi.win64.O0 0x180001000 abi_pair_adjust: ok
 aggregate_abi.win64.O0 0x180001040 abi_mixed_adjust: 4 parameters, expected 3; returns double, expected an aggregate
 aggregate_abi.win64.O0 0x180001080 abi_hfa1_adjust: ok
 aggregate_abi.win64.O0 0x1800010c0 abi_hfa2_adjust: 3 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.win64.O0 0x180001100 abi_hfa3_adjust: 3 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.win64.O0 0x180001150 abi_hfa4_adjust: 3 parameters, expected 2; returns double, expected an aggregate
-aggregate_abi.win64.O0 0x1800011a0 abi_exhaust_five: parameter 0 signedness differs; parameter 4 signedness differs; parameter 6 signedness differs
-aggregate_abi.win64.O0 0x180001210 abi_exhaust_seven: parameter 0 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 8 signedness differs
+aggregate_abi.win64.O0 0x1800011a0 abi_exhaust_five: parameter 0 signedness differs
+aggregate_abi.win64.O0 0x180001210 abi_exhaust_seven: parameter 0 signedness differs
 aggregate_abi.win64.O0 0x1800012a0 abi_indirect_make: ok
-aggregate_abi.win64.O0 0x1800012f0 abi_exhaust_five_aligned: parameter 0 signedness differs; parameter 4 signedness differs; parameter 6 signedness differs
-aggregate_abi.win64.O0 0x180001360 abi_exhaust_seven_aligned: parameter 0 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 8 signedness differs
+aggregate_abi.win64.O0 0x1800012f0 abi_exhaust_five_aligned: parameter 0 signedness differs
+aggregate_abi.win64.O0 0x180001360 abi_exhaust_seven_aligned: parameter 0 signedness differs
 aggregate_abi.win64.O2 0x180001000 abi_pair_adjust: 3 parameters, expected 2
 aggregate_abi.win64.O2 0x180001020 abi_mixed_adjust: parameter 1 signedness differs
 aggregate_abi.win64.O2 0x180001040 abi_hfa1_adjust: ok
 aggregate_abi.win64.O2 0x180001050 abi_hfa2_adjust: 3 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.win64.O2 0x180001070 abi_hfa3_adjust: 3 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.win64.O2 0x180001090 abi_hfa4_adjust: 3 parameters, expected 2; returns double, expected an aggregate
-aggregate_abi.win64.O2 0x1800010b0 abi_exhaust_five: parameter 4 signedness differs; parameter 6 signedness differs
-aggregate_abi.win64.O2 0x180001110 abi_exhaust_seven: parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 8 signedness differs
+aggregate_abi.win64.O2 0x1800010b0 abi_exhaust_five: ok
+aggregate_abi.win64.O2 0x180001110 abi_exhaust_seven: ok
 aggregate_abi.win64.O2 0x1800011a0 abi_indirect_make: 3 parameters, expected 2
-aggregate_abi.win64.O2 0x1800011c0 abi_exhaust_five_aligned: parameter 4 signedness differs; parameter 6 signedness differs
-aggregate_abi.win64.O2 0x180001220 abi_exhaust_seven_aligned: parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 8 signedness differs
+aggregate_abi.win64.O2 0x1800011c0 abi_exhaust_five_aligned: ok
+aggregate_abi.win64.O2 0x180001220 abi_exhaust_seven_aligned: ok
 aggregate_abi.x86_64.O0 0x2012a0 abi_pair_adjust: 3 parameters, expected 2
 aggregate_abi.x86_64.O0 0x2012e0 abi_mixed_adjust: 4 parameters, expected 3
 aggregate_abi.x86_64.O0 0x201330 abi_hfa1_adjust: returns double, expected an aggregate
@@ -200,7 +200,7 @@ calls.aarch64.O0 0x2103c4 apply_pointer: ok
 calls.aarch64.O0 0x2103f4 factorial: ok
 calls.aarch64.O0 0x210454 is_odd: parameter 0 signedness differs
 calls.aarch64.O0 0x2104a0 is_even: parameter 0 signedness differs
-calls.aarch64.O0 0x2104ec sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs
+calls.aarch64.O0 0x2104ec sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs; parameter 8 signedness differs
 calls.aarch64.O0 0x210564 call_sum9: ok
 calls.aarch64.O0 0x2105b0 sum_varargs: ok
 calls.aarch64.O2 0x2102c4 twice: parameter 0 signedness differs
@@ -211,7 +211,7 @@ calls.aarch64.O2 0x21031c apply_pointer: ok
 calls.aarch64.O2 0x21033c factorial: ok
 calls.aarch64.O2 0x2103dc is_odd: parameter 0 signedness differs
 calls.aarch64.O2 0x2103ec is_even: parameter 0 signedness differs
-calls.aarch64.O2 0x210400 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs
+calls.aarch64.O2 0x210400 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs; parameter 8 signedness differs
 calls.aarch64.O2 0x210428 call_sum9: ok
 calls.aarch64.O2 0x210468 sum_varargs: ok
 calls.win64.O0 0x180001000 twice: parameter 0 signedness differs
@@ -244,7 +244,7 @@ calls.x86_64.O0 0x2013a0 apply_pointer: ok
 calls.x86_64.O0 0x2013d0 factorial: ok
 calls.x86_64.O0 0x201420 is_odd: parameter 0 signedness differs
 calls.x86_64.O0 0x201460 is_even: parameter 0 signedness differs
-calls.x86_64.O0 0x2014a0 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
+calls.x86_64.O0 0x2014a0 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs; parameter 8 signedness differs
 calls.x86_64.O0 0x2014f0 call_sum9: ok
 calls.x86_64.O0 0x201540 sum_varargs: ok
 calls.x86_64.O2 0x2012f0 twice: parameter 0 signedness differs
@@ -255,7 +255,7 @@ calls.x86_64.O2 0x201360 apply_pointer: ok
 calls.x86_64.O2 0x201370 factorial: ok
 calls.x86_64.O2 0x201460 is_odd: parameter 0 signedness differs
 calls.x86_64.O2 0x201470 is_even: parameter 0 signedness differs
-calls.x86_64.O2 0x201490 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
+calls.x86_64.O2 0x201490 sum9: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs; parameter 6 signedness differs; parameter 7 signedness differs; parameter 8 signedness differs
 calls.x86_64.O2 0x2014b0 call_sum9: ok
 calls.x86_64.O2 0x2014f0 sum_varargs: ok
 control.aarch64.O0 0x2101e4 matrix_trace: ok
@@ -1144,11 +1144,11 @@ windows.win64.O0 0x180001000 call_import: ok
 windows.win64.O0 0x180001020 large_frame: ok
 windows.win64.O0 0x180001070 saved_xmm: ok
 windows.win64.O0 0x1800010b0 make_triple: ok
-windows.win64.O0 0x1800010f0 stack_arguments: parameter 4 signedness differs; parameter 5 signedness differs
+windows.win64.O0 0x1800010f0 stack_arguments: ok
 windows.win64.O2 0x1800010f0 extra function
 windows.win64.O2 0x180001100 extra function
 windows.win64.O2 0x180001000 call_import: 0 parameters, expected 1
 windows.win64.O2 0x180001020 large_frame: ok
 windows.win64.O2 0x180001050 saved_xmm: ok
 windows.win64.O2 0x180001090 make_triple: 2 parameters, expected 1
-windows.win64.O2 0x1800010b0 stack_arguments: parameter 4 signedness differs; parameter 5 signedness differs
+windows.win64.O2 0x1800010b0 stack_arguments: ok

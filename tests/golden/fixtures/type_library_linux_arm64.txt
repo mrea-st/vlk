@@ -118,7 +118,7 @@ int32_t _init(void) {
 -- decompile
 /* vlk pseudo-C: _start @ 0x7c0 */
 /* ref: 0x1ffd8 .got */
-int32_t _start(void (*a0)(void), int64_t a1) {
+int32_t _start(void (*a0)(void), uint64_t a1) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     __libc_start_main((int (*)(int, char **, char **))g_1ffd8, a1, (char **)(sp + 8), 0x0, 0x0, a0, (void *)sp);
@@ -192,44 +192,44 @@ int32_t frame_dummy(void) {
 == 0x8d8 linux_group
 -- decompile
 /* vlk pseudo-C: linux_group @ 0x8d8 */
-int32_t linux_group(struct group *__resultbuf) {
-    getgrgid_r(7, __resultbuf, 0x0, 0, 0x0);
-    return __resultbuf->gr_gid;
+int32_t linux_group(struct group *resultbuf) {
+    getgrgid_r(7, resultbuf, 0x0, 0, 0x0);
+    return resultbuf->gr_gid;
 }
 
 == 0x910 linux_file
 -- decompile
 /* vlk pseudo-C: linux_file @ 0x910 */
-int linux_file(int __fd) {
-    return fsync(__fd);
+int linux_file(int fd) {
+    return fsync(fd);
 }
 
 == 0x914 linux_process
 -- decompile
 /* vlk pseudo-C: linux_process @ 0x914 */
-int linux_process(int __pid) {
-    return kill(__pid, 0);
+int linux_process(int pid) {
+    return kill(pid, 0);
 }
 
 == 0x91c linux_memory
 -- decompile
 /* vlk pseudo-C: linux_memory @ 0x91c */
-int linux_memory(void *__addr, size_t __len) {
-    return mprotect(__addr, __len, 1);
+int linux_memory(void *addr, size_t len) {
+    return mprotect(addr, len, 1);
 }
 
 == 0x924 linux_socket
 -- decompile
 /* vlk pseudo-C: linux_socket @ 0x924 */
-int linux_socket(int __fd) {
-    return shutdown(__fd, 0);
+int linux_socket(int fd) {
+    return shutdown(fd, 0);
 }
 
 == 0x92c linux_thread
 -- decompile
 /* vlk pseudo-C: linux_thread @ 0x92c */
-int linux_thread(unsigned long __threadid) {
-    return pthread_kill(__threadid, 0);
+int linux_thread(unsigned long threadid) {
+    return pthread_kill(threadid, 0);
 }
 
 == 0x934 main

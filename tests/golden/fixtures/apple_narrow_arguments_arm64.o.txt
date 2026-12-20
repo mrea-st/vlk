@@ -33,7 +33,7 @@ int32_t pass_down(int32_t a0, int32_t a1) {
 == 0x24 _scaled
 -- decompile
 /* vlk pseudo-C: _scaled @ 0x24 */
-int32_t scaled(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, int64_t a8) {
+int32_t scaled(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint64_t a8) {
     uint32_t v1 = (uint8_t)a8;
-    return (int8_t)((uint64_t)a8 >> 8) * 10 + (a5 * 6 + (a0 + (a1 << 1) + a2 * 3 + (a3 << 2) + a4 * 5) - a6 + (a6 << 3) + (a7 << 3) + v1 * 9);
+    return (int8_t)(a8 >> 8) * 10 + (a5 * 6 + (a0 + (a1 << 1) + a2 * 3 + (a3 << 2) + a4 * 5) - a6 + (a6 << 3) + (a7 << 3) + v1 * 9);
 }

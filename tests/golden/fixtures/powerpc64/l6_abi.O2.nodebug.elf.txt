@@ -13,7 +13,7 @@ uint64_t tail_target();
 == 0x10010250 tail_target
 -- decompile
 /* vlk pseudo-C: tail_target @ 0x10010250 */
-int64_t tail_target(uint64_t a0) {
+int64_t tail_target(uint32_t a0) {
     return (int32_t)(a0 + (a0 << 1 & 0xfffffffe) + 1);
 }
 
@@ -34,7 +34,7 @@ int32_t tail_indirect(void *a0, int32_t a1) {
 == 0x10010300 six_args
 -- decompile
 /* vlk pseudo-C: six_args @ 0x10010300 */
-int64_t six_args(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, int32_t a5) {
+int64_t six_args(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, int32_t a5) {
     return (int32_t)(a1 + a0 + a2 + a3 + a4 + a5);
 }
 

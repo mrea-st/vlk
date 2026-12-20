@@ -131,7 +131,7 @@ unsigned long long abi_exhaust_five(unsigned long long a, unsigned long long b, 
 == 0x201320 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x201320 */
-unsigned long long abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+unsigned long long abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8, uint64_t a9) {
     return a9 * 29 + (a6 * 17 + (a5 * 13 + (a4 * 11 + a3 * 7 + (a2 * 5 + (a1 * 3 + a0))))) + (a8 * 23 + a7 * 19);
 }
 

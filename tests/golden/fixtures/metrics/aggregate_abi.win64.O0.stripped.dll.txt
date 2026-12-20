@@ -83,7 +83,7 @@ double sub_180001150(struct S3 *a0, struct S3 *a1, double a2) {
 == 0x1800011a0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
-int64_t sub_1800011a0(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6) {
+int64_t sub_1800011a0(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
     struct S1 *v2 = (struct S1 *)a5;
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + v2->f_0 * 13 + v2->f_8 * 17 + a6 * 19;
 }
@@ -91,7 +91,7 @@ int64_t sub_1800011a0(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t
 == 0x180001210 -
 -- decompile
 /* vlk pseudo-C: sub_180001210 @ 0x180001210 */
-int64_t sub_180001210(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
+int64_t sub_180001210(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
     struct S1 *v2 = (struct S1 *)a7;
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + v2->f_0 * 19 + v2->f_8 * 23 + a8 * 29;
 }
@@ -110,7 +110,7 @@ struct S2 *sub_1800012a0(struct S2 *result, struct S1 *a1, uint64_t a2) {
 == 0x1800012f0 -
 -- decompile
 /* vlk pseudo-C: sub_1800012f0 @ 0x1800012f0 */
-int64_t sub_1800012f0(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6) {
+int64_t sub_1800012f0(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
     struct S1 *v2 = (struct S1 *)a5;
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + v2->f_0 * 13 + v2->f_8 * 17 + a6 * 19;
 }
@@ -118,7 +118,7 @@ int64_t sub_1800012f0(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t
 == 0x180001360 -
 -- decompile
 /* vlk pseudo-C: sub_180001360 @ 0x180001360 */
-int64_t sub_180001360(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8) {
+int64_t sub_180001360(int64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
     struct S1 *v2 = (struct S1 *)a7;
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + a4 * 11 + a5 * 13 + a6 * 17 + v2->f_0 * 19 + v2->f_8 * 23 + a8 * 29;
 }

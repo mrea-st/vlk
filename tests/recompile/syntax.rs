@@ -1151,10 +1151,7 @@ fn library_declarations_agree_with_system_headers() {
         code.contains("int (execle)(const char *, const char *, ...);"),
         "{code}"
     );
-    assert!(
-        code.contains("return execle(__path, __path, 0, a1);"),
-        "{code}"
-    );
+    assert!(code.contains("return execle(path, path, 0, a1);"), "{code}");
     let code = printed("wait_signal");
     assert!(
         code.contains("pthread_condattr_init((pthread_condattr_t *)"),

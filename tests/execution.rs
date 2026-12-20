@@ -358,8 +358,8 @@ fn seeded_faults_disagree() {
         (
             "library_types_gcc",
             0x16b0,
-            "execle(__path, __path, 0, a1)",
-            "execle(__path, __path, a1, 0)",
+            "execle(path, path, 0, a1)",
+            "execle(path, path, a1, 0)",
         ),
         ("l6_abi_x64.o", 0x10, "tail_target(a0 + 2)", "(a0 + 2)"),
         ("cpp_virtual_x64.elf", 0x20_1440, "    a0->f_c = a2;\n", ""),

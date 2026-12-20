@@ -176,21 +176,40 @@ fn cpp_unused_and_bundled_prototypes_supply_parameter_names() {
     let roles = infer(&ir, &symbols);
     assert_eq!(roles.register(7), Some("cppCount"));
     assert_eq!(roles.register(8), Some("unusedPath"));
-    assert_eq!(roles.register(9), Some("__category"));
-    assert_eq!(roles.register(10), Some("__locale"));
+    assert_eq!(roles.register(9), Some("category"));
+    assert_eq!(roles.register(10), Some("locale"));
 
     let text = crate::render::render(&ir, &[], &symbols, &[]);
-    for name in ["cppCount", "unusedPath", "__category", "__locale"] {
+    for name in ["cppCount", "unusedPath", "category", "locale"] {
         assert!(text.contains(name), "{text}");
     }
 }
 
 #[test]
 fn unusable_parameter_names_are_rejected() {
-    for name in ["", "a0", "v12", "local_4", "for", "1value", "not-a-name"] {
-        assert_eq!(usable_parameter_name(name), None);
+    for name in [
+        "",
+        "a0",
+        "v12",
+        "local_4",
+        "for",
+        "1value",
+        "not-a-name",
+        "__",
+        "__a1",
+        "__int",
+    ] {
+        assert_eq!(usable_parameter_name(name), None, "{name}");
     }
-    assert_eq!(usable_parameter_name("__fd"), Some("__fd"));
+    // The prefix a header reserves its names with goes.
+    for (name, plain) in [
+        ("__fd", "fd"),
+        ("_Value", "Value"),
+        ("_fd", "_fd"),
+        ("fd", "fd"),
+    ] {
+        assert_eq!(usable_parameter_name(name), Some(plain));
+    }
 }
 
 #[test]

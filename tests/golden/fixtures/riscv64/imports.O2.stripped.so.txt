@@ -22,10 +22,10 @@ uint64_t sub_153c();
 == 0x14dc report
 -- decompile
 /* vlk pseudo-C: report @ 0x14dc */
-int32_t report(const char *__s) {
-    puts(__s);
-    size_t len = strlen(__s);
-    int32_t v4 = sub_1506(__s, 3);
+int32_t report(const char *s) {
+    puts(s);
+    size_t len = strlen(s);
+    int32_t v4 = sub_1506(s, 3);
     return v4 + len;
 }
 
@@ -52,8 +52,8 @@ int32_t sub_1506(const char *a0, uint32_t a1) {
 == 0x1534 forward
 -- decompile
 /* vlk pseudo-C: forward @ 0x1534 */
-int forward(const char *__s) {
-    return puts(__s);
+int forward(const char *s) {
+    return puts(s);
 }
 
 == 0x1536 chain

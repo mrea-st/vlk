@@ -20,14 +20,14 @@ struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 == 0x20210 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x20210 */
-int64_t abi_pair_adjust(uint64_t a0, int64_t a1, uint64_t a2) {
+int64_t abi_pair_adjust(uint64_t a0, int32_t a1, uint64_t a2) {
     return a0 + a2;
 }
 
 == 0x20268 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x20268 */
-int64_t abi_mixed_adjust(double a0, int64_t a1, int64_t a2, double a3) {
+int64_t abi_mixed_adjust(double a0, int32_t a1, int32_t a2, double a3) {
     return ((union { double value; uint64_t bits; }){ .value = a0 + a3 }).bits;
 }
 
@@ -81,7 +81,7 @@ unsigned long long abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint6
 == 0x20508 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x20508 */
-unsigned long long abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, uint64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+unsigned long long abi_exhaust_seven(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, uint64_t a6, int64_t a7, uint64_t a8, uint64_t a9) {
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + (int64_t)((uint64_t)a4 * 11) + (int64_t)((uint64_t)a5 * 13) + a6 * 17 + (int64_t)((uint64_t)a7 * 19) + a8 * 23 + a9 * 29;
 }
 
@@ -105,6 +105,6 @@ unsigned long long abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a
 == 0x20750 abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x20750 */
-unsigned long long abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, uint64_t a6, int64_t a7, int64_t a8, int64_t a9) {
+unsigned long long abi_exhaust_seven_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_t a4, int64_t a5, uint64_t a6, int64_t a7, uint64_t a8, uint64_t a9) {
     return a0 + a1 * 3 + a2 * 5 + a3 * 7 + (int64_t)((uint64_t)a4 * 11) + (int64_t)((uint64_t)a5 * 13) + a6 * 17 + (int64_t)((uint64_t)a7 * 19) + a8 * 23 + a9 * 29;
 }
