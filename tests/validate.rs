@@ -784,8 +784,8 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                         if seconds >= SAVED_SECONDS {
                             std::fs::write(
                                 directory.join(format!(
-                                    "slow-{number}-{}-{index}.smt2",
-                                    obligation.application
+                                    "slow-{number}-{:x}-{}-{index}.smt2",
+                                    obligation.application.function, obligation.application.index
                                 )),
                                 format!(
                                     "(set-option :rlimit {RLIMIT})\n{}{}",
