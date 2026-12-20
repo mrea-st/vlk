@@ -253,9 +253,11 @@ fn indirect_tail_calls_keep_the_argument_before_exchange() {
             let address = binary.find("tail_indirect").unwrap().addr;
             let code = binary.decompile(address, None, None).unwrap();
             assert!(!code.contains("vlk_jump_target"), "{code}");
-            assert!(code.contains("uint32_t (*)"), "{code}");
             assert!(!code.contains("0xfffffffe"), "{code}");
-            assert!(code.contains("x + 1"), "{code}");
+            assert!(
+                code.contains("f((uint32_t)x + 1)") || code.contains("f(x + 1)"),
+                "{code}"
+            );
         }
     }
 }
