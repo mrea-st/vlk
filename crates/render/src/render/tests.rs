@@ -2683,7 +2683,12 @@ fn overwritten_float_formals_use_raw_storage_without_an_entry_capture() {
     assert!(code.contains("uint64_t v1;"), "{code}");
     assert!(!code.contains(".value = input"), "{code}");
     assert!(code.contains("v1 = 0x123456783fc00000"), "{code}");
+    // A landing pad at a block reads no more of the formal than the body
+    // does; one at no known block may read all of it.
     ir.landing_pads.push((0, vec![(0, 4)]));
+    let code = rendered(&ir);
+    assert!(code.contains("(float input)"), "{code}");
+    ir.landing_pads = vec![(0x100, vec![(0, 4)])];
     let code = rendered(&ir);
     assert!(code.contains("(uint64_t input)"), "{code}");
 }
