@@ -254,54 +254,13 @@ pub(crate) fn split_variables_before_copy_coalescing(
     ir: &FunctionIr,
     nodes: &mut Vec<Node>,
 ) -> Option<(FunctionIr, Vec<(usize, usize)>)> {
-    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::BrIndirect { .. } | Stmt::Br { target: None, .. }
-        )
-    }) {
+    if !vlk_analysis::passes::printed_variables::splits(ir) {
         return None;
     }
     let (mut lowered, mut locations) = lowered(ir, nodes);
-    exception_edges(ir, &mut lowered);
-    drop_empty_paths(&mut lowered, &mut locations);
-    let fixed: rustc_hash::FxHashSet<u16> = lowered
-        .blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .flat_map(Stmt::call_outputs)
-        .map(|output| output.register)
-        .collect();
-    let general = match ir.isa {
-        vlk_base::target::Isa::AArch64 => 0..31,
-        vlk_base::target::Isa::X86_64 => 0..16,
-        vlk_base::target::Isa::I386 => 0..8,
-        vlk_base::target::Isa::Arm32 => 0..13,
-        vlk_base::target::Isa::RiscV32 | vlk_base::target::Isa::RiscV64 => 0..27,
-        vlk_base::target::Isa::Mips32 | vlk_base::target::Isa::Mips64 => 0..33,
-        vlk_base::target::Isa::PowerPc | vlk_base::target::Isa::PowerPc64 => 0..36,
-        vlk_base::target::Isa::Wasm32 => 0..vlk_arch::arch::wasm::LOCAL_END,
-        vlk_base::target::Isa::Unsupported => 0..0,
-    };
-    let general: Vec<u16> = general
-        .filter(|register| {
-            ir.declared_signature.is_none()
-                && *register != vlk_arch::arch::stack_pointer(ir.isa)
-                && *register != vlk_arch::arch::frame_pointer(ir.isa)
-                && !fixed.contains(register)
-        })
-        .collect();
-    let registers: Vec<u16> = lowered
-        .variable_registers
-        .keys()
-        .copied()
-        .chain(general.iter().copied())
-        .collect();
-    vlk_analysis::ssa::split_render_variables(&mut lowered, &registers);
-    let mut statements = locations
-        .iter()
-        .map(|(block, position)| (lowered.blocks[*block].stmts[*position].clone(), false));
-    rewrite(nodes, &mut statements);
+    let statements =
+        vlk_analysis::passes::printed_variables::split(ir, &mut lowered, &mut locations);
+    rewrite(nodes, &mut statements.into_iter());
     Some((lowered, locations))
 }
 
@@ -311,61 +270,11 @@ pub(crate) fn coalesce_render_variables(
     locations: &[(usize, usize)],
     types: &std::collections::BTreeMap<u16, vlk_types::types::CType>,
 ) {
-    let removable = vlk_analysis::passes::coalesce::coalesce_render_copies(lowered, types);
-    let Some(removable) = removable else {
-        return;
-    };
-    let mut statements = locations.iter().map(|(block, position)| {
-        (
-            lowered.blocks[*block].stmts[*position].clone(),
-            removable[*block][*position],
-        )
-    });
-    rewrite(nodes, &mut statements);
-    for (block, remove) in lowered.blocks.iter_mut().zip(removable) {
-        let mut at = 0;
-        block.stmts.retain(|_| {
-            let keep = !remove[at];
-            at += 1;
-            keep
-        });
+    if let Some(statements) =
+        vlk_analysis::passes::printed_variables::coalesce(lowered, locations, types)
+    {
+        rewrite(nodes, &mut statements.into_iter());
     }
-}
-
-fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
-    let mut kept = vec![false; ir.blocks.len()];
-    let mut pending: Vec<usize> = locations.iter().map(|(block, _)| *block).collect();
-    pending.push(0);
-    for (address, _) in &ir.landing_pads {
-        if let Some(block) = ir.blocks.iter().position(|block| block.start == *address) {
-            pending.push(block);
-        }
-    }
-    let successors = vlk_ir::ir::cfg::all_successors(ir);
-    while let Some(block) = pending.pop() {
-        if kept[block] {
-            continue;
-        }
-        kept[block] = true;
-        pending.extend(successors[block].iter().copied());
-    }
-    let mut positions = vec![0; kept.len()];
-    let mut next = 0;
-    for (block, keep) in kept.iter().enumerate() {
-        if *keep {
-            positions[block] = next;
-            next += 1;
-        }
-    }
-    for (block, _) in locations {
-        *block = positions[*block];
-    }
-    let mut position = 0;
-    ir.blocks.retain(|_| {
-        let keep = kept[position];
-        position += 1;
-        keep
-    });
 }
 
 fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, bool)>) {
@@ -436,100 +345,6 @@ fn rewrite(nodes: &mut Vec<Node>, statements: &mut impl Iterator<Item = (Stmt, b
         }
         index += 1;
     }
-}
-
-fn exception_statement(stmt: &Stmt) -> String {
-    let mut stmt = stmt.clone();
-    stmt.set_origin(None);
-    format!("{stmt:?}")
-}
-
-fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
-    if original.landing_pads.is_empty() {
-        return;
-    }
-    // Structured order is not address order. Give the analysis blocks ordered
-    // addresses and translate the protected calls along with their handlers.
-    let addresses: rustc_hash::FxHashMap<u64, u64> = lowered
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, block)| (block.start, index as u64))
-        .collect();
-    let mut lowered_sites: rustc_hash::FxHashMap<String, Vec<usize>> =
-        rustc_hash::FxHashMap::default();
-    for (position, block) in lowered.blocks.iter().enumerate() {
-        for stmt in &block.stmts {
-            if matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }) {
-                let positions = lowered_sites.entry(exception_statement(stmt)).or_default();
-                if positions.last() != Some(&position) {
-                    positions.push(position);
-                }
-            }
-        }
-    }
-    let mut sites: std::collections::BTreeMap<u64, std::collections::BTreeSet<(u64, u64)>> =
-        std::collections::BTreeMap::new();
-    let all_edges = vlk_ir::ir::cfg::all_edges(&original.blocks, &original.landing_pads);
-    for (block, edges) in original.blocks.iter().zip(all_edges) {
-        if edges.exceptional.is_empty() {
-            continue;
-        }
-        let mut positions: Vec<usize> = block
-            .stmts
-            .iter()
-            .filter(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }))
-            .filter_map(|stmt| lowered_sites.get(&exception_statement(stmt)))
-            .flatten()
-            .copied()
-            .collect();
-        positions.sort_unstable();
-        positions.dedup();
-        for handler in edges.exceptional {
-            let Some(pad) = addresses.get(&original.blocks[handler].start) else {
-                continue;
-            };
-            sites.entry(*pad).or_default().extend(
-                positions
-                    .iter()
-                    .map(|position| (*position as u64, position.saturating_add(1) as u64)),
-            );
-        }
-    }
-    for block in &mut lowered.blocks {
-        block.start = addresses[&block.start];
-        for stmt in &mut block.stmts {
-            match stmt {
-                Stmt::Br {
-                    target: Some(target),
-                    ..
-                }
-                | Stmt::Brif { target, .. }
-                | Stmt::BrifFlags { target, .. } => {
-                    if let Some(address) = addresses.get(target) {
-                        *target = *address;
-                    }
-                }
-                Stmt::Switch { cases, default, .. } => {
-                    for (_, target) in cases {
-                        if let Some(address) = addresses.get(target) {
-                            *target = *address;
-                        }
-                    }
-                    if let Some(target) = default
-                        && let Some(address) = addresses.get(target)
-                    {
-                        *target = *address;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    lowered.landing_pads = sites
-        .into_iter()
-        .map(|(pad, sites)| (pad, sites.into_iter().collect()))
-        .collect();
 }
 
 fn rewrite_test(

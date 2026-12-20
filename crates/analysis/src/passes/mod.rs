@@ -16,6 +16,7 @@ pub mod layout;
 mod mba;
 pub mod memory;
 pub mod parameters;
+pub mod printed_variables;
 pub mod printing;
 pub mod read_once;
 pub mod signature;

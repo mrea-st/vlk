@@ -341,23 +341,15 @@ impl Prepared {
         };
         let interface = Interface::new(&split, logical.as_ref());
         let prototypes = variables::prototypes(&split, symbols);
-        vlk_analysis::passes::signature::call_pointer_types(&mut split, &prototypes);
         let placement = match variables {
             Variables::Merged => super::initializers::Placement::Assignments,
             Variables::Split => super::initializers::Placement::Scoped,
         };
-        let typed = |split: &FunctionIr| {
-            vlk_analysis::analysis::variables::variable_types(
-                split,
-                &narrow_registers(split),
-                interface.ret_type.precision(),
-                vlk_analysis::analysis::variables::MixedAccess::Bytes,
-            )
-        };
-        let mut variable_types = typed(&split);
-        if vlk_analysis::analysis::variables::field_value_types(&mut split, &variable_types) {
-            variable_types = typed(&split);
-        }
+        let variable_types = vlk_analysis::passes::printed_variables::types(
+            &mut split,
+            &prototypes,
+            interface.ret_type.precision(),
+        );
         if let Some(locations) = split_locations {
             super::structure::lower::coalesce_render_variables(
                 &mut split,
