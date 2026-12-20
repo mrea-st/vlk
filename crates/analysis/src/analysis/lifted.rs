@@ -432,6 +432,36 @@ fn stack_parameters(
         }
         return (params, Vec::new());
     }
+    if signature.stack_pair {
+        let position = signature.params.len();
+        let name = format!(
+            "{}_a{position}",
+            vlk_types::types::structure_prefix(function.name.as_deref(), function.addr)
+        );
+        let structure = Structure {
+            name: name.clone(),
+            fields: vec![(0, CType::I64), (8, CType::I64)],
+            size: None,
+            elements: Vec::new(),
+        };
+        let mut params = vec![StackParam {
+            offset: 0,
+            size: 16,
+            name: format!("a{position}"),
+            ty: CType::Named(format!("struct {name}")),
+            position,
+        }];
+        for (slot, offset) in signature.stack.iter().enumerate().skip(2) {
+            params.push(stack_slot_parameter(
+                signature,
+                slot,
+                *offset,
+                position + slot - 1,
+                isa,
+            ));
+        }
+        return (params, vec![structure]);
+    }
     match (signature.aggregate, signature.stack.first()) {
         (true, Some(first)) => {
             let position = signature.params.len();

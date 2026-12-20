@@ -312,6 +312,37 @@ fn scalar_stack_parameter_parts_use_numeric_reads_or_bounded_byte_copies() {
 }
 
 #[test]
+fn a_stack_structure_is_read_by_the_fields_its_reads_match() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let mut ir = scalar_stack_ir(vec![Stmt::Ret {
+        value: Expr::bin(
+            BinOp::Add,
+            load(at(16), 8),
+            Expr::bin(BinOp::Add, load(at(8), 8), load(at(20), 4)),
+        ),
+        at: None,
+    }]);
+    ir.stack_params.truncate(1);
+    ir.stack_params[0].size = 16;
+    ir.stack_params[0].ty = CType::Named("struct pair".to_owned());
+    ir.structures.push(vlk_types::types::Structure {
+        name: "pair".to_owned(),
+        fields: vec![(0, CType::I64), (8, CType::I64)],
+        size: None,
+        elements: Vec::new(),
+    });
+    let code = rendered(&ir);
+    assert!(code.contains("a6.f_8"), "{code}");
+    assert!(code.contains("a6.f_0"), "{code}");
+    // A read inside a field keeps the byte view.
+    assert!(
+        code.contains("*(uint32_t *)((uint8_t *)&a6 + 0xc)"),
+        "{code}"
+    );
+}
+
+#[test]
 fn a_stack_parameter_pointing_to_a_structure_is_read_by_its_name() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
     let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));

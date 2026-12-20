@@ -604,7 +604,23 @@ pub(super) fn stack_locals_with_roles(
             let aggregate = (spelling.starts_with("struct ") || spelling.starts_with("union "))
                 && !spelling.ends_with('*')
                 || spelling == "long double";
-            let name = if aggregate && *width == 1 {
+            // A field of the structure the analysis made for the argument,
+            // as wide as the access.
+            let field = ir
+                .structures
+                .iter()
+                .find(|structure| format!("struct {}", structure.name) == spelling)
+                .and_then(|structure| {
+                    structure.fields.iter().find(|(offset, ty)| {
+                        i64::try_from(*offset).is_ok_and(|offset| offset == within)
+                            && ty
+                                .integer()
+                                .is_some_and(|(bits, _)| bits == u32::from(*width) * 8)
+                    })
+                });
+            let name = if let Some((offset, _)) = field {
+                format!("{}.f_{offset:x}", param.name)
+            } else if aggregate && *width == 1 {
                 format!("*((uint8_t *)&{} + 0x{within:x})", param.name)
             } else if aggregate {
                 format!(

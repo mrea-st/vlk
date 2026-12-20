@@ -36,6 +36,8 @@ pub struct Signature {
     pub aggregate: bool,
     /// The stack arguments that start an x87 extended value.
     pub stack_extended: Vec<i64>,
+    /// The first two stack words are one argument of 16 bytes.
+    pub stack_pair: bool,
 }
 
 fn reads(expr: &Expr, into: &mut FxHashSet<u16>) {
@@ -405,6 +407,16 @@ pub(super) fn declare_registers_before_stack(
         .rposition(declared)
         .map_or(0, |last| last + 1);
     if signature.stack.is_empty() || !follows || count == arguments.len() {
+        return;
+    }
+    // Under AAPCS64 an argument of two doublewords, a structure or a
+    // 128-bit integer, that finds only x7 left goes to the stack whole and
+    // leaves x7 unused: the stack's first argument is that one.
+    if convention == Convention::Aapcs64
+        && count + 1 == arguments.len()
+        && signature.stack.starts_with(&[0, 8])
+    {
+        signature.stack_pair = true;
         return;
     }
     let floats = signature.params.split_off(count);
@@ -791,6 +803,7 @@ fn recover_in(
         },
         stack_results: frame.results,
         stack_extended: frame.extended,
+        stack_pair: false,
         indirect_result: convention
             .indirect_result()
             .is_some_and(|register| inputs.contains(&register)),

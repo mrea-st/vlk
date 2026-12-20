@@ -101,19 +101,19 @@ pub(super) fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
                     .iter()
                     .map(|param| param.index)
                     .collect::<Vec<_>>(),
-                // The stack arguments follow x7, which the code never
-                // reads: a structure too wide for it went to the stack.
-                vec![0, 1, 2, 3, 4, 5, 6, 7]
+                vec![0, 1, 2, 3, 4, 5, 6]
             );
             assert_eq!(
                 ir.stack_params
                     .iter()
                     .map(|param| (param.offset, param.size, param.position))
                     .collect::<Vec<_>>(),
-                vec![(0, 8, 8), (8, 8, 9), (16, 8, 10)]
+                // The structure x7 could not hold went to the stack whole,
+                // leaving x7 unused.
+                vec![(0, 16, 7), (16, 8, 8)]
             );
             assert!(ir.declared_signature.is_none());
-            assert!(ir.structures.is_empty());
+            assert_eq!(ir.structures.len(), 1);
             assert_eq!(qualifies(&ir, true, Mode::Memory), Ok(()));
             let original = prepared
                 .candidates
@@ -124,7 +124,7 @@ pub(super) fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
             assert!(original.marshalling.is_some());
             for (trial, input) in original.inputs.iter().enumerate() {
                 let registers = trials::registers(binary.image(), trial as u64);
-                let expected: Vec<_> = (0..8)
+                let expected: Vec<_> = (0..7)
                     .map(|index| {
                         registers
                             .iter()
@@ -142,24 +142,24 @@ pub(super) fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
                 code: original.code.clone(),
                 segment_bases: original.segment_bases.clone(),
                 states: Vec::new(),
-                marshalling: physical_stack_call(&ir, 25),
+                marshalling: physical_stack_call(&ir, 24),
                 params: original.params.clone(),
                 inputs: original.inputs.clone(),
                 void: false,
                 member: 0,
             };
-            candidate.inputs.push(vec![0; 11]);
-            candidate.inputs.push(vec![u64::MAX; 11]);
-            for position in 0..11 {
-                let mut input = vec![0; 11];
+            candidate.inputs.push(vec![0; 10]);
+            candidate.inputs.push(vec![u64::MAX; 10]);
+            for position in 0..10 {
+                let mut input = vec![0; 10];
                 input[position] = 1;
                 candidate.inputs.push(input);
             }
-            assert_eq!(candidate.inputs.len(), 25);
+            assert_eq!(candidate.inputs.len(), 24);
             assert_aggregate_oracle(std::slice::from_ref(&candidate), |input, _| {
                 input
                     .iter()
-                    .zip([1u64, 3, 5, 7, 11, 13, 17, 0, 19, 23, 29])
+                    .zip([1u64, 3, 5, 7, 11, 13, 17, 19, 23, 29])
                     .fold(0u64, |sum, (value, coefficient)| {
                         sum.wrapping_add(value.wrapping_mul(coefficient))
                     })
@@ -177,7 +177,7 @@ pub(super) fn printed_stripped_stack_fixtures_preserve_all_physical_inputs() {
             .iter()
             .map(|candidate| candidate.inputs.len())
             .sum::<usize>(),
-        100
+        96
     );
     check_candidates("stripped-stack-fixtures", candidates, Mode::Memory, &[]);
 }

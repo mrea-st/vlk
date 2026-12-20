@@ -618,18 +618,27 @@ pub fn prepare(fixture: &Path, mode: Mode) -> Fixture {
         let marshalling = physical_stack_call(&ir, inputs.len());
         if marshalling.is_some() {
             for (trial, input) in inputs.iter_mut().enumerate() {
-                input.extend(
-                    ir.stack_params
-                        .iter()
-                        .map(|param| incoming_stack_word(trial as u64, param.offset)),
-                );
+                let bytes = vlk::arch::pointer_bytes(ir.isa);
+                input.extend(ir.stack_params.iter().flat_map(|param| {
+                    (0..param.size.div_ceil(u64::from(bytes))).map(move |word| {
+                        incoming_stack_word(
+                            trial as u64,
+                            param.offset + (word * u64::from(bytes)) as i64,
+                        )
+                    })
+                }));
             }
         }
         let params = if let Some(call) = &marshalling {
+            let abi = call.signature.abi.as_ref().expect("a physical layout");
+            // One input word for each eight bytes of an argument.
             call.signature
                 .params
                 .iter()
-                .map(|(_, ty)| ty.to_string())
+                .zip(&abi.arguments)
+                .flat_map(|((_, ty), value)| {
+                    std::iter::repeat_n(ty.to_string(), value.size.div_ceil(8) as usize)
+                })
                 .collect()
         } else {
             ir.params.iter().map(|param| param.ty.to_string()).collect()
@@ -2822,13 +2831,22 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
     let Some(start) = ir.convention.stack_arguments() else {
         return None;
     };
-    if !ir.stack_params.iter().enumerate().all(|(slot, param)| {
-        param.offset == start + slot as i64 * i64::from(bytes)
-            && param.size == u64::from(bytes)
-            && scalar_integer(&param.ty)
-            && param.position == ir.params.len() + slot
-    }) {
-        return None;
+    // Each stack argument is a scalar of a slot, or a structure of two
+    // slots, in the slots after the one before it.
+    let pair = |param: &vlk::types::StackParam| {
+        ir.isa != Isa::I386
+            && param.size == 2 * u64::from(bytes)
+            && matches!(&param.ty, CType::Named(name) if name.starts_with("struct "))
+    };
+    let mut offset = start;
+    for (slot, param) in ir.stack_params.iter().enumerate() {
+        if param.offset != offset
+            || param.position != ir.params.len() + slot
+            || !(pair(param) || param.size == u64::from(bytes) && scalar_integer(&param.ty))
+        {
+            return None;
+        }
+        offset += param.size as i64;
     }
     let scalar = |location| ValueAbi {
         aggregate: false,
@@ -2865,12 +2883,25 @@ pub fn physical_stack_signature(ir: &FunctionIr) -> Option<DeclaredSignature> {
                 .params
                 .iter()
                 .map(|param| AbiLocation::Register(param.index))
-                .chain(
-                    ir.stack_params
-                        .iter()
-                        .map(|param| AbiLocation::Stack(param.offset)),
-                )
                 .map(scalar)
+                .chain(ir.stack_params.iter().map(|param| {
+                    if pair(param) {
+                        ValueAbi {
+                            aggregate: true,
+                            size: param.size,
+                            alignment: u64::from(bytes),
+                            defined_bits: vec![(0, param.size * 8)],
+                            passing: Passing::Direct(vec![AbiPiece {
+                                location: AbiLocation::Stack(param.offset),
+                                object_offset: 0,
+                                bytes: param.size,
+                                class: None,
+                            }]),
+                        }
+                    } else {
+                        scalar(AbiLocation::Stack(param.offset))
+                    }
+                }))
                 .collect(),
             result: Some(scalar(AbiLocation::Register(0))),
         }),

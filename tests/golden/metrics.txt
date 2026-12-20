@@ -19,8 +19,8 @@ extra functions | win64.O0 | 2/173
 extra functions | win64.O2 | 2/171
 extra functions | x86_64.O0 | 0/166
 extra functions | x86_64.O2 | 0/166
-parameter count | aarch64.O0 | 154/165
-parameter count | aarch64.O2 | 154/165
+parameter count | aarch64.O0 | 156/165
+parameter count | aarch64.O2 | 156/165
 parameter count | i386.O0 | 10/10
 parameter count | i386.O2 | 10/10
 parameter count | win32.O0 | 13/13
@@ -29,8 +29,8 @@ parameter count | win64.O0 | 166/170
 parameter count | win64.O2 | 160/168
 parameter count | x86_64.O0 | 155/165
 parameter count | x86_64.O2 | 155/165
-parameter pointer | aarch64.O0 | 195/197
-parameter pointer | aarch64.O2 | 194/197
+parameter pointer | aarch64.O0 | 211/213
+parameter pointer | aarch64.O2 | 210/213
 parameter pointer | i386.O0 | 15/15
 parameter pointer | i386.O2 | 15/15
 parameter pointer | win32.O0 | 23/23
@@ -39,8 +39,8 @@ parameter pointer | win64.O0 | 232/236
 parameter pointer | win64.O2 | 227/229
 parameter pointer | x86_64.O0 | 195/197
 parameter pointer | x86_64.O2 | 194/197
-parameter width | aarch64.O0 | 154/161
-parameter width | aarch64.O2 | 150/161
+parameter width | aarch64.O0 | 170/177
+parameter width | aarch64.O2 | 166/177
 parameter width | i386.O0 | 14/14
 parameter width | i386.O2 | 14/14
 parameter width | win32.O0 | 22/22
@@ -49,8 +49,8 @@ parameter width | win64.O0 | 187/200
 parameter width | win64.O2 | 178/194
 parameter width | x86_64.O0 | 155/161
 parameter width | x86_64.O2 | 153/161
-parameter sign | aarch64.O0 | 106/154
-parameter sign | aarch64.O2 | 101/150
+parameter sign | aarch64.O0 | 120/170
+parameter sign | aarch64.O2 | 115/166
 parameter sign | i386.O0 | 0/14
 parameter sign | i386.O2 | 0/14
 parameter sign | win32.O0 | 0/22
@@ -97,10 +97,10 @@ aggregate_abi.aarch64.O0 0x2102f8 abi_hfa2_adjust: 3 parameters, expected 2; ret
 aggregate_abi.aarch64.O0 0x210330 abi_hfa3_adjust: 4 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.aarch64.O0 0x210378 abi_hfa4_adjust: 5 parameters, expected 2; returns double, expected an aggregate
 aggregate_abi.aarch64.O0 0x2103c8 abi_exhaust_five: 8 parameters, expected 7
-aggregate_abi.aarch64.O0 0x210468 abi_exhaust_seven: 11 parameters, expected 9
+aggregate_abi.aarch64.O0 0x210468 abi_exhaust_seven: parameter 8 signedness differs
 aggregate_abi.aarch64.O0 0x21053c abi_indirect_make: 3 parameters, expected 2
 aggregate_abi.aarch64.O0 0x210588 abi_exhaust_five_aligned: 8 parameters, expected 7
-aggregate_abi.aarch64.O0 0x210628 abi_exhaust_seven_aligned: 11 parameters, expected 9
+aggregate_abi.aarch64.O0 0x210628 abi_exhaust_seven_aligned: parameter 8 signedness differs
 aggregate_abi.aarch64.O2 0x210214 abi_pair_adjust: 3 parameters, expected 2
 aggregate_abi.aarch64.O2 0x210220 abi_mixed_adjust: 4 parameters, expected 3
 aggregate_abi.aarch64.O2 0x210234 abi_hfa1_adjust: returns double, expected an aggregate
@@ -108,10 +108,10 @@ aggregate_abi.aarch64.O2 0x21023c abi_hfa2_adjust: 4 parameters, expected 2
 aggregate_abi.aarch64.O2 0x210244 abi_hfa3_adjust: 5 parameters, expected 2
 aggregate_abi.aarch64.O2 0x21024c abi_hfa4_adjust: 6 parameters, expected 2
 aggregate_abi.aarch64.O2 0x210254 abi_exhaust_five: 8 parameters, expected 7
-aggregate_abi.aarch64.O2 0x210290 abi_exhaust_seven: 11 parameters, expected 9
+aggregate_abi.aarch64.O2 0x210290 abi_exhaust_seven: parameter 8 signedness differs
 aggregate_abi.aarch64.O2 0x2102e4 abi_indirect_make: 3 parameters, expected 2
 aggregate_abi.aarch64.O2 0x2102fc abi_exhaust_five_aligned: 8 parameters, expected 7
-aggregate_abi.aarch64.O2 0x210338 abi_exhaust_seven_aligned: 11 parameters, expected 9
+aggregate_abi.aarch64.O2 0x210338 abi_exhaust_seven_aligned: parameter 8 signedness differs
 aggregate_abi.win64.O0 0x180001000 abi_pair_adjust: ok
 aggregate_abi.win64.O0 0x180001040 abi_mixed_adjust: 4 parameters, expected 3; returns double, expected an aggregate
 aggregate_abi.win64.O0 0x180001080 abi_hfa1_adjust: ok

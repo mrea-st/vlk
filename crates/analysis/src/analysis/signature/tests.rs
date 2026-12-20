@@ -558,11 +558,11 @@ fn incoming_stack_arguments_do_not_require_every_integer_register() {
                 .iter()
                 .map(|param| param.index)
                 .collect::<Vec<_>>(),
-            // x7 is taken before the stack is, if only by an argument that
-            // did not fit in it: a prototype without it would pass the
-            // first stack argument in x7.
-            vec![0, 1, 2, 3, 4, 5, 6, 7]
+            // Only x7 is free: the first two stack words are one argument
+            // of 16 bytes that did not fit in it.
+            vec![0, 1, 2, 3, 4, 5, 6]
         );
+        assert!(signature.stack_pair);
         assert_eq!(signature.stack, vec![0, 8, 16]);
         assert_eq!(signature.stack_widths, vec![8, 8, 8]);
         assert!(!signature.aggregate);
@@ -611,6 +611,14 @@ fn a_stack_argument_follows_every_general_argument_register() {
         read_on_stack(Isa::Arm32, Convention::Aapcs32, vec![Expr::reg(1, 64)]),
         (named(&[0, 1, 2, 3]), vec![0])
     );
+    // With more than x7 free, no argument of two doublewords explains the
+    // stack argument.
+    let (params, _) = read_on_stack(
+        Isa::AArch64,
+        Convention::Aapcs64,
+        (0..5).map(|index| Expr::reg(index, 64)).collect(),
+    );
+    assert_eq!(params, named(&[0, 1, 2, 3, 4, 5, 6, 7]));
     // Where every floating-point argument register is read, the stack
     // argument may be a floating-point one: the general registers stay as
     // they are read.
