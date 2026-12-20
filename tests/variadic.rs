@@ -1382,12 +1382,13 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
                 int constant(void) { return printf(\"%Lf %d\\n\", 1.5L, 7); }\n\
                 int passed(int a, long double x, const char *s) { return printf(\"%d %Lf %s\\n\", a, x, s); }\n";
     // The words of 1.5 in the order memory holds them: binary128 on RISC-V
-    // and MIPS, two doubles on PowerPC.
+    // and MIPS, two doubles on PowerPC, and the x87 extended format, pushed
+    // from the double the image holds, on x86-64.
     for (target, words) in [
         ("riscv64-linux-gnu", Some("0, 0x3fff800000000000")),
         ("mips64-linux-gnuabi64", Some("0x3fff800000000000, 0")),
         ("powerpc64le-linux-gnu", Some("0x3ff8000000000000, 0")),
-        ("x86_64-linux-gnu", None),
+        ("x86_64-linux-gnu", Some("0xc000000000000000, 0x3fff")),
         ("i386-linux-gnu", None),
     ] {
         let object = dir.join(format!("{target}.o"));
@@ -1436,6 +1437,9 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
             "{target}: {passed}"
         );
         assert!(passed.contains(union), "{target}: {passed}");
+        // The words are the ones passed in, copied through the x87 stack
+        // on x86, not a local left unwritten.
+        assert!(!passed.contains("local_"), "{target}: {passed}");
         // The string follows the value made of the words.
         let after = passed.split(" } }.value, ").nth(1);
         assert!(

@@ -7,6 +7,7 @@ mod operands;
 mod packed;
 pub(super) mod string;
 mod vector;
+mod x87;
 
 use float::lift_float;
 use integer::{
@@ -20,6 +21,9 @@ use operands::{
 use packed::lift_packed;
 use string::{lift_string, string_size};
 use vector::lift_vector;
+#[cfg(test)]
+pub(super) use x87::extend;
+use x87::lift_x87;
 
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, EncodingKind, FlowControl, Instruction, Mnemonic,
@@ -429,6 +433,7 @@ fn lift_instruction(
         || lift_float(lifter, ins).is_some()
         || packed::lift_extend(lifter, ins).is_some()
         || lift_packed(lifter, ins).is_some()
+        || lift_x87(lifter, ins).is_some()
     {
         return false;
     }

@@ -56,7 +56,7 @@ pub(super) fn fold_constant_data(ir: &mut FunctionIr, image: &Image) {
     }
 }
 
-pub(super) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
+pub(crate) fn constant(image: &Image, address: u64, width: u8) -> Option<u64> {
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;
     }

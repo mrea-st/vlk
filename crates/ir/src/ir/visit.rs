@@ -350,7 +350,7 @@ pub fn statement_registers(stmt: &Stmt) -> (Vec<u16>, FxHashSet<u16>) {
 pub fn named_wide_x86_registers<'a>(
     stmts: impl Iterator<Item = &'a Stmt>,
 ) -> std::collections::BTreeSet<u16> {
-    let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::SLOTS;
+    let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
     let mut named = std::collections::BTreeSet::new();
     let mut reads = FxHashSet::default();
     for stmt in stmts {

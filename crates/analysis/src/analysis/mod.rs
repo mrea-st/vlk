@@ -4,7 +4,7 @@ mod call_return;
 pub mod calls;
 mod clobbers;
 mod com;
-mod constant_data;
+pub(crate) mod constant_data;
 mod constant_spills;
 mod constant_tables;
 pub mod counters;

@@ -949,10 +949,7 @@ pub(crate) fn variadic_arguments(
                         Word::Core(_) | Word::Single(_) | Word::Double(_) => None,
                     })
                     .collect::<Option<Vec<_>>>()?;
-                Some(Expr::apply(
-                    vlk_ir::ir::Operation::LongDouble(u8::try_from(words.len()).ok()?),
-                    words,
-                ))
+                super::calls::long_double(image.isa, words)
             }
         })
         .collect()

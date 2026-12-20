@@ -150,12 +150,20 @@ pub fn temp_id(index: u16) -> u64 {
 /// parts past the ymm ones are named by the bit they start at, after the
 /// names of the ymm upper halves.
 fn x86_name(index: u16) -> std::borrow::Cow<'static, str> {
-    use vlk_arch::arch::x86::{K0, SLOTS, ZMM_UPPER, vector_part};
+    use vlk_arch::arch::x86::{K0, SLOTS, ST0, ZMM_UPPER, vector_part};
     if let Some(name) = X86_NAMES64.get(usize::from(index)) {
         return (*name).into();
     }
     match index {
-        _ if (K0..SLOTS).contains(&index) => format!("k{}", index - K0).into(),
+        _ if (K0..ST0).contains(&index) => format!("k{}", index - K0).into(),
+        _ if (ST0..SLOTS).contains(&index) => {
+            let position = (index - ST0) / 2;
+            if (index - ST0).is_multiple_of(2) {
+                format!("st{position}").into()
+            } else {
+                format!("st{position}_hi").into()
+            }
+        }
         _ if index >= ZMM_UPPER
             && let Some((number, part)) = vector_part(index) =>
         {

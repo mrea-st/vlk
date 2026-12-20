@@ -653,13 +653,26 @@ fn format_arguments(
         args.extend(if words == 1 {
             parts
         } else {
-            vec![Expr::apply(
-                vlk_ir::ir::Operation::LongDouble(u8::try_from(words).ok()?),
-                parts,
-            )]
+            vec![long_double(isa, parts)?]
         });
     }
     Some(args)
+}
+
+/// The `long double` made of the argument words `words`. The x87 format
+/// fills ten bytes: of the word at its eighth byte only the sign and the
+/// exponent count, and the bytes past them are padding the callee ignores.
+pub(crate) fn long_double(isa: Isa, mut words: Vec<Expr>) -> Option<Expr> {
+    if matches!(isa, Isa::I386 | Isa::X86_64) {
+        let word = usize::from(vlk_arch::arch::pointer_bytes(isa));
+        if let Some(Expr::Load { width, .. }) = words.get_mut(8 / word) {
+            *width = 2;
+        }
+    }
+    Some(Expr::apply(
+        vlk_ir::ir::Operation::LongDouble(u8::try_from(words.len()).ok()?),
+        words,
+    ))
 }
 
 /// A call to `target` from the function at `caller`, which calls a target

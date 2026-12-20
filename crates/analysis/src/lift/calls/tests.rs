@@ -427,15 +427,19 @@ fn system_v_passes_a_long_double_in_memory_whatever_registers_remain() {
     let convention = Convention::SysV;
     let at = |position| register(convention, position);
     let stack = |offset| stack_word(Isa::X86_64, offset);
+    // Of the second word only the sign and exponent are the value's.
+    let top = |offset| match stack(offset) {
+        Expr::Load { addr, signed, .. } => Expr::Load {
+            addr,
+            width: 2,
+            signed,
+        },
+        _ => unreachable!(),
+    };
     let vector = |number: usize| Expr::reg(convention.float_arguments()[number], 64);
     assert_eq!(
         format_arguments(Isa::X86_64, convention, "%Lf %d %f"),
-        [
-            at(0),
-            long_double(vec![stack(0), stack(8)]),
-            at(1),
-            vector(0)
-        ]
+        [at(0), long_double(vec![stack(0), top(8)]), at(1), vector(0)]
     );
     // An integer past the registers takes the stack's next word, a `long
     // double` its next sixteen bytes.
@@ -449,9 +453,9 @@ fn system_v_passes_a_long_double_in_memory_whatever_registers_remain() {
             at(4),
             at(5),
             stack(0),
-            long_double(vec![stack(16), stack(24)]),
+            long_double(vec![stack(16), top(24)]),
             stack(32),
-            long_double(vec![stack(48), stack(56)]),
+            long_double(vec![stack(48), top(56)]),
         ]
     );
 }

@@ -30,7 +30,18 @@ pub mod x86 {
     pub const ZMM16: u16 = 146;
     /// The opmask registers k0 to k7, one slot each.
     pub const K0: u16 = 274;
-    pub const SLOTS: u16 = 282;
+    /// The x87 registers by their place on the register stack, st(0) to
+    /// st(7), two slots each: the 64-bit significand, then the sign and the
+    /// exponent in the low 16 bits.
+    pub const ST0: u16 = 282;
+    pub const SLOTS: u16 = 298;
+
+    /// The slot of st(`position`): its significand, or, where `high` is
+    /// set, its sign and exponent.
+    #[must_use]
+    pub fn st(position: u16, high: bool) -> u16 {
+        ST0 + 2 * position + u16::from(high)
+    }
 
     /// The slot that holds the bits 128 above those of an xmm slot.
     #[must_use]
@@ -302,7 +313,7 @@ pub mod arm32 {
 }
 
 /// The supported architectures' register slots: general registers, segment
-/// bases, vector parts and mask registers; x86's are the most.
+/// bases, vector parts, mask and x87 registers; x86's are the most.
 #[must_use]
 pub fn machine_registers() -> std::ops::Range<u16> {
     0..x86::SLOTS
@@ -314,16 +325,25 @@ pub fn machine_registers() -> std::ops::Range<u16> {
 #[must_use]
 pub fn avx512_slot(isa: Isa, register: u16) -> bool {
     match isa {
-        Isa::X86_64 => (x86::ZMM_UPPER..x86::SLOTS).contains(&register),
+        Isa::X86_64 => (x86::ZMM_UPPER..x86::ST0).contains(&register),
         Isa::PowerPc | Isa::PowerPc64 => register >= powerpc::SLOTS,
         _ => register >= aarch64::V0 + 64,
+    }
+}
+
+/// The slots of the x87 register stack.
+#[must_use]
+pub fn x87_registers(isa: Isa) -> std::ops::Range<u16> {
+    match isa {
+        Isa::I386 | Isa::X86_64 => x86::ST0..x86::SLOTS,
+        _ => 0..0,
     }
 }
 
 #[must_use]
 pub fn mask_registers(isa: Isa) -> std::ops::Range<u16> {
     match isa {
-        Isa::I386 | Isa::X86_64 => x86::K0..x86::SLOTS,
+        Isa::I386 | Isa::X86_64 => x86::K0..x86::ST0,
         _ => 0..0,
     }
 }

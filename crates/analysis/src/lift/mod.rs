@@ -251,7 +251,7 @@ pub(crate) fn called(image: &vlk_loader::loader::Image, stmt: &Stmt) -> Option<u
 /// mask registers; only functions that name them get the change made explicit. A
 /// clearing alone, as each VEX write does, is dropped: no caller relies on it.
 fn clobber_wide_registers(blocks: &mut [Block]) {
-    let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::SLOTS;
+    let wide = vlk_arch::arch::x86::ZMM_UPPER..vlk_arch::arch::x86::ST0;
     let clears = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, value: Expr::Const(0), .. } if wide.contains(&dest.index));
     let named = vlk_ir::ir::visit::named_wide_x86_registers(
         blocks

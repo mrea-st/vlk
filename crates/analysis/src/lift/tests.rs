@@ -1144,3 +1144,79 @@ fn a_string_compare_on_unknown_flags_reads_no_output_of_an_earlier_instruction()
         assert_eq!(reads, 4, "{isa:?}");
     }
 }
+
+#[test]
+fn x87_moves_keep_the_extended_values_they_move() {
+    let bytes = |memory: &std::collections::BTreeMap<u64, u8>, at: u64| -> Vec<u8> {
+        (at..at + 10)
+            .map(|address| memory.get(&address).copied().unwrap_or(0))
+            .collect()
+    };
+    // fld tbyte [rdi]; fstp tbyte [rsi]; ret: the ten bytes are copied.
+    let moved = memory_after(
+        vec![0xdb, 0x2f, 0xdb, 0x3e, 0xc3],
+        &[(7, 0x1000), (6, 0x2000)],
+        &[
+            (0x1000, 0x0123_4567_89ab_cdef),
+            (0x1008, 0xffff_ffff_ffff_4004),
+        ],
+    );
+    assert_eq!(
+        bytes(&moved, 0x2000),
+        [0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 0x04, 0x40]
+    );
+    // fld1; fldz; fxch st(1); fstp tbyte [rsi]; fstp tbyte [rsi+16]; ret:
+    // the exchange puts the one on top.
+    let exchanged = memory_after(
+        vec![
+            0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xc9, 0xdb, 0x3e, 0xdb, 0x7e, 0x10, 0xc3,
+        ],
+        &[(6, 0x2000)],
+        &[],
+    );
+    assert_eq!(
+        bytes(&exchanged, 0x2000),
+        [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
+    );
+    assert_eq!(bytes(&exchanged, 0x2010), [0; 10]);
+    // fld1; fldz; fld st(1); fstp st(2); fstp tbyte [rsi]; fstp tbyte
+    // [rsi+16]; ret: a copy of the one replaces the one, the zero stays.
+    let copied = memory_after(
+        vec![
+            0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xc1, 0xdd, 0xda, 0xdb, 0x3e, 0xdb, 0x7e, 0x10, 0xc3,
+        ],
+        &[(6, 0x2000)],
+        &[],
+    );
+    assert_eq!(bytes(&copied, 0x2000), [0; 10]);
+    assert_eq!(
+        bytes(&copied, 0x2010),
+        [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
+    );
+}
+
+#[test]
+fn singles_and_doubles_extend_exactly() {
+    use super::x86_64::extend;
+    for (bits, bytes, expected) in [
+        // 1.5, -2.0, the smallest normal and subnormal doubles, infinity,
+        // a NaN and negative zero.
+        (
+            0x3ff8_0000_0000_0000u64,
+            8,
+            (0xc000_0000_0000_0000u64, 0x3fffu16),
+        ),
+        (0xc000_0000_0000_0000, 8, (0x8000_0000_0000_0000, 0xc000)),
+        (0x0010_0000_0000_0000, 8, (0x8000_0000_0000_0000, 0x3c01)),
+        (0x0000_0000_0000_0001, 8, (0x8000_0000_0000_0000, 0x3bcd)),
+        (0x7ff0_0000_0000_0000, 8, (0x8000_0000_0000_0000, 0x7fff)),
+        (0x7ff8_0000_0000_0000, 8, (0xc000_0000_0000_0000, 0x7fff)),
+        (0x8000_0000_0000_0000, 8, (0, 0x8000)),
+        // 1.5f, the smallest normal and subnormal singles.
+        (0x3fc0_0000, 4, (0xc000_0000_0000_0000, 0x3fff)),
+        (0x0080_0000, 4, (0x8000_0000_0000_0000, 0x3f81)),
+        (0x0000_0001, 4, (0x8000_0000_0000_0000, 0x3f6a)),
+    ] {
+        assert_eq!(extend(bits, bytes), expected, "{bits:#x}");
+    }
+}
