@@ -1,4 +1,4 @@
-# 36610 functions, 409126 compared runs
+# 36610 functions, 409137 compared runs
 # runs left unfinished:
 #   an exception return (C and C++): 12
 #   cache maintenance requires external memory state (Go): 3
@@ -13,4 +13,3 @@
 #   unsupported instruction (C and C++): 12
 #   unsupported instruction (Go): 84
 #   unsupported instruction (Rust): 24
-apple_object_references_arm64.o 0x14 _greet: trial 0: calls differ (2 before, 2 after)
