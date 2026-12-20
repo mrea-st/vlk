@@ -324,10 +324,10 @@ compilers/memory.gcc12.elf: 46 lines, 7 prelude lines, 2 variables, 6 casts, 0 r
 compilers/memory.gcc15.elf: 46 lines, 7 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 compilers/memory.gcc16.elf: 46 lines, 7 prelude lines, 2 variables, 6 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 compilers/rust_probe.rust1.100: 49635 lines, 3066 prelude lines, 9260 variables, 9476 casts, 4 registers, 0 unsigned, 11 traps, 1218 gotos, 126 indirect calls, 25 unknowns, 1470 nesting
-compilers/rust_probe.rust1.66: 44447 lines, 2541 prelude lines, 7661 variables, 7103 casts, 24 registers, 0 unsigned, 3 traps, 955 gotos, 140 indirect calls, 22 unknowns, 1184 nesting
-compilers/rust_probe.rust1.75: 51187 lines, 3149 prelude lines, 8360 variables, 8180 casts, 14 registers, 0 unsigned, 6 traps, 1232 gotos, 108 indirect calls, 44 unknowns, 1372 nesting
-compilers/rust_probe.rust1.83: 52183 lines, 3166 prelude lines, 9397 variables, 9715 casts, 5 registers, 0 unsigned, 27 traps, 1270 gotos, 131 indirect calls, 28 unknowns, 1448 nesting
-compilers/rust_probe.rust1.92: 52816 lines, 3177 prelude lines, 9947 variables, 10429 casts, 17 registers, 0 unsigned, 21 traps, 1279 gotos, 137 indirect calls, 14 unknowns, 1543 nesting
+compilers/rust_probe.rust1.66: 44447 lines, 2541 prelude lines, 7661 variables, 7102 casts, 24 registers, 0 unsigned, 3 traps, 955 gotos, 140 indirect calls, 22 unknowns, 1184 nesting
+compilers/rust_probe.rust1.75: 51187 lines, 3149 prelude lines, 8360 variables, 8178 casts, 14 registers, 0 unsigned, 6 traps, 1232 gotos, 108 indirect calls, 44 unknowns, 1372 nesting
+compilers/rust_probe.rust1.83: 52183 lines, 3166 prelude lines, 9397 variables, 9713 casts, 5 registers, 0 unsigned, 27 traps, 1270 gotos, 131 indirect calls, 28 unknowns, 1448 nesting
+compilers/rust_probe.rust1.92: 52816 lines, 3177 prelude lines, 9947 variables, 10427 casts, 17 registers, 0 unsigned, 21 traps, 1279 gotos, 137 indirect calls, 14 unknowns, 1543 nesting
 compilers/structs.clang15.elf: 94 lines, 3 prelude lines, 15 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/structs.clang16.elf: 94 lines, 3 prelude lines, 15 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/structs.clang17.elf: 94 lines, 3 prelude lines, 15 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting

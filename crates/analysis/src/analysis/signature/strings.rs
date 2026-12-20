@@ -109,12 +109,13 @@ impl<'a> Collector<'a> {
     ) {
         let in_loop = self.loops[block].is_some();
         let text = &mut self.text;
+        let of = |expr: &Expr| held_origin(expr, origin, origins);
         for operand in stmt.operands() {
-            wide_loads(operand, origin, &mut text.wide);
+            wide_loads(operand, &of, &mut text.wide);
         }
         match stmt {
             Stmt::Assign { value, .. } => {
-                if let Some(found) = byte(value, origin) {
+                if let Some(found) = byte(value, &of) {
                     self.assigned[block].push((position, found));
                 }
             }
@@ -129,8 +130,8 @@ impl<'a> Collector<'a> {
                 for (cond, lhs, rhs) in tests {
                     let found = Use::Compare {
                         cond,
-                        lhs: byte(lhs, origin),
-                        rhs: byte(rhs, origin),
+                        lhs: byte(lhs, &of),
+                        rhs: byte(rhs, &of),
                         constant: match (lhs, rhs) {
                             (_, Expr::Const(value)) => Some((*value, true)),
                             (Expr::Const(value), _) => Some((*value, false)),
@@ -144,24 +145,22 @@ impl<'a> Collector<'a> {
             Stmt::Store {
                 addr, value, width, ..
             } => {
-                if let Some(target) = base_origin(addr, origin) {
+                if let Some(target) = of(addr) {
                     text.written.insert(target);
                     if *width != 1 {
                         text.wide.insert(target);
                     } else if in_loop {
                         let found = Use::Copy {
-                            value: byte(value, origin),
+                            value: byte(value, &of),
                             target,
                         };
                         self.uses[block].push((position, found));
                     }
                 }
-                if let Some(escaped) = base_origin(value, origin) {
-                    // A spill to a frame slot that holds only this argument
-                    // is followed through its reloads.
-                    if matches!(value, Expr::Reg { .. })
-                        && origins.slots.get(addr) == Some(&Some(escaped))
-                    {
+                if let Some(escaped) = of(value) {
+                    // A spill to a frame slot that holds only this argument,
+                    // or a pointer into it, is followed through its reloads.
+                    if origins.slots.get(addr) == Some(&Some(escaped)) {
                         self.spills.push((block, position, escaped));
                     } else {
                         text.written.insert(escaped);
@@ -172,7 +171,7 @@ impl<'a> Collector<'a> {
                 args, convention, ..
             } => {
                 let handed: Vec<Option<u16>> = match args {
-                    Some(args) => args.iter().map(|arg| base_origin(arg, origin)).collect(),
+                    Some(args) => args.iter().map(&of).collect(),
                     None => convention
                         .arguments()
                         .iter()
@@ -405,18 +404,18 @@ fn swapped(cond: Cond) -> Cond {
 
 /// A byte loaded through an argument or held in a register, under masks
 /// that keep its low byte, plus added constants.
-fn byte(expr: &Expr, origin: &FxHashMap<u16, u16>) -> Option<Value> {
+fn byte(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>) -> Option<Value> {
     match expr {
         Expr::Load { addr, width: 1, .. } => {
-            base_origin(addr, origin).map(|param| Value::Byte(Byte { param, delta: 0 }))
+            of(addr).map(|param| Value::Byte(Byte { param, delta: 0 }))
         }
         Expr::Reg { index, .. } => Some(Value::Reg(*index, 0)),
-        Expr::SignExtend { value, .. } => byte(value, origin),
+        Expr::SignExtend { value, .. } => byte(value, of),
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & 0xff == 0xff) => byte(lhs, origin),
+        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & 0xff == 0xff) => byte(lhs, of),
         Expr::Bin {
             op: op @ (BinOp::Add | BinOp::Sub),
             lhs,
@@ -430,7 +429,7 @@ fn byte(expr: &Expr, origin: &FxHashMap<u16, u16>) -> Option<Value> {
             } else {
                 constant.wrapping_neg()
             };
-            Some(match byte(lhs, origin)? {
+            Some(match byte(lhs, of)? {
                 Value::Byte(found) => Value::Byte(Byte {
                     delta: found.delta.wrapping_add(added),
                     ..found
@@ -527,16 +526,22 @@ fn selections<'e>(expr: &'e Expr, out: &mut Vec<(Cond, &'e Expr, &'e Expr)>) {
     }
 }
 
-fn wide_loads(expr: &Expr, origin: &FxHashMap<u16, u16>, wide: &mut FxHashSet<u16>) {
+fn wide_loads(expr: &Expr, of: &dyn Fn(&Expr) -> Option<u16>, wide: &mut FxHashSet<u16>) {
     if let Expr::Load { addr, width, .. } = expr
         && *width != 1
-        && let Some(param) = base_origin(addr, origin)
+        && let Some(param) = of(addr)
     {
         wide.insert(param);
     }
     for child in vlk_ir::ir::visit::children(expr) {
-        wide_loads(child, origin, wide);
+        wide_loads(child, of, wide);
     }
+}
+
+/// The argument `expr` points into: through a register that holds it, or
+/// through a frame slot that holds only it, plus offsets.
+fn held_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> Option<u16> {
+    base_origin(expr, origin).or_else(|| origins.slot_origin(expr))
 }
 
 fn const_target(ty: &CType) -> bool {

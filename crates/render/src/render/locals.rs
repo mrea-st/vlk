@@ -927,6 +927,12 @@ fn slot_types(
                     found.insert(slot, Some(ty));
                 }
                 Some(Some(known)) if *known == ty => {}
+                // `char` is the byte type, so a byte pointer is the char
+                // pointer it was stored from.
+                Some(Some(known)) if char_pointer(known) && byte_pointer(&ty) => {}
+                Some(Some(known)) if byte_pointer(known) && char_pointer(&ty) => {
+                    *known = ty;
+                }
                 Some(Some(CType::Pointer(_))) if matches!(ty, CType::Pointer(_)) => {
                     found.insert(slot, Some(CType::pointer_to(CType::Void)));
                 }
@@ -974,6 +980,15 @@ fn slot_types(
         .filter(|(slot, _)| !types.contains_key(slot) && !constant_slots.contains(slot))
         .collect();
     (types, signs, points_to)
+}
+
+fn char_pointer(ty: &CType) -> bool {
+    matches!(ty, CType::Pointer(target) if matches!(target.as_ref(), CType::Named(name)
+        if name.split_whitespace().filter(|word| !matches!(*word, "const" | "volatile")).eq(["char"])))
+}
+
+fn byte_pointer(ty: &CType) -> bool {
+    matches!(ty, CType::Pointer(target) if matches!(target.as_ref(), CType::Int { bytes: 1, .. }))
 }
 
 struct Walk {

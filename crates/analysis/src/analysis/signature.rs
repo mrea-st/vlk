@@ -749,6 +749,27 @@ fn parameter_types(
         .iter()
         .map(|param| (param.index, param.index))
         .collect();
+    // The entry block's spills of arguments seed the slots, so that a
+    // pointer moved on in its slot, reloaded before the slot is known,
+    // still holds its argument.
+    let mut spilled: FxHashMap<Expr, Option<u16>> = FxHashMap::default();
+    let mut written: FxHashSet<u16> = FxHashSet::default();
+    for stmt in blocks.first().map_or(&[][..], |block| &block.stmts) {
+        if let Stmt::Store {
+            addr,
+            value: Expr::Reg { index, .. },
+            width: 8,
+            ..
+        } = stmt
+            && !written.contains(index)
+            && let Some(param) = entry_origins.get(index)
+        {
+            spilled.entry(addr.clone()).or_insert(Some(*param));
+        }
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            written.insert(register);
+        });
+    }
     let settle = |exact: bool| {
         let mut origins = Origins {
             entry: entry_origins.clone(),
@@ -757,7 +778,7 @@ fn parameter_types(
                 .filter(|(register, _)| !definitions.contains_key(register))
                 .map(|(register, param)| (*register, *param))
                 .collect(),
-            slots: FxHashMap::default(),
+            slots: spilled.clone(),
             definitions: definitions.clone(),
             sp: vlk_arch::arch::stack_pointer(isa),
             exact,
@@ -789,7 +810,12 @@ fn parameter_types(
                 read_as: Option<Option<u8>>,
                 origin: &FxHashMap<u16, u16>,
                 elements: &mut FxHashMap<u16, (bool, CType)>| {
-        let Some(param) = base_register(addr).and_then(|base| origin.get(&base)) else {
+        // A byte read through a pointer a frame slot holds tells a string;
+        // wider reads through one are left to the registers.
+        let Some(param) = base_register(addr)
+            .and_then(|base| origin.get(&base).copied())
+            .or_else(|| (width == 1).then(|| origins.slot_origin(addr)).flatten())
+        else {
             return;
         };
         let held = read_as.or_else(|| register.and_then(|index| vector_reads.get(&index).copied()));
@@ -806,11 +832,11 @@ fn parameter_types(
                 },
                 None => (false, CType::int(width, false)),
             };
-        match elements.get(param) {
+        match elements.get(&param) {
             Some((false, _)) => {}
             Some((true, _)) if float => {}
             _ => {
-                elements.insert(*param, (float, element));
+                elements.insert(param, (float, element));
             }
         }
     };
@@ -830,7 +856,7 @@ fn parameter_types(
     let entry = origins.entries(blocks);
     origins.visit(blocks, &entry, &mut |_, _, stmt, origin| {
         if let Stmt::Store { addr, .. } = stmt
-            && let Some(target) = base_origin(addr, origin)
+            && let Some(target) = base_origin(addr, origin).or_else(|| origins.slot_origin(addr))
         {
             stored.insert(target);
         }
@@ -1918,6 +1944,20 @@ impl Origins {
         found
     }
 
+    /// The argument a frame slot holds only, read whole by `expr` plus
+    /// constant offsets.
+    fn slot_origin(&self, expr: &Expr) -> Option<u16> {
+        match expr {
+            Expr::Load { addr, width: 8, .. } => self.slots.get(addr.as_ref()).copied().flatten(),
+            Expr::Bin {
+                op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(_)) => self.slot_origin(lhs),
+            _ => None,
+        }
+    }
+
     fn step(
         &self,
         stmt: &Stmt,
@@ -1934,6 +1974,19 @@ impl Origins {
                 if let Some((_, slots)) = found {
                     let from = match value {
                         Expr::Reg { index, .. } => origin.get(index).copied(),
+                        _ if self.exact => None,
+                        // The pointer the slot holds, moved on in it, as
+                        // `p++` in memory.
+                        Expr::Bin {
+                            op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+                            lhs,
+                            rhs,
+                        } if matches!(rhs.as_ref(), Expr::Const(_))
+                            && matches!(lhs.as_ref(), Expr::Load { addr: held, width: 8, .. }
+                                if **held == *addr) =>
+                        {
+                            self.slots.get(addr).copied().flatten()
+                        }
                         _ => None,
                     };
                     let slot = slots.entry(addr.clone()).or_insert(from);
