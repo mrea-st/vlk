@@ -1187,7 +1187,7 @@ void main_main(void) {
     runtime_printint(local_1);
     runtime_printnl();
     runtime_printunlock();
-    local_3 = main_kindName(&type_int, 0x47c758);
+    local_3 = main_kindName((&type_int), 0x47c758);
     runtime_printlock();
     runtime_printint(local_3);
     runtime_printnl();

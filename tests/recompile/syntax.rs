@@ -2162,3 +2162,28 @@ fn fixture_programs_compile_as_one_file() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Names the printed code gives only as it declares them: a view of a
+/// global passed to a call keeps the form its declaration replaces, and a
+/// local typed as a returned structure reads the members its definition
+/// prints.
+#[test]
+fn passed_global_views_and_returned_structure_members_are_declared() {
+    for (fixture, address) in [
+        ("compilers/rust_probe.rust1.100", 0x25e30),
+        ("compilers/rust_probe.rust1.100", 0x39fa0),
+        ("rust_probe_arm64", 0x1_0001_e86c),
+    ] {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
+        let code = binary.decompile(address, None, None).unwrap();
+        let output = common::compiler::run(
+            Command::new(compiler()).args(["-x", "c", "-std=gnu11", "-fsyntax-only", "-"]),
+            Some(&code),
+        );
+        assert!(
+            output.status.success(),
+            "0x{address:x}: {}\n{code}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

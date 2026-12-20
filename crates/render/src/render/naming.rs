@@ -415,7 +415,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: arrow(&ctx.register(base, 64), &member.name),
+            text: arrow(&ctx.register(base, 64), &member.name, ctx),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -428,7 +428,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: arrow(name, &member.name),
+            text: arrow(name, &member.name, ctx),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -662,7 +662,7 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place {
             text: match index {
-                Expr::Const(0) => arrow(&name, &member.name),
+                Expr::Const(0) => arrow(&name, &member.name, ctx),
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,
@@ -1031,11 +1031,8 @@ mod tests;
 
 /// A member through a pointer: one written as the address of an object,
 /// `(&object)`, is the object's own member.
-fn arrow(pointer: &str, member: &str) -> String {
-    match pointer
-        .strip_prefix("(&")
-        .and_then(|object| object.strip_suffix(')'))
-    {
+fn arrow(pointer: &str, member: &str, ctx: &Ctx<'_>) -> String {
+    match object(pointer, ctx) {
         Some(object) => format!("{object}.{member}"),
         None => format!("{pointer}->{member}"),
     }
@@ -1043,12 +1040,24 @@ fn arrow(pointer: &str, member: &str) -> String {
 
 /// A whole expression, such as an argument: the address of an object,
 /// `(&object)`, needs no parentheses there.
-pub(super) fn whole(text: String) -> String {
-    match text
+pub(super) fn whole(text: String, ctx: &Ctx<'_>) -> String {
+    match object(&text, ctx) {
+        Some(object) => format!("&{object}"),
+        None => text,
+    }
+}
+
+/// The object a pointer written `(&object)` points to, unless the name is
+/// a view of a global, whose printed form stays for its declaration to
+/// replace.
+fn object<'t>(pointer: &'t str, ctx: &Ctx<'_>) -> Option<&'t str> {
+    pointer
         .strip_prefix("(&")
         .and_then(|object| object.strip_suffix(')'))
-    {
-        Some(object) if !object.contains(['(', ')']) => format!("&{object}"),
-        _ => text,
-    }
+        .filter(|object| {
+            object
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !ctx.globals.is_view(object)
+        })
 }

@@ -70,43 +70,51 @@ pub(super) fn apply(
         {
             continue;
         }
-        // The fields read at their own width; other reads are of its bytes.
+        // The members as the definition prints them: a cell of one field read
+        // at its width is that field, other reads are of the bytes of one
+        // cell, and a read across cells leaves the local untyped.
+        let cells = vlk_types::types::unions::cells(
+            &structure.fields,
+            vlk_arch::arch::pointer_bytes(ir.isa),
+        );
         let mut fields = Vec::new();
+        let mut within = true;
         for (at, _, width, _) in accesses {
             let Some(at) = *at else { continue };
             if !(slot..end).contains(&at) || *width == 0 {
                 continue;
             }
-            let offset = at - slot;
-            let Some(ty) = structure
-                .fields
-                .iter()
-                .find(|(field, ty)| {
-                    i64::try_from(*field) == Ok(offset)
-                        && scalar_storage_size(ty) == Some(*width)
-                        && structure
-                            .fields
-                            .iter()
-                            .filter(|(other, _)| other == field)
-                            .count()
-                            == 1
-                })
-                .map(|(_, ty)| ty.clone())
-            else {
+            let (Ok(offset), true) = (u64::try_from(at - slot), within) else {
                 continue;
             };
-            if !fields.iter().any(|field: &Local| field.slot == at) {
-                fields.push(Local {
-                    name: format!("f_{offset:x}"),
-                    slot: at,
-                    width: *width,
-                    size: 0,
-                    signed: ty.integer().is_some_and(|(_, signed)| signed),
-                    ty: Some(ty),
-                    fields: Vec::new(),
-                    views: Vec::new(),
-                });
+            let Some((start, size, cell)) = cells.iter().find(|(start, size, _)| {
+                *start <= offset && offset + u64::from(*width) <= start + size
+            }) else {
+                within = false;
+                continue;
+            };
+            let [(_, ty)] = cell.as_slice() else {
+                continue;
+            };
+            if *start != offset
+                || *size != u64::from(*width)
+                || fields.iter().any(|field: &Local| field.slot == at)
+            {
+                continue;
             }
+            fields.push(Local {
+                name: format!("f_{offset:x}"),
+                slot: at,
+                width: *width,
+                size: 0,
+                signed: ty.integer().is_some_and(|(_, signed)| signed),
+                ty: Some(ty.clone()),
+                fields: Vec::new(),
+                views: Vec::new(),
+            });
+        }
+        if !within {
+            continue;
         }
         fields.sort_by_key(|field| field.slot);
         local.ty = Some(CType::Named(format!("struct {}", structure.name)));

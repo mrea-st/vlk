@@ -308,6 +308,16 @@ impl<'shared> Globals<'shared> {
         format!("(&{name})")
     }
 
+    /// Whether `name` stands for a view of a datum, which the declarations
+    /// replace in its printed form `(&name)` once every view is known.
+    pub(super) fn is_view(&self, name: &str) -> bool {
+        self.used
+            .borrow()
+            .views
+            .values()
+            .any(|global| global.name == name)
+    }
+
     pub(super) fn array_pointer(&self, address: u64, view: View) -> String {
         let pointer = self.pointer(address, view);
         if let Some(global) = self.used.borrow_mut().views.get_mut(&(address, view.key())) {

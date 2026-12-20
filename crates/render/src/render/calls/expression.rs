@@ -323,7 +323,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 .entry(callee.clone())
                 .and_modify(|seen| *seen |= returns_used)
                 .or_insert(returns_used);
-            return format!("{callee}({})", whole(arguments));
+            return format!("{callee}({})", whole(arguments, ctx));
         }
     }
     let unknown_arguments = args.is_none() && ctx.isa == vlk_base::target::Isa::I386;
@@ -411,7 +411,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .iter()
             .any(vlk_types::types::promoted_parameter)
         {
-            return format!("{callee}({})", whole(args));
+            return format!("{callee}({})", whole(args, ctx));
         }
     }
     let recovered_parameters = target
@@ -574,13 +574,13 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .map(|argument| args[*argument].clone())
             .collect();
     }
-    format!("{callee}({})", whole(args))
+    format!("{callee}({})", whole(args, ctx))
 }
 
-fn whole(arguments: Vec<String>) -> String {
+fn whole(arguments: Vec<String>, ctx: &Ctx<'_>) -> String {
     arguments
         .into_iter()
-        .map(super::super::naming::whole)
+        .map(|argument| super::super::naming::whole(argument, ctx))
         .collect::<Vec<_>>()
         .join(", ")
 }
