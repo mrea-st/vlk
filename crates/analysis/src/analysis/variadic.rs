@@ -485,7 +485,11 @@ pub fn argument_words(
     let word = usize::from(model.pointer);
     let mut words = named;
     let mut skipped = Vec::new();
-    for conversion in vlk_prototypes::prototypes::conversions(format, false)? {
+    for conversion in vlk_prototypes::prototypes::conversions(
+        format,
+        false,
+        vlk_prototypes::prototypes::Dialect::Posix,
+    )? {
         let taken = usize::from(conversion.width.bytes(model)).div_ceil(word);
         if taken == 2 && words % 2 == 1 {
             skipped.push(words);

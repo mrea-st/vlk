@@ -1540,6 +1540,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             types.extend(conversion_types(
                 &format,
                 prototype.scans,
+                vlk_prototypes::prototypes::Dialect::of(image),
                 *convention,
                 vlk_arch::arch::DataModel::of(image.isa, image.format),
             ));

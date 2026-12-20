@@ -509,6 +509,33 @@ pub fn void_pointer(ty: &CType) -> bool {
     }
 }
 
+/// The C library whose rules a program's formats follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// The C standard, POSIX and the GNU C library.
+    Posix,
+    /// Microsoft's C runtimes, which add the `I`, `I32` and `I64` lengths
+    /// and the `h` and `w` lengths of characters and strings.
+    Microsoft,
+}
+
+impl Dialect {
+    /// The dialect of the C runtime `image` uses: Microsoft's in a PE
+    /// image, unless it imports from the POSIX runtime of Cygwin or MSYS2.
+    #[must_use]
+    pub fn of(image: &Image) -> Self {
+        let posix_runtime = image.qualified_imports.values().any(|name| {
+            name.split_once('!')
+                .is_some_and(|(dll, _)| matches!(dll, "cygwin1.dll" | "msys-2.0.dll"))
+        });
+        if image.format == vlk_base::target::Format::Pe && !posix_runtime {
+            Self::Microsoft
+        } else {
+            Self::Posix
+        }
+    }
+}
+
 /// How wide a value a conversion takes is: the target's data model gives
 /// the bytes of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,6 +603,12 @@ fn integer_type(length: &str, signed: bool) -> Option<(&'static str, Width)> {
         ("w32", false) => ("uint32_t", Width::Int),
         ("w64", true) => ("int64_t", Width::LongLong),
         ("w64", false) => ("uint64_t", Width::LongLong),
+        ("I", true) => ("ptrdiff_t", Width::Pointer),
+        ("I", false) => ("size_t", Width::Pointer),
+        ("I32", true) => ("int32_t", Width::Int),
+        ("I32", false) => ("uint32_t", Width::Int),
+        ("I64", true) => ("int64_t", Width::LongLong),
+        ("I64", false) => ("uint64_t", Width::LongLong),
         ("hh", true) => ("signed char", Width::Int),
         ("hh", false) => ("unsigned char", Width::Int),
         ("h", true) => ("short", Width::Int),
@@ -597,8 +630,10 @@ fn integer_type(length: &str, signed: bool) -> Option<(&'static str, Width)> {
 
 /// The argument of `printf` conversion `letter` with length modifier
 /// `length`, after the default argument promotions, as C, POSIX and the
-/// GNU C library define it; `None` for a conversion none of them defines.
-fn printed(letter: char, length: &str) -> Option<Conversion> {
+/// GNU C library define it, or Microsoft's runtimes under `dialect`;
+/// `None` for a conversion none of them defines.
+fn printed(letter: char, length: &str, dialect: Dialect) -> Option<Conversion> {
+    let microsoft = dialect == Dialect::Microsoft;
     Some(match letter {
         // The promotions make a narrower value an `int` or `unsigned int`.
         'd' | 'i' | 'o' | 'u' | 'x' | 'X' | 'b' | 'B' => {
@@ -625,16 +660,21 @@ fn printed(letter: char, length: &str) -> Option<Conversion> {
             },
             _ => return None,
         },
-        'c' if length.is_empty() => Conversion {
+        'c' if length.is_empty() || (microsoft && length == "h") => Conversion {
             ty: named("int"),
             width: Width::Int,
         },
-        'c' if length == "l" => Conversion {
+        'c' if length == "l" || (microsoft && length == "w") => Conversion {
             ty: named("wint_t"),
             width: Width::Int,
         },
-        's' if length.is_empty() => pointer_to_named("const char"),
-        's' if length == "l" => pointer_to_named("const wchar_t"),
+        'C' if length.is_empty() => Conversion {
+            ty: named("wint_t"),
+            width: Width::Int,
+        },
+        's' if length.is_empty() || (microsoft && length == "h") => pointer_to_named("const char"),
+        's' if length == "l" || (microsoft && length == "w") => pointer_to_named("const wchar_t"),
+        'S' if length.is_empty() => pointer_to_named("const wchar_t"),
         'p' if length.is_empty() => Conversion {
             ty: CType::pointer_to(CType::Void),
             width: Width::Pointer,
@@ -645,9 +685,11 @@ fn printed(letter: char, length: &str) -> Option<Conversion> {
 
 /// The pointer `scanf` conversion `letter` with length modifier `length`
 /// stores through, as C, POSIX and the GNU C library define it. `allocates`
-/// is POSIX's `m`, which stores the address of memory it allocates. `None`
+/// is POSIX's `m`, which stores the address of memory it allocates. Under
+/// `dialect`, Microsoft's runtimes add `h` and `w` for characters. `None`
 /// for a conversion none of them defines.
-fn scanned(letter: char, length: &str, allocates: bool) -> Option<Conversion> {
+fn scanned(letter: char, length: &str, allocates: bool, dialect: Dialect) -> Option<Conversion> {
+    let microsoft = dialect == Dialect::Microsoft;
     Some(match letter {
         'd' | 'i' | 'n' => pointer_to_named(integer_type(length, true)?.0),
         'o' | 'u' | 'x' | 'X' | 'b' => pointer_to_named(integer_type(length, false)?.0),
@@ -661,6 +703,8 @@ fn scanned(letter: char, length: &str, allocates: bool) -> Option<Conversion> {
             let character = match length {
                 "" => named("char"),
                 "l" => named("wchar_t"),
+                "h" if microsoft => named("char"),
+                "w" if microsoft => named("wchar_t"),
                 _ => return None,
             };
             let stored = if allocates {
@@ -682,13 +726,13 @@ fn scanned(letter: char, length: &str, allocates: bool) -> Option<Conversion> {
 }
 
 /// The arguments the conversions of `format` take, in order: a `printf`
-/// format, or a `scanf` one when `scans` is set. Each `*` width or precision
-/// of `printf` takes an `int`; `%%`, a `scanf` conversion that `*`
-/// suppresses and the GNU C library's `%m` of `printf` take none. `None`
-/// where a conversion is not one the C standard, POSIX or that library
+/// format, or a `scanf` one when `scans` is set, under the rules of
+/// `dialect`. Each `*` width or precision of `printf` takes an `int`; `%%`,
+/// a `scanf` conversion that `*` suppresses and the GNU C library's `%m` of
+/// `printf` take none. `None` where a conversion is not one the dialect
 /// defines, so what the arguments after it are is unknown.
 #[must_use]
-pub fn conversions(format: &str, scans: bool) -> Option<Vec<Conversion>> {
+pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Conversion>> {
     let mut found = Vec::new();
     let mut chars = format.chars().peekable();
     while let Some(c) = chars.next() {
@@ -715,6 +759,17 @@ pub fn conversions(format: &str, scans: bool) -> Option<Vec<Conversion>> {
                 }),
                 'm' if scans => allocates = true,
                 'h' | 'l' | 'q' | 'j' | 'z' | 't' | 'L' => length.push(next),
+                // Microsoft's integer lengths, `I` alone or with its bits.
+                'I' if dialect == Dialect::Microsoft => {
+                    length.push(next);
+                    let bits: String = chars.clone().take(2).collect();
+                    if matches!(bits.as_str(), "32" | "64") {
+                        length.push_str(&bits);
+                        chars.nth(1);
+                    }
+                }
+                // The GNU C library's flag for the locale's digits.
+                'I' => {}
                 // C23's exact width, whose digits are part of the modifier.
                 'w' => {
                     length.push(next);
@@ -746,9 +801,9 @@ pub fn conversions(format: &str, scans: bool) -> Option<Vec<Conversion>> {
             continue;
         }
         found.push(if scans {
-            scanned(letter, &length, allocates)?
+            scanned(letter, &length, allocates, dialect)?
         } else {
-            printed(letter, &length)?
+            printed(letter, &length, dialect)?
         });
     }
     Some(found)
@@ -765,10 +820,11 @@ pub fn conversions(format: &str, scans: bool) -> Option<Vec<Conversion>> {
 pub fn integer_conversions(
     format: &str,
     scans: bool,
+    dialect: Dialect,
     convention: Convention,
     model: vlk_arch::arch::DataModel,
 ) -> Option<Vec<Conversion>> {
-    let mut found = conversions(format, scans)?;
+    let mut found = conversions(format, scans, dialect)?;
     if !convention.unnamed_floats_take_integer_places() {
         found.retain(|conversion| !conversion.floating());
         return Some(found);
@@ -793,10 +849,11 @@ pub fn integer_conversions(
 pub fn conversion_types(
     format: &str,
     scans: bool,
+    dialect: Dialect,
     convention: Convention,
     model: vlk_arch::arch::DataModel,
 ) -> Vec<CType> {
-    integer_conversions(format, scans, convention, model)
+    integer_conversions(format, scans, dialect, convention, model)
         .unwrap_or_default()
         .into_iter()
         .map(|conversion| conversion.ty)

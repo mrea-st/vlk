@@ -537,11 +537,12 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
                 continue;
             };
             let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
+            let dialect = vlk_prototypes::prototypes::Dialect::of(image);
             if vlk_base::target::apple_arm64(image.isa, image.format) {
                 // Apple places unnamed arguments in eight-byte stack slots, even
                 // when unused integer argument registers remain.
                 let Some(conversions) =
-                    vlk_prototypes::prototypes::conversions(&format, prototype.scans)
+                    vlk_prototypes::prototypes::conversions(&format, prototype.scans, dialect)
                 else {
                     continue;
                 };
@@ -573,6 +574,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
             let Some(unnamed) = vlk_prototypes::prototypes::integer_conversions(
                 &format,
                 prototype.scans,
+                dialect,
                 *convention,
                 model,
             ) else {
@@ -597,7 +599,7 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
             };
             if *convention == vlk_types::types::Convention::SysV
                 && count > registers.len()
-                && vlk_prototypes::prototypes::conversions(&format, prototype.scans)
+                && vlk_prototypes::prototypes::conversions(&format, prototype.scans, dialect)
                     .is_some_and(|all| all.iter().any(in_memory))
             {
                 continue;

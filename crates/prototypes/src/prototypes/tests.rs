@@ -1,4 +1,4 @@
-use super::{LIBRARY, RUNTIME, conversion_types, layout, of, parse, parse_type, runtime};
+use super::{Dialect, LIBRARY, RUNTIME, conversion_types, layout, of, parse, parse_type, runtime};
 use vlk_types::types::CType;
 
 #[test]
@@ -137,7 +137,11 @@ fn known_layouts_name_their_members() {
 }
 
 fn names(format: &str, scans: bool) -> Vec<String> {
-    super::conversions(format, scans)
+    names_in(format, scans, Dialect::Posix)
+}
+
+fn names_in(format: &str, scans: bool, dialect: Dialect) -> Vec<String> {
+    super::conversions(format, scans, dialect)
         .expect("known conversions")
         .iter()
         .map(|conversion| conversion.ty.to_string())
@@ -155,7 +159,7 @@ fn sizes(format: &str, scans: bool) -> [Vec<u8>; 3] {
     ]
     .map(|(isa, format_kind)| {
         let model = vlk_arch::arch::DataModel::of(isa, format_kind);
-        super::conversions(format, scans)
+        super::conversions(format, scans, super::Dialect::Posix)
             .expect("known conversions")
             .iter()
             .map(|conversion| conversion.width.bytes(model))
@@ -239,8 +243,58 @@ fn exact_width_modifiers_give_the_exact_width_types() {
         sizes("%w32d %w64d", false),
         [vec![4, 8], vec![4, 8], vec![4, 8]]
     );
-    assert!(super::conversions("%wf16d", false).is_none());
-    assert!(super::conversions("%w12d", false).is_none());
+    assert!(super::conversions("%wf16d", false, super::Dialect::Posix).is_none());
+    assert!(super::conversions("%w12d", false, super::Dialect::Posix).is_none());
+}
+
+/// Microsoft's runtimes read `I`, `I32` and `I64` as integer lengths and
+/// `h` and `w` as the widths of characters; the GNU C library reads `I` as
+/// a flag.
+#[test]
+fn microsoft_lengths_follow_the_runtime() {
+    assert_eq!(
+        names_in(
+            "%I64d %I64u %I32x %Id %Iu %hs %ws %wc %S",
+            false,
+            Dialect::Microsoft
+        ),
+        [
+            "int64_t",
+            "uint64_t",
+            "uint32_t",
+            "ptrdiff_t",
+            "size_t",
+            "const char *",
+            "const wchar_t *",
+            "wint_t",
+            "const wchar_t *"
+        ]
+    );
+    assert_eq!(
+        names_in("%I64d %hs %ws", true, Dialect::Microsoft),
+        ["int64_t *", "char *", "wchar_t *"]
+    );
+    assert_eq!(
+        names("%Id %S %C", false),
+        ["int", "const wchar_t *", "wint_t"]
+    );
+    assert!(super::conversions("%hs", false, Dialect::Posix).is_none());
+}
+
+#[test]
+fn the_dialect_is_the_runtime_a_pe_image_imports() {
+    use vlk_base::target::{Format, Isa};
+    let mut image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x1000, Vec::new());
+    assert_eq!(Dialect::of(&image), Dialect::Posix);
+    image.format = Format::Pe;
+    image
+        .qualified_imports
+        .insert(0x2000, "ucrtbase.dll!printf".to_owned());
+    assert_eq!(Dialect::of(&image), Dialect::Microsoft);
+    image
+        .qualified_imports
+        .insert(0x2008, "cygwin1.dll!printf".to_owned());
+    assert_eq!(Dialect::of(&image), Dialect::Posix);
 }
 
 #[test]
@@ -295,10 +349,10 @@ fn widths_and_precisions_take_ints_and_some_conversions_take_nothing() {
     );
     assert_eq!(names("no conversions, %%", false), Vec::<String>::new());
     // A conversion no library defines leaves the arguments unknown.
-    assert!(super::conversions("%y", false).is_none());
-    assert!(super::conversions("%hf", false).is_none());
-    assert!(super::conversions("50%\n", false).is_none());
-    assert!(super::conversions("%Ls", true).is_none());
+    assert!(super::conversions("%y", false, super::Dialect::Posix).is_none());
+    assert!(super::conversions("%hf", false, super::Dialect::Posix).is_none());
+    assert!(super::conversions("50%\n", false, super::Dialect::Posix).is_none());
+    assert!(super::conversions("%Ls", true, super::Dialect::Posix).is_none());
 }
 
 #[test]
@@ -338,7 +392,7 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
     use vlk_types::types::Convention;
     let types = |isa, format_kind, convention| {
         let model = vlk_arch::arch::DataModel::of(isa, format_kind);
-        conversion_types("%d %f %Lf %lld", false, convention, model)
+        conversion_types("%d %f %Lf %lld", false, Dialect::Posix, convention, model)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -378,6 +432,7 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
         conversion_types(
             "%d %f",
             false,
+            Dialect::Posix,
             Convention::Lp64,
             vlk_arch::arch::DataModel::of(Isa::RiscV64, Format::Elf)
         )
