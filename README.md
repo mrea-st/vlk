@@ -6,9 +6,9 @@
 
 Turn machine code back into C that compiles.
 
-[![CI](https://github.com/yutljp/vlk/actions/workflows/ci.yml/badge.svg)](https://github.com/yutljp/vlk/actions/workflows/ci.yml)
+[![CI](https://github.com/mrea-st/vlk/actions/workflows/ci.yml/badge.svg)](https://github.com/mrea-st/vlk/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/vlk.svg)](https://crates.io/crates/vlk)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/yutljp/vlk/badge)](https://scorecard.dev/viewer/?uri=github.com/yutljp/vlk)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mrea-st/vlk/badge)](https://scorecard.dev/viewer/?uri=github.com/mrea-st/vlk)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>

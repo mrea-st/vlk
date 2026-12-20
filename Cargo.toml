@@ -5,7 +5,7 @@ members = ["crates/*"]
 version = "0.3.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/yutljp/vlk"
+repository = "https://github.com/mrea-st/vlk"
 
 # The lints of every member but the root package, which adds the two that
 # ask a published interface to be documented.

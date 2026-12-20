@@ -3,7 +3,7 @@
 ## Reporting
 
 Report vulnerabilities privately through
-[GitHub's private reporting](https://github.com/yutljp/vlk/security/advisories/new), not in a public
+[GitHub's private reporting](https://github.com/mrea-st/vlk/security/advisories/new), not in a public
 issue. Include the input and the command that show the problem.
 
 Only the latest release is supported.
