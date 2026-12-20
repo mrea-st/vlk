@@ -52,19 +52,16 @@ pub(super) fn imports(file: &ObjFile) -> FxHashMap<u64, String> {
         .collect()
 }
 
-/// The MIPS global offset table has no relocations: its dynamic tags give the number of
-/// local entries and the first dynamic symbol with an entry, and the rest pair off in order.
-fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
+/// The MIPS global offset table's address, its number of local entries, the
+/// first dynamic symbol with an entry, and the bytes of an entry, from the
+/// dynamic tags.
+fn mips_table(file: &ObjFile) -> Option<(u64, u64, u64, usize)> {
     const TABLE: u32 = 3;
     const LOCAL_ENTRIES: u32 = 0x7000_000a;
     const FIRST_SYMBOL: u32 = 0x7000_0013;
-    let mut imports = FxHashMap::default();
-    let Some(dynamic) = file
+    let dynamic = file
         .section_by_name(".dynamic")
-        .and_then(|section| section.data().ok())
-    else {
-        return imports;
-    };
+        .and_then(|section| section.data().ok())?;
     // A 64-bit file's tags and values are doublewords, as are the entries.
     let size: usize = if file.is_64() { 8 } else { 4 };
     let number = |bytes: &[u8]| {
@@ -83,9 +80,22 @@ fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
             (number(tag) == u64::from(wanted)).then(|| number(value))
         })
     };
-    let (Some(table), Some(local), Some(first)) =
-        (tag(TABLE), tag(LOCAL_ENTRIES), tag(FIRST_SYMBOL))
-    else {
+    Some((tag(TABLE)?, tag(LOCAL_ENTRIES)?, tag(FIRST_SYMBOL)?, size))
+}
+
+/// The local entries of the MIPS global offset table: those after the two
+/// the ABI reserves for the dynamic loader, up to the number of local ones.
+pub(super) fn mips_local_entries(file: &ObjFile) -> Option<std::ops::Range<u64>> {
+    let (table, local, _, size) = mips_table(file)?;
+    let size = size as u64;
+    Some(table.checked_add(2 * size)?..table.checked_add(local.checked_mul(size)?)?)
+}
+
+/// The MIPS global offset table has no relocations: its dynamic tags give the number of
+/// local entries and the first dynamic symbol with an entry, and the rest pair off in order.
+fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
+    let mut imports = FxHashMap::default();
+    let Some((table, local, first, size)) = mips_table(file) else {
         return imports;
     };
     let Some(symbols) = file.dynamic_symbol_table() else {

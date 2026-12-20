@@ -319,6 +319,9 @@ pub struct Image {
     pub import_addends: BTreeMap<u64, i64>,
     /// DLL-qualified names of PE imports, keyed by their slots.
     pub qualified_imports: FxHashMap<u64, String>,
+    /// The entries of a MIPS global offset table that hold local addresses,
+    /// as the dynamic tags give them.
+    pub local_table: Option<std::ops::Range<u64>>,
     pub exception_regions: Vec<unwind::Region>,
     /// The landing pads of the exception tables, each with the code ranges
     /// whose calls unwind into it. Changed through `set_landing_pad` once
@@ -418,9 +421,10 @@ impl Image {
 
     /// The address a MIPS or PowerPC image keeps in the entry of its global
     /// offset table at `address`: fixed before the image runs, unless the
-    /// entry names an import. 32-bit PowerPC code also reads the table's
-    /// offset from a word its code holds, and 64-bit PowerPC code reads
-    /// addresses from its TOC.
+    /// entry names an import or holds the zero a linker gives a symbol it
+    /// leaves to the loader; a local entry is fixed, zero too. 32-bit
+    /// PowerPC code also reads the table's offset from a word its code
+    /// holds, and 64-bit PowerPC code reads addresses from its TOC.
     pub fn fixed_table_entry(&self, address: u64) -> Option<u64> {
         if self.imports.contains_key(&address)
             || !self
@@ -433,7 +437,13 @@ impl Image {
         let Some(bytes) = self.read_vaddr(address, bytes) else {
             return None;
         };
-        Some(self.value(bytes)).filter(|value| *value != 0)
+        Some(self.value(bytes)).filter(|value| *value != 0 || self.local_entry(address))
+    }
+
+    fn local_entry(&self, address: u64) -> bool {
+        self.local_table
+            .as_ref()
+            .is_some_and(|entries| entries.contains(&address))
     }
 
     /// Whether `section` holds a table whose entries [`Self::fixed_table_entry`] reads.
@@ -521,6 +531,7 @@ impl Image {
             imports: BTreeMap::new(),
             import_addends: BTreeMap::new(),
             qualified_imports: FxHashMap::default(),
+            local_table: None,
             landing_pads: BTreeMap::new(),
             exception_regions: Vec::new(),
             exception_handlers: Vec::new(),
@@ -679,7 +690,8 @@ impl Image {
     /// the constant data less the import slots the loader fills, the
     /// literal sections less the words their dynamic relocations write, and
     /// the tables of fixed addresses less their import slots and the entries
-    /// that hold zero, as [`Self::fixed_table_entry`] reads them.
+    /// that hold zero outside the local ones, as [`Self::fixed_table_entry`]
+    /// reads them.
     pub fn fixed_data(&self) -> Vec<(u64, &[u8])> {
         let pointer = u64::from(vlk_arch::arch::pointer_bytes(self.isa));
         let imports: std::collections::BTreeSet<u64> = self.imports.keys().copied().collect();
@@ -694,9 +706,10 @@ impl Image {
             .flat_map(|table| table.clone().step_by(pointer as usize))
             .filter(|&entry| {
                 imports.contains(&entry)
-                    || self
-                        .read_vaddr(entry, pointer)
-                        .is_some_and(|bytes| self.value(bytes) == 0)
+                    || (!self.local_entry(entry)
+                        && self
+                            .read_vaddr(entry, pointer)
+                            .is_some_and(|bytes| self.value(bytes) == 0))
             })
             .collect();
         let sections = self

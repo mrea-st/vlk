@@ -78,6 +78,27 @@ fn a_branch_relocation_to_a_thumb_function_targets_its_first_instruction() {
     assert_eq!(image.relocations.get(&caller), Some(&callee));
 }
 
+/// A local entry of the table is fixed whatever it holds: the page entry
+/// of a small shared object holds the page at zero.
+#[test]
+fn local_table_entries_that_hold_zero_are_fixed() {
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 16]);
+    image.sections[0].name = ".got".to_owned();
+    image.sections[0].executable = false;
+    image.local_table = Some(0x1008..0x100c);
+    assert_eq!(image.fixed_table_entry(0x1000), None);
+    assert_eq!(image.fixed_table_entry(0x100c), None);
+    assert_eq!(image.fixed_table_entry(0x1008), Some(0));
+    assert_eq!(
+        image
+            .fixed_data()
+            .into_iter()
+            .map(|(start, bytes)| (start, bytes.len()))
+            .collect::<Vec<_>>(),
+        [(0x1008, 4)]
+    );
+}
+
 #[test]
 fn fixed_data_holds_the_table_entries_fixed_before_the_image_runs() {
     let mut table = vec![0; 4];
@@ -102,6 +123,7 @@ fn fixed_data_holds_the_table_entries_fixed_before_the_image_runs() {
         ]
     );
     assert_eq!(image.fixed_table_entry(0x1004), Some(0x0010_4000));
+    assert_eq!(image.fixed_table_entry(0x1000), None);
     // Elsewhere, a section of another name holds no such table.
     image.sections[0].name = ".data".to_owned();
     assert!(image.fixed_data().is_empty());

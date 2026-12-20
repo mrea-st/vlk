@@ -320,6 +320,7 @@ pub fn load(
         imports: plt::imports(&file).into_iter().collect(),
         import_addends: BTreeMap::new(),
         qualified_imports: plt::qualified_imports(&file),
+        local_table: plt::mips_local_entries(&file),
         landing_pads: BTreeMap::new(),
         exception_regions: Vec::new(),
         exception_handlers: Vec::new(),
