@@ -24,6 +24,7 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         "arm32/control.arm.O2.elf",
         "arm32/control.thumb.O2.elf",
         "metrics/struct_calls.x86_64.O2.stripped.elf",
+        "go_probe_arm64",
     ] {
         let one = cli(fixture, 1, "--decompile", &[]);
         let many = cli(fixture, 4, "--decompile", &["*"]);
