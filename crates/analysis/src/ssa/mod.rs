@@ -476,12 +476,23 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
         variadic::recover_i386_arguments(ir, image);
         return;
     }
-    let variadic = |target: u64| {
-        let Some(name) = image
-            .functions
-            .get(&target)
-            .and_then(|function| function.name.as_deref())
-        else {
+    // The function a call reaches directly or through the slot of an import.
+    let variadic = |stmt: &Stmt| {
+        let name = match stmt {
+            Stmt::Call {
+                target: Some(target),
+                ..
+            } => image
+                .functions
+                .get(target)
+                .and_then(|function| function.name.as_deref()),
+            Stmt::Call {
+                through: Some(through),
+                ..
+            } => vlk_prototypes::prototypes::import_name(image, through),
+            _ => None,
+        };
+        let Some(name) = name else {
             return None;
         };
         let Some(prototype) = vlk_prototypes::prototypes::for_image(name, image) else {
@@ -492,9 +503,11 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
         }
         Some(prototype)
     };
-    let pending = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-        matches!(stmt, Stmt::Call { target: Some(target), args: None, .. } if variadic(*target).is_some())
-    });
+    let pending = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(stmt, Stmt::Call { args: None, .. }) && variadic(stmt).is_some());
     if !pending {
         return;
     }
@@ -504,17 +517,16 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
     let constants = sccp::constants(&ssa);
     for (block, contents) in ir.blocks.iter_mut().enumerate() {
         for (position, stmt) in contents.stmts.iter_mut().enumerate() {
+            let Some(prototype) = variadic(stmt) else {
+                continue;
+            };
             let Stmt::Call {
                 kind,
-                target: Some(target),
                 args: args @ None,
                 convention,
                 ..
             } = stmt
             else {
-                continue;
-            };
-            let Some(prototype) = variadic(*target) else {
                 continue;
             };
             let fixed = prototype.fixed();

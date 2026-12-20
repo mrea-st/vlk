@@ -574,3 +574,41 @@ fn mips32_object_calls_to_outside_functions_are_named() {
     assert!(code.contains("other("), "{code}");
     assert!(!code.contains("sub_"), "{code}");
 }
+
+/// Position-independent code calls an outside function through its
+/// global offset table entry; a call to a function that reads a format
+/// still passes what the format asks for, a pair of words for `%lld`.
+/// Skipped without the compiler.
+#[test]
+fn mips32_calls_through_the_table_pass_what_the_format_asks_for() {
+    let scratch = common::root().join("target/mips32-table-formats");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("formats.c");
+    std::fs::write(
+        &source,
+        "int printf(const char *, ...);\n\
+         int show(int a, long long b, const char *s) { return printf(\"%d %lld %s\\n\", a, b, s); }\n",
+    )
+    .unwrap();
+    let object = scratch.join("formats.o");
+    let compiled = Command::new("clang")
+        .args(["--target=mipsel-linux-gnu", "-O2", "-fPIC", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !compiled.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test("the table format check: no compiler for the target on PATH");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap();
+    let address = binary.find("show").unwrap().addr;
+    let code = binary.decompile(address, None, None).unwrap();
+    let call = code
+        .lines()
+        .find(|line| line.contains("printf("))
+        .unwrap_or_else(|| panic!("{code}"));
+    assert!(call.contains(r#"printf("%d %lld %s\n", (uint32_t)a0, "#), "{code}");
+    assert!(call.contains("<< 32"), "{code}");
+    assert_eq!(call.matches(", ").count(), 3, "{code}");
+}
