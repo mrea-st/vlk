@@ -819,6 +819,61 @@ fn composite_call(
 /// `unnamed` after them: a value of 8 bytes from its pair of words, as the
 /// convention aligns them past the named ones, and a floating-point one
 /// among them as its bits.
+/// The types the values of `unnamed` conversions are passed as: pointers
+/// as they are, other values as integers of their bytes.
+fn passed_conversions(
+    image: &Image,
+    unnamed: &[vlk_prototypes::prototypes::Conversion],
+) -> impl Iterator<Item = CType> {
+    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
+    unnamed.iter().map(move |conversion| {
+        if conversion.ty.is_pointer() {
+            conversion.ty.clone()
+        } else {
+            let signed = conversion.ty.integer().is_none_or(|(_, signed)| signed);
+            CType::int(conversion.width.bytes(model), signed)
+        }
+    })
+}
+
+/// The types a call to a function that reads a format passes, where the
+/// format's register holds the address of a constant one: the named
+/// parameters, then a value for each conversion.
+pub(crate) fn format_types(
+    image: &Image,
+    stmt: &vlk_ir::ir::Stmt,
+    held: impl Fn(u16) -> Option<u64>,
+) -> Option<(Vec<CType>, CType)> {
+    let vlk_ir::ir::Stmt::Call {
+        target, convention, ..
+    } = stmt
+    else {
+        return None;
+    };
+    let prototype = match target {
+        Some(target) => callee_name(image, *target)
+            .filter(|(_, outside)| *outside)
+            .and_then(|(name, _)| vlk_prototypes::prototypes::for_image(name, image)),
+        None => vlk_prototypes::prototypes::called(image, stmt),
+    }?;
+    let register = convention.arguments().get(prototype.format?).copied()?;
+    let format = crate::ssa::c_string(image, held(register)?)?;
+    let unnamed = vlk_prototypes::prototypes::integer_conversions(
+        &format,
+        prototype.scans,
+        vlk_prototypes::prototypes::Dialect::of(image),
+        *convention,
+        vlk_arch::arch::DataModel::of(image.isa, image.format),
+    )?;
+    let params = prototype
+        .params
+        .iter()
+        .cloned()
+        .chain(passed_conversions(image, &unnamed))
+        .collect();
+    Some((params, prototype.ret.clone()))
+}
+
 pub(crate) fn variadic_arguments(
     image: &Image,
     kind: vlk_types::types::CallKind,
@@ -829,16 +884,11 @@ pub(crate) fn variadic_arguments(
     if !convention.splits_wide_arguments() {
         return None;
     }
-    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
-    let passed = unnamed.iter().map(|conversion| {
-        if conversion.ty.is_pointer() {
-            conversion.ty.clone()
-        } else {
-            let signed = conversion.ty.integer().is_none_or(|(_, signed)| signed);
-            CType::int(conversion.width.bytes(model), signed)
-        }
-    });
-    let params: Vec<CType> = named.iter().cloned().chain(passed).collect();
+    let params: Vec<CType> = named
+        .iter()
+        .cloned()
+        .chain(passed_conversions(image, unnamed))
+        .collect();
     let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
     let placed = allocate(
         image.isa,

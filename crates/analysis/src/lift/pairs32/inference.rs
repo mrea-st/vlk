@@ -446,6 +446,14 @@ impl Evidence {
         };
         let declared = target
             .and_then(|target| super::declared_types(image, target))
+            .or_else(|| {
+                super::format_types(image, stmt, |register| {
+                    state
+                        .registers
+                        .get(&register)
+                        .and_then(|value| value.constant)
+                })
+            })
             .map(|(params, ret)| Declaration {
                 params,
                 ret: Some(ret),
