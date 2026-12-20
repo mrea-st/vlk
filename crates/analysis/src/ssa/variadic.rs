@@ -64,7 +64,7 @@ pub(super) fn recover_i386_arguments(ir: &mut FunctionIr, image: &Image) {
         else {
             continue;
         };
-        let Some(unnamed) = vlk_prototypes::prototypes::integer_conversions(
+        let Some(unnamed) = vlk_prototypes::prototypes::placed_conversions(
             &text,
             prototype.scans,
             vlk_prototypes::prototypes::Dialect::of(image),

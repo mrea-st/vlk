@@ -524,12 +524,12 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
                 kind,
                 args: args @ None,
                 convention,
+                floats_named,
                 ..
             } = stmt
             else {
                 continue;
             };
-            let fixed = prototype.fixed();
             let Some(format) = prototype.format else {
                 continue;
             };
@@ -548,63 +548,10 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
             let Some(format) = c_string(image, *address) else {
                 continue;
             };
-            let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
-            let dialect = vlk_prototypes::prototypes::Dialect::of(image);
-            if vlk_base::target::apple_arm64(image.isa, image.format) {
-                // Apple places unnamed arguments in eight-byte stack slots, even
-                // when unused integer argument registers remain.
-                let Some(conversions) =
-                    vlk_prototypes::prototypes::conversions(&format, prototype.scans, dialect)
-                else {
-                    continue;
-                };
-                if prototype.floats() != 0
-                    || fixed > registers.len()
-                    || conversions.iter().any(|conversion| conversion.floating())
-                {
-                    continue;
-                }
-                *args = crate::lift::arguments(
-                    *kind,
-                    *convention,
-                    ir.isa,
-                    Some(fixed),
-                    conversions.len(),
-                );
-                if let Some(args) = args {
-                    for (value, conversion) in args.iter_mut().skip(fixed).zip(&conversions) {
-                        if let Expr::Load { width, signed, .. } = value
-                            && !conversion.ty.is_pointer()
-                        {
-                            *width = conversion.width.bytes(model);
-                            *signed = conversion.ty.integer().is_some_and(|(_, signed)| signed);
-                        }
-                    }
-                }
-                continue;
-            }
-            let Some(unnamed) = vlk_prototypes::prototypes::integer_conversions(
-                &format,
-                prototype.scans,
-                dialect,
-                *convention,
-                model,
-            ) else {
-                continue;
-            };
-            if convention.splits_wide_arguments() {
-                let named: Vec<_> = prototype.integer_params().cloned().collect();
-                *args = crate::lift::pairs32::variadic_arguments(
-                    image,
-                    *kind,
-                    *convention,
-                    &named,
-                    &unnamed,
-                );
-                continue;
-            }
             *args =
-                crate::lift::format_arguments(*kind, *convention, ir.isa, fixed, &unnamed, model);
+                crate::lift::format_call_arguments(image, *kind, *convention, prototype, &format);
+            // The format tells every floating-point argument too.
+            *floats_named |= args.is_some() && !convention.splits_wide_arguments();
         }
     }
 }

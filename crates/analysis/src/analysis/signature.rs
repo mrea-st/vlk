@@ -553,7 +553,23 @@ fn recover_in(
         .rposition(|register| inputs.contains(register))
         .map_or(0, |last| last + 1);
     // A variadic function saves every floating-point argument register to
-    // its register save area and reads them nowhere else.
+    // its register save area and reads them nowhere else. A store to the
+    // memory a call reads as an argument passes the register on instead.
+    let passed: Vec<&Expr> = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            Stmt::Call {
+                args: Some(args), ..
+            } => Some(args),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|arg| match arg {
+            Expr::Load { addr, .. } => Some(addr.as_ref()),
+            _ => None,
+        })
+        .collect();
     let saved_only = |register: u16| {
         blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
             let operands = match stmt {
@@ -561,7 +577,7 @@ fn recover_in(
                     addr,
                     value: Expr::Reg { index, .. },
                     ..
-                } if *index == register => vec![addr],
+                } if *index == register && !passed.contains(&addr) => vec![addr],
                 _ => stmt.operands(),
             };
             operands.into_iter().all(|value| {

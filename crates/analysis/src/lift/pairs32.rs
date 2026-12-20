@@ -876,7 +876,7 @@ pub(crate) fn format_types(
     }?;
     let register = convention.arguments().get(prototype.format?).copied()?;
     let format = crate::ssa::c_string(image, held(register)?)?;
-    let unnamed = vlk_prototypes::prototypes::integer_conversions(
+    let unnamed = vlk_prototypes::prototypes::placed_conversions(
         &format,
         prototype.scans,
         vlk_prototypes::prototypes::Dialect::of(image),

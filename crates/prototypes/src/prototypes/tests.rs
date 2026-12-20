@@ -397,16 +397,17 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
     };
-    // In vector registers, though System V passes a `long double` on the
-    // stack among the integer arguments.
-    assert_eq!(
-        types(Isa::X86_64, Format::Elf, Convention::SysV),
-        ["int", "long double", "long long"]
-    );
-    assert_eq!(
-        types(Isa::AArch64, Format::Elf, Convention::Aapcs64),
-        ["int", "long long"]
-    );
+    // System V and AArch64 pass them in vector registers or on the stack,
+    // whose places the arguments give; 32-bit PowerPC's are not placed.
+    for (isa, convention) in [
+        (Isa::X86_64, Convention::SysV),
+        (Isa::AArch64, Convention::Aapcs64),
+    ] {
+        assert_eq!(
+            types(isa, Format::Elf, convention),
+            ["int", "double", "long double", "long long"]
+        );
+    }
     assert_eq!(
         types(Isa::PowerPc, Format::Elf, Convention::PowerPc),
         ["int", "long long"]

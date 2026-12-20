@@ -337,7 +337,7 @@ fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() 
 /// `format` under `convention`.
 fn format_arguments(isa: Isa, convention: Convention, format: &str) -> Vec<Expr> {
     let model = vlk_arch::arch::DataModel::of(isa, vlk_base::target::Format::Elf);
-    let unnamed = vlk_prototypes::prototypes::integer_conversions(
+    let unnamed = vlk_prototypes::prototypes::placed_conversions(
         format,
         false,
         vlk_prototypes::prototypes::Dialect::Posix,
@@ -427,9 +427,15 @@ fn system_v_passes_a_long_double_in_memory_whatever_registers_remain() {
     let convention = Convention::SysV;
     let at = |position| register(convention, position);
     let stack = |offset| stack_word(Isa::X86_64, offset);
+    let vector = |number: usize| Expr::reg(convention.float_arguments()[number], 64);
     assert_eq!(
         format_arguments(Isa::X86_64, convention, "%Lf %d %f"),
-        [at(0), long_double(vec![stack(0), stack(8)]), at(1)]
+        [
+            at(0),
+            long_double(vec![stack(0), stack(8)]),
+            at(1),
+            vector(0)
+        ]
     );
     // An integer past the registers takes the stack's next word, a `long
     // double` its next sixteen bytes.
@@ -447,5 +453,45 @@ fn system_v_passes_a_long_double_in_memory_whatever_registers_remain() {
             stack(32),
             long_double(vec![stack(48), stack(56)]),
         ]
+    );
+}
+
+#[test]
+fn doubles_take_the_vector_registers_and_then_the_stack_beside_the_integers() {
+    for (isa, convention) in [
+        (Isa::X86_64, Convention::SysV),
+        (Isa::AArch64, Convention::Aapcs64),
+    ] {
+        let at = |position| register(convention, position);
+        let vector = |number: usize| Expr::reg(convention.float_arguments()[number], 64);
+        let stack = |offset| stack_word(isa, offset);
+        assert_eq!(
+            format_arguments(isa, convention, "%f %d %g"),
+            [at(0), vector(0), at(1), vector(1)],
+            "{convention:?}"
+        );
+        // Past the eighth vector register a double takes the stack's next
+        // word, as an integer past the integer registers does.
+        let mut format = "%f ".repeat(9);
+        format.push_str("%d %d %d %d %d %d %d %d");
+        let mut wanted = vec![at(0)];
+        wanted.extend((0..8).map(vector));
+        wanted.push(stack(0));
+        wanted.extend((1..convention.arguments().len()).map(at));
+        wanted.extend(
+            (0..8 - (convention.arguments().len() - 1)).map(|word| stack(8 + 8 * word as u64)),
+        );
+        assert_eq!(
+            format_arguments(isa, convention, &format),
+            wanted,
+            "{convention:?}"
+        );
+    }
+    // AArch64 passes a `long double` in a whole vector register.
+    let convention = Convention::Aapcs64;
+    let half = |number: u16| Expr::reg(convention.float_arguments()[0] + number, 64);
+    assert_eq!(
+        format_arguments(Isa::AArch64, convention, "%Lf"),
+        [register(convention, 0), long_double(vec![half(0), half(1)])]
     );
 }

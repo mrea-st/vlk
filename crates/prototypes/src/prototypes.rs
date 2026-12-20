@@ -810,13 +810,14 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
 }
 
 /// The arguments of the conversions of `format` that a call under
-/// `convention` passes among its integer arguments, in their order: all
-/// but the floating ones where the convention passes those in float
-/// registers, though System V x86-64 passes a `long double` on the stack
-/// with them. On 32-bit RISC-V, where the caller passes the address of a
-/// `long double`, it is a pointer. `None` where a conversion is unknown.
+/// `convention` passes where its arguments can be placed, in their order:
+/// all of them where floating-point ones take integer places, and on
+/// System V x86-64 and `AArch64`, which pass them in vector registers or on
+/// the stack, but none of the floating ones elsewhere. On 32-bit RISC-V,
+/// where the caller passes the address of a `long double`, it is a
+/// pointer. `None` where a conversion is unknown.
 #[must_use]
-pub fn integer_conversions(
+pub fn placed_conversions(
     format: &str,
     scans: bool,
     dialect: Dialect,
@@ -824,13 +825,10 @@ pub fn integer_conversions(
     model: vlk_arch::arch::DataModel,
 ) -> Option<Vec<Conversion>> {
     let mut found = conversions(format, scans, dialect)?;
-    let in_memory = |conversion: &Conversion| {
-        convention == Convention::SysV
-            && conversion.width == Width::LongDouble
-            && model.long_double > 8
-    };
-    if !convention.unnamed_floats_take_integer_places() {
-        found.retain(|conversion| !conversion.floating() || in_memory(conversion));
+    if !convention.unnamed_floats_take_integer_places()
+        && !matches!(convention, Convention::SysV | Convention::Aapcs64)
+    {
+        found.retain(|conversion| !conversion.floating());
         return Some(found);
     }
     if convention == Convention::Ilp32 && model.long_double > 8 {
@@ -846,7 +844,7 @@ pub fn integer_conversions(
     Some(found)
 }
 
-/// The types of [`integer_conversions`], none where those are unknown.
+/// The types of [`placed_conversions`], none where those are unknown.
 #[must_use]
 pub fn conversion_types(
     format: &str,
@@ -855,7 +853,7 @@ pub fn conversion_types(
     convention: Convention,
     model: vlk_arch::arch::DataModel,
 ) -> Vec<CType> {
-    integer_conversions(format, scans, dialect, convention, model)
+    placed_conversions(format, scans, dialect, convention, model)
         .unwrap_or_default()
         .into_iter()
         .map(|conversion| conversion.ty)

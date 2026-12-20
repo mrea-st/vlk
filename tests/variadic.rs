@@ -1444,3 +1444,79 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
         );
     }
 }
+
+#[test]
+fn doubles_passed_to_a_format_function_print_as_the_machine_code_prints_them() {
+    let dir = common::root().join("target/variadic-format-double-tests");
+    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let source = dir.join("input.c");
+    let text = "int printf(const char *, ...);\n\
+                int shown(int a, double x, const char *s) { return printf(\"%d %.3f %s\\n\", a, x, s); }\n\
+                int many(double a, double b, double c, double d, double e, double f, double g, double h, double i, int k) \
+                { return printf(\"%g %g %g %g %g %g %g %g %g %d\\n\", a, b, c, d, e, f, g, h, i, k); }\n";
+    let run = |name: &str, code: &str, calls: &str| {
+        let driver = dir.join(format!("{name}.c"));
+        fs::write(
+            &driver,
+            format!("#include <stdint.h>\n#include <stdio.h>\n{code}\nint main(void) {{ {calls} return 0; }}\n"),
+        )
+        .expect("the generated test files must be writable");
+        let executable = dir.join(name);
+        let built = Command::new("clang")
+            .args(["-O1", "-fwrapv", "-fno-strict-aliasing", "-w"])
+            .arg(&driver)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("the test compiler must be executable");
+        assert!(
+            built.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let ran = Command::new(&executable)
+            .output()
+            .expect("the compiled test program must be executable");
+        String::from_utf8(ran.stdout).expect("printed text")
+    };
+    let expected = run(
+        "expected",
+        text,
+        "shown(7, 2.5, \"text\"); many(1, 2, 3, 4, 5, 6, 7, 8, 9.5, -3);",
+    );
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "arm64-apple-macos11",
+    ] {
+        let object = dir.join(format!("{target}.o"));
+        common::compiler::compile_file(
+            Command::new("clang")
+                .args([&format!("--target={target}"), "-O2", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            &source,
+            text,
+        );
+        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        let mut code = String::new();
+        for name in ["shown", "many"] {
+            let address = binary.find(name).expect("the fixture's function").addr;
+            let decompiled = binary.decompile(address, None, None).expect("decompiled");
+            let body = decompiled
+                .split("/* end vlk prelude */")
+                .last()
+                .expect("a body");
+            code.push_str(body);
+        }
+        // The registers do not tell how the integer and the floating-point
+        // parameters interleave: the integer ones come first.
+        assert!(
+            code.contains("const char *a1, double a2)"),
+            "{target}\n{code}"
+        );
+        let calls = "shown(7, \"text\", 2.5); many(-3, 1, 2, 3, 4, 5, 6, 7, 8, 9.5);";
+        assert_eq!(run(target, &code, calls), expected, "{target}\n{code}");
+    }
+}

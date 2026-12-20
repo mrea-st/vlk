@@ -249,6 +249,9 @@ impl Calls {
                 self.known.registers.get(&register).copied()
             });
         }
+        format_vector_arguments(image, &mut call, |register| {
+            self.known.registers.get(&register).copied()
+        });
         apply(&mut self.known, &call, image, &self.rules);
         self.loaded.clear();
         let mut made = vec![call];
@@ -361,10 +364,105 @@ pub(super) fn count_tail_formats(
                 super::mips32::count_format(image, summaries, stmt, |register| {
                     known.registers.get(&register).copied()
                 });
+                format_vector_arguments(image, stmt, |register| {
+                    known.registers.get(&register).copied()
+                });
             }
             apply(&mut known, stmt, image, rules);
         }
     }
+}
+
+/// The arguments of a call to a library function that reads a format the
+/// code holds as a constant, under a convention that passes the unnamed
+/// floating-point values in vector registers: no register shows a call
+/// reads one of those but the format, so the function's own parameters
+/// that it passes on are known only from it.
+fn format_vector_arguments(image: &Image, call: &mut Stmt, held: impl Fn(u16) -> Option<u64>) {
+    let name = match call {
+        Stmt::Call {
+            target: Some(target),
+            ..
+        } => image
+            .functions
+            .get(target)
+            .and_then(|function| function.name.as_deref()),
+        Stmt::Call {
+            through: Some(through),
+            ..
+        } => vlk_prototypes::prototypes::import_name(image, through),
+        _ => None,
+    };
+    let Some(prototype) = name.and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
+    else {
+        return;
+    };
+    let Stmt::Call {
+        kind,
+        convention: convention @ (Convention::SysV | Convention::Aapcs64),
+        args: args @ None,
+        floats_named,
+        ..
+    } = call
+    else {
+        return;
+    };
+    let Some(format) = prototype
+        .format
+        .and_then(|format| convention.arguments().get(format))
+        .and_then(|register| held(*register))
+        .and_then(|address| crate::ssa::c_string(image, address))
+    else {
+        return;
+    };
+    *args = format_call_arguments(image, *kind, *convention, prototype, &format);
+    *floats_named = args.is_some();
+}
+
+/// The arguments of a call of the variadic `prototype` with the constant
+/// `format`, placed by the conversions it reads.
+pub(crate) fn format_call_arguments(
+    image: &Image,
+    kind: CallKind,
+    convention: Convention,
+    prototype: &vlk_prototypes::prototypes::Prototype,
+    format: &str,
+) -> Option<Vec<Expr>> {
+    let fixed = prototype.fixed();
+    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
+    let dialect = vlk_prototypes::prototypes::Dialect::of(image);
+    if vlk_base::target::apple_arm64(image.isa, image.format) {
+        // Apple places unnamed arguments, floating-point ones too, in
+        // eight-byte stack slots, even when unused argument registers
+        // remain.
+        let conversions =
+            vlk_prototypes::prototypes::conversions(format, prototype.scans, dialect)?;
+        if prototype.floats() != 0 || fixed > convention.arguments().len() {
+            return None;
+        }
+        let mut args = arguments(kind, convention, image.isa, Some(fixed), conversions.len())?;
+        for (value, conversion) in args.iter_mut().skip(fixed).zip(&conversions) {
+            if let Expr::Load { width, signed, .. } = value
+                && !conversion.ty.is_pointer()
+            {
+                *width = conversion.width.bytes(model);
+                *signed = conversion.ty.integer().is_some_and(|(_, signed)| signed);
+            }
+        }
+        return Some(args);
+    }
+    let unnamed = vlk_prototypes::prototypes::placed_conversions(
+        format,
+        prototype.scans,
+        dialect,
+        convention,
+        model,
+    )?;
+    if convention.splits_wide_arguments() {
+        let named: Vec<_> = prototype.integer_params().cloned().collect();
+        return super::pairs32::variadic_arguments(image, kind, convention, &named, &unnamed);
+    }
+    format_arguments(kind, convention, image.isa, fixed, &unnamed, model)
 }
 
 pub(crate) fn arguments(
@@ -421,16 +519,22 @@ fn stack_argument(kind: CallKind, convention: Convention, isa: Isa, offset: i64)
     })
 }
 
-/// The arguments of a call under a convention that keeps every argument in
-/// whole words, of a variadic function with `fixed` named ones and then the
-/// values of `unnamed`. Each value of a word takes the next argument
-/// register, or past them the next word of the stack. A `long double` of
-/// two words takes the next two of those places, the first of an even pair
-/// where the convention aligns it to sixteen bytes, as 64-bit RISC-V and
-/// MIPS do; PowerPC's, a pair of doubles, aligns as a double. System V
-/// x86-64 passes one in memory alone, at the next sixteen bytes of the
-/// stack, whatever registers remain.
-pub(crate) fn format_arguments(
+/// The arguments of a call of a variadic function with `fixed` named ones
+/// and then the values of `unnamed`, in their order.
+///
+/// Where the convention keeps every argument in whole words, each value of
+/// a word takes the next argument register, or past them the next word of
+/// the stack. A `long double` of two words takes the next two of those
+/// places, the first of an even pair where the convention aligns it to
+/// sixteen bytes, as 64-bit RISC-V and MIPS do; PowerPC's, a pair of
+/// doubles, aligns as a double.
+///
+/// System V x86-64 and `AArch64` take the integer and the floating-point
+/// registers apart, and past either the next bytes of the stack, aligned
+/// to the value's size: a double takes the next vector register, and so
+/// does a `long double` on `AArch64`, while System V passes one on the
+/// stack whatever registers remain.
+fn format_arguments(
     kind: CallKind,
     convention: Convention,
     isa: Isa,
@@ -441,6 +545,7 @@ pub(crate) fn format_arguments(
     kind.push_bytes(isa, convention)?;
     let word = usize::from(vlk_arch::arch::pointer_bytes(isa));
     let registers = convention.arguments();
+    let floats = convention.float_arguments();
     let place = |position: usize| match registers.get(position) {
         Some(register) => Some(Expr::reg(*register, (word * 8) as u8)),
         None => stack_argument(
@@ -450,19 +555,30 @@ pub(crate) fn format_arguments(
             i64::try_from((position - registers.len()) * word).ok()?,
         ),
     };
+    let apart = matches!(convention, Convention::SysV | Convention::Aapcs64);
     let mut args = (0..fixed).map(place).collect::<Option<Vec<_>>>()?;
     // The next place, counting the registers and then the stack's words.
     let mut position = fixed;
-    // On System V, the bytes of the stack taken.
+    // Where the registers are taken apart: the next vector register, and
+    // the bytes of the stack taken.
+    let mut float = 0;
     let mut stack = 0usize;
     for conversion in unnamed {
         let words = usize::from(conversion.width.bytes(model)).div_ceil(word);
-        let parts: Vec<Expr> = if convention == Convention::SysV {
-            if words == 1 && position < registers.len() {
+        let parts: Vec<Expr> = if apart {
+            let in_vector = conversion.floating() && convention == Convention::Aapcs64
+                || conversion.floating() && words == 1;
+            if in_vector && float < floats.len() {
+                float += 1;
+                // A vector register holds the value in its halves.
+                (0..words)
+                    .map(|half| Expr::reg(floats[float - 1] + half as u16, 64))
+                    .collect()
+            } else if !conversion.floating() && position < registers.len() {
                 position += 1;
                 vec![place(position - 1)?]
             } else {
-                stack = stack.next_multiple_of(if words == 1 { word } else { 16 });
+                stack = stack.next_multiple_of(words * word);
                 let parts = (0..words)
                     .map(|part| {
                         stack_argument(

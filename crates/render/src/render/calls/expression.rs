@@ -489,6 +489,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 && fallback.and_then(|prototype| prototype.params.get(index)) != Some(ty);
             *text = prototype_argument(value, ty, retyped, ctx);
         }
+        if let Some(values) = values {
+            format_arguments(&mut args, values, prototype, *convention, ctx);
+        }
     }
     // Recovered va_list storage has a different C type from the header's
     // compiler-internal array element. The object address is unchanged.
@@ -579,6 +582,66 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .collect();
     }
     format!("{callee}({})", whole(args, ctx))
+}
+
+/// The values a call passes for the conversions of its constant format, a
+/// floating one as the type it converts: a double, or a `long double`,
+/// which is one on targets where it is no wider.
+fn format_arguments(
+    args: &mut [String],
+    values: &[Expr],
+    prototype: &vlk_prototypes::prototypes::Prototype,
+    convention: vlk_types::types::Convention,
+    ctx: &Ctx<'_>,
+) {
+    use vlk_prototypes::prototypes::{Dialect, Width};
+    let Some(Expr::Const(address)) = prototype.format.and_then(|format| values.get(format)) else {
+        return;
+    };
+    let Some(format) = ctx.strings.get(address) else {
+        return;
+    };
+    let target = ctx
+        .symbols
+        .target_format
+        .unwrap_or(vlk_base::target::Format::Elf);
+    let dialect = if target == vlk_base::target::Format::Pe {
+        Dialect::Microsoft
+    } else {
+        Dialect::Posix
+    };
+    let model = vlk_arch::arch::DataModel::of(ctx.isa, target);
+    let Some(unnamed) = vlk_prototypes::prototypes::placed_conversions(
+        format,
+        prototype.scans,
+        dialect,
+        convention,
+        model,
+    ) else {
+        return;
+    };
+    let fixed = prototype.fixed();
+    if fixed + unnamed.len() != args.len() {
+        return;
+    }
+    let passed = args[fixed..].iter_mut().zip(&values[fixed..]).zip(&unnamed);
+    for ((text, value), conversion) in passed {
+        if !conversion.floating() || conversion.width.bytes(model) > 8 {
+            continue;
+        }
+        let double = super::super::expr::float_operand(
+            value,
+            vlk_types::types::Precision::Double,
+            ctx,
+            0,
+            false,
+        );
+        *text = if conversion.width == Width::LongDouble {
+            format!("(long double)({double})")
+        } else {
+            double
+        };
+    }
 }
 
 fn whole(arguments: Vec<String>, ctx: &Ctx<'_>) -> String {
