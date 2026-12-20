@@ -7225,6 +7225,94 @@ fn a_masked_remainder_and_the_subtraction_that_computes_it_are_one_value() {
 }
 
 #[test]
+fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // Runs from the entry return at once, as the loop is entered for one value of r5
+    // only: the candidates its blocks break are left to the queries.
+    let blocks = |step: Expr| {
+        vec![
+            block(
+                0,
+                vec![Stmt::Brif {
+                    at: None,
+                    cond: Cond::Ne,
+                    lhs: r(5),
+                    rhs: Expr::Const(0x1234_5678_9abc),
+                    target: 0x40,
+                }],
+            ),
+            block(0x10, vec![assign(1, step), br(0x20)]),
+            block(
+                0x20,
+                vec![
+                    assign(2, raw_bin(BinOp::Add, r(2), r(1))),
+                    assign(3, raw_bin(BinOp::Xor, r(3), r(2))),
+                    br(0x30),
+                ],
+            ),
+            block(
+                0x30,
+                vec![
+                    assign(4, raw_bin(BinOp::Sub, r(4), Expr::Const(1))),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: r(4),
+                        rhs: Expr::Const(0),
+                        target: 0x10,
+                    },
+                ],
+            ),
+            block(0x40, vec![ret(raw_bin(BinOp::Add, r(3), r(2)))]),
+        ]
+    };
+    // The stack pointer, which no block moves, is aligned in every block: a model's
+    // state meets that fact where the run starts and at every block it goes on to.
+    let entries = vec![Some(0); 5];
+    let application = Application {
+        stack_entries: (31, [entries.clone(), entries]),
+        entry_alignment: Some((
+            31,
+            vlk_types::types::EntryAlignment {
+                residue: 0,
+                modulus: 16,
+            },
+        )),
+        ..application(
+            blocks(plus(1, 1)),
+            blocks(raw_bin(BinOp::Sub, r(1), Expr::Const(u64::MAX))),
+        )
+    };
+    let inferred = |runnable: bool| {
+        let mut product = Product::new(&application).expect("a product");
+        product.runnable = runnable;
+        let mut solver = Solver::start().expect("z3");
+        let equations = product.equations(
+            &application,
+            &mut solver,
+            &[(Strategy::WordLevel, 50_000_000)],
+            false,
+        );
+        assert!(equations.failed.is_none());
+        let invariants: Vec<(usize, Vec<String>)> = equations
+            .checked
+            .into_iter()
+            .map(|checked| (checked.index, checked.invariant))
+            .collect();
+        (invariants, solver.stats.queries[0])
+    };
+    let (run_on, fewer) = inferred(true);
+    let (asked, more) = inferred(false);
+    assert_eq!(run_on, asked);
+    assert!(
+        fewer < more,
+        "{fewer} queries with the runs, {more} without"
+    );
+}
+
+#[test]
 fn the_stack_pointer_keeps_its_entry_alignment_in_every_block() {
     if !crate::smt::z3_available("product validation") {
         return;

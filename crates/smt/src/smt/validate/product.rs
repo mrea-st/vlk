@@ -625,6 +625,9 @@ struct Product {
     /// entering it, and, until the quick inference without them fails, those it need not keep.
     dropped: Vec<BTreeSet<usize>>,
     broken: Vec<BTreeSet<usize>>,
+    /// Whether concrete runs follow both sides, and the candidates they follow.
+    runnable: bool,
+    followed: Vec<bool>,
 }
 
 /// The fewest candidates on an edge that are sampled before they are asked
@@ -701,6 +704,7 @@ impl Product {
             .map(|run| run.edges.iter().map(|edge| edge.target).collect())
             .collect();
         let broken = samples::broken(application, &candidates);
+        let followed = samples::followed(&candidates);
         let mut dropped = broken.clone();
         for (dropped, unread) in
             dropped
@@ -724,6 +728,8 @@ impl Product {
             left,
             dropped,
             broken,
+            runnable: samples::runnable(application),
+            followed,
         })
     }
 
@@ -800,6 +806,8 @@ impl Product {
         // Edges a sample left every candidate standing on, which are not
         // sampled again.
         let mut barren: FxHashSet<(Option<usize>, usize)> = FxHashSet::default();
+        // The models run on, each run choosing its own values where the model has none.
+        let mut models = 1u64 << 32;
         loop {
             solver.stats.rounds += 1;
             let mut weakened = false;
@@ -882,6 +890,19 @@ impl Product {
                                 invariants[target].remove(candidate);
                             }
                         }
+                        if self.runnable
+                            && let Some(source) = source
+                            && let Some(values) = solver.sampled_model(&query, &declared(&query))
+                        {
+                            self.run_on(
+                                application,
+                                &sharing,
+                                &values,
+                                &mut models,
+                                source,
+                                &mut invariants,
+                            );
+                        }
                         weakened = true;
                     }
                 }
@@ -917,7 +938,7 @@ impl Product {
                     match ask(solver, &query, &names, all, group.len() > 1) {
                         Reply::Unsat => {}
                         Reply::Sat(values) => {
-                            let rest: BTreeSet<usize> = group
+                            let mut rest: BTreeSet<usize> = group
                                 .iter()
                                 .zip(values)
                                 .filter_map(|(&candidate, value)| value.then_some(candidate))
@@ -925,6 +946,22 @@ impl Product {
                             invariants[target].retain(|candidate| {
                                 !group.contains(candidate) || rest.contains(candidate)
                             });
+                            // The model's state, run on from the edge's source, breaks the
+                            // candidates it breaks farther on without asking the solver again.
+                            if self.runnable
+                                && let Some(source) = source
+                                && let Some(values) = solver.held_model(&query, &declared(&query))
+                            {
+                                self.run_on(
+                                    application,
+                                    &sharing,
+                                    &values,
+                                    &mut models,
+                                    source,
+                                    &mut invariants,
+                                );
+                                rest.retain(|candidate| invariants[target].contains(candidate));
+                            }
                             weakened = true;
                             // The rest are asked again on this edge rather than after a pass over every
                             // other edge: a model that breaks a few at a time takes as many passes otherwise.
@@ -1021,6 +1058,44 @@ impl Product {
             undecided: left,
         }
     }
+}
+
+impl Product {
+    /// Runs on the state of a model of a query on an edge from `source`, z3's `values` of
+    /// the query's constants, dropping the candidates it breaks.
+    fn run_on(
+        &self,
+        application: &Application,
+        sharing: &[Option<(Shared, Run)>],
+        values: &str,
+        models: &mut u64,
+        source: usize,
+        invariants: &mut [BTreeSet<usize>],
+    ) {
+        let Some((shared, _)) = sharing[source].as_ref() else {
+            return;
+        };
+        let Some(states) = samples::modelled(application, shared, values, *models) else {
+            return;
+        };
+        *models += 1;
+        samples::propagate(
+            application,
+            &self.candidates,
+            &self.followed,
+            states,
+            source,
+            invariants,
+        );
+    }
+}
+
+/// The constants `query` declares.
+fn declared(query: &str) -> Vec<&str> {
+    query
+        .lines()
+        .filter_map(|line| Some(line.strip_prefix("(declare-const ")?.split_once(' ')?.0))
+        .collect()
 }
 
 fn has_load(expr: &Expr) -> bool {

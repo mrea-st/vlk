@@ -243,7 +243,13 @@ impl Solver {
                 }
                 _ => None,
             };
-            self.satisfied = None;
+            // z3 holds a model of the query with its constants pinned, which is one of the
+            // query, only after a reply kept as the query's.
+            if !matches!(reply, Some((Reply::Sat(_), true))) {
+                self.satisfied = None;
+            } else if self.satisfied.is_some() {
+                self.satisfied = Some(query.to_owned());
+            }
             self.stats.queries[0] += 1;
             self.stats.seconds[0] += started.elapsed().as_secs_f64();
             if let Some((reply, kept)) = reply {
@@ -579,6 +585,7 @@ impl Solver {
                 .collect();
             declared += hints.len().max(1);
             self.held = None;
+            self.satisfied = None;
             let answer = self
                 .checked(&format!(
                     "{}{guesses}(check-sat-assuming ({}))",
@@ -589,6 +596,7 @@ impl Solver {
             self.held = Some((key, declared));
             match answer.as_str() {
                 "sat" => {
+                    self.satisfied = Some(query.to_owned());
                     let values = booleans(
                         &self
                             .reply(&format!("(get-value ({}))", names.join(" ")))
@@ -617,6 +625,22 @@ impl Solver {
             }
         }
         None
+    }
+
+    /// The values of `symbols` in the model of `query` the last sample found, if the
+    /// sampling process holds it.
+    pub(super) fn sampled_model(&mut self, query: &str, symbols: &[&str]) -> Option<String> {
+        self.sampler.as_mut()?.held_model(query, symbols)
+    }
+
+    /// The values of `symbols` in the model z3 holds of `query`, if it holds one: asking for
+    /// no other query.
+    pub(super) fn held_model(&mut self, query: &str, symbols: &[&str]) -> Option<String> {
+        if symbols.is_empty() || self.satisfied.as_deref() != Some(query) {
+            return None;
+        }
+        self.reply(&format!("(get-value ({}))", symbols.join(" ")))
+            .ok()
     }
 
     /// The values of `symbols` in a model of `query`, which the solver

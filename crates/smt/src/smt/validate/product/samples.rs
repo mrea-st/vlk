@@ -17,15 +17,7 @@ const STEPS: usize = 40_000;
 pub(super) fn broken(application: &Application, candidates: &[Candidate]) -> Vec<BTreeSet<usize>> {
     let mut broken = vec![Vec::new(); application.before.len()];
     if runnable(application) {
-        // A run does not follow the masks of undefined bits.
-        let followed: Vec<bool> = candidates
-            .iter()
-            .map(|(old, new)| {
-                !applies_undefined(old)
-                    && !applies_undefined(new)
-                    && !super::poison::reads_mask(old)
-            })
-            .collect();
+        let followed = followed(candidates);
         for seed in 0..RUNS {
             sample(application, candidates, &followed, seed, &mut broken);
         }
@@ -41,9 +33,19 @@ pub(super) fn broken(application: &Application, candidates: &[Candidate]) -> Vec
         .collect()
 }
 
+/// The candidates a run follows: not those of the masks of undefined bits.
+pub(super) fn followed(candidates: &[Candidate]) -> Vec<bool> {
+    candidates
+        .iter()
+        .map(|(old, new)| {
+            !applies_undefined(old) && !applies_undefined(new) && !super::poison::reads_mask(old)
+        })
+        .collect()
+}
+
 /// Whether the rewritten side has no undefined value and every call of it
 /// changes and sets the registers the original's in its place does.
-fn runnable(application: &Application) -> bool {
+pub(super) fn runnable(application: &Application) -> bool {
     let calls = |block: &Block| -> Vec<_> {
         block
             .stmts
@@ -101,13 +103,14 @@ fn chosen(parts: &[u64]) -> u64 {
 }
 
 #[derive(Clone)]
-struct State {
+pub(super) struct State {
     /// The run, whose two lowest bits say whether registers and memory hold
     /// small values where nothing was written.
     seed: u64,
     registers: FxHashMap<u16, u64>,
-    /// The bytes written; any other holds what `chosen` gives its address.
+    /// The bytes written; any other holds `fill`, or else what `chosen` gives its address.
     memory: FxHashMap<u64, u8>,
+    fill: Option<u8>,
     /// The constant data, which no store changes.
     constants: std::rc::Rc<BTreeMap<u64, u8>>,
     big_endian: bool,
@@ -133,6 +136,7 @@ impl State {
                 .get(&at)
                 .or_else(|| self.memory.get(&at))
                 .copied()
+                .or(self.fill)
                 .unwrap_or_else(|| {
                     let value = chosen(&[self.seed, 2, at]) as u8;
                     // A small value in each aligned eight bytes.
@@ -245,6 +249,9 @@ fn sample(
     let mut steps = 0;
     let mut visits: BTreeMap<usize, u64> = BTreeMap::new();
     loop {
+        if !meets_facts(application, block, &old, &new) {
+            return;
+        }
         let mut none = || chosen(&[seed, 3]);
         for (number, (old_expr, new_expr)) in candidates.iter().enumerate() {
             if !followed[number] || broken[block].get(number) == Some(&true) {
@@ -298,6 +305,224 @@ fn sample(
     }
 }
 
+/// Each side's state in z3's `values` of a block's entry symbols, `shared` naming those of
+/// the registers both sides hold alike; none where memory has a form not read here.
+pub(super) fn modelled(
+    application: &Application,
+    shared: &super::Shared,
+    values: &str,
+    seed: u64,
+) -> Option<[State; 2]> {
+    use crate::smt::validate::integer::{Sexp, parse};
+    let parsed = parse(values)?;
+    let [Sexp::List(pairs)] = parsed.as_slice() else {
+        return None;
+    };
+    let mut named: FxHashMap<&str, &Sexp> = FxHashMap::default();
+    for pair in pairs {
+        if let Sexp::List(pair) = pair
+            && let [Sexp::Atom(name), value] = pair.as_slice()
+        {
+            named.insert(name, value);
+        }
+    }
+    let mut memory = FxHashMap::default();
+    let mut fill = None;
+    if let Some(&array) = named.get("m") {
+        let mut array = array;
+        loop {
+            match array {
+                Sexp::List(items) => match items.as_slice() {
+                    [Sexp::Atom(store), inner, at, value] if store == "store" => {
+                        let (at, value) = (number(at)?, number(value)?);
+                        memory.entry(at).or_insert(value as u8);
+                        array = inner;
+                    }
+                    [Sexp::List(head), value]
+                        if head.first() == Some(&Sexp::Atom("as".to_owned())) =>
+                    {
+                        fill = Some(number(value)? as u8);
+                        break;
+                    }
+                    _ => return None,
+                },
+                Sexp::Atom(_) => return None,
+            }
+        }
+    }
+    let state = |prefix: &str, shared: &BTreeMap<u16, String>| -> Option<State> {
+        let mut registers = FxHashMap::default();
+        for (&name, value) in &named {
+            if let Some(register) = name.strip_prefix(prefix).and_then(|rest| rest.parse().ok()) {
+                registers.insert(register, number(value)?);
+            }
+        }
+        for (&register, name) in shared {
+            if let Some(value) = named.get(name.as_str()) {
+                registers.insert(register, number(value)?);
+            }
+        }
+        Some(State {
+            seed,
+            registers,
+            memory: memory.clone(),
+            fill,
+            constants: std::rc::Rc::new(application.constant_reads.clone()),
+            big_endian: application.big_endian,
+        })
+    };
+    Some([state("b", &shared[0])?, state("a", &shared[1])?])
+}
+
+/// The value z3 prints as `value`, a bit-vector of at most 64 bits.
+fn number(value: &crate::smt::validate::integer::Sexp) -> Option<u64> {
+    use crate::smt::validate::integer::Sexp;
+    match value {
+        Sexp::Atom(text) => {
+            if let Some(hex) = text.strip_prefix("#x") {
+                u64::from_str_radix(hex, 16).ok()
+            } else if let Some(binary) = text.strip_prefix("#b") {
+                u64::from_str_radix(binary, 2).ok()
+            } else {
+                None
+            }
+        }
+        Sexp::List(items) => match items.as_slice() {
+            [Sexp::Atom(under), Sexp::Atom(value), _] if under == "_" => {
+                value.strip_prefix("bv")?.parse().ok()
+            }
+            _ => None,
+        },
+    }
+}
+
+/// Runs both sides on from `states` entering `block`, the states of a model of the query of
+/// an edge from it, and takes out of each block's `invariants` the candidates they break
+/// there. Each such state is one the solver could have given for the edge it takes, as it
+/// keeps the invariants left where it starts and the facts of the blocks it enters. The run
+/// stops at a block where it breaks none, past the first, where it may break a candidate it
+/// does not follow, or whose facts it does not meet; where the function returns; and after
+/// so many steps.
+pub(super) fn propagate(
+    application: &Application,
+    candidates: &[Candidate],
+    followed: &[bool],
+    states: [State; 2],
+    mut block: usize,
+    invariants: &mut [BTreeSet<usize>],
+) -> bool {
+    let index = vlk_ir::ir::cfg::index(&application.before);
+    let [mut old, mut new] = states;
+    let seed = old.seed;
+    let mut steps = 0;
+    let mut visits: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut weakened = false;
+    for step in 0.. {
+        let visit = visits.entry(block).or_default();
+        *visit += 1;
+        let key = [seed, block as u64, *visit];
+        let (before, after) = (&application.before[block], &application.after[block]);
+        steps += before.stmts.len() + after.stmts.len();
+        if steps > STEPS {
+            break;
+        }
+        let mut memories = Vec::new();
+        let extended = &application.result_extensions;
+        let old_exit = run(
+            &mut old,
+            before,
+            &index,
+            key,
+            extended,
+            Calls::Record(&mut memories),
+        );
+        let new_exit = run(
+            &mut new,
+            after,
+            &index,
+            key,
+            extended,
+            Calls::Find(&memories),
+        );
+        let next = match (old_exit, new_exit) {
+            (Some(a), Some(b)) if a == b => a.unwrap_or(block + 1),
+            _ => break,
+        };
+        if next >= application.before.len() {
+            break;
+        }
+        block = next;
+        if !meets_facts(application, block, &old, &new) {
+            break;
+        }
+        let mut none = || chosen(&[seed, 3]);
+        // The candidates the state breaks, and whether it keeps the rest: a state that may
+        // break one not followed is run no farther.
+        let mut kept = true;
+        let broken: Vec<usize> = invariants[block]
+            .iter()
+            .copied()
+            .filter(|&number| {
+                let (old_expr, new_expr) = &candidates[number];
+                if !followed[number] {
+                    kept = false;
+                    return false;
+                }
+                match (
+                    old.evaluate(old_expr, &mut none),
+                    new.evaluate(new_expr, &mut none),
+                ) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => {
+                        kept = false;
+                        false
+                    }
+                }
+            })
+            .collect();
+        let last = !kept || (broken.is_empty() && step > 0);
+        for number in broken {
+            invariants[block].remove(&number);
+            weakened = true;
+        }
+        if last {
+            break;
+        }
+    }
+    weakened
+}
+
+/// Whether both sides' states entering `block` meet the facts its queries take of every
+/// state there, as `run::run` states them: each side's stack pointer that far from one
+/// value on entry, in the narrow stack's range and aligned as on entry. A state that does
+/// not is none a query could give, and breaks no candidate.
+fn meets_facts(application: &Application, block: usize, old: &State, new: &State) -> bool {
+    let (sp, entries) = &application.stack_entries;
+    let entered: Vec<Option<u64>> = [old, new]
+        .into_iter()
+        .zip(entries)
+        .map(|(state, entries)| {
+            let offset = (*entries.get(block)?)?;
+            Some(state.register(*sp).wrapping_sub(offset as u64))
+        })
+        .collect();
+    if let [Some(old), Some(new)] = entered[..]
+        && old != new
+    {
+        return false;
+    }
+    entered.into_iter().flatten().all(|entered| {
+        application
+            .narrow_stack
+            .is_none_or(|_| (NARROW_STACK.0..=NARROW_STACK.1).contains(&entered))
+            && application
+                .entry_alignment
+                .is_none_or(|(register, alignment)| {
+                    register != *sp || entered & (alignment.modulus - 1) == alignment.residue
+                })
+    })
+}
+
 /// The state both sides start the function in, with the facts that
 /// `run::start` and `run::starting` state of it.
 fn starting(application: &Application, seed: u64) -> Option<State> {
@@ -305,6 +530,7 @@ fn starting(application: &Application, seed: u64) -> Option<State> {
         seed,
         registers: FxHashMap::default(),
         memory: FxHashMap::default(),
+        fill: None,
         constants: std::rc::Rc::new(application.constant_reads.clone()),
         big_endian: application.big_endian,
     };
