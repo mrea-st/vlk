@@ -86,8 +86,7 @@ int state_step(struct state *s, int flush) {
     int32_t v1 = state_fill(s, (uint32_t)flush);
     if (v1 == 0 && *(uint32_t *)(uintptr_t)(local_0 + 16) != 0) {
         struct S2 *v2 = (struct S2 *)(uintptr_t)local_0;
-        int32_t v4 = *(uint8_t *)(uintptr_t)(v2->f_4 + v2->f_14);
-        state_tally((void *)v2, v4);
+        state_tally((void *)v2, *(uint8_t *)(uintptr_t)(v2->f_4 + v2->f_14));
         v5 = local_0;
         *(uint32_t *)((v5 + 20) & 0xffffffff) = *(uint32_t *)((v5 + 20) & 0xffffffff) + 1;
         v6 = local_0;

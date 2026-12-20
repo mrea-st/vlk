@@ -484,10 +484,13 @@ fn readable(stmt: &Stmt, sp: u16) -> bool {
 }
 
 /// The nodes of an expression as the output spells it: a stack slot reads
-/// as one name.
+/// as one name, and an address wrapped to 32 bits as the field it names.
 fn size(expr: &Expr, sp: u16) -> usize {
     if slot(expr, sp) {
         return 1;
+    }
+    if let Some(addr) = wrapped_address(expr) {
+        return 1 + size(addr, sp);
     }
     1 + children(expr)
         .into_iter()
@@ -499,6 +502,7 @@ fn depth(expr: &Expr, sp: u16) -> usize {
     match expr {
         Expr::Reg { .. } | Expr::Const(_) => 0,
         _ if slot(expr, sp) => 0,
+        _ if let Some(addr) = wrapped_address(expr) => 1 + depth(addr, sp),
         _ => {
             1 + children(expr)
                 .into_iter()
@@ -512,6 +516,21 @@ fn depth(expr: &Expr, sp: u16) -> usize {
 pub(crate) fn floats(expr: &Expr) -> bool {
     matches!(expr, Expr::Apply { op, .. } if op.result_precision().is_some() || op.argument_precision().is_some())
         || children(expr).into_iter().any(floats)
+}
+
+/// The address a load reads, wrapped to 32 bits.
+fn wrapped_address(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Load { addr, .. } => match addr.as_ref() {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => Some(lhs),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn slot(expr: &Expr, sp: u16) -> bool {

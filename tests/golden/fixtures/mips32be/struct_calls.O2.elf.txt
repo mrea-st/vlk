@@ -79,8 +79,7 @@ int state_fill(struct state *s, int flush) {
     while (v3 != 0) {
         v4 = v2->f_0;
         v2->f_0 = v4 + 1;
-        uint8_t v5 = *(uint8_t *)v4;
-        *(uint8_t *)(uintptr_t)(*(uint32_t *)((uint8_t *)s + 0x4) + s->position + v1) = v5;
+        *(uint8_t *)(uintptr_t)(*(uint32_t *)((uint8_t *)s + 0x4) + s->position + v1) = *(uint8_t *)v4;
         v2 = (struct state_fill_s1 *)(uintptr_t)*(uint32_t *)s;
         v3 = v2->f_4 - 1;
         v2->f_4 = v3;
@@ -102,8 +101,7 @@ int state_step(struct state *s, int flush) {
     if (v2 != 0 || v1->f_10 == 0) {
         return -1;
     }
-    int32_t v5 = *(uint8_t *)(uintptr_t)(v1->f_4 + v1->f_14);
-    state_tally((void *)v1, v5);
+    state_tally((void *)v1, *(uint8_t *)(uintptr_t)(v1->f_4 + v1->f_14));
     int32_t v7 = v1->f_10 - 1;
     int32_t v9 = v1->f_14 + 1;
     v1->f_14 = v9;
