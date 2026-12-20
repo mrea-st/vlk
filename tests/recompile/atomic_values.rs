@@ -152,7 +152,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
         };
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
         let read = code
-            .find("= *(uint64_t *)(0x300000000000)")
+            .find("= *(uint64_t *)0x300000000000")
             .unwrap_or_else(|| panic!("global read: {code}"));
         let barrier = code.find("__atomic_fetch_add").expect("atomic");
         assert!(read < barrier, "{code}");

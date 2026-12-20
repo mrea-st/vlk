@@ -79,7 +79,7 @@ int32_t item_last_key(struct item *items, int n) {
                     v4 = *(uint32_t *)((v6 - 16) & 0xffffffff);
                 }
                 int32_t v9 = v6 + 48;
-                if (*(int32_t *)(v6) >= 1) {
+                if (*(int32_t *)v6 >= 1) {
                     v4 = *(uint32_t *)((v6 - 4) & 0xffffffff);
                 }
                 v6 = (uint32_t)v9;

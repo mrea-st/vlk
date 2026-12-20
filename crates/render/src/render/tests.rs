@@ -574,7 +574,7 @@ fn comparisons_read_operands_with_the_sign_and_width_of_the_test() {
                 0xff,
             ),
             Expr::Const(0),
-            "(int8_t)(*(uint8_t *)(a0) + *(uint8_t *)(a0 + 0x1)) >= 0",
+            "(int8_t)(*(uint8_t *)a0 + *(uint8_t *)(a0 + 0x1)) >= 0",
         ),
         (
             "a sign-extended byte compared unsigned",
@@ -1885,7 +1885,7 @@ fn segment_reads_have_ordered_providers_and_entry_snapshots() {
                 rendered.code
             );
             assert!(
-                rendered.code.contains(&format!("*(uint64_t *)({base})")),
+                rendered.code.contains(&format!("*(uint64_t *){base}")),
                 "{}",
                 rendered.code
             );

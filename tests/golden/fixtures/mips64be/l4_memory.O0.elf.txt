@@ -47,7 +47,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x20360 */
 /* ref: 0x303a0 -> 0x10208 "test ladder" */
 int banner_first(void) {
-    return *(int8_t *)(banner);
+    return *(int8_t *)banner;
 }
 -- references
 0x303a0 -> 0x10208 "test ladder"

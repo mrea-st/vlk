@@ -30,8 +30,8 @@ int32_t record_total(uint32_t a0, int32_t a1) {
     int32_t v2 = 0;
     int32_t v10 = 0;
     do {
-        uint32_t v8 = *(int16_t *)((uintptr_t)(a0 + (uint32_t)v10 * 12 + 8));
-        uint32_t v9 = *(uint32_t *)((uintptr_t)(a0 + (uint32_t)v10 * 12 + 4)) * v8;
+        uint32_t v8 = *(int16_t *)(uintptr_t)(a0 + (uint32_t)v10 * 12 + 8);
+        uint32_t v9 = *(uint32_t *)(uintptr_t)(a0 + (uint32_t)v10 * 12 + 4) * v8;
         v10 = (uint32_t)v10 + 1;
         v2 += v9;
     } while (v10 != ((uint32_t)a1 - 1 & 0x3fffffff) + 1);
@@ -85,6 +85,6 @@ uint32_t flags_level(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x11210 */
 int32_t flags_set_mode(int32_t a0, uint32_t a1) {
-    *(uint8_t *)((uintptr_t)(uint32_t)a0) = a1 << 1 & 0xe | *(uint8_t *)((uintptr_t)(uint32_t)a0) & 0xf1;
+    *(uint8_t *)(uintptr_t)(uint32_t)a0 = a1 << 1 & 0xe | *(uint8_t *)(uintptr_t)(uint32_t)a0 & 0xf1;
     return a0;
 }

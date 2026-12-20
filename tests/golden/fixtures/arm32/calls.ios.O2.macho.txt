@@ -111,7 +111,7 @@ int32_t factorial(int32_t a0) {
             struct vlk_vector vector = { .low.u64 = 0x100000001, .high.u64 = 0x100000001 };
             struct vlk_vector vector_2 = { .low.u64 = (uint64_t)(uint32_t)a0 * 0x100000001, .high.u64 = (uint64_t)(uint32_t)a0 * 0x100000001 };
             a0 -= v3;
-            struct vlk_vector vector_3 = { .low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)(0x12a0)), .high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(0x12a8)) };
+            struct vlk_vector vector_3 = { .low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)0x12a0), .high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)0x12a8) };
             uint32_t v1 = v3;
             while (true) {
                 vector.low.u64 = vlk_mul_lanes32(vector_3.low.u64, vector.low.u64);
@@ -197,7 +197,7 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
             if (v4 >= v2) {
                 struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
                 v8 = a0 & 0x7ffffffc;
-                struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(0x13d0), .high.u64 = *(uint64_t *)(0x13d8) };
+                struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)0x13d0, .high.u64 = *(uint64_t *)0x13d8 };
                 v11 = v1 + (v8 << 2);
                 uint32_t v22 = v8;
                 while (true) {

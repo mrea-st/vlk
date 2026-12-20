@@ -466,10 +466,7 @@ fn render_atomic(
             format!("({ty} *)&{}", member.text)
         }
     } else {
-        format!(
-            "({ty} *)({})",
-            super::expr::pointer_operand(&inputs[0], ctx).text
-        )
+        super::expr::pointer_cast(ty, &inputs[0], ctx)
     };
     let operand = |index| {
         let value = super::expr::print(&inputs[index], ctx, 64);
@@ -544,10 +541,9 @@ fn render_atomic(
             let name = if op == AtomicOp::Min { "min" } else { "max" };
             // The value read is the bits memory held, without their sign.
             format!(
-                "{} = ({ty})__atomic_fetch_{name}(({} *)({}), {}, {order});",
+                "{} = ({ty})__atomic_fetch_{name}({}, {}, {order});",
                 output(0),
-                &ty[1..],
-                super::expr::pointer_operand(&inputs[0], ctx).text,
+                super::expr::pointer_cast(&ty[1..], &inputs[0], ctx),
                 operand(1)
             )
         }
@@ -558,9 +554,9 @@ fn render_atomic(
                 "max"
             };
             format!(
-                "{} = __atomic_fetch_{name}(({ty} *)({}), {}, {order});",
+                "{} = __atomic_fetch_{name}({}, {}, {order});",
                 output(0),
-                super::expr::pointer_operand(&inputs[0], ctx).text,
+                super::expr::pointer_cast(ty, &inputs[0], ctx),
                 operand(1)
             )
         }

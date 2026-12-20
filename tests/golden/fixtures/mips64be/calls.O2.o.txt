@@ -40,7 +40,7 @@ int32_t square(int32_t a0) {
 /* ref: 0x102f0 .got */
 /* ref: 0x102f8 .got */
 int64_t pick_op(int32_t a0) {
-    return *(uint64_t *)((uintptr_t)(a0 == 0 ? 0x102f8 : 0x102f0));
+    return *(uint64_t *)(uintptr_t)(a0 == 0 ? 0x102f8 : 0x102f0);
 }
 -- references
 0x102f0 .got

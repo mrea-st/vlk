@@ -92,7 +92,7 @@ int32_t _start(int64_t a0, int64_t a1, void (*a2)(void)) {
     int64_t local_0; /* [sp-8] */
     int64_t *local_1; /* [sp-10] */
 
-    int64_t v2 = *(uint64_t *)(rsp);
+    int64_t v2 = *(uint64_t *)rsp;
     local_0 = v1;
     local_1 = &local_0;
     /* unresolved call signature */ ((int (*)())__libc_start_main)((int (*)(int, char **, char **))main, v2, (char **)(rsp + 8), 0x0, 0x0, a2);

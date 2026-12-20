@@ -11,7 +11,7 @@ extern uint32_t kName; /* address: 0x12144 */
 /* vlk pseudo-C: pick @ 0x11134 */
 /* ref: 0x12144 .data */
 int pick(void) {
-    return *(uint8_t *)((uintptr_t)(kName + 2));
+    return *(uint8_t *)(uintptr_t)(kName + 2);
 }
 -- references
 0x12144 .data

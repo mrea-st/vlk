@@ -66,7 +66,7 @@ int32_t abi_pair_adjust(struct S1 *a0, struct S1 *a1, uint32_t a2, uint32_t a3) 
 int32_t abi_mixed_adjust(struct S2 *a0, struct S2 *a1, int32_t a2, int32_t a3, double a4) {
     int32_t v2 = a1->f_8;
     int32_t v3 = a1->f_c;
-    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = a4 + *(double *)(a1) }).bits;
+    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = a4 + *(double *)a1 }).bits;
     a0->f_8 = a2 ^ v2;
     a0->f_c = v3 ^ a3;
     return (uintptr_t)a0;

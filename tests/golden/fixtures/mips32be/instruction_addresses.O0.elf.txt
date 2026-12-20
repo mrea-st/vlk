@@ -47,10 +47,10 @@ unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     local_0 = (uintptr_t)pointer;
     if ((value & 0x1) != 0) {
         *pointer = value + 3;
-        return *(uint32_t *)((uintptr_t)local_0) + 7;
+        return *(uint32_t *)(uintptr_t)local_0 + 7;
     }
     *pointer = value ^ 0x55;
-    return *(uint32_t *)((uintptr_t)local_0) + 7;
+    return *(uint32_t *)(uintptr_t)local_0 + 7;
 }
 
 == 0x202b4 address_call

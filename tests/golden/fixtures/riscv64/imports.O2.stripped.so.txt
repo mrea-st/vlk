@@ -68,7 +68,7 @@ int32_t chain(int32_t a0) {
 /* vlk pseudo-C: sub_153c @ 0x153c */
 /* struct: a0 +0x17c:uint64_t */
 int32_t sub_153c(int32_t a0) {
-    *(uint32_t *)(g_26b8) = a0;
+    *(uint32_t *)g_26b8 = a0;
     return (uint32_t)a0 + 1;
 }
 

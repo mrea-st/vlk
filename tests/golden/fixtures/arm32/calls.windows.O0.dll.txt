@@ -121,7 +121,7 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
     for (local_0.f_0 = 0; local_0.f_0 < local_0.f_c; local_0.f_0++) {
         v1 = local_0.f_8;
         local_0.f_8 = v1 + 4;
-        local_0.f_4 += *(uint32_t *)(v1);
+        local_0.f_4 += *(uint32_t *)v1;
     }
     return local_0.f_4;
 }

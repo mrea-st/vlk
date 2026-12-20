@@ -52,7 +52,7 @@ int array_sum(int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v6 = v1;
             while (true) {
-                struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v5), .high.u64 = *(uint64_t *)((v5 + 8) & 0xffffffff) };
+                struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)v5, .high.u64 = *(uint64_t *)((v5 + 8) & 0xffffffff) };
                 v5 = (v5 + 16) & 0xffffffff;
                 v6 -= 4;
                 vector.low.u64 = vlk_add_lanes32(vector_2.low.u64, vector.low.u64);
@@ -68,7 +68,7 @@ int array_sum(int *a, int n) {
         v10 = (uintptr_t)(a + v1) & 0xffffffff;
         uint32_t v11 = n - v1;
         while (true) {
-            uint32_t v14 = *(uint32_t *)(v10);
+            uint32_t v14 = *(uint32_t *)v10;
             v10 = (v10 + 4) & 0xffffffff;
             --v11;
             v2 = v14 + v2;
@@ -94,7 +94,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x201e0 */
 /* ref: 0x301f4 .data */
 int banner_first(void) {
-    return *(uint8_t *)((uintptr_t)banner);
+    return *(uint8_t *)(uintptr_t)banner;
 }
 -- references
 0x301f4 .data

@@ -96,14 +96,14 @@ int32_t big_sum(struct S1 *a0) {
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x100102ac */
 int32_t word_low_byte(int32_t a0) {
-    return *(uint8_t *)((uintptr_t)(uint32_t)a0);
+    return *(uint8_t *)(uintptr_t)(uint32_t)a0;
 }
 
 == 0x100102b4 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x100102b4 */
 uint32_t flags_level(int32_t a0) {
-    int32_t v1 = *(uint8_t *)((uintptr_t)(uint32_t)a0);
+    int32_t v1 = *(uint8_t *)(uintptr_t)(uint32_t)a0;
     if ((int8_t)v1 < 0) {
         return v1 & 0xf;
     }
@@ -114,6 +114,6 @@ uint32_t flags_level(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x100102d0 */
 int32_t flags_set_mode(int32_t a0, uint32_t a1) {
-    *(uint8_t *)((uintptr_t)(uint32_t)a0) = a1 << 4 & 0x70 | *(uint8_t *)((uintptr_t)(uint32_t)a0) & 0xffffff8f;
+    *(uint8_t *)(uintptr_t)(uint32_t)a0 = a1 << 4 & 0x70 | *(uint8_t *)(uintptr_t)(uint32_t)a0 & 0xffffff8f;
     return a0;
 }

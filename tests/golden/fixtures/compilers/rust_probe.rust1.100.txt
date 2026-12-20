@@ -608,7 +608,7 @@ int64_t rust_probe__main(void) {
 /* ref: 0x52ed8 .got */
 int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     uint64_t v2 = (uintptr_t)a1;
-    *(uint64_t *)(g_52ed8) = (uintptr_t)memchr_raw__find_sse2;
+    *(uint64_t *)g_52ed8 = (uintptr_t)memchr_raw__find_sse2;
     if (v2 >= (uintptr_t)a2) {
         return 0;
     }
@@ -616,7 +616,7 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
     if (v3 > 15) {
         uint64_t v7 = vlk_interleave_low8((uint32_t)a0, (uint32_t)a0);
         v7 = v7 & 0xffff | (v7 & 0xffff) << 16 | (v7 & 0xffff) << 32 | v7 << 48;
-        if ((uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2), v7)) | vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v7)) << 8) == 0) {
+        if ((uint32_t)(vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)v2, v7)) | vlk_sign_bits8(vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v7)) << 8) == 0) {
             uint64_t *v12 = (uint64_t *)((v2 & 0xfffffffffffffff0) + 16);
             uint64_t v14 = (uintptr_t)(a2 - 0x40);
             if ((((uintptr_t)v12 <= v14) & (v3 >= 64)) == 1) {
@@ -624,7 +624,7 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
                 for (;;) {
                     uint64_t v18 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x10), v7);
                     uint64_t v19 = vlk_equal_lanes8(*(uint64_t *)(v2 - 0x8), v7);
-                    uint64_t v20 = vlk_equal_lanes8(*(uint64_t *)(v2), v7);
+                    uint64_t v20 = vlk_equal_lanes8(*(uint64_t *)v2, v7);
                     uint64_t v21 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x8), v7);
                     uint64_t v22 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x10), v7);
                     uint64_t v23 = vlk_equal_lanes8(*(uint64_t *)(v2 + 0x18), v7);
@@ -666,7 +666,7 @@ int32_t memchr_raw__detect(int32_t a0, uint8_t *a1, uint8_t *a2) {
         return 1;
     }
     do {
-        if (*(uint8_t *)(v2) == (a0 & 0xff)) {
+        if (*(uint8_t *)v2 == (a0 & 0xff)) {
             return 1;
         }
         ++v2;

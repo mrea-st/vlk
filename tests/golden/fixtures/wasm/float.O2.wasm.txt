@@ -44,7 +44,7 @@ double average(uint64_t *a0, int32_t a1) {
             v7 = (uint32_t)v1;
             do {
                 double v8 = *(double *)((v7 + 24) & 0xffffffff);
-                v4 = v4 + *(double *)(v7) + *(double *)((v7 + 8) & 0xffffffff) + *(double *)((v7 + 16) & 0xffffffff) + v8;
+                v4 = v4 + *(double *)v7 + *(double *)((v7 + 8) & 0xffffffff) + *(double *)((v7 + 16) & 0xffffffff) + v8;
                 v7 = (v7 + 32) & 0xffffffff;
                 v5 += 4;
             } while (v6 != v5);
@@ -57,7 +57,7 @@ double average(uint64_t *a0, int32_t a1) {
         }
         v11 = v1 + (v5 << 3);
         do {
-            double v14 = *(double *)(v11);
+            double v14 = *(double *)v11;
             v4 = v4 + v14;
             v11 = (v11 + 8) & 0xffffffff;
             --v3;

@@ -91,5 +91,5 @@ unsigned int flags_level(int32_t a0) {
 /* vlk pseudo-C: flags_set_mode @ 0x11404 */
 /* struct: mode +0x0:uint8_t */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    *(uint8_t *)(f) = *(uint8_t *)(f) & 0xf1 | (mode & 0x7) << 1;
+    *(uint8_t *)f = *(uint8_t *)f & 0xf1 | (mode & 0x7) << 1;
 }

@@ -2000,7 +2000,7 @@ fn caller_stack_arguments_are_not_local_object_end_addresses() {
     // `_start` reads argc at the entry stack pointer and passes argv just
     // above it without storing there, so both stay relative to the entry
     // stack pointer rather than to the end of a local object.
-    assert!(code.contains("*(uint64_t *)(rsp);"), "{code}");
+    assert!(code.contains("*(uint64_t *)rsp;"), "{code}");
     assert!(code.contains("(char **)(rsp + 8)"), "{code}");
     let scratch = scratch_dir("caller-stack-address");
     assert_eq!(

@@ -62,7 +62,7 @@ int32_t record_total(struct record *items, int32_t n) {
         do {
             uint32_t v7 = *(int16_t *)(v6 - 0x18) * *(uint32_t *)(v6 - 0x1c);
             uint32_t v8 = *(int16_t *)(v6 - 0xc) * *(uint32_t *)(v6 - 0x10) + v7 + (v4 + *(int16_t *)(v6 - 0x24) * *(uint32_t *)(v6 - 0x28));
-            v4 = *(int16_t *)(v6) * *(uint32_t *)(v6 - 0x4) + v8;
+            v4 = *(int16_t *)v6 * *(uint32_t *)(v6 - 0x4) + v8;
             v3 = (uint64_t)v3 + 4;
             v6 += 0x30;
         } while (v1 != v3);
@@ -147,5 +147,5 @@ uint32_t flags_level(int32_t a0) {
 /* vlk pseudo-C: flags_set_mode @ 0x150 */
 /* struct: f +0x0:uint32_t */
 void flags_set_mode(void *f, uint32_t mode) {
-    *(uint32_t *)(f) = (*(uint32_t *)(f) & 0xfffffff1) + (mode & 0x7) * 2;
+    *(uint32_t *)f = (*(uint32_t *)f & 0xfffffff1) + (mode & 0x7) * 2;
 }

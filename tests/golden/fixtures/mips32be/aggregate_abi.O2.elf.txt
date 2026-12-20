@@ -67,7 +67,7 @@ int32_t abi_mixed_adjust(struct S2 *a0, int32_t a1, uint32_t a2, int32_t a3, uin
 int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t sp = vlk_entry_stack_pointer();
 
-    *(uint64_t *)((uintptr_t)(uint32_t)a0) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x10) + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value }).bits;
+    *(uint64_t *)(uintptr_t)(uint32_t)a0 = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x10) + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value }).bits;
     return a0;
 }
 

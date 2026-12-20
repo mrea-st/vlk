@@ -91,16 +91,16 @@ int32_t pointer_distance(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x10110 */
 int32_t read_volatile(int32_t a0) {
-    return *(uint32_t *)((uintptr_t)(uint32_t)a0) + *(uint32_t *)((uintptr_t)(uint32_t)a0);
+    return *(uint32_t *)(uintptr_t)(uint32_t)a0 + *(uint32_t *)(uintptr_t)(uint32_t)a0;
 }
 
 == 0x10120 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10120 */
 int32_t swap_ints(int32_t a0, int32_t a1) {
-    int32_t v1 = *(uint32_t *)((uintptr_t)(uint32_t)a0);
-    *(uint32_t *)((uintptr_t)(uint32_t)a0) = *(uint32_t *)((uintptr_t)(uint32_t)a1);
-    *(uint32_t *)((uintptr_t)(uint32_t)a1) = v1;
+    int32_t v1 = *(uint32_t *)(uintptr_t)(uint32_t)a0;
+    *(uint32_t *)(uintptr_t)(uint32_t)a0 = *(uint32_t *)(uintptr_t)(uint32_t)a1;
+    *(uint32_t *)(uintptr_t)(uint32_t)a1 = v1;
     return a0;
 }
 

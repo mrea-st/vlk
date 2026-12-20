@@ -29,7 +29,7 @@ int32_t array_sum(uint32_t a0, int32_t a1) {
     }
     uint32_t v3 = ((uint64_t)a1 << 2) + a0;
     do {
-        uint32_t v4 = *(uint32_t *)((uintptr_t)a0);
+        uint32_t v4 = *(uint32_t *)(uintptr_t)a0;
         a0 += 4;
         v1 += v4;
     } while (a0 != v3);
@@ -52,7 +52,7 @@ int32_t bump(void) {
 /* vlk pseudo-C: banner_first @ 0x111a4 */
 /* ref: 0x121b4 .data */
 int32_t banner_first(void) {
-    return *(uint8_t *)((uintptr_t)banner);
+    return *(uint8_t *)(uintptr_t)banner;
 }
 -- references
 0x121b4 .data

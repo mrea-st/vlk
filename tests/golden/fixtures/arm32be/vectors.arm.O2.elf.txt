@@ -567,16 +567,16 @@ void add_words(int *out, int *a, int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v24 = v1;
                 while (true) {
-                    uint64_t v15 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    uint64_t v15 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32;
                     t1 = (v11 + 8) & 0xffffffff;
-                    uint64_t v16 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v16 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v11 = (v11 + 16) & 0xffffffff;
                     v24 -= 4;
-                    uint64_t v19 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    uint64_t v19 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
                     v12 = (v12 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_add_lanes32(vlk_sub_lanes32(v15, vlk_shift_right_lanes_s32(v15, 2)), vlk_mul_lanes32(v19, 0x300000003)), .high.u64 = vlk_add_lanes32(vlk_sub_lanes32(v16, vlk_shift_right_lanes_s32(v16, 2)), vlk_mul_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, 0x300000003)) };
-                    *(uint64_t *)(v13) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    struct vlk_vector vector = { .low.u64 = vlk_add_lanes32(vlk_sub_lanes32(v15, vlk_shift_right_lanes_s32(v15, 2)), vlk_mul_lanes32(v19, 0x300000003)), .high.u64 = vlk_add_lanes32(vlk_sub_lanes32(v16, vlk_shift_right_lanes_s32(v16, 2)), vlk_mul_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, 0x300000003)) };
+                    *(uint64_t *)v13 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v24 == 0) break;
@@ -591,12 +591,12 @@ void add_words(int *out, int *a, int *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            uint32_t v27 = *(uint32_t *)((uintptr_t)(uint32_t)v6);
+            uint32_t v27 = *(uint32_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 4;
             --v8;
-            int32_t v10 = *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            int32_t v10 = *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = (uint32_t)v10 - (v10 >> 2) + v27 * 3;
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = (uint32_t)v10 - (v10 >> 2) + v27 * 3;
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -634,17 +634,17 @@ void scale_halves(short *out, short *a, short k, int n) {
                 v1 = n & 0x7ffffff8;
                 uint32_t v24 = v1;
                 while (true) {
-                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v8) << 48 | (*(uint64_t *)(v8) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v8) >> 32 & 0xffff) << 16 | *(uint64_t *)(v8) >> 48, .high.u64 = *(uint64_t *)((v8 + 8) & 0xffffffff) << 48 | (*(uint64_t *)((v8 + 8) & 0xffffffff) >> 16 & 0xffff) << 32 | (*(uint64_t *)((v8 + 8) & 0xffffffff) >> 32 & 0xffff) << 16 | *(uint64_t *)((v8 + 8) & 0xffffffff) >> 48 };
+                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)v8 << 48 | (*(uint64_t *)v8 >> 16 & 0xffff) << 32 | (*(uint64_t *)v8 >> 32 & 0xffff) << 16 | *(uint64_t *)v8 >> 48, .high.u64 = *(uint64_t *)((v8 + 8) & 0xffffffff) << 48 | (*(uint64_t *)((v8 + 8) & 0xffffffff) >> 16 & 0xffff) << 32 | (*(uint64_t *)((v8 + 8) & 0xffffffff) >> 32 & 0xffff) << 16 | *(uint64_t *)((v8 + 8) & 0xffffffff) >> 48 };
                     v24 -= 8;
                     vector_2.low.u64 = vector_2.low.u64 << 48 | (vector_2.low.u64 >> 16 & 0xffff) << 32 | (vector_2.low.u64 >> 32 & 0xffff) << 16 | vector_2.low.u64 >> 48;
                     vector_2.high.u64 = vector_2.high.u64 << 48 | (vector_2.high.u64 >> 16 & 0xffff) << 32 | (vector_2.high.u64 >> 32 & 0xffff) << 16 | vector_2.high.u64 >> 48;
-                    uint64_t v14 = *(uint64_t *)(v7) << 48 | (*(uint64_t *)(v7) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v7) >> 32 & 0xffff) << 16 | *(uint64_t *)(v7) >> 48;
+                    uint64_t v14 = *(uint64_t *)v7 << 48 | (*(uint64_t *)v7 >> 16 & 0xffff) << 32 | (*(uint64_t *)v7 >> 32 & 0xffff) << 16 | *(uint64_t *)v7 >> 48;
                     t1 = (v7 + 8) & 0xffffffff;
                     v7 = (v7 + 16) & 0xffffffff;
                     vector_2.low.u64 = vector_2.low.u64 << 48 | (vector_2.low.u64 >> 16 & 0xffff) << 32 | (vector_2.low.u64 >> 32 & 0xffff) << 16 | vector_2.low.u64 >> 48;
                     vector_2.high.u64 = vector_2.high.u64 << 48 | (vector_2.high.u64 >> 16 & 0xffff) << 32 | (vector_2.high.u64 >> 32 & 0xffff) << 16 | vector_2.high.u64 >> 48;
-                    struct vlk_vector vector_3 = { .low.u64 = vlk_add_lanes16(vector_2.low.u64, vlk_mul_lanes16(v14, vector.low.u64)), .high.u64 = vlk_add_lanes16(vector_2.high.u64, vlk_mul_lanes16(*(uint64_t *)(t1) << 48 | (*(uint64_t *)(t1) >> 16 & 0xffff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xffff) << 16 | *(uint64_t *)(t1) >> 48, vector.high.u64)) };
-                    *(uint64_t *)(v8) = vector_3.low.u64 << 48 | (vector_3.low.u64 >> 16 & 0xffff) << 32 | (vector_3.low.u64 >> 32 & 0xffff) << 16 | vector_3.low.u64 >> 48;
+                    struct vlk_vector vector_3 = { .low.u64 = vlk_add_lanes16(vector_2.low.u64, vlk_mul_lanes16(v14, vector.low.u64)), .high.u64 = vlk_add_lanes16(vector_2.high.u64, vlk_mul_lanes16(*(uint64_t *)t1 << 48 | (*(uint64_t *)t1 >> 16 & 0xffff) << 32 | (*(uint64_t *)t1 >> 32 & 0xffff) << 16 | *(uint64_t *)t1 >> 48, vector.high.u64)) };
+                    *(uint64_t *)v8 = vector_3.low.u64 << 48 | (vector_3.low.u64 >> 16 & 0xffff) << 32 | (vector_3.low.u64 >> 32 & 0xffff) << 16 | vector_3.low.u64 >> 48;
                     *(uint64_t *)((v8 + 8) & 0xffffffff) = vector_3.high.u64 << 48 | (vector_3.high.u64 >> 16 & 0xffff) << 32 | (vector_3.high.u64 >> 32 & 0xffff) << 16 | vector_3.high.u64 >> 48;
                     v8 = (v8 + 16) & 0xffffffff;
                     if (v24 == 0) break;
@@ -658,10 +658,10 @@ void scale_halves(short *out, short *a, short k, int n) {
         v20 = (uintptr_t)(out + v1);
         uint32_t v21 = n - v1;
         while (true) {
-            uint16_t v27 = *(uint16_t *)((uintptr_t)(uint32_t)v19);
+            uint16_t v27 = *(uint16_t *)(uintptr_t)(uint32_t)v19;
             v19 = (uint64_t)(uint32_t)v19 + 2;
             --v21;
-            *(uint16_t *)((uintptr_t)(uint32_t)v20) = *(uint16_t *)((uintptr_t)(uint32_t)v20) + (uint32_t)v27 * k;
+            *(uint16_t *)(uintptr_t)(uint32_t)v20 = *(uint16_t *)(uintptr_t)(uint32_t)v20 + (uint32_t)v27 * k;
             v20 = (uint64_t)(uint32_t)v20 + 2;
             if (v21 == 0) break;
         }
@@ -702,17 +702,17 @@ void mask_bytes(unsigned char *out, unsigned char *a, unsigned char *b, int n) {
                 v1 = n & 0x7ffffff0;
                 uint32_t v21 = v1;
                 while (true) {
-                    vector.low.u64 = *(uint64_t *)(v11) << 56 | (*(uint64_t *)(v11) >> 8 & 0xff) << 48 | (*(uint64_t *)(v11) >> 16 & 0xff) << 40 | (*(uint64_t *)(v11) >> 24 & 0xff) << 32 | (*(uint64_t *)(v11) >> 32 & 0xff) << 24 | (*(uint64_t *)(v11) >> 40 & 0xff) << 16 | (*(uint64_t *)(v11) >> 48 & 0xff) << 8 | *(uint64_t *)(v11) >> 56;
+                    vector.low.u64 = *(uint64_t *)v11 << 56 | (*(uint64_t *)v11 >> 8 & 0xff) << 48 | (*(uint64_t *)v11 >> 16 & 0xff) << 40 | (*(uint64_t *)v11 >> 24 & 0xff) << 32 | (*(uint64_t *)v11 >> 32 & 0xff) << 24 | (*(uint64_t *)v11 >> 40 & 0xff) << 16 | (*(uint64_t *)v11 >> 48 & 0xff) << 8 | *(uint64_t *)v11 >> 56;
                     t1 = (v11 + 8) & 0xffffffff;
                     v11 = (v11 + 16) & 0xffffffff;
                     v21 -= 16;
-                    vector.high.u64 = (*(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56) ^ 0x5a5a5a5a5a5a5a5a;
-                    int64_t v18 = *(uint64_t *)(v12) << 56 | (*(uint64_t *)(v12) >> 8 & 0xff) << 48 | (*(uint64_t *)(v12) >> 16 & 0xff) << 40 | (*(uint64_t *)(v12) >> 24 & 0xff) << 32 | (*(uint64_t *)(v12) >> 32 & 0xff) << 24 | (*(uint64_t *)(v12) >> 40 & 0xff) << 16 | (*(uint64_t *)(v12) >> 48 & 0xff) << 8 | *(uint64_t *)(v12) >> 56;
+                    vector.high.u64 = (*(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56) ^ 0x5a5a5a5a5a5a5a5a;
+                    int64_t v18 = *(uint64_t *)v12 << 56 | (*(uint64_t *)v12 >> 8 & 0xff) << 48 | (*(uint64_t *)v12 >> 16 & 0xff) << 40 | (*(uint64_t *)v12 >> 24 & 0xff) << 32 | (*(uint64_t *)v12 >> 32 & 0xff) << 24 | (*(uint64_t *)v12 >> 40 & 0xff) << 16 | (*(uint64_t *)v12 >> 48 & 0xff) << 8 | *(uint64_t *)v12 >> 56;
                     t1 = (v12 + 8) & 0xffffffff;
                     v12 = (v12 + 16) & 0xffffffff;
                     vector.low.u64 = (vector.low.u64 ^ 0x5a5a5a5a5a5a5a5a) & ~v18;
-                    vector.high.u64 &= ~(*(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56);
-                    *(uint64_t *)(v13) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+                    vector.high.u64 &= ~(*(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56);
+                    *(uint64_t *)v13 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v21 == 0) break;
@@ -727,12 +727,12 @@ void mask_bytes(unsigned char *out, unsigned char *a, unsigned char *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = (uint32_t)n - v1;
         while (true) {
-            uint8_t v22 = *(uint8_t *)((uintptr_t)(uint32_t)v5);
+            uint8_t v22 = *(uint8_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 1;
             --v8;
-            uint8_t v10 = *(uint8_t *)((uintptr_t)(uint32_t)v6);
+            uint8_t v10 = *(uint8_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 1;
-            *(uint8_t *)((uintptr_t)(uint32_t)v7) = (v22 ^ 0x5a) & (v10 ^ 0xffffffff);
+            *(uint8_t *)(uintptr_t)(uint32_t)v7 = (v22 ^ 0x5a) & (v10 ^ 0xffffffff);
             v7 = (uint64_t)(uint32_t)v7 + 1;
             if (v8 == 0) break;
         }
@@ -772,16 +772,16 @@ void select_max(int *out, int *a, int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v15 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    uint64_t v15 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
-                    uint64_t v16 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v16 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v12 = (v12 + 16) & 0xffffffff;
                     v20 -= 4;
-                    uint64_t v17 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    uint64_t v17 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32;
                     t1 = (v11 + 8) & 0xffffffff;
                     v11 = (v11 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_max_lanes32(v17, v15), .high.u64 = vlk_max_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v16) };
-                    *(uint64_t *)(v13) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    struct vlk_vector vector = { .low.u64 = vlk_max_lanes32(v17, v15), .high.u64 = vlk_max_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, v16) };
+                    *(uint64_t *)v13 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -796,12 +796,12 @@ void select_max(int *out, int *a, int *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            int32_t v23 = *(uint32_t *)((uintptr_t)(uint32_t)v6);
+            int32_t v23 = *(uint32_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 4;
-            int32_t v10 = *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            int32_t v10 = *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
             --v8;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = (v10 > v23 ? v10 : v23);
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = (v10 > v23 ? v10 : v23);
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -841,16 +841,16 @@ void select_min_unsigned(unsigned short *out, unsigned short *a, unsigned short 
                 v1 = n & 0x7ffffff8;
                 uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v15 = *(uint64_t *)(v12) << 48 | (*(uint64_t *)(v12) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v12) >> 32 & 0xffff) << 16 | *(uint64_t *)(v12) >> 48;
+                    uint64_t v15 = *(uint64_t *)v12 << 48 | (*(uint64_t *)v12 >> 16 & 0xffff) << 32 | (*(uint64_t *)v12 >> 32 & 0xffff) << 16 | *(uint64_t *)v12 >> 48;
                     t1 = (v12 + 8) & 0xffffffff;
-                    uint64_t v16 = *(uint64_t *)(t1) << 48 | (*(uint64_t *)(t1) >> 16 & 0xffff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xffff) << 16 | *(uint64_t *)(t1) >> 48;
+                    uint64_t v16 = *(uint64_t *)t1 << 48 | (*(uint64_t *)t1 >> 16 & 0xffff) << 32 | (*(uint64_t *)t1 >> 32 & 0xffff) << 16 | *(uint64_t *)t1 >> 48;
                     v12 = (v12 + 16) & 0xffffffff;
                     v20 -= 8;
-                    uint64_t v17 = *(uint64_t *)(v11) << 48 | (*(uint64_t *)(v11) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v11) >> 32 & 0xffff) << 16 | *(uint64_t *)(v11) >> 48;
+                    uint64_t v17 = *(uint64_t *)v11 << 48 | (*(uint64_t *)v11 >> 16 & 0xffff) << 32 | (*(uint64_t *)v11 >> 32 & 0xffff) << 16 | *(uint64_t *)v11 >> 48;
                     t1 = (v11 + 8) & 0xffffffff;
                     v11 = (v11 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_min_lanes_u16(v17, v15), .high.u64 = vlk_min_lanes_u16(*(uint64_t *)(t1) << 48 | (*(uint64_t *)(t1) >> 16 & 0xffff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xffff) << 16 | *(uint64_t *)(t1) >> 48, v16) };
-                    *(uint64_t *)(v13) = vector.low.u64 << 48 | (vector.low.u64 >> 16 & 0xffff) << 32 | (vector.low.u64 >> 32 & 0xffff) << 16 | vector.low.u64 >> 48;
+                    struct vlk_vector vector = { .low.u64 = vlk_min_lanes_u16(v17, v15), .high.u64 = vlk_min_lanes_u16(*(uint64_t *)t1 << 48 | (*(uint64_t *)t1 >> 16 & 0xffff) << 32 | (*(uint64_t *)t1 >> 32 & 0xffff) << 16 | *(uint64_t *)t1 >> 48, v16) };
+                    *(uint64_t *)v13 = vector.low.u64 << 48 | (vector.low.u64 >> 16 & 0xffff) << 32 | (vector.low.u64 >> 32 & 0xffff) << 16 | vector.low.u64 >> 48;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 48 | (vector.high.u64 >> 16 & 0xffff) << 32 | (vector.high.u64 >> 32 & 0xffff) << 16 | vector.high.u64 >> 48;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -865,12 +865,12 @@ void select_min_unsigned(unsigned short *out, unsigned short *a, unsigned short 
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            uint32_t v23 = *(uint16_t *)((uintptr_t)(uint32_t)v6);
+            uint32_t v23 = *(uint16_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 2;
-            uint32_t v10 = *(uint16_t *)((uintptr_t)(uint32_t)v5);
+            uint32_t v10 = *(uint16_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 2;
             --v8;
-            *(uint16_t *)((uintptr_t)(uint32_t)v7) = (v10 < v23 ? v10 : v23);
+            *(uint16_t *)(uintptr_t)(uint32_t)v7 = (v10 < v23 ? v10 : v23);
             v7 = (uint64_t)(uint32_t)v7 + 2;
             if (v8 == 0) break;
         }
@@ -898,13 +898,13 @@ void absolute(int *out, int *a, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v5 = v1;
                 while (true) {
-                    uint64_t v6 = *(uint64_t *)(v3) << 32 | *(uint64_t *)(v3) >> 32;
+                    uint64_t v6 = *(uint64_t *)v3 << 32 | *(uint64_t *)v3 >> 32;
                     t1 = (v3 + 8) & 0xffffffff;
-                    uint64_t v7 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v7 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 4;
                     struct vlk_vector vector = { .low.u64 = vlk_max_lanes32(v6, vlk_sub_lanes32(0, v6)), .high.u64 = vlk_max_lanes32(v7, vlk_sub_lanes32(0, v7)) };
-                    *(uint64_t *)(v4) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    *(uint64_t *)v4 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -918,9 +918,9 @@ void absolute(int *out, int *a, int n) {
         v11 = (uintptr_t)(out + v1);
         uint32_t v12 = n - v1;
         while (true) {
-            int32_t v16 = *(uint32_t *)((uintptr_t)(uint32_t)v10);
+            int32_t v16 = *(uint32_t *)(uintptr_t)(uint32_t)v10;
             v10 = (uint64_t)(uint32_t)v10 + 4;
-            *(uint32_t *)((uintptr_t)(uint32_t)v11) = (v16 < 0 ? -(uint32_t)v16 : v16);
+            *(uint32_t *)(uintptr_t)(uint32_t)v11 = (v16 < 0 ? -(uint32_t)v16 : v16);
             v11 = (uint64_t)(uint32_t)v11 + 4;
             --v12;
             if (v12 == 0) break;
@@ -949,12 +949,12 @@ void negate_bytes(signed char *out, signed char *a, int n) {
                 v1 = n & 0x7ffffff0;
                 uint32_t v5 = v1;
                 while (true) {
-                    uint64_t v6 = *(uint64_t *)(v3) << 56 | (*(uint64_t *)(v3) >> 8 & 0xff) << 48 | (*(uint64_t *)(v3) >> 16 & 0xff) << 40 | (*(uint64_t *)(v3) >> 24 & 0xff) << 32 | (*(uint64_t *)(v3) >> 32 & 0xff) << 24 | (*(uint64_t *)(v3) >> 40 & 0xff) << 16 | (*(uint64_t *)(v3) >> 48 & 0xff) << 8 | *(uint64_t *)(v3) >> 56;
+                    uint64_t v6 = *(uint64_t *)v3 << 56 | (*(uint64_t *)v3 >> 8 & 0xff) << 48 | (*(uint64_t *)v3 >> 16 & 0xff) << 40 | (*(uint64_t *)v3 >> 24 & 0xff) << 32 | (*(uint64_t *)v3 >> 32 & 0xff) << 24 | (*(uint64_t *)v3 >> 40 & 0xff) << 16 | (*(uint64_t *)v3 >> 48 & 0xff) << 8 | *(uint64_t *)v3 >> 56;
                     t1 = (v3 + 8) & 0xffffffff;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 16;
-                    struct vlk_vector vector = { .low.u64 = vlk_sub_lanes8(0, v6), .high.u64 = vlk_sub_lanes8(0, *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56) };
-                    *(uint64_t *)(v4) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+                    struct vlk_vector vector = { .low.u64 = vlk_sub_lanes8(0, v6), .high.u64 = vlk_sub_lanes8(0, *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56) };
+                    *(uint64_t *)v4 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -968,10 +968,10 @@ void negate_bytes(signed char *out, signed char *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = (uint32_t)n - v1;
         while (true) {
-            uint8_t v14 = *(uint8_t *)((uintptr_t)(uint32_t)v9);
+            uint8_t v14 = *(uint8_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 1;
             --v11;
-            *(uint8_t *)((uintptr_t)(uint32_t)v10) = -v14;
+            *(uint8_t *)(uintptr_t)(uint32_t)v10 = -v14;
             v10 = (uint64_t)(uint32_t)v10 + 1;
             if (v11 == 0) break;
         }
@@ -1011,17 +1011,17 @@ void average_bytes(unsigned char *out, unsigned char *a, unsigned char *b, int n
                 v1 = n & 0x7ffffff0;
                 uint32_t v26 = v1;
                 while (true) {
-                    int64_t v16 = *(uint64_t *)(v13) << 56 | (*(uint64_t *)(v13) >> 8 & 0xff) << 48 | (*(uint64_t *)(v13) >> 16 & 0xff) << 40 | (*(uint64_t *)(v13) >> 24 & 0xff) << 32 | (*(uint64_t *)(v13) >> 32 & 0xff) << 24 | (*(uint64_t *)(v13) >> 40 & 0xff) << 16 | (*(uint64_t *)(v13) >> 48 & 0xff) << 8 | *(uint64_t *)(v13) >> 56;
+                    int64_t v16 = *(uint64_t *)v13 << 56 | (*(uint64_t *)v13 >> 8 & 0xff) << 48 | (*(uint64_t *)v13 >> 16 & 0xff) << 40 | (*(uint64_t *)v13 >> 24 & 0xff) << 32 | (*(uint64_t *)v13 >> 32 & 0xff) << 24 | (*(uint64_t *)v13 >> 40 & 0xff) << 16 | (*(uint64_t *)v13 >> 48 & 0xff) << 8 | *(uint64_t *)v13 >> 56;
                     t1 = (v13 + 8) & 0xffffffff;
-                    int64_t v17 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
+                    int64_t v17 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
                     v13 = (v13 + 16) & 0xffffffff;
                     v26 -= 16;
-                    int64_t v18 = *(uint64_t *)(v12) << 56 | (*(uint64_t *)(v12) >> 8 & 0xff) << 48 | (*(uint64_t *)(v12) >> 16 & 0xff) << 40 | (*(uint64_t *)(v12) >> 24 & 0xff) << 32 | (*(uint64_t *)(v12) >> 32 & 0xff) << 24 | (*(uint64_t *)(v12) >> 40 & 0xff) << 16 | (*(uint64_t *)(v12) >> 48 & 0xff) << 8 | *(uint64_t *)(v12) >> 56;
+                    int64_t v18 = *(uint64_t *)v12 << 56 | (*(uint64_t *)v12 >> 8 & 0xff) << 48 | (*(uint64_t *)v12 >> 16 & 0xff) << 40 | (*(uint64_t *)v12 >> 24 & 0xff) << 32 | (*(uint64_t *)v12 >> 32 & 0xff) << 24 | (*(uint64_t *)v12 >> 40 & 0xff) << 16 | (*(uint64_t *)v12 >> 48 & 0xff) << 8 | *(uint64_t *)v12 >> 56;
                     t1 = (v12 + 8) & 0xffffffff;
-                    int64_t v19 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
+                    int64_t v19 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
                     v12 = (v12 + 16) & 0xffffffff;
                     struct vlk_vector vector = { .low.u64 = vlk_sub_lanes8(v18 | v16, vlk_shift_right_lanes8(v18 ^ v16, 1)), .high.u64 = vlk_sub_lanes8(v19 | v17, vlk_shift_right_lanes8(v19 ^ v17, 1)) };
-                    *(uint64_t *)(v14) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+                    *(uint64_t *)v14 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                     *(uint64_t *)((v14 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
                     v14 = (v14 + 16) & 0xffffffff;
                     if (v26 == 0) break;
@@ -1036,12 +1036,12 @@ void average_bytes(unsigned char *out, unsigned char *a, unsigned char *b, int n
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = (uint32_t)n - v1;
         while (true) {
-            uint16_t v29 = *(uint8_t *)((uintptr_t)(uint32_t)v6);
+            uint16_t v29 = *(uint8_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 1;
             --v8;
-            uint16_t v10 = *(uint8_t *)((uintptr_t)(uint32_t)v5);
+            uint16_t v10 = *(uint8_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 1;
-            *(uint8_t *)((uintptr_t)(uint32_t)v7) = (v10 + v29 + 0x1) >> 1;
+            *(uint8_t *)(uintptr_t)(uint32_t)v7 = (v10 + v29 + 0x1) >> 1;
             v7 = (uint64_t)(uint32_t)v7 + 1;
             if (v8 == 0) break;
         }
@@ -1081,17 +1081,17 @@ void halve_sum(short *out, short *a, short *b, int n) {
                 v1 = n & 0x7ffffff8;
                 uint32_t v25 = v1;
                 while (true) {
-                    int64_t v15 = *(uint64_t *)(v11) << 48 | (*(uint64_t *)(v11) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v11) >> 32 & 0xffff) << 16 | *(uint64_t *)(v11) >> 48;
+                    int64_t v15 = *(uint64_t *)v11 << 48 | (*(uint64_t *)v11 >> 16 & 0xffff) << 32 | (*(uint64_t *)v11 >> 32 & 0xffff) << 16 | *(uint64_t *)v11 >> 48;
                     t1 = (v11 + 8) & 0xffffffff;
-                    int64_t v16 = *(uint64_t *)(t1) << 48 | (*(uint64_t *)(t1) >> 16 & 0xffff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xffff) << 16 | *(uint64_t *)(t1) >> 48;
+                    int64_t v16 = *(uint64_t *)t1 << 48 | (*(uint64_t *)t1 >> 16 & 0xffff) << 32 | (*(uint64_t *)t1 >> 32 & 0xffff) << 16 | *(uint64_t *)t1 >> 48;
                     v11 = (v11 + 16) & 0xffffffff;
                     v25 -= 8;
-                    int64_t v17 = *(uint64_t *)(v12) << 48 | (*(uint64_t *)(v12) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v12) >> 32 & 0xffff) << 16 | *(uint64_t *)(v12) >> 48;
+                    int64_t v17 = *(uint64_t *)v12 << 48 | (*(uint64_t *)v12 >> 16 & 0xffff) << 32 | (*(uint64_t *)v12 >> 32 & 0xffff) << 16 | *(uint64_t *)v12 >> 48;
                     t1 = (v12 + 8) & 0xffffffff;
-                    int64_t v18 = *(uint64_t *)(t1) << 48 | (*(uint64_t *)(t1) >> 16 & 0xffff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xffff) << 16 | *(uint64_t *)(t1) >> 48;
+                    int64_t v18 = *(uint64_t *)t1 << 48 | (*(uint64_t *)t1 >> 16 & 0xffff) << 32 | (*(uint64_t *)t1 >> 32 & 0xffff) << 16 | *(uint64_t *)t1 >> 48;
                     v12 = (v12 + 16) & 0xffffffff;
                     struct vlk_vector vector = { .low.u64 = vlk_add_lanes16(v17 & v15, vlk_shift_right_lanes_s16(v17 ^ v15, 1)), .high.u64 = vlk_add_lanes16(v18 & v16, vlk_shift_right_lanes_s16(v18 ^ v16, 1)) };
-                    *(uint64_t *)(v13) = vector.low.u64 << 48 | (vector.low.u64 >> 16 & 0xffff) << 32 | (vector.low.u64 >> 32 & 0xffff) << 16 | vector.low.u64 >> 48;
+                    *(uint64_t *)v13 = vector.low.u64 << 48 | (vector.low.u64 >> 16 & 0xffff) << 32 | (vector.low.u64 >> 32 & 0xffff) << 16 | vector.low.u64 >> 48;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 48 | (vector.high.u64 >> 16 & 0xffff) << 32 | (vector.high.u64 >> 32 & 0xffff) << 16 | vector.high.u64 >> 48;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v25 == 0) break;
@@ -1106,12 +1106,12 @@ void halve_sum(short *out, short *a, short *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            uint32_t v28 = *(int16_t *)((uintptr_t)(uint32_t)v5);
+            uint32_t v28 = *(int16_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 2;
             --v8;
-            uint32_t v10 = *(int16_t *)((uintptr_t)(uint32_t)v6);
+            uint32_t v10 = *(int16_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 2;
-            *(uint16_t *)((uintptr_t)(uint32_t)v7) = (v10 + v28) >> 1;
+            *(uint16_t *)(uintptr_t)(uint32_t)v7 = (v10 + v28) >> 1;
             v7 = (uint64_t)(uint32_t)v7 + 2;
             if (v8 == 0) break;
         }
@@ -1151,16 +1151,16 @@ void saturate_add(unsigned char *out, unsigned char *a, unsigned char *b, int n)
                 v1 = n & 0x7ffffff0;
                 uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v15 = *(uint64_t *)(v12) << 56 | (*(uint64_t *)(v12) >> 8 & 0xff) << 48 | (*(uint64_t *)(v12) >> 16 & 0xff) << 40 | (*(uint64_t *)(v12) >> 24 & 0xff) << 32 | (*(uint64_t *)(v12) >> 32 & 0xff) << 24 | (*(uint64_t *)(v12) >> 40 & 0xff) << 16 | (*(uint64_t *)(v12) >> 48 & 0xff) << 8 | *(uint64_t *)(v12) >> 56;
+                    uint64_t v15 = *(uint64_t *)v12 << 56 | (*(uint64_t *)v12 >> 8 & 0xff) << 48 | (*(uint64_t *)v12 >> 16 & 0xff) << 40 | (*(uint64_t *)v12 >> 24 & 0xff) << 32 | (*(uint64_t *)v12 >> 32 & 0xff) << 24 | (*(uint64_t *)v12 >> 40 & 0xff) << 16 | (*(uint64_t *)v12 >> 48 & 0xff) << 8 | *(uint64_t *)v12 >> 56;
                     t1 = (v12 + 8) & 0xffffffff;
-                    uint64_t v16 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
+                    uint64_t v16 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
                     v12 = (v12 + 16) & 0xffffffff;
                     v20 -= 16;
-                    uint64_t v17 = *(uint64_t *)(v11) << 56 | (*(uint64_t *)(v11) >> 8 & 0xff) << 48 | (*(uint64_t *)(v11) >> 16 & 0xff) << 40 | (*(uint64_t *)(v11) >> 24 & 0xff) << 32 | (*(uint64_t *)(v11) >> 32 & 0xff) << 24 | (*(uint64_t *)(v11) >> 40 & 0xff) << 16 | (*(uint64_t *)(v11) >> 48 & 0xff) << 8 | *(uint64_t *)(v11) >> 56;
+                    uint64_t v17 = *(uint64_t *)v11 << 56 | (*(uint64_t *)v11 >> 8 & 0xff) << 48 | (*(uint64_t *)v11 >> 16 & 0xff) << 40 | (*(uint64_t *)v11 >> 24 & 0xff) << 32 | (*(uint64_t *)v11 >> 32 & 0xff) << 24 | (*(uint64_t *)v11 >> 40 & 0xff) << 16 | (*(uint64_t *)v11 >> 48 & 0xff) << 8 | *(uint64_t *)v11 >> 56;
                     t1 = (v11 + 8) & 0xffffffff;
                     v11 = (v11 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_add_saturating_lanes_u8(v17, v15), .high.u64 = vlk_add_saturating_lanes_u8(*(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56, v16) };
-                    *(uint64_t *)(v13) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+                    struct vlk_vector vector = { .low.u64 = vlk_add_saturating_lanes_u8(v17, v15), .high.u64 = vlk_add_saturating_lanes_u8(*(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56, v16) };
+                    *(uint64_t *)v13 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -1175,12 +1175,12 @@ void saturate_add(unsigned char *out, unsigned char *a, unsigned char *b, int n)
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = (uint32_t)n - v1;
         while (true) {
-            uint32_t v23 = *(int8_t *)((uintptr_t)(uint32_t)v6);
+            uint32_t v23 = *(int8_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 1;
             --v8;
-            uint32_t v10 = *(int8_t *)((uintptr_t)(uint32_t)v5);
+            uint32_t v10 = *(int8_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 1;
-            *(uint8_t *)((uintptr_t)(uint32_t)v7) = vlk_add_saturating_lanes_u8(v10, v23);
+            *(uint8_t *)(uintptr_t)(uint32_t)v7 = vlk_add_saturating_lanes_u8(v10, v23);
             v7 = (uint64_t)(uint32_t)v7 + 1;
             if (v8 == 0) break;
         }
@@ -1206,12 +1206,12 @@ void clamp_words(short *out, int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                uint64_t v5 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                uint64_t v5 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (uint64_t *)((v2 + 8) & 0xffffffff);
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
                 uint64_t v13 = vlk_narrow_lanes32(vlk_min_lanes32(vlk_max_lanes32(v5, 0xffff8000ffff8000), 0x7fff00007fff), vlk_min_lanes32(vlk_max_lanes32(*t1 << 32 | *t1 >> 32, 0xffff8000ffff8000), 0x7fff00007fff));
-                *(uint64_t *)(v3) = v13 << 48 | (v13 >> 16 & 0xffff) << 32 | (v13 >> 32 & 0xffff) << 16 | v13 >> 48;
+                *(uint64_t *)v3 = v13 << 48 | (v13 >> 16 & 0xffff) << 32 | (v13 >> 32 & 0xffff) << 16 | v13 >> 48;
                 v3 = (v3 + 8) & 0xffffffff;
                 if (v4 == 0) break;
             }
@@ -1223,11 +1223,11 @@ void clamp_words(short *out, int *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = n - v1;
         while (true) {
-            int32_t v12 = *(uint32_t *)((uintptr_t)(uint32_t)v9);
+            int32_t v12 = *(uint32_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             --v11;
             t1 = (uint64_t *)(uintptr_t)v12;
-            *(uint16_t *)((uintptr_t)(uint32_t)v10) = ((int64_t)(uintptr_t)t1 > 0x7fff ? 0x7fff : ((int64_t)(uintptr_t)t1 < (int64_t)-32768 ? -32768 : (uintptr_t)t1));
+            *(uint16_t *)(uintptr_t)(uint32_t)v10 = ((int64_t)(uintptr_t)t1 > 0x7fff ? 0x7fff : ((int64_t)(uintptr_t)t1 < (int64_t)-32768 ? -32768 : (uintptr_t)t1));
             v10 = (uint64_t)(uint32_t)v10 + 2;
             if (v11 == 0) break;
         }
@@ -1267,17 +1267,17 @@ void difference(unsigned char *out, unsigned char *a, unsigned char *b, int n) {
                 v1 = n & 0x7ffffff0;
                 uint32_t v23 = v1;
                 while (true) {
-                    uint64_t v17 = *(uint64_t *)(v14) << 56 | (*(uint64_t *)(v14) >> 8 & 0xff) << 48 | (*(uint64_t *)(v14) >> 16 & 0xff) << 40 | (*(uint64_t *)(v14) >> 24 & 0xff) << 32 | (*(uint64_t *)(v14) >> 32 & 0xff) << 24 | (*(uint64_t *)(v14) >> 40 & 0xff) << 16 | (*(uint64_t *)(v14) >> 48 & 0xff) << 8 | *(uint64_t *)(v14) >> 56;
+                    uint64_t v17 = *(uint64_t *)v14 << 56 | (*(uint64_t *)v14 >> 8 & 0xff) << 48 | (*(uint64_t *)v14 >> 16 & 0xff) << 40 | (*(uint64_t *)v14 >> 24 & 0xff) << 32 | (*(uint64_t *)v14 >> 32 & 0xff) << 24 | (*(uint64_t *)v14 >> 40 & 0xff) << 16 | (*(uint64_t *)v14 >> 48 & 0xff) << 8 | *(uint64_t *)v14 >> 56;
                     t1 = (v14 + 8) & 0xffffffff;
-                    uint64_t v18 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
+                    uint64_t v18 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
                     v14 = (v14 + 16) & 0xffffffff;
                     v23 -= 16;
-                    uint64_t v19 = *(uint64_t *)(v13) << 56 | (*(uint64_t *)(v13) >> 8 & 0xff) << 48 | (*(uint64_t *)(v13) >> 16 & 0xff) << 40 | (*(uint64_t *)(v13) >> 24 & 0xff) << 32 | (*(uint64_t *)(v13) >> 32 & 0xff) << 24 | (*(uint64_t *)(v13) >> 40 & 0xff) << 16 | (*(uint64_t *)(v13) >> 48 & 0xff) << 8 | *(uint64_t *)(v13) >> 56;
+                    uint64_t v19 = *(uint64_t *)v13 << 56 | (*(uint64_t *)v13 >> 8 & 0xff) << 48 | (*(uint64_t *)v13 >> 16 & 0xff) << 40 | (*(uint64_t *)v13 >> 24 & 0xff) << 32 | (*(uint64_t *)v13 >> 32 & 0xff) << 24 | (*(uint64_t *)v13 >> 40 & 0xff) << 16 | (*(uint64_t *)v13 >> 48 & 0xff) << 8 | *(uint64_t *)v13 >> 56;
                     t1 = (v13 + 8) & 0xffffffff;
-                    uint64_t v20 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
+                    uint64_t v20 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
                     v13 = (v13 + 16) & 0xffffffff;
                     struct vlk_vector vector = { .low.u64 = vlk_sub_lanes8(vlk_max_lanes_u8(v19, v17), vlk_min_lanes_u8(v19, v17)), .high.u64 = vlk_sub_lanes8(vlk_max_lanes_u8(v20, v18), vlk_min_lanes_u8(v20, v18)) };
-                    *(uint64_t *)(v15) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+                    *(uint64_t *)v15 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                     *(uint64_t *)((v15 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
                     v15 = (v15 + 16) & 0xffffffff;
                     if (v23 == 0) break;
@@ -1292,12 +1292,12 @@ void difference(unsigned char *out, unsigned char *a, unsigned char *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = (uint32_t)n - v1;
         while (true) {
-            int32_t v26 = *(uint8_t *)((uintptr_t)(uint32_t)v6);
+            int32_t v26 = *(uint8_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 1;
-            int32_t v10 = *(uint8_t *)((uintptr_t)(uint32_t)v5);
+            int32_t v10 = *(uint8_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 1;
             uint32_t v12 = v10 - v26;
-            *(uint8_t *)((uintptr_t)(uint32_t)v7) = (v10 - v26 < 0 ? -v12 : v12);
+            *(uint8_t *)(uintptr_t)(uint32_t)v7 = (v10 - v26 < 0 ? -v12 : v12);
             v7 = (uint64_t)(uint32_t)v7 + 1;
             --v8;
             if (v8 == 0) break;
@@ -1337,16 +1337,16 @@ void widen_bytes(unsigned short *out, unsigned char *a, int n) {
                 v1 = n & 0x7ffffff8;
                 uint32_t v8 = v1;
                 while (true) {
-                    int32_t v9 = *(uint32_t *)(v6);
+                    int32_t v9 = *(uint32_t *)v6;
                     v8 -= 8;
                     int32_t v10 = *(uint32_t *)((v6 + 4) & 0xffffffff);
                     v6 = (v6 + 8) & 0xffffffff;
                     local_0.f_0 = v9;
                     local_0.f_4 = v10;
-                    uint64_t v11 = *(uint64_t *)((uintptr_t)(uint32_t)v5) << 56 | (*(uint64_t *)((uintptr_t)(uint32_t)v5) >> 8 & 0xff) << 48 | (*(uint64_t *)((uintptr_t)(uint32_t)v5) >> 16 & 0xff) << 40 | (*(uint64_t *)((uintptr_t)(uint32_t)v5) >> 24 & 0xff) << 32 | (*(uint64_t *)((uintptr_t)(uint32_t)v5) >> 32 & 0xff) << 24 | (*(uint64_t *)((uintptr_t)(uint32_t)v5) >> 40 & 0xff) << 16 | (*(uint64_t *)((uintptr_t)(uint32_t)v5) >> 48 & 0xff) << 8 | *(uint64_t *)((uintptr_t)(uint32_t)v5) >> 56;
+                    uint64_t v11 = *(uint64_t *)(uintptr_t)(uint32_t)v5 << 56 | (*(uint64_t *)(uintptr_t)(uint32_t)v5 >> 8 & 0xff) << 48 | (*(uint64_t *)(uintptr_t)(uint32_t)v5 >> 16 & 0xff) << 40 | (*(uint64_t *)(uintptr_t)(uint32_t)v5 >> 24 & 0xff) << 32 | (*(uint64_t *)(uintptr_t)(uint32_t)v5 >> 32 & 0xff) << 24 | (*(uint64_t *)(uintptr_t)(uint32_t)v5 >> 40 & 0xff) << 16 | (*(uint64_t *)(uintptr_t)(uint32_t)v5 >> 48 & 0xff) << 8 | *(uint64_t *)(uintptr_t)(uint32_t)v5 >> 56;
                     uint64_t t113 = vlk_widen_high8_u(v11);
                     uint64_t v17 = vlk_widen_low8_u(v11);
-                    *(uint64_t *)(v7) = v17 << 48 | (v17 >> 16 & 0xffff) << 32 | (v17 >> 32 & 0xffff) << 16 | v17 >> 48;
+                    *(uint64_t *)v7 = v17 << 48 | (v17 >> 16 & 0xffff) << 32 | (v17 >> 32 & 0xffff) << 16 | v17 >> 48;
                     *(uint64_t *)((v7 + 8) & 0xffffffff) = t113 << 48 | (t113 >> 16 & 0xffff) << 32 | (t113 >> 32 & 0xffff) << 16 | t113 >> 48;
                     v7 = (v7 + 16) & 0xffffffff;
                     if (v8 == 0) break;
@@ -1360,10 +1360,10 @@ void widen_bytes(unsigned short *out, unsigned char *a, int n) {
         v14 = (uintptr_t)(out + v1);
         uint32_t v15 = n - v1;
         while (true) {
-            uint16_t v18 = *(uint8_t *)((uintptr_t)(uint32_t)v13);
+            uint16_t v18 = *(uint8_t *)(uintptr_t)(uint32_t)v13;
             v13 = (uint64_t)(uint32_t)v13 + 1;
             --v15;
-            *(uint16_t *)((uintptr_t)(uint32_t)v14) = v18;
+            *(uint16_t *)(uintptr_t)(uint32_t)v14 = v18;
             v14 = (uint64_t)(uint32_t)v14 + 2;
             if (v15 == 0) break;
         }
@@ -1391,16 +1391,16 @@ void widen_signed(int *out, short *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v5 = v1;
             while (true) {
-                int32_t v6 = *(uint32_t *)(v3);
+                int32_t v6 = *(uint32_t *)v3;
                 v5 -= 4;
                 int32_t v7 = *(uint32_t *)((v3 + 4) & 0xffffffff);
                 v3 = (v3 + 8) & 0xffffffff;
                 local_0.f_0 = v6;
                 local_0.f_4 = v7;
-                uint64_t v8 = *(uint64_t *)((uintptr_t)(uint32_t)v2) << 48 | (*(uint64_t *)((uintptr_t)(uint32_t)v2) >> 16 & 0xffff) << 32 | (*(uint64_t *)((uintptr_t)(uint32_t)v2) >> 32 & 0xffff) << 16 | *(uint64_t *)((uintptr_t)(uint32_t)v2) >> 48;
+                uint64_t v8 = *(uint64_t *)(uintptr_t)(uint32_t)v2 << 48 | (*(uint64_t *)(uintptr_t)(uint32_t)v2 >> 16 & 0xffff) << 32 | (*(uint64_t *)(uintptr_t)(uint32_t)v2 >> 32 & 0xffff) << 16 | *(uint64_t *)(uintptr_t)(uint32_t)v2 >> 48;
                 uint64_t t113 = vlk_widen_high16_s(v8);
                 uint64_t v14 = vlk_widen_low16_s(v8);
-                *(uint64_t *)(v4) = v14 << 32 | v14 >> 32;
+                *(uint64_t *)v4 = v14 << 32 | v14 >> 32;
                 *(uint64_t *)((v4 + 8) & 0xffffffff) = t113 << 32 | t113 >> 32;
                 v4 = (v4 + 16) & 0xffffffff;
                 if (v5 == 0) break;
@@ -1413,10 +1413,10 @@ void widen_signed(int *out, short *a, int n) {
         v11 = (uintptr_t)(out + v1);
         uint32_t v12 = n - v1;
         while (true) {
-            int32_t v13 = *(int16_t *)((uintptr_t)(uint32_t)v10);
+            int32_t v13 = *(int16_t *)(uintptr_t)(uint32_t)v10;
             v10 = (uint64_t)(uint32_t)v10 + 2;
             --v12;
-            *(uint32_t *)((uintptr_t)(uint32_t)v11) = v13;
+            *(uint32_t *)(uintptr_t)(uint32_t)v11 = v13;
             v11 = (uint64_t)(uint32_t)v11 + 4;
             if (v12 == 0) break;
         }
@@ -1442,12 +1442,12 @@ void narrow_words(unsigned short *out, unsigned int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                uint64_t v5 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                uint64_t v5 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
-                uint64_t v11 = vlk_narrow_lanes32(v5, *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32);
-                *(uint64_t *)(v3) = v11 << 48 | (v11 >> 16 & 0xffff) << 32 | (v11 >> 32 & 0xffff) << 16 | v11 >> 48;
+                uint64_t v11 = vlk_narrow_lanes32(v5, *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32);
+                *(uint64_t *)v3 = v11 << 48 | (v11 >> 16 & 0xffff) << 32 | (v11 >> 32 & 0xffff) << 16 | v11 >> 48;
                 v3 = (v3 + 8) & 0xffffffff;
                 if (v4 == 0) break;
             }
@@ -1459,10 +1459,10 @@ void narrow_words(unsigned short *out, unsigned int *a, int n) {
         v8 = (uintptr_t)(out + v1);
         uint32_t v9 = n - v1;
         while (true) {
-            uint16_t v10 = *(uint32_t *)((uintptr_t)(uint32_t)v7);
+            uint16_t v10 = *(uint32_t *)(uintptr_t)(uint32_t)v7;
             v7 = (uint64_t)(uint32_t)v7 + 4;
             --v9;
-            *(uint16_t *)((uintptr_t)(uint32_t)v8) = v10;
+            *(uint16_t *)(uintptr_t)(uint32_t)v8 = v10;
             v8 = (uint64_t)(uint32_t)v8 + 2;
             if (v9 == 0) break;
         }
@@ -1488,12 +1488,12 @@ void high_halves(unsigned short *out, unsigned int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                uint64_t v5 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                uint64_t v5 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
-                uint64_t v11 = vlk_narrow_lanes32(vlk_shift_right_lanes32(v5, 16), vlk_shift_right_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, 16));
-                *(uint64_t *)(v3) = v11 << 48 | (v11 >> 16 & 0xffff) << 32 | (v11 >> 32 & 0xffff) << 16 | v11 >> 48;
+                uint64_t v11 = vlk_narrow_lanes32(vlk_shift_right_lanes32(v5, 16), vlk_shift_right_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, 16));
+                *(uint64_t *)v3 = v11 << 48 | (v11 >> 16 & 0xffff) << 32 | (v11 >> 32 & 0xffff) << 16 | v11 >> 48;
                 v3 = (v3 + 8) & 0xffffffff;
                 if (v4 == 0) break;
             }
@@ -1505,10 +1505,10 @@ void high_halves(unsigned short *out, unsigned int *a, int n) {
         v8 = (uintptr_t)(out + v1);
         uint32_t v9 = n - v1;
         while (true) {
-            uint16_t v10 = *(uint16_t *)((uintptr_t)(uint32_t)v7);
+            uint16_t v10 = *(uint16_t *)(uintptr_t)(uint32_t)v7;
             v7 = (uint64_t)(uint32_t)v7 + 4;
             --v9;
-            *(uint16_t *)((uintptr_t)(uint32_t)v8) = v10;
+            *(uint16_t *)(uintptr_t)(uint32_t)v8 = v10;
             v8 = (uint64_t)(uint32_t)v8 + 2;
             if (v9 == 0) break;
         }
@@ -1536,12 +1536,12 @@ void shift_right(unsigned int *out, unsigned int *a, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v5 = v1;
                 while (true) {
-                    uint64_t v6 = *(uint64_t *)(v3) << 32 | *(uint64_t *)(v3) >> 32;
+                    uint64_t v6 = *(uint64_t *)v3 << 32 | *(uint64_t *)v3 >> 32;
                     t1 = (v3 + 8) & 0xffffffff;
-                    uint64_t v7 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v7 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 4;
-                    *(uint64_t *)(v4) = vlk_add_lanes32(vlk_shift_left_lanes32(v6, 5), vlk_shift_right_lanes32(v6, 3)) << 32 | vlk_add_lanes32(vlk_shift_left_lanes32(v6, 5), vlk_shift_right_lanes32(v6, 3)) >> 32;
+                    *(uint64_t *)v4 = vlk_add_lanes32(vlk_shift_left_lanes32(v6, 5), vlk_shift_right_lanes32(v6, 3)) << 32 | vlk_add_lanes32(vlk_shift_left_lanes32(v6, 5), vlk_shift_right_lanes32(v6, 3)) >> 32;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = vlk_add_lanes32(vlk_shift_left_lanes32(v7, 5), vlk_shift_right_lanes32(v7, 3)) << 32 | vlk_add_lanes32(vlk_shift_left_lanes32(v7, 5), vlk_shift_right_lanes32(v7, 3)) >> 32;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -1555,10 +1555,10 @@ void shift_right(unsigned int *out, unsigned int *a, int n) {
         v9 = (uintptr_t)(out + v1);
         uint32_t v10 = n - v1;
         while (true) {
-            uint32_t v12 = *(uint32_t *)((uintptr_t)(uint32_t)v8);
+            uint32_t v12 = *(uint32_t *)(uintptr_t)(uint32_t)v8;
             v8 = (uint64_t)(uint32_t)v8 + 4;
             --v10;
-            *(uint32_t *)((uintptr_t)(uint32_t)v9) = (v12 >> 3) + (v12 << 5);
+            *(uint32_t *)(uintptr_t)(uint32_t)v9 = (v12 >> 3) + (v12 << 5);
             v9 = (uint64_t)(uint32_t)v9 + 4;
             if (v10 == 0) break;
         }
@@ -1595,15 +1595,15 @@ void shift_accumulate(int *out, int *a, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v7 = v1;
                 while (true) {
-                    struct vlk_vector vector = { .low.u64 = *(uint64_t *)(v6), .high.u64 = *(uint64_t *)((v6 + 8) & 0xffffffff) };
+                    struct vlk_vector vector = { .low.u64 = *(uint64_t *)v6, .high.u64 = *(uint64_t *)((v6 + 8) & 0xffffffff) };
                     v7 -= 4;
-                    uint64_t v10 = *(uint64_t *)(v5) << 32 | *(uint64_t *)(v5) >> 32;
+                    uint64_t v10 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32;
                     t1 = (v5 + 8) & 0xffffffff;
                     v5 = (v5 + 16) & 0xffffffff;
                     vector.low.u64 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     vector.high.u64 = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                    struct vlk_vector vector_2 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vlk_shift_right_lanes_s32(v10, 7)), .high.u64 = vlk_add_lanes32(vector.high.u64, vlk_shift_right_lanes_s32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, 7)) };
-                    *(uint64_t *)(v6) = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32;
+                    struct vlk_vector vector_2 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vlk_shift_right_lanes_s32(v10, 7)), .high.u64 = vlk_add_lanes32(vector.high.u64, vlk_shift_right_lanes_s32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, 7)) };
+                    *(uint64_t *)v6 = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32;
                     *(uint64_t *)((v6 + 8) & 0xffffffff) = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32;
                     v6 = (v6 + 16) & 0xffffffff;
                     if (v7 == 0) break;
@@ -1617,10 +1617,10 @@ void shift_accumulate(int *out, int *a, int n) {
         v16 = (uintptr_t)(out + v1);
         uint32_t v17 = n - v1;
         while (true) {
-            int32_t v22 = *(uint32_t *)((uintptr_t)(uint32_t)v15);
+            int32_t v22 = *(uint32_t *)(uintptr_t)(uint32_t)v15;
             v15 = (uint64_t)(uint32_t)v15 + 4;
             --v17;
-            *(uint32_t *)((uintptr_t)(uint32_t)v16) = *(uint32_t *)((uintptr_t)(uint32_t)v16) + (v22 >> 7);
+            *(uint32_t *)(uintptr_t)(uint32_t)v16 = *(uint32_t *)(uintptr_t)(uint32_t)v16 + (v22 >> 7);
             v16 = (uint64_t)(uint32_t)v16 + 4;
             if (v17 == 0) break;
         }
@@ -1660,16 +1660,16 @@ void shift_by(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v22 = v1;
                 while (true) {
-                    int64_t v16 = *(uint64_t *)(v13) << 32 | *(uint64_t *)(v13) >> 32;
+                    int64_t v16 = *(uint64_t *)v13 << 32 | *(uint64_t *)v13 >> 32;
                     t1 = (v13 + 8) & 0xffffffff;
                     v13 = (v13 + 16) & 0xffffffff;
                     v22 -= 4;
-                    uint64_t v18 = (*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32) & 0x1f0000001f;
-                    uint64_t v19 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    uint64_t v18 = (*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32) & 0x1f0000001f;
+                    uint64_t v19 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
                     v12 = (v12 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_shift_variable_lanes_u32(v19, v16 & 0x1f0000001f), .high.u64 = vlk_shift_variable_lanes_u32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v18) };
-                    *(uint64_t *)(v14) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    struct vlk_vector vector = { .low.u64 = vlk_shift_variable_lanes_u32(v19, v16 & 0x1f0000001f), .high.u64 = vlk_shift_variable_lanes_u32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, v18) };
+                    *(uint64_t *)v14 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v14 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v14 = (v14 + 16) & 0xffffffff;
                     if (v22 == 0) break;
@@ -1684,12 +1684,12 @@ void shift_by(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            uint8_t v25 = *(uint32_t *)((uintptr_t)(uint32_t)v6);
+            uint8_t v25 = *(uint32_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 4;
             --v8;
-            uint32_t v10 = *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            uint32_t v10 = *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = v10 << (v25 & 0x1f);
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = v10 << (v25 & 0x1f);
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -1730,17 +1730,17 @@ void insert_bits(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v15 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    uint64_t v15 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32;
                     t1 = (v11 + 8) & 0xffffffff;
-                    uint64_t v16 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v16 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v11 = (v11 + 16) & 0xffffffff;
                     v20 -= 4;
-                    vector.low.u64 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    vector.low.u64 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
                     v12 = (v12 + 16) & 0xffffffff;
                     vector.low.u64 = vlk_shift_left_lanes32(v15, 8) | vector.low.u64 & 0xff000000ff;
-                    vector.high.u64 = vlk_shift_left_lanes32(v16, 8) | (*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32) & 0xff000000ff;
-                    *(uint64_t *)(v13) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    vector.high.u64 = vlk_shift_left_lanes32(v16, 8) | (*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32) & 0xff000000ff;
+                    *(uint64_t *)v13 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -1755,12 +1755,12 @@ void insert_bits(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            uint32_t v21 = *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            uint32_t v21 = *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
             --v8;
             int32_t v10 = *(uint8_t *)((v6 + 3) & 0xffffffff);
             v6 = (uint64_t)(uint32_t)v6 + 4;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = v10 | v21 << 8;
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = v10 | v21 << 8;
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -1785,12 +1785,12 @@ int sum_words(int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v6 = v1;
             while (true) {
-                uint64_t v7 = *(uint64_t *)(v5) << 32 | *(uint64_t *)(v5) >> 32;
+                uint64_t v7 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32;
                 t1 = (v5 + 8) & 0xffffffff;
                 v5 = (v5 + 16) & 0xffffffff;
                 v6 -= 4;
                 vector.low.u64 = vlk_add_lanes32(v7, vector.low.u64);
-                vector.high.u64 = vlk_add_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, vector.high.u64);
+                vector.high.u64 = vlk_add_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, vector.high.u64);
                 if (v6 == 0) break;
             }
             uint64_t v12 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
@@ -1802,7 +1802,7 @@ int sum_words(int *a, int n) {
         v9 = (uintptr_t)(a + v1) & 0xffffffff;
         uint32_t v10 = n - v1;
         while (true) {
-            uint32_t v13 = *(uint32_t *)(v9);
+            uint32_t v13 = *(uint32_t *)v9;
             v9 = (v9 + 4) & 0xffffffff;
             --v10;
             v2 = v13 + v2;
@@ -1837,11 +1837,11 @@ unsigned int sum_bytes(unsigned char *a, int n) {
             v3 = n & 0x7ffffffc;
             uint32_t v18 = v3;
             while (true) {
-                int32_t v10 = *(uint32_t *)(v8);
+                int32_t v10 = *(uint32_t *)v8;
                 v8 = (v8 + 4) & 0xffffffff;
                 v18 -= 4;
                 local_0.f_0 = v10;
-                uint64_t v11 = v1 & 0xffffffff00000000 | *(uint32_t *)((uintptr_t)(uint32_t)v7);
+                uint64_t v11 = v1 & 0xffffffff00000000 | *(uint32_t *)(uintptr_t)(uint32_t)v7;
                 v11 = (v11 & 0xff) << 24 | (v11 >> 8 & 0xff) << 16 | (v11 >> 16 & 0xff) << 8 | v11 >> 24 & 0xff | v11 >> 32 << 56 | (v11 >> 40 & 0xff) << 48 | (v11 >> 48 & 0xff) << 40 | v11 >> 56 << 32;
                 uint64_t v19 = vlk_widen_low8_u(v11);
                 v1 = vlk_widen_low16_u(v19);
@@ -1858,7 +1858,7 @@ unsigned int sum_bytes(unsigned char *a, int n) {
         v15 = (uintptr_t)(a + v3) & 0xffffffff;
         uint32_t v16 = (uint32_t)n - v3;
         while (true) {
-            uint32_t v17 = *(uint8_t *)(v15);
+            uint32_t v17 = *(uint8_t *)v15;
             v15 = (v15 + 1) & 0xffffffff;
             --v16;
             v4 += v17;
@@ -1892,10 +1892,10 @@ int dot(short *a, short *b, int n) {
             v3 = n & 0x7ffffffc;
             uint32_t v9 = v3;
             while (true) {
-                uint64_t v10 = *(uint64_t *)(v7) << 48 | (*(uint64_t *)(v7) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v7) >> 32 & 0xffff) << 16 | *(uint64_t *)(v7) >> 48;
+                uint64_t v10 = *(uint64_t *)v7 << 48 | (*(uint64_t *)v7 >> 16 & 0xffff) << 32 | (*(uint64_t *)v7 >> 32 & 0xffff) << 16 | *(uint64_t *)v7 >> 48;
                 v7 = (v7 + 8) & 0xffffffff;
                 v9 -= 4;
-                uint64_t v11 = *(uint64_t *)(v8) << 48 | (*(uint64_t *)(v8) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v8) >> 32 & 0xffff) << 16 | *(uint64_t *)(v8) >> 48;
+                uint64_t v11 = *(uint64_t *)v8 << 48 | (*(uint64_t *)v8 >> 16 & 0xffff) << 32 | (*(uint64_t *)v8 >> 32 & 0xffff) << 16 | *(uint64_t *)v8 >> 48;
                 v8 = (v8 + 8) & 0xffffffff;
                 vector.low.u64 = vlk_add_lanes32(vector.low.u64, vlk_mul_lanes32(vlk_widen_low16_s(v11), vlk_widen_low16_s(v10)));
                 vector.high.u64 = vlk_add_lanes32(vector.high.u64, vlk_mul_lanes32(vlk_widen_high16_s(v11), vlk_widen_high16_s(v10)));
@@ -1911,10 +1911,10 @@ int dot(short *a, short *b, int n) {
         v14 = (uintptr_t)(b + v3);
         uint32_t v15 = n - v3;
         while (true) {
-            int16_t v19 = *(int16_t *)(v13);
+            int16_t v19 = *(int16_t *)v13;
             v13 = (v13 + 2) & 0xffffffff;
             --v15;
-            int16_t v20 = *(int16_t *)((uintptr_t)(uint32_t)v14);
+            int16_t v20 = *(int16_t *)(uintptr_t)(uint32_t)v14;
             v14 = (uint64_t)(uint32_t)v14 + 2;
             v4 = (uint32_t)(v20 * v19) + v4;
             if (v15 == 0) break;
@@ -1944,12 +1944,12 @@ int max_words(int *a, int n) {
             v2 = v5 | 0x1;
             uint32_t v14 = v5;
             while (true) {
-                uint64_t v9 = *(uint64_t *)(v4) << 32 | *(uint64_t *)(v4) >> 32;
+                uint64_t v9 = *(uint64_t *)v4 << 32 | *(uint64_t *)v4 >> 32;
                 t1 = (v4 + 8) & 0xffffffff;
                 v4 = (v4 + 16) & 0xffffffff;
                 v14 -= 4;
                 v6 = vlk_max_lanes32(v9, v6);
-                v7 = vlk_max_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v7);
+                v7 = vlk_max_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, v7);
                 if (v14 == 0) break;
             }
             uint64_t v15 = vlk_max_lanes32(vlk_narrow_lanes64(v6, v7), vlk_narrow_lanes64(v6 >> 32, v7 >> 32));
@@ -1962,7 +1962,7 @@ int max_words(int *a, int n) {
         v11 = (uintptr_t)(a + v2);
         uint32_t v12 = n - v2;
         while (true) {
-            int32_t v16 = *(uint32_t *)((uintptr_t)(uint32_t)v11);
+            int32_t v16 = *(uint32_t *)(uintptr_t)(uint32_t)v11;
             v11 = (uint64_t)(uint32_t)v11 + 4;
             result = (v16 > result ? v16 : result);
             --v12;
@@ -1997,16 +1997,16 @@ int count_equal(int *a, int *b, int n) {
             v3 = n & 0x7ffffffc;
             uint32_t v9 = v3;
             while (true) {
-                uint64_t v10 = *(uint64_t *)(v8) << 32 | *(uint64_t *)(v8) >> 32;
+                uint64_t v10 = *(uint64_t *)v8 << 32 | *(uint64_t *)v8 >> 32;
                 t1 = (v8 + 8) & 0xffffffff;
-                uint64_t v11 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                uint64_t v11 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                 v8 = (v8 + 16) & 0xffffffff;
                 v9 -= 4;
-                uint64_t v12 = *(uint64_t *)(v7) << 32 | *(uint64_t *)(v7) >> 32;
+                uint64_t v12 = *(uint64_t *)v7 << 32 | *(uint64_t *)v7 >> 32;
                 t1 = (v7 + 8) & 0xffffffff;
                 v7 = (v7 + 16) & 0xffffffff;
                 vector.low.u64 = vlk_sub_lanes32(vector.low.u64, vlk_equal_lanes32(v12, v10));
-                vector.high.u64 = vlk_sub_lanes32(vector.high.u64, vlk_equal_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v11));
+                vector.high.u64 = vlk_sub_lanes32(vector.high.u64, vlk_equal_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, v11));
                 if (v9 == 0) break;
             }
             uint64_t v19 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
@@ -2019,9 +2019,9 @@ int count_equal(int *a, int *b, int n) {
         v15 = (uintptr_t)(b + v3);
         uint32_t v16 = n - v3;
         while (true) {
-            int32_t v20 = *(uint32_t *)((uintptr_t)(uint32_t)v15);
+            int32_t v20 = *(uint32_t *)(uintptr_t)(uint32_t)v15;
             v15 = (uint64_t)(uint32_t)v15 + 4;
-            int32_t v21 = *(uint32_t *)(v14);
+            int32_t v21 = *(uint32_t *)v14;
             v14 = (v14 + 4) & 0xffffffff;
             v4 = (v21 == v20 ? (uint32_t)v4 + 1 : v4);
             --v16;
@@ -2064,16 +2064,16 @@ void compare_masks(int *out, int *a, int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v15 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    uint64_t v15 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
-                    uint64_t v16 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v16 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v12 = (v12 + 16) & 0xffffffff;
                     v20 -= 4;
-                    uint64_t v17 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    uint64_t v17 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32;
                     t1 = (v11 + 8) & 0xffffffff;
                     v11 = (v11 + 16) & 0xffffffff;
-                    struct vlk_vector vector = { .low.u64 = vlk_greater_equal_lanes32(v17, v15), .high.u64 = vlk_greater_equal_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, v16) };
-                    *(uint64_t *)(v13) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    struct vlk_vector vector = { .low.u64 = vlk_greater_equal_lanes32(v17, v15), .high.u64 = vlk_greater_equal_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, v16) };
+                    *(uint64_t *)v13 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -2088,12 +2088,12 @@ void compare_masks(int *out, int *a, int *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            int32_t v23 = *(uint32_t *)((uintptr_t)(uint32_t)v6);
+            int32_t v23 = *(uint32_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 4;
-            int32_t v10 = *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            int32_t v10 = *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
             --v8;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = (v10 >= v23 ? 0xffffffff : 0);
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = (v10 >= v23 ? 0xffffffff : 0);
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -2134,17 +2134,17 @@ void test_bits(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v20 = v1;
                 while (true) {
-                    vector.low.u64 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    vector.low.u64 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32;
                     t1 = (v11 + 8) & 0xffffffff;
-                    vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    vector.high.u64 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v11 = (v11 + 16) & 0xffffffff;
                     v20 -= 4;
-                    int64_t v17 = *(uint64_t *)(v12) << 32 | *(uint64_t *)(v12) >> 32;
+                    int64_t v17 = *(uint64_t *)v12 << 32 | *(uint64_t *)v12 >> 32;
                     t1 = (v12 + 8) & 0xffffffff;
                     v12 = (v12 + 16) & 0xffffffff;
                     vector.low.u64 = ~vlk_equal_lanes32(v17 & vector.low.u64, 0);
-                    vector.high.u64 = ~vlk_equal_lanes32((*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32) & vector.high.u64, 0);
-                    *(uint64_t *)(v13) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    vector.high.u64 = ~vlk_equal_lanes32((*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32) & vector.high.u64, 0);
+                    *(uint64_t *)v13 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v13 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v13 = (v13 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -2159,12 +2159,12 @@ void test_bits(unsigned int *out, unsigned int *a, unsigned int *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            int32_t v21 = *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            int32_t v21 = *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
-            int32_t v10 = *(uint32_t *)((uintptr_t)(uint32_t)v6);
+            int32_t v10 = *(uint32_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 4;
             --v8;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = ((v10 & v21) != 0 ? 0xffffffff : v10 & v21);
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = ((v10 & v21) != 0 ? 0xffffffff : v10 & v21);
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -2210,20 +2210,20 @@ void blend(unsigned int *out, unsigned int *a, unsigned int *b, unsigned int *m,
                     v2 = v1 & 0x7ffffffc;
                     uint32_t v32 = v2;
                     while (true) {
-                        vector.low.u64 = *(uint64_t *)(v16) << 32 | *(uint64_t *)(v16) >> 32;
+                        vector.low.u64 = *(uint64_t *)v16 << 32 | *(uint64_t *)v16 >> 32;
                         t1 = (v16 + 8) & 0xffffffff;
-                        vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                        vector.high.u64 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                         v16 = (v16 + 16) & 0xffffffff;
                         v32 -= 4;
-                        int64_t v24 = *(uint64_t *)(v15) << 32 | *(uint64_t *)(v15) >> 32;
+                        int64_t v24 = *(uint64_t *)v15 << 32 | *(uint64_t *)v15 >> 32;
                         t1 = (v15 + 8) & 0xffffffff;
-                        int64_t v25 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                        int64_t v25 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                         v15 = (v15 + 16) & 0xffffffff;
-                        int64_t v28 = *(uint64_t *)(v17) << 32 | *(uint64_t *)(v17) >> 32;
+                        int64_t v28 = *(uint64_t *)v17 << 32 | *(uint64_t *)v17 >> 32;
                         t1 = (v17 + 8) & 0xffffffff;
                         v17 = (v17 + 16) & 0xffffffff;
                         vector.low.u64 = v28 & ~vector.low.u64 | vector.low.u64 & v24;
-                        vector.high.u64 = (*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32) & ~vector.high.u64 | vector.high.u64 & v25;
+                        vector.high.u64 = (*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32) & ~vector.high.u64 | vector.high.u64 & v25;
                         *v18 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                         v18[1] = vector.high.u64 << 32 | vector.high.u64 >> 32;
                         v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
@@ -2241,14 +2241,14 @@ void blend(unsigned int *out, unsigned int *a, unsigned int *b, unsigned int *m,
         v10 = (uintptr_t)(out + v2);
         uint32_t v11 = v1 - v2;
         while (true) {
-            int32_t v12 = *(uint32_t *)(v7);
+            int32_t v12 = *(uint32_t *)v7;
             v7 = (v7 + 4) & 0xffffffff;
             --v11;
-            int32_t v13 = *(uint32_t *)((uintptr_t)(uint32_t)v8);
+            int32_t v13 = *(uint32_t *)(uintptr_t)(uint32_t)v8;
             v8 = (uint64_t)(uint32_t)v8 + 4;
-            int32_t v14 = *(uint32_t *)((uintptr_t)(uint32_t)v9);
+            int32_t v14 = *(uint32_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
-            *(uint32_t *)((uintptr_t)(uint32_t)v10) = v14 & (v13 ^ 0xffffffff) | v13 & v12;
+            *(uint32_t *)(uintptr_t)(uint32_t)v10 = v14 & (v13 ^ 0xffffffff) | v13 & v12;
             v10 = (uint64_t)(uint32_t)v10 + 4;
             if (v11 == 0) break;
         }
@@ -2275,12 +2275,12 @@ void count_bits(unsigned char *out, unsigned char *a, int n) {
                 v1 = n & 0x7ffffff0;
                 uint32_t v5 = v1;
                 while (true) {
-                    uint64_t v6 = *(uint64_t *)(v3) << 56 | (*(uint64_t *)(v3) >> 8 & 0xff) << 48 | (*(uint64_t *)(v3) >> 16 & 0xff) << 40 | (*(uint64_t *)(v3) >> 24 & 0xff) << 32 | (*(uint64_t *)(v3) >> 32 & 0xff) << 24 | (*(uint64_t *)(v3) >> 40 & 0xff) << 16 | (*(uint64_t *)(v3) >> 48 & 0xff) << 8 | *(uint64_t *)(v3) >> 56;
+                    uint64_t v6 = *(uint64_t *)v3 << 56 | (*(uint64_t *)v3 >> 8 & 0xff) << 48 | (*(uint64_t *)v3 >> 16 & 0xff) << 40 | (*(uint64_t *)v3 >> 24 & 0xff) << 32 | (*(uint64_t *)v3 >> 32 & 0xff) << 24 | (*(uint64_t *)v3 >> 40 & 0xff) << 16 | (*(uint64_t *)v3 >> 48 & 0xff) << 8 | *(uint64_t *)v3 >> 56;
                     t1 = (v3 + 8) & 0xffffffff;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 16;
-                    struct vlk_vector vector = { .low.u64 = vlk_popcount_lanes8(v6, 0), .high.u64 = vlk_popcount_lanes8(*(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56, 0) };
-                    *(uint64_t *)(v4) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+                    struct vlk_vector vector = { .low.u64 = vlk_popcount_lanes8(v6, 0), .high.u64 = vlk_popcount_lanes8(*(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56, 0) };
+                    *(uint64_t *)v4 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -2294,12 +2294,12 @@ void count_bits(unsigned char *out, unsigned char *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = (uint32_t)n - v1;
         while (true) {
-            uint32_t v20 = *(uint8_t *)((uintptr_t)(uint32_t)v9);
+            uint32_t v20 = *(uint8_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 1;
             --v11;
             uint16_t v21 = v20 - (0x55 & v20 >> 1);
             uint8_t v22 = (v21 & 0x33) + (0x33 & v21 >> 2);
-            *(uint8_t *)((uintptr_t)(uint32_t)v10) = (uint32_t)v22 + (v22 >> 4) & 0xf;
+            *(uint8_t *)(uintptr_t)(uint32_t)v10 = (uint32_t)v22 + (v22 >> 4) & 0xf;
             v10 = (uint64_t)(uint32_t)v10 + 1;
             if (v11 == 0) break;
         }
@@ -2327,12 +2327,12 @@ void leading_zeros(unsigned int *out, unsigned int *a, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v5 = v1;
                 while (true) {
-                    uint64_t v6 = *(uint64_t *)(v3) << 32 | *(uint64_t *)(v3) >> 32;
+                    uint64_t v6 = *(uint64_t *)v3 << 32 | *(uint64_t *)v3 >> 32;
                     t1 = (v3 + 8) & 0xffffffff;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 4;
-                    struct vlk_vector vector = { .low.u64 = vlk_clz_lanes32(v6, 0), .high.u64 = vlk_clz_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, 0) };
-                    *(uint64_t *)(v4) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    struct vlk_vector vector = { .low.u64 = vlk_clz_lanes32(v6, 0), .high.u64 = vlk_clz_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, 0) };
+                    *(uint64_t *)v4 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -2346,11 +2346,11 @@ void leading_zeros(unsigned int *out, unsigned int *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = n - v1;
         while (true) {
-            uint32_t v15 = *(uint32_t *)((uintptr_t)(uint32_t)v9);
+            uint32_t v15 = *(uint32_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             --v11;
             int32_t v16 = (v15 == 0 ? 32 : __builtin_clzg(v15, 32));
-            *(uint32_t *)((uintptr_t)(uint32_t)v10) = v16;
+            *(uint32_t *)(uintptr_t)(uint32_t)v10 = v16;
             v10 = (uint64_t)(uint32_t)v10 + 4;
             if (v11 == 0) break;
         }
@@ -2387,13 +2387,13 @@ void reverse_words(int *out, int *a, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v7 = v1;
                 while (true) {
-                    uint64_t v8 = *(uint64_t *)(v5) << 32 | *(uint64_t *)(v5) >> 32;
+                    uint64_t v8 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32;
                     t1 = (v5 + 8) & 0xffffffff;
-                    int32_t v9 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int32_t v9 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v5 = (v5 - 16) & 0xffffffff;
                     v7 -= 4;
-                    int32_t v10 = *(uint64_t *)(t1) >> 32 << 32;
-                    *(uint64_t *)(v6) = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int32_t v10 = *(uint64_t *)t1 >> 32 << 32;
+                    *(uint64_t *)v6 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     *(uint64_t *)((v6 + 8) & 0xffffffff) = v8 >> 32 << 32 | v8 & 0xffffffff;
                     v6 = (v6 + 16) & 0xffffffff;
                     if (v7 == 0) break;
@@ -2409,7 +2409,7 @@ void reverse_words(int *out, int *a, int n) {
         while (true) {
             int32_t v15 = *(uint32_t *)((v13 + (v12 << 2)) & 0xffffffff);
             --v12;
-            *(uint32_t *)((uintptr_t)(uint32_t)v11) = v15;
+            *(uint32_t *)(uintptr_t)(uint32_t)v11 = v15;
             v11 = (uint64_t)(uint32_t)v11 + 4;
             if (v12 == 0) break;
         }
@@ -2465,16 +2465,16 @@ void interleave(int *out, int *a, int *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v23 = v1;
                 while (true) {
-                    int64_t v18 = *(uint64_t *)(v16) << 32 | *(uint64_t *)(v16) >> 32;
+                    int64_t v18 = *(uint64_t *)v16 << 32 | *(uint64_t *)v16 >> 32;
                     t1 = (v16 + 8) & 0xffffffff;
-                    int64_t v19 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int64_t v19 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v16 = (v16 + 16) & 0xffffffff;
                     v23 -= 4;
-                    int64_t v20 = *(uint64_t *)(v14) << 32 | *(uint64_t *)(v14) >> 32;
+                    int64_t v20 = *(uint64_t *)v14 << 32 | *(uint64_t *)v14 >> 32;
                     t1 = (v14 + 8) & 0xffffffff;
-                    int64_t v21 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    int64_t v21 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v14 = (v14 + 16) & 0xffffffff;
-                    *(uint32_t *)(v15) = v20;
+                    *(uint32_t *)v15 = v20;
                     *(uint32_t *)((v15 + 8) & 0xffffffff) = (uint64_t)v20 >> 32;
                     *(uint32_t *)((v15 + 16) & 0xffffffff) = v21;
                     *(uint32_t *)((v15 + 24) & 0xffffffff) = (uint64_t)v21 >> 32;
@@ -2495,13 +2495,13 @@ void interleave(int *out, int *a, int *b, int n) {
         uint32_t v10 = n - v1;
         v11 = ((uintptr_t)(out + (uint64_t)v1 * 0x2) & 0xffffffff) + 4;
         while (true) {
-            int32_t v24 = *(uint32_t *)((uintptr_t)(uint32_t)v8);
+            int32_t v24 = *(uint32_t *)(uintptr_t)(uint32_t)v8;
             v8 = (uint64_t)(uint32_t)v8 + 4;
             --v10;
             *(uint32_t *)((v11 - 4) & 0xffffffff) = v24;
-            int32_t v25 = *(uint32_t *)((uintptr_t)(uint32_t)v9);
+            int32_t v25 = *(uint32_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
-            *(uint32_t *)((uintptr_t)(uint32_t)v11) = v25;
+            *(uint32_t *)(uintptr_t)(uint32_t)v11 = v25;
             v11 = (uint64_t)(uint32_t)v11 + 8;
             if (v10 == 0) break;
         }
@@ -2542,14 +2542,14 @@ void deinterleave(int *even, int *odd, int *a, int n) {
                     v1 = n & 0x7ffffffc;
                     uint32_t v25 = v1;
                     while (true) {
-                        struct vlk_vector vector = { .low.u64 = *(uint32_t *)(v16) | (uint64_t)*(uint32_t *)((v16 + 8) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v16 + 16) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 24) & 0xffffffff) << 32 };
+                        struct vlk_vector vector = { .low.u64 = *(uint32_t *)v16 | (uint64_t)*(uint32_t *)((v16 + 8) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v16 + 16) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 24) & 0xffffffff) << 32 };
                         struct vlk_vector vector_2 = { .low.u64 = *(uint32_t *)((v16 + 4) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 12) & 0xffffffff) << 32, .high.u64 = *(uint32_t *)((v16 + 20) & 0xffffffff) | (uint64_t)*(uint32_t *)((v16 + 28) & 0xffffffff) << 32 };
                         v16 = (v16 + 32) & 0xffffffff;
                         v25 -= 4;
-                        *(uint64_t *)(v17) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                        *(uint64_t *)v17 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                         *(uint64_t *)((v17 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                         v17 = (v17 + 16) & 0xffffffff;
-                        *(uint64_t *)(v18) = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32;
+                        *(uint64_t *)v18 = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32;
                         *(uint64_t *)((v18 + 8) & 0xffffffff) = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32;
                         v18 = (v18 + 16) & 0xffffffff;
                         if (v25 == 0) break;
@@ -2566,11 +2566,11 @@ void deinterleave(int *even, int *odd, int *a, int n) {
         v14 = ((uintptr_t)(a + (uint64_t)v1 * 0x2) & 0xffffffff) + 4;
         while (true) {
             --v13;
-            *(uint32_t *)((uintptr_t)(uint32_t)v11) = *(uint32_t *)((v14 - 4) & 0xffffffff);
+            *(uint32_t *)(uintptr_t)(uint32_t)v11 = *(uint32_t *)((v14 - 4) & 0xffffffff);
             v11 = (uint64_t)(uint32_t)v11 + 4;
-            int32_t v26 = *(uint32_t *)((uintptr_t)(uint32_t)v14);
+            int32_t v26 = *(uint32_t *)(uintptr_t)(uint32_t)v14;
             v14 = (uint64_t)(uint32_t)v14 + 8;
-            *(uint32_t *)((uintptr_t)(uint32_t)v12) = v26;
+            *(uint32_t *)(uintptr_t)(uint32_t)v12 = v26;
             v12 = (uint64_t)(uint32_t)v12 + 4;
             if (v13 == 0) break;
         }
@@ -2617,7 +2617,7 @@ void gather_rgb(unsigned char *gray, unsigned char *rgb, int n) {
                     uint64_t v15 = vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_low8_u(v9), 1), vlk_widen_low8_u(v8)), vlk_widen_low8_u(v10));
                     uint64_t v16 = vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_high8_u(v9), 1), vlk_widen_high8_u(v8)), vlk_widen_high8_u(v10));
                     uint64_t v25 = vlk_narrow_lanes16(vlk_shift_right_lanes16(vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_low8_u(v13), 1), vlk_widen_low8_u(v12)), vlk_widen_low8_u(v14)), 2), vlk_shift_right_lanes16(vlk_add_lanes16(vlk_add_lanes16(vlk_shift_left_lanes16(vlk_widen_high8_u(v13), 1), vlk_widen_high8_u(v12)), vlk_widen_high8_u(v14)), 2));
-                    *(uint64_t *)(v6) = vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) << 56 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 8 & 0xff) << 48 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 16 & 0xff) << 40 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 24 & 0xff) << 32 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 32 & 0xff) << 24 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 40 & 0xff) << 16 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 48 & 0xff) << 8 | vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 56;
+                    *(uint64_t *)v6 = vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) << 56 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 8 & 0xff) << 48 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 16 & 0xff) << 40 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 24 & 0xff) << 32 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 32 & 0xff) << 24 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 40 & 0xff) << 16 | (vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 48 & 0xff) << 8 | vlk_narrow_lanes16(vlk_shift_right_lanes16(v15, 2), vlk_shift_right_lanes16(v16, 2)) >> 56;
                     *(uint64_t *)((v6 + 8) & 0xffffffff) = v25 << 56 | (v25 >> 8 & 0xff) << 48 | (v25 >> 16 & 0xff) << 40 | (v25 >> 24 & 0xff) << 32 | (v25 >> 32 & 0xff) << 24 | (v25 >> 40 & 0xff) << 16 | (v25 >> 48 & 0xff) << 8 | v25 >> 56;
                     v6 = (v6 + 16) & 0xffffffff;
                     if (v7 == 0) break;
@@ -2634,9 +2634,9 @@ void gather_rgb(unsigned char *gray, unsigned char *rgb, int n) {
             uint16_t v26 = *(uint8_t *)((v21 - 1) & 0xffffffff);
             --v20;
             uint16_t v27 = *(uint8_t *)((v21 - 2) & 0xffffffff);
-            uint16_t v28 = *(uint8_t *)((uintptr_t)(uint32_t)v21);
+            uint16_t v28 = *(uint8_t *)(uintptr_t)(uint32_t)v21;
             v21 = (uint64_t)(uint32_t)v21 + 3;
-            *(uint8_t *)((uintptr_t)(uint32_t)v18) = (v27 + (v26 << 1) + v28) >> 2;
+            *(uint8_t *)(uintptr_t)(uint32_t)v18 = (v27 + (v26 << 1) + v28) >> 2;
             v18 = (uint64_t)(uint32_t)v18 + 1;
             if (v20 == 0) break;
         }
@@ -2659,7 +2659,7 @@ void fill_words(int *out, int value, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v5 = v1;
             while (true) {
-                *(uint64_t *)(v4) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                *(uint64_t *)v4 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                 *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                 v4 = (v4 + 16) & 0xffffffff;
                 v5 -= 4;
@@ -2672,7 +2672,7 @@ void fill_words(int *out, int value, int n) {
         v6 = (uintptr_t)(out + v1);
         uint32_t v7 = n - v1;
         while (true) {
-            *(uint32_t *)((uintptr_t)(uint32_t)v6) = value;
+            *(uint32_t *)(uintptr_t)(uint32_t)v6 = value;
             v6 = (uint64_t)(uint32_t)v6 + 4;
             --v7;
             if (v7 == 0) break;
@@ -2701,14 +2701,14 @@ void widening_multiply(int *out, short *a, short *b, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v5 = v1;
             while (true) {
-                uint64_t v6 = *(uint64_t *)(v2) << 48 | (*(uint64_t *)(v2) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v2) >> 32 & 0xffff) << 16 | *(uint64_t *)(v2) >> 48;
+                uint64_t v6 = *(uint64_t *)v2 << 48 | (*(uint64_t *)v2 >> 16 & 0xffff) << 32 | (*(uint64_t *)v2 >> 32 & 0xffff) << 16 | *(uint64_t *)v2 >> 48;
                 v2 = (v2 + 8) & 0xffffffff;
                 v5 -= 4;
-                uint64_t v7 = *(uint64_t *)(v3) << 48 | (*(uint64_t *)(v3) >> 16 & 0xffff) << 32 | (*(uint64_t *)(v3) >> 32 & 0xffff) << 16 | *(uint64_t *)(v3) >> 48;
+                uint64_t v7 = *(uint64_t *)v3 << 48 | (*(uint64_t *)v3 >> 16 & 0xffff) << 32 | (*(uint64_t *)v3 >> 32 & 0xffff) << 16 | *(uint64_t *)v3 >> 48;
                 v3 = (v3 + 8) & 0xffffffff;
                 uint64_t t113 = vlk_mul_lanes32(vlk_widen_high16_s(v7), vlk_widen_high16_s(v6));
                 uint64_t v15 = vlk_mul_lanes32(vlk_widen_low16_s(v7), vlk_widen_low16_s(v6));
-                *(uint64_t *)(v4) = v15 << 32 | v15 >> 32;
+                *(uint64_t *)v4 = v15 << 32 | v15 >> 32;
                 *(uint64_t *)((v4 + 8) & 0xffffffff) = t113 << 32 | t113 >> 32;
                 v4 = (v4 + 16) & 0xffffffff;
                 if (v5 == 0) break;
@@ -2722,12 +2722,12 @@ void widening_multiply(int *out, short *a, short *b, int n) {
         v11 = (uintptr_t)(out + v1);
         uint32_t v12 = n - v1;
         while (true) {
-            int16_t v16 = *(int16_t *)((uintptr_t)(uint32_t)v9);
+            int16_t v16 = *(int16_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 2;
             --v12;
-            int16_t v14 = *(int16_t *)((uintptr_t)(uint32_t)v10);
+            int16_t v14 = *(int16_t *)(uintptr_t)(uint32_t)v10;
             v10 = (uint64_t)(uint32_t)v10 + 2;
-            *(uint32_t *)((uintptr_t)(uint32_t)v11) = v14 * v16;
+            *(uint32_t *)(uintptr_t)(uint32_t)v11 = v14 * v16;
             v11 = (uint64_t)(uint32_t)v11 + 4;
             if (v12 == 0) break;
         }
@@ -2756,7 +2756,7 @@ long long sum_longs(long long *a, int n) {
             v1 = n & 0x7ffffffe;
             uint32_t v3 = v1;
             while (true) {
-                struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v6), .high.u64 = *(uint64_t *)((v6 + 8) & 0xffffffff) };
+                struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)v6, .high.u64 = *(uint64_t *)((v6 + 8) & 0xffffffff) };
                 v6 = (v6 + 16) & 0xffffffff;
                 v3 -= 2;
                 vector.low.u64 = vector_2.low.u64 + vector.low.u64;
@@ -2773,7 +2773,7 @@ long long sum_longs(long long *a, int n) {
         v12 = (uintptr_t)(a + v1);
         uint32_t v13 = n - v1;
         while (true) {
-            uint32_t v14 = *(uint32_t *)((uintptr_t)(uint32_t)v12);
+            uint32_t v14 = *(uint32_t *)(uintptr_t)(uint32_t)v12;
             uint32_t v15 = *(uint32_t *)((uint64_t)(uint32_t)v12 + 0x4);
             uint32_t v16 = v18;
             v18 = v15 + v18;
@@ -2808,14 +2808,14 @@ void to_float(float *out, int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                vector.low.u64 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                vector.low.u64 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                int32_t v6 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                int32_t v6 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
                 vector.low.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)vector.low.u64 }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(vector.low.u64 >> 32) }).bits << 32;
-                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(*(uint64_t *)(t1) >> 32) }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)*(uint64_t *)(t1) }).bits << 32;
-                *(uint64_t *)(v3) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(*(uint64_t *)t1 >> 32) }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)*(uint64_t *)t1 }).bits << 32;
+                *(uint64_t *)v3 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                 *(uint64_t *)((v3 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
                 if (v4 == 0) break;
@@ -2828,10 +2828,10 @@ void to_float(float *out, int *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = n - v1;
         while (true) {
-            int32_t v12 = *(uint32_t *)((uintptr_t)(uint32_t)v9);
+            int32_t v12 = *(uint32_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             --v11;
-            *(uint32_t *)((uintptr_t)(uint32_t)v10) = ((union { float value; uint32_t bits; }){ .value = v12 }).bits;
+            *(uint32_t *)(uintptr_t)(uint32_t)v10 = ((union { float value; uint32_t bits; }){ .value = v12 }).bits;
             v10 = (uint64_t)(uint32_t)v10 + 4;
             if (v11 == 0) break;
         }
@@ -2857,13 +2857,13 @@ void from_float(int *out, float *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                uint64_t v5 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                uint64_t v5 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                int32_t v6 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                int32_t v6 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
-                uint64_t v14 = (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = *(uint64_t *)(t1) >> 32 }).value) | (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = *(uint64_t *)(t1) & 0xffffffff }).value) << 32;
-                *(uint64_t *)(v3) = (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = v5 }).value) << 32 | (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = v5 >> 32 }).value);
+                uint64_t v14 = (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = *(uint64_t *)t1 >> 32 }).value) | (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = *(uint64_t *)t1 & 0xffffffff }).value) << 32;
+                *(uint64_t *)v3 = (uint64_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = v5 }).value) << 32 | (uint32_t)vlk_int32_from_float_sat(((union { uint32_t bits; float value; }){ .bits = v5 >> 32 }).value);
                 *(uint64_t *)((v3 + 8) & 0xffffffff) = v14 << 32 | v14 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
                 if (v4 == 0) break;
@@ -2876,10 +2876,10 @@ void from_float(int *out, float *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = n - v1;
         while (true) {
-            float v12 = *(float *)((uintptr_t)(uint32_t)v9);
+            float v12 = *(float *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             --v11;
-            *(uint32_t *)((uintptr_t)(uint32_t)v10) = vlk_int32_from_float_sat(v12);
+            *(uint32_t *)(uintptr_t)(uint32_t)v10 = vlk_int32_from_float_sat(v12);
             v10 = (uint64_t)(uint32_t)v10 + 4;
             if (v11 == 0) break;
         }
@@ -2906,14 +2906,14 @@ void fixed_point(float *out, int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v4 = v1;
             while (true) {
-                vector.low.u64 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                vector.low.u64 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                int32_t v6 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                int32_t v6 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 v4 -= 4;
                 vector.low.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)vector.low.u64 / 65536.0f }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(vector.low.u64 >> 32) / 65536.0f }).bits << 32;
-                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(*(uint64_t *)(t1) >> 32) / 65536.0f }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)*(uint64_t *)(t1) / 65536.0f }).bits << 32;
-                *(uint64_t *)(v3) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                vector.high.u64 = ((union { float value; uint32_t bits; }){ .value = (float)(int32_t)(*(uint64_t *)t1 >> 32) / 65536.0f }).bits | (uint64_t)((union { float value; uint32_t bits; }){ .value = (float)(int32_t)*(uint64_t *)t1 / 65536.0f }).bits << 32;
+                *(uint64_t *)v3 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                 *(uint64_t *)((v3 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
                 if (v4 == 0) break;
@@ -2926,10 +2926,10 @@ void fixed_point(float *out, int *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = n - v1;
         while (true) {
-            int32_t v13 = *(uint32_t *)((uintptr_t)(uint32_t)v9);
+            int32_t v13 = *(uint32_t *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             --v11;
-            *(uint32_t *)((uintptr_t)(uint32_t)v10) = ((union { float value; uint32_t bits; }){ .value = (float)v13 * 1.52587890625e-5f }).bits;
+            *(uint32_t *)(uintptr_t)(uint32_t)v10 = ((union { float value; uint32_t bits; }){ .value = (float)v13 * 1.52587890625e-5f }).bits;
             v10 = (uint64_t)(uint32_t)v10 + 4;
             if (v11 == 0) break;
         }
@@ -2969,9 +2969,9 @@ void saxpy(float *out, float *a, float *b, float k, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v38 = v1;
                 while (true) {
-                    uint64_t v23 = *(uint64_t *)(v19) << 32 | *(uint64_t *)(v19) >> 32;
+                    uint64_t v23 = *(uint64_t *)v19 << 32 | *(uint64_t *)v19 >> 32;
                     uint64_t t1 = (v19 + 8) & 0xffffffff;
-                    uint64_t v24 = *(uint64_t *)((uintptr_t)(uint32_t)t1) << 32 | *(uint64_t *)((uintptr_t)(uint32_t)t1) >> 32;
+                    uint64_t v24 = *(uint64_t *)(uintptr_t)(uint32_t)t1 << 32 | *(uint64_t *)(uintptr_t)(uint32_t)t1 >> 32;
                     v19 = (v19 + 16) & 0xffffffff;
                     v38 -= 4;
                     t1 = ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v23 & 0x7f800000) == 0 ? v23 & 0x80000000 : v23 & 0xffffffff) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value }).bits;
@@ -2996,9 +2996,9 @@ void saxpy(float *out, float *a, float *b, float k, int n) {
                     t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
                     t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value) }).bits) }).value;
                     uint64_t v40 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(((union { uint32_t bits; float value; }){ .bits = t2 }).value * (double)((union { uint32_t bits; float value; }){ .bits = t3 }).value) }).bits)) | (isunordered(t10, t10) ? 0x7fc00000 : ((((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7fffffffffffffff) < 0x3810000000000000 ? ((union { double value; uint64_t bits; }){ .value = t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits >> 32 & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = (float)(t8 * (double)((union { uint32_t bits; float value; }){ .bits = t9 }).value) }).bits)) << 32;
-                    uint64_t v27 = *(uint64_t *)(v20) << 32 | *(uint64_t *)(v20) >> 32;
+                    uint64_t v27 = *(uint64_t *)v20 << 32 | *(uint64_t *)v20 >> 32;
                     t1 = (v20 + 8) & 0xffffffff;
-                    uint64_t v28 = *(uint64_t *)((uintptr_t)(uint32_t)t1) << 32 | *(uint64_t *)((uintptr_t)(uint32_t)t1) >> 32;
+                    uint64_t v28 = *(uint64_t *)(uintptr_t)(uint32_t)t1 << 32 | *(uint64_t *)(uintptr_t)(uint32_t)t1 >> 32;
                     v20 = (v20 + 16) & 0xffffffff;
                     t1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v39 & 0x7f800000) == 0 ? v39 & 0x80000000 : v39 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((v27 & 0x7f800000) == 0 ? v27 & 0x80000000 : v27 & 0xffffffff) }).value }).bits;
                     t2 = ((v39 & 0x7f800000) == 0 ? v39 & 0x80000000 : v39);
@@ -3022,7 +3022,7 @@ void saxpy(float *out, float *a, float *b, float k, int n) {
                     t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
                     t10 = ((union { uint32_t bits; float value; }){ .bits = ((t7 & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits) }).value;
                     uint64_t v42 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value + ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 + ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits)) << 32;
-                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)(v21), .high.u64 = *(uint64_t *)((v21 + 8) & 0xffffffff) };
+                    struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)v21, .high.u64 = *(uint64_t *)((v21 + 8) & 0xffffffff) };
                     struct vlk_vector vector_3 = { .low.u32 = vector_2.low.u64 << 32 | vector_2.low.u64 >> 32, .high.u32 = vector_2.high.u64 << 32 | vector_2.high.u64 >> 32 };
                     t1 = ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((v41 & 0x7f800000) == 0 ? v41 & 0x80000000 : v41 & 0xffffffff) }).value - ((union { uint32_t bits; float value; }){ .bits = ((vector_3.low.u32 & 0x7f800000) == 0 ? vector_3.low.u32 & 0x80000000 : vector_2.low.u64 >> 32) }).value }).bits;
                     t2 = ((v41 & 0x7f800000) == 0 ? v41 & 0x80000000 : v41);
@@ -3045,7 +3045,7 @@ void saxpy(float *out, float *a, float *b, float k, int n) {
                     t9 = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6);
                     t10 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value - ((union { uint32_t bits; float value; }){ .bits = ((t6 & 0x7f800000) == 0 ? t6 & 0x80000000 : t6) }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits) }).value;
                     uint64_t v46 = (isunordered(t4, t4) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = ((union { uint32_t bits; float value; }){ .bits = t2 }).value - ((union { uint32_t bits; float value; }){ .bits = t3 }).value }).bits)) | (uint64_t)(isunordered(t10, t10) ? 0x7fc00000 : ((((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t8 - ((union { uint32_t bits; float value; }){ .bits = t9 }).value }).bits)) << 32;
-                    *(uint64_t *)(v21) = v45 << 32 | v45 >> 32;
+                    *(uint64_t *)v21 = v45 << 32 | v45 >> 32;
                     *(uint64_t *)((v21 + 8) & 0xffffffff) = v46 << 32 | v46 >> 32;
                     v21 = (v21 + 16) & 0xffffffff;
                     if (v38 == 0) break;
@@ -3060,14 +3060,14 @@ void saxpy(float *out, float *a, float *b, float k, int n) {
         v9 = (uintptr_t)(out + v1);
         uint32_t v10 = n - v1;
         while (true) {
-            float v11 = *(float *)((uintptr_t)(uint32_t)v7);
+            float v11 = *(float *)(uintptr_t)(uint32_t)v7;
             v7 = (uint64_t)(uint32_t)v7 + 4;
             --v10;
-            float v12 = *(float *)((uintptr_t)(uint32_t)v8);
+            float v12 = *(float *)(uintptr_t)(uint32_t)v8;
             v8 = (uint64_t)(uint32_t)v8 + 4;
             float v47 = v11 * k + v12;
-            float v48 = *(float *)((uintptr_t)(uint32_t)v9);
-            *(uint32_t *)((uintptr_t)(uint32_t)v9) = ((union { float value; uint32_t bits; }){ .value = v47 - v48 }).bits;
+            float v48 = *(float *)(uintptr_t)(uint32_t)v9;
+            *(uint32_t *)(uintptr_t)(uint32_t)v9 = ((union { float value; uint32_t bits; }){ .value = v47 - v48 }).bits;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             if (v10 == 0) break;
         }
@@ -3114,14 +3114,14 @@ void float_max(float *out, float *a, float *b, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v20 = v1;
                 while (true) {
-                    uint64_t v14 = *(uint64_t *)(v11) << 32 | *(uint64_t *)(v11) >> 32;
+                    uint64_t v14 = *(uint64_t *)v11 << 32 | *(uint64_t *)v11 >> 32;
                     t1 = (v11 + 8) & 0xffffffff;
-                    uint64_t v15 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v15 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v11 = (v11 + 16) & 0xffffffff;
                     v20 -= 4;
-                    uint64_t v16 = *(uint64_t *)(v10) << 32 | *(uint64_t *)(v10) >> 32;
+                    uint64_t v16 = *(uint64_t *)v10 << 32 | *(uint64_t *)v10 >> 32;
                     t1 = (v10 + 8) & 0xffffffff;
-                    uint64_t v17 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                    uint64_t v17 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                     v10 = (v10 + 16) & 0xffffffff;
                     t1 = ((v16 & 0x7f800000) == 0 ? v16 & 0x80000000 : v16 & 0xffffffff);
                     t2 = ((v14 & 0x7f800000) == 0 ? v14 & 0x80000000 : v14);
@@ -3136,7 +3136,7 @@ void float_max(float *out, float *a, float *b, int n) {
                     t5 = ((union { uint32_t bits; float value; }){ .bits = v15 >> 32 }).value;
                     t6 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
                     uint64_t v22 = (isunordered(((union { uint32_t bits; float value; }){ .bits = t1 }).value, ((union { uint32_t bits; float value; }){ .bits = t2 }).value) ? 0x7fc00000 : (((t1 | t2) & 0x7fffffff) == 0 ? t1 & t2 : (((union { uint32_t bits; float value; }){ .bits = t1 }).value < ((union { uint32_t bits; float value; }){ .bits = t2 }).value ? t2 : t1))) | (uint64_t)(isunordered(t4, t6) ? 0x7fc00000 : (((((union { float value; uint32_t bits; }){ .value = t4 }).bits | ((union { float value; uint32_t bits; }){ .value = t6 }).bits) & 0x7fffffff) == 0 ? ((union { float value; uint32_t bits; }){ .value = t4 }).bits & ((union { float value; uint32_t bits; }){ .value = t6 }).bits : (t4 < t6 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits : ((union { float value; uint32_t bits; }){ .value = t4 }).bits))) << 32;
-                    *(uint64_t *)(v12) = v21 << 32 | v21 >> 32;
+                    *(uint64_t *)v12 = v21 << 32 | v21 >> 32;
                     *(uint64_t *)((v12 + 8) & 0xffffffff) = v22 << 32 | v22 >> 32;
                     v12 = (v12 + 16) & 0xffffffff;
                     if (v20 == 0) break;
@@ -3151,10 +3151,10 @@ void float_max(float *out, float *a, float *b, int n) {
         v7 = (uintptr_t)(out + v1);
         uint32_t v8 = n - v1;
         while (true) {
-            uint64_t v9 = v13 & 0xffffffff00000000 | *(uint32_t *)((uintptr_t)(uint32_t)v6);
+            uint64_t v9 = v13 & 0xffffffff00000000 | *(uint32_t *)(uintptr_t)(uint32_t)v6;
             v6 = (uint64_t)(uint32_t)v6 + 4;
             --v8;
-            v18 = v18 & 0xffffffff00000000 | *(uint32_t *)((uintptr_t)(uint32_t)v5);
+            v18 = v18 & 0xffffffff00000000 | *(uint32_t *)(uintptr_t)(uint32_t)v5;
             v5 = (uint64_t)(uint32_t)v5 + 4;
             t1 = ((v18 & 0x7f800000) == 0 ? v18 & 0x80000000 : v18 & 0xffffffff);
             t2 = ((v9 & 0x7f800000) == 0 ? v9 & 0x80000000 : v9);
@@ -3163,7 +3163,7 @@ void float_max(float *out, float *a, float *b, int n) {
             t5 = ((union { uint32_t bits; float value; }){ .bits = v9 >> 32 }).value;
             t6 = ((union { uint32_t bits; float value; }){ .bits = ((((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x7f800000) == 0 ? ((union { float value; uint32_t bits; }){ .value = t5 }).bits & 0x80000000 : ((union { float value; uint32_t bits; }){ .value = t5 }).bits) }).value;
             v13 = (isunordered(((union { uint32_t bits; float value; }){ .bits = t1 }).value, ((union { uint32_t bits; float value; }){ .bits = t2 }).value) ? 0x7fc00000 : (((t1 | t2) & 0x7fffffff) == 0 ? t1 & t2 : (((union { uint32_t bits; float value; }){ .bits = t1 }).value < ((union { uint32_t bits; float value; }){ .bits = t2 }).value ? t2 : t1))) | (uint64_t)(isunordered(t4, t6) ? 0x7fc00000 : (((((union { float value; uint32_t bits; }){ .value = t4 }).bits | ((union { float value; uint32_t bits; }){ .value = t6 }).bits) & 0x7fffffff) == 0 ? ((union { float value; uint32_t bits; }){ .value = t4 }).bits & ((union { float value; uint32_t bits; }){ .value = t6 }).bits : (t4 < t6 ? ((union { float value; uint32_t bits; }){ .value = t6 }).bits : ((union { float value; uint32_t bits; }){ .value = t4 }).bits))) << 32;
-            *(uint32_t *)((uintptr_t)(uint32_t)v7) = v13;
+            *(uint32_t *)(uintptr_t)(uint32_t)v7 = v13;
             v7 = (uint64_t)(uint32_t)v7 + 4;
             if (v8 == 0) break;
         }
@@ -3192,13 +3192,13 @@ void float_abs(float *out, float *a, int n) {
                 v1 = n & 0x7ffffffc;
                 uint32_t v5 = v1;
                 while (true) {
-                    vector.low.u64 = *(uint64_t *)(v3) << 32 | *(uint64_t *)(v3) >> 32;
+                    vector.low.u64 = *(uint64_t *)v3 << 32 | *(uint64_t *)v3 >> 32;
                     t1 = (v3 + 8) & 0xffffffff;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 4;
                     vector.low.u64 &= 0x7fffffff7fffffff;
-                    vector.high.u64 = (*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32) & 0x7fffffff7fffffff;
-                    *(uint64_t *)(v4) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                    vector.high.u64 = (*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32) & 0x7fffffff7fffffff;
+                    *(uint64_t *)v4 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -3212,10 +3212,10 @@ void float_abs(float *out, float *a, int n) {
         v10 = (uintptr_t)(out + v1);
         uint32_t v11 = n - v1;
         while (true) {
-            float v12 = *(float *)((uintptr_t)(uint32_t)v9);
+            float v12 = *(float *)(uintptr_t)(uint32_t)v9;
             v9 = (uint64_t)(uint32_t)v9 + 4;
             --v11;
-            *(uint32_t *)((uintptr_t)(uint32_t)v10) = ((union { float value; uint32_t bits; }){ .value = fabsf(v12) }).bits;
+            *(uint32_t *)(uintptr_t)(uint32_t)v10 = ((union { float value; uint32_t bits; }){ .value = fabsf(v12) }).bits;
             v10 = (uint64_t)(uint32_t)v10 + 4;
             if (v11 == 0) break;
         }
@@ -3250,9 +3250,9 @@ float float_sum(float *a, int n) {
             v2 = n & 0x7ffffffc;
             uint32_t v7 = v2;
             while (true) {
-                uint64_t v8 = *(uint64_t *)(v6) << 32 | *(uint64_t *)(v6) >> 32;
+                uint64_t v8 = *(uint64_t *)v6 << 32 | *(uint64_t *)v6 >> 32;
                 float t1 = ((union { uint32_t bits; float value; }){ .bits = (v6 + 8) & 0xffffffff }).value;
-                uint64_t v9 = *(uint64_t *)((uintptr_t)((union { float value; uint32_t bits; }){ .value = t1 }).bits) << 32 | *(uint64_t *)((uintptr_t)((union { float value; uint32_t bits; }){ .value = t1 }).bits) >> 32;
+                uint64_t v9 = *(uint64_t *)(uintptr_t)((union { float value; uint32_t bits; }){ .value = t1 }).bits << 32 | *(uint64_t *)(uintptr_t)((union { float value; uint32_t bits; }){ .value = t1 }).bits >> 32;
                 v6 = (v6 + 16) & 0xffffffff;
                 v7 -= 4;
                 t1 = ((union { uint32_t bits; float value; }){ .bits = ((v8 & 0x7f800000) == 0 ? v8 & 0x80000000 : v8 & 0xffffffff) }).value + ((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value;
@@ -3295,7 +3295,7 @@ float float_sum(float *a, int n) {
         v11 = (uintptr_t)(a + v2);
         uint32_t v12 = n - v2;
         while (true) {
-            float v13 = *(float *)((uintptr_t)(uint32_t)v11);
+            float v13 = *(float *)(uintptr_t)(uint32_t)v11;
             v11 = (uint64_t)(uint32_t)v11 + 4;
             --v12;
             v1 = v13 + v1;
@@ -3328,21 +3328,21 @@ void float_equal(int *out, float *a, float *b, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v5 = v1;
             while (true) {
-                vector.low.u64 = *(uint64_t *)(v3) << 32 | *(uint64_t *)(v3) >> 32;
+                vector.low.u64 = *(uint64_t *)v3 << 32 | *(uint64_t *)v3 >> 32;
                 t1 = (v3 + 8) & 0xffffffff;
-                vector.high.u64 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                vector.high.u64 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                 v3 = (v3 + 16) & 0xffffffff;
                 v5 -= 4;
-                uint64_t v8 = *(uint64_t *)(v2) << 32 | *(uint64_t *)(v2) >> 32;
+                uint64_t v8 = *(uint64_t *)v2 << 32 | *(uint64_t *)v2 >> 32;
                 t1 = (v2 + 8) & 0xffffffff;
-                uint32_t v9 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+                uint32_t v9 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
                 v2 = (v2 + 16) & 0xffffffff;
                 vector.low.u64 = (int64_t)((uint64_t)(((union { uint32_t bits; float value; }){ .bits = ((v8 & 0x7f800000) == 0 ? v8 & 0x80000000 : v8 & 0xffffffff) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value) * 0xffffffff) | (uint64_t)((((union { uint32_t bits; float value; }){ .bits = ((v8 >> 32 & 0x7f800000) == 0 ? v8 >> 32 & 0x80000000 : v8 >> 32) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 >> 32 & 0x7f800000) == 0 ? vector.low.u64 >> 32 & 0x80000000 : vector.low.u64 >> 32) }).value) * 0xffffffff) << 32;
                 uint32_t t2 = vector.high.u64 >> 32;
-                vector.high.u64 = (int64_t)((uint64_t)(((union { uint32_t bits; float value; }){ .bits = ((v9 & 0x7f800000) == 0 ? v9 & 0x80000000 : *(uint64_t *)(t1) >> 32) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64 & 0xffffffff) }).value) * 0xffffffff) | (uint64_t)((((union { uint32_t bits; float value; }){ .bits = ((*(uint64_t *)(t1) & 0x7f800000) == 0 ? *(uint64_t *)(t1) & 0x80000000 : *(uint64_t *)(t1) & 0xffffffff) }).value == ((union { uint32_t bits; float value; }){ .bits = ((t2 & 0x7f800000) == 0 ? t2 & 0x80000000 : t2) }).value) * 0xffffffff) << 32;
+                vector.high.u64 = (int64_t)((uint64_t)(((union { uint32_t bits; float value; }){ .bits = ((v9 & 0x7f800000) == 0 ? v9 & 0x80000000 : *(uint64_t *)t1 >> 32) }).value == ((union { uint32_t bits; float value; }){ .bits = ((vector.high.u64 & 0x7f800000) == 0 ? vector.high.u64 & 0x80000000 : vector.high.u64 & 0xffffffff) }).value) * 0xffffffff) | (uint64_t)((((union { uint32_t bits; float value; }){ .bits = ((*(uint64_t *)t1 & 0x7f800000) == 0 ? *(uint64_t *)t1 & 0x80000000 : *(uint64_t *)t1 & 0xffffffff) }).value == ((union { uint32_t bits; float value; }){ .bits = ((t2 & 0x7f800000) == 0 ? t2 & 0x80000000 : t2) }).value) * 0xffffffff) << 32;
                 vector.low.u64 &= 0x100000001;
                 vector.high.u64 &= 0x100000001;
-                *(uint64_t *)(v4) = vector.low.u64 << 32 | vector.low.u64 >> 32;
+                *(uint64_t *)v4 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                 *(uint64_t *)((v4 + 8) & 0xffffffff) = vector.high.u64 << 32 | vector.high.u64 >> 32;
                 v4 = (v4 + 16) & 0xffffffff;
                 if (v5 == 0) break;
@@ -3356,12 +3356,12 @@ void float_equal(int *out, float *a, float *b, int n) {
         v16 = (uintptr_t)(out + v1);
         uint32_t v17 = n - v1;
         while (true) {
-            float v18 = *(float *)((uintptr_t)(uint32_t)v15);
+            float v18 = *(float *)(uintptr_t)(uint32_t)v15;
             v15 = (uint64_t)(uint32_t)v15 + 4;
-            float v19 = *(float *)((uintptr_t)(uint32_t)v14);
+            float v19 = *(float *)(uintptr_t)(uint32_t)v14;
             v14 = (uint64_t)(uint32_t)v14 + 4;
             --v17;
-            *(uint32_t *)((uintptr_t)(uint32_t)v16) = v19 == (double)v18;
+            *(uint32_t *)(uintptr_t)(uint32_t)v16 = v19 == (double)v18;
             v16 = (uint64_t)(uint32_t)v16 + 4;
             if (v17 == 0) break;
         }
@@ -3375,12 +3375,12 @@ void float_equal(int *out, float *a, float *b, int n) {
 void copy_block(struct block *out, struct block *in) {
     uintptr_t t1;
 
-    int32_t v1 = *(uint64_t *)(in) << 32 | *(uint64_t *)(in) >> 32;
+    int32_t v1 = *(uint64_t *)in << 32 | *(uint64_t *)in >> 32;
     t1 = (uintptr_t)((uint8_t *)in + 0x8) & 0xffffffff;
-    uint64_t v2 = *(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32;
+    uint64_t v2 = *(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32;
     struct S2 *v3 = (struct S2 *)((uint8_t *)in + 0x10);
     struct vlk_vector vector = { .low.s64 = v3->f_0, .high.s64 = v3->f_8 };
-    *(uint64_t *)(out) = *(uint64_t *)(in) >> 32 << 32 | *(uint64_t *)(in) & 0xffffffff;
+    *(uint64_t *)out = *(uint64_t *)in >> 32 << 32 | *(uint64_t *)in & 0xffffffff;
     *(uint64_t *)((uint8_t *)out + 0x8) = v2 << 32 | v2 >> 32;
     struct S2 *v6 = (struct S2 *)((uint8_t *)out + 0x10);
     v6->f_0 = vector.low.s64;

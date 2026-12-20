@@ -90,7 +90,7 @@ void sub_201280(void) {
 /* vlk pseudo-C: sub_201290 @ 0x201290 */
 /* ref: 0x2022a0 -> 0x200158 "test ladder" */
 int32_t sub_201290(void) {
-    return *(int8_t *)(g_2022a0);
+    return *(int8_t *)g_2022a0;
 }
 -- references
 0x2022a0 -> 0x200158 "test ladder"

@@ -47,7 +47,7 @@ long record_total(struct record *items, int n) {
         do {
             uint64_t v7 = *(int16_t *)(v6 - 0x48) * *(uint64_t *)(v6 - 0x50) + v4;
             uint64_t v8 = *(int16_t *)(v6 - 0x18) * *(uint64_t *)(v6 - 0x20) + *(int16_t *)(v6 - 0x30) * *(uint64_t *)(v6 - 0x38) + v7;
-            v4 = *(int16_t *)(v6) * *(uint64_t *)(v6 - 0x8) + v8;
+            v4 = *(int16_t *)v6 * *(uint64_t *)(v6 - 0x8) + v8;
             v3 = (uint64_t)v3 + 4;
             v6 += 0x60;
         } while (v1 != v3);
@@ -134,5 +134,5 @@ unsigned int flags_level(struct flags f) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x201330 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    *(uint8_t *)(f) = *(uint8_t *)(f) & 0xf1 | mode + mode & 0xe;
+    *(uint8_t *)f = *(uint8_t *)f & 0xf1 | mode + mode & 0xe;
 }

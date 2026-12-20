@@ -29,56 +29,56 @@ int32_t d7(int32_t a0) {
     switch (a0) {
     case 0:
         for (i = 0; i < 1; i++) {
-            *(uint32_t *)(0x10000) = i + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 1:
         for (i_2 = 0; i_2 < 2; i_2++) {
-            *(uint32_t *)(0x10000) = i_2 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_2 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 2:
         for (i_3 = 0; i_3 < 3; i_3++) {
-            *(uint32_t *)(0x10000) = i_3 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_3 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 3:
         for (i_4 = 0; i_4 < 4; i_4++) {
-            *(uint32_t *)(0x10000) = i_4 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_4 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 4:
         for (i_5 = 0; i_5 < 5; i_5++) {
-            *(uint32_t *)(0x10000) = i_5 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_5 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 5:
         for (i_6 = 0; i_6 < 6; i_6++) {
-            *(uint32_t *)(0x10000) = i_6 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_6 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 6:
         for (i_7 = 0; i_7 < 7; i_7++) {
-            *(uint32_t *)(0x10000) = i_7 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_7 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 7:
         for (i_8 = 0; i_8 < 8; i_8++) {
-            *(uint32_t *)(0x10000) = i_8 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_8 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 8:
         for (i_9 = 0; i_9 < 9; i_9++) {
-            *(uint32_t *)(0x10000) = i_9 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_9 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 9:
         for (i_10 = 0; i_10 < 10; i_10++) {
-            *(uint32_t *)(0x10000) = i_10 + *(uint32_t *)(0x10000);
+            *(uint32_t *)0x10000 = i_10 + *(uint32_t *)0x10000;
         }
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     default:
-        *(uint32_t *)(0x10000) = 0xffffffff;
-        return *(uint32_t *)(0x10000);
+        *(uint32_t *)0x10000 = 0xffffffff;
+        return *(uint32_t *)0x10000;
     }
 }

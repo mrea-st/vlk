@@ -52,7 +52,7 @@ unsigned int address_branch(unsigned int *pointer, unsigned int value) {
     } else {
         v2 = value + 3;
     }
-    *(uint32_t *)(v1) = v2;
+    *(uint32_t *)v1 = v2;
     return v2 + 7;
 }
 

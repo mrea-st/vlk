@@ -50,7 +50,7 @@ int32_t sub_180001090(void) {
 /* vlk pseudo-C: sub_1800010a0 @ 0x1800010a0 */
 /* ref: 0x180003000 -> 0x180002000 "test ladder" */
 int32_t sub_1800010a0(void) {
-    return *(int8_t *)(g_180003000);
+    return *(int8_t *)g_180003000;
 }
 -- references
 0x180003000 -> 0x180002000 "test ladder"

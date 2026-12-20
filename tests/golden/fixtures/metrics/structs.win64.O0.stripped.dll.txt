@@ -18,7 +18,7 @@ struct S2 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 int32_t sub_180001000(uint64_t a0) {
-    return (*(uint32_t *)(a0 + 0x8) - *(uint32_t *)(a0)) * (*(uint32_t *)(a0 + 0xc) - *(uint32_t *)(a0 + 0x4));
+    return (*(uint32_t *)(a0 + 0x8) - *(uint32_t *)a0) * (*(uint32_t *)(a0 + 0xc) - *(uint32_t *)(a0 + 0x4));
 }
 
 == 0x180001030 -

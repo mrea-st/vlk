@@ -163,13 +163,17 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: &u8, ctx: &Ctx<'_>) -> St
                 }
             }
         }
-        None => format!(
-            "*({} *)({}) = {};",
-            type_of(*width, false),
-            expr::local_plus_offset(addr, ctx)
-                .unwrap_or_else(|| expr::pointer_operand(addr, ctx).text),
-            conformed(value, integer_value(value, stored_bits, ctx), None, ctx)
-        ),
+        None => {
+            let ty = type_of(*width, false);
+            let target = match expr::local_plus_offset(addr, ctx) {
+                Some(bytes) => format!("*({ty} *)({bytes})"),
+                None => expr::dereferenced(ty, addr, ctx),
+            };
+            format!(
+                "{target} = {};",
+                conformed(value, integer_value(value, stored_bits, ctx), None, ctx)
+            )
+        }
     }
 }
 

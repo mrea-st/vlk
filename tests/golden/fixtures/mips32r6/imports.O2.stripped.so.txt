@@ -38,7 +38,7 @@ int32_t report(const char *a0) {
 int32_t sub_10364(uint32_t a0, uint32_t a1) {
     uintptr_t v2;
 
-    int32_t v1 = *(uint8_t *)((uintptr_t)a0);
+    int32_t v1 = *(uint8_t *)(uintptr_t)a0;
     if (v1 == 0) {
         return 0;
     }
@@ -47,7 +47,7 @@ int32_t sub_10364(uint32_t a0, uint32_t a1) {
     do {
         v3 = a1 * (int8_t)v1 + v3;
         sink = v3;
-        v1 = *(uint8_t *)((uintptr_t)(uint32_t)v2);
+        v1 = *(uint8_t *)(uintptr_t)(uint32_t)v2;
         v2 = (v2 + 1) & 0xffffffff;
     } while (v1 != 0);
     return v3;

@@ -75,19 +75,19 @@ int32_t big_sum(struct S1 *a0) {
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x1001035c */
 unsigned char word_low_byte(int32_t a0) {
-    return *(uint8_t *)((uintptr_t)(uint32_t)a0);
+    return *(uint8_t *)(uintptr_t)(uint32_t)a0;
 }
 
 == 0x10010378 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x10010378 */
 unsigned int flags_level(int32_t a0) {
-    uint32_t v1 = *(uint8_t *)((uintptr_t)(uint32_t)a0);
+    uint32_t v1 = *(uint8_t *)(uintptr_t)(uint32_t)a0;
     if (v1 >> 7 == 0) {
-        int32_t v5 = *(uint8_t *)((uintptr_t)(uint32_t)a0);
+        int32_t v5 = *(uint8_t *)(uintptr_t)(uint32_t)a0;
         return v5 >> 4 & 0x7;
     }
-    int32_t v6 = *(uint8_t *)((uintptr_t)(uint32_t)a0);
+    int32_t v6 = *(uint8_t *)(uintptr_t)(uint32_t)a0;
     return v6 & 0xf;
 }
 
@@ -98,5 +98,5 @@ void flags_set_mode(struct flags *f, unsigned int mode) {
     uintptr_t v2;
 
     v2 = (uintptr_t)f;
-    *(uint8_t *)(v2) = mode << 4 & 0x70 | *(uint8_t *)(v2) & 0xffffff8f;
+    *(uint8_t *)v2 = mode << 4 & 0x70 | *(uint8_t *)v2 & 0xffffff8f;
 }

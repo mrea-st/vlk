@@ -52,55 +52,55 @@ int32_t dense(uint32_t a0) {
     switch (a0 - 10) {
     case 0:
         c0();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 1:
         c1();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 2:
         c2();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 3:
         c3();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 4:
         c4();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 5:
         c5();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 6:
         c6();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 7:
         c7();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 8:
         c8();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 9:
         c9();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 10:
         c10();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 11:
         c11();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 12:
         c12();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 13:
         c13();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 14:
         c14();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     case 15:
         c15();
-        return *(uint32_t *)(0x10000);
+        return *(uint32_t *)0x10000;
     default:
-        *(uint32_t *)(0x10000) = 0;
-        return *(uint32_t *)(0x10000);
+        *(uint32_t *)0x10000 = 0;
+        return *(uint32_t *)0x10000;
     }
 }
 
@@ -108,112 +108,112 @@ int32_t dense(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: c0 @ 0x1000002cf */
 void c0(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 11;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 11;
 }
 
 == 0x1000002ee c1
 -- decompile
 /* vlk pseudo-C: c1 @ 0x1000002ee */
 void c1(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x12;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x12;
 }
 
 == 0x10000030d c2
 -- decompile
 /* vlk pseudo-C: c2 @ 0x10000030d */
 void c2(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 25;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 25;
 }
 
 == 0x10000032c c3
 -- decompile
 /* vlk pseudo-C: c3 @ 0x10000032c */
 void c3(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x20;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x20;
 }
 
 == 0x10000034b c4
 -- decompile
 /* vlk pseudo-C: c4 @ 0x10000034b */
 void c4(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 39;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 39;
 }
 
 == 0x10000036a c5
 -- decompile
 /* vlk pseudo-C: c5 @ 0x10000036a */
 void c5(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x2e;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x2e;
 }
 
 == 0x100000389 c6
 -- decompile
 /* vlk pseudo-C: c6 @ 0x100000389 */
 void c6(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 53;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 53;
 }
 
 == 0x1000003a8 c7
 -- decompile
 /* vlk pseudo-C: c7 @ 0x1000003a8 */
 void c7(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x3c;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x3c;
 }
 
 == 0x1000003c7 c8
 -- decompile
 /* vlk pseudo-C: c8 @ 0x1000003c7 */
 void c8(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 67;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 67;
 }
 
 == 0x1000003e7 c9
 -- decompile
 /* vlk pseudo-C: c9 @ 0x1000003e7 */
 void c9(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x4a;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x4a;
 }
 
 == 0x100000407 c10
 -- decompile
 /* vlk pseudo-C: c10 @ 0x100000407 */
 void c10(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 81;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 81;
 }
 
 == 0x100000427 c11
 -- decompile
 /* vlk pseudo-C: c11 @ 0x100000427 */
 void c11(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x58;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x58;
 }
 
 == 0x100000447 c12
 -- decompile
 /* vlk pseudo-C: c12 @ 0x100000447 */
 void c12(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) + 95;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 95;
 }
 
 == 0x100000467 c13
 -- decompile
 /* vlk pseudo-C: c13 @ 0x100000467 */
 void c13(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) ^ 0x66;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x66;
 }
 
 == 0x100000487 c14
 -- decompile
 /* vlk pseudo-C: c14 @ 0x100000487 */
 void c14(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) - 109;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 109;
 }
 
 == 0x1000004a7 c15
 -- decompile
 /* vlk pseudo-C: c15 @ 0x1000004a7 */
 void c15(void) {
-    *(uint32_t *)(0x10000) = *(uint32_t *)(0x10000) | 0x74;
+    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x74;
 }
 
 == 0x1000004c7 sparse

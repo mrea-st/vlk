@@ -49,7 +49,7 @@ int64_t sub_210280(int64_t a0) {
 /* vlk pseudo-C: sub_210294 @ 0x210294 */
 /* ref: 0x2202a8 -> 0x200158 "test ladder" */
 int32_t sub_210294(void) {
-    return *(uint8_t *)(g_2202a8);
+    return *(uint8_t *)g_2202a8;
 }
 -- references
 0x2202a8 -> 0x200158 "test ladder"

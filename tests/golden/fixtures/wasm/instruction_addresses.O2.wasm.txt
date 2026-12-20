@@ -22,7 +22,7 @@ void __wasm_call_ctors(void) {
 /* vlk pseudo-C: address_effect @ 0x1000001f0 */
 /* struct: a0 +0x10000:uint32_t */
 int32_t address_effect(int32_t a0) {
-    *(uint32_t *)(0x10000) = a0;
+    *(uint32_t *)0x10000 = a0;
     return a0;
 }
 

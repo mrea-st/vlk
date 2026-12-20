@@ -43,5 +43,5 @@ void bump(void) {
 -- decompile
 /* vlk pseudo-C: banner_first @ 0xa0 */
 int32_t banner_first(void) {
-    return *(int8_t *)(banner);
+    return *(int8_t *)banner;
 }

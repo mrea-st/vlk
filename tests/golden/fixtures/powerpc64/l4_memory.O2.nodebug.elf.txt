@@ -157,7 +157,7 @@ int32_t bump(void) {
 /* vlk pseudo-C: banner_first @ 0x100104d0 */
 /* ref: 0x10030500 -> 0x100001c8 "test ladder" */
 int32_t banner_first(void) {
-    return *(uint8_t *)(banner);
+    return *(uint8_t *)banner;
 }
 -- references
 0x10030500 -> 0x100001c8 "test ladder"

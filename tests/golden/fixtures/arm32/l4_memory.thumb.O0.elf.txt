@@ -50,7 +50,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x2018c */
 /* ref: 0x3019c .data */
 int banner_first(void) {
-    return *(uint8_t *)((uintptr_t)banner);
+    return *(uint8_t *)(uintptr_t)banner;
 }
 -- references
 0x3019c .data

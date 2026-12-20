@@ -137,7 +137,7 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     Some(if address.is_pointer() {
         naming::whole(address.text, ctx)
     } else {
-        format!("(void *)({})", address.text)
+        format!("(void *){}", address.within(12, false).text)
     })
 }
 

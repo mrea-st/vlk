@@ -37,12 +37,12 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
                 v1 = n & 0xfffffff0;
                 uint32_t v5 = v1;
                 while (true) {
-                    uint64_t v6 = *(uint64_t *)(v3) << 56 | (*(uint64_t *)(v3) >> 8 & 0xff) << 48 | (*(uint64_t *)(v3) >> 16 & 0xff) << 40 | (*(uint64_t *)(v3) >> 24 & 0xff) << 32 | (*(uint64_t *)(v3) >> 32 & 0xff) << 24 | (*(uint64_t *)(v3) >> 40 & 0xff) << 16 | (*(uint64_t *)(v3) >> 48 & 0xff) << 8 | *(uint64_t *)(v3) >> 56;
+                    uint64_t v6 = *(uint64_t *)v3 << 56 | (*(uint64_t *)v3 >> 8 & 0xff) << 48 | (*(uint64_t *)v3 >> 16 & 0xff) << 40 | (*(uint64_t *)v3 >> 24 & 0xff) << 32 | (*(uint64_t *)v3 >> 32 & 0xff) << 24 | (*(uint64_t *)v3 >> 40 & 0xff) << 16 | (*(uint64_t *)v3 >> 48 & 0xff) << 8 | *(uint64_t *)v3 >> 56;
                     t1 = (v3 + 8) & 0xffffffff;
-                    uint64_t v7 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
+                    uint64_t v7 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
                     v3 = (v3 + 16) & 0xffffffff;
                     v5 -= 16;
-                    *(uint64_t *)(v4) = v6 << 56 | (v6 >> 8 & 0xff) << 48 | (v6 >> 16 & 0xff) << 40 | (v6 >> 24 & 0xff) << 32 | (v6 >> 32 & 0xff) << 24 | (v6 >> 40 & 0xff) << 16 | (v6 >> 48 & 0xff) << 8 | v6 >> 56;
+                    *(uint64_t *)v4 = v6 << 56 | (v6 >> 8 & 0xff) << 48 | (v6 >> 16 & 0xff) << 40 | (v6 >> 24 & 0xff) << 32 | (v6 >> 32 & 0xff) << 24 | (v6 >> 40 & 0xff) << 16 | (v6 >> 48 & 0xff) << 8 | v6 >> 56;
                     *(uint64_t *)((v4 + 8) & 0xffffffff) = v7 << 56 | (v7 >> 8 & 0xff) << 48 | (v7 >> 16 & 0xff) << 40 | (v7 >> 24 & 0xff) << 32 | (v7 >> 32 & 0xff) << 24 | (v7 >> 40 & 0xff) << 16 | (v7 >> 48 & 0xff) << 8 | v7 >> 56;
                     v4 = (v4 + 16) & 0xffffffff;
                     if (v5 == 0) break;
@@ -56,10 +56,10 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
         v9 = (uintptr_t)(dst + (uint32_t)v1);
         uint32_t v10 = n - v1;
         while (true) {
-            uint8_t v12 = *(uint8_t *)((uintptr_t)(uint32_t)v8);
+            uint8_t v12 = *(uint8_t *)(uintptr_t)(uint32_t)v8;
             v8 = (uint64_t)(uint32_t)v8 + 1;
             --v10;
-            *(uint8_t *)((uintptr_t)(uint32_t)v9) = v12;
+            *(uint8_t *)(uintptr_t)(uint32_t)v9 = v12;
             v9 = (uint64_t)(uint32_t)v9 + 1;
             if (v10 == 0) break;
         }

@@ -91,7 +91,7 @@ void __1Single__UEAA_XZ();
 /* vlk pseudo-C: ??0Root@@QEAA@H@Z @ 0x180001000 */
 /* ref: 0x180002008 .rdata */
 void __0Root__QEAA_H_Z(struct Root *this, int value) {
-    *(uint64_t *)(this) = (uintptr_t)(&___7Root__6B_);
+    *(uint64_t *)this = (uintptr_t)(&___7Root__6B_);
     this->number = value;
 }
 -- references
@@ -118,7 +118,7 @@ void __1Root__UEAA_XZ(struct Root *this) {
 /* ref: 0x180002028 .rdata */
 void __0Single__QEAA_H_Z(struct Single *this, int value) {
     __0Root__QEAA_H_Z(this, value);
-    *(uint64_t *)(this) = (uintptr_t)(&___7Single__6B_);
+    *(uint64_t *)this = (uintptr_t)(&___7Single__6B_);
 }
 -- references
 0x180002028 .rdata
@@ -137,7 +137,7 @@ int _value_Single__UEBAHXZ(struct Single *this) {
 /* ref: 0x180002028 .rdata */
 /* ref: 0x1800030e0 .data */
 void __1Single__UEAA_XZ(struct Single *this) {
-    *(uint64_t *)(this) = (uintptr_t)(&___7Single__6B_);
+    *(uint64_t *)this = (uintptr_t)(&___7Single__6B_);
     destroyed += 1;
 }
 -- references
@@ -167,7 +167,7 @@ void __1Other__UEAA_XZ(struct Other *this) {
 void __0Multiple__QEAA_H_Z(struct Multiple *this, int value) {
     __0Root__QEAA_H_Z(this, value);
     __0Other__QEAA_XZ((uint8_t *)this + 0x10);
-    *(uint64_t *)(this) = (uintptr_t)(&___7Multiple__6BRoot___);
+    *(uint64_t *)this = (uintptr_t)(&___7Multiple__6BRoot___);
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)(&___7Multiple__6BOther___);
 }
 -- references
@@ -202,11 +202,11 @@ void __1Multiple__UEAA_XZ(struct Multiple *this) {
 /* ref: 0x180002088 .rdata */
 void __0Virtual__QEAA_H_Z(struct Virtual *this, int value, int is_most_derived) {
     if (is_most_derived != 0) {
-        *(uint64_t *)(this) = (uintptr_t)(&___8Virtual__7B_);
+        *(uint64_t *)this = (uintptr_t)(&___8Virtual__7B_);
         __0Root__QEAA_H_Z((uint8_t *)this + 0x18, value);
     }
-    *(uint64_t *)((uint8_t *)this + *(int32_t *)(*(uint64_t *)(this) + 0x4)) = (uintptr_t)(&___7Virtual__6B_);
-    int64_t v2 = *(int32_t *)(*(uint64_t *)(this) + 0x4);
+    *(uint64_t *)((uint8_t *)this + *(int32_t *)(*(uint64_t *)this + 0x4)) = (uintptr_t)(&___7Virtual__6B_);
+    int64_t v2 = *(int32_t *)(*(uint64_t *)this + 0x4);
     *(uint32_t *)((uint8_t *)this + v2 - 0x4) = (uint64_t)v2 - 24;
     this->extra = 4;
 }
@@ -240,7 +240,7 @@ int dispatch(struct Root *object) {
 -- decompile
 /* vlk pseudo-C: dispatch_multiple @ 0x1800011a0 */
 int dispatch_multiple(struct Multiple *object) {
-    return ((uint64_t (*)())(*(uint64_t *)(*(uint64_t *)((uint8_t *)object + 0x10))))((uint8_t *)object + 0x10);
+    return ((uint64_t (*)())(*(uint64_t *)*(uint64_t *)((uint8_t *)object + 0x10)))((uint8_t *)object + 0x10);
 }
 
 == 0x1800011b0 single
@@ -322,7 +322,7 @@ int catch_one(int value) {
 /* C++ try states [0, 0]: catch handler at 0x1800012e0. */
 /* vlk pseudo-C: ?catch$2@?0?catch_one@4HA @ 0x1800012e0 */
 int64_t _catch_2__0_catch_one_4HA(int64_t a0, struct S3 *a1) {
-    a1->f_2c = *(uint32_t *)(a1->f_38);
+    a1->f_2c = *(uint32_t *)a1->f_38;
     return 0x1800012cb;
 }
 
@@ -355,7 +355,7 @@ int catch_many(int value) {
 /* C++ try states [0, 0]: catch handler at 0x1800013a0. */
 /* vlk pseudo-C: ?catch$2@?0?catch_many@4HA @ 0x180001340 */
 int64_t _catch_2__0_catch_many_4HA(int64_t a0, struct S4 *a1) {
-    a1->f_24 = *(uint32_t *)(a1->f_38) + 1;
+    a1->f_24 = *(uint32_t *)a1->f_38 + 1;
     return 0x18000132b;
 }
 
@@ -414,7 +414,7 @@ int catch_nested(int value) {
 /* C++ try states [0, 2]: catch handler at 0x180001400. */
 /* vlk pseudo-C: ?catch$2@?0?catch_nested@4HA @ 0x180001400 */
 int64_t _catch_2__0_catch_nested_4HA(int64_t a0, struct S6 *a1) {
-    a1->f_24 = *(uint32_t *)(a1->f_30) + 3;
+    a1->f_24 = *(uint32_t *)a1->f_30 + 3;
     return 0x1800013eb;
 }
 
@@ -492,7 +492,7 @@ void __3_YAXPEAX_K_Z(void *a0, unsigned long long a1) {
 /* vlk pseudo-C: ??0Other@@QEAA@XZ @ 0x180001520 */
 /* ref: 0x1800022b8 .rdata */
 void __0Other__QEAA_XZ(struct Other *this) {
-    *(uint64_t *)(this) = (uintptr_t)(&___7Other__6B_);
+    *(uint64_t *)this = (uintptr_t)(&___7Other__6B_);
 }
 -- references
 0x1800022b8 .rdata

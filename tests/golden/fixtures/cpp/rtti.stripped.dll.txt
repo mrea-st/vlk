@@ -220,14 +220,14 @@ L_180001180:
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x180001190 */
 int32_t dispatch(uint64_t *a0) {
-    return ((uint64_t (*)())(*(uint64_t *)(*a0)))(a0); /* vtable slot 0 */
+    return ((uint64_t (*)())(*(uint64_t *)*a0))(a0); /* vtable slot 0 */
 }
 
 == 0x1800011a0 dispatch_multiple
 -- decompile
 /* vlk pseudo-C: dispatch_multiple @ 0x1800011a0 */
 int32_t dispatch_multiple(uint64_t *a0) {
-    return ((uint64_t (*)())(*(uint64_t *)(a0[2])))(a0 + 0x2);
+    return ((uint64_t (*)())(*(uint64_t *)a0[2]))(a0 + 0x2);
 }
 
 == 0x1800011b0 single
@@ -309,7 +309,7 @@ int32_t catch_one(void) {
 /* C++ try states [0, 0]: catch handler at 0x1800012e0. */
 /* vlk pseudo-C: catch_one__catch_0 @ 0x1800012e0 */
 int64_t catch_one__catch_0(int64_t a0, struct S3 *a1) {
-    a1->f_2c = *(uint32_t *)(a1->f_38);
+    a1->f_2c = *(uint32_t *)a1->f_38;
     return 0x1800012cb;
 }
 
@@ -342,7 +342,7 @@ int32_t catch_many(void) {
 /* C++ try states [0, 0]: catch handler at 0x1800013a0. */
 /* vlk pseudo-C: catch_many__catch_0 @ 0x180001340 */
 int64_t catch_many__catch_0(int64_t a0, struct S4 *a1) {
-    a1->f_24 = *(uint32_t *)(a1->f_38) + 1;
+    a1->f_24 = *(uint32_t *)a1->f_38 + 1;
     return 0x18000132b;
 }
 
@@ -401,7 +401,7 @@ int32_t catch_nested(void) {
 /* C++ try states [0, 2]: catch handler at 0x180001400. */
 /* vlk pseudo-C: catch_nested__catch_1 @ 0x180001400 */
 int64_t catch_nested__catch_1(int64_t a0, struct S6 *a1) {
-    a1->f_24 = *(uint32_t *)(a1->f_30) + 3;
+    a1->f_24 = *(uint32_t *)a1->f_30 + 3;
     return 0x1800013eb;
 }
 

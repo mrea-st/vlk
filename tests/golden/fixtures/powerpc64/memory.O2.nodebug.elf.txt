@@ -178,7 +178,7 @@ int32_t grid_get(uint32_t a0, uint32_t a1) {
 /* ref: 0x100305a8 .bss */
 int32_t grid_set(uint32_t a0, uint32_t a1, int32_t a2) {
     uint32_t v2 = 0x100305a8 + (a0 << 5 & 0x60);
-    *(uint32_t *)((uintptr_t)(v2 + (a1 << 2 & 0x1c))) = a2;
+    *(uint32_t *)(uintptr_t)(v2 + (a1 << 2 & 0x1c)) = a2;
     return v2;
 }
 -- references

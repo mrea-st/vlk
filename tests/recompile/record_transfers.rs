@@ -394,7 +394,7 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
             }
             if !extra_read && !typed && !interleaved && !separated {
                 let arguments = if integer {
-                    "__builtin_memmove((void *)(dst), (void *)(src),"
+                    "__builtin_memmove((void *)dst, (void *)src,"
                 } else {
                     "__builtin_memmove(dst, src,"
                 };

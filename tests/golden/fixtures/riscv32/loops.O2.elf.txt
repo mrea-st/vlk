@@ -48,7 +48,7 @@ int sum_till_neg(int *p, int n) {
     int32_t v2 = 0;
     uint32_t v4 = n;
     do {
-        int32_t v5 = *(uint32_t *)((uintptr_t)(uint32_t)v1);
+        int32_t v5 = *(uint32_t *)(uintptr_t)(uint32_t)v1;
         if (v5 < 0) {
             break;
         }

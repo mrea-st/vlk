@@ -52,7 +52,7 @@ int32_t item_last_key(uint32_t *a0, int32_t a1) {
             v5 = 0;
             do {
                 if (*(int32_t *)((v7 + 4) & 0xffffffff) >= 1) {
-                    v5 = *(uint32_t *)(v7);
+                    v5 = *(uint32_t *)v7;
                 }
                 if (*(int32_t *)((v7 + 16) & 0xffffffff) >= 1) {
                     v5 = *(uint32_t *)((v7 + 12) & 0xffffffff);
@@ -73,7 +73,7 @@ int32_t item_last_key(uint32_t *a0, int32_t a1) {
         v9 = v1 + (uint32_t)v4 * 12;
         do {
             if (*(int32_t *)((v9 + 4) & 0xffffffff) >= 1) {
-                v5 = *(uint32_t *)(v9);
+                v5 = *(uint32_t *)v9;
             }
             v9 = (v9 + 12) & 0xffffffff;
             --v3;

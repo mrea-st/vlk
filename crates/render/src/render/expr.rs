@@ -361,6 +361,20 @@ pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     pointer_source(value, print_address(value, ctx).assigned(64))
 }
 
+/// `value` cast to a pointer to `ty`, parenthesized only where the cast would
+/// bind tighter than it.
+pub(crate) fn pointer_cast(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
+    format!(
+        "({ty} *){}",
+        pointer_operand(value, ctx).within(12, false).text
+    )
+}
+
+/// The memory of type `ty` at `value`.
+pub(crate) fn dereferenced(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
+    format!("*{}", pointer_cast(ty, value, ctx))
+}
+
 /// `printed`, the C of `value`, as the operand of a cast to a pointer. C converts
 /// between pointers and integers as wide as them, and the code may be compiled where
 /// pointers are wider than the target's, so an integer narrower than 64 bits converts

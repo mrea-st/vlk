@@ -46,7 +46,7 @@ int32_t sum_arr(uint32_t a0, int32_t a1) {
     }
     uint32_t v3 = ((uint64_t)a1 << 2) + a0;
     do {
-        uint32_t v4 = *(uint32_t *)((uintptr_t)a0);
+        uint32_t v4 = *(uint32_t *)(uintptr_t)a0;
         a0 += 4;
         v1 += v4;
     } while (a0 != v3);

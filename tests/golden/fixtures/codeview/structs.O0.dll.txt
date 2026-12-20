@@ -114,5 +114,5 @@ uint32_t flags_level(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x180001180 */
 void flags_set_mode(void *f, uint32_t mode) {
-    *(uint32_t *)(f) = *(uint32_t *)(f) & 0xfffffff1 | (mode & 0x7) << 1;
+    *(uint32_t *)f = *(uint32_t *)f & 0xfffffff1 | (mode & 0x7) << 1;
 }

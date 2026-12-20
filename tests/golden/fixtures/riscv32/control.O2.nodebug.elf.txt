@@ -30,7 +30,7 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
         uint32_t j = v1;
         do {
             if (j == 0) {
-                v2 += *(uint32_t *)((uintptr_t)(uint32_t)v5);
+                v2 += *(uint32_t *)(uintptr_t)(uint32_t)v5;
             }
             --j;
         } while (j != v4);
@@ -44,7 +44,7 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
 /* vlk pseudo-C: cleanup_on_error @ 0x111c0 */
 int32_t cleanup_on_error(int32_t a0, int32_t a1, int32_t a2) {
     if (((uint32_t)a0 >> 31 | ((uint32_t)a1 < 1)) == 0) {
-        *(uint32_t *)((uintptr_t)(uint32_t)a2) = (int64_t)a0 / a1;
+        *(uint32_t *)(uintptr_t)(uint32_t)a2 = (int64_t)a0 / a1;
         return 0;
     }
     return -1;
@@ -95,7 +95,7 @@ int32_t short_circuit(uint32_t a0, int32_t a1) {
     if (((a0 < 1) | (a1 < 1)) != 0) {
         return 0;
     }
-    if (*(uint32_t *)((uintptr_t)a0) == 1) {
+    if (*(uint32_t *)(uintptr_t)a0 == 1) {
         return 1;
     }
     int32_t v4 = *(uint32_t *)((a0 + ((uint64_t)a1 << 2) - 4) & 0xffffffff) - 1 < 1;
@@ -112,7 +112,7 @@ int32_t skip_negatives(uint32_t a0, int32_t a1) {
     }
     uint32_t v3 = ((uint64_t)a1 << 2) + a0;
     do {
-        int32_t v4 = *(uint32_t *)((uintptr_t)a0);
+        int32_t v4 = *(uint32_t *)(uintptr_t)a0;
         a0 += 4;
         v1 = (uint32_t)v1 + (v4 & -(0 < v4));
     } while (a0 != v3);
@@ -138,12 +138,12 @@ int32_t find_pair(int32_t a0, int32_t a1, int32_t a2) {
         uint32_t v8 = v3;
         ++v3;
         if (v3 < a1) {
-            uint32_t v11 = *(uint32_t *)((uintptr_t)((v8 << 2) + a0));
+            uint32_t v11 = *(uint32_t *)(uintptr_t)((v8 << 2) + a0);
             v12 = (uint32_t)v6;
             uint32_t v13 = v5;
             int32_t v14 = v7;
             do {
-                if (*(uint32_t *)((uintptr_t)(uint32_t)v12) + v11 == a2) {
+                if (*(uint32_t *)(uintptr_t)(uint32_t)v12 + v11 == a2) {
                     return v14;
                 }
                 --v13;

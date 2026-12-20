@@ -1004,10 +1004,7 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
         &[CType::U32, CType::U32],
         CType::U32,
     );
-    assert!(
-        text.contains("*(uint32_t *)((uintptr_t)(a0 + a1))"),
-        "{text}"
-    );
+    assert!(text.contains("*(uint32_t *)(uintptr_t)(a0 + a1)"), "{text}");
     let text = render(
         vec![Stmt::Ret {
             value: load(Expr::Const(0x1000)),

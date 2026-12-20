@@ -50,7 +50,7 @@ int32_t item_last_key(struct item *items, int n) {
         v1 = (uintptr_t)((uint8_t *)items + 0x4) & 0xffffffff;
         v3 = v1;
         for (;;) {
-            int32_t v4 = *(uint32_t *)(v3);
+            int32_t v4 = *(uint32_t *)v3;
             v3 = (v3 + 12) & 0xffffffff;
             if (v4 >= 1) {
                 v2 = *(uint32_t *)((v1 - 4) & 0xffffffff);

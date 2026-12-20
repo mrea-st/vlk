@@ -100,6 +100,6 @@ unsigned int flags_level(int32_t a0) {
 /* struct: mode +0x0:uint8_t */
 void flags_set_mode(struct flags *f, unsigned int mode) {
     uint8_t v2 = mode;
-    uint8_t v5 = *(uint8_t *)(f);
-    *(uint8_t *)(f) = ((uint64_t)v5 << 32 | v5) & 0xfffffffffffffff1 | v2 << 1 & 0xe;
+    uint8_t v5 = *(uint8_t *)f;
+    *(uint8_t *)f = ((uint64_t)v5 << 32 | v5) & 0xfffffffffffffff1 | v2 << 1 & 0xe;
 }

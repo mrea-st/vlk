@@ -393,7 +393,7 @@ int32_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____8
 -- decompile
 /* vlk pseudo-C: _dispatch @ 0x89c */
 int32_t dispatch(uint64_t *a0) {
-    return ((uint64_t (*)())(*(uint64_t *)(*a0)))(); /* vtable slot 0 */
+    return ((uint64_t (*)())(*(uint64_t *)*a0))(); /* vtable slot 0 */
 }
 
 == 0x8a8 _dispatch_multiple

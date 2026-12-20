@@ -341,11 +341,11 @@ void q31_to_q15(short *out, int *a, int n) {
     if (n >= 4) {
         int32_t v1 = 4;
         while (true) {
-            uint64_t v2 = *(uint64_t *)(a);
+            uint64_t v2 = *(uint64_t *)a;
             uint64_t v3 = *(uint64_t *)(a + 0x2);
             a += 0x4;
             v1 = (uint32_t)v1 + 4;
-            *(uint64_t *)(out) = vlk_pack_lanes32(vlk_add_lanes32(vlk_shift_right_lanes_s32(v2, 16), vlk_shift_right_lanes32(v2, 15) & 0x100000001), vlk_add_lanes32(vlk_shift_right_lanes_s32(v3, 16), vlk_shift_right_lanes32(v3, 15) & 0x100000001));
+            *(uint64_t *)out = vlk_pack_lanes32(vlk_add_lanes32(vlk_shift_right_lanes_s32(v2, 16), vlk_shift_right_lanes32(v2, 15) & 0x100000001), vlk_add_lanes32(vlk_shift_right_lanes_s32(v3, 16), vlk_shift_right_lanes32(v3, 15) & 0x100000001));
             out += 0x4;
             if (v1 > n) break;
         }
@@ -360,7 +360,7 @@ void pixels_to_bytes(unsigned char *out, short *a, int n) {
     if (n >= 8) {
         int32_t v1 = 0;
         while (true) {
-            uint64_t v2 = *(uint64_t *)(a);
+            uint64_t v2 = *(uint64_t *)a;
             uint64_t v3 = *(uint64_t *)(a + 0x4);
             a += 0x8;
             *(uint64_t *)((uintptr_t)(out + (uint32_t)v1) & 0xffffffff) = vlk_pack_lanes16_u(vlk_add_lanes16(vlk_shift_right_lanes_s16(v2, 6), vlk_shift_right_lanes16(v2, 5) & 0x1000100010001), vlk_add_lanes16(vlk_shift_right_lanes_s16(v3, 6), vlk_shift_right_lanes16(v3, 5) & 0x1000100010001));
@@ -379,11 +379,11 @@ void scaled_unsigned(unsigned short *out, unsigned int *a, int n) {
     if (n >= 4) {
         int32_t v1 = 4;
         while (true) {
-            uint64_t v2 = *(uint64_t *)(a);
+            uint64_t v2 = *(uint64_t *)a;
             uint64_t v3 = *(uint64_t *)(a + 0x2);
             a += 0x4;
             v1 = (uint32_t)v1 + 4;
-            *(uint64_t *)(out) = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(v2, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(v3, 4), 0xffff0000ffff));
+            *(uint64_t *)out = vlk_narrow_lanes32(vlk_min_lanes_u32(vlk_shift_right_lanes32(v2, 4), 0xffff0000ffff), vlk_min_lanes_u32(vlk_shift_right_lanes32(v3, 4), 0xffff0000ffff));
             out += 0x4;
             if (v1 > n) break;
         }
@@ -398,11 +398,11 @@ void scaled_to_unsigned(unsigned short *out, int *a, int n) {
     if (n >= 4) {
         int32_t v1 = 4;
         while (true) {
-            uint64_t v2 = *(uint64_t *)(a);
+            uint64_t v2 = *(uint64_t *)a;
             uint64_t v3 = *(uint64_t *)(a + 0x2);
             a += 0x4;
             v1 = (uint32_t)v1 + 4;
-            *(uint64_t *)(out) = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(v2, 12), vlk_shift_right_lanes_s32(v3, 12));
+            *(uint64_t *)out = vlk_pack_lanes32_u(vlk_shift_right_lanes_s32(v2, 12), vlk_shift_right_lanes_s32(v3, 12));
             out += 0x4;
             if (v1 > n) break;
         }
@@ -417,7 +417,7 @@ void rounded_unsigned(unsigned char *out, unsigned short *a, int n) {
     if (n >= 8) {
         int32_t v1 = 0;
         while (true) {
-            uint64_t v2 = *(uint64_t *)(a);
+            uint64_t v2 = *(uint64_t *)a;
             uint64_t v3 = *(uint64_t *)(a + 0x4);
             a += 0x8;
             *(uint64_t *)((uintptr_t)(out + (uint32_t)v1) & 0xffffffff) = vlk_narrow_lanes16(vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v2, 3), vlk_shift_right_lanes16(v2, 2) & 0x1000100010001), 0xff00ff00ff00ff), vlk_min_lanes_u16(vlk_add_lanes16(vlk_shift_right_lanes16(v3, 3), vlk_shift_right_lanes16(v3, 2) & 0x1000100010001), 0xff00ff00ff00ff));
@@ -436,12 +436,12 @@ void gain(short *out, short *a, int n) {
     if (n >= 8) {
         int32_t v1 = 8;
         while (true) {
-            struct vlk_vector vector = { .low.u64 = *(uint64_t *)(a), .high.u64 = *(uint64_t *)(a + 0x4) };
+            struct vlk_vector vector = { .low.u64 = *(uint64_t *)a, .high.u64 = *(uint64_t *)(a + 0x4) };
             a += 0x8;
             v1 = (uint32_t)v1 + 8;
             uint64_t t1 = vlk_shift_right_lanes_s16(vector.low.u64, 15);
             uint64_t t2 = vlk_equal_lanes16(vlk_shift_right_lanes16(vector.low.u64 ^ t1, 12), 0);
-            *(uint64_t *)(out) = vlk_shift_left_lanes16(vector.low.u64, 3) & t2 | (0x7fff7fff7fff7fff ^ t1) & ~t2;
+            *(uint64_t *)out = vlk_shift_left_lanes16(vector.low.u64, 3) & t2 | (0x7fff7fff7fff7fff ^ t1) & ~t2;
             t1 = vlk_shift_right_lanes_s16(vector.high.u64, 15);
             *(uint64_t *)(out + 0x4) = vlk_shift_left_lanes16(vector.high.u64, 3) & vlk_equal_lanes16(vlk_shift_right_lanes16(vector.high.u64 ^ t1, 12), 0) | (0x7fff7fff7fff7fff ^ t1) & ~vlk_equal_lanes16(vlk_shift_right_lanes16(vector.high.u64 ^ t1, 12), 0);
             out += 0x8;
@@ -475,10 +475,10 @@ void positive_gain(unsigned int *out, int *a, int n) {
     if (n >= 4) {
         int32_t v1 = 4;
         while (true) {
-            struct vlk_vector vector = { .low.u64 = *(uint64_t *)(a), .high.u64 = *(uint64_t *)(a + 0x2) };
+            struct vlk_vector vector = { .low.u64 = *(uint64_t *)a, .high.u64 = *(uint64_t *)(a + 0x2) };
             a += 0x4;
             v1 = (uint32_t)v1 + 4;
-            *(uint64_t *)(out) = vlk_shift_left_lanes32(vector.low.u64, 5) & vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0) | ~vlk_shift_right_lanes_s32(vector.low.u64, 31) & ~vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0);
+            *(uint64_t *)out = vlk_shift_left_lanes32(vector.low.u64, 5) & vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0) | ~vlk_shift_right_lanes_s32(vector.low.u64, 31) & ~vlk_equal_lanes32(vlk_shift_right_lanes32(vector.low.u64, 27), 0);
             *(uint64_t *)(out + 0x2) = vlk_shift_left_lanes32(vector.high.u64, 5) & vlk_equal_lanes32(vlk_shift_right_lanes32(vector.high.u64, 27), 0) | ~vlk_shift_right_lanes_s32(vector.high.u64, 31) & ~vlk_equal_lanes32(vlk_shift_right_lanes32(vector.high.u64, 27), 0);
             out += 0x4;
             if (v1 > n) break;
@@ -498,7 +498,7 @@ int narrowed(signed char *out, short *a, int n) {
     if (n >= 8) {
         int32_t v2 = 0;
         while (true) {
-            uint64_t v3 = *(uint64_t *)(a);
+            uint64_t v3 = *(uint64_t *)a;
             uint64_t v4 = *(uint64_t *)(a + 0x4);
             a += 0x8;
             uint64_t t1 = vlk_shift_right_lanes_s16(v3, 2);

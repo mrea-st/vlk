@@ -275,9 +275,7 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
                             // Already a byte pointer.
                             Some(bytes) if ty == "uint8_t" => format!("*({bytes})"),
                             Some(bytes) => format!("*({ty} *)({bytes})"),
-                            None => {
-                                format!("*({ty} *)({})", super::pointer_operand(addr, ctx).text)
-                            }
+                            None => super::dereferenced(ty, addr, ctx),
                         },
                     };
                     (text, signed)

@@ -34,7 +34,7 @@ int32_t report(const char *__s) {
 /* vlk pseudo-C: sub_103b4 @ 0x103b4 */
 /* ref: 0x30610 .bss */
 int32_t sub_103b4(uint32_t a0, uint32_t a1) {
-    uint32_t v1 = *(uint8_t *)((uintptr_t)a0);
+    uint32_t v1 = *(uint8_t *)(uintptr_t)a0;
     int32_t v2 = 0;
     if (v1 == 0) {
         return 0;
@@ -42,7 +42,7 @@ int32_t sub_103b4(uint32_t a0, uint32_t a1) {
     do {
         v2 = a1 * v1 + v2;
         sink = v2;
-        v1 = *(uint8_t *)((uintptr_t)(a0 + 1));
+        v1 = *(uint8_t *)(uintptr_t)(a0 + 1);
         ++a0;
     } while (v1 != 0);
     return v2;

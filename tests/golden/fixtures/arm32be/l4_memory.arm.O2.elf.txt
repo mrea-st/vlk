@@ -53,12 +53,12 @@ int array_sum(int *a, int n) {
             v1 = n & 0x7ffffffc;
             uint32_t v6 = v1;
             while (true) {
-                uint64_t v7 = *(uint64_t *)(v5) << 32 | *(uint64_t *)(v5) >> 32;
+                uint64_t v7 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32;
                 t1 = (v5 + 8) & 0xffffffff;
                 v5 = (v5 + 16) & 0xffffffff;
                 v6 -= 4;
                 vector.low.u64 = vlk_add_lanes32(v7, vector.low.u64);
-                vector.high.u64 = vlk_add_lanes32(*(uint64_t *)(t1) << 32 | *(uint64_t *)(t1) >> 32, vector.high.u64);
+                vector.high.u64 = vlk_add_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, vector.high.u64);
                 if (v6 == 0) break;
             }
             uint64_t v12 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
@@ -70,7 +70,7 @@ int array_sum(int *a, int n) {
         v9 = (uintptr_t)(a + v1) & 0xffffffff;
         uint32_t v10 = n - v1;
         while (true) {
-            uint32_t v13 = *(uint32_t *)(v9);
+            uint32_t v13 = *(uint32_t *)v9;
             v9 = (v9 + 4) & 0xffffffff;
             --v10;
             v2 = v13 + v2;
@@ -96,7 +96,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x201e0 */
 /* ref: 0x301f4 -> 0x1011c "test ladder" */
 int banner_first(void) {
-    return *(uint8_t *)((uintptr_t)banner);
+    return *(uint8_t *)(uintptr_t)banner;
 }
 -- references
 0x301f4 -> 0x1011c "test ladder"

@@ -34,5 +34,5 @@ int32_t target(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: use_ptr @ 0x1400 */
 int32_t use_ptr(void) {
-    return ((uint64_t (*)())(*(uint64_t *)(g_24b0)))();
+    return ((uint64_t (*)())(*(uint64_t *)g_24b0))();
 }

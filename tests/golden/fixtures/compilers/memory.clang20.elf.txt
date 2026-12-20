@@ -95,7 +95,7 @@ unsigned long string_length(char *s) {
 /* vlk pseudo-C: grid_get @ 0x201350 */
 /* ref: 0x2023c0 .bss */
 int grid_get(int row, int col) {
-    return *(uint32_t *)((uintptr_t)(((row & 0x3) << 5) + (col & 0x7) * 4 + 0x2023c0));
+    return *(uint32_t *)(uintptr_t)(((row & 0x3) << 5) + (col & 0x7) * 4 + 0x2023c0);
 }
 -- references
 0x2023c0 .bss
@@ -105,7 +105,7 @@ int grid_get(int row, int col) {
 /* vlk pseudo-C: grid_set @ 0x201370 */
 /* ref: 0x2023c0 .bss */
 void grid_set(int row, int col, int value) {
-    *(uint32_t *)((uintptr_t)(((row & 0x3) << 5) + (col & 0x7) * 4 + 0x2023c0)) = value;
+    *(uint32_t *)(uintptr_t)(((row & 0x3) << 5) + (col & 0x7) * 4 + 0x2023c0) = value;
 }
 -- references
 0x2023c0 .bss

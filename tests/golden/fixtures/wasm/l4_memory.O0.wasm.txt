@@ -55,7 +55,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x1000002ac */
 /* ref: 0x1000c .data */
 int32_t banner_first(void) {
-    return *(int8_t *)((uintptr_t)banner_1000c);
+    return *(int8_t *)(uintptr_t)banner_1000c;
 }
 -- references
 0x1000c .data

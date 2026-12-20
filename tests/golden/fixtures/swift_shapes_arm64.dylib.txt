@@ -124,7 +124,7 @@ int64_t shapes_Point_x_getter___Swift_Int(int64_t a0) {
 int64_t shapes_Point_x_setter___Swift_Int(int64_t a0) {
     uint64_t v1;
 
-    *(uint64_t *)(v1) = a0;
+    *(uint64_t *)v1 = a0;
     return a0;
 }
 
@@ -317,7 +317,7 @@ double shapes_area_shapes_Shape____Swift_Double(int64_t a0, int32_t a1) {
 int64_t sub_c30(int64_t a0) {
     uint64_t v1;
 
-    *(uint8_t *)(v1) = a0;
+    *(uint8_t *)v1 = a0;
     return a0;
 }
 
@@ -507,8 +507,8 @@ int64_t sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
 /* struct: a0 +0x0:uint64_t, +0x8:uint64_t */
 /* struct: a1 +0x0:uint64_t, +0x8:uint64_t */
 double sub_f4c(uint64_t a0, uint64_t a1) {
-    struct vlk_vector vector = { .low.f64 = *(double *)(a1), .high.s64 = *(uint64_t *)(a1 + 0x8) };
-    *(uint64_t *)(a0) = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
+    struct vlk_vector vector = { .low.f64 = *(double *)a1, .high.s64 = *(uint64_t *)(a1 + 0x8) };
+    *(uint64_t *)a0 = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
     *(uint64_t *)(a0 + 0x8) = vector.high.s64;
     return vector.low.f64;
 }

@@ -37,7 +37,7 @@ void state_tally(uint32_t a0, int32_t a1) {
 
     v1 = (uint64_t)a0 + ((a1 & 0xf) << 2);
     *(uint16_t *)((v1 + 24) & 0xffffffff) = *(uint16_t *)((v1 + 24) & 0xffffffff) + 1;
-    *(uint32_t *)((uintptr_t)(a0 + 8)) = *(uint32_t *)((uintptr_t)(a0 + 8)) + 1;
+    *(uint32_t *)(uintptr_t)(a0 + 8) = *(uint32_t *)(uintptr_t)(a0 + 8) + 1;
 }
 
 == 0x20178 state_fill
@@ -55,7 +55,7 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
     while (v3 != 0) {
         v4 = v2->f_0;
         v2->f_0 = v4 + 1;
-        *(uint8_t *)((uintptr_t)(a0->f_4 + a0->f_14 + v1)) = *(uint8_t *)(v4);
+        *(uint8_t *)(uintptr_t)(a0->f_4 + a0->f_14 + v1) = *(uint8_t *)v4;
         v2 = (struct state_fill_s1 *)(uintptr_t)a0->f_0;
         v3 = v2->f_4 - 1;
         v2->f_4 = v3;
@@ -77,7 +77,7 @@ int32_t state_step(struct S2 *a0, int32_t a1) {
     if (v2 != 0 || v1->f_10 == 0) {
         return -1;
     }
-    int32_t v5 = *(uint8_t *)((uintptr_t)(v1->f_4 + v1->f_14));
+    int32_t v5 = *(uint8_t *)(uintptr_t)(v1->f_4 + v1->f_14);
     state_tally(v1, v5);
     int32_t v7 = v1->f_10 - 1;
     int32_t v9 = v1->f_14 + 1;

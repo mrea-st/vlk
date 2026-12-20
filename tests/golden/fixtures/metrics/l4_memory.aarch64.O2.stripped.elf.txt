@@ -55,7 +55,7 @@ static inline uint64_t vlk_sum_lanes32(uint64_t a, uint64_t b) {
 -- decompile
 /* vlk pseudo-C: sub_2101d4 @ 0x2101d4 */
 int32_t sub_2101d4(uint32_t *a0, uint32_t *a1) {
-    uint64_t v1 = vlk_mul_lanes32(*(uint64_t *)(a1), *(uint64_t *)(a0));
+    uint64_t v1 = vlk_mul_lanes32(*(uint64_t *)a1, *(uint64_t *)a0);
     return vlk_add_lanes32((v1 >> 32) * 0x100000001, v1);
 }
 
@@ -123,7 +123,7 @@ int64_t sub_21027c(int64_t a0) {
 /* vlk pseudo-C: sub_210290 @ 0x210290 */
 /* ref: 0x2202a0 -> 0x200158 "test ladder" */
 int32_t sub_210290(void) {
-    return *(uint8_t *)(g_2202a0);
+    return *(uint8_t *)g_2202a0;
 }
 -- references
 0x2202a0 -> 0x200158 "test ladder"

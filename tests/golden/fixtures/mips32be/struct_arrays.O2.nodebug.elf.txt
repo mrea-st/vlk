@@ -38,8 +38,8 @@ int32_t item_last_key(uint32_t a0, int32_t a1) {
     int32_t v3 = 0;
     int32_t i = 0;
     do {
-        if (*(int32_t *)((uintptr_t)(a0 + (uint32_t)i * 12 + 4)) > 0) {
-            v3 = *(uint32_t *)((uintptr_t)(a0 + (uint32_t)i * 12));
+        if (*(int32_t *)(uintptr_t)(a0 + (uint32_t)i * 12 + 4) > 0) {
+            v3 = *(uint32_t *)(uintptr_t)(a0 + (uint32_t)i * 12);
         }
         i = (uint32_t)i + 1;
     } while (i != ((uint32_t)a1 - 1 & 0x3fffffff) + 1);

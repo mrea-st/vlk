@@ -85,7 +85,7 @@ void Virtual__Virtual_201b60();
 /* vlk pseudo-C: Root::Root(int) @ 0x201a30 */
 /* ref: 0x202e30 .data.rel.ro */
 void Root__Root(struct Root *this, int value) {
-    *(uint64_t *)(this) = (uintptr_t)(&Root_vtable_0);
+    *(uint64_t *)this = (uintptr_t)(&Root_vtable_0);
     this->number = value;
 }
 -- references
@@ -125,7 +125,7 @@ void operator_delete_201a5a(void *a0, unsigned long a1) {
 /* ref: 0x202e58 .data.rel.ro */
 void Single__Single(struct Single *this, int value) {
     Root__Root(this, value);
-    *(uint64_t *)(this) = (uintptr_t)(&Single_vtable_0);
+    *(uint64_t *)this = (uintptr_t)(&Single_vtable_0);
 }
 -- references
 0x202e58 .data.rel.ro
@@ -144,7 +144,7 @@ int Single__value(struct Single *this) {
 /* ref: 0x202e58 .data.rel.ro */
 /* ref: 0x204160 .bss */
 void Single___Single_201a80(struct Single *this) {
-    *(uint64_t *)(this) = (uintptr_t)(&Single_vtable_0);
+    *(uint64_t *)this = (uintptr_t)(&Single_vtable_0);
     _ZL9destroyed += 1;
 }
 -- references
@@ -189,7 +189,7 @@ void Other___Other_201ac0(struct Other *this) {
 void Multiple__Multiple(struct Multiple *this, int value) {
     Root__Root(this, value);
     Other__Other((uint8_t *)this + 0x10);
-    *(uint64_t *)(this) = (uintptr_t)(&Multiple_vtable_0);
+    *(uint64_t *)this = (uintptr_t)(&Multiple_vtable_0);
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)(&Multiple_vtable_16);
 }
 -- references
@@ -249,7 +249,7 @@ void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b30(void)
 struct Virtual { uint8_t gap_0x0[0x8]; int extra; uint8_t gap_0xc[0x14]; };
 void Virtual__Virtual_201b40(struct Virtual *this, void **vtt, int value) {
     uint64_t *v1 = *vtt;
-    *(uint64_t *)(this) = (uintptr_t)v1;
+    *(uint64_t *)this = (uintptr_t)v1;
     *(uint64_t *)((uint8_t *)this + v1[-3]) = (uintptr_t)vtt[1];
     this->extra = 4;
 }
@@ -263,7 +263,7 @@ void Virtual__Virtual_201b40(struct Virtual *this, void **vtt, int value) {
 /* ref: 0x202f18 .data.rel.ro */
 void Virtual__Virtual_201b60(struct Virtual *this, int value) {
     Root__Root((uint8_t *)this + 0x10, value);
-    *(uint64_t *)(this) = (uintptr_t)(&Virtual_vtable_0);
+    *(uint64_t *)this = (uintptr_t)(&Virtual_vtable_0);
     *(uint64_t *)((uint8_t *)this + 0x10) = (uintptr_t)(&Virtual_vtable_16);
     this->extra = 4;
 }
@@ -276,7 +276,7 @@ void Virtual__Virtual_201b60(struct Virtual *this, int value) {
 /* vlk pseudo-C: Virtual::value() const @ 0x201b90 */
 struct Virtual { uint8_t gap_0x0[0x8]; int extra; uint8_t gap_0xc[0x14]; };
 int Virtual__value(struct Virtual *this) {
-    return this->extra + *(uint32_t *)((uint8_t *)this + *(uint64_t *)(*(uint64_t *)(this) - 0x18) + 0x8);
+    return this->extra + *(uint32_t *)((uint8_t *)this + *(uint64_t *)(*(uint64_t *)this - 0x18) + 0x8);
 }
 
 == 0x201ba0 {virtual override thunk({virtual offset(0, -24)}, Virtual::value() const)}
@@ -508,7 +508,7 @@ void operator_delete_201db2(void *a0) {
 /* vlk pseudo-C: Other::Other() @ 0x201dc0 */
 /* ref: 0x202f78 .data.rel.ro */
 void Other__Other(struct Other *this) {
-    *(uint64_t *)(this) = (uintptr_t)(&Other_vtable_0);
+    *(uint64_t *)this = (uintptr_t)(&Other_vtable_0);
 }
 -- references
 0x202f78 .data.rel.ro

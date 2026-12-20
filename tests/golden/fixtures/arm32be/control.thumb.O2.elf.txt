@@ -185,7 +185,7 @@ int cleanup_on_error(int a, int b, int *out) {
 int fallthrough(int x) {
     int32_t result = ((uint32_t)x > 3 ? 0xffffffff : x);
     if ((uint32_t)x <= 3) {
-        result = *(uint8_t *)((uintptr_t)(0x10114 + (uint32_t)result));
+        result = *(uint8_t *)(uintptr_t)(0x10114 + (uint32_t)result);
     }
     return result;
 }
@@ -226,7 +226,7 @@ int short_circuit(int *p, int n) {
     int32_t v3 = 0;
     if (p != 0) {
         if (n >= 1) {
-            if (*(uint32_t *)(v1) != 1) {
+            if (*(uint32_t *)v1 != 1) {
                 uint32_t v6 = *(uint32_t *)((v1 + ((uint64_t)n << 2) - 4) & 0xffffffff) - 1;
                 uint32_t v7 = (v6 == 0 ? 32 : __builtin_clzg(v6, 32));
                 int32_t v8 = v7 >> 5;

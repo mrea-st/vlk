@@ -122,5 +122,5 @@ void flags_set_mode(struct flags *f, unsigned int mode) {
     uintptr_t v2;
 
     v2 = (uintptr_t)f;
-    *(uint8_t *)(v2) = *(uint8_t *)(v2) & 0xf1 | (mode & 0x7) << 1;
+    *(uint8_t *)v2 = *(uint8_t *)v2 & 0xf1 | (mode & 0x7) << 1;
 }

@@ -50,5 +50,5 @@ int64_t bump(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: banner_first @ 0x58 */
 int32_t banner_first(void) {
-    return *(uint8_t *)(banner);
+    return *(uint8_t *)banner;
 }

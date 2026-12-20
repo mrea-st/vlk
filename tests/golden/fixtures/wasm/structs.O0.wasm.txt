@@ -85,12 +85,12 @@ int32_t flags_level(uint8_t *a0) {
     uintptr_t v1;
 
     v1 = (uintptr_t)a0;
-    uint8_t v2 = *(uint8_t *)(v1);
+    uint8_t v2 = *(uint8_t *)v1;
     if ((v2 & 0x1) == 0) {
-        uint8_t v11 = *(uint8_t *)(v1);
+        uint8_t v11 = *(uint8_t *)v1;
         return v11 >> 1 & 0x7;
     }
-    uint16_t v12 = *(uint8_t *)(v1);
+    uint16_t v12 = *(uint8_t *)v1;
     return v12 >> 4 & 0xff;
 }
 
@@ -98,5 +98,5 @@ int32_t flags_level(uint8_t *a0) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x100000392 */
 void flags_set_mode(int32_t a0, int32_t a1) {
-    *(uint8_t *)((uintptr_t)(uint32_t)a0) = (a1 & 0x7) << 1 | *(uint8_t *)((uintptr_t)(uint32_t)a0) & 0xfffffff1;
+    *(uint8_t *)(uintptr_t)(uint32_t)a0 = (a1 & 0x7) << 1 | *(uint8_t *)(uintptr_t)(uint32_t)a0 & 0xfffffff1;
 }

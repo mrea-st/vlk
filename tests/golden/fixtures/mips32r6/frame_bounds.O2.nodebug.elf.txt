@@ -16,7 +16,7 @@ int32_t frame_bounds(uint32_t a0, uint32_t a1) {
     int32_t v2 = (uintptr_t)(local_0 + 0x200);
     do {
         uint32_t v4 = (uint64_t)a0 * 0x19660d >> 32;
-        *(uint32_t *)((uintptr_t)(uint32_t)v1) = a0;
+        *(uint32_t *)(uintptr_t)(uint32_t)v1 = a0;
         *(uint32_t *)((v1 + 4) & 0xffffffff) = a1;
         uint32_t v6 = a0 * 0x19660d;
         a0 = v6 + 0x3c6ef35f;
@@ -26,7 +26,7 @@ int32_t frame_bounds(uint32_t a0, uint32_t a1) {
     int32_t result = 0;
     i = (uintptr_t)(local_0);
     do {
-        result = *(uint32_t *)((uintptr_t)(uint32_t)i) ^ result;
+        result = *(uint32_t *)(uintptr_t)(uint32_t)i ^ result;
         i = (i + 8) & 0xffffffff;
     } while ((uint32_t)i != (uint32_t)v2);
     return result;

@@ -52,7 +52,7 @@ int64_t abi_hfa3_adjust(uint64_t a0, double a1, double a2, double a3, double a4)
 
     *(uint64_t *)(a0 + 0x10) = ((union { double value; uint64_t bits; }){ .value = a3 + a4 }).bits;
     *(uint64_t *)(a0 + 0x8) = v2;
-    *(uint64_t *)(a0) = v1;
+    *(uint64_t *)a0 = v1;
     return a0;
 }
 
@@ -68,7 +68,7 @@ int64_t abi_hfa4_adjust(uint64_t a0, double a1, double a2, double a3, double a4,
     *(uint64_t *)(a0 + 0x18) = ((union { double value; uint64_t bits; }){ .value = a4 + a5 }).bits;
     *(uint64_t *)(a0 + 0x10) = v3;
     *(uint64_t *)(a0 + 0x8) = v2;
-    *(uint64_t *)(a0) = v1;
+    *(uint64_t *)a0 = v1;
     return a0;
 }
 

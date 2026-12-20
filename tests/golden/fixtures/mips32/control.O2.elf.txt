@@ -27,7 +27,7 @@ int matrix_trace(int *m, int n) {
         uint32_t j = i;
         do {
             if (j == 0) {
-                v3 = *(uint32_t *)((uintptr_t)(uint32_t)v5) + v3;
+                v3 = *(uint32_t *)(uintptr_t)(uint32_t)v5 + v3;
             }
             --j;
         } while (j != v4);
@@ -54,7 +54,7 @@ int fallthrough(int x) {
     if ((uint32_t)x >= 4) {
         return -1;
     }
-    int32_t v2 = *(uint8_t *)((uintptr_t)(0x10148 + (uint32_t)x));
+    int32_t v2 = *(uint8_t *)(uintptr_t)(0x10148 + (uint32_t)x);
     return v2;
 }
 -- references
@@ -140,7 +140,7 @@ int find_pair(int *p, int n, int target) {
             uint32_t v10 = v3;
             int32_t v11 = v6;
             do {
-                if (*(uint32_t *)((uintptr_t)(uint32_t)v9) + v8 == target) {
+                if (*(uint32_t *)(uintptr_t)(uint32_t)v9 + v8 == target) {
                     return v11;
                 }
                 v9 = (uint64_t)(uint32_t)v9 + 4;

@@ -89,7 +89,7 @@ fn only_named_fields_are_spelled_as_members() {
         (
             "debug storage without fields",
             raw,
-            &["*(uint8_t *)(p) = 5;", "return *(uint8_t *)(p);"][..],
+            &["*(uint8_t *)p = 5;", "return *(uint8_t *)p;"][..],
             "f_",
         ),
         (
@@ -151,7 +151,7 @@ fn accesses_that_do_not_match_a_scalar_member_keep_their_raw_width() {
             4,
             "uint32_t value; uint32_t next;",
             vec![ret(load(0, 8))],
-            &["return *(uint64_t *)(p);"][..],
+            &["return *(uint64_t *)p;"][..],
             "p->value",
         ),
         (
@@ -160,7 +160,7 @@ fn accesses_that_do_not_match_a_scalar_member_keep_their_raw_width() {
             8,
             "uint64_t value;",
             vec![store(0, 1, 5), ret(load(0, 8))],
-            &["*(uint8_t *)(p) = 5;", "return p->value;"],
+            &["*(uint8_t *)p = 5;", "return p->value;"],
             "p->value =",
         ),
         (
@@ -303,7 +303,7 @@ fn float_fields_are_named_only_when_read_as_their_declared_precision() {
         "float value;",
     );
     let integer = rendered(&ir);
-    assert!(integer.contains("return *(uint32_t *)(p);"), "{integer}");
+    assert!(integer.contains("return *(uint32_t *)p;"), "{integer}");
     ir.ret_type = CType::Named("float".to_owned());
     let floating = rendered(&ir);
     assert!(floating.contains("return p->value;"), "{floating}");

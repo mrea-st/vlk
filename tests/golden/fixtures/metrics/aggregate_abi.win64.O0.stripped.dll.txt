@@ -31,7 +31,7 @@ struct S1 *sub_180001000(struct S1 *result, struct S1 *a1, uint64_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
 double sub_180001040(struct S1 *a0, struct S1 *a1, int64_t a2, double a3) {
-    double v1 = *(double *)(a1) + a3;
+    double v1 = *(double *)a1 + a3;
     a0->f_0 = ((union { double value; uint64_t bits; }){ .value = v1 }).bits;
     a0->f_8 = a1->f_8 ^ a2;
     return v1;

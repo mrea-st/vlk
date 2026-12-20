@@ -90,7 +90,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x1800010c0 */
 /* ref: 0x180003000 -> 0x180002000 "test ladder" */
 int banner_first(void) {
-    return *(int8_t *)(banner);
+    return *(int8_t *)banner;
 }
 -- references
 0x180003000 -> 0x180002000 "test ladder"

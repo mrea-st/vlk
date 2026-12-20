@@ -21,7 +21,7 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: address_effect @ 0x1000001f1 */
 int32_t address_effect(int32_t a0) {
-    *(uint32_t *)(0x10000) = a0;
+    *(uint32_t *)0x10000 = a0;
     return a0;
 }
 
@@ -36,8 +36,8 @@ int32_t address_add(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: address_store @ 0x100000240 */
 int32_t address_store(int32_t a0, uint32_t a1) {
-    *(uint32_t *)((uintptr_t)(uint32_t)a0) = a1 + 3;
-    return *(uint32_t *)((uintptr_t)(uint32_t)a0);
+    *(uint32_t *)(uintptr_t)(uint32_t)a0 = a1 + 3;
+    return *(uint32_t *)(uintptr_t)(uint32_t)a0;
 }
 
 == 0x10000027b address_branch
@@ -45,11 +45,11 @@ int32_t address_store(int32_t a0, uint32_t a1) {
 /* vlk pseudo-C: address_branch @ 0x10000027b */
 int32_t address_branch(int32_t a0, uint32_t a1) {
     if ((a1 & 0x1) == 0) {
-        *(uint32_t *)((uintptr_t)(uint32_t)a0) = a1 ^ 0x55;
-        return *(uint32_t *)((uintptr_t)(uint32_t)a0) + 7;
+        *(uint32_t *)(uintptr_t)(uint32_t)a0 = a1 ^ 0x55;
+        return *(uint32_t *)(uintptr_t)(uint32_t)a0 + 7;
     }
-    *(uint32_t *)((uintptr_t)(uint32_t)a0) = a1 + 3;
-    return *(uint32_t *)((uintptr_t)(uint32_t)a0) + 7;
+    *(uint32_t *)(uintptr_t)(uint32_t)a0 = a1 + 3;
+    return *(uint32_t *)(uintptr_t)(uint32_t)a0 + 7;
 }
 
 == 0x1000002e1 address_call
