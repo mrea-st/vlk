@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct S1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES32
@@ -93,7 +94,7 @@ int32_t apply_table(uint32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x10001078 */
 int32_t apply_pointer(int32_t a0, int32_t a1) {
-    return (((uint32_t (*)())(uint32_t)a0)((uint32_t)a1)) + 1;
+    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)((uint32_t)a1)) + 1;
 }
 
 == 0x10001090 factorial
@@ -178,7 +179,6 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
     uint32_t v8;
     int32_t v11;
     int32_t v12;
-    uintptr_t v16;
     uintptr_t v20;
     uint64_t v23;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x8]; uint32_t f_c; uint32_t f_10; uint32_t f_14; } local_0; /* [sp-18] */
@@ -208,9 +208,9 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
                     v1 = (uint32_t)v1 + 16;
                     v23 = vlk_add_lanes32(vector_3.high.u64, vector_2.high.u64);
                     v22 -= 4;
-                    v16 = vlk_add_lanes32(vector_3.low.u64, vector_2.low.u64);
-                    vector.low.u64 = vlk_add_lanes32(*(uint64_t *)((uint32_t)v16), vector.low.u64);
-                    vector.high.u64 = vlk_add_lanes32(*(uint64_t *)((v16 + 8) & 0xffffffff), vector.high.u64);
+                    struct S1 *v16 = (struct S1 *)vlk_add_lanes32(vector_3.low.u64, vector_2.low.u64);
+                    vector.low.u64 = vlk_add_lanes32(v16->f_0, vector.low.u64);
+                    vector.high.u64 = vlk_add_lanes32(v16->f_8, vector.high.u64);
                     if (v22 == 0) break;
                 }
                 uint64_t v24 = vlk_add_lanes32(vector.low.u64, vector.high.u64);

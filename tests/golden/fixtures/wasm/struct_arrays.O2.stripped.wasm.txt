@@ -5,6 +5,9 @@
 0x1000001de 252 item_last_key dynamic
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
 /* end vlk prelude */
 
 == 0x1000001a9 __wasm_call_ctors
@@ -17,21 +20,17 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x1000001ac */
 int32_t item_weight(uint32_t *a0, uint32_t a1) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)((uint8_t *)a0 + a1 * 12);
-    return *(uint32_t *)((uint64_t)(uint32_t)v1 + 0x4) * *(int16_t *)((uint64_t)(uint32_t)v1 + 0x8);
+    struct S1 *v1 = (struct S1 *)((uint8_t *)a0 + a1 * 12);
+    return v1->f_4 * v1->f_8;
 }
 
 == 0x1000001c2 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x1000001c2 */
 void cell_set(uint32_t *a0, uint32_t a1, int32_t a2) {
-    uintptr_t v2;
-
-    v2 = (uintptr_t)((uint8_t *)a0 + a1 * 12);
-    *(uint32_t *)((uint64_t)(uint32_t)v2 + 0x8) = (uint32_t)a2 + 1;
-    *(uint32_t *)((uint32_t)v2) = a2;
+    struct S2 *v2 = (struct S2 *)((uint8_t *)a0 + a1 * 12);
+    v2->f_8 = (uint32_t)a2 + 1;
+    v2->f_0 = a2;
 }
 
 == 0x1000001de item_last_key

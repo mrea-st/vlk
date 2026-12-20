@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct S1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES8
@@ -295,10 +296,10 @@ void reciprocal(float *out, float *a, int n) {
         while (true) {
             uint64_t v2 = *(uint64_t *)(a) << 32 | *(uint64_t *)(a) >> 32;
             double t1 = ((union { uint64_t bits; double value; }){ .bits = (uintptr_t)(a + 0x2) & 0xffffffff }).value;
-            uint64_t v3 = *(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) << 32 | *(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32;
+            uint64_t v3 = *(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) << 32 | *(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32;
             a += 0x4;
             v1 = (uint32_t)v1 + 4;
-            struct vlk_vector vector = { .low.u64 = vlk_reciprocal_estimate_f32(v2 & 0xffffffff) | vlk_reciprocal_estimate_f32(v2 >> 32) << 32, .high.u64 = vlk_reciprocal_estimate_f32(*(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32) | vlk_reciprocal_estimate_f32(*(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) & 0xffffffff) << 32 };
+            struct vlk_vector vector = { .low.u64 = vlk_reciprocal_estimate_f32(v2 & 0xffffffff) | vlk_reciprocal_estimate_f32(v2 >> 32) << 32, .high.u64 = vlk_reciprocal_estimate_f32(*(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32) | vlk_reciprocal_estimate_f32(*(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) & 0xffffffff) << 32 };
             t1 = ((union { uint64_t bits; double value; }){ .bits = vector.low.u64 & 0x7f800000 }).value;
             uint32_t t2 = v2 & 0x7f800000;
             uint32_t t3 = (t2 == 0 ? v2 & 0x80000000 : v2);
@@ -404,10 +405,10 @@ void reciprocal_square_root(float *out, float *a, int n) {
         while (true) {
             uint64_t v2 = *(uint64_t *)(a) << 32 | *(uint64_t *)(a) >> 32;
             double t1 = ((union { uint64_t bits; double value; }){ .bits = (uintptr_t)(a + 0x2) & 0xffffffff }).value;
-            uint64_t v3 = *(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) << 32 | *(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32;
+            uint64_t v3 = *(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) << 32 | *(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32;
             a += 0x4;
             v1 = (uint32_t)v1 + 4;
-            struct vlk_vector vector = { .low.u64 = vlk_reciprocal_sqrt_estimate_f32(v2 & 0xffffffff) | vlk_reciprocal_sqrt_estimate_f32(v2 >> 32) << 32, .high.u64 = vlk_reciprocal_sqrt_estimate_f32(*(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32) | vlk_reciprocal_sqrt_estimate_f32(*(uint64_t *)((uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) & 0xffffffff) << 32 };
+            struct vlk_vector vector = { .low.u64 = vlk_reciprocal_sqrt_estimate_f32(v2 & 0xffffffff) | vlk_reciprocal_sqrt_estimate_f32(v2 >> 32) << 32, .high.u64 = vlk_reciprocal_sqrt_estimate_f32(*(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) >> 32) | vlk_reciprocal_sqrt_estimate_f32(*(uint64_t *)((uintptr_t)(uint32_t)((union { double value; uint64_t bits; }){ .value = t1 }).bits) & 0xffffffff) << 32 };
             t1 = ((union { uint32_t bits; float value; }){ .bits = ((v2 & 0x7f800000) == 0 ? v2 & 0x80000000 : v2 & 0xffffffff) }).value * (double)((union { uint32_t bits; float value; }){ .bits = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64 & 0xffffffff) }).value;
             uint32_t t2 = ((v2 & 0x7f800000) == 0 ? v2 & 0x80000000 : v2);
             uint32_t t3 = ((vector.low.u64 & 0x7f800000) == 0 ? vector.low.u64 & 0x80000000 : vector.low.u64);
@@ -610,13 +611,13 @@ void scalar_halves(__fp16 *out, float *a, float *back, int n) {
         v19 = (uintptr_t)(back + v1);
         uint32_t v20 = n - v1;
         while (true) {
-            uint32_t v26 = *(uint32_t *)((uint32_t)v17);
+            uint32_t v26 = *(uint32_t *)((uintptr_t)(uint32_t)v17);
             v17 = (uint64_t)(uint32_t)v17 + 4;
             --v20;
             v26 = v26 & 0xffff0000 | vlk_single_to_half(v26);
-            *(uint32_t *)((uint32_t)v19) = vlk_half_to_single(v26 & 0xffff);
+            *(uint32_t *)((uintptr_t)(uint32_t)v19) = vlk_half_to_single(v26 & 0xffff);
             v19 = (uint64_t)(uint32_t)v19 + 4;
-            *(uint16_t *)((uint32_t)v18) = v26;
+            *(uint16_t *)((uintptr_t)(uint32_t)v18) = v26;
             v18 = (uint64_t)(uint32_t)v18 + 2;
             if (v20 == 0) break;
         }
@@ -632,7 +633,6 @@ int saturated_sum(signed char *out, signed char *a, signed char *b, int n) {
     uint32_t t95;
     uintptr_t v3;
     uintptr_t v6;
-    uintptr_t v9;
 
     int32_t v1 = 0;
     __asm__ volatile ("vmrs %1, fpscr\n\tlsr %1, %1, #28\n\tbfi %0, %1, #28, #4\n\tvmsr fpscr, %0" : "+r"((uint32_t){ 0x0 }), "=&r"((uint32_t){ 0 }));
@@ -640,14 +640,14 @@ int saturated_sum(signed char *out, signed char *a, signed char *b, int n) {
     if (n >= 16) {
         while (true) {
             v3 = (uintptr_t)(b + (uint32_t)v1);
-            uint64_t v4 = *(uint64_t *)((uint32_t)v3) << 56 | (*(uint64_t *)((uint32_t)v3) >> 8 & 0xff) << 48 | (*(uint64_t *)((uint32_t)v3) >> 16 & 0xff) << 40 | (*(uint64_t *)((uint32_t)v3) >> 24 & 0xff) << 32 | (*(uint64_t *)((uint32_t)v3) >> 32 & 0xff) << 24 | (*(uint64_t *)((uint32_t)v3) >> 40 & 0xff) << 16 | (*(uint64_t *)((uint32_t)v3) >> 48 & 0xff) << 8 | *(uint64_t *)((uint32_t)v3) >> 56;
+            uint64_t v4 = *(uint64_t *)((uintptr_t)(uint32_t)v3) << 56 | (*(uint64_t *)((uintptr_t)(uint32_t)v3) >> 8 & 0xff) << 48 | (*(uint64_t *)((uintptr_t)(uint32_t)v3) >> 16 & 0xff) << 40 | (*(uint64_t *)((uintptr_t)(uint32_t)v3) >> 24 & 0xff) << 32 | (*(uint64_t *)((uintptr_t)(uint32_t)v3) >> 32 & 0xff) << 24 | (*(uint64_t *)((uintptr_t)(uint32_t)v3) >> 40 & 0xff) << 16 | (*(uint64_t *)((uintptr_t)(uint32_t)v3) >> 48 & 0xff) << 8 | *(uint64_t *)((uintptr_t)(uint32_t)v3) >> 56;
             t1 = (v3 + 8) & 0xffffffff;
             uint64_t v5 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
             v6 = (uintptr_t)(a + (uint32_t)v1);
-            uint64_t v7 = *(uint64_t *)((uint32_t)v6) << 56 | (*(uint64_t *)((uint32_t)v6) >> 8 & 0xff) << 48 | (*(uint64_t *)((uint32_t)v6) >> 16 & 0xff) << 40 | (*(uint64_t *)((uint32_t)v6) >> 24 & 0xff) << 32 | (*(uint64_t *)((uint32_t)v6) >> 32 & 0xff) << 24 | (*(uint64_t *)((uint32_t)v6) >> 40 & 0xff) << 16 | (*(uint64_t *)((uint32_t)v6) >> 48 & 0xff) << 8 | *(uint64_t *)((uint32_t)v6) >> 56;
+            uint64_t v7 = *(uint64_t *)((uintptr_t)(uint32_t)v6) << 56 | (*(uint64_t *)((uintptr_t)(uint32_t)v6) >> 8 & 0xff) << 48 | (*(uint64_t *)((uintptr_t)(uint32_t)v6) >> 16 & 0xff) << 40 | (*(uint64_t *)((uintptr_t)(uint32_t)v6) >> 24 & 0xff) << 32 | (*(uint64_t *)((uintptr_t)(uint32_t)v6) >> 32 & 0xff) << 24 | (*(uint64_t *)((uintptr_t)(uint32_t)v6) >> 40 & 0xff) << 16 | (*(uint64_t *)((uintptr_t)(uint32_t)v6) >> 48 & 0xff) << 8 | *(uint64_t *)((uintptr_t)(uint32_t)v6) >> 56;
             t1 = (v6 + 8) & 0xffffffff;
             uint64_t v8 = *(uint64_t *)(t1) << 56 | (*(uint64_t *)(t1) >> 8 & 0xff) << 48 | (*(uint64_t *)(t1) >> 16 & 0xff) << 40 | (*(uint64_t *)(t1) >> 24 & 0xff) << 32 | (*(uint64_t *)(t1) >> 32 & 0xff) << 24 | (*(uint64_t *)(t1) >> 40 & 0xff) << 16 | (*(uint64_t *)(t1) >> 48 & 0xff) << 8 | *(uint64_t *)(t1) >> 56;
-            v9 = (uintptr_t)(out + (uint32_t)v1);
+            struct S1 *v9 = (struct S1 *)(out + (uint32_t)v1);
             v4 = v4 << 56 | (v4 >> 8 & 0xff) << 48 | (v4 >> 16 & 0xff) << 40 | (v4 >> 24 & 0xff) << 32 | (v4 >> 32 & 0xff) << 24 | (v4 >> 40 & 0xff) << 16 | (v4 >> 48 & 0xff) << 8 | v4 >> 56;
             v5 = v5 << 56 | (v5 >> 8 & 0xff) << 48 | (v5 >> 16 & 0xff) << 40 | (v5 >> 24 & 0xff) << 32 | (v5 >> 32 & 0xff) << 24 | (v5 >> 40 & 0xff) << 16 | (v5 >> 48 & 0xff) << 8 | v5 >> 56;
             v7 = v7 << 56 | (v7 >> 8 & 0xff) << 48 | (v7 >> 16 & 0xff) << 40 | (v7 >> 24 & 0xff) << 32 | (v7 >> 32 & 0xff) << 24 | (v7 >> 40 & 0xff) << 16 | (v7 >> 48 & 0xff) << 8 | v7 >> 56;
@@ -658,8 +658,8 @@ int saturated_sum(signed char *out, signed char *a, signed char *b, int n) {
             v8 = v8 << 56 | (v8 >> 8 & 0xff) << 48 | (v8 >> 16 & 0xff) << 40 | (v8 >> 24 & 0xff) << 32 | (v8 >> 32 & 0xff) << 24 | (v8 >> 40 & 0xff) << 16 | (v8 >> 48 & 0xff) << 8 | v8 >> 56;
             v2 |= ((vlk_add_saturating_lanes8(v7, v4) ^ vlk_add_lanes8(v7, v4) | vlk_add_saturating_lanes8(v8, v5) ^ vlk_add_lanes8(v8, v5)) != 0);
             struct vlk_vector vector = { .low.u64 = vlk_add_saturating_lanes8(v7, v4), .high.u64 = vlk_add_saturating_lanes8(v8, v5) };
-            *(uint64_t *)((uint32_t)v9) = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
-            *(uint64_t *)((v9 + 8) & 0xffffffff) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
+            v9->f_0 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+            v9->f_8 = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
             int32_t v20 = (uint32_t)v1 + 32;
             v1 = (uint32_t)v1 + 16;
             if (v20 > n) break;
@@ -682,7 +682,7 @@ int narrowed(short *out, int *a, int n) {
         while (true) {
             uint64_t v3 = *(uint64_t *)(a) << 32 | *(uint64_t *)(a) >> 32;
             uint64_t t1 = (uintptr_t)(a + 0x2) & 0xffffffff;
-            uint64_t v4 = *(uint64_t *)((uint32_t)t1) << 32 | *(uint64_t *)((uint32_t)t1) >> 32;
+            uint64_t v4 = *(uint64_t *)((uintptr_t)(uint32_t)t1) << 32 | *(uint64_t *)((uintptr_t)(uint32_t)t1) >> 32;
             a += 0x4;
             v2 = (uint32_t)v2 + 4;
             t1 = vlk_pack_lanes32(v3, v4);

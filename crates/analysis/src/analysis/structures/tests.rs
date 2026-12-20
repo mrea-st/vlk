@@ -869,3 +869,53 @@ fn on_a_32_bit_target_a_pointer_field_is_one_with_a_word_of_four_bytes() {
     let wide = Layout::scalars(vec![(0, CType::U64)]);
     assert!(as_pointer.merged(&wide, None, 4).is_none());
 }
+
+#[test]
+fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structure() {
+    // a0 is an unsigned int; *(a0) = 0; *((a0 + 4) & 0xffffffff) = 0; *((a0 + 16) & 0xffffffff) = 0.
+    let wrapped = |offset: u64| {
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::Const(offset)),
+            Expr::Const(0xffff_ffff),
+        )
+    };
+    let put = |addr: Expr| Stmt::Store {
+        addr,
+        value: Expr::Const(0),
+        width: 4,
+        at: None,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::Mips32,
+        vec![put(Expr::reg(7, 32)), put(wrapped(4)), put(wrapped(16))],
+    );
+    ir.params = vec![Param {
+        index: 7,
+        name: "a0".to_owned(),
+        ty: CType::U32,
+    }];
+    recover(&mut ir);
+    let [structure] = ir.structures.as_slice() else {
+        panic!("{:?}", ir.structures);
+    };
+    assert_eq!(
+        structure
+            .fields
+            .iter()
+            .map(|(offset, _)| *offset)
+            .collect::<Vec<_>>(),
+        [0, 4, 16]
+    );
+    assert_eq!(
+        ir.params[0].ty,
+        CType::pointer_to(CType::Named(format!("struct {}", structure.name)))
+    );
+    let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[2] else {
+        unreachable!();
+    };
+    assert_eq!(
+        *addr,
+        Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::Const(16))
+    );
+}

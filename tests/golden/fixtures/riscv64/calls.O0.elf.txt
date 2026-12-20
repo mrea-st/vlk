@@ -45,7 +45,7 @@ int (*pick_op(int which))(int) {
     if (which == 0) {
         result = (uintptr_t)twice;
     }
-    return (int (*)(int))result;
+    return (int (*)(int))(uintptr_t)result;
 }
 
 == 0x113fc apply_table

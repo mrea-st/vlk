@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct S1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES32
@@ -183,7 +184,6 @@ int sum_varargs(int count, ...) {
     int32_t v3;
     int32_t v9;
     uint64_t v14;
-    uintptr_t v15;
     uintptr_t v19;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x14]; } local_0; /* [sp-18] */
 
@@ -213,9 +213,9 @@ int sum_varargs(int count, ...) {
                     v1 = (uint32_t)v1 + 16;
                     v14 = vlk_add_lanes32(vector_2.high.u64, 0xc00000000);
                     v22 -= 4;
-                    v15 = vlk_add_lanes32(vector_2.low.u64, 0) & 0xffffffff;
-                    vector.low.u64 = vlk_add_lanes32(*(uint64_t *)(v15), vector.low.u64);
-                    vector.high.u64 = vlk_add_lanes32(*(uint64_t *)((v15 + 8) & 0xffffffff), vector.high.u64);
+                    struct S1 *v15 = (struct S1 *)(vlk_add_lanes32(vector_2.low.u64, 0) & 0xffffffff);
+                    vector.low.u64 = vlk_add_lanes32(v15->f_0, vector.low.u64);
+                    vector.high.u64 = vlk_add_lanes32(v15->f_8, vector.high.u64);
                     if (v22 == 0) break;
                 }
                 uint64_t v23 = vlk_add_lanes32(vector.low.u64, vector.high.u64);

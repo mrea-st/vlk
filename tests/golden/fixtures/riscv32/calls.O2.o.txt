@@ -63,7 +63,7 @@ int32_t apply_table(uint32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x52 */
 int32_t apply_pointer(int32_t a0, int32_t a1) {
-    return (((uint32_t (*)())(uint32_t)a0)((uint32_t)a1)) + 1;
+    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)((uint32_t)a1)) + 1;
 }
 
 == 0x64 factorial

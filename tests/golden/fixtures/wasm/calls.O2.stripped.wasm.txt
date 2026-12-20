@@ -151,11 +151,11 @@ int32_t sum_varargs(int32_t a0, int32_t a1) {
             v4 = 0;
             do {
                 v7 = (uint64_t)(uint32_t)v2 + 4;
-                uint32_t v9 = *(uint32_t *)((uint32_t)v2);
+                uint32_t v9 = *(uint32_t *)((uintptr_t)(uint32_t)v2);
                 v10 = (uint64_t)(uint32_t)v2 + 8;
                 v14 = (uint64_t)(uint32_t)v2 + 12;
                 v2 = (uint64_t)(uint32_t)v2 + 16;
-                v4 = *(uint32_t *)((uint32_t)v14) + (*(uint32_t *)((uint32_t)v10) + (*(uint32_t *)((uint32_t)v7) + (v9 + v4)));
+                v4 = *(uint32_t *)((uintptr_t)(uint32_t)v14) + (*(uint32_t *)((uintptr_t)(uint32_t)v10) + (*(uint32_t *)((uintptr_t)(uint32_t)v7) + (v9 + v4)));
                 a0 = (uint32_t)a0 - 4;
             } while (a0 != 0);
             if (v3 == 0) {
@@ -163,7 +163,7 @@ int32_t sum_varargs(int32_t a0, int32_t a1) {
             }
         }
         do {
-            v4 = *(uint32_t *)((uint32_t)v2) + v4;
+            v4 = *(uint32_t *)((uintptr_t)(uint32_t)v2) + v4;
             v2 = (v2 + 4) & 0xffffffff;
             --v3;
         } while (v3 != 0);

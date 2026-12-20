@@ -22,6 +22,21 @@ pub fn types(ir: &FunctionIr) -> BTreeMap<u16, CType> {
     )
 }
 
+/// Whether structure recovery found `index` to point to one of its structures where the
+/// target's pointers are no wider than 32 bits, so the register holding it is as wide
+/// as a pointer.
+fn recovered_pointer(ir: &FunctionIr, index: u16) -> bool {
+    vlk_arch::arch::pointer_bytes(ir.isa) == 4
+        && (ir
+            .value_types
+            .get(&index)
+            .is_some_and(|ty| ty.pointee_struct().is_some())
+            || ir
+                .structures
+                .iter()
+                .any(|structure| structure.elements.contains(&index)))
+}
+
 /// A float when float operations compute or read it, a pointer when it addresses
 /// memory and is only offset, and otherwise an integer as wide as its reads.
 pub fn variable_types(
@@ -250,7 +265,7 @@ pub fn variable_types(
             )
         } else if let Some(widths) = uses.addresses.get(&index)
             && !uses.arithmetic.contains(&index)
-            && !narrow.contains(&index)
+            && (!narrow.contains(&index) || recovered_pointer(ir, index))
         {
             match ir
                 .structures
@@ -1140,8 +1155,12 @@ pub fn base(addr: &Expr) -> Option<u16> {
     }
     let mut found = Vec::new();
     terms(addr, &mut found);
+    // A 32-bit target keeps its addresses in 32-bit registers.
     let mut registers = found.iter().filter_map(|term| match term {
-        Expr::Reg { index, width: 64 } => Some(*index),
+        Expr::Reg {
+            index,
+            width: 32 | 64,
+        } => Some(*index),
         _ => None,
     });
     let Some(register) = registers.next() else {

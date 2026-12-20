@@ -38,11 +38,11 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
             do {
                 uint32_t v14 = 0;
                 if (v17 == 0xffffffff) {
-                    v14 = *(uint32_t *)((uint32_t)v8);
+                    v14 = *(uint32_t *)((uintptr_t)(uint32_t)v8);
                 }
                 uint32_t v13 = 0;
                 if (v17 == 0) {
-                    v13 = *(uint32_t *)((uint32_t)v8);
+                    v13 = *(uint32_t *)((uintptr_t)(uint32_t)v8);
                 }
                 v3 += v14;
                 v10 += v13;
@@ -61,7 +61,7 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
         j_2 = a1 - v9;
         do {
             if (v18 == 0) {
-                v3 = *(uint32_t *)((uint32_t)v8) + v3;
+                v3 = *(uint32_t *)((uintptr_t)(uint32_t)v8) + v3;
             }
             --v18;
             --j_2;
@@ -79,7 +79,7 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
 int32_t cleanup_on_error(int32_t a0, int32_t a1, int32_t a2) {
     if (a0 >= 0) {
         if (a1 != 0) {
-            *(uint32_t *)((uint32_t)a2) = (int64_t)a0 / a1;
+            *(uint32_t *)((uintptr_t)(uint32_t)a2) = (int64_t)a0 / a1;
             return 0;
         }
         return -1;
@@ -95,7 +95,7 @@ int32_t fallthrough(uint32_t a0) {
     if (a0 > 3) {
         return -1;
     }
-    int32_t v2 = *(uint8_t *)(0x100000d4 + a0);
+    int32_t v2 = *(uint8_t *)((uintptr_t)(0x100000d4 + a0));
     return v2;
 }
 -- references
@@ -130,7 +130,7 @@ int32_t sparse(int32_t a0) {
 int32_t short_circuit(int32_t a0, int32_t a1) {
     if (a0 != 0) {
         if (a1 >= 1) {
-            if (*(uint32_t *)((uint32_t)a0) != 1) {
+            if (*(uint32_t *)((uintptr_t)(uint32_t)a0) != 1) {
                 if (*(uint32_t *)((a0 + ((uint64_t)a1 << 2) - 4) & 0xffffffff) != 1) {
                     return 0;
                 }
@@ -205,7 +205,7 @@ int32_t find_pair(int32_t a0, int32_t a1, int32_t a2) {
         if (v5 < a1) {
             int32_t v7 = v6 << 2;
             v8 = (uint64_t)(uint32_t)a0 + (uint32_t)v7;
-            uint32_t v9 = *(uint32_t *)((uint32_t)a0 + v7);
+            uint32_t v9 = *(uint32_t *)((uintptr_t)((uint32_t)a0 + v7));
             uint32_t v10 = v4 - v6;
             uint32_t v11 = v5;
             do {

@@ -7,6 +7,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1 { uint32_t f_0; uint32_t f_4; };
+
 extern uint32_t banner_1000c; /* address: 0x1000c */
 extern uint32_t g_counter_10010; /* address: 0x10010 */
 /* end vlk prelude */
@@ -20,8 +22,8 @@ void __wasm_call_ctors(void) {
 == 0x1000001d7 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x1000001d7 */
-int32_t point_dot(uint32_t a0, uint32_t a1) {
-    return *(uint32_t *)(a0) * *(uint32_t *)(a1) + *(uint32_t *)((uint64_t)a0 + 0x4) * *(uint32_t *)((uint64_t)a1 + 0x4);
+int32_t point_dot(struct S1 *a0, struct S1 *a1) {
+    return a0->f_0 * a1->f_0 + a0->f_4 * a1->f_4;
 }
 
 == 0x100000219 array_sum
@@ -53,7 +55,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x1000002ac */
 /* ref: 0x1000c .data */
 int32_t banner_first(void) {
-    return *(int8_t *)(banner_1000c);
+    return *(int8_t *)((uintptr_t)banner_1000c);
 }
 -- references
 0x1000c .data

@@ -6,6 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1 { uint32_t f_0; uint32_t f_4; };
+
 extern uint32_t banner; /* address: 0x121b4 */
 extern uint32_t g_counter; /* address: 0x121b8 */
 /* end vlk prelude */
@@ -13,8 +15,8 @@ extern uint32_t g_counter; /* address: 0x121b8 */
 == 0x11168 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x11168 */
-int32_t point_dot(uint32_t a0, uint32_t a1) {
-    return *(uint32_t *)(a1 + 4) * *(uint32_t *)(a0 + 4) + *(uint32_t *)(a1) * *(uint32_t *)(a0);
+int32_t point_dot(struct S1 *a0, struct S1 *a1) {
+    return a1->f_4 * a0->f_4 + a1->f_0 * a0->f_0;
 }
 
 == 0x1117c array_sum
@@ -27,7 +29,7 @@ int32_t array_sum(uint32_t a0, int32_t a1) {
     }
     uint32_t v3 = ((uint64_t)a1 << 2) + a0;
     do {
-        uint32_t v4 = *(uint32_t *)(a0);
+        uint32_t v4 = *(uint32_t *)((uintptr_t)a0);
         a0 += 4;
         v1 += v4;
     } while (a0 != v3);
@@ -50,7 +52,7 @@ int32_t bump(void) {
 /* vlk pseudo-C: banner_first @ 0x111a4 */
 /* ref: 0x121b4 .data */
 int32_t banner_first(void) {
-    return *(uint8_t *)(banner);
+    return *(uint8_t *)((uintptr_t)banner);
 }
 -- references
 0x121b4 .data

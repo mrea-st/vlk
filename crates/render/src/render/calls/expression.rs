@@ -45,7 +45,11 @@ fn callee_expression(call: &Stmt, named_syscall: Option<&str>, ctx: &Ctx<'_>) ->
             }
         }
         (Some(through), _) => {
-            let text = super::super::render_value(through, ctx);
+            let text = crate::render::expr::pointer_source(
+                through,
+                crate::render::expr::print_value_at(through, ctx, 64, false),
+            )
+            .text;
             let returned = results(call, ctx)
                 .map_or_else(|| word_type.to_owned(), super::super::results::type_name);
             if text.contains(char::is_whitespace) {

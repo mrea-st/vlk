@@ -10,6 +10,9 @@
 0x100000381 26 flags_set_mode symtab
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S2 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x1000001fa __wasm_call_ctors
@@ -21,8 +24,8 @@ void __wasm_call_ctors(void) {
 == 0x1000001fd rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x1000001fd */
-int32_t rect_area(uint32_t *a0) {
-    return (a0[3] - a0[1]) * (a0[2] - *a0);
+int32_t rect_area(struct S1 *a0) {
+    return (a0->f_c - a0->f_4) * (a0->f_8 - a0->f_0);
 }
 
 == 0x100000217 record_total
@@ -67,36 +70,30 @@ int32_t record_total(uint32_t *a0, int32_t a1) {
 == 0x1000002f9 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x1000002f9 */
-void point_add(uint32_t *a0, uint32_t *a1, uint32_t *a2) {
-    uintptr_t v1;
-    uintptr_t v2;
-    uintptr_t v3;
-
-    v1 = (uintptr_t)a0;
-    v2 = (uintptr_t)a1;
-    v3 = (uintptr_t)a2;
-    *(uint32_t *)(v1) = *(uint32_t *)(v3) + *(uint32_t *)(v2);
-    *(uint32_t *)(v1 + 0x4) = *(uint32_t *)(v3 + 0x4) + *(uint32_t *)(v2 + 0x4);
+void point_add(struct S2 *a0, struct S2 *a1, struct S2 *a2) {
+    struct S2 *v1 = a0;
+    struct S2 *v2 = a1;
+    struct S2 *v3 = a2;
+    v1->f_0 = v3->f_0 + v2->f_0;
+    v1->f_4 = v3->f_4 + v2->f_4;
 }
 
 == 0x10000031c big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x10000031c */
-void big_make(uint32_t *a0, int32_t a1) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)a0;
-    *(uint32_t *)(v1) = a1;
-    *(uint32_t *)(v1 + 0xc) = (uint32_t)a1 * 3;
-    *(uint32_t *)(v1 + 0x8) = (uint64_t)a1 << 1;
-    *(uint32_t *)(v1 + 0x4) = (uint32_t)a1 + 1;
+void big_make(struct S1 *a0, int32_t a1) {
+    struct S1 *v1 = a0;
+    v1->f_0 = a1;
+    v1->f_c = (uint32_t)a1 * 3;
+    v1->f_8 = (uint64_t)a1 << 1;
+    v1->f_4 = (uint32_t)a1 + 1;
 }
 
 == 0x100000344 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x100000344 */
-int32_t big_sum(uint32_t *a0) {
-    return a0[1] + *a0 + a0[2] + a0[3];
+int32_t big_sum(struct S1 *a0) {
+    return a0->f_4 + a0->f_0 + a0->f_8 + a0->f_c;
 }
 
 == 0x10000035e word_low_byte

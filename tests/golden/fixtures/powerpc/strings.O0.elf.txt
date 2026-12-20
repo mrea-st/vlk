@@ -11,7 +11,7 @@ extern uint32_t kName; /* address: 0x10020174 */
 /* vlk pseudo-C: pick @ 0x10010124 */
 /* ref: 0x10020174 -> 0x100000d4 "test-aarch64-string" */
 int pick(void) {
-    return *(uint8_t *)(kName + 2);
+    return *(uint8_t *)((uintptr_t)(kName + 2));
 }
 -- references
 0x10020174 -> 0x100000d4 "test-aarch64-string"

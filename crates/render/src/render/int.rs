@@ -218,7 +218,12 @@ impl Printed {
         {
             return Printed { exact, ..self };
         }
-        let operand = self;
+        // C converts a pointer only to an integer as wide as it.
+        let operand = if bits < 64 {
+            self.address_integer()
+        } else {
+            self
+        };
         let mut printed = Printed::new(
             format!(
                 "({}){}",

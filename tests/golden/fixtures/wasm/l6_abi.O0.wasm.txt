@@ -35,7 +35,7 @@ int32_t tail_direct(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x100000263 */
 int32_t tail_indirect(int32_t a0, int32_t a1) {
-    return ((uint32_t (*)())(uint32_t)a0)((uint32_t)a1 + 1);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)a0)((uint32_t)a1 + 1);
 }
 
 == 0x1000002b5 six_args

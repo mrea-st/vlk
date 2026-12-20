@@ -4,27 +4,26 @@
 0x20190 84 item_last_key symtab,dwarf
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
 /* end vlk prelude */
 
 == 0x20150 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x20150 */
 int item_weight(struct item *items, int i) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)((uint8_t *)items + (uint32_t)i * 12);
-    return *(uint32_t *)((v1 + 4) & 0xffffffff) * *(int16_t *)((v1 + 8) & 0xffffffff);
+    struct S1 *v1 = (struct S1 *)((uint8_t *)items + (uint32_t)i * 12);
+    return v1->f_4 * v1->f_8;
 }
 
 == 0x20170 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x20170 */
 void cell_set(struct cell *cells, int32_t i, int v) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)((uint8_t *)cells + (uint32_t)i * 12);
-    *(uint32_t *)((v1 + 8) & 0xffffffff) = (uint32_t)v + 1;
-    *(uint32_t *)((uint32_t)v1) = v;
+    struct S2 *v1 = (struct S2 *)((uint8_t *)cells + (uint32_t)i * 12);
+    v1->f_8 = (uint32_t)v + 1;
+    v1->f_0 = v;
 }
 
 == 0x20190 item_last_key

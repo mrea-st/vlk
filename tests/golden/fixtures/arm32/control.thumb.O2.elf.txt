@@ -10,8 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; };
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
 /* end vlk prelude */
 
 == 0x20118 matrix_trace
@@ -186,7 +185,7 @@ int cleanup_on_error(int a, int b, int *out) {
 int fallthrough(int x) {
     int32_t result = ((uint32_t)x > 3 ? 0xffffffff : x);
     if ((uint32_t)x <= 3) {
-        result = *(uint8_t *)(0x10114 + (uint32_t)result);
+        result = *(uint8_t *)((uintptr_t)(0x10114 + (uint32_t)result));
     }
     return result;
 }
@@ -245,7 +244,6 @@ int short_circuit(int *p, int n) {
 /* vlk pseudo-C: skip_negatives @ 0x20348 */
 int skip_negatives(int *p, int n) {
     uintptr_t v5;
-    uintptr_t v17;
     int32_t v20;
 
     if (n >= 1) {
@@ -261,10 +259,10 @@ int skip_negatives(int *p, int n) {
                 v5 = (v5 + 16) & 0xffffffff;
                 v4 -= 4;
                 v20 += (v8 & (v8 >> 31 ^ 0xffffffff));
-                struct S1 *v10 = (struct S1 *)((v5 + 4) & 0xffffffff);
-                int32_t v21 = v10->f_0;
-                int32_t v12 = v10->f_4;
-                int32_t v13 = v10->f_8;
+                uint32_t *v10 = (uint32_t *)((v5 + 4) & 0xffffffff);
+                int32_t v21 = *v10;
+                int32_t v12 = v10[1];
+                int32_t v13 = v10[2];
                 v20 += (v21 & (v21 >> 31 ^ 0xffffffff));
                 v20 += (v12 & (v12 >> 31 ^ 0xffffffff));
                 v20 += (v13 & (v13 >> 31 ^ 0xffffffff));
@@ -280,11 +278,11 @@ int skip_negatives(int *p, int n) {
         int32_t v16 = *(uint32_t *)((uintptr_t)(p + v4) & 0xffffffff);
         v20 += (v16 & (v16 >> 31 ^ 0xffffffff));
         if (v1 != 1) {
-            v17 = (uintptr_t)(p + v4) & 0xffffffff;
-            int32_t v22 = *(uint32_t *)((v17 + 4) & 0xffffffff);
+            struct S1 *v17 = (struct S1 *)((uintptr_t)(p + v4) & 0xffffffff);
+            int32_t v22 = v17->f_4;
             v20 += (v22 & (v22 >> 31 ^ 0xffffffff));
             if (v1 != 2) {
-                int32_t v19 = *(uint32_t *)((v17 + 8) & 0xffffffff);
+                int32_t v19 = v17->f_8;
                 v20 += (v19 & (v19 >> 31 ^ 0xffffffff));
                 return v20;
             }
@@ -311,20 +309,20 @@ int find_pair(int *p, int n, int target) {
                 uint32_t v5 = *(uint32_t *)((uintptr_t)(p + v3) & 0xffffffff);
                 uint32_t v6 = v3;
                 for (;;) {
-                    struct S2 *v7 = (struct S2 *)((uintptr_t)(p + v6) & 0xffffffff);
-                    if (v7->f_4 + v5 != target) {
+                    uint32_t *v7 = (uint32_t *)((uintptr_t)(p + v6) & 0xffffffff);
+                    if (v7[1] + v5 != target) {
                         uint32_t v8 = v2 + v6;
                         if (v8 != 0xfffffffe) {
-                            if (v7->f_8 + v5 == target) {
+                            if (v7[2] + v5 == target) {
                                 return v6 + 2 + v3 * n;
                             }
                             if (v8 != 0xfffffffd) {
-                                if (v7->f_c + v5 == target) {
+                                if (v7[3] + v5 == target) {
                                     return v6 + 3 + v3 * n;
                                 }
                                 if (v8 + 4 != 0) {
                                     v6 += 4;
-                                    if (v7->f_10 + v5 == target) {
+                                    if (v7[4] + v5 == target) {
                                         return v6 + v3 * n;
                                     }
                                     if (v1 == v6) {

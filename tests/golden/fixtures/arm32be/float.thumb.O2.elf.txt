@@ -8,7 +8,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S1 {
+    uint8_t gap_0x0[0x4];
+    uint32_t f_4;
+    uint32_t f_8;
+    uint32_t f_c;
+    uint32_t f_10;
+    uint32_t f_14;
+};
 /* end vlk prelude */
 
 == 0x20104 average
@@ -18,7 +25,6 @@ double average(double *values, int n) {
     uintptr_t v2;
     uint32_t v4;
     uintptr_t v10;
-    uintptr_t v22;
 
     if (n >= 1) {
         v2 = (uintptr_t)values;
@@ -32,12 +38,12 @@ double average(double *values, int n) {
             while (true) {
                 int32_t v13 = *(uint32_t *)((v10 + 32) & 0xffffffff);
                 v10 = (v10 + 32) & 0xffffffff;
-                struct S1 *v14 = (struct S1 *)((v10 + 4) & 0xffffffff);
-                int32_t v15 = v14->f_0;
-                int32_t v16 = v14->f_8;
-                int32_t v30 = v14->f_4;
+                uint32_t *v14 = (uint32_t *)((v10 + 4) & 0xffffffff);
+                int32_t v15 = *v14;
+                int32_t v16 = v14[2];
+                int32_t v30 = v14[1];
                 int32_t v31 = *(uint32_t *)((v10 + 20) & 0xffffffff);
-                int32_t v32 = v14->f_c;
+                int32_t v32 = v14[3];
                 int32_t v33 = *(uint32_t *)((v10 + 24) & 0xffffffff);
                 int32_t v34 = *(uint32_t *)(((v10 + 24) & 0xffffffff) + 0x4);
                 v4 += 4;
@@ -48,15 +54,15 @@ double average(double *values, int n) {
                 return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
             }
         }
-        v22 = (v2 + (v4 << 3)) & 0xffffffff;
+        struct S1 *v22 = (struct S1 *)((v2 + (v4 << 3)) & 0xffffffff);
         int32_t v35 = *(uint32_t *)((v2 + (v4 << 3)) & 0xffffffff);
-        int32_t v36 = *(uint32_t *)((v22 + 4) & 0xffffffff);
+        int32_t v36 = v22->f_4;
         if (v3 != 1) {
-            int32_t v37 = *(uint32_t *)((v22 + 8) & 0xffffffff);
-            int32_t v38 = *(uint32_t *)(((v22 + 8) & 0xffffffff) + 0x4);
+            int32_t v37 = v22->f_8;
+            int32_t v38 = v22->f_c;
             if (v3 != 2) {
-                int32_t v39 = *(uint32_t *)((v22 + 16) & 0xffffffff);
-                int32_t v40 = *(uint32_t *)(((v22 + 16) & 0xffffffff) + 0x4);
+                int32_t v39 = v22->f_10;
+                int32_t v40 = v22->f_14;
                 return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
             }
             return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;

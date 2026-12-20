@@ -40,7 +40,11 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         .collect();
     let mut structures = Vec::new();
     let mut known_copies = None;
+    let pointer = pointer_bytes(ir.isa);
     for at in 0..ir.params.len() {
+        let param = &ir.params[at];
+        let masked = (pointer == 4).then(|| unmasked(ir, param.index)).flatten();
+        let original = masked.map(|blocks| std::mem::replace(&mut ir.blocks, blocks));
         let param = &ir.params[at];
         // An integer only ever offset may be the pointer into an array too.
         let integer = match &param.ty {
@@ -49,8 +53,16 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
             {
                 false
             }
-            CType::Int { bytes: 8, .. } if only_offset(ir, param.index) => true,
-            _ => continue,
+            // A 32-bit target keeps its pointers in integers, so there one tells nothing.
+            CType::Int { bytes, .. } if *bytes == pointer && only_offset(ir, param.index) => {
+                pointer == 8
+            }
+            _ => {
+                if let Some(original) = original {
+                    ir.blocks = original;
+                }
+                continue;
+            }
         };
         let index = param.index;
         let direct = !assigned.contains(&index);
@@ -85,11 +97,19 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
                     elements: array.elements,
                 }
             }
-            None if !direct || integer => continue,
+            None if !direct || integer => {
+                if let Some(original) = original {
+                    ir.blocks = original;
+                }
+                continue;
+            }
             None => {
                 let Some(FixedLayout { layout, aliases }) =
                     fixed_layout(ir, index, &touches, &mut known_copies)
                 else {
+                    if let Some(original) = original {
+                        ir.blocks = original;
+                    }
                     continue;
                 };
                 let (structure, inner) = layout.declare(
@@ -110,6 +130,48 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         structures.push(structure);
     }
     structures
+}
+
+/// The width in bits of the registers that hold pointers on the target of `ir`.
+fn pointer_bits(ir: &FunctionIr) -> u8 {
+    pointer_bytes(ir.isa) * 8
+}
+
+/// The blocks of `ir` with the addresses at a small offset from `register`, or from a
+/// copy of it, no longer wrapped to 32 bits, or None where none is: the fields of an
+/// object a 32-bit pointer points to lie within the address space, so their addresses
+/// never wrap.
+fn unmasked(ir: &FunctionIr, register: u16) -> Option<Vec<vlk_ir::ir::Block>> {
+    fn unmask(expr: &mut Expr, registers: &[u16], bits: u8) -> bool {
+        if let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } = expr
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+            && matches!(lhs.as_ref(), Expr::Bin { op: BinOp::Add, lhs: base, rhs: offset }
+                if matches!(base.as_ref(), Expr::Reg { index, width } if registers.contains(index) && *width == bits)
+                    && matches!(offset.as_ref(), Expr::Const(offset) if *offset < 1 << 31))
+        {
+            *expr = lhs.as_ref().clone();
+            return true;
+        }
+        let mut changed = false;
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            changed |= unmask(child, registers, bits);
+        }
+        changed
+    }
+    let bits = pointer_bits(ir);
+    let registers = copies_among(&copy_sources(ir, &FrameSlots::of(ir)), register);
+    let mut blocks = ir.blocks.clone();
+    let mut changed = false;
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for operand in stmt.operands_mut() {
+            changed |= unmask(operand, &registers, bits);
+        }
+    }
+    changed.then_some(blocks)
 }
 
 /// The registers the slots `expr` loads from hold.
@@ -154,15 +216,17 @@ fn pointer_variables(ir: &FunctionIr, touches: &[MemoryAccess]) -> Vec<u16> {
                 .filter(|base| *base >= vlk_ir::ir::VARIABLE_BASE)
         })
         .collect();
+    let bits = pointer_bits(ir);
     loop {
         let mut changed = false;
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             if let Stmt::Assign {
                 dest,
-                value: Expr::Reg { index, width: 64 },
+                value: Expr::Reg { index, width },
                 ..
             } = stmt
-                && dest.width == 64
+                && dest.width == bits
+                && *width == bits
                 && *index >= vlk_ir::ir::VARIABLE_BASE
                 && variables.contains(&dest.index)
                 && !variables.contains(index)
@@ -190,6 +254,7 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
     let mut known_copies = None;
     // The layouts named so far, to share a name between equal ones.
     let mut named: Vec<(String, Layout, Option<u64>)> = Vec::new();
+    let pointer = pointer_bytes(ir.isa);
     for variable in pointer_variables(ir, &touches) {
         if stepped.contains(&variable)
             || structures
@@ -197,6 +262,11 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
                 .any(|structure| structure.elements.contains(&variable))
         {
             continue;
+        }
+        let masked = (pointer == 4).then(|| unmasked(ir, variable)).flatten();
+        let original = masked.map(|blocks| std::mem::replace(&mut ir.blocks, blocks));
+        if original.is_some() {
+            touches = memory_accesses(ir);
         }
         let sources = holders(ir, variable, true);
         let mut found =
@@ -231,6 +301,10 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
                 let Some(FixedLayout { layout, aliases }) =
                     fixed_layout(ir, variable, &touches, &mut known_copies)
                 else {
+                    if let Some(original) = original {
+                        ir.blocks = original;
+                        touches = memory_accesses(ir);
+                    }
                     continue;
                 };
                 touches = memory_accesses(ir);
@@ -482,15 +556,16 @@ type CopySources = BTreeMap<u16, Vec<Option<u16>>>;
 /// if it is such a copy: of the register itself, or a whole load of a frame slot that
 /// only ever holds it.
 fn copy_sources(ir: &FunctionIr, frame: &FrameSlots) -> CopySources {
+    let bits = pointer_bits(ir);
     let mut definitions: BTreeMap<u16, Vec<Option<u16>>> = BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let source = match stmt {
             Stmt::Assign {
                 dest,
-                value: Expr::Reg { index, width: 64 },
+                value: Expr::Reg { index, width },
                 ..
-            } if dest.width == 64 => Some(*index),
-            Stmt::Assign { dest, value, .. } if dest.width == 64 => frame
+            } if dest.width == bits && *width == bits => Some(*index),
+            Stmt::Assign { dest, value, .. } if dest.width == bits => frame
                 .loaded(value)
                 .and_then(|slot| frame.held.get(&slot).copied()),
             _ => None,
@@ -527,25 +602,26 @@ fn copies_among(definitions: &CopySources, base: u16) -> Vec<u16> {
 }
 
 fn only_offset(ir: &FunctionIr, register: u16) -> bool {
-    fn whole(expr: &Expr, register: u16, as_value: bool) -> bool {
+    fn whole(expr: &Expr, register: u16, bits: u8, as_value: bool) -> bool {
         match expr {
-            Expr::Reg { index, width } => *index != register || (as_value && *width == 64),
+            Expr::Reg { index, width } => *index != register || (as_value && *width == bits),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
-            } => whole(lhs, register, true) && whole(rhs, register, true),
-            Expr::Load { addr, .. } => whole(addr, register, true),
+            } => whole(lhs, register, bits, true) && whole(rhs, register, bits, true),
+            Expr::Load { addr, .. } => whole(addr, register, bits, true),
             other => vlk_ir::ir::visit::children(other)
                 .into_iter()
-                .all(|child| whole(child, register, false)),
+                .all(|child| whole(child, register, bits, false)),
         }
     }
+    let bits = pointer_bits(ir);
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .flat_map(Stmt::operands)
-        .all(|operand| whole(operand, register, true))
+        .all(|operand| whole(operand, register, bits, true))
 }
 
 /// The constant each register adds to the rest of its value: one assigned once, to a sum
@@ -556,7 +632,7 @@ pub fn index_constants(ir: &FunctionIr) -> FxHashMap<u16, u64> {
         let Stmt::Assign { dest, value, .. } = stmt else {
             continue;
         };
-        let constant = (dest.width == 64 && vlk_ir::ir::is_temp(dest.index))
+        let constant = (dest.width == pointer_bits(ir) && vlk_ir::ir::is_temp(dest.index))
             .then(|| {
                 let mut terms = Vec::new();
                 vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
@@ -588,7 +664,9 @@ pub(super) fn memory_accesses(ir: &FunctionIr) -> Vec<MemoryAccess> {
             touch.hidden = terms
                 .iter()
                 .fold(0u64, |sum, (term, negative)| match scaled(term) {
-                    Some((Expr::Reg { index, width: 64 }, scale)) if !negative => {
+                    Some((Expr::Reg { index, width }, scale))
+                        if !negative && *width == pointer_bits(ir) =>
+                    {
                         constants.get(index).map_or(sum, |constant| {
                             sum.wrapping_add(constant.wrapping_mul(scale))
                         })
@@ -696,14 +774,15 @@ fn memory_accesses_of(ir: &FunctionIr) -> Vec<MemoryAccess> {
 
 fn layout(ir: &FunctionIr, aliases: &[u16], touches: &[MemoryAccess]) -> Option<Layout> {
     // Only a slot some alias is stored to can hold one.
+    let pointer = pointer_bytes(ir.isa);
     let spilled = ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
             stmt,
             Stmt::Store {
-                value: Expr::Reg { index, width: 64 },
-                width: 8,
+                value: Expr::Reg { index, width: bits },
+                width,
                 ..
-            } if aliases.contains(index)
+            } if *width == pointer && *bits == pointer * 8 && aliases.contains(index)
         )
     });
     if !spilled {
@@ -805,6 +884,8 @@ pub(super) struct FrameSlots {
     /// the function writes only count when there is one, as later ones could store
     /// another value of it.
     pub(super) held: BTreeMap<i64, u16>,
+    /// The width of a pointer in bytes.
+    pointer: u8,
 }
 
 impl FrameSlots {
@@ -818,10 +899,12 @@ impl FrameSlots {
                 loads(child, out);
             }
         }
+        let pointer = pointer_bytes(ir.isa);
         let mut slots = FrameSlots {
             places: FxHashMap::default(),
             stored: BTreeMap::new(),
             held: BTreeMap::new(),
+            pointer,
         };
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
         let Some(bases) = statement_frame_bases(&ir.blocks, sp) else {
@@ -846,7 +929,7 @@ impl FrameSlots {
                         writes.push((
                             start,
                             start.saturating_add(i64::from(*width)),
-                            (*width == 8).then_some(value),
+                            (*width == pointer).then_some(value),
                         ));
                     }
                 }
@@ -861,7 +944,7 @@ impl FrameSlots {
         }
         for (start, end, value) in &writes {
             if let Some(value) = value
-                && *end == start + 8
+                && *end == start + i64::from(pointer)
             {
                 slots
                     .stored
@@ -873,8 +956,8 @@ impl FrameSlots {
         slots.stored.retain(|slot, _| {
             writes.iter().all(|(start, end, value)| {
                 *end <= *slot
-                    || *start >= slot + 8
-                    || (value.is_some() && start == slot && *end == slot + 8)
+                    || *start >= slot + i64::from(pointer)
+                    || (value.is_some() && start == slot && *end == slot + i64::from(pointer))
             })
         });
         slots.places = places
@@ -898,12 +981,13 @@ impl FrameSlots {
                     continue;
                 }
                 let mut registers = values.iter().map(|value| match value {
-                    Expr::Reg { index, width: 64 }
-                        if values.len() == 1 || !written.contains(index) =>
+                    Expr::Reg { index, width }
+                        if *width == pointer * 8
+                            && (values.len() == 1 || !written.contains(index)) =>
                     {
                         Some(*index)
                     }
-                    Expr::Load { addr, width: 8, .. } => slots
+                    Expr::Load { addr, width, .. } if *width == pointer => slots
                         .places
                         .get(&**addr)
                         .and_then(|from| slots.held.get(from).copied()),
@@ -926,7 +1010,9 @@ impl FrameSlots {
     /// The slot `value` loads whole.
     pub(super) fn loaded(&self, value: &Expr) -> Option<i64> {
         match value {
-            Expr::Load { addr, width: 8, .. } => self.places.get(&**addr).copied(),
+            Expr::Load { addr, width, .. } if *width == self.pointer => {
+                self.places.get(&**addr).copied()
+            }
             _ => None,
         }
     }
@@ -973,13 +1059,18 @@ pub(crate) fn slot_pointers(ir: &FunctionIr) -> FxHashMap<Expr, CType> {
 struct Holder<'a> {
     aliases: &'a [u16],
     slots: &'a FxHashSet<&'a Expr>,
+    pointer: u8,
 }
 
 impl Holder<'_> {
     fn is(&self, term: &Expr) -> bool {
         match term {
-            Expr::Reg { index, width: 64 } => self.aliases.contains(index),
-            Expr::Load { addr, width: 8, .. } => self.slots.contains(&**addr),
+            Expr::Reg { index, width } if *width == self.pointer * 8 => {
+                self.aliases.contains(index)
+            }
+            Expr::Load { addr, width, .. } if *width == self.pointer => {
+                self.slots.contains(&**addr)
+            }
             _ => false,
         }
     }
@@ -1059,7 +1150,11 @@ fn layout_aliases(
     minimum: usize,
     pointer: u8,
 ) -> Option<Layout> {
-    let holder = Holder { aliases, slots };
+    let holder = Holder {
+        aliases,
+        slots,
+        pointer,
+    };
     let mut fields: BTreeMap<(u64, u8), bool> = BTreeMap::new();
     let mut indexed: Vec<members::Indexed> = Vec::new();
     for touch in touches {
@@ -1447,9 +1542,11 @@ struct PointerSources<'ir> {
     direct: Option<u16>,
     slots: FxHashSet<&'ir Expr>,
     definitions: BTreeMap<u16, Vec<AddressParts>>,
+    pointer: u8,
 }
 
 fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
+    let pointer = pointer_bytes(ir.isa);
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
     let mut stored: FxHashMap<&Expr, bool> = FxHashMap::default();
     let mut values: BTreeMap<u16, Vec<Option<&Expr>>> = BTreeMap::new();
@@ -1458,14 +1555,14 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
             Stmt::Store {
                 addr, value, width, ..
             } => {
-                let from_param =
-                    *width == 8 && matches!(value, Expr::Reg { index, .. } if *index == param);
+                let from_param = *width == pointer
+                    && matches!(value, Expr::Reg { index, .. } if *index == param);
                 *stored.entry(addr).or_insert(true) &= from_param;
             }
             Stmt::Assign { dest, value, .. } => values
                 .entry(dest.index)
                 .or_default()
-                .push((dest.width == 64).then_some(value)),
+                .push((dest.width == pointer * 8).then_some(value)),
             _ => {}
         }
     }
@@ -1476,6 +1573,7 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
             .filter_map(|(slot, only)| only.then_some(slot))
             .collect(),
         definitions: BTreeMap::new(),
+        pointer,
     };
     if stmts().any(|stmt| {
         matches!(
@@ -1572,12 +1670,17 @@ fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
 impl PointerSources<'_> {
     fn base(&self, term: &Expr) -> Option<Base> {
         match term {
-            Expr::Reg { index, width: 64 }
-                if Some(*index) == self.direct || self.definitions.contains_key(index) =>
+            Expr::Reg { index, width }
+                if *width == self.pointer * 8
+                    && (Some(*index) == self.direct || self.definitions.contains_key(index)) =>
             {
                 Some(Base::Register(*index))
             }
-            Expr::Load { addr, width: 8, .. } if self.slots.contains(&**addr) => Some(Base::Slot),
+            Expr::Load { addr, width, .. }
+                if *width == self.pointer && self.slots.contains(&**addr) =>
+            {
+                Some(Base::Slot)
+            }
             _ => None,
         }
     }
@@ -1788,15 +1891,20 @@ fn rewrite(
     }
     let mut changed = false;
     for term in terms_mut(expr) {
+        let bits = holders.pointer * 8;
         let (register, factor) = match term {
-            Expr::Reg { index, width: 64 } => (*index, 1),
+            Expr::Reg { index, width } if *width == bits => (*index, 1),
             Expr::Bin {
                 op: BinOp::Mul,
                 lhs,
                 rhs,
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, width: 64 }, Expr::Const(factor))
-                | (Expr::Const(factor), Expr::Reg { index, width: 64 }) => (*index, *factor),
+                (Expr::Reg { index, width }, Expr::Const(factor))
+                | (Expr::Const(factor), Expr::Reg { index, width })
+                    if *width == bits =>
+                {
+                    (*index, *factor)
+                }
                 _ => {
                     changed |= rewrite(term, holders, lookup);
                     continue;
@@ -1807,7 +1915,9 @@ fn rewrite(
                 lhs,
                 rhs,
             } => match (lhs.as_ref(), rhs.as_ref()) {
-                (Expr::Reg { index, width: 64 }, Expr::Const(shift)) if *shift < 32 => {
+                (Expr::Reg { index, width }, Expr::Const(shift))
+                    if *width == bits && *shift < 32 =>
+                {
                     (*index, 1 << shift)
                 }
                 _ => {

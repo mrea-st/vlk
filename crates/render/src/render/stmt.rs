@@ -212,7 +212,12 @@ pub(super) fn conformed(
             format!("*({}){address}", pointer_to(ty))
         }
         Some(ty) if !printed.is_pointer() && !matches!(value, Expr::Const(0)) => {
-            format!("({ty}){}", printed.assigned(64).within(12, false).text)
+            format!(
+                "({ty}){}",
+                expr::pointer_source(value, printed.assigned(64))
+                    .within(12, false)
+                    .text
+            )
         }
         None => printed.address_integer().text,
         _ => printed.text,

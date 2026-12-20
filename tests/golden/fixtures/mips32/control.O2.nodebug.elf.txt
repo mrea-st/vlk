@@ -27,7 +27,7 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
         uint32_t j = i;
         do {
             if (j == 0) {
-                v3 = *(uint32_t *)((uint32_t)v5) + v3;
+                v3 = *(uint32_t *)((uintptr_t)(uint32_t)v5) + v3;
             }
             --j;
         } while (j != v4);
@@ -42,7 +42,7 @@ int32_t cleanup_on_error(int32_t a0, int32_t a1, int32_t a2) {
     if (a0 < 0 || a1 == 0) {
         return -1;
     }
-    *(uint32_t *)((uint32_t)a2) = (int64_t)a0 / a1;
+    *(uint32_t *)((uintptr_t)(uint32_t)a2) = (int64_t)a0 / a1;
     return 0;
 }
 
@@ -54,7 +54,7 @@ int32_t fallthrough(uint32_t a0) {
     if (a0 >= 4) {
         return -1;
     }
-    int32_t v2 = *(uint8_t *)(0x10148 + a0);
+    int32_t v2 = *(uint8_t *)((uintptr_t)(0x10148 + a0));
     return v2;
 }
 -- references
@@ -92,7 +92,7 @@ int32_t short_circuit(uint32_t a0, int32_t a1) {
     if (a0 == 0 || a1 <= 0) {
         return 0;
     }
-    if (*(uint32_t *)(a0) == 1) {
+    if (*(uint32_t *)((uintptr_t)a0) == 1) {
         return 1;
     }
     int32_t v3 = (*(uint32_t *)((a0 + ((uint64_t)a1 << 2) - 4) & 0xffffffff) ^ 0x1) == 0;
@@ -109,7 +109,7 @@ int32_t skip_negatives(uint32_t a0, int32_t a1) {
     uint32_t v1 = a0 + ((uint64_t)a1 << 2);
     int32_t v2 = 0;
     do {
-        int32_t v3 = *(uint32_t *)(a0);
+        int32_t v3 = *(uint32_t *)((uintptr_t)a0);
         a0 += 4;
         v2 = (uint32_t)(v3 < 1 ? 0 : v3) + v2;
     } while (a0 != v1);
@@ -135,12 +135,12 @@ int32_t find_pair(uint32_t a0, int32_t a1, int32_t a2) {
         uint32_t v7 = v5;
         ++v5;
         if (v5 < a1) {
-            uint32_t v8 = *(uint32_t *)(a0 + (v7 << 2));
+            uint32_t v8 = *(uint32_t *)((uintptr_t)(a0 + (v7 << 2)));
             v9 = (uint32_t)v2;
             uint32_t v10 = v3;
             int32_t v11 = v6;
             do {
-                if (*(uint32_t *)((uint32_t)v9) + v8 == a2) {
+                if (*(uint32_t *)((uintptr_t)(uint32_t)v9) + v8 == a2) {
                     return v11;
                 }
                 v9 = (uint64_t)(uint32_t)v9 + 4;

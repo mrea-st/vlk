@@ -55,10 +55,10 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
         v9 = (uintptr_t)(dst + (uint32_t)v1);
         uint32_t v10 = n - v1;
         while (true) {
-            uint8_t v12 = *(uint8_t *)((uint32_t)v8);
+            uint8_t v12 = *(uint8_t *)((uintptr_t)(uint32_t)v8);
             v8 = (uint64_t)(uint32_t)v8 + 1;
             --v10;
-            *(uint8_t *)((uint32_t)v9) = v12;
+            *(uint8_t *)((uintptr_t)(uint32_t)v9) = v12;
             v9 = (uint64_t)(uint32_t)v9 + 1;
             if (v10 == 0) break;
         }

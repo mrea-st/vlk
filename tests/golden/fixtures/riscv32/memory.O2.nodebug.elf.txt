@@ -20,7 +20,7 @@ int32_t copy_bytes(uint32_t a0, uint32_t a1, uint32_t a2) {
     if (a2 != 0) {
         uint32_t v1 = a2 + a0;
         do {
-            *(uint8_t *)(a0) = *(uint8_t *)(a1);
+            *(uint8_t *)((uintptr_t)a0) = *(uint8_t *)((uintptr_t)a1);
             ++a0;
             ++a1;
         } while (a0 != v1);
@@ -82,15 +82,15 @@ int32_t pointer_distance(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x11206 */
 int32_t read_volatile(int32_t a0) {
-    return *(uint32_t *)((uint32_t)a0) + *(uint32_t *)((uint32_t)a0);
+    return *(uint32_t *)((uintptr_t)(uint32_t)a0) + *(uint32_t *)((uintptr_t)(uint32_t)a0);
 }
 
 == 0x1120e swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x1120e */
 int32_t swap_ints(int32_t a0, int32_t a1) {
-    int32_t v1 = *(uint32_t *)((uint32_t)a0);
-    *(uint32_t *)((uint32_t)a0) = *(uint32_t *)((uint32_t)a1);
-    *(uint32_t *)((uint32_t)a1) = v1;
+    int32_t v1 = *(uint32_t *)((uintptr_t)(uint32_t)a0);
+    *(uint32_t *)((uintptr_t)(uint32_t)a0) = *(uint32_t *)((uintptr_t)(uint32_t)a1);
+    *(uint32_t *)((uintptr_t)(uint32_t)a1) = v1;
     return a0;
 }

@@ -358,7 +358,27 @@ pub(super) fn print_address(value: &Expr, ctx: &Ctx<'_>) -> Printed {
 /// bits converts to a pointer as to a 64-bit integer, keeping its low bits
 /// and extending as its type says, so outer casts to 64 bits are left out.
 pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
-    print_address(value, ctx).assigned(64)
+    pointer_source(value, print_address(value, ctx).assigned(64))
+}
+
+/// `printed`, the C of `value`, as the operand of a cast to a pointer. C converts
+/// between pointers and integers as wide as them, and the code may be compiled where
+/// pointers are wider than the target's, so an integer narrower than 64 bits converts
+/// through `uintptr_t`, which extends it as its type says. A constant converts as is.
+pub(crate) fn pointer_source(value: &Expr, printed: Printed) -> Printed {
+    if printed.kind == ValueKind::Integer
+        && printed.ty.bits < 64
+        && !matches!(value, Expr::Const(_))
+    {
+        Printed::new(
+            format!("(uintptr_t){}", printed.within(12, false).text),
+            Int::U64,
+            printed.exact,
+            12,
+        )
+    } else {
+        printed
+    }
 }
 
 pub(crate) fn render_expr(value: &Expr, ctx: &Ctx<'_>) -> String {

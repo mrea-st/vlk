@@ -13,36 +13,51 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S2 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
+struct S3 { uint32_t f_0; uint32_t f_4; uint64_t f_8; };
+struct S4 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint64_t f_10; };
+struct S5 {
+    uint32_t f_0;
+    uint32_t f_4;
+    uint32_t f_8;
+    uint32_t f_c;
+    uint32_t f_10;
+    uint32_t f_14;
+    uint64_t f_18;
+};
+struct S6 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; };
+
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 /* end vlk prelude */
 
 == 0x20150 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x20150 */
-int32_t abi_pair_adjust(uint32_t a0, int32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+struct S1 *abi_pair_adjust(struct S1 *a0, int32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint32_t v1 = a6;
     int32_t v2 = a4 ^ v1;
     uint32_t v7 = a2 + v1;
     uint32_t v4 = a7;
     int32_t v5 = a5;
-    *(uint32_t *)(a0) = v7;
-    *(uint32_t *)(a0 + 8) = v2;
-    *(uint32_t *)(a0 + 12) = v5 ^ v4;
-    *(uint32_t *)(a0 + 4) = a3 + v4 + (v7 < a2);
+    a0->f_0 = v7;
+    a0->f_8 = v2;
+    a0->f_c = v5 ^ v4;
+    a0->f_4 = a3 + v4 + (v7 < a2);
     return a0;
 }
 
 == 0x20190 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x20190 */
-int32_t abi_mixed_adjust(uint32_t a0, int32_t a1, int32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
+struct S2 *abi_mixed_adjust(struct S2 *a0, int32_t a1, int32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     int32_t v1 = a5 ^ a7;
     double v2 = *(double *)(sp + 0x20);
-    *(uint32_t *)(a0 + 8) = a4 ^ a6;
-    *(uint32_t *)(a0 + 12) = v1;
-    *(uint64_t *)(a0) = ((union { double value; uint64_t bits; }){ .value = v2 + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a2 | (uint64_t)a3 << 32 }).value }).bits;
+    a0->f_8 = a4 ^ a6;
+    a0->f_c = v1;
+    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = v2 + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a2 | (uint64_t)a3 << 32 }).value }).bits;
     return a0;
 }
 
@@ -52,55 +67,55 @@ int32_t abi_mixed_adjust(uint32_t a0, int32_t a1, int32_t a2, uint32_t a3, uint3
 int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, int32_t a2, uint32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t sp = vlk_entry_stack_pointer();
 
-    *(uint64_t *)((uint32_t)a0) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x10) + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a2 | (uint64_t)a3 << 32 }).value }).bits;
+    *(uint64_t *)((uintptr_t)(uint32_t)a0) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x10) + ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a2 | (uint64_t)a3 << 32 }).value }).bits;
     return a0;
 }
 
 == 0x201e8 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x201e8 */
-int32_t abi_hfa2_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+struct S3 *abi_hfa2_adjust(struct S3 *a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint64_t sp = vlk_entry_stack_pointer();
 
-    *(uint64_t *)(a0 + 8) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x18) + *(double *)(sp + 0x10) }).bits;
-    *(uint32_t *)(a0 + 4) = a3;
-    *(uint32_t *)(a0) = a2;
+    a0->f_8 = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x18) + *(double *)(sp + 0x10) }).bits;
+    a0->f_4 = a3;
+    a0->f_0 = a2;
     return a0;
 }
 
 == 0x20208 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x20208 */
-int32_t abi_hfa3_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
+struct S4 *abi_hfa3_adjust(struct S4 *a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     int32_t v1 = a4;
     int32_t v2 = a5;
-    *(uint64_t *)(a0 + 16) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x20) + *(double *)(sp + 0x18) }).bits;
-    *(uint32_t *)(a0 + 12) = v2;
-    *(uint32_t *)(a0 + 8) = v1;
-    *(uint32_t *)(a0 + 4) = a3;
-    *(uint32_t *)(a0) = a2;
+    a0->f_10 = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x20) + *(double *)(sp + 0x18) }).bits;
+    a0->f_c = v2;
+    a0->f_8 = v1;
+    a0->f_4 = a3;
+    a0->f_0 = a2;
     return a0;
 }
 
 == 0x20238 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x20238 */
-int32_t abi_hfa4_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11) {
+struct S5 *abi_hfa4_adjust(struct S5 *a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11) {
     uint64_t sp = vlk_entry_stack_pointer();
 
     int32_t v1 = a4;
     int32_t v2 = a5;
     int32_t v3 = a6;
     int32_t v4 = a7;
-    *(uint64_t *)(a0 + 24) = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x28) + *(double *)(sp + 0x20) }).bits;
-    *(uint32_t *)(a0 + 20) = v4;
-    *(uint32_t *)(a0 + 16) = v3;
-    *(uint32_t *)(a0 + 12) = v2;
-    *(uint32_t *)(a0 + 8) = v1;
-    *(uint32_t *)(a0 + 4) = a3;
-    *(uint32_t *)(a0) = a2;
+    a0->f_18 = ((union { double value; uint64_t bits; }){ .value = *(double *)(sp + 0x28) + *(double *)(sp + 0x20) }).bits;
+    a0->f_14 = v4;
+    a0->f_10 = v3;
+    a0->f_c = v2;
+    a0->f_8 = v1;
+    a0->f_4 = a3;
+    a0->f_0 = a2;
     return a0;
 }
 
@@ -124,18 +139,18 @@ int32_t abi_exhaust_seven(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint
 == 0x207a8 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x207a8 */
-int32_t abi_indirect_make(uint32_t a0, int32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+struct S6 *abi_indirect_make(struct S6 *a0, int32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint32_t v1 = a4;
     uint32_t v2 = a7;
     uint32_t v3 = a5;
     uint32_t v4 = a6;
     uint32_t v5 = a2 + v4;
-    *(uint32_t *)(a0 + 16) = a2 - v1;
-    *(uint32_t *)(a0 + 8) = v1 ^ v4;
-    *(uint32_t *)(a0 + 12) = v3 ^ v2;
-    *(uint32_t *)(a0) = v5;
-    *(uint32_t *)(a0 + 20) = a3 - v3 - (a2 < v1);
-    *(uint32_t *)(a0 + 4) = a3 + v2 + (v5 < a2);
+    a0->f_10 = a2 - v1;
+    a0->f_8 = v1 ^ v4;
+    a0->f_c = v3 ^ v2;
+    a0->f_0 = v5;
+    a0->f_14 = a3 - v3 - (a2 < v1);
+    a0->f_4 = a3 + v2 + (v5 < a2);
     return a0;
 }
 

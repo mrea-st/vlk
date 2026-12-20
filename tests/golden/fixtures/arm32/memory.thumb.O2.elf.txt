@@ -22,8 +22,6 @@ int grid_get();
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x2013c */
 void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    uintptr_t v9;
-
     if (n != 0) {
         int32_t v1 = n & 0x3;
         uint32_t v2 = n >> 2;
@@ -34,15 +32,15 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
             int32_t v7 = (uintptr_t)(src + 0x1);
             int32_t v8 = -4;
             while (true) {
-                v9 = (uint32_t)v7 + v8;
-                uint8_t v10 = *(uint8_t *)((v9 + 3) & 0xffffffff);
-                struct S1 *v11 = (struct S1 *)((uint32_t)v6 + v8);
-                v11->f_3 = v10;
-                uint8_t v20 = *(uint8_t *)((v9 + 4) & 0xffffffff);
+                struct S1 *v9 = (struct S1 *)(uintptr_t)((uint32_t)v7 + v8);
+                uint8_t v10 = v9->f_3;
+                uint8_t *v11 = (uint8_t *)(uintptr_t)((uint32_t)v6 + v8);
+                v11[3] = v10;
+                uint8_t v20 = v9->f_4;
                 v8 = (uint32_t)v8 + 4;
-                v11->f_4 = v20;
-                v11->f_5 = *(uint8_t *)((v9 + 5) & 0xffffffff);
-                v11->f_6 = *(uint8_t *)((v9 + 6) & 0xffffffff);
+                v11[4] = v20;
+                v11[5] = v9->f_5;
+                v11[6] = v9->f_6;
                 if (v2 + v8 + 4 == 0) break;
             }
             if (v1 == 0) {

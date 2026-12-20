@@ -6,6 +6,8 @@
 0x10000020b 175 sum_arr symtab
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x1000001ac __wasm_call_ctors
@@ -37,8 +39,8 @@ int32_t helper(int32_t a0) {
 == 0x1000001fd pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x1000001fd */
-int32_t pair_sum(uint32_t *a0) {
-    return a0[1] + *a0;
+int32_t pair_sum(struct S1 *a0) {
+    return a0->f_4 + a0->f_0;
 }
 
 == 0x10000020b sum_arr

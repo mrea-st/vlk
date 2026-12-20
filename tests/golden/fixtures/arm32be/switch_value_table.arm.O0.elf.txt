@@ -16,7 +16,7 @@ int dispatch(int x) {
     if (v1 > 4) {
         return 0;
     }
-    int32_t v3 = *(uint32_t *)(0x20118 + (local_0 << 2));
+    int32_t v3 = *(uint32_t *)((uintptr_t)(0x20118 + (local_0 << 2)));
     switch (local_0) {
     case 0:
         return 1;

@@ -82,7 +82,7 @@ int find_first(int *p, int n, int v) {
         return -1;
     }
     int32_t v2 = 0;
-    while (*(uint32_t *)((uint32_t)v1) != v) {
+    while (*(uint32_t *)((uintptr_t)(uint32_t)v1) != v) {
         v2 = (uint32_t)v2 + 1;
         v1 = (uint64_t)(uint32_t)v1 + 4;
         if (n == v2) {

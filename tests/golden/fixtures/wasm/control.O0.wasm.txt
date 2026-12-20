@@ -29,7 +29,7 @@ int32_t matrix_trace(uint32_t a0, int32_t a1) {
     for (i = 0; i < a1; i++) {
         for (j = 0; j < a1; j++) {
             if (i == j) {
-                result += *(uint32_t *)(a0 + (((uint32_t)i * a1 + j) << 2));
+                result += *(uint32_t *)((uintptr_t)(a0 + (((uint32_t)i * a1 + j) << 2)));
             }
         }
     }
@@ -45,7 +45,7 @@ int32_t cleanup_on_error(int32_t a0, int32_t a1, int32_t a2) {
     result = 0xffffffff;
     if (a0 >= 0) {
         if (a1 != 0) {
-            *(uint32_t *)((uint32_t)a2) = (int64_t)a0 / a1;
+            *(uint32_t *)((uintptr_t)(uint32_t)a2) = (int64_t)a0 / a1;
             return 0;
         }
         return result;
@@ -105,8 +105,8 @@ int32_t short_circuit(uint32_t a0, int32_t a1) {
             return v3;
         }
         v1 = 1;
-        if (*(uint32_t *)(a0) != 1) {
-            v1 = *(uint32_t *)(a0 + (((uint32_t)a1 - 1) << 2)) == 1;
+        if (*(uint32_t *)((uintptr_t)a0) != 1) {
+            v1 = *(uint32_t *)((uintptr_t)(a0 + (((uint32_t)a1 - 1) << 2))) == 1;
         }
     }
     return v1;

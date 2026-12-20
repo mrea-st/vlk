@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct S1 { uint64_t f_0; uint64_t f_8; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES8
@@ -566,13 +567,13 @@ void scalar_halves(__fp16 *out, float *a, float *back, int n) {
         v19 = (uintptr_t)(back + v1);
         uint32_t v20 = n - v1;
         while (true) {
-            uint32_t v26 = *(uint32_t *)((uint32_t)v17);
+            uint32_t v26 = *(uint32_t *)((uintptr_t)(uint32_t)v17);
             v17 = (uint64_t)(uint32_t)v17 + 4;
             --v20;
             v26 = v26 & 0xffff0000 | vlk_single_to_half(v26);
-            *(uint32_t *)((uint32_t)v19) = vlk_half_to_single(v26 & 0xffff);
+            *(uint32_t *)((uintptr_t)(uint32_t)v19) = vlk_half_to_single(v26 & 0xffff);
             v19 = (uint64_t)(uint32_t)v19 + 4;
-            *(uint16_t *)((uint32_t)v18) = v26;
+            *(uint16_t *)((uintptr_t)(uint32_t)v18) = v26;
             v18 = (uint64_t)(uint32_t)v18 + 2;
             if (v20 == 0) break;
         }
@@ -585,25 +586,22 @@ void scalar_halves(__fp16 *out, float *a, float *back, int n) {
 /* vlk pseudo-C: saturated_sum @ 0x20364 */
 int saturated_sum(signed char *out, signed char *a, signed char *b, int n) {
     uint32_t t95;
-    uintptr_t v3;
-    uintptr_t v6;
-    uintptr_t v9;
 
     int32_t v1 = 0;
     __asm__ volatile ("vmrs %1, fpscr\n\tlsr %1, %1, #28\n\tbfi %0, %1, #28, #4\n\tvmsr fpscr, %0" : "+r"((uint32_t){ 0x0 }), "=&r"((uint32_t){ 0 }));
     uint32_t v2 = 0;
     if (n >= 16) {
         while (true) {
-            v3 = (uintptr_t)(b + (uint32_t)v1);
-            uint64_t v4 = *(uint64_t *)((uint32_t)v3);
-            uint64_t v5 = *(uint64_t *)((v3 + 8) & 0xffffffff);
-            v6 = (uintptr_t)(a + (uint32_t)v1);
-            uint64_t v7 = *(uint64_t *)((uint32_t)v6);
-            uint64_t v8 = *(uint64_t *)((v6 + 8) & 0xffffffff);
-            v9 = (uintptr_t)(out + (uint32_t)v1);
+            struct S1 *v3 = (struct S1 *)(b + (uint32_t)v1);
+            uint64_t v4 = v3->f_0;
+            uint64_t v5 = v3->f_8;
+            struct S1 *v6 = (struct S1 *)(a + (uint32_t)v1);
+            uint64_t v7 = v6->f_0;
+            uint64_t v8 = v6->f_8;
+            struct S1 *v9 = (struct S1 *)(out + (uint32_t)v1);
             v2 |= ((vlk_add_saturating_lanes8(v7, v4) ^ vlk_add_lanes8(v7, v4) | vlk_add_saturating_lanes8(v8, v5) ^ vlk_add_lanes8(v8, v5)) != 0);
-            *(uint64_t *)((uint32_t)v9) = vlk_add_saturating_lanes8(v7, v4);
-            *(uint64_t *)((v9 + 8) & 0xffffffff) = vlk_add_saturating_lanes8(v8, v5);
+            v9->f_0 = vlk_add_saturating_lanes8(v7, v4);
+            v9->f_8 = vlk_add_saturating_lanes8(v8, v5);
             int32_t v10 = (uint32_t)v1 + 32;
             v1 = (uint32_t)v1 + 16;
             if (v10 > n) break;

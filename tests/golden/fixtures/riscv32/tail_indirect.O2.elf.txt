@@ -13,7 +13,7 @@ uint64_t vlk_jump_target(uint64_t);
 int via_ptr(int (*f)(int), int x) {
     x = (uint32_t)x + 1;
     uint32_t v1 = (uintptr_t)f;
-    f = (int (*)(int))(uint32_t)x;
+    f = (int (*)(int))(uintptr_t)(uint32_t)x;
     return vlk_jump_target(v1);
 }
 

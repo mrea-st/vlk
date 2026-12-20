@@ -6,6 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1 { uint32_t f_0; uint32_t f_4; };
+
 extern uint32_t banner; /* address: 0x30200 */
 extern uint32_t g_counter; /* address: 0x30220 */
 /* end vlk prelude */
@@ -13,8 +15,8 @@ extern uint32_t g_counter; /* address: 0x30220 */
 == 0x20160 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x20160 */
-int32_t point_dot(uint32_t a0, uint32_t a1) {
-    return *(uint32_t *)(a1 + 4) * *(uint32_t *)(a0 + 4) + *(uint32_t *)(a1) * *(uint32_t *)(a0);
+int32_t point_dot(struct S1 *a0, struct S1 *a1) {
+    return a1->f_4 * a0->f_4 + a1->f_0 * a0->f_0;
 }
 
 == 0x20180 array_sum
@@ -27,7 +29,7 @@ int32_t array_sum(uint32_t a0, int32_t a1) {
     uint32_t v1 = a0 + ((uint64_t)a1 << 2);
     int32_t v2 = 0;
     do {
-        uint32_t v3 = *(uint32_t *)(a0);
+        uint32_t v3 = *(uint32_t *)((uintptr_t)a0);
         a0 += 4;
         v2 = v3 + v2;
     } while (a0 != v1);
@@ -51,7 +53,7 @@ int32_t bump(void) {
 /* vlk pseudo-C: banner_first @ 0x201d4 */
 /* ref: 0x30200 -> 0x10148 "test ladder" */
 int32_t banner_first(void) {
-    return *(int8_t *)(banner);
+    return *(int8_t *)((uintptr_t)banner);
 }
 -- references
 0x30200 -> 0x10148 "test ladder"

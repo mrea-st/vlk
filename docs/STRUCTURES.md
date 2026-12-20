@@ -57,11 +57,13 @@ the functions of the binary, so a function prints the same declarations and numb
 as among the others. The first request computes them within its time limit, and a request
 after one that ran out goes on from the functions it summarized; later requests in the
 same process reuse them, also for the same binary opened again with the same options and
-without a cache, and the analysis cache saves them for a later process. Pointers are followed in full 64-bit registers
-and in frame slots whose address never leaves the function and which only full 8-byte
-stores write, as unoptimized code keeps its variables. A slot that holds a loaded pointer,
-such as one read from another structure's field, gets a structure of its own unless the
-code steps it.
+without a cache, and the analysis cache saves them for a later process. Pointers are
+followed in registers as wide as the target's pointers and in frame slots whose address
+never leaves the function and which only stores of that width write, as unoptimized code
+keeps its variables. A slot that holds a loaded pointer, such as one read from another
+structure's field, gets a structure of its own unless the code steps it. On a 32-bit
+target, where addresses are computed to wrap at 32 bits, a field's address is read without
+the wrap, since an object never wraps around the address space.
 
 Fields are named after their hexadecimal offset, such as `f_c`. A tag describes the whole
 access layout and stride, not a guessed class name; identical declarations are shared in

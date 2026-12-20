@@ -23,7 +23,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
     local_1 = (uintptr_t)src;
     for (i = 0; i < n; i++) {
         int32_t v1 = i;
-        *(uint8_t *)(local_0 + v1) = *(uint8_t *)(local_1 + v1);
+        *(uint8_t *)((uintptr_t)(local_0 + v1)) = *(uint8_t *)((uintptr_t)(local_1 + v1));
     }
 }
 
@@ -36,7 +36,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 
     local_0 = (uintptr_t)dst;
     for (i = 0; i < n; i++) {
-        *(uint8_t *)(local_0 + i) = value;
+        *(uint8_t *)((uintptr_t)(local_0 + i)) = value;
     }
 }
 

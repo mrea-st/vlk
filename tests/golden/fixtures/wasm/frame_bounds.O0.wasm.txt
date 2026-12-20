@@ -20,7 +20,7 @@ int64_t frame_bounds(int64_t a0) {
     local_0.f_218 = a0;
     local_0.f_c = (uintptr_t)(local_0.gap_10);
     do {
-        *(uint64_t *)(local_0.f_c) = local_0.f_218;
+        *(uint64_t *)((uintptr_t)local_0.f_c) = local_0.f_218;
         local_0.f_218 = (uint64_t)local_0.f_218 * 0x19660d + 0x3c6ef35f;
         local_0.f_c = local_0.f_c;
         local_0.f_c += 8;
@@ -28,7 +28,7 @@ int64_t frame_bounds(int64_t a0) {
     local_0.f_0 = 0;
     local_0.f_c = (uintptr_t)(local_0.gap_10);
     do {
-        local_0.f_0 ^= *(uint64_t *)(local_0.f_c);
+        local_0.f_0 ^= *(uint64_t *)((uintptr_t)local_0.f_c);
         local_0.f_c = local_0.f_c;
         local_0.f_c += 8;
     } while (local_0.f_c != (uintptr_t)(local_0.gap_10 + 0x200));

@@ -76,7 +76,7 @@ int32_t find_first(uint32_t a0, int32_t a1, int32_t a2) {
         return -1;
     }
     int32_t v1 = 0;
-    while (*(uint32_t *)(a0) != a2) {
+    while (*(uint32_t *)((uintptr_t)a0) != a2) {
         v1 = (uint32_t)v1 + 1;
         a0 += 4;
         if (a1 == v1) {

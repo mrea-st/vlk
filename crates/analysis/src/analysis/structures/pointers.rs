@@ -3,26 +3,27 @@ use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, VARIABLE_BASE};
 #[cfg(test)]
 mod tests;
 
-fn whole(value: &Expr, register: u16) -> bool {
+fn whole(value: &Expr, register: u16, bits: u8) -> bool {
     if let Expr::Reg { index, width } = value
         && *index == register
     {
-        return *width == 64;
+        return *width == bits;
     }
     vlk_ir::ir::visit::children(value)
         .into_iter()
-        .all(|child| whole(child, register))
+        .all(|child| whole(child, register, bits))
 }
 
-fn replace(value: &mut Expr, phases: &[(u16, u64)]) {
-    if let Expr::Reg { index, width: 64 } = value
+fn replace(value: &mut Expr, phases: &[(u16, u64)], bits: u8) {
+    if let Expr::Reg { index, width } = value
+        && *width == bits
         && let Some((_, phase)) = phases.iter().find(|(register, _)| register == index)
     {
         *value = Expr::bin(BinOp::Add, value.clone(), Expr::Const(*phase));
         return;
     }
     for child in vlk_ir::ir::visit::children_mut(value) {
-        replace(child, phases);
+        replace(child, phases, bits);
     }
 }
 
@@ -33,6 +34,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
     let Some(demanded) = crate::ssa::entry_demands(ir, &[]) else {
         return Vec::new();
     };
+    let bits = super::pointer_bits(ir);
     let phases: Vec<_> = phases
         .iter()
         .copied()
@@ -43,8 +45,8 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
                 && ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
                     let writes = vlk_ir::ir::visit::statement_writes(stmt);
                     (!writes.contains(register)
-                        || matches!(stmt, Stmt::Assign { dest, .. } if dest.index == *register && dest.width == 64))
-                        && stmt.operands().into_iter().all(|value| whole(value, *register))
+                        || matches!(stmt, Stmt::Assign { dest, .. } if dest.index == *register && dest.width == bits))
+                        && stmt.operands().into_iter().all(|value| whole(value, *register, bits))
                 })
         })
         .collect();
@@ -53,7 +55,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
     }
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         for value in stmt.operands_mut() {
-            replace(value, &phases);
+            replace(value, &phases, bits);
         }
         if let Stmt::Assign { dest, value, .. } = stmt
             && let Some((_, phase)) = phases.iter().find(|(register, _)| *register == dest.index)

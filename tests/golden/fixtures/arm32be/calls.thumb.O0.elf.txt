@@ -49,7 +49,7 @@ int (*pick_op(int which))(int) {
 int apply_table(unsigned int index, int x) {
     uint64_t v2 = (uint64_t)index * 0xaaaaaaab;
     int32_t v4 = *(uint32_t *)((0x10134 + ((index - (v2 >> 32 >> 1) * 3) << 2)) & 0xffffffff);
-    return ((uint32_t (*)())(uint32_t)v4)((uint32_t)x, (uint32_t)v4, v2 & 0xffffffff);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v4)((uint32_t)x, (uint32_t)v4, v2 & 0xffffffff);
 }
 -- references
 0x10134 .rodata

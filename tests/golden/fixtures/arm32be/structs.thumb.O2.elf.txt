@@ -10,6 +10,18 @@
 /* vlk prelude */
 #include <stdbool.h>
 #include <stdint.h>
+
+struct S1 {
+    uint8_t gap_0x0[0x4];
+    uint32_t f_4;
+    int16_t f_8;
+    uint8_t gap_0xa[0x6];
+    uint32_t f_10;
+    int16_t f_14;
+    uint8_t gap_0x16[0x6];
+    uint32_t f_1c;
+    int16_t f_20;
+};
 /* end vlk prelude */
 
 == 0x2011c rect_area
@@ -33,7 +45,6 @@ struct record {
 };
 int32_t record_total(struct record *items, int n) {
     uintptr_t v6;
-    uintptr_t v15;
     int32_t v17;
 
     if (n >= 1) {
@@ -51,7 +62,7 @@ int32_t record_total(struct record *items, int n) {
                 v17 += *(uint32_t *)((v6 - 28) & 0xffffffff) * *(int16_t *)((v6 - 24) & 0xffffffff);
                 v17 += *(uint32_t *)((v6 - 16) & 0xffffffff) * *(int16_t *)((v6 - 12) & 0xffffffff);
                 uint32_t v12 = *(uint32_t *)((v6 - 4) & 0xffffffff);
-                uint32_t v13 = *(int16_t *)((uint32_t)v6);
+                uint32_t v13 = *(int16_t *)((uintptr_t)(uint32_t)v6);
                 v6 = (uint64_t)(uint32_t)v6 + 48;
                 v17 += v12 * v13;
                 if (v7 == v5) break;
@@ -63,12 +74,12 @@ int32_t record_total(struct record *items, int n) {
         } else {
             v17 = 0;
         }
-        v15 = v1 + (v5 * 3 << 2);
-        v17 += *(uint32_t *)((v15 + 4) & 0xffffffff) * *(int16_t *)((v15 + 8) & 0xffffffff);
+        struct S1 *v15 = (struct S1 *)(uintptr_t)(v1 + (v5 * 3 << 2));
+        v17 += v15->f_4 * v15->f_8;
         if (v2 != 1) {
-            v17 += *(uint32_t *)((v15 + 16) & 0xffffffff) * *(int16_t *)((v15 + 20) & 0xffffffff);
+            v17 += v15->f_10 * v15->f_14;
             if (v2 != 2) {
-                v17 += *(uint32_t *)((v15 + 28) & 0xffffffff) * *(int16_t *)((v15 + 32) & 0xffffffff);
+                v17 += v15->f_1c * v15->f_20;
                 return v17;
             }
             return v17;

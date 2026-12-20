@@ -7,8 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
-struct S2 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
 
 extern int g_counter; /* address: 0x301c4 */
 extern uint32_t banner; /* address: 0x301c0 */
@@ -19,8 +18,8 @@ extern uint32_t banner; /* address: 0x301c0 */
 /* vlk pseudo-C: point_dot @ 0x20128 */
 struct point { __attribute__((aligned(4))) int x; int y; };
 int point_dot(struct point *a, struct point *b) {
-    struct S1 *v1 = (struct S1 *)a;
-    return b->x * v1->f_0 + b->y * v1->f_4;
+    uint32_t *v1 = (uint32_t *)a;
+    return b->x * *v1 + b->y * v1[1];
 }
 
 == 0x20134 array_sum
@@ -28,7 +27,6 @@ int point_dot(struct point *a, struct point *b) {
 /* vlk pseudo-C: array_sum @ 0x20134 */
 int array_sum(int *a, int n) {
     uintptr_t v5;
-    uintptr_t v13;
     int32_t v14;
 
     if (n >= 1) {
@@ -44,10 +42,10 @@ int array_sum(int *a, int n) {
                 v5 = (uint64_t)(uint32_t)v5 + 16;
                 v4 -= 4;
                 v14 += v8;
-                struct S2 *v10 = (struct S2 *)((v5 + 4) & 0xffffffff);
-                v14 += v10->f_0;
-                v14 += v10->f_4;
-                v14 += v10->f_8;
+                uint32_t *v10 = (uint32_t *)((v5 + 4) & 0xffffffff);
+                v14 += *v10;
+                v14 += v10[1];
+                v14 += v10[2];
                 if (v6 == v4) break;
             }
             if (v1 == 0) {
@@ -59,10 +57,10 @@ int array_sum(int *a, int n) {
         }
         v14 += *(uint32_t *)((uintptr_t)(a + v4) & 0xffffffff);
         if (v1 != 1) {
-            v13 = (uintptr_t)(a + v4) & 0xffffffff;
-            v14 += *(uint32_t *)((v13 + 4) & 0xffffffff);
+            struct S1 *v13 = (struct S1 *)((uintptr_t)(a + v4) & 0xffffffff);
+            v14 += v13->f_4;
             if (v1 != 2) {
-                v14 += *(uint32_t *)((v13 + 8) & 0xffffffff);
+                v14 += v13->f_8;
             }
             return v14;
         }
@@ -86,7 +84,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x201b0 */
 /* ref: 0x301c0 -> 0x1011c "test ladder" */
 int banner_first(void) {
-    return *(uint8_t *)(banner);
+    return *(uint8_t *)((uintptr_t)banner);
 }
 -- references
 0x301c0 -> 0x1011c "test ladder"

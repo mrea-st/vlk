@@ -12,6 +12,8 @@
 /* vlk prelude */
 #include <stdint.h>
 #include <string.h>
+
+struct S1 { uint8_t f_0; uint8_t f_1; uint8_t f_2; uint8_t f_3; };
 /* end vlk prelude */
 
 == 0x10000021c __wasm_call_ctors
@@ -24,8 +26,6 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x10000021f */
 void copy_bytes(uint8_t *a0, uint8_t *a1, int32_t a2) {
-    uintptr_t v7;
-    uintptr_t v9;
     uintptr_t v16;
     uintptr_t v18;
 
@@ -38,12 +38,12 @@ void copy_bytes(uint8_t *a0, uint8_t *a1, int32_t a2) {
             int32_t v6 = a2 & 0xfffffffc;
             i = 0;
             do {
-                v7 = (uint64_t)(uint32_t)v1 + (uint32_t)i;
-                v9 = (uint64_t)(uint32_t)v2 + (uint32_t)i;
-                *(uint8_t *)((uint32_t)v7) = *(uint8_t *)((uint32_t)v9);
-                *(uint8_t *)((v7 + 1) & 0xffffffff) = *(uint8_t *)((v9 + 1) & 0xffffffff);
-                *(uint8_t *)((v7 + 2) & 0xffffffff) = *(uint8_t *)((v9 + 2) & 0xffffffff);
-                *(uint8_t *)((v7 + 3) & 0xffffffff) = *(uint8_t *)((v9 + 3) & 0xffffffff);
+                struct S1 *v7 = (struct S1 *)((uint64_t)(uint32_t)v1 + (uint32_t)i);
+                struct S1 *v9 = (struct S1 *)((uint64_t)(uint32_t)v2 + (uint32_t)i);
+                v7->f_0 = v9->f_0;
+                v7->f_1 = v9->f_1;
+                v7->f_2 = v9->f_2;
+                v7->f_3 = v9->f_3;
                 i = (uint32_t)i + 4;
             } while (v6 != i);
             if (v4 == 0) {
@@ -76,7 +76,7 @@ void fill_bytes(uint8_t *a0, int32_t a1, int32_t a2) {
         if (v3 == 0) {
             return;
         }
-        *(uint8_t *)((uint32_t)v1) = a1;
+        *(uint8_t *)((uintptr_t)(uint32_t)v1) = a1;
         v1 = (uint64_t)(uint32_t)v1 + 1;
         --v3;
     }
@@ -93,14 +93,14 @@ size_t string_length(const char *s) {
 -- decompile
 /* vlk pseudo-C: grid_get @ 0x1000002fb */
 int32_t grid_get(int32_t a0, int32_t a1) {
-    return *(uint32_t *)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000);
+    return *(uint32_t *)((uintptr_t)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000));
 }
 
 == 0x100000316 grid_set
 -- decompile
 /* vlk pseudo-C: grid_set @ 0x100000316 */
 void grid_set(int32_t a0, int32_t a1, int32_t a2) {
-    *(uint32_t *)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000) = a2;
+    *(uint32_t *)((uintptr_t)(((a0 & 0x3) << 5 | (a1 & 0x7) << 2) + 0x10000)) = a2;
 }
 
 == 0x100000333 pointer_distance

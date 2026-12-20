@@ -50,7 +50,7 @@ int (*pick_op(int which))(int) {
 /* ref: 0x30680 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     int32_t v2 = table[index % 3];
-    return ((uint32_t (*)())(uint32_t)v2)((uint32_t)x);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v2)((uint32_t)x);
 }
 -- references
 0x30680 .data.rel.ro

@@ -4,28 +4,27 @@
 0x20190 84 item_last_key symtab
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
 /* end vlk prelude */
 
 == 0x20150 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x20150 */
 int32_t item_weight(uint32_t a0, uint32_t a1) {
-    uintptr_t v1;
-
-    v1 = (uint64_t)a0 + a1 * 12;
-    return *(uint32_t *)((v1 + 4) & 0xffffffff) * *(int16_t *)((v1 + 8) & 0xffffffff);
+    struct S1 *v1 = (struct S1 *)((uint64_t)a0 + a1 * 12);
+    return v1->f_4 * v1->f_8;
 }
 
 == 0x20170 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x20170 */
 int32_t cell_set(uint32_t a0, uint32_t a1, uint32_t a2) {
-    uintptr_t v1;
-
-    v1 = (uint64_t)a0 + a1 * 12;
+    struct S2 *v1 = (struct S2 *)((uint64_t)a0 + a1 * 12);
     int32_t v2 = a2 + 1;
-    *(uint32_t *)((v1 + 8) & 0xffffffff) = v2;
-    *(uint32_t *)((uint32_t)v1) = a2;
+    v1->f_8 = v2;
+    v1->f_0 = a2;
     return v2;
 }
 
@@ -39,8 +38,8 @@ int32_t item_last_key(uint32_t a0, int32_t a1) {
     int32_t v3 = 0;
     int32_t i = 0;
     do {
-        if (*(int32_t *)(a0 + (uint32_t)i * 12 + 4) > 0) {
-            v3 = *(uint32_t *)(a0 + (uint32_t)i * 12);
+        if (*(int32_t *)((uintptr_t)(a0 + (uint32_t)i * 12 + 4)) > 0) {
+            v3 = *(uint32_t *)((uintptr_t)(a0 + (uint32_t)i * 12));
         }
         i = (uint32_t)i + 1;
     } while (i != ((uint32_t)a1 - 1 & 0x3fffffff) + 1);

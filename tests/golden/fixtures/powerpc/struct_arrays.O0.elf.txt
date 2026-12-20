@@ -4,16 +4,16 @@
 0x100101d0 148 item_last_key symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
 /* end vlk prelude */
 
 == 0x10010140 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x10010140 */
 int item_weight(struct item *items, int i) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)((uint8_t *)items + (uint32_t)i * 12);
-    return *(int16_t *)((v1 + 8) & 0xffffffff) * *(uint32_t *)((v1 + 4) & 0xffffffff);
+    struct S1 *v1 = (struct S1 *)((uint8_t *)items + (uint32_t)i * 12);
+    return v1->f_8 * v1->f_4;
 }
 
 == 0x1001017c cell_set

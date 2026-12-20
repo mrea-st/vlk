@@ -964,3 +964,67 @@ fn a_pointer_on_a_32_bit_target_compares_with_an_integer_at_its_width() {
     let code = crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[]);
     assert!(code.contains("(uint32_t)(uintptr_t)a0 != a1"), "{code}");
 }
+
+/// C converts between pointers and integers as wide as them, and code for a 32-bit
+/// target may be compiled where pointers are 64 bits: a narrower integer converts to a
+/// pointer through `uintptr_t`, and a pointer to a narrower integer the same way, while
+/// a constant converts as is.
+#[test]
+fn narrow_integers_and_pointers_convert_through_uintptr_t() {
+    let render = |stmts: Vec<Stmt>, params: &[CType], ret: CType| {
+        let mut ir = function(stmts, params);
+        ir.isa = Isa::Mips32;
+        ir.params = params
+            .iter()
+            .zip([4, 5])
+            .enumerate()
+            .map(|(position, (ty, index))| Param {
+                index,
+                name: format!("a{position}"),
+                ty: ty.clone(),
+            })
+            .collect();
+        ir.ret_type = ret;
+        crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
+    };
+    let load = |addr: Expr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let text = render(
+        vec![Stmt::Ret {
+            value: load(Expr::bin(
+                BinOp::And,
+                Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::reg(5, 32)),
+                Expr::Const(0xffff_ffff),
+            )),
+            at: None,
+        }],
+        &[CType::U32, CType::U32],
+        CType::U32,
+    );
+    assert!(
+        text.contains("*(uint32_t *)((uintptr_t)(a0 + a1))"),
+        "{text}"
+    );
+    let text = render(
+        vec![Stmt::Ret {
+            value: load(Expr::Const(0x1000)),
+            at: None,
+        }],
+        &[],
+        CType::U32,
+    );
+    assert!(!text.contains("(uintptr_t)"), "{text}");
+    let text = render(
+        vec![Stmt::Ret {
+            value: Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::Const(1)),
+            at: None,
+        }],
+        &[CType::pointer_to(CType::U32)],
+        CType::U32,
+    );
+    assert!(text.contains("(uintptr_t)"), "{text}");
+    assert!(!text.contains("(uint32_t)a0"), "{text}");
+}

@@ -31,7 +31,7 @@ int tail_direct(int x) {
 int tail_indirect(int (*f)(int), int x) {
     x = (uint32_t)x + 1;
     uint32_t v1 = (uintptr_t)f;
-    f = (int (*)(int))(uint32_t)x;
+    f = (int (*)(int))(uintptr_t)(uint32_t)x;
     return vlk_jump_target(v1);
 }
 

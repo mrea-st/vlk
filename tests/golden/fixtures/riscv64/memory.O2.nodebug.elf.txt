@@ -62,7 +62,7 @@ int32_t grid_get(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: grid_set @ 0x11286 */
 /* ref: 0x122b8 .bss */
 int32_t grid_set(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t *v5 = (uint32_t *)(((a0 & 0x3) << 5) + 0x122b8 + ((a1 & 0x7) << 2));
+    uint32_t *v5 = (uint32_t *)(uintptr_t)(((a0 & 0x3) << 5) + 0x122b8 + ((a1 & 0x7) << 2));
     *v5 = a2;
     return (uintptr_t)v5;
 }

@@ -41,7 +41,7 @@ int square(int x) {
 /* ref: 0x303c8 .got */
 /* ref: 0x303cc .got */
 int (*pick_op(int which))(int) {
-    return (int (*)(int))*(uint32_t *)((which == 0 ? 0x303cc : 0x303c8));
+    return (int (*)(int))(uintptr_t)*(uint32_t *)((uintptr_t)(which == 0 ? 0x303cc : 0x303c8));
 }
 -- references
 0x303c8 .got

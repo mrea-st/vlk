@@ -50,7 +50,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x201d4 */
 /* ref: 0x30200 -> 0x10148 "test ladder" */
 int banner_first(void) {
-    return *(int8_t *)(banner);
+    return *(int8_t *)((uintptr_t)banner);
 }
 -- references
 0x30200 -> 0x10148 "test ladder"

@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; };
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
 /* end vlk prelude */
 
 == 0x200fc sum3
@@ -42,7 +42,6 @@ int pair_sum(struct pair *p) {
 /* vlk pseudo-C: sum_arr @ 0x20144 */
 int sum_arr(int *p, int n) {
     uintptr_t v5;
-    uintptr_t v13;
     int32_t v14;
 
     if (n >= 1) {
@@ -58,10 +57,10 @@ int sum_arr(int *p, int n) {
                 v5 = (uint64_t)(uint32_t)v5 + 16;
                 v4 -= 4;
                 v14 += v8;
-                struct S1 *v10 = (struct S1 *)((v5 + 4) & 0xffffffff);
-                v14 += v10->f_0;
-                v14 += v10->f_4;
-                v14 += v10->f_8;
+                uint32_t *v10 = (uint32_t *)((v5 + 4) & 0xffffffff);
+                v14 += *v10;
+                v14 += v10[1];
+                v14 += v10[2];
                 if (v6 == v4) break;
             }
             if (v1 == 0) {
@@ -73,10 +72,10 @@ int sum_arr(int *p, int n) {
         }
         v14 += *(uint32_t *)((uintptr_t)(p + v4) & 0xffffffff);
         if (v1 != 1) {
-            v13 = (uintptr_t)(p + v4) & 0xffffffff;
-            v14 += *(uint32_t *)((v13 + 4) & 0xffffffff);
+            struct S1 *v13 = (struct S1 *)((uintptr_t)(p + v4) & 0xffffffff);
+            v14 += v13->f_4;
             if (v1 != 2) {
-                v14 += *(uint32_t *)((v13 + 8) & 0xffffffff);
+                v14 += v13->f_8;
             }
             return v14;
         }

@@ -99,7 +99,7 @@ int32_t _com_query(struct IUnknown *object, struct _GUID *iid, void **result) {
     uintptr_t v1;
 
     v1 = *(uint32_t *)((uint8_t *)&object + 0x0);
-    int32_t v3 = ((struct IUnknown *)v1)->lpVtbl->QueryInterface((struct IUnknown *)v1, (const struct _GUID *)*(uint32_t *)((uint8_t *)&iid + 0x0), (void **)result);
+    int32_t v3 = ((struct IUnknown *)v1)->lpVtbl->QueryInterface((struct IUnknown *)v1, (const struct _GUID *)(uintptr_t)*(uint32_t *)((uint8_t *)&iid + 0x0), (void **)(uintptr_t)result);
     return v3;
 }
 
@@ -110,7 +110,7 @@ int32_t _com_read(struct IStream *stream, void *buffer, uint32_t size, uint32_t 
     uintptr_t v1;
 
     v1 = *(uint32_t *)((uint8_t *)&stream + 0x0);
-    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Read((struct IStream *)v1, (void *)buffer, size, (uint32_t *)read);
+    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Read((struct IStream *)v1, (void *)(uintptr_t)buffer, size, (uint32_t *)(uintptr_t)read);
     return v3;
 }
 
@@ -121,7 +121,7 @@ int32_t _com_write(struct IStream *stream, void *buffer, uint32_t size, uint32_t
     uintptr_t v1;
 
     v1 = *(uint32_t *)((uint8_t *)&stream + 0x0);
-    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Write((struct IStream *)v1, (const void *)buffer, size, (uint32_t *)written);
+    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Write((struct IStream *)v1, (const void *)(uintptr_t)buffer, size, (uint32_t *)(uintptr_t)written);
     return v3;
 }
 
@@ -132,7 +132,7 @@ int32_t _com_type_info_count(struct IDispatch *object, unsigned int *count) {
     uintptr_t v1;
 
     v1 = *(uint32_t *)((uint8_t *)&object + 0x0);
-    int32_t v3 = ((struct IDispatch *)v1)->lpVtbl->GetTypeInfoCount((struct IDispatch *)v1, (unsigned int *)count);
+    int32_t v3 = ((struct IDispatch *)v1)->lpVtbl->GetTypeInfoCount((struct IDispatch *)v1, (unsigned int *)(uintptr_t)count);
     return v3;
 }
 
@@ -141,7 +141,8 @@ int32_t _com_type_info_count(struct IDispatch *object, unsigned int *count) {
 /* vlk pseudo-C: _com_create_stream @ 0x703c10cb */
 /* ref: 0x703c8030 .idata */
 int32_t _com_create_stream(struct IStream **stream) {
-    return CreateStreamOnHGlobal(0x0, 1, (struct IStream **)*(uint32_t *)((uint8_t *)&stream + 0x0));
+    int32_t v1 = CreateStreamOnHGlobal(0x0, 1, (struct IStream **)(uintptr_t)*(uint32_t *)((uint8_t *)&stream + 0x0));
+    return v1;
 }
 -- references
 0x703c8030 .idata

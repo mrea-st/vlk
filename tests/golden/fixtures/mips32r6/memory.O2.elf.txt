@@ -36,7 +36,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
     if (n != 0) {
         int32_t v1 = g_30268;
-        ((uint32_t (*)())(uint32_t)v1)();
+        ((uint32_t (*)())(uintptr_t)(uint32_t)v1)();
     }
 }
 -- references
@@ -48,7 +48,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 /* ref: 0x3026c .got */
 uint32_t string_length(char *s) {
     int32_t v1 = g_3026c;
-    return ((uint32_t (*)())(uint32_t)v1)();
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)();
 }
 -- references
 0x3026c .got
