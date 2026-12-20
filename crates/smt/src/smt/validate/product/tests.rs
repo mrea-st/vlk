@@ -7390,3 +7390,39 @@ fn a_run_with_overlapping_pointers_breaks_what_holds_only_while_they_are_apart()
     let broken = samples::broken(&application, &[(r(3), load_of(r(1), 8))]);
     assert_eq!(broken[1], BTreeSet::from([0]));
 }
+
+#[test]
+fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
+    let calling = |dest: u16| {
+        let mut calling = call();
+        if let Stmt::Call { outputs, .. } = &mut calling {
+            *outputs = vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: RegRef {
+                    index: dest,
+                    width: 64,
+                },
+            }];
+        }
+        calling
+    };
+    // x = f(); return x, with x in r10 before and in r11 after.
+    let blocks = |dest: u16| {
+        vec![
+            block(0, vec![calling(dest), br(1)]),
+            block(1, vec![ret(r(dest))]),
+        ]
+    };
+    let application = application(blocks(10), blocks(11));
+    assert!(samples::runnable(&application));
+    let broken = samples::broken(&application, &[(r(10), r(11)), (r(10), Expr::Const(5))]);
+    assert_eq!(broken[1], BTreeSet::from([1]));
+    let mut moved = blocks(10);
+    if let Stmt::Call { outputs, .. } = &mut moved[0].stmts[0] {
+        outputs[0].register = 1;
+    }
+    assert!(!samples::runnable(&super::Application {
+        before: moved,
+        ..application
+    }));
+}

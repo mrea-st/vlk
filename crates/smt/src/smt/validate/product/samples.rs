@@ -49,7 +49,9 @@ pub(super) fn followed(candidates: &[Candidate]) -> Vec<bool> {
 }
 
 /// Whether the rewritten side has no undefined value and every call of it
-/// changes and sets the registers the original's in its place does.
+/// changes and sets the registers the original's in its place does. A run gives
+/// a call's outputs by the registers they come from and a machine statement's by
+/// their places, so a rewrite may move them to other registers.
 pub(super) fn runnable(application: &Application) -> bool {
     let calls = |block: &Block| -> Vec<_> {
         block
@@ -58,10 +60,13 @@ pub(super) fn runnable(application: &Application) -> bool {
             .filter_map(|stmt| match stmt {
                 Stmt::Call { .. } => Some((
                     stmt.call_clobbers(),
-                    stmt.call_outputs().to_vec(),
-                    Vec::new(),
+                    stmt.call_outputs()
+                        .iter()
+                        .map(|output| output.register)
+                        .collect(),
+                    0,
                 )),
-                Stmt::Machine { outputs, .. } => Some((Vec::new(), Vec::new(), outputs.clone())),
+                Stmt::Machine { outputs, .. } => Some((Vec::new(), Vec::new(), outputs.len())),
                 _ => None,
             })
             .collect()
