@@ -321,7 +321,7 @@ fn a_stack_parameter_pointing_to_a_structure_is_read_by_its_name() {
     }]);
     ir.stack_params[2].ty = CType::pointer_to(CType::Named("struct pair".to_owned()));
     let code = rendered(&ir);
-    assert!(code.contains("return *(uint64_t *)(a8);"), "{code}");
+    assert!(code.contains("return *(uint64_t *)a8;"), "{code}");
     assert!(!code.contains("&a8"), "{code}");
 }
 
