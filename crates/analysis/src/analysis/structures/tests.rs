@@ -917,3 +917,57 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
     };
     assert_eq!(*addr, wrapped(16));
 }
+
+/// `v1 = a0->next; s = v1; s->a; s->b` with `s` a frame slot the debug information
+/// declares as `struct state *`: the pointer stored there and the one loaded back
+/// take the declared type rather than a structure of their own.
+#[test]
+fn a_pointer_kept_in_a_declared_slot_takes_the_declared_type() {
+    let sp = vlk_arch::arch::x86::RSP;
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let (v1, v2, v3) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
+    let field = |base: u16, offset: u64| {
+        load(
+            Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
+            4,
+            false,
+        )
+    };
+    let mut ir = pointer_function(vec![
+        assign(v1, load(Expr::reg(7, 64), 8, false)),
+        Stmt::Store {
+            addr: slot(-16),
+            value: Expr::reg(v1, 64),
+            width: 8,
+            at: None,
+        },
+        assign(v2, load(slot(-16), 8, false)),
+        assign(v3, field(v2, 0)),
+        assign(v3, field(v2, 4)),
+        Stmt::Ret {
+            value: Expr::reg(v3, 64),
+            at: None,
+        },
+    ]);
+    let declared = CType::pointer_to(CType::Named("struct state".into()));
+    ir.debug_locals = vec![vlk_types::types::DebugLocal {
+        name: "s".to_owned(),
+        ty: declared.clone(),
+        slot: -16,
+        size: 8,
+    }];
+    ir.definitions = vec![vlk_types::types::Definition {
+        name: "struct state".to_owned(),
+        members: vec!["int a;".to_owned(), "int b;".to_owned()],
+        fields: vec!["a".to_owned(), "b".to_owned()],
+        contains: Vec::new(),
+        size: 8,
+        alignment: None,
+        compatible_profiles: Vec::new(),
+    }];
+    recover(&mut ir);
+    assert_eq!(ir.value_types.get(&v1), Some(&declared));
+    assert_eq!(ir.value_types.get(&v2), Some(&declared));
+    assert!(ir.structures.is_empty());
+    assert_eq!(ir.slot_types.get(&-16), Some(&declared));
+}

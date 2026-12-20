@@ -23,7 +23,12 @@ pub(super) struct MemoryAccess {
 pub(crate) fn recover(ir: &mut FunctionIr) {
     let function = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
     let mut structures = parameter_structures(ir, &function);
-    variable_structures(ir, &function, &mut structures);
+    let declared = declared_slots(ir);
+    for (variable, ty) in declared_variables(ir, &declared) {
+        ir.value_types.insert(variable, ty);
+    }
+    variable_structures(ir, &function, &mut structures, &declared);
+    ir.slot_types.extend(declared);
     slot_structures(ir, &function, &mut structures);
     ir.structures.extend(structures);
 }
@@ -252,7 +257,12 @@ fn pointer_variables(ir: &FunctionIr, touches: &[MemoryAccess]) -> Vec<u16> {
 /// A pointer a call returns or the code loads points at a structure as a parameter
 /// does; one loaded from its own field, as in a list walk, still does. Variables whose
 /// fields match share one structure.
-fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec<Structure>) {
+fn variable_structures(
+    ir: &mut FunctionIr,
+    function: &str,
+    structures: &mut Vec<Structure>,
+    declared: &BTreeMap<i64, CType>,
+) {
     let stepped = stepped_variables(ir);
     let mut touches = memory_accesses(ir);
     let mut number = 0;
@@ -262,6 +272,10 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
     let pointer = pointer_bytes(ir.isa);
     for variable in pointer_variables(ir, &touches) {
         if stepped.contains(&variable)
+            || ir
+                .value_types
+                .get(&variable)
+                .is_some_and(|ty| declared.values().any(|declared| declared == ty))
             || structures
                 .iter()
                 .any(|structure| structure.elements.contains(&variable))
@@ -1047,6 +1061,127 @@ impl FrameSlots {
             .map(|(addr, _)| addr)
             .collect()
     }
+}
+
+/// The frame slots the debug information declares as pointers to a structure it
+/// defines, with their types.
+fn declared_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
+    declared_pointer_slots(ir)
+        .into_iter()
+        .filter(|(_, ty)| {
+            ty.pointee_struct().is_some_and(|name| {
+                ir.definitions
+                    .iter()
+                    .any(|definition| definition.name == format!("struct {name}"))
+            })
+        })
+        .collect()
+}
+
+/// The frame slots the debug information declares as pointers to a structure.
+fn declared_pointer_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
+    let pointer = u64::from(pointer_bytes(ir.isa));
+    let mut slots: BTreeMap<i64, Option<CType>> = BTreeMap::new();
+    for local in &ir.debug_locals {
+        if local.size == pointer && local.ty.pointee_struct().is_some() {
+            let slot = slots
+                .entry(local.slot)
+                .or_insert_with(|| Some(local.ty.clone()));
+            if slot.as_ref() != Some(&local.ty) {
+                *slot = None;
+            }
+        }
+    }
+    slots
+        .into_iter()
+        .filter_map(|(slot, ty)| Some((slot, ty?)))
+        .collect()
+}
+
+/// Gives each variable that holds the pointer a slot the debug information declares
+/// as a pointer to a structure the slot's type, while the code still stores and
+/// loads the slot.
+pub(crate) fn declare_slot_values(ir: &mut FunctionIr) {
+    let slots = declared_pointer_slots(ir);
+    for (variable, ty) in declared_variables(ir, &slots) {
+        ir.value_types.entry(variable).or_insert(ty);
+    }
+}
+
+/// The variables holding the pointer a declared slot holds: those stored to it whole,
+/// those loaded from it whole, and their whole copies, each with the slot's type, where
+/// the variable has that one definition. One that two types reach has neither.
+fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMap<u16, CType> {
+    let mut found: FxHashMap<u16, Option<CType>> = FxHashMap::default();
+    if slots.is_empty() {
+        return FxHashMap::default();
+    }
+    let frame = FrameSlots::of(ir);
+    let bits = pointer_bits(ir);
+    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
+    let take = |found: &mut FxHashMap<u16, Option<CType>>, variable: u16, ty: &CType| {
+        if variable < vlk_ir::ir::VARIABLE_BASE || definitions.of(variable).len() != 1 {
+            return false;
+        }
+        match found.get(&variable) {
+            Some(Some(known)) if known == ty => false,
+            Some(None) => false,
+            Some(Some(_)) => {
+                found.insert(variable, None);
+                true
+            }
+            None => {
+                found.insert(variable, Some(ty.clone()));
+                true
+            }
+        }
+    };
+    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    for stmt in statements() {
+        match stmt {
+            Stmt::Assign { dest, value, .. } if dest.width == bits => {
+                if let Some(ty) = frame.loaded(value).and_then(|slot| slots.get(&slot)) {
+                    take(&mut found, dest.index, ty);
+                }
+            }
+            Stmt::Store {
+                addr,
+                value: Expr::Reg { index, width },
+                ..
+            } if *width == bits => {
+                if let Some(ty) = frame.places.get(addr).and_then(|slot| slots.get(slot)) {
+                    take(&mut found, *index, ty);
+                }
+            }
+            _ => {}
+        }
+    }
+    loop {
+        let mut changed = false;
+        for stmt in statements() {
+            if let Stmt::Assign {
+                dest,
+                value: Expr::Reg { index, width },
+                ..
+            } = stmt
+                && dest.width == bits
+                && *width == bits
+            {
+                for (from, to) in [(*index, dest.index), (dest.index, *index)] {
+                    if let Some(Some(ty)) = found.get(&from).cloned() {
+                        changed |= take(&mut found, to, &ty);
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(variable, ty)| Some((variable, ty?)))
+        .collect()
 }
 
 /// The type of each frame slot that holds a pointer to a recovered structure, by the

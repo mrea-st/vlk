@@ -196,6 +196,9 @@ fn split_into_variables(
     passes::checked_assuming("ssa::split_variables", ir, &called, |ir| {
         crate::ssa::split_variables(ir, &general)
     });
+    passes::checked("analysis::structures::declare_slot_values", ir, |ir| {
+        structures::declare_slot_values(ir);
+    });
     let frame_slot_promotion = if promote_slots {
         FrameSlotPromotion::Allowed
     } else {
