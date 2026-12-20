@@ -422,6 +422,15 @@ pub(super) fn propagate(
     let index = vlk_ir::ir::cfg::index(&application.before);
     let [mut old, mut new] = states;
     let seed = old.seed;
+    // A model gives only the constants its query reads, and the query only the
+    // invariants its candidates need, so the state may break one of the source's
+    // others: from there it could break candidates a run from the invariants never
+    // does.
+    if !meets_facts(application, block, &old, &new)
+        || !holds_all(candidates, followed, &invariants[block], &old, &new, seed)
+    {
+        return false;
+    }
     let mut steps = 0;
     let mut visits: BTreeMap<usize, u64> = BTreeMap::new();
     let mut weakened = false;
@@ -504,6 +513,26 @@ pub(super) fn propagate(
 /// state there, as `run::run` states them: each side's stack pointer that far from one
 /// value on entry, in the narrow stack's range and aligned as on entry. A state that does
 /// not is none a query could give, and breaks no candidate.
+/// Whether the states keep every candidate in `invariants`, each one a run follows.
+fn holds_all(
+    candidates: &[Candidate],
+    followed: &[bool],
+    invariants: &BTreeSet<usize>,
+    old: &State,
+    new: &State,
+    seed: u64,
+) -> bool {
+    let mut none = || chosen(&[seed, 3]);
+    invariants.iter().all(|&number| {
+        let (old_expr, new_expr) = &candidates[number];
+        followed[number]
+            && matches!(
+                (old.evaluate(old_expr, &mut none), new.evaluate(new_expr, &mut none)),
+                (Some(a), Some(b)) if a == b
+            )
+    })
+}
+
 fn meets_facts(application: &Application, block: usize, old: &State, new: &State) -> bool {
     let (sp, entries) = &application.stack_entries;
     let entered: Vec<Option<u64>> = [old, new]
@@ -544,9 +573,23 @@ const POINTERS: usize = 4;
 /// query that must find them overlapping through every store.
 fn overlapping(application: &Application) -> Vec<State> {
     let pointers = pointers(application);
+    // A register the entry facts tie to others keeps the value `starting` gives it.
+    let tied = |register: u16| {
+        application.entry_extensions.contains_key(&register)
+            || application
+                .entry_pairs
+                .iter()
+                .any(|(&joined, &(low, high))| {
+                    register == joined || register == low || register == high
+                })
+            || application
+                .entry_halves
+                .iter()
+                .any(|(&half, &(whole, _))| register == half || register == whole)
+    };
     let mut starts = Vec::new();
     for (at, &first) in pointers.iter().enumerate() {
-        for &second in &pointers[at + 1..] {
+        for &second in pointers[at + 1..].iter().filter(|&&second| !tied(second)) {
             for distance in OVERLAPS {
                 let seed = RUNS + starts.len() as u64;
                 let Some(mut state) = starting(application, seed) else {

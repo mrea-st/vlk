@@ -7426,3 +7426,53 @@ fn a_run_follows_a_call_whose_result_the_rewrite_takes_into_another_register() {
         ..application
     }));
 }
+
+#[test]
+fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
+    // Each side copies x and loops on it: before in r1, after in r2, renamed.
+    let blocks = |x: u16| {
+        vec![
+            block(0, vec![br(1)]),
+            block(
+                1,
+                vec![
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Eq,
+                        lhs: r(x),
+                        rhs: Expr::Const(0),
+                        target: 1,
+                    },
+                    ret(r(x)),
+                ],
+            ),
+        ]
+    };
+    let application = application(blocks(1), blocks(2));
+    let candidates = [(r(1), r(2))];
+    let followed = samples::followed(&candidates);
+    let shared: super::Shared = Default::default();
+    let run = |values: &str| {
+        let mut invariants = vec![BTreeSet::from([0]), BTreeSet::from([0])];
+        let states = samples::modelled(&application, &shared, values, 0).expect("a model");
+        samples::propagate(
+            &application,
+            &candidates,
+            &followed,
+            states,
+            0,
+            &mut invariants,
+        );
+        invariants
+    };
+    // A query on another candidate may leave r1 and r2 apart in its model, which no run
+    // from the invariants reaches.
+    assert_eq!(
+        run("((b1 #x0000000000000001) (a2 #x0000000000000000))")[1],
+        BTreeSet::from([0])
+    );
+    assert_eq!(
+        run("((b1 #x0000000000000005) (a2 #x0000000000000005))")[1],
+        BTreeSet::from([0])
+    );
+}
