@@ -678,7 +678,6 @@ fn compare(budget: &mut Option<usize>) -> bool {
     }
 }
 
-/// The byte `byte` past `address`.
 /// The term whose bytes `places` are, each in its own place, if they are one term's.
 fn whole(places: &[Option<String>]) -> Option<&str> {
     let first = places.first()?.as_deref()?;
@@ -697,6 +696,7 @@ fn whole(places: &[Option<String>]) -> Option<&str> {
         .then_some(term)
 }
 
+/// The byte `byte` past `address`.
 fn byte_address(address: &str, byte: u8) -> String {
     if byte == 0 {
         address.to_owned()
