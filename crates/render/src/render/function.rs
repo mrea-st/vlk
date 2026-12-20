@@ -461,6 +461,7 @@ fn render_with(
         incoming,
         logical,
     );
+    locals.type_char_reloads(ir, &mut variable_types);
     let mut machine_reserved = variable_reservations(
         ir,
         interface,

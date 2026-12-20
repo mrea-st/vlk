@@ -145,6 +145,41 @@ impl Locals {
     }
 }
 
+impl Locals {
+    /// A byte pointer reloaded from a local that holds a char pointer is
+    /// that char pointer.
+    pub(super) fn type_char_reloads(
+        &self,
+        ir: &FunctionIr,
+        variable_types: &mut std::collections::BTreeMap<u16, CType>,
+    ) {
+        let sp = stack_pointer(ir.isa);
+        let frames = vlk_analysis::passes::frame_slots::block_entry_frame_offsets(ir, sp);
+        for (position, block) in ir.blocks.iter().enumerate() {
+            let mut frame = frames.get(position).copied().flatten();
+            for stmt in &block.stmts {
+                if let Stmt::Assign {
+                    dest,
+                    value: Expr::Load { addr, width: 8, .. },
+                    ..
+                } = stmt
+                    && variable_types.get(&dest.index).is_some_and(byte_pointer)
+                    && let Some(slot) = frame.and_then(|frame| frame_slot(addr, frame, sp))
+                    && let Some(ty) = self
+                        .declarations
+                        .iter()
+                        .find(|local| local.slot == slot)
+                        .and_then(|local| local.ty.as_ref())
+                        .filter(|ty| char_pointer(ty))
+                {
+                    variable_types.insert(dest.index, ty.clone());
+                }
+                frame = frame_after(stmt, frame, sp);
+            }
+        }
+    }
+}
+
 /// Names frame slots in order of first use. Accesses to one slot
 /// share the name even when the stack pointer moved between them; a rendered
 /// address that maps to two different slots stays unnamed.

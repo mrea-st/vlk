@@ -46,4 +46,5 @@ fn spilled_string_arguments_stay_strings() {
     let code = decompiled(&mut binary, "upper");
     assert!(code.contains("upper(char *a0)"), "{code}");
     assert!(code.contains("char *local_0;"), "{code}");
+    assert!(!code.contains("(uint8_t *)"), "{code}");
 }
