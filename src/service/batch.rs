@@ -16,10 +16,34 @@ use crate::sigs::Database;
 type Analyses = FxHashMap<u64, Arc<Result<Analysis, LiftError>>>;
 
 /// The structures of the binaries this process shared last, by what their
-/// analysis depends on, so that a binary opened again shares them without
-/// another pass over all its functions.
-static SHARINGS: Mutex<Vec<(String, Arc<Sharing>)>> = Mutex::new(Vec::new());
+/// analysis depends on, with the bytes they encode to, so that a binary opened
+/// again shares them without another pass over all its functions.
+static SHARINGS: Mutex<Vec<(String, Arc<Sharing>, usize)>> = Mutex::new(Vec::new());
 const SHARINGS_KEPT: usize = 8;
+/// The most bytes the kept structures encode to together, so that a process
+/// opening many binaries holds a bounded amount of them.
+const SHARINGS_BYTES: usize = 64 << 20;
+
+/// Keeps `entry` last among `kept`, in place of one with its key, dropping the
+/// oldest until at most `count` entries of at most `bytes` together remain; an entry
+/// larger than `bytes` by itself is not kept.
+fn keep_within<T>(
+    kept: &mut Vec<(String, T, usize)>,
+    entry: (String, T, usize),
+    count: usize,
+    bytes: usize,
+) {
+    kept.retain(|(known, _, _)| *known != entry.0);
+    if entry.2 > bytes {
+        return;
+    }
+    while kept.len() >= count
+        || kept.iter().map(|(_, _, held)| held).sum::<usize>() + entry.2 > bytes
+    {
+        kept.remove(0);
+    }
+    kept.push(entry);
+}
 
 /// The analyses a request holds while it renders, and for a large request
 /// how many of its functions still want each of them.
@@ -786,8 +810,8 @@ impl Binary {
                 .lock()
                 .expect("sharings lock")
                 .iter()
-                .find(|(known, _)| known == key)
-                .map(|(_, sharing)| Arc::clone(sharing));
+                .find(|(known, _, _)| known == key)
+                .map(|(_, sharing, _)| Arc::clone(sharing));
             self.sharing = match kept {
                 Some(sharing) => {
                     let unsaved = self
@@ -818,12 +842,15 @@ impl Binary {
         let Some(key) = &self.analysis_key else {
             return;
         };
-        let mut kept = SHARINGS.lock().expect("sharings lock");
-        kept.retain(|(known, _)| known != key);
-        if kept.len() == SHARINGS_KEPT {
-            kept.remove(0);
-        }
-        kept.push((key.clone(), Arc::clone(sharing)));
+        let Ok(bytes) = postcard::to_stdvec(sharing.as_ref()).map(|encoded| encoded.len()) else {
+            return;
+        };
+        keep_within(
+            &mut SHARINGS.lock().expect("sharings lock"),
+            (key.clone(), Arc::clone(sharing), bytes),
+            SHARINGS_KEPT,
+            SHARINGS_BYTES,
+        );
     }
 
     /// The structures every function of the binary shares, unified once along
@@ -1182,6 +1209,29 @@ mod tests {
         let mut left: Vec<u64> = held.analyses.keys().copied().collect();
         left.sort_unstable();
         left
+    }
+
+    #[test]
+    fn kept_structures_stay_within_their_count_and_bytes() {
+        let entry = |key: &str, bytes| (key.to_owned(), (), bytes);
+        let keys = |kept: &Vec<(String, (), usize)>| {
+            kept.iter()
+                .map(|(key, _, _)| key.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut kept = Vec::new();
+        for key in ["a", "b", "c"] {
+            keep_within(&mut kept, entry(key, 10), 2, 100);
+        }
+        assert_eq!(keys(&kept), ["b", "c"]);
+        keep_within(&mut kept, entry("d", 85), 2, 100);
+        assert_eq!(keys(&kept), ["c", "d"]);
+        keep_within(&mut kept, entry("e", 95), 3, 100);
+        assert_eq!(keys(&kept), ["e"]);
+        keep_within(&mut kept, entry("e", 20), 3, 100);
+        keep_within(&mut kept, entry("f", 101), 3, 100);
+        assert_eq!(keys(&kept), ["e"]);
+        assert_eq!(kept[0].2, 20);
     }
 
     #[test]
