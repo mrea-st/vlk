@@ -288,6 +288,9 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
         return None;
     }
     let starts: FxHashSet<_> = ir.blocks.iter().map(|block| block.start).collect();
+    if ir.landing_pads.iter().any(|(pad, _)| !starts.contains(pad)) {
+        return None;
+    }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         match stmt {
             Stmt::Unsupported { .. }

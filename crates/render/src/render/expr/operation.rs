@@ -65,9 +65,14 @@ pub(crate) fn float_operand(
         {
             ctx.readonly_floats[index].0.clone()
         }
-        // A register, or its low half, holds the float itself.
+        // A register, or its low half, holds the float itself; so does a
+        // variable of an integer type, which C would otherwise convert.
         Expr::Reg { index, width }
-            if ctx.bit_values()
+            if (ctx.bit_values()
+                || ctx
+                    .declared
+                    .get(index)
+                    .is_some_and(|declared| declared.integer))
                 && (ctx.floats.get(index) != Some(&precision)
                     || u32::from(*width) < u32::from(precision.bits())) =>
         {
@@ -137,6 +142,18 @@ pub(crate) fn float_operand(
             }
         }
         _ if ctx.bit_values() => bits_to_float(print(expr, ctx, 64), precision),
+        Expr::Select {
+            cond,
+            lhs,
+            rhs,
+            then,
+            els,
+        } => format!(
+            "({} ? {} : {})",
+            super::condition(*cond, lhs, rhs, ctx),
+            float_operand(then, precision, ctx, 1, false),
+            float_operand(els, precision, ctx, 1, true)
+        ),
         _ => operand(expr, ctx, parent, right),
     }
 }

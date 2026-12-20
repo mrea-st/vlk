@@ -1809,3 +1809,55 @@ fn what_a_call_returns_in_rax_stays_for_the_next_call_of_unknown_arguments() {
     );
     assert!(super::split::scratch_call_reads(&ir).is_empty());
 }
+
+/// A landing pad's reads are demands on the entry values that reach it,
+/// and a pad outside the blocks reads what nothing can tell.
+#[test]
+fn entry_demands_count_the_reads_of_landing_pads() {
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x2000),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs64,
+        args: Some(Vec::new()),
+        floats_named: true,
+        outputs: Vec::new(),
+        clobbers: None,
+        via: None,
+        pushed_args: 0,
+        stack_depth: 0,
+        argument_bytes: None,
+        at: Some(0x4),
+    };
+    let returned = |value: Expr, at: u64| Stmt::Ret {
+        value,
+        at: Some(at),
+    };
+    let mut ir = with_blocks(
+        FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                call,
+                Stmt::Br {
+                    target: Some(0x20),
+                    at: Some(0x8),
+                },
+            ],
+        ),
+        vec![
+            (0x10, vec![returned(Expr::reg(19, 64), 0x10)]),
+            (
+                0x20,
+                vec![returned(
+                    Expr::bin(BinOp::And, Expr::reg(19, 64), Expr::Const(0xff)),
+                    0x20,
+                )],
+            ),
+        ],
+    );
+    ir.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
+    let demands = entry_demands(&ir, &[u64::MAX]).expect("demands");
+    assert_eq!(demands.get(&19), Some(&u64::MAX));
+    ir.landing_pads = vec![(0x30, vec![(0x0, 0xc)])];
+    assert_eq!(entry_demands(&ir, &[u64::MAX]), None);
+}

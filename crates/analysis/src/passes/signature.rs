@@ -122,11 +122,7 @@ fn float_parameters(ir: &mut FunctionIr) -> FxHashSet<u16> {
     }) {
         return captured;
     }
-    let reads = if ir.landing_pads.is_empty() {
-        crate::ssa::entry_demands(ir, &[])
-    } else {
-        None
-    };
+    let reads = crate::ssa::entry_demands(ir, &[]);
     for param in &mut ir.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
             continue;
@@ -329,3 +325,6 @@ fn pointer_constraint(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

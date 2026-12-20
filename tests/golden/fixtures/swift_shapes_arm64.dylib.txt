@@ -308,7 +308,7 @@ int32_t shapes_Counter___deallocating_deinit(void) {
 -- decompile
 /* vlk pseudo-C: shapes.area(shapes.Shape) -> Swift.Double @ 0xc10 */
 double shapes_area_shapes_Shape____Swift_Double(int64_t a0, int32_t a1) {
-    return ((a1 & 0xff) == 1 ? a0 : a0 * 3.0) * a0;
+    return ((a1 & 0xff) == 1 ? ((union { uint64_t bits; double value; }){ .bits = a0 }).value : ((union { uint64_t bits; double value; }){ .bits = a0 }).value * 3.0) * ((union { uint64_t bits; double value; }){ .bits = a0 }).value;
 }
 
 == 0xc30 -

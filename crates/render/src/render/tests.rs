@@ -3586,3 +3586,53 @@ fn va_start_and_va_arg_print_as_the_macros_on_the_named_list() {
     }));
     assert!(text.contains("va_arg(varargs, unsigned int)"), "{text}");
 }
+
+/// A float that arrives as bits in an integer parameter is read through
+/// its bits wherever an operation takes it as a float, in either arm of a
+/// select too, never converted as a number.
+#[test]
+fn an_integer_parameter_read_as_a_float_is_reinterpreted() {
+    let double = |op: fn(Precision) -> Operation, args| Expr::Apply {
+        op: op(Precision::Double),
+        args,
+    };
+    let scaled = double(
+        Operation::FloatMul,
+        vec![Expr::reg(0, 64), Expr::Const(3.0f64.to_bits())],
+    );
+    let chosen = Expr::Select {
+        cond: vlk_ir::ir::Cond::Eq,
+        lhs: Box::new(Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xff))),
+        rhs: Box::new(Expr::Const(1)),
+        then: Box::new(Expr::reg(0, 64)),
+        els: Box::new(scaled),
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![Stmt::Ret {
+            value: double(Operation::FloatMul, vec![chosen, Expr::reg(0, 64)]),
+            at: None,
+        }],
+    );
+    ir.params = vec![
+        Param {
+            index: 0,
+            name: "a0".into(),
+            ty: CType::I64,
+        },
+        Param {
+            index: 1,
+            name: "a1".into(),
+            ty: CType::I32,
+        },
+    ];
+    ir.ret_type = CType::Named("double".to_owned());
+    let text = rendered(&ir);
+    let bits = "((union { uint64_t bits; double value; }){ .bits = a0 }).value";
+    assert!(
+        text.contains(&format!(
+            "return ((a1 & 0xff) == 1 ? {bits} : {bits} * 3.0) * {bits};"
+        )),
+        "{text}"
+    );
+}
