@@ -378,7 +378,8 @@ pub(super) fn run(
     };
     // Both sides enter with one stack pointer; one that only constants move
     // starts each block that far from it, which on a 32-bit architecture
-    // lies clear of the ends of the address space.
+    // lies clear of the ends of the address space, and is aligned as the
+    // convention aligns it on entry.
     let mut facts = vec!["true".to_owned()];
     let (sp, entries) = &application.stack_entries;
     let entered: Vec<Option<String>> = [&mut before, &mut after]
@@ -405,6 +406,17 @@ pub(super) fn run(
                 "(bvuge {entered} {}) (bvule {entered} {})",
                 constant(NARROW_STACK.0),
                 constant(NARROW_STACK.1)
+            ));
+        }
+    }
+    if let Some((register, alignment)) = application.entry_alignment
+        && register == *sp
+    {
+        for entered in entered.iter().flatten() {
+            facts.push(format!(
+                "(= (bvand {entered} {}) {})",
+                constant(alignment.modulus - 1),
+                constant(alignment.residue)
             ));
         }
     }

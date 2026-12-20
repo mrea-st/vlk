@@ -7223,3 +7223,62 @@ fn a_masked_remainder_and_the_subtraction_that_computes_it_are_one_value() {
         Verdict::Proved
     );
 }
+
+#[test]
+fn the_stack_pointer_keeps_its_entry_alignment_in_every_block() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // On entry the stack pointer is 16-aligned and the frame is 32 bytes, so in the loop
+    // it has bit 3 clear: setting it and adding 8 are one value there, while a block's
+    // invariants alone say nothing of the low bits.
+    let blocks = |address: Expr| {
+        vec![
+            block(0, vec![assign(31, plus(31, -32)), br(0x10)]),
+            block(
+                0x10,
+                vec![
+                    assign(1, address),
+                    assign(2, plus(2, -1)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Ne,
+                        lhs: r(2),
+                        rhs: Expr::Const(0),
+                        target: 0x10,
+                    },
+                ],
+            ),
+            block(0x20, vec![ret(r(1))]),
+        ]
+    };
+    let entries = vec![Some(0), Some(-32), Some(-32)];
+    let inferred = |alignment: u64| {
+        let application = Application {
+            stack_entries: (31, [entries.clone(), entries.clone()]),
+            entry_alignment: Some((
+                31,
+                vlk_types::types::EntryAlignment {
+                    residue: 0,
+                    modulus: alignment,
+                },
+            )),
+            ..application(
+                blocks(raw_bin(BinOp::Or, r(31), Expr::Const(8))),
+                blocks(plus(31, 8)),
+            )
+        };
+        let product = Product::new(&application).expect("a product");
+        let mut solver = Solver::start().expect("z3");
+        product
+            .equations(
+                &application,
+                &mut solver,
+                &[(Strategy::WordLevel, 50_000_000)],
+                false,
+            )
+            .failed
+    };
+    assert!(inferred(16).is_none());
+    assert!(matches!(inferred(8), Some(Verdict::NotProved { .. })));
+}
