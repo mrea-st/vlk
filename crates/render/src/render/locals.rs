@@ -599,7 +599,9 @@ pub(super) fn stack_locals_with_roles(
                 return None;
             };
             let spelling = param.ty.to_string();
-            let aggregate = spelling.starts_with("struct ") || spelling.starts_with("union ");
+            // A pointer to a structure is a scalar.
+            let aggregate = (spelling.starts_with("struct ") || spelling.starts_with("union "))
+                && !spelling.ends_with('*');
             let name = if aggregate && *width == 1 {
                 format!("*((uint8_t *)&{} + 0x{within:x})", param.name)
             } else if aggregate {

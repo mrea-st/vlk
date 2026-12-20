@@ -312,6 +312,20 @@ fn scalar_stack_parameter_parts_use_numeric_reads_or_bounded_byte_copies() {
 }
 
 #[test]
+fn a_stack_parameter_pointing_to_a_structure_is_read_by_its_name() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let mut ir = scalar_stack_ir(vec![Stmt::Ret {
+        value: load(load(at(24), 8), 8),
+        at: None,
+    }]);
+    ir.stack_params[2].ty = CType::pointer_to(CType::Named("struct pair".to_owned()));
+    let code = rendered(&ir);
+    assert!(code.contains("return *(uint64_t *)(a8);"), "{code}");
+    assert!(!code.contains("&a8"), "{code}");
+}
+
+#[test]
 fn scalar_stack_parameter_parts_reject_unknown_or_incompatible_storage() {
     let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
     for (offset, width, ty) in [
