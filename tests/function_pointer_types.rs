@@ -45,3 +45,30 @@ fn debug_information_function_pointers_keep_their_types() {
     let code = decompiled(&mut binary, "which");
     assert!(code.contains("short (**table)(int)"), "{code}");
 }
+
+/// A call through a pointer the debug information declares passes every
+/// parameter it declares, also one the caller left in its register.
+#[test]
+fn calls_through_declared_pointers_pass_their_parameters() {
+    let scratch = common::root().join("target/function-pointer-arguments");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let source = scratch.join("input.c");
+    let object = scratch.join("input.o");
+    common::compiler::compile_file(
+        Command::new("clang")
+            .args(["-O2", "-g", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object),
+        &source,
+        "typedef short (*narrow_fn)(int);\n\
+         struct ops { int tag; narrow_fn narrow; };\n\
+         int pass_first(int x, narrow_fn f) { return f(x) + 1; }\n\
+         int pass_member(int x, struct ops *o) { return o->narrow(x) + 1; }\n",
+    );
+    let mut binary = Binary::open(&object).unwrap_or_else(|error| panic!("{error}"));
+    for name in ["pass_first", "pass_member"] {
+        let code = decompiled(&mut binary, name);
+        assert!(code.contains("(x)"), "{code}");
+    }
+}

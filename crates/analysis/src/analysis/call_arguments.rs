@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::{BinOp, Block, Expr, FunctionIr, Stmt};
 use vlk_types::types::abi::LayoutKind;
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::{CType, CallKind, Convention};
 
 use super::abi;
 
@@ -229,11 +229,28 @@ pub(super) fn set_up_arguments(
         };
         let mut constants = Constants::default();
         let mut touched: FxHashSet<u16> = FxHashSet::default();
+        // The loads the block left in registers, for a call through one.
+        let mut loaded: FxHashMap<u16, Expr> = FxHashMap::default();
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
         for stmt in &mut block.stmts {
-            touched.extend(vlk_ir::ir::visit::statement_writes(stmt));
+            // What a call writes, it writes after it reads its arguments.
+            let writes = vlk_ir::ir::visit::statement_writes(stmt);
+            if !matches!(stmt, Stmt::Call { .. }) {
+                touched.extend(writes.iter().copied());
+                for register in &writes {
+                    loaded.remove(register);
+                }
+                if let Stmt::Assign {
+                    dest,
+                    value: value @ Expr::Load { .. },
+                    ..
+                } = stmt
+                {
+                    loaded.insert(dest.index, value.clone());
+                }
+            }
             let assigned = match stmt {
                 Stmt::Assign {
                     dest,
@@ -310,6 +327,14 @@ pub(super) fn set_up_arguments(
                 );
             }
             constants.clear();
+            let entered = |register: u16| position == 0 && !touched.contains(&register);
+            let declared = through.as_ref().zip(types).and_then(|(through, types)| {
+                let through = match through {
+                    Expr::Reg { index, .. } => loaded.get(index).unwrap_or(through),
+                    through => through,
+                };
+                declared_arity(through, types, *convention, isa, &entered)
+            });
             let set = registers
                 .iter()
                 .rposition(|register| written.contains(register))
@@ -319,7 +344,9 @@ pub(super) fn set_up_arguments(
             let fixed = Some(fixed)
                 .filter(|fixed| *fixed != 0 && (*kind != CallKind::Tail || set.is_some()));
             if args.is_none()
-                && let Some(count) = set.max(fixed).filter(|count| *count <= registers.len())
+                && let Some(count) = declared
+                    .or(set.max(fixed))
+                    .filter(|count| *count <= registers.len())
             {
                 let width = if matches!(
                     convention,
@@ -347,7 +374,94 @@ pub(super) fn set_up_arguments(
             }
             used = false;
             written.clear();
+            for register in &writes {
+                loaded.remove(register);
+            }
+            touched.extend(writes);
         }
         exits[position] = written;
     }
+}
+
+/// How many parameters the debug information declares for the function the
+/// pointer `through` holds, where the call passes each in an integer
+/// register: a parameter of the function still as it was entered, or a
+/// global or a member of a structure a parameter points to.
+fn declared_arity(
+    through: &Expr,
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    convention: Convention,
+    isa: vlk_base::target::Isa,
+    entered: &dyn Fn(u16) -> bool,
+) -> Option<usize> {
+    let registers = convention.arguments();
+    let in_registers = |ty: &CType| ty.integer().is_some() || ty.is_pointer();
+    let parameter = |register: u16| {
+        let position = registers
+            .iter()
+            .position(|argument| *argument == register)?;
+        let declared = types.params.get(..=position)?;
+        declared
+            .iter()
+            .all(|(_, ty)| ty.as_ref().is_some_and(in_registers))
+            .then(|| declared[position].1.clone())
+            .flatten()
+    };
+    let word = vlk_arch::arch::pointer_bytes(isa);
+    let pointer = match through {
+        Expr::Reg { index, .. } if entered(*index) => parameter(*index)?,
+        Expr::Load { addr, width, .. } if *width == word => {
+            let (base, offset) = match addr.as_ref() {
+                Expr::Const(address) => {
+                    return types
+                        .globals
+                        .iter()
+                        .find(|(global, _, _)| global == address)
+                        .and_then(|(_, ty, _)| arity(ty, registers.len(), in_registers));
+                }
+                Expr::Reg { index, .. } => (*index, 0),
+                Expr::Bin {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs,
+                } => match (lhs.as_ref(), rhs.as_ref()) {
+                    (Expr::Reg { index, .. }, Expr::Const(offset)) => (*index, *offset as i64),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            if !entered(base) {
+                return None;
+            }
+            let structure = parameter(base)?;
+            let structure = structure.pointee_struct()?;
+            types
+                .members
+                .iter()
+                .find(|member| member.structure == structure && member.offset == offset)?
+                .ty
+                .clone()
+        }
+        _ => return None,
+    };
+    arity(&pointer, registers.len(), in_registers)
+}
+
+fn arity(
+    pointer: &CType,
+    registers: usize,
+    in_registers: impl Fn(&CType) -> bool,
+) -> Option<usize> {
+    let CType::Pointer(function) = pointer else {
+        return None;
+    };
+    let CType::Function {
+        params,
+        variadic: false,
+        ..
+    } = function.as_ref()
+    else {
+        return None;
+    };
+    (params.len() <= registers && params.iter().all(in_registers)).then_some(params.len())
 }
