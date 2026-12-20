@@ -10,10 +10,10 @@ uint64_t vlk_jump_target(uint64_t);
 == 0x11118 via_ptr
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x11118 */
-int via_ptr(void *f, int x) {
+int via_ptr(int (*f)(int), int x) {
     x = (uint32_t)x + 1;
     uint32_t v1 = (uintptr_t)f;
-    f = (void *)(uint32_t)x;
+    f = (int (*)(int))(uint32_t)x;
     return vlk_jump_target(v1);
 }
 

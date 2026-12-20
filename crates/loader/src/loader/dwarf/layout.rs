@@ -464,8 +464,7 @@ pub(super) fn declaration(
             let Some(ty) = type_name(dwarf, unit, offset, depth).filter(plausible_type) else {
                 return None;
             };
-            let separator = if ty.is_pointer() { "" } else { " " };
-            Some(format!("{ty}{separator}{name};"))
+            Some(format!("{};", ty.declaration(name)))
         }
     }
 }

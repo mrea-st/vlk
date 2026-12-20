@@ -164,6 +164,37 @@ fn type_name(
             }
             Some(ty)
         }
+        // A function declared without its parameters says nothing of them.
+        gimli::DW_TAG_subroutine_type
+            if matches!(
+                attribute(&entry, gimli::DW_AT_prototyped),
+                Some(AttributeValue::Flag(true))
+            ) =>
+        {
+            let ret = match outer {
+                Some(offset) => type_name(dwarf, unit, offset, depth - 1)?,
+                None => CType::Void,
+            };
+            let (listed, variadic) = parameter_entries(unit, offset);
+            let params = listed
+                .into_iter()
+                .map(|parameter| {
+                    let entry = unit.entry(parameter).ok()?;
+                    match attribute(&entry, gimli::DW_AT_type)? {
+                        AttributeValue::UnitRef(offset) => {
+                            type_name(dwarf, unit, offset, depth - 1)
+                        }
+                        _ => None,
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(CType::Function {
+                params,
+                ret: Box::new(ret),
+                variadic,
+                convention: vlk_types::types::Convention::Cdecl,
+            })
+        }
         _ => name.map(CType::Named),
     }
 }
@@ -693,7 +724,9 @@ fn plausible_type(ty: &CType) -> bool {
         && text.len() <= 96
         && match ty {
             CType::Pointer(target) | CType::Array(target) => plausible_type(target),
-            CType::Function { .. } => false,
+            CType::Function { params, ret, .. } => {
+                plausible_type(ret) && params.iter().all(plausible_type)
+            }
             _ => text
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '*' | '[' | ']')),

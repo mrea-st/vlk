@@ -28,10 +28,10 @@ int tail_direct(int x) {
 == 0x1116a tail_indirect
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x1116a */
-int tail_indirect(void *f, int x) {
+int tail_indirect(int (*f)(int), int x) {
     x = (uint32_t)x + 1;
     uint32_t v1 = (uintptr_t)f;
-    f = (void *)(uint32_t)x;
+    f = (int (*)(int))(uint32_t)x;
     return vlk_jump_target(v1);
 }
 

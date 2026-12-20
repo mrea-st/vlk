@@ -361,6 +361,9 @@ impl<'shared> Globals<'shared> {
                 ty if ty.integer().is_some() || ty.is_sse_float() => {
                     CType::pointer_to(ty.clone()).pointee_size().map(u64::from)
                 }
+                CType::Pointer(target) if matches!(**target, CType::Function { .. }) => {
+                    Some(u64::from(vlk_arch::arch::pointer_bytes(ir.isa)))
+                }
                 _ => None,
             };
             if let Some(width) = width.filter(|width| *width != 0)

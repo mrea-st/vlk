@@ -82,6 +82,14 @@ fn unqualified(
     };
     match entry.tag() {
         gimli::DW_TAG_base_type | gimli::DW_TAG_structure_type => true,
+        // A function has no qualifiers to lose.
+        gimli::DW_TAG_pointer_type => {
+            let Some(AttributeValue::UnitRef(inner)) = attribute(&entry, gimli::DW_AT_type) else {
+                return false;
+            };
+            unit.entry(inner)
+                .is_ok_and(|entry| entry.tag() == gimli::DW_TAG_subroutine_type)
+        }
         gimli::DW_TAG_typedef | gimli::DW_TAG_array_type => {
             let Some(AttributeValue::UnitRef(inner)) = attribute(&entry, gimli::DW_AT_type) else {
                 return false;

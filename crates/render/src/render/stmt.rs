@@ -206,13 +206,21 @@ pub(super) fn conformed(
                     .strip_prefix("*(uint64_t *)")
                     .or_else(|| printed.text.strip_prefix("*(int64_t *)")) =>
         {
-            format!("*({ty}*){address}")
+            format!("*({}){address}", pointer_to(ty))
         }
         Some(ty) if !printed.is_pointer() && !matches!(value, Expr::Const(0)) => {
             format!("({ty}){}", printed.assigned(64).within(12, false).text)
         }
         None => printed.address_integer().text,
         _ => printed.text,
+    }
+}
+
+/// The type, written as `ty` is, of a pointer to a `ty`.
+fn pointer_to(ty: &str) -> String {
+    match ty.split_once("(*") {
+        Some((ret, declarator)) => format!("{ret}(**{declarator}"),
+        None => format!("{ty}*"),
     }
 }
 
@@ -712,8 +720,14 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::same_pointer_up_to_sign;
+    use super::{pointer_to, same_pointer_up_to_sign};
     use vlk_types::types::CType;
+
+    #[test]
+    fn a_pointer_to_a_function_pointer_doubles_its_star() {
+        assert_eq!(pointer_to("void *"), "void **");
+        assert_eq!(pointer_to("int (*)(int)"), "int (**)(int)");
+    }
 
     #[test]
     fn pointers_differing_only_in_integer_signedness_convert_without_a_cast() {

@@ -40,12 +40,12 @@ int square(int x) {
 == 0x113cc pick_op
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x113cc */
-void *pick_op(int which) {
+int (*pick_op(int which))(int) {
     int32_t result = (uintptr_t)square;
     if (which == 0) {
         result = (uintptr_t)twice;
     }
-    return (void *)result;
+    return (int (*)(int))result;
 }
 
 == 0x113fc apply_table
@@ -62,7 +62,7 @@ int apply_table(unsigned int index, int x) {
 == 0x11448 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x11448 */
-int apply_pointer(void *f, int x) {
+int apply_pointer(int (*f)(int), int x) {
     int32_t v3 = ((uint64_t (*)())f)(x);
     return (uint32_t)v3 + 1;
 }

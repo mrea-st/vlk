@@ -8,7 +8,7 @@
 == 0x201170 via_ptr
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x201170 */
-int via_ptr(void *f, int x) {
+int via_ptr(int (*f)(int), int x) {
     return ((uint64_t (*)())f)((uint32_t)x + 1);
 }
 

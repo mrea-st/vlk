@@ -40,8 +40,8 @@ int square(int x) {
 /* vlk pseudo-C: pick_op @ 0x20160 */
 /* ref: 0x303c8 .got */
 /* ref: 0x303cc .got */
-void *pick_op(int which) {
-    return (void *)*(uint32_t *)((which == 0 ? 0x303cc : 0x303c8));
+int (*pick_op(int which))(int) {
+    return (int (*)(int))*(uint32_t *)((which == 0 ? 0x303cc : 0x303c8));
 }
 -- references
 0x303c8 .got
@@ -66,7 +66,7 @@ int apply_table(unsigned int index, int x) {
 == 0x20210 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x20210 */
-int apply_pointer(void *f, int x) {
+int apply_pointer(int (*f)(int), int x) {
     return (((uint32_t (*)())f)((uint32_t)x)) + 1;
 }
 

@@ -1,9 +1,13 @@
 /// Casts to a scalar, pointer or structure type, such as `(int8_t)` or `(struct s1 *)`.
 /// A type before a brace, as in `(struct s1){ 1, 2 }`, writes a value of
-/// the type and converts nothing.
+/// the type and converts nothing, and one right after a name or a
+/// parenthesis, as in `int (*f)(int)`, lists parameters.
 pub(crate) fn casts(code: &str) -> usize {
     code.match_indices('(')
         .filter_map(|(start, _)| {
+            if parameter_list(&code[..start]) {
+                return None;
+            }
             let rest = &code[start + 1..];
             let Some(end) = rest.find(')') else {
                 return None;
@@ -45,6 +49,31 @@ pub(crate) fn casts(code: &str) -> usize {
                 || (inner == "void" && ty.ends_with('*'))
         })
         .count()
+}
+
+/// Whether a parenthesis after `before` opens a parameter list: one that
+/// follows a name, or a declarator in parentheses that begins with `*`.
+fn parameter_list(before: &str) -> bool {
+    match before.chars().next_back() {
+        Some(')') => {
+            let mut depth = 0;
+            for (index, c) in before.char_indices().rev() {
+                match c {
+                    ')' => depth += 1,
+                    '(' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return before[index + 1..].starts_with('*');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        Some(c) => c.is_ascii_alphanumeric() || c == '_',
+        None => false,
+    }
 }
 
 /// Counts casts using the narrower type recognition used to select memory transfers.
@@ -100,7 +129,12 @@ mod tests {
             ("(struct bad-name)", 0, 0),
             ("(float)", 1, 1),
             ("(uint_t + x)", 0, 0),
-            ("(outer(uint64_t))", 1, 1),
+            ("(outer(uint64_t))", 0, 1),
+            ("int (*f)(int)", 0, 0),
+            ("short (*pick(int))(int)", 0, 0),
+            ("x = (int)y", 1, 0),
+            ("(uint32_t)(int16_t)x", 2, 2),
+            ("(*p)(int)", 0, 0),
             ("(struct item){ 1 }", 0, 1),
             ("(struct item) { 1 }", 1, 1),
             ("(uint64_t", 0, 0),
