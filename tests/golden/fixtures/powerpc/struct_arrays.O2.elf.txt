@@ -12,7 +12,7 @@ struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x10010128 */
 int item_weight(struct item *items, int i) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)items + (uint32_t)i * 12);
+    struct S1 *v1 = (struct S1 *)((uint8_t *)items + (int32_t)((uint32_t)i * 12));
     return v1->f_4 * v1->f_8;
 }
 

@@ -18,7 +18,7 @@ struct item {
     uint8_t gap_0xa[0x2];
 };
 int item_weight(struct item *items, int i) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)items + ((uint64_t)((uint32_t)i * 3) << 2));
+    struct S1 *v1 = (struct S1 *)((uint8_t *)items + (int32_t)((uint32_t)i * 3 << 2));
     return v1->f_4 * v1->f_8;
 }
 
@@ -28,7 +28,7 @@ int item_weight(struct item *items, int i) {
 struct cell { __attribute__((aligned(4))) int x; int y; int z; };
 void cell_set(struct cell *cells, int32_t i, int v) {
     uint32_t v1 = (uint32_t)i * 3;
-    *(uint32_t *)((uintptr_t)((uint8_t *)cells + (v1 << 2)) & 0xffffffff) = v;
+    *(uint32_t *)((uintptr_t)((uint8_t *)cells + (int32_t)(v1 << 2)) & 0xffffffff) = v;
     *(uint32_t *)((uintptr_t)((uint8_t *)cells + ((uint64_t)v1 << 2) + 0x8) & 0xffffffff) = (uint32_t)v + 1;
 }
 

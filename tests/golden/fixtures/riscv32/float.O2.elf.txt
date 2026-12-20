@@ -27,7 +27,7 @@ double average(double *values, int n) {
         return 0.0;
     }
     double v1 = 0.0;
-    double *v2 = (double *)((((uint64_t)n << 3) & 0xffffffff) + (uint8_t *)values);
+    double *v2 = (double *)((int32_t)((uint64_t)n << 3) + (uint8_t *)values);
     do {
         double v3 = *values;
         v1 = v1 + v3;

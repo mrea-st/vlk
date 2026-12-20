@@ -863,6 +863,13 @@ fn arithmetic(
             printed.address_integer()
         } else if pointer && matches!(expr, Expr::Const(_)) {
             print_in(expr, ctx, bits, ConstantUse::Hex)
+        } else if pointer
+            && vlk_arch::arch::pointer_bytes(ctx.isa) == 4
+            && printed.unsigned_bits() >= 32
+        {
+            // A 32-bit target's addresses wrap at 32 bits, so an offset moves a
+            // pointer by its low 32 bits with their sign.
+            print_in(expr, ctx, 32, usage).cast(32, true, 32)
         } else {
             printed
         }

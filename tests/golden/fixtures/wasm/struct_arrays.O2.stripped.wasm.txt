@@ -20,7 +20,7 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x1000001ac */
 int32_t item_weight(uint32_t *a0, uint32_t a1) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)a0 + a1 * 12);
+    struct S1 *v1 = (struct S1 *)((uint8_t *)a0 + (int32_t)(a1 * 12));
     return v1->f_4 * v1->f_8;
 }
 
@@ -28,7 +28,7 @@ int32_t item_weight(uint32_t *a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x1000001c2 */
 void cell_set(uint32_t *a0, uint32_t a1, int32_t a2) {
-    struct S2 *v2 = (struct S2 *)((uint8_t *)a0 + a1 * 12);
+    struct S2 *v2 = (struct S2 *)((uint8_t *)a0 + (int32_t)(a1 * 12));
     v2->f_8 = (uint32_t)a2 + 1;
     v2->f_0 = a2;
 }

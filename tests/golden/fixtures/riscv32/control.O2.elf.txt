@@ -110,7 +110,7 @@ int skip_negatives(int *p, int n) {
     if (0 >= n) {
         return 0;
     }
-    int *v3 = (int *)((((uint64_t)n << 2) & 0xffffffff) + (uint8_t *)p);
+    int *v3 = (int *)((int32_t)((uint64_t)n << 2) + (uint8_t *)p);
     do {
         int32_t v4 = *p;
         ++p;

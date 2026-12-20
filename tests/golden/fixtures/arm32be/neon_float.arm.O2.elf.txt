@@ -607,7 +607,7 @@ void scalar_halves(__fp16 *out, float *a, float *back, int n) {
             }
         }
         v17 = (uintptr_t)(a + v1);
-        v18 = (uintptr_t)((uint8_t *)out + (v1 << 1));
+        v18 = (uintptr_t)((uint8_t *)out + (int32_t)(v1 << 1));
         v19 = (uintptr_t)(back + v1);
         uint32_t v20 = n - v1;
         while (true) {
