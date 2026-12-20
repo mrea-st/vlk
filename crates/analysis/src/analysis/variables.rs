@@ -643,12 +643,12 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
 }
 
 /// Gives a variable whose every value is the whole value of one pointer field of a
-/// shared structure that field's type, unless `types` already gives it a more specific
-/// pointer type; whether any variable took one. A register reused for unrelated values
-/// is one variable for each web of them only once they are split, so this types the
-/// variables of split code.
+/// shared structure, directly or through copies, or null, that field's type, unless
+/// `types` already gives it a more specific pointer type; whether any variable took one. A register reused for
+/// unrelated values is one variable for each web of them only once they are split, so
+/// this types the variables of split code.
 pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> bool {
-    let held_values: Vec<(u16, CType)> = loaded_fields(ir, &field_of(ir, types))
+    let held_values: Vec<(u16, CType)> = held_fields(ir, &field_of(ir, types))
         .into_iter()
         .filter_map(|(index, key)| {
             let (name, offset) = key?;
@@ -838,6 +838,76 @@ fn loaded_fields(
         }
     }
     loaded
+}
+
+/// The field each register holds the whole value of, through copies, where every
+/// value it holds is that field's or null and at least one is the field's.
+fn held_fields(
+    ir: &FunctionIr,
+    field: &impl Fn(&Expr) -> Option<(String, u64)>,
+) -> FxHashMap<u16, Option<(String, u64)>> {
+    enum Value {
+        Field((String, u64)),
+        Copy(u16),
+        Null,
+        Other,
+    }
+    // A parameter holds its entry value too.
+    let mut values: FxHashMap<u16, Vec<Value>> = ir
+        .params
+        .iter()
+        .map(|param| (param.index, vec![Value::Other]))
+        .collect();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            let value = match stmt {
+                Stmt::Assign { dest, value, .. } if dest.index == register && dest.width == 64 => {
+                    match value {
+                        Expr::Load { addr, width: 8, .. } => {
+                            field(addr).map_or(Value::Other, Value::Field)
+                        }
+                        Expr::Reg { index, width: 64 } => Value::Copy(*index),
+                        Expr::Const(0) => Value::Null,
+                        _ => Value::Other,
+                    }
+                }
+                _ => Value::Other,
+            };
+            values.entry(register).or_default().push(value);
+        }
+    }
+    // None while only nulls are known to reach a register, then the one field, then
+    // Some(None) once two fields or anything else do.
+    let mut held: FxHashMap<u16, Option<Option<(String, u64)>>> =
+        values.keys().map(|register| (*register, None)).collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (register, sources) in &values {
+            let mut found = held[register].clone();
+            for source in sources {
+                let key = match source {
+                    Value::Field(key) => Some(Some(key.clone())),
+                    Value::Copy(from) => held.get(from).cloned().unwrap_or(Some(None)),
+                    Value::Null => None,
+                    Value::Other => Some(None),
+                };
+                found = match (found, key) {
+                    (found, None) => found,
+                    (None, key) => key,
+                    (Some(Some(seen)), Some(Some(key))) if seen == key => Some(Some(seen)),
+                    _ => Some(None),
+                };
+            }
+            if held[register] != found {
+                held.insert(*register, found);
+                changed = true;
+            }
+        }
+    }
+    held.into_iter()
+        .filter_map(|(register, key)| Some((register, key?)))
+        .collect()
 }
 
 /// Gives each 8-byte field of `structure` outside a union the pointer type of what
@@ -1479,5 +1549,48 @@ mod tests {
         assert_eq!(ir.value_types.get(&variable), Some(&pointer));
         assert_eq!(ir.value_types.get(&0), None);
         assert!(!field_value_types(&mut ir, &BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_web_holding_a_pointer_field_null_and_its_copies_takes_the_field_type() {
+        let assign = |index, value| Stmt::Assign {
+            dest: vlk_ir::ir::RegRef { index, width: 64 },
+            value,
+            at: None,
+        };
+        let field = Expr::Load {
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8))),
+            width: 8,
+            signed: false,
+        };
+        let (first, second, other) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![
+                assign(first, field),
+                assign(second, Expr::reg(first, 64)),
+                assign(first, Expr::Const(0)),
+                assign(first, Expr::reg(second, 64)),
+                assign(other, Expr::reg(first, 64)),
+                assign(other, Expr::Const(1)),
+            ],
+        );
+        ir.params.push(vlk_types::types::Param {
+            index: 7,
+            name: "a0".into(),
+            ty: CType::pointer_to(CType::Named("struct S".into())),
+        });
+        let pointer = CType::pointer_to(CType::U32);
+        ir.structures.push(vlk_types::types::Structure {
+            name: "S".into(),
+            fields: vec![(8, pointer.clone())],
+            size: None,
+            elements: Vec::new(),
+        });
+        ir.shared_structures.insert("S".into());
+        assert!(field_value_types(&mut ir, &BTreeMap::new()));
+        assert_eq!(ir.value_types.get(&first), Some(&pointer));
+        assert_eq!(ir.value_types.get(&second), Some(&pointer));
+        assert_eq!(ir.value_types.get(&other), None);
     }
 }

@@ -326,8 +326,8 @@ compilers/memory.gcc16.elf: 46 lines, 7 prelude lines, 2 variables, 6 casts, 0 r
 compilers/rust_probe.rust1.100: 49617 lines, 2841 prelude lines, 9260 variables, 9444 casts, 4 registers, 0 unsigned, 11 traps, 1218 gotos, 126 indirect calls, 25 unknowns, 1470 nesting
 compilers/rust_probe.rust1.66: 44445 lines, 2225 prelude lines, 7661 variables, 7045 casts, 24 registers, 0 unsigned, 3 traps, 955 gotos, 140 indirect calls, 22 unknowns, 1184 nesting
 compilers/rust_probe.rust1.75: 51088 lines, 2778 prelude lines, 8355 variables, 8079 casts, 14 registers, 0 unsigned, 6 traps, 1232 gotos, 108 indirect calls, 44 unknowns, 1372 nesting
-compilers/rust_probe.rust1.83: 51905 lines, 2959 prelude lines, 9397 variables, 9612 casts, 5 registers, 0 unsigned, 27 traps, 1270 gotos, 131 indirect calls, 28 unknowns, 1447 nesting
-compilers/rust_probe.rust1.92: 52813 lines, 2888 prelude lines, 9945 variables, 10383 casts, 17 registers, 0 unsigned, 21 traps, 1279 gotos, 137 indirect calls, 14 unknowns, 1543 nesting
+compilers/rust_probe.rust1.83: 51905 lines, 2959 prelude lines, 9397 variables, 9604 casts, 5 registers, 0 unsigned, 27 traps, 1270 gotos, 131 indirect calls, 28 unknowns, 1447 nesting
+compilers/rust_probe.rust1.92: 52813 lines, 2888 prelude lines, 9945 variables, 10381 casts, 17 registers, 0 unsigned, 21 traps, 1279 gotos, 137 indirect calls, 14 unknowns, 1543 nesting
 compilers/structs.clang15.elf: 94 lines, 3 prelude lines, 15 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/structs.clang16.elf: 94 lines, 3 prelude lines, 15 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 compilers/structs.clang17.elf: 94 lines, 3 prelude lines, 15 variables, 28 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
@@ -1731,12 +1731,12 @@ riscv64/tail_calls.O2.nodebug.elf: 12 lines, 5 prelude lines, 0 variables, 2 cas
 riscv64/tail_indirect.O0.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv64/tail_indirect.O2.nodebug.elf: 8 lines, 3 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 0 unknowns, 0 nesting
-rust_demo: 51771 lines, 2956 prelude lines, 9937 variables, 10171 casts, 11 registers, 0 unsigned, 21 traps, 1232 gotos, 124 indirect calls, 17 unknowns, 1532 nesting
+rust_demo: 51771 lines, 2956 prelude lines, 9937 variables, 10169 casts, 11 registers, 0 unsigned, 21 traps, 1232 gotos, 124 indirect calls, 17 unknowns, 1532 nesting
 rust_demo_arm64: 48638 lines, 3240 prelude lines, 10075 variables, 7814 casts, 24 registers, 0 unsigned, 20 traps, 1186 gotos, 154 indirect calls, 31 unknowns, 1510 nesting
-rust_probe: 51771 lines, 2956 prelude lines, 9937 variables, 10171 casts, 11 registers, 0 unsigned, 21 traps, 1232 gotos, 124 indirect calls, 17 unknowns, 1532 nesting
+rust_probe: 51771 lines, 2956 prelude lines, 9937 variables, 10169 casts, 11 registers, 0 unsigned, 21 traps, 1232 gotos, 124 indirect calls, 17 unknowns, 1532 nesting
 rust_probe_arm64: 48638 lines, 3240 prelude lines, 10075 variables, 7814 casts, 24 registers, 0 unsigned, 20 traps, 1186 gotos, 154 indirect calls, 31 unknowns, 1510 nesting
 rust_probe_arm64_stripped: 49185 lines, 3191 prelude lines, 10392 variables, 7765 casts, 24 registers, 0 unsigned, 20 traps, 1225 gotos, 154 indirect calls, 83 unknowns, 1513 nesting
-rust_probe_stripped: 51830 lines, 2894 prelude lines, 9986 variables, 10050 casts, 11 registers, 0 unsigned, 21 traps, 1232 gotos, 124 indirect calls, 43 unknowns, 1532 nesting
+rust_probe_stripped: 51830 lines, 2894 prelude lines, 9986 variables, 10048 casts, 11 registers, 0 unsigned, 21 traps, 1232 gotos, 124 indirect calls, 43 unknowns, 1532 nesting
 seh.O0.dll: 98 lines, 8 prelude lines, 16 variables, 8 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh.O2.dll: 69 lines, 8 prelude lines, 3 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 seh_cpp.O0.dll: 27 lines, 5 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
