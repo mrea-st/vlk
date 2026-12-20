@@ -116,6 +116,38 @@ fn each_rule_keeps_the_low_bits_at_every_width() {
             );
         }
     }
+    // The rules on low bits, in bytes: `k` of 8 bits stand for `k` of 64.
+    let declarations = "(declare-const a (_ BitVec 8))\n(declare-const b (_ BitVec 8))\n\
+                        (declare-const x (_ BitVec 8))\n";
+    let byte_low = |term: &str, k: u32| {
+        format!(
+            "((_ zero_extend {}) ((_ extract {} 0) {term}))",
+            8 - k,
+            k - 1
+        )
+    };
+    let zero = "(= b #x00)";
+    for k in 1..8 {
+        let mut equal = |a: String, b: String| {
+            queries.push(format!("{declarations}(assert (not (= {a} {b})))\n"));
+        };
+        let mask = format!("(_ bv{} 8)", (1u32 << k) - 1);
+        equal(format!("(bvand x {mask})"), byte_low("x", k));
+        equal(
+            format!("(bvmul {} b)", byte_low(&format!("(ite {zero} x a)"), k)),
+            format!("(bvmul {} b)", byte_low("a", k)),
+        );
+        for j in 1..=k {
+            let dividend = byte_low("a", j);
+            equal(
+                format!(
+                    "(bvsub {dividend} (bvmul {} b))",
+                    byte_low(&format!("(bvudiv {dividend} b)"), k)
+                ),
+                format!("(bvurem {dividend} b)"),
+            );
+        }
+    }
     for (answer, query) in answers(&queries).iter().zip(&queries) {
         assert_eq!(answer, "unsat", "{query}");
     }

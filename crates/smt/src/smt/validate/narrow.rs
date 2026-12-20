@@ -9,8 +9,9 @@
 //! solver one term rather than two it must show equal. A product of two variables keeps
 //! its operands, which the word-level strategy reads it as a function of.
 //!
-//! A remainder computed from its quotient, and one guarded against a divisor of zero, are
-//! written as the remainder, by its definition for every divisor.
+//! A mask of the low `k` bits is written as `low(.., k)`. A remainder computed from its
+//! quotient, and one guarded against a divisor of zero, are written as the remainder, by
+//! its definition for every divisor.
 
 use super::{BITS, Script};
 use crate::smt::Value;
@@ -117,6 +118,48 @@ fn low(term: &Term) -> Option<(u32, &Term)> {
     (extension + high + 1 == 64).then_some((high + 1, operand))
 }
 
+/// `(bvand x 2^k-1)` as `low(x, k)`, the one form of the low bits.
+fn masked(term: &Term) -> Option<Term> {
+    let Term::List(items) = term else {
+        return None;
+    };
+    let [op, first, second] = items.as_slice() else {
+        return None;
+    };
+    if atom(op)? != "bvand" {
+        return None;
+    }
+    let (mask, operand) = match constant(second) {
+        Some(mask) => (mask, first),
+        None => (constant(first)?, second),
+    };
+    let bits = mask.trailing_ones();
+    (mask != u64::MAX && mask >> bits == 0).then(|| low_term(operand.clone(), bits))
+}
+
+fn low_term(operand: Term, bits: u32) -> Term {
+    if bits == 0 {
+        return constant_term(0);
+    }
+    let a = |text: &str| Term::Atom(text.to_owned());
+    Term::List(vec![
+        Term::List(vec![a("_"), a("zero_extend"), a(&(64 - bits).to_string())]),
+        Term::List(vec![
+            Term::List(vec![
+                a("_"),
+                a("extract"),
+                a(&(bits - 1).to_string()),
+                a("0"),
+            ]),
+            operand,
+        ]),
+    ])
+}
+
+fn constant_term(value: u64) -> Term {
+    parse(&crate::smt::constant(value))
+}
+
 /// The value of the 64-bit constant `(_ bvN 64)`.
 fn constant(term: &Term) -> Option<u64> {
     let Term::List(items) = term else {
@@ -142,7 +185,10 @@ impl Script {
 
     /// `body` with each operand of a `low(.., k)` in it written by its low `k` bits alone.
     pub(super) fn normalized(&mut self, body: String) -> String {
-        if !body.contains("zero_extend") && !body.contains("bvmul") && !body.contains("rem ") {
+        if !["zero_extend", "bvmul", "bvand", "rem "]
+            .iter()
+            .any(|op| body.contains(op))
+        {
             return body;
         }
         let term = parse(&body);
@@ -155,7 +201,13 @@ impl Script {
             return term.clone();
         };
         let mut term = Term::List(items.iter().map(|item| self.normal(item)).collect());
+        if let Some(low) = masked(&term) {
+            term = low;
+        }
         if let Some((bits, operand)) = low(&term) {
+            if let Some(value) = constant(operand) {
+                return constant_term(value & ((1 << bits) - 1));
+            }
             let narrowed = self.narrow(operand, bits);
             if let Term::List(outer) = &mut term
                 && let Term::List(inner) = &mut outer[1]
@@ -240,7 +292,13 @@ impl Script {
         match atom(op)? {
             "bvmul" => {
                 for (conditional, factor) in [(first, second), (second, first)] {
-                    let Term::List(ite) = self.expanded(conditional) else {
+                    // Also under the low bits of the conditional, which are zero for zero.
+                    let expanded = self.expanded(conditional);
+                    let (bits, chosen) = match low(&expanded) {
+                        Some((bits, operand)) => (Some(bits), self.expanded(operand)),
+                        None => (None, expanded),
+                    };
+                    let Term::List(ite) = chosen else {
                         continue;
                     };
                     if let [name, test, _, value] = ite.as_slice()
@@ -249,10 +307,14 @@ impl Script {
                             .zero_test(test)
                             .is_some_and(|tested| self.same(&tested, factor))
                     {
+                        let value = match bits {
+                            Some(bits) => low_term(value.clone(), bits),
+                            None => value.clone(),
+                        };
                         return Some(if conditional == first {
-                            list("bvmul", value, factor)
+                            list("bvmul", &value, factor)
                         } else {
-                            list("bvmul", factor, value)
+                            list("bvmul", factor, &value)
                         });
                     }
                 }
@@ -266,7 +328,7 @@ impl Script {
                 [(x.clone(), y.clone()), (y, x)]
                     .into_iter()
                     .find_map(|(quotient, divisor)| {
-                        let (division, dividend, by) = self.binary(&quotient)?;
+                        let (division, dividend, by) = self.quotient(&quotient)?;
                         let remainder = match division.as_str() {
                             "bvudiv" => "bvurem",
                             "bvsdiv" => "bvsrem",
@@ -278,6 +340,19 @@ impl Script {
             }
             _ => None,
         }
+    }
+
+    /// The division and operands of `term`, a quotient, or the low bits of an unsigned
+    /// quotient whose dividend has no more bits, which are all of the quotient but for a
+    /// divisor of zero, where the product by the divisor this is taken for is zero alike.
+    fn quotient(&self, term: &Term) -> Option<(String, Term, Term)> {
+        let expanded = self.expanded(term);
+        if let Some((bits, operand)) = low(&expanded) {
+            let (division, dividend, divisor) = self.binary(operand)?;
+            let narrow = low(&self.expanded(&dividend)).is_some_and(|(width, _)| width <= bits);
+            return (division == "bvudiv" && narrow).then_some((division, dividend, divisor));
+        }
+        self.binary(term)
     }
 
     /// `(ite (= b 0) a (rem a b))` as the remainder it is.

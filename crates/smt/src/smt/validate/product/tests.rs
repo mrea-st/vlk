@@ -7186,3 +7186,40 @@ fn a_load_of_the_bytes_of_one_store_is_the_stored_value() {
     // Bytes from the middle of the stored value are not its low bits.
     assert!(load(12, 4).contains("bvshl"));
 }
+
+#[test]
+fn a_masked_remainder_and_the_subtraction_that_computes_it_are_one_value() {
+    if !crate::smt::z3_available("remainders") {
+        return;
+    }
+    // The same in 32 bits, each value masked to them.
+    let mask = |value| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let (dividend, divisor) = (mask(r(0)), mask(r(1)));
+    let zero =
+        |then, otherwise| select(Cond::Eq, Expr::reg(1, 32), Expr::Const(0), then, otherwise);
+    let quotient = zero(
+        Expr::Const(0),
+        raw_bin(BinOp::DivU, dividend.clone(), divisor.clone()),
+    );
+    let application = application(
+        vec![block(
+            0,
+            vec![ret(mask(raw_bin(
+                BinOp::Sub,
+                dividend.clone(),
+                raw_bin(BinOp::Mul, mask(quotient), divisor.clone()),
+            )))],
+        )],
+        vec![block(
+            0,
+            vec![ret(mask(zero(
+                dividend.clone(),
+                raw_bin(BinOp::ModU, dividend, divisor),
+            )))],
+        )],
+    );
+    assert_eq!(
+        check(&application, 50_000_000, 1_000_000_000),
+        Verdict::Proved
+    );
+}
