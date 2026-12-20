@@ -72,9 +72,8 @@ pub(super) struct Lifter<'a> {
     /// The low two bits a register is known to hold where its whole value
     /// is not, as after `ori` with 3.
     ends: [Option<u8>; 32],
-    /// On MIPS64, the registers this block set to the stack or frame
-    /// pointer plus an offset, so that a sum taken from one is that
-    /// pointer's too.
+    /// The registers this block set to the stack or frame pointer plus an
+    /// offset, so that a sum taken from one is that pointer's too.
     frame: [Option<(u8, i64)>; 32],
 }
 
@@ -215,6 +214,13 @@ impl<'a> Lifter<'a> {
     }
 
     fn write(&mut self, register: u8, value: Expr) {
+        self.write_value(register, value, false);
+    }
+
+    /// Writes `value` to `register`; on MIPS32 the register keeps its low
+    /// 32 bits unless it is a frame address: one the stack or frame pointer
+    /// gives itself or the other, or `frame` says.
+    fn write_value(&mut self, register: u8, value: Expr, frame: bool) {
         self.ends[usize::from(register & 31)] = None;
         self.frame[usize::from(register & 31)] = None;
         if matches!(slot(register), Some(SP | FP)) {
@@ -239,11 +245,12 @@ impl<'a> Lifter<'a> {
             },
             _ => None,
         };
-        let frame = match index {
-            SP => matches!(base, Some(SP | FP)),
-            FP => base == Some(SP),
-            _ => false,
-        };
+        let frame = frame
+            || match index {
+                SP => matches!(base, Some(SP | FP)),
+                FP => base == Some(SP),
+                _ => false,
+            };
         let value = if frame { value } else { low(value) };
         self.assign_slot(index, value);
     }
@@ -251,6 +258,12 @@ impl<'a> Lifter<'a> {
     fn address(&self, base: u8, offset: i64) -> Expr {
         match slot(base) {
             Some(SP | FP) => Expr::bin(BinOp::Add, self.read(base), Expr::constant(offset as u64)),
+            // The whole of a stack address a register holds.
+            Some(index) if !self.wide && self.frame_offset(base).is_some() => Expr::bin(
+                BinOp::Add,
+                Expr::reg(index, 64),
+                Expr::constant(offset as u64),
+            ),
             _ if self.wide => offset_by(self.read(base), offset),
             _ if offset < 0 => low(Expr::bin(
                 BinOp::Sub,
@@ -295,11 +308,24 @@ impl<'a> Lifter<'a> {
         }
     }
 
+    /// On MIPS32, the stack pointer plus an offset that `source` holds,
+    /// where `register`, written from it, is neither the stack nor the frame
+    /// pointer, whose writes keep their own rule. The frame pointer may hold
+    /// any value once a function does not use it for the frame, so only the
+    /// stack pointer's sums are addresses that do not wrap.
+    fn stack_address(&self, register: u8, source: u8) -> Option<(u8, i64)> {
+        if matches!(slot(register), Some(SP | FP) | None) {
+            return None;
+        }
+        self.frame_offset(source)
+            .filter(|(base, _)| slot(*base) == Some(SP))
+    }
+
     /// Writes `base + offset` to `register` where `base` is the stack or
     /// frame pointer.
     fn write_frame(&mut self, register: u8, (base, offset): (u8, i64)) {
         let value = Expr::bin(BinOp::Add, self.read(base), Expr::constant(offset as u64));
-        self.write(register, value);
+        self.write_value(register, value, true);
         if !matches!(slot(register), Some(SP | FP) | None) {
             self.frame[usize::from(register & 31)] = Some((base, offset));
         }
@@ -498,6 +524,14 @@ impl<'a> Lifter<'a> {
                     self.write_frame(rd, frame);
                 }
             }
+            // A copy of a stack address, as `move` makes one.
+            Op::Register(Alu::Add | Alu::Or)
+                if !self.wide && rt == 0 && self.stack_address(rd, rs).is_some() =>
+            {
+                if let Some(frame) = self.stack_address(rd, rs) {
+                    self.write_frame(rd, frame);
+                }
+            }
             Op::Register(alu) => {
                 let shift = matches!(
                     alu,
@@ -529,6 +563,14 @@ impl<'a> Lifter<'a> {
                     _ => None,
                 }
                 .filter(|_| rt != 0);
+                if !self.wide
+                    && alu == Alu::Add
+                    && let Some((base, offset)) = self.stack_address(rt, rs)
+                {
+                    self.write_frame(rt, (base, offset.wrapping_add(imm)));
+                    self.ends[usize::from(rt)] = ends;
+                    return;
+                }
                 let value = if self.wide {
                     match alu {
                         Alu::Add if rs == 0 => Expr::constant(imm as u64),

@@ -68,3 +68,16 @@ fn filled(bytes: i64) -> super::Layout {
     };
     layout(&ir, vec![Some(0)], &[], &named)
 }
+
+#[test]
+fn a_pointer_takes_the_bytes_of_the_targets_addresses() {
+    use vlk_types::types::CType;
+    let pointer = CType::pointer_to(CType::Named("const char".into()));
+    for (isa, bytes) in [(Isa::X86_64, 8), (Isa::Mips32, 4), (Isa::I386, 4)] {
+        assert_eq!(super::scalar_storage_size(&pointer, isa), Some(bytes));
+    }
+    assert_eq!(
+        super::scalar_storage_size(&CType::Named("double".into()), Isa::Mips32),
+        Some(8)
+    );
+}

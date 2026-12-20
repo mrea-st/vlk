@@ -27,7 +27,7 @@ int32_t frame_bounds(uint32_t a0, uint32_t a1) {
     i = (uintptr_t)(local_0);
     do {
         result = *(uint32_t *)((uint32_t)i) ^ result;
-        i = (uint64_t)(uint32_t)i + 8;
+        i = (i + 8) & 0xffffffff;
     } while ((uint32_t)i != (uint32_t)v2);
     return result;
 }

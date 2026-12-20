@@ -49,7 +49,7 @@ pub(super) fn apply(
             continue;
         }
         // Do not turn a byte buffer or a differently typed value into a scalar.
-        if aggregate && scalar_storage_size(&var.ty).is_some() {
+        if aggregate && scalar_storage_size(&var.ty, ir.isa).is_some() {
             continue;
         }
         if !aggregate
@@ -90,7 +90,7 @@ pub(super) fn apply(
             let mut fields = Vec::new();
             match &var.ty {
                 CType::Array(element) => {
-                    if let Some(size) = scalar_storage_size(element) {
+                    if let Some(size) = scalar_storage_size(element, ir.isa) {
                         let mut offsets: Vec<_> = accesses
                             .iter()
                             .filter_map(|(slot, _, width, _)| {
@@ -125,7 +125,7 @@ pub(super) fn apply(
                                 .or_else(|| name.strip_prefix("union "))
                                 == Some(member.structure.as_str())
                     }) {
-                        if let Some(size) = scalar_storage_size(&member.ty)
+                        if let Some(size) = scalar_storage_size(&member.ty, ir.isa)
                             && u64::from(size) == member.width
                         {
                             fields.push((

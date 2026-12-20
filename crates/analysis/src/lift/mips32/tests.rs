@@ -1346,3 +1346,58 @@ fn the_frame_pointer_written_from_itself_wraps_at_32_bits() {
         ir.render()
     );
 }
+
+/// The stores a function makes through a copy of the stack pointer, as
+/// `move` and `addiu` make one, are at the stack addresses themselves.
+#[test]
+fn a_copy_of_the_stack_pointer_addresses_the_stack_as_it_does() {
+    // move $v0, $sp; sw $a0, 16($v0); addiu $v1, $sp, 8; sw $a1, 4($v1);
+    // addu $a2, $v1, $zero; sw $a2, 0($a2); jr $ra; nop
+    let ir = lifted(code(&[
+        0x03a0_1025,
+        0xac44_0010,
+        0x27a3_0008,
+        0xac65_0004,
+        0x0060_3021,
+        0xacc6_0000,
+        RETURN,
+        NOP,
+    ]));
+    let addresses: Vec<&Expr> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            Stmt::Store { addr, .. } => Some(addr),
+            _ => None,
+        })
+        .collect();
+    let at = |register: u16, offset: u64| {
+        Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(offset))
+    };
+    // The IR numbers the registers from $v0.
+    let (v0, v1, a2) = (0, 1, 4);
+    assert_eq!(
+        addresses,
+        [&at(v0, 16), &at(v1, 4), &at(a2, 0)],
+        "{}",
+        ir.render()
+    );
+}
+
+/// A copy of the frame pointer stays a 32-bit value: the frame pointer may
+/// hold any value once a function uses it as an ordinary register.
+#[test]
+fn a_copy_of_the_frame_pointer_wraps_at_32_bits() {
+    // move $v0, $fp; addiu $v0, $v0, 1; jr $ra; nop
+    let ir = lifted(code(&[0x03c0_1025, 0x2442_0001, RETURN, NOP]));
+    let registers = [(FP, 0xffff_ffff)];
+    assert!(
+        matches!(
+            eval::run(&ir, &setup(&registers)),
+            eval::Outcome::Return { value: 0, .. }
+        ),
+        "{}",
+        ir.render()
+    );
+}

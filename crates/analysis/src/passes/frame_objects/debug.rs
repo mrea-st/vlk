@@ -6,7 +6,7 @@ use super::{Object, scalar_storage_size};
 
 fn supported(ir: &FunctionIr, var: &DebugLocal) -> bool {
     match &var.ty {
-        CType::Array(element) => scalar_storage_size(element).is_some_and(|size| {
+        CType::Array(element) => scalar_storage_size(element, ir.isa).is_some_and(|size| {
             var.size.is_multiple_of(u64::from(size)) && !matches!(element.as_ref(), CType::Array(_))
         }),
         CType::Named(name) if name.starts_with("struct ") || name.starts_with("union ") => {
@@ -30,7 +30,7 @@ fn supported(ir: &FunctionIr, var: &DebugLocal) -> bool {
             })
         }
         ty => {
-            scalar_storage_size(ty).is_some_and(|size| u64::from(size) == var.size)
+            scalar_storage_size(ty, ir.isa).is_some_and(|size| u64::from(size) == var.size)
                 && !matches!(ty, CType::Named(name) if matches!(name.as_str(), "bool" | "_Bool" | "char"))
         }
     }

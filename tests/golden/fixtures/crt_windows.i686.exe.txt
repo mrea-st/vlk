@@ -195,7 +195,7 @@ int32_t crt_ctype(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: crt_format @ 0x401154 */
 /* ref: 0x402000 "%d\n" */
-int32_t crt_format(uint32_t a0) {
+int32_t crt_format(int a0) {
     return printf_plt("%d\n", a0);
 }
 -- references

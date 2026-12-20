@@ -1511,15 +1511,16 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         },
         _ => None,
     };
-    let offer = |types: &mut std::collections::BTreeMap<u16, CType>, index: u16, ty: &CType| {
-        let ty = match types.remove(&index) {
+    fn offer<K: Ord + Copy>(types: &mut std::collections::BTreeMap<K, CType>, key: K, ty: &CType) {
+        let ty = match types.remove(&key) {
             Some(first) => preferred(first, ty),
             None => ty.clone(),
         };
-        types.insert(index, ty);
-    };
+        types.insert(key, ty);
+    }
     let mut values = std::collections::BTreeMap::new();
     let mut variadic = std::collections::BTreeMap::new();
+    let mut variadic_stack = std::collections::BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt::Call {
             args: Some(args),
@@ -1547,13 +1548,21 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         }
         let typed_arguments = args.iter().zip(&types).enumerate();
         for (position, (arg, ty)) in typed_arguments {
+            if position >= fixed
+                && let Some(slot) = stack_parameter(ir, arg)
+            {
+                offer(&mut variadic_stack, slot, ty);
+                continue;
+            }
             let Some(index) = held(arg) else {
                 continue;
             };
-            if (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index) {
-                offer(&mut values, index, ty);
-            } else if position >= fixed && ir.params.iter().any(|param| param.index == index) {
+            // A 32-bit target's register pair parameter is numbered among
+            // the temporaries, but it is the parameter.
+            if position >= fixed && ir.params.iter().any(|param| param.index == index) {
                 offer(&mut variadic, index, ty);
+            } else if (vlk_ir::ir::TEMP_BASE..vlk_ir::ir::VALUE_BASE).contains(&index) {
+                offer(&mut values, index, ty);
             }
         }
         if let Some(output) = vlk_prototypes::prototypes::scalar_call_output(stmt, &prototype.ret) {
@@ -1561,23 +1570,37 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         }
     }
     let mut written_through = rustc_hash::FxHashSet::default();
+    let mut store_addresses = Vec::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let Stmt::Store { addr, .. } = stmt {
             vlk_ir::ir::visit::collect_reads(addr, &mut written_through);
+            store_addresses.push(addr.clone());
         }
     }
+    // A pointer the body writes through points to what it may change.
+    let mutable = |ty: &CType, written: bool| {
+        let mut ty = ty.clone();
+        if written
+            && let CType::Pointer(target) = &mut ty
+            && let CType::Named(name) = target.as_mut()
+            && let Some(mutable) = name.strip_prefix("const ")
+        {
+            *name = mutable.to_owned();
+        }
+        ty
+    };
     for param in &mut ir.params {
         if let Some(ty) = variadic.get(&param.index) {
-            let mut ty = ty.clone();
-            if written_through.contains(&param.index)
-                && let CType::Pointer(target) = &mut ty
-                && let CType::Named(name) = target.as_mut()
-                && let Some(mutable) = name.strip_prefix("const ")
-            {
-                *name = mutable.to_owned();
-            }
-            settle_param(param, &ty);
+            settle_param(param, &mutable(ty, written_through.contains(&param.index)));
         }
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    for (slot, ty) in variadic_stack {
+        let param = &mut ir.stack_params[slot];
+        let written = store_addresses
+            .iter()
+            .any(|addr| loads_stack_slot(addr, sp, param.offset));
+        settle_type(&mut param.ty, &mutable(&ty, written));
     }
     // A structure the body's accesses gave a variable says more than a
     // prototype's pointer.
@@ -1586,15 +1609,63 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     }
 }
 
+/// The stack parameter `arg` reads whole, where the body never writes its
+/// slot, so that the value is the one the caller passed.
+fn stack_parameter(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<usize> {
+    use vlk_ir::ir::{Expr, Stmt};
+    let Expr::Load { addr, width, .. } = arg else {
+        return None;
+    };
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let offset = vlk_ir::ir::memory::sp_offset(addr, sp)?;
+    let slot = ir
+        .stack_params
+        .iter()
+        .position(|param| param.offset == offset && param.size == u64::from(*width))?;
+    if vlk_ir::ir::memory::frame_addresses_escape(&ir.blocks, sp) {
+        return None;
+    }
+    let end = offset.saturating_add(i64::from(*width));
+    let written = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| match stmt {
+            Stmt::Store {
+                addr, width: bytes, ..
+            } => vlk_ir::ir::memory::sp_offset(addr, sp).is_some_and(|start| {
+                start < end && offset < start.saturating_add(i64::from(*bytes))
+            }),
+            _ => false,
+        });
+    (!written).then_some(slot)
+}
+
+/// Whether `expr` reads the stack slot at `offset` from the stack pointer.
+fn loads_stack_slot(expr: &vlk_ir::ir::Expr, sp: u16, offset: i64) -> bool {
+    if let vlk_ir::ir::Expr::Load { addr, .. } = expr
+        && vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset)
+    {
+        return true;
+    }
+    vlk_ir::ir::visit::children(expr)
+        .into_iter()
+        .any(|child| loads_stack_slot(child, sp, offset))
+}
+
 /// Gives a parameter the type a prototype gives it, unless what the body
 /// does with it says more: the elements a pointer's accesses read, rather
 /// than `void *`, or that it is a pointer at all.
 pub(crate) fn settle_param(param: &mut Param, ty: &CType) {
-    let keep = param.ty.is_sse_float()
-        || (param.ty.is_pointer()
+    settle_type(&mut param.ty, ty);
+}
+
+fn settle_type(current: &mut CType, ty: &CType) {
+    let keep = current.is_sse_float()
+        || (current.is_pointer()
             && (vlk_prototypes::prototypes::void_pointer(ty) || !ty.is_pointer()));
     if !keep {
-        param.ty = ty.clone();
+        *current = ty.clone();
     }
 }
 

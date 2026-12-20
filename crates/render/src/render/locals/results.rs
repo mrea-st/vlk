@@ -58,7 +58,7 @@ pub(super) fn apply(
         let Some(local) = slots.get_mut(&slot) else {
             continue;
         };
-        let size = structure_size(structure);
+        let size = structure_size(structure, ir.isa);
         let Some(end) = local.slot.checked_add(local.size) else {
             continue;
         };
@@ -155,11 +155,11 @@ fn returned<'a>(ir: &'a FunctionIr, stmt: &Stmt) -> Option<&'a Structure> {
         .find(|structure| structure.name == name)
 }
 
-fn structure_size(structure: &Structure) -> i64 {
+fn structure_size(structure: &Structure, isa: vlk_base::target::Isa) -> i64 {
     let end = structure
         .fields
         .iter()
-        .map(|(offset, ty)| offset + scalar_storage_size(ty).map_or(8, u64::from))
+        .map(|(offset, ty)| offset + scalar_storage_size(ty, isa).map_or(8, u64::from))
         .max()
         .unwrap_or(0);
     i64::try_from(structure.size.unwrap_or(end).max(end)).unwrap_or(i64::MAX)

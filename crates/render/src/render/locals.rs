@@ -608,7 +608,7 @@ pub(super) fn stack_locals_with_roles(
                     type_of(*width, false),
                     param.name
                 )
-            } else if scalar_storage_size(&param.ty) == Some(*width) && within == 0 {
+            } else if scalar_storage_size(&param.ty, ir.isa) == Some(*width) && within == 0 {
                 param.name.clone()
             } else {
                 // Partial scalar accesses use the width-specific byte address below.
@@ -699,7 +699,7 @@ fn scalar_parameter_addresses(
                 return None;
             };
             let mut parts = ir.stack_params.iter().filter_map(|param| {
-                let Some(size) = scalar_storage_size(&param.ty) else {
+                let Some(size) = scalar_storage_size(&param.ty, ir.isa) else {
                     return None;
                 };
                 let extent = param.size.min(u64::from(size));

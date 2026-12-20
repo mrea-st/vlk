@@ -256,10 +256,10 @@ pub fn layout(
     }
 }
 
-/// The bytes a scalar of the type takes in a frame slot.
-pub fn scalar_storage_size(ty: &CType) -> Option<u8> {
+/// The bytes a scalar of the type takes in a frame slot on `isa`.
+pub fn scalar_storage_size(ty: &CType, isa: vlk_base::target::Isa) -> Option<u8> {
     if ty.is_pointer() {
-        Some(8)
+        Some(vlk_arch::arch::pointer_bytes(isa))
     } else if ty.is_sse_float() {
         Some(if ty.to_string().contains("double") {
             8

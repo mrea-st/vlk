@@ -1591,3 +1591,126 @@ fn an_offset_compared_unsigned_with_a_constant_says_nothing_of_the_sign_of_what_
     returned.extend(self::returned(Expr::reg(8, 32)));
     assert_eq!(sign_of_seven(returned), (false, true));
 }
+
+/// Under o32 a caller passes on a `long long` parameter in its register
+/// pair and a string from its stack: the format types both, and a write
+/// through the string's pointer makes it mutable.
+#[test]
+fn a_format_types_the_pair_and_stack_parameters_passed_on() {
+    let format = b"%d %lld %s\0".to_vec();
+    let mut image = vlk_loader::loader::Image::from_code(Isa::Mips32, 0x2000, format);
+    image.imports.insert(0x1000, "printf".into());
+    let sp = vlk_arch::arch::stack_pointer(Isa::Mips32);
+    let pair = vlk_ir::ir::PARAMETER_BASE + 6;
+    let string = Expr::Load {
+        addr: Box::new(Expr::bin(
+            vlk_ir::ir::BinOp::Add,
+            Expr::reg(sp, 64),
+            Expr::Const(16),
+        )),
+        width: 4,
+        signed: false,
+    };
+    for writes in [false, true] {
+        let mut call = crate::lift::call_through(
+            vlk_types::types::CallKind::Invoke,
+            &image,
+            Expr::Load {
+                addr: Box::new(Expr::Const(0x1000)),
+                width: 4,
+                signed: false,
+            },
+        );
+        if let Stmt::Call { args, .. } = &mut call {
+            *args = Some(vec![
+                Expr::Const(0x2000),
+                Expr::reg(4, 64),
+                Expr::reg(pair, 64),
+                string.clone(),
+            ]);
+        }
+        let mut statements = vec![call];
+        if writes {
+            statements.push(Stmt::Store {
+                addr: string.clone(),
+                value: Expr::Const(65),
+                width: 1,
+                at: None,
+            });
+        }
+        let mut ir = FunctionIr::single_block(Isa::Mips32, statements);
+        ir.convention = vlk_types::types::Convention::O32;
+        ir.params = vec![
+            vlk_types::types::Param {
+                index: 4,
+                name: "a0".into(),
+                ty: CType::U32,
+            },
+            vlk_types::types::Param {
+                index: pair,
+                name: "a1".into(),
+                ty: CType::U64,
+            },
+        ];
+        ir.stack_params = vec![vlk_types::types::StackParam {
+            offset: 16,
+            size: 4,
+            name: "a2".into(),
+            ty: CType::U32,
+            position: 2,
+        }];
+        super::apply_prototypes(&mut ir, &image);
+        assert_eq!(ir.params[1].ty, CType::Named("long long".into()));
+        let expected = if writes { "char" } else { "const char" };
+        assert_eq!(
+            ir.stack_params[0].ty,
+            CType::pointer_to(CType::Named(expected.into()))
+        );
+    }
+}
+
+/// A stack parameter the body writes before it passes the slot on is no
+/// longer what the caller passed.
+#[test]
+fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
+    let mut image = vlk_loader::loader::Image::from_code(Isa::Mips32, 0x2000, b"%s\0".to_vec());
+    image.imports.insert(0x1000, "printf".into());
+    let sp = vlk_arch::arch::stack_pointer(Isa::Mips32);
+    let slot = Expr::bin(vlk_ir::ir::BinOp::Add, Expr::reg(sp, 64), Expr::Const(16));
+    let mut call = crate::lift::call_through(
+        vlk_types::types::CallKind::Invoke,
+        &image,
+        Expr::Load {
+            addr: Box::new(Expr::Const(0x1000)),
+            width: 4,
+            signed: false,
+        },
+    );
+    if let Stmt::Call { args, .. } = &mut call {
+        *args = Some(vec![
+            Expr::Const(0x2000),
+            Expr::Load {
+                addr: Box::new(slot.clone()),
+                width: 4,
+                signed: false,
+            },
+        ]);
+    }
+    let store = Stmt::Store {
+        addr: slot,
+        value: Expr::Const(7),
+        width: 4,
+        at: None,
+    };
+    let mut ir = FunctionIr::single_block(Isa::Mips32, vec![store, call]);
+    ir.convention = vlk_types::types::Convention::O32;
+    ir.stack_params = vec![vlk_types::types::StackParam {
+        offset: 16,
+        size: 4,
+        name: "a0".into(),
+        ty: CType::U32,
+        position: 0,
+    }];
+    super::apply_prototypes(&mut ir, &image);
+    assert_eq!(ir.stack_params[0].ty, CType::U32);
+}

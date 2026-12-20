@@ -32,7 +32,7 @@ unsigned long long frame_bounds(unsigned long long seed) {
     do {
         v9 = *(uint32_t *)((v8 + 4) & 0xffffffff) ^ v9;
         v7 = *(uint32_t *)((uint32_t)v8) ^ v7;
-        v8 = (uint64_t)(uint32_t)v8 + 8;
+        v8 = (v8 + 8) & 0xffffffff;
     } while ((uint32_t)v8 != (uint32_t)v2);
     return (uint32_t)v7 | (uint64_t)v9 << 32;
 }

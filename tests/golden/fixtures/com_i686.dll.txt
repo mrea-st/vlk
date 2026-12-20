@@ -78,7 +78,7 @@ struct IStream; int32_t (CreateStreamOnHGlobal)(void *, int, struct IStream **);
 uint32_t _com_add_ref(struct IUnknown *object) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&object + 0x0, 4);
+    v1 = *(uint32_t *)((uint8_t *)&object + 0x0);
     return ((int32_t)(((struct IUnknown *)v1)->lpVtbl->AddRef((struct IUnknown *)v1)));
 }
 
@@ -88,7 +88,7 @@ uint32_t _com_add_ref(struct IUnknown *object) {
 uint32_t _com_release(struct IUnknown *object) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&object + 0x0, 4);
+    v1 = *(uint32_t *)((uint8_t *)&object + 0x0);
     return ((int32_t)(((struct IUnknown *)v1)->lpVtbl->Release((struct IUnknown *)v1)));
 }
 
@@ -98,8 +98,8 @@ uint32_t _com_release(struct IUnknown *object) {
 int32_t _com_query(struct IUnknown *object, struct _GUID *iid, void **result) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&object + 0x0, 4);
-    int32_t v3 = ((struct IUnknown *)v1)->lpVtbl->QueryInterface((struct IUnknown *)v1, (const struct _GUID *)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&iid + 0x0, 4), (void **)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&result + 0x0, 4));
+    v1 = *(uint32_t *)((uint8_t *)&object + 0x0);
+    int32_t v3 = ((struct IUnknown *)v1)->lpVtbl->QueryInterface((struct IUnknown *)v1, (const struct _GUID *)*(uint32_t *)((uint8_t *)&iid + 0x0), (void **)result);
     return v3;
 }
 
@@ -109,8 +109,8 @@ int32_t _com_query(struct IUnknown *object, struct _GUID *iid, void **result) {
 int32_t _com_read(struct IStream *stream, void *buffer, uint32_t size, uint32_t *read) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&stream + 0x0, 4);
-    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Read((struct IStream *)v1, (void *)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&buffer + 0x0, 4), size, (uint32_t *)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&read + 0x0, 4));
+    v1 = *(uint32_t *)((uint8_t *)&stream + 0x0);
+    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Read((struct IStream *)v1, (void *)buffer, size, (uint32_t *)read);
     return v3;
 }
 
@@ -120,8 +120,8 @@ int32_t _com_read(struct IStream *stream, void *buffer, uint32_t size, uint32_t 
 int32_t _com_write(struct IStream *stream, void *buffer, uint32_t size, uint32_t *written) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&stream + 0x0, 4);
-    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Write((struct IStream *)v1, (const void *)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&buffer + 0x0, 4), size, (uint32_t *)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&written + 0x0, 4));
+    v1 = *(uint32_t *)((uint8_t *)&stream + 0x0);
+    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Write((struct IStream *)v1, (const void *)buffer, size, (uint32_t *)written);
     return v3;
 }
 
@@ -131,8 +131,8 @@ int32_t _com_write(struct IStream *stream, void *buffer, uint32_t size, uint32_t
 int32_t _com_type_info_count(struct IDispatch *object, unsigned int *count) {
     uintptr_t v1;
 
-    v1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&object + 0x0, 4);
-    int32_t v3 = ((struct IDispatch *)v1)->lpVtbl->GetTypeInfoCount((struct IDispatch *)v1, (unsigned int *)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&count + 0x0, 4));
+    v1 = *(uint32_t *)((uint8_t *)&object + 0x0);
+    int32_t v3 = ((struct IDispatch *)v1)->lpVtbl->GetTypeInfoCount((struct IDispatch *)v1, (unsigned int *)count);
     return v3;
 }
 
@@ -141,8 +141,7 @@ int32_t _com_type_info_count(struct IDispatch *object, unsigned int *count) {
 /* vlk pseudo-C: _com_create_stream @ 0x703c10cb */
 /* ref: 0x703c8030 .idata */
 int32_t _com_create_stream(struct IStream **stream) {
-    int32_t v1 = CreateStreamOnHGlobal(0x0, 1, (struct IStream **)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, (uint8_t *)&stream + 0x0, 4));
-    return v1;
+    return CreateStreamOnHGlobal(0x0, 1, (struct IStream **)*(uint32_t *)((uint8_t *)&stream + 0x0));
 }
 -- references
 0x703c8030 .idata

@@ -270,7 +270,10 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
 
 fn declare_locals(input: Input<'_>, out: &mut String) {
     let Input {
-        mentions, decls, ..
+        mentions,
+        decls,
+        ctx,
+        ..
     } = input;
     for local in decls {
         if local.width == 0 || !mentions.contains(&local.name) {
@@ -284,7 +287,8 @@ fn declare_locals(input: Input<'_>, out: &mut String) {
                     field_layout(local)
                 }
                 Some(CType::Array(element)) if local.size > 0 => {
-                    let size = super::super::locals::scalar_storage_size(element).unwrap_or(1);
+                    let size =
+                        super::super::locals::scalar_storage_size(element, ctx.isa).unwrap_or(1);
                     format!(
                         "_Alignas(16) {}[0x{:x}]",
                         declaration(element, &local.name),

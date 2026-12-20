@@ -580,7 +580,8 @@ fn mips32_object_calls_to_outside_functions_are_named() {
 /// still passes what the format asks for, a pair of words for `%lld`.
 /// The caller's own parameters follow the o32 rule: the `long long` it
 /// passes on unchanged takes the even pair a2:a3 and the string the stack
-/// word after it, at either level. Skipped without the compiler.
+/// word after it, at either level, and the format's conversions type them.
+/// Skipped without the compiler.
 #[test]
 fn mips32_calls_through_the_table_pass_what_the_format_asks_for() {
     let scratch = common::root().join("target/mips32-table-formats");
@@ -614,15 +615,13 @@ fn mips32_calls_through_the_table_pass_what_the_format_asks_for() {
         };
         let signature = line("show(");
         assert!(
-            signature.contains("int a0, uint64_t a1, "),
+            signature.contains("show(int a0, long long a1, const char *a2)"),
             "{level}\n{code}"
         );
-        assert_eq!(signature.matches(", ").count(), 2, "{level}\n{code}");
         let call = line("printf(");
         assert!(
-            call.contains(r#"printf("%d %lld %s\n", (uint32_t)a0, a1, "#),
+            call.contains(r#"printf("%d %lld %s\n", (uint32_t)a0, a1, a2)"#),
             "{level}\n{code}"
         );
-        assert_eq!(call.matches(", ").count(), 3, "{level}\n{code}");
     }
 }
