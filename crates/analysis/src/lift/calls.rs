@@ -249,9 +249,6 @@ impl Calls {
                 self.known.registers.get(&register).copied()
             });
         }
-        format_vector_arguments(image, &mut call, |register| {
-            self.known.registers.get(&register).copied()
-        });
         apply(&mut self.known, &call, image, &self.rules);
         self.loaded.clear();
         let mut made = vec![call];
@@ -337,22 +334,28 @@ impl Calls {
 }
 
 /// Gives the jumps to other functions, which are known as calls only once
-/// the blocks are built, the arguments their formats ask for. `begins`
-/// gives what is known where each block begins.
-pub(super) fn count_tail_formats(
+/// the blocks are built, and every call whose format an earlier block sets,
+/// the arguments their formats ask for.
+pub(super) fn count_formats(
     image: &Image,
     summaries: Summaries<'_>,
     rules: &Rules,
-    start: u64,
-    begins: &FxHashMap<u64, Facts>,
+    extra_targets: &rustc_hash::FxHashSet<u64>,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
+    if !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| matches!(stmt, Stmt::Call { .. }))
+    {
+        return;
+    }
+    let begins = super::constants::entries(image, blocks, extra_targets, rules);
     for block in blocks {
-        let mut known = match begins.get(&block.start) {
-            Some(known) => known.clone(),
-            None if block.start == start => Facts::of(&rules.at_entry),
-            None => Facts::default(),
-        };
+        let mut known = begins.get(&block.start).cloned().unwrap_or_default();
+        // The slots whose words registers were loaded from, where the
+        // address is known: a call through one reaches what the slot holds.
+        let mut loaded = rustc_hash::FxHashMap::<u16, Expr>::default();
         for stmt in &mut block.stmts {
             if matches!(
                 stmt,
@@ -364,21 +367,54 @@ pub(super) fn count_tail_formats(
                 super::mips32::count_format(image, summaries, stmt, |register| {
                     known.registers.get(&register).copied()
                 });
-                format_vector_arguments(image, stmt, |register| {
-                    known.registers.get(&register).copied()
-                });
+            }
+            let through = match stmt {
+                Stmt::Call {
+                    through: Some(Expr::Reg { index, .. }),
+                    ..
+                } => loaded.get(index).cloned(),
+                _ => None,
+            };
+            format_call_lifted(image, stmt, through.as_ref(), |expr| {
+                super::constants::value(&known, expr, image, rules)
+            });
+            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                loaded.remove(&register);
+            }
+            if let Stmt::Assign {
+                dest,
+                value:
+                    Expr::Load {
+                        addr,
+                        width,
+                        signed,
+                    },
+                ..
+            } = stmt
+                && let Some(address) = super::constants::value(&known, addr, image, rules)
+            {
+                loaded.insert(
+                    dest.index,
+                    Expr::Load {
+                        addr: Box::new(Expr::Const(address)),
+                        width: *width,
+                        signed: *signed,
+                    },
+                );
             }
             apply(&mut known, stmt, image, rules);
         }
     }
 }
 
-/// The arguments of a call to a library function that reads a format the
-/// code holds as a constant, under a convention that passes the unnamed
-/// floating-point values in vector registers: no register shows a call
-/// reads one of those but the format, so the function's own parameters
-/// that it passes on are known only from it.
-fn format_vector_arguments(image: &Image, call: &mut Stmt, held: impl Fn(u16) -> Option<u64>) {
+/// The prototype of the library function `call` makes, where it reads a
+/// format. `through` is the slot the register it calls through was loaded
+/// from, where that is known.
+fn format_prototype(
+    image: &Image,
+    call: &Stmt,
+    through: Option<&Expr>,
+) -> Option<&'static vlk_prototypes::prototypes::Prototype> {
     let name = match call {
         Stmt::Call {
             target: Some(target),
@@ -388,18 +424,31 @@ fn format_vector_arguments(image: &Image, call: &mut Stmt, held: impl Fn(u16) ->
             .get(target)
             .and_then(|function| function.name.as_deref()),
         Stmt::Call {
-            through: Some(through),
+            through: Some(called),
             ..
-        } => vlk_prototypes::prototypes::import_name(image, through),
+        } => vlk_prototypes::prototypes::import_name(image, through.unwrap_or(called)),
         _ => None,
     };
-    let Some(prototype) = name.and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
-    else {
+    name.and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
+        .filter(|prototype| prototype.format.is_some())
+}
+
+/// The arguments of a call to a library function that reads a format the
+/// code holds as a constant. Only the format tells where the unnamed ones
+/// are: on the stack, in vector registers or in pairs of registers, which
+/// a call that names no arguments does not read.
+fn format_call_lifted(
+    image: &Image,
+    call: &mut Stmt,
+    through: Option<&Expr>,
+    value: impl Fn(&Expr) -> Option<u64>,
+) {
+    let Some(prototype) = format_prototype(image, call, through) else {
         return;
     };
     let Stmt::Call {
         kind,
-        convention: convention @ (Convention::SysV | Convention::Aapcs64),
+        convention,
         args: args @ None,
         floats_named,
         ..
@@ -410,13 +459,13 @@ fn format_vector_arguments(image: &Image, call: &mut Stmt, held: impl Fn(u16) ->
     let Some(format) = prototype
         .format
         .and_then(|format| convention.arguments().get(format))
-        .and_then(|register| held(*register))
+        .and_then(|register| value(&Expr::reg(*register, 64)))
         .and_then(|address| crate::ssa::c_string(image, address))
     else {
         return;
     };
     *args = format_call_arguments(image, *kind, *convention, prototype, &format);
-    *floats_named = args.is_some();
+    *floats_named = args.is_some() && !convention.splits_wide_arguments();
 }
 
 /// The arguments of a call of the variadic `prototype` with the constant

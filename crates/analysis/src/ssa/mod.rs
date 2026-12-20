@@ -524,7 +524,6 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
                 kind,
                 args: args @ None,
                 convention,
-                floats_named,
                 ..
             } = stmt
             else {
@@ -548,10 +547,20 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
             let Some(format) = c_string(image, *address) else {
                 continue;
             };
+            // A call that names no arguments passes those in the argument
+            // registers; a placement anywhere else, on the stack or in vector
+            // registers, is the lifter's to make, where the call is first
+            // written.
+            let word = vlk_arch::arch::pointer_bytes(ir.isa) * 8;
             *args =
-                crate::lift::format_call_arguments(image, *kind, *convention, prototype, &format);
-            // The format tells every floating-point argument too.
-            *floats_named |= args.is_some() && !convention.splits_wide_arguments();
+                crate::lift::format_call_arguments(image, *kind, *convention, prototype, &format)
+                    .filter(|placed| {
+                        placed.len() <= registers.len()
+                            && placed
+                                .iter()
+                                .zip(registers)
+                                .all(|(arg, register)| *arg == Expr::reg(*register, word))
+                    });
         }
     }
 }

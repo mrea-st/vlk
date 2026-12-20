@@ -922,6 +922,8 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
             kind,
             through: Some(through),
             convention,
+            args,
+            floats_named,
             ..
         } = &stmts[position]
         else {
@@ -929,6 +931,21 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         };
         let (kind, convention) = (*kind, *convention);
         let through = through.clone();
+        // The arguments the lifter placed are the call's, whichever
+        // function it reaches.
+        let placed = args.clone().map(|args| (args, *floats_named));
+        let keep_placed = |call: &mut Stmt| {
+            if let (
+                Some((placed, named)),
+                Stmt::Call {
+                    args, floats_named, ..
+                },
+            ) = (&placed, call)
+            {
+                *args = Some(placed.clone());
+                *floats_named = *named;
+            }
+        };
         match decision {
             Decision::Direct(target, found) => {
                 let mut call = crate::lift::call(kind, image, &summaries, Some(target), target);
@@ -940,6 +957,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                         &mut call,
                     );
                 }
+                keep_placed(&mut call);
                 if let Stmt::Call { via, .. } = &mut call {
                     *via = Some(Box::new(self::via(program, found, go)));
                 }
@@ -961,7 +979,9 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                     width: vlk_arch::arch::pointer_bytes(image.isa),
                     signed: false,
                 };
-                stmts[position] = crate::lift::call_through_as(kind, image, imported, convention);
+                let mut call = crate::lift::call_through_as(kind, image, imported, convention);
+                keep_placed(&mut call);
+                stmts[position] = call;
                 remove_call_target_assignments(stmts, position, &through);
             }
             Decision::Slot(found) => {

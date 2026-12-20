@@ -374,14 +374,7 @@ fn build<M: Machine>(
     if image.isa.mips() {
         super::mips32::split_shared_calls(image, summaries, extra_targets, &mut blocks);
     }
-    calls::count_tail_formats(
-        image,
-        summaries,
-        &rules,
-        start,
-        &carried.constants,
-        &mut blocks,
-    );
+    calls::count_formats(image, summaries, &rules, extra_targets, &mut blocks);
     if image.isa == Isa::I386 {
         calls::guess_stack_arguments(image.isa, &mut blocks);
     }

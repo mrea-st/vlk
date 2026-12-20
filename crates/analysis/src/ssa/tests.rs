@@ -1489,13 +1489,23 @@ fn variadic_stack_arguments_follow_the_call_kind() {
                 },
             ],
         );
+        // The pass names no argument a call that names none would not pass:
+        // the stack's are placed where the call is lifted.
         super::count_variadic_arguments(&mut ir, &image);
-        let Stmt::Call {
-            args: Some(args), ..
-        } = &ir.blocks[0].stmts[1]
-        else {
-            panic!("format arguments");
-        };
+        assert!(
+            matches!(&ir.blocks[0].stmts[1], Stmt::Call { args: None, .. }),
+            "{kind:?}"
+        );
+        let prototype =
+            vlk_prototypes::prototypes::for_image("printf", &image).expect("a format function");
+        let args = crate::lift::format_call_arguments(
+            &image,
+            kind,
+            vlk_types::types::Convention::SysV,
+            prototype,
+            "%d%d%d%d%d%d",
+        )
+        .expect("format arguments");
         assert_eq!(args.len(), 7);
         let stack = Expr::reg(4, 64);
         let wanted = Expr::Load {
