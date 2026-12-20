@@ -246,6 +246,9 @@ impl Application {
         {
             assumptions.push("the declaration takes every argument the function reads");
         }
+        if dead_stores::assumes_unaddressable_saves(self) {
+            assumptions.push(dead_stores::UNADDRESSABLE_SAVES);
+        }
         if self.private_frame.is_some() && !calls.is_empty() {
             assumptions.push("a callee writes the caller's frame only up to its stack arguments");
         }

@@ -7543,3 +7543,66 @@ fn a_run_with_a_pointer_into_an_unfollowed_frame_breaks_what_holds_only_while_it
     };
     assert!(samples::broken(&followed, &candidates)[1].is_empty());
 }
+
+#[test]
+fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assumption() {
+    // The frame address sp + 16 is stored to memory, so other addresses may reach the
+    // frame; rbx (3) is saved at sp + 8 and reloaded.
+    let escape = || store(r(9), plus(4, 16));
+    let saved = || store(plus(4, 8), r(3));
+    let reload = || assign(3, frame_load(8));
+    let body = || assign(3, plus(1, 1));
+    let application = |before: Vec<Stmt>, after: Vec<Stmt>| {
+        let (before, after) = (in_frame(before), in_frame(after));
+        Application {
+            frame_addresses: [&before, &after]
+                .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
+            ..framed_unfollowed(before, after)
+        }
+    };
+    let checked = |application: &Application| check(application, 50_000_000, 1_000_000_000);
+    let assumption = "callee-save slots are not addressable: no address the function \
+                      computes from its frame or hands out reaches them";
+    let through = Expr::Load {
+        addr: Box::new(r(10)),
+        width: 8,
+        signed: false,
+    };
+    let removed = application(
+        vec![
+            saved(),
+            escape(),
+            body(),
+            assign(0, through.clone()),
+            reload(),
+        ],
+        vec![escape(), body(), assign(0, through)],
+    );
+    assert_eq!(checked(&removed), Verdict::Proved);
+    assert!(removed.assumptions().contains(&assumption));
+    // A read of the slot through a frame base is still found.
+    assert_eq!(
+        checked(&application(
+            vec![saved(), escape(), assign(0, frame_load(8)), reload()],
+            vec![escape(), assign(0, frame_load(8))],
+        )),
+        Verdict::Unchecked("a removed store is read")
+    );
+    // A store of anything but a register the caller keeps, as it entered, is no save.
+    let unfollowed =
+        Verdict::Unchecked("a store was removed from a frame whose addresses are not followed");
+    assert_eq!(
+        checked(&application(
+            vec![store(plus(4, 8), r(1)), escape()],
+            vec![escape()]
+        )),
+        unfollowed
+    );
+    assert_eq!(
+        checked(&application(
+            vec![body(), saved(), escape(), reload()],
+            vec![body(), escape()]
+        )),
+        unfollowed
+    );
+}

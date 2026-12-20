@@ -4,21 +4,32 @@
 
 use std::collections::BTreeSet;
 
-use vlk_ir::ir::memory::{FrameBases, frame_loads, frame_offset, statement_frame_bases};
+use vlk_ir::ir::memory::{
+    FrameAddresses, FrameBases, frame_loads, frame_offset, statement_frame_bases,
+};
 use vlk_ir::ir::{Block, Expr, Stmt};
 
 use super::Application;
 
-/// The frame bases before each statement, and the frame bytes each statement loads.
+/// What [`dead`] takes on trust of a frame whose addresses escape.
+pub(super) const UNADDRESSABLE_SAVES: &str = "callee-save slots are not addressable: no address the function computes from its frame or hands out reaches them";
+
+/// The frame bases before each statement, and the frame bytes each statement loads
+/// through them.
 struct Frame {
     sp: u16,
     bases: Vec<Vec<FrameBases>>,
     loads: Vec<Vec<Vec<(i64, u8)>>>,
+    /// Whether other addresses may reach the frame too.
+    escaped: bool,
 }
 
 impl Frame {
-    fn of(blocks: &[Block], sp: u16) -> Option<Self> {
-        let bases = statement_frame_bases(blocks, sp)?;
+    fn of(blocks: &[Block], sp: u16, entries: Option<&[FrameAddresses]>) -> Option<Self> {
+        let (bases, escaped) = match statement_frame_bases(blocks, sp) {
+            Some(bases) => (bases, false),
+            None => (escaped_bases(blocks, sp, entries?)?, true),
+        };
         let loads = blocks
             .iter()
             .zip(&bases)
@@ -37,7 +48,12 @@ impl Frame {
                     .collect()
             })
             .collect();
-        Some(Self { sp, bases, loads })
+        Some(Self {
+            sp,
+            bases,
+            loads,
+            escaped,
+        })
     }
 
     /// The distance from the stack pointer on entry of the byte an address
@@ -45,6 +61,105 @@ impl Frame {
     fn slot(&self, addr: &Expr, at: (usize, usize)) -> Option<i64> {
         frame_offset(addr, &self.bases[at.0][at.1])
     }
+}
+
+/// The frame bases before each statement where [`FrameAddresses`] follows a 64-bit
+/// frame from `entries`.
+fn escaped_bases(
+    blocks: &[Block],
+    sp: u16,
+    entries: &[FrameAddresses],
+) -> Option<Vec<Vec<FrameBases>>> {
+    blocks
+        .iter()
+        .zip(entries)
+        .map(|(block, entry)| {
+            if entry.narrow {
+                return None;
+            }
+            let mut state = entry.clone();
+            block
+                .stmts
+                .iter()
+                .map(|stmt| {
+                    let before = state.bases.clone();
+                    state.step(stmt, sp)?;
+                    Some(before)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Whether the store at `at` fills a callee-save slot: it stores a register the caller
+/// keeps, with the value it entered with as no path from the entry to the store writes
+/// it, to a slot the function reloads that register from.
+fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) -> bool {
+    let blocks = &application.before;
+    let Stmt::Store {
+        addr,
+        value: Expr::Reg { index, .. },
+        width,
+        ..
+    } = &blocks[at.0].stmts[at.1]
+    else {
+        return false;
+    };
+    let register = *index;
+    if register == sp
+        || (application.convention.clobbered().contains(&register)
+            && link_register(application.convention) != Some(register))
+    {
+        return false;
+    }
+    let slot = frame.slot(addr, at);
+    let reloaded = blocks.iter().enumerate().any(|(block, contents)| {
+        contents.stmts.iter().enumerate().any(|(number, stmt)| {
+            matches!(stmt, Stmt::Assign {
+                dest,
+                value: Expr::Load { addr, width: read, .. },
+                ..
+            } if dest.index == register
+                && read == width
+                && slot.is_some()
+                && frame.slot(addr, (block, number)) == slot)
+        })
+    });
+    if !reloaded {
+        return false;
+    }
+    let writes = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
+    if blocks[at.0].stmts[..at.1].iter().any(writes) {
+        return false;
+    }
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
+    let mut before = vec![false; blocks.len()];
+    let mut pending = predecessors[at.0].clone();
+    while let Some(block) = pending.pop() {
+        if !std::mem::replace(&mut before[block], true) {
+            pending.extend(&predecessors[block]);
+        }
+    }
+    !before
+        .iter()
+        .zip(blocks)
+        .any(|(&before, block)| before && block.stmts.iter().any(writes))
+}
+
+/// Whether [`check`] takes [`UNADDRESSABLE_SAVES`] on trust: it removes stores from a
+/// frame whose addresses escape.
+pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
+    let sp = application.stack_entries.0;
+    removed(&application.before, &application.after).is_some_and(|removed| {
+        removed.iter().any(|(block, position)| {
+            matches!(
+                application.before[*block].stmts[*position],
+                Stmt::Store { .. }
+            )
+        })
+    }) && statement_frame_bases(&application.before, sp).is_none()
+        && application.frame_addresses[0].is_some()
 }
 
 /// An assignment of any width leaves the register holding nothing but what it wrote.
@@ -175,9 +290,22 @@ fn dead(
     }
     let blocks = &application.before;
     // Where the frame bases are followed, no address but theirs reaches the frame.
-    let Some(frame) = Frame::of(blocks, sp) else {
-        return Err("a store was removed from a frame whose addresses are not followed");
+    // Where other addresses do, none reaches a callee-save slot, so only the saves
+    // may be removed.
+    let unfollowed = "a store was removed from a frame whose addresses are not followed";
+    let Some(frame) = Frame::of(blocks, sp, application.frame_addresses[0].as_deref()) else {
+        return Err(unfollowed);
     };
+    if frame.escaped
+        && removed
+            .iter()
+            .any(|&(block, position)| match &blocks[block].stmts[position] {
+                Stmt::Store { .. } => !saves(application, &frame, (block, position), sp),
+                stmt => reload(stmt, sp).is_none(),
+            })
+    {
+        return Err(unfollowed);
+    }
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
     let moves = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp);
