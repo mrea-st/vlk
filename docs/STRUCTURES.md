@@ -71,11 +71,13 @@ the C prelude. Members are unsigned unless a load extends the sign or the variab
 field is loaded into are only compared, divided or extended as signed numbers. An 8-byte
 field whose value the code indexes, passes for a pointer parameter or keeps in a pointer
 variable, and to which only pointers are stored, is a pointer to what is read there, which
-can be another recovered structure. Overlapping accesses that fit one aligned cell can
-print as a union. None of these are claims about the source declaration. Loop pointers
-into an array are written relative to the element start, so loads and stores use field
-syntax, unless partial register accesses or a read before definition prevent it. Unused
-fields, nested source types and unaccessed trailing bytes are not inferred.
+can be another recovered structure. A structure shared over several functions takes that
+type from all of them, and a function that reads the field as something else casts it.
+Overlapping accesses that fit one aligned cell can print as a union. None of these are
+claims about the source declaration. Loop pointers into an array are written relative to
+the element start, so loads and stores use field syntax, unless partial register accesses
+or a read before definition prevent it. Unused fields, nested source types and unaccessed
+trailing bytes are not inferred.
 
 ## Accuracy measurement
 

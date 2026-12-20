@@ -7,20 +7,6 @@
 #include <stdint.h>
 
 struct S1 {
-    uint64_t f_0;
-    uint64_t f_8;
-    uint64_t f_10;
-    uint32_t f_18;
-    uint32_t f_1c;
-    uint32_t f_20;
-    uint8_t gap_0x24[0x40];
-    uint16_t f_64;
-    uint8_t gap_0x66[0x2];
-    uint32_t f_68;
-    uint8_t gap_0x6c[0x4];
-    uint64_t f_70;
-};
-struct S2 {
     struct sub_2101f0_s1 *f_0;
     uint8_t *f_8;
     uint64_t f_10;
@@ -34,21 +20,7 @@ struct S2 {
     uint8_t gap_0x6c[0x4];
     uint64_t f_70;
 };
-struct S3 {
-    uint64_t f_0;
-    uint8_t *f_8;
-    uint64_t f_10;
-    uint32_t f_18;
-    uint32_t f_1c;
-    uint32_t f_20;
-    uint8_t gap_0x24[0x40];
-    uint16_t f_64;
-    uint8_t gap_0x66[0x2];
-    uint32_t f_68;
-    uint8_t gap_0x6c[0x4];
-    uint64_t f_70;
-};
-struct S4 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
+struct S2 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
 struct sub_2101f0_s1 { uint8_t *f_0; uint32_t f_8; };
 
 #ifndef VLK_ADD_LANES32
@@ -83,7 +55,7 @@ void sub_2101cc(struct S1 *a0, int32_t a1) {
 == 0x2101f0 -
 -- decompile
 /* vlk pseudo-C: sub_2101f0 @ 0x2101f0 */
-int32_t sub_2101f0(struct S2 *a0, int32_t a1) {
+int32_t sub_2101f0(struct S1 *a0, int32_t a1) {
     uint32_t v1 = a0->f_1c;
     if (v1 <= 3) {
         int32_t v3 = a1;
@@ -111,7 +83,7 @@ int32_t sub_2101f0(struct S2 *a0, int32_t a1) {
 == 0x21025c -
 -- decompile
 /* vlk pseudo-C: sub_21025c @ 0x21025c */
-int32_t sub_21025c(struct S3 *a0, int64_t a1) {
+int32_t sub_21025c(struct S1 *a0, int64_t a1) {
     int32_t v2 = sub_2101f0(a0, a1);
     if (v2 == 0 && a0->f_1c != 0) {
         uint8_t v6 = a0->f_8[a0->f_20];
@@ -131,9 +103,9 @@ int32_t sub_21025c(struct S3 *a0, int64_t a1) {
 == 0x2102dc -
 -- decompile
 /* vlk pseudo-C: sub_2102dc @ 0x2102dc */
-int32_t sub_2102dc(struct S4 *a0, int64_t a1) {
+int32_t sub_2102dc(struct S2 *a0, int64_t a1) {
     struct S1 *v1 = a0->f_10;
-    if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
+    if (v1 != 0 && v1->f_0 == a0) {
         int32_t v3 = sub_21025c(v1, a1);
         a0->f_18 += v1->f_10;
         return v3;

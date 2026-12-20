@@ -60,6 +60,63 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
     }
 }
 
+/// The structure definitions of a prelude, each without its tag and with every
+/// member that holds a pointer or a 64-bit word written alike.
+fn definition_shapes(code: &str) -> Vec<String> {
+    let prelude = code
+        .split("/* end vlk prelude */")
+        .next()
+        .unwrap_or_default();
+    let mut shapes = Vec::new();
+    let mut rest = prelude;
+    while let Some(start) = rest.find("\nstruct ") {
+        rest = &rest[start + 1..];
+        let Some(open) = rest.find('{').filter(|open| !rest[..*open].contains(';')) else {
+            rest = &rest[1..];
+            continue;
+        };
+        let Some(close) = rest.find("};") else {
+            break;
+        };
+        let members = rest[open + 1..close]
+            .split(';')
+            .map(str::trim)
+            .filter(|member| !member.is_empty())
+            .map(|member| match member.rsplit_once(' ') {
+                Some((ty, name))
+                    if name.starts_with("f_")
+                        && (ty.ends_with('*') || ty == "uint64_t" || ty == "int64_t") =>
+                {
+                    format!("word {name}")
+                }
+                _ => member.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        shapes.push(members);
+        rest = &rest[close..];
+    }
+    shapes
+}
+
+#[test]
+fn a_program_defines_each_structure_it_shares_once() {
+    for fixture in [
+        "metrics/struct_calls.x86_64.O2.stripped.elf",
+        "metrics/struct_calls.aarch64.O2.stripped.elf",
+        "metrics/struct_calls.win64.O0.stripped.dll",
+    ] {
+        let output = cli(fixture, 4, "--decompile", &["*"]);
+        assert!(output.status.success(), "{fixture}");
+        let shapes = definition_shapes(&String::from_utf8(output.stdout).unwrap());
+        assert!(!shapes.is_empty(), "{fixture}");
+        let mut distinct = shapes.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), shapes.len(), "{fixture}: {shapes:#?}");
+    }
+}
+
 #[test]
 fn a_program_prints_each_function_alike_whatever_the_order_it_is_asked_in() {
     for fixture in [

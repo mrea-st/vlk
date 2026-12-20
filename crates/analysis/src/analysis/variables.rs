@@ -628,6 +628,28 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
 /// variables, and to which it stores only pointers. One holding pointers of several
 /// types is `void *`.
 pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
+    let held = field_pointers(ir, types);
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+    for structure in &mut ir.structures {
+        // A structure shared over several functions has the members they all show.
+        if ir.shared_structures.contains(&structure.name) {
+            continue;
+        }
+        let name = structure.name.clone();
+        settle_pointer_fields(structure, pointer, |offset| {
+            held.get(&(name.clone(), offset)).cloned().flatten()
+        });
+    }
+}
+
+/// What the code shows of the fields of recovered structures that may hold
+/// pointers, by tag and offset: the pointer types they hold, or None for one used
+/// some other way.
+pub type FieldPointers = FxHashMap<(String, u64), Option<Vec<CType>>>;
+
+/// What `ir` shows of the fields that may hold pointers, with `types` giving the
+/// types of its registers.
+pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPointers {
     let type_of = |index: u16| {
         types.get(&index).cloned().or_else(|| {
             ir.params
@@ -749,34 +771,40 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
             _ => {}
         }
     }
-    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
-    for structure in &mut ir.structures {
-        // A field sharing its cell with others is a member of a union.
-        let shared: FxHashSet<u64> = vlk_types::types::unions::cells(&structure.fields, pointer)
-            .into_iter()
-            .filter(|(_, _, fields)| fields.len() > 1)
-            .flat_map(|(_, _, fields)| fields.into_iter().map(|(offset, _)| offset))
-            .collect();
-        for (offset, ty) in &mut structure.fields {
-            let key = (structure.name.clone(), *offset);
-            if ty.integer().map(|(bits, _)| bits) != Some(64) || shared.contains(offset) {
-                continue;
-            }
-            let Some(Some(seen)) = held.get(&key) else {
-                continue;
-            };
-            // Where some say only that it is a pointer, the others say to what.
-            let specific: Vec<&CType> = seen
-                .iter()
-                .filter(|seen| !vlk_prototypes::prototypes::void_pointer(seen))
-                .collect();
-            *ty = match specific.split_first() {
-                Some((first, rest)) if rest.iter().all(|other| other == first) => (*first).clone(),
-                Some(_) => CType::pointer_to(CType::Void),
-                None if seen.is_empty() => continue,
-                None => CType::pointer_to(CType::Void),
-            };
+    held
+}
+
+/// Gives each 8-byte field of `structure` outside a union the pointer type of what
+/// `seen` says it holds, where it says it holds only pointers.
+pub fn settle_pointer_fields(
+    structure: &mut vlk_types::types::Structure,
+    pointer: u8,
+    seen: impl Fn(u64) -> Option<Vec<CType>>,
+) {
+    // A field sharing its cell with others is a member of a union.
+    let shared: FxHashSet<u64> = vlk_types::types::unions::cells(&structure.fields, pointer)
+        .into_iter()
+        .filter(|(_, _, fields)| fields.len() > 1)
+        .flat_map(|(_, _, fields)| fields.into_iter().map(|(offset, _)| offset))
+        .collect();
+    for (offset, ty) in &mut structure.fields {
+        if ty.integer().map(|(bits, _)| bits) != Some(64) || shared.contains(offset) {
+            continue;
         }
+        let Some(seen) = seen(*offset) else {
+            continue;
+        };
+        // Where some say only that it is a pointer, the others say to what.
+        let specific: Vec<&CType> = seen
+            .iter()
+            .filter(|seen| !vlk_prototypes::prototypes::void_pointer(seen))
+            .collect();
+        *ty = match specific.split_first() {
+            Some((first, rest)) if rest.iter().all(|other| other == first) => (*first).clone(),
+            Some(_) => CType::pointer_to(CType::Void),
+            None if seen.is_empty() => continue,
+            None => CType::pointer_to(CType::Void),
+        };
     }
 }
 

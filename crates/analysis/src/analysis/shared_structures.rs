@@ -154,6 +154,9 @@ pub struct Summary {
     /// The tags its definitions name and those of the structures it declares.
     definitions: Vec<String>,
     structures: Vec<(String, Option<u64>, Option<Layout>)>,
+    /// What it shows of the fields of its structures that may hold pointers, by the
+    /// tags it gave them.
+    fields: super::variables::FieldPointers,
 }
 
 impl Summary {
@@ -433,6 +436,7 @@ impl Summary {
                 .filter_map(|definition| definition.name.split_whitespace().next_back())
                 .map(str::to_owned)
                 .collect(),
+            fields: field_pointers(ir),
             structures: ir
                 .structures
                 .iter()
@@ -979,6 +983,7 @@ impl Sharing {
                 nodes,
             });
         }
+        settle_fields(&mut shared, &summaries, pointer);
         Sharing {
             addresses: summaries.iter().map(|summary| summary.addr).collect(),
             shared,
@@ -998,6 +1003,91 @@ impl Sharing {
                 .iter()
                 .filter(|(node, _)| node.function() == Some(i));
             share_one(ir, shared, nodes);
+        }
+    }
+}
+
+/// What `ir` shows of the fields of its structures that may hold pointers, read as
+/// it prints: with its parameters' saved copies read as the parameters, so the
+/// values unoptimized code keeps in the frame have their types.
+fn field_pointers(ir: &FunctionIr) -> super::variables::FieldPointers {
+    let mut folded = ir.clone();
+    crate::passes::copies::drop_self_copies(&mut folded);
+    crate::passes::parameters::fold_saved_parameters(&mut folded);
+    let types = super::variables::variable_types(
+        &folded,
+        &super::widths::narrow_registers(&folded),
+        folded.ret_type.precision(),
+        super::variables::MixedAccess::Untyped,
+    );
+    super::variables::field_pointers(&folded, &types)
+}
+
+/// The tags of a shared structure and of the elements of its arrays, each with the
+/// tag a function that recovered the structure as `seed` gave it.
+fn tags<'s>(shared: &'s Shared, seed: &str) -> Vec<(&'s str, String)> {
+    let mut tags = vec![(shared.name.as_str(), seed.to_owned())];
+    for element in &shared.inner {
+        if let Some(offset) = shared.declared.fields.iter().find_map(|(offset, ty)| {
+            matches!(ty, CType::Array(inner) if **inner == CType::Named(format!("struct {}", element.name)))
+                .then_some(*offset)
+        }) {
+            tags.push((element.name.as_str(), element_name(seed, offset)));
+        }
+    }
+    tags
+}
+
+/// Gives the fields of each shared structure that may hold pointers the types all
+/// the functions sharing it show, with their own tags for the shared structures
+/// read as the shared ones.
+fn settle_fields(shared: &mut [Shared], summaries: &[&Summary], pointer: u8) {
+    let mut renamed: BTreeMap<(usize, String), String> = BTreeMap::new();
+    for one in shared.iter() {
+        for (node, seed) in &one.nodes {
+            if let (Some(i), Some(seed)) = (node.function(), seed) {
+                for (tag, own) in tags(one, seed) {
+                    renamed.insert((i, own), tag.to_owned());
+                }
+            }
+        }
+    }
+    let read = |i: usize, ty: &CType| match ty.pointee_struct() {
+        Some(own) => match renamed.get(&(i, own.to_owned())) {
+            Some(tag) => CType::pointer_to(CType::Named(format!("struct {tag}"))),
+            None => ty.clone(),
+        },
+        None => ty.clone(),
+    };
+    for one in shared.iter_mut() {
+        let mut sources: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+        for (node, seed) in &one.nodes {
+            if let (Some(i), Some(seed)) = (node.function(), seed) {
+                for (tag, own) in tags(one, seed) {
+                    sources.entry(tag.to_owned()).or_default().push((i, own));
+                }
+            }
+        }
+        let seen = |tag: &str, offset: u64| {
+            let mut seen: Option<Vec<CType>> = None;
+            for (i, own) in sources.get(tag).into_iter().flatten() {
+                match summaries[*i].fields.get(&(own.clone(), offset)) {
+                    Some(None) => return None,
+                    Some(Some(types)) => seen
+                        .get_or_insert_with(Vec::new)
+                        .extend(types.iter().map(|ty| read(*i, ty))),
+                    None => {}
+                }
+            }
+            seen
+        };
+        let name = one.name.clone();
+        super::variables::settle_pointer_fields(&mut one.declared, pointer, |offset| {
+            seen(&name, offset)
+        });
+        for element in &mut one.inner {
+            let tag = element.name.clone();
+            super::variables::settle_pointer_fields(element, pointer, |offset| seen(&tag, offset));
         }
     }
 }
@@ -1039,6 +1129,9 @@ fn share_one<'n>(
             _ => {}
         }
     }
+    ir.shared_structures.insert(name.clone());
+    ir.shared_structures
+        .extend(inner.iter().map(|element| element.name.clone()));
     let declare = |ir: &mut FunctionIr, elements: Vec<u16>| {
         ir.structures.extend(inner.iter().cloned());
         ir.structures.push(Structure {
@@ -1087,6 +1180,7 @@ fn share_one<'n>(
         elements.sort_unstable();
         elements.dedup();
         if let Some(known) = ir.structures.iter_mut().find(|layout| layout.name == *name) {
+            known.fields.clone_from(&declared.fields);
             known.elements.extend(elements);
             known.elements.sort_unstable();
             known.elements.dedup();

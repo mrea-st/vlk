@@ -1260,6 +1260,9 @@ pub struct FunctionIr {
     pub definitions: Vec<Definition>,
     /// Structures recovered from the accesses through pointer parameters.
     pub structures: Vec<Structure>,
+    /// The tags of those a request shares over several functions, whose members
+    /// they all settle together.
+    pub shared_structures: std::collections::BTreeSet<String>,
     pub signed_params: rustc_hash::FxHashSet<u16>,
     /// The blocks exceptions unwind into, each with the code ranges whose
     /// calls throw them there.
@@ -1348,6 +1351,7 @@ impl FunctionIr {
             members: Vec::new(),
             definitions: Vec::new(),
             structures: Vec::new(),
+            shared_structures: std::collections::BTreeSet::new(),
             signed_params: rustc_hash::FxHashSet::default(),
             landing_pads: Vec::new(),
             pointer_values: Vec::new(),

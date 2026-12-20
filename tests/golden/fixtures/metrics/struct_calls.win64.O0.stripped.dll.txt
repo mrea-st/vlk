@@ -8,19 +8,6 @@
 
 struct S1_e20 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
 struct S1 {
-    uint64_t f_0;
-    uint64_t f_8;
-    uint32_t f_10;
-    uint32_t f_14;
-    uint32_t f_18;
-    uint32_t f_1c;
-    struct S1_e20 f_20[16];
-    uint16_t f_60;
-    uint8_t gap_0x62[0x2];
-    uint32_t f_64;
-    int32_t f_68;
-};
-struct S2 {
     void *f_0;
     uint8_t *f_8;
     uint32_t f_10;
@@ -33,20 +20,7 @@ struct S2 {
     uint32_t f_64;
     int32_t f_68;
 };
-struct S3 {
-    uint64_t f_0;
-    uint8_t *f_8;
-    uint32_t f_10;
-    uint32_t f_14;
-    uint32_t f_18;
-    uint32_t f_1c;
-    struct S1_e20 f_20[16];
-    uint16_t f_60;
-    uint8_t gap_0x62[0x2];
-    uint32_t f_64;
-    int32_t f_68;
-};
-struct S4 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint32_t f_18; };
+struct S3 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint32_t f_18; };
 
 int32_t sub_180001040();
 int32_t sub_1800010d0();
@@ -66,7 +40,7 @@ void sub_180001000(struct S1 *a0, int32_t a1) {
 == 0x180001040 -
 -- decompile
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
-int32_t sub_180001040(struct S2 *a0, int32_t a1) {
+int32_t sub_180001040(struct S1 *a0, int32_t a1) {
     while (a0->f_18 < 4) {
         if (*(uint32_t *)((uint8_t *)a0->f_0 + 0x8) == 0) {
             return a1;
@@ -85,7 +59,7 @@ int32_t sub_180001040(struct S2 *a0, int32_t a1) {
 == 0x1800010d0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
-int32_t sub_1800010d0(struct S3 *a0, int32_t a1) {
+int32_t sub_1800010d0(struct S1 *a0, int32_t a1) {
     int32_t v1 = sub_180001040(a0, a1 & 0xffffffff);
     if (v1 == 0 && a0->f_18 != 0) {
         sub_180001000(a0, a0->f_8[a0->f_1c]);
@@ -103,9 +77,9 @@ int32_t sub_1800010d0(struct S3 *a0, int32_t a1) {
 == 0x1800011a0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
-int32_t sub_1800011a0(struct S4 *a0, int32_t a1) {
+int32_t sub_1800011a0(struct S3 *a0, int32_t a1) {
     struct S1 *v1 = a0->f_10;
-    if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
+    if (v1 != 0 && v1->f_0 == a0) {
         int32_t v2 = sub_1800010d0(v1, (uint32_t)a1);
         a0->f_18 += v1->f_10;
         return v2;
