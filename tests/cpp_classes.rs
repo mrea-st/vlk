@@ -307,9 +307,14 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
     let code = binary.decompile(address, None, None).unwrap();
     assert!(!code.contains("vlk_jump_target"), "{code}");
     assert!(code.contains("a0[-1]"), "{code}");
+    let declared = format!(" sub_{target:x}();");
+    let returns = code
+        .lines()
+        .find_map(|line| line.strip_suffix(declared.as_str()))
+        .expect("the printed code declares the callee");
     let mut source = String::from("#include <stdint.h>\nstatic uint32_t storage[32];\n");
     source.push_str(&code);
-    writeln!(source, "\nuint64_t sub_{target:x}(uint8_t *object) {{ return (uintptr_t)object - (uintptr_t)storage; }}\nint main(void) {{ uint32_t *object = storage + 16; int32_t adjustments[] = {{-16, -8, 0, 8, 16}}; for (unsigned i = 0; i < 5; ++i) {{ object[-1] = (uint32_t)adjustments[i]; if (sub_{address:x}(object) != 64 - adjustments[i]) return 1; }} return 0; }}").unwrap();
+    writeln!(source, "\n{returns} sub_{target:x}(uint8_t *object) {{ return (uintptr_t)object - (uintptr_t)storage; }}\nint main(void) {{ uint32_t *object = storage + 16; int32_t adjustments[] = {{-16, -8, 0, 8, 16}}; for (unsigned i = 0; i < 5; ++i) {{ object[-1] = (uint32_t)adjustments[i]; if (sub_{address:x}(object) != 64 - adjustments[i]) return 1; }} return 0; }}").unwrap();
     let directory = common::root().join("target/cpp-virtual-adjustment");
     std::fs::create_dir_all(&directory).unwrap();
     for opt in ["-O0", "-O2"] {
