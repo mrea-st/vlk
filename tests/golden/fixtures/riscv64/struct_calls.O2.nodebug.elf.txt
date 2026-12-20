@@ -53,10 +53,10 @@ int64_t state_fill(struct S1 *a0, int64_t a1) {
             }
             uint8_t *v6 = v4->f_0;
             int32_t v7 = a0->f_20;
-            int64_t v9 = (uintptr_t)a0->f_8;
+            uint8_t *v9 = a0->f_8;
             v4->f_0 = v6 + 0x1;
             uint64_t v11 = (int64_t)(int32_t)v1 + v7;
-            *(uint8_t *)((v11 << 32 >> 32) + v9) = *v6;
+            v9[v11 << 32 >> 32] = *v6;
             v4 = a0->f_0;
             v5 = (uint32_t)v4->f_8 - 1;
             v1 = (uint32_t)a0->f_1c + 1;

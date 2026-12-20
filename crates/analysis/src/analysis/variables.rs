@@ -630,6 +630,32 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
 pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
     let held = field_pointers(ir, types);
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+    // A variable holding only a shared pointer field's value is a pointer of its type.
+    let held_values: Vec<(u16, CType)> = loaded_fields(ir, &field_of(ir, types))
+        .into_iter()
+        .filter_map(|(index, key)| {
+            let (name, offset) = key?;
+            if !ir.shared_structures.contains(&name)
+                || types.get(&index).is_some_and(|ty| {
+                    ty.is_pointer() && !vlk_prototypes::prototypes::void_pointer(ty)
+                })
+            {
+                return None;
+            }
+            let structure = ir
+                .structures
+                .iter()
+                .find(|structure| structure.name == name)?;
+            let (_, ty) = structure.fields.iter().find(|(at, _)| *at == offset)?;
+            ty.is_pointer().then(|| (index, ty.clone()))
+        })
+        .collect();
+    for (index, ty) in held_values {
+        if !ir.pointer_values.contains(&index) {
+            ir.pointer_values.push(index);
+        }
+        ir.value_types.insert(index, ty);
+    }
     for structure in &mut ir.structures {
         // A structure shared over several functions has the members they all show.
         if ir.shared_structures.contains(&structure.name) {
@@ -650,54 +676,10 @@ pub type FieldPointers = FxHashMap<(String, u64), Option<Vec<CType>>>;
 /// What `ir` shows of the fields that may hold pointers, with `types` giving the
 /// types of its registers.
 pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPointers {
-    let type_of = |index: u16| {
-        types.get(&index).cloned().or_else(|| {
-            ir.params
-                .iter()
-                .find(|param| param.index == index)
-                .map(|param| param.ty.clone())
-        })
-    };
-    // The pointers to recovered structures frame slots hold, by slot address.
-    let slots = super::structures::slot_pointers(ir);
-    let pointee = |base: &Expr| match base {
-        Expr::Reg { index, width: 64 } => {
-            type_of(*index).and_then(|ty| ty.pointee_struct().map(str::to_owned))
-        }
-        Expr::Load { addr, width: 8, .. } => slots
-            .get(addr.as_ref())
-            .and_then(|ty| ty.pointee_struct().map(str::to_owned)),
-        _ => None,
-    };
-    let field = |addr: &Expr| -> Option<(String, u64)> {
-        let (base, offset) = match addr {
-            Expr::Bin {
-                op: BinOp::Add,
-                lhs,
-                rhs,
-            } => match (lhs.as_ref(), rhs.as_ref()) {
-                (base, Expr::Const(offset)) => (base, *offset),
-                _ => (addr, 0),
-            },
-            _ => (addr, 0),
-        };
-        pointee(base).map(|name| (name, offset))
-    };
+    let type_of = type_of(ir, types);
+    let field = field_of(ir, types);
     let mut held: FxHashMap<(String, u64), Option<Vec<CType>>> = FxHashMap::default();
-    // The registers that only ever hold a field's whole value.
-    let mut loaded: FxHashMap<u16, Option<(String, u64)>> = FxHashMap::default();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            let key = match value {
-                Expr::Load { addr, width: 8, .. } if dest.width == 64 => field(addr),
-                _ => None,
-            };
-            let entry = loaded.entry(dest.index).or_insert_with(|| key.clone());
-            if *entry != key {
-                *entry = None;
-            }
-        }
-    }
+    let loaded = loaded_fields(ir, &field);
     let field_value = |term: &Expr| match term {
         Expr::Load { addr, width: 8, .. } => field(addr),
         Expr::Reg { index, width: 64 } => loaded.get(index).cloned().flatten(),
@@ -764,7 +746,7 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                 }
             }
             Stmt::Machine { inputs, .. } => {
-                if let Some(key) = inputs.first().and_then(field) {
+                if let Some(key) = inputs.first().and_then(&field) {
                     note(key, None);
                 }
             }
@@ -772,6 +754,75 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
         }
     }
     held
+}
+
+/// The type of register `index`, with `types` giving those of the variables.
+fn type_of<'a>(
+    ir: &'a FunctionIr,
+    types: &'a BTreeMap<u16, CType>,
+) -> impl Fn(u16) -> Option<CType> + 'a {
+    move |index| {
+        types.get(&index).cloned().or_else(|| {
+            ir.params
+                .iter()
+                .find(|param| param.index == index)
+                .map(|param| param.ty.clone())
+        })
+    }
+}
+
+/// The recovered structure field an address names, by tag and offset.
+fn field_of<'a>(
+    ir: &'a FunctionIr,
+    types: &'a BTreeMap<u16, CType>,
+) -> impl Fn(&Expr) -> Option<(String, u64)> + 'a {
+    let type_of = type_of(ir, types);
+    // The pointers to recovered structures frame slots hold, by slot address.
+    let slots = super::structures::slot_pointers(ir);
+    move |addr| {
+        let (base, offset) = match addr {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => match (lhs.as_ref(), rhs.as_ref()) {
+                (base, Expr::Const(offset)) => (base, *offset),
+                _ => (addr, 0),
+            },
+            _ => (addr, 0),
+        };
+        match base {
+            Expr::Reg { index, width: 64 } => {
+                type_of(*index).and_then(|ty| ty.pointee_struct().map(str::to_owned))
+            }
+            Expr::Load { addr, width: 8, .. } => slots
+                .get(addr.as_ref())
+                .and_then(|ty| ty.pointee_struct().map(str::to_owned)),
+            _ => None,
+        }
+        .map(|name| (name, offset))
+    }
+}
+
+/// The registers that only ever hold a field's whole value, with that field.
+fn loaded_fields(
+    ir: &FunctionIr,
+    field: &impl Fn(&Expr) -> Option<(String, u64)>,
+) -> FxHashMap<u16, Option<(String, u64)>> {
+    let mut loaded: FxHashMap<u16, Option<(String, u64)>> = FxHashMap::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt::Assign { dest, value, .. } = stmt {
+            let key = match value {
+                Expr::Load { addr, width: 8, .. } if dest.width == 64 => field(addr),
+                _ => None,
+            };
+            let entry = loaded.entry(dest.index).or_insert_with(|| key.clone());
+            if *entry != key {
+                *entry = None;
+            }
+        }
+    }
+    loaded
 }
 
 /// Gives each 8-byte field of `structure` outside a union the pointer type of what
