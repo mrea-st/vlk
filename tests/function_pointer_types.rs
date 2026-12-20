@@ -47,7 +47,8 @@ fn debug_information_function_pointers_keep_their_types() {
 }
 
 /// A call through a pointer the debug information declares passes every
-/// parameter it declares, also one the caller left in its register.
+/// parameter it declares, also one the caller left in its register, and
+/// calls the pointer as its type declares it.
 #[test]
 fn calls_through_declared_pointers_pass_their_parameters() {
     let scratch = common::root().join("target/function-pointer-arguments");
@@ -67,8 +68,9 @@ fn calls_through_declared_pointers_pass_their_parameters() {
          int pass_member(int x, struct ops *o) { return o->narrow(x) + 1; }\n",
     );
     let mut binary = Binary::open(&object).unwrap_or_else(|error| panic!("{error}"));
-    for name in ["pass_first", "pass_member"] {
+    for (name, call) in [("pass_first", "f(x)"), ("pass_member", "o->narrow(x)")] {
         let code = decompiled(&mut binary, name);
-        assert!(code.contains("(x)"), "{code}");
+        assert!(code.contains(call), "{code}");
+        assert!(!code.contains("(*)()"), "{code}");
     }
 }

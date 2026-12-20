@@ -1305,6 +1305,9 @@ pub struct FunctionIr {
     /// The functions called here that return a float in the float return
     /// register, with its type.
     pub callee_float_returns: std::collections::BTreeMap<u64, CType>,
+    /// The function type the debug information declares for the pointer
+    /// each call, by its address, goes through.
+    pub pointer_calls: std::collections::BTreeMap<u64, CType>,
     /// The Go functions called directly whose function data lists the
     /// registers of their arguments: a call to one passes no more.
     pub listed_callees: std::collections::BTreeSet<u64>,
@@ -1362,6 +1365,7 @@ impl FunctionIr {
             callee_results: Default::default(),
             callee_named_arguments: Default::default(),
             callee_float_returns: Default::default(),
+            pointer_calls: Default::default(),
             listed_callees: Default::default(),
             callee_floats: Default::default(),
             callee_float_bits: Default::default(),

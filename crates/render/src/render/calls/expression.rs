@@ -1,4 +1,4 @@
-use super::{Ctx, Expr, Stmt, identity_output, precision, results, return_type};
+use super::{Ctx, Expr, Stmt, identity_output, pointer_function, precision, results, return_type};
 use crate::render::interface::Interface;
 
 /// The expression that names the function a call reaches; `named_syscall`
@@ -31,6 +31,18 @@ fn callee_expression(call: &Stmt, named_syscall: Option<&str>, ctx: &Ctx<'_>) ->
                 && let Some(name) = ctx.symbols.import_name(slot) =>
         {
             vlk_types::types::sanitize(name)
+        }
+        (Some(through), _) if pointer_function(call, ctx).is_some() => {
+            let text = super::super::render_value(through, ctx);
+            // A call binds tighter than any operator but a member's or an
+            // element's access.
+            if text.contains(char::is_whitespace)
+                || text.starts_with(['*', '&', '(', '-', '!', '~'])
+            {
+                format!("({text})")
+            } else {
+                text
+            }
         }
         (Some(through), _) => {
             let text = super::super::render_value(through, ctx);
@@ -367,7 +379,10 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         .call_outputs()
         .iter()
         .any(|output| ctx.call_outputs.used(call, output) && !identity_output(call, output, ctx));
-    if !callee.contains(['(', ')', ' ', '*']) && !callee.starts_with("__builtin_") {
+    if !callee.contains(['(', ')', ' ', '*'])
+        && !callee.starts_with("__builtin_")
+        && pointer_function(call, ctx).is_none()
+    {
         ctx.taken.borrow_mut().insert(callee.clone());
         ctx.call_returns_used
             .borrow_mut()
@@ -413,6 +428,8 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let parameters: Option<Vec<&vlk_types::types::CType>> =
         if let Some(signature) = virtual_signature {
             Some(signature.params.iter().map(|(_, ty)| ty).collect())
+        } else if let Some((params, _)) = pointer_function(call, ctx) {
+            Some(params.iter().collect())
         } else if own {
             if let Some(plan) = ctx.abi {
                 Some(plan.params.iter().map(|(_, ty)| ty).collect())
@@ -433,7 +450,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     // A callee whose declaration is known takes each argument as the type
     // it declares: an integer converts to its parameter's width as C
     // converts it, and a pointer is passed as one.
-    if (through.is_none() || virtual_signature.is_some())
+    if (through.is_none() || virtual_signature.is_some() || pointer_function(call, ctx).is_some())
         && let Some(parameters) = &parameters
         && parameters.len() == args.len()
     {

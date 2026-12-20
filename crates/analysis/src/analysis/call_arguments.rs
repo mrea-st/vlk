@@ -210,6 +210,7 @@ pub(super) fn set_up_arguments(
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
+    let mut pointer_calls = Vec::new();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.convention == Convention::Win64 {
             incoming.clone()
@@ -229,8 +230,9 @@ pub(super) fn set_up_arguments(
         };
         let mut constants = Constants::default();
         let mut touched: FxHashSet<u16> = FxHashSet::default();
-        // The loads the block left in registers, for a call through one.
-        let mut loaded: FxHashMap<u16, Expr> = FxHashMap::default();
+        // What the entry block left in registers, in terms of the registers
+        // as the function was entered, for a call through one.
+        let mut entry_values: FxHashMap<u16, Expr> = FxHashMap::default();
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
@@ -238,17 +240,18 @@ pub(super) fn set_up_arguments(
             // What a call writes, it writes after it reads its arguments.
             let writes = vlk_ir::ir::visit::statement_writes(stmt);
             if !matches!(stmt, Stmt::Call { .. }) {
+                let value = match stmt {
+                    Stmt::Assign { value, .. } if position == 0 => {
+                        in_entry_terms(value, &entry_values, &touched)
+                    }
+                    _ => None,
+                };
                 touched.extend(writes.iter().copied());
                 for register in &writes {
-                    loaded.remove(register);
+                    entry_values.remove(register);
                 }
-                if let Stmt::Assign {
-                    dest,
-                    value: value @ Expr::Load { .. },
-                    ..
-                } = stmt
-                {
-                    loaded.insert(dest.index, value.clone());
+                if let (Stmt::Assign { dest, .. }, Some(value)) = (&*stmt, value) {
+                    entry_values.insert(dest.index, value);
                 }
             }
             let assigned = match stmt {
@@ -273,6 +276,7 @@ pub(super) fn set_up_arguments(
                 convention,
                 args,
                 through,
+                at,
                 ..
             } = stmt
             else {
@@ -327,13 +331,18 @@ pub(super) fn set_up_arguments(
                 );
             }
             constants.clear();
-            let entered = |register: u16| position == 0 && !touched.contains(&register);
-            let declared = through.as_ref().zip(types).and_then(|(through, types)| {
-                let through = match through {
-                    Expr::Reg { index, .. } => loaded.get(index).unwrap_or(through),
-                    through => through,
-                };
-                declared_arity(through, types, *convention, isa, &entered)
+            let declared = through
+                .as_ref()
+                .filter(|_| position == 0)
+                .and_then(|through| in_entry_terms(through, &entry_values, &touched))
+                .zip(types)
+                .and_then(|(through, types)| declared_function(&through, types, *convention, isa));
+            if let (Some(function), Some(at)) = (&declared, at) {
+                pointer_calls.push((*at, function.clone()));
+            }
+            let declared = declared.and_then(|function| match function {
+                CType::Function { params, .. } => Some(params.len()),
+                _ => None,
             });
             let set = registers
                 .iter()
@@ -375,25 +384,62 @@ pub(super) fn set_up_arguments(
             used = false;
             written.clear();
             for register in &writes {
-                loaded.remove(register);
+                entry_values.remove(register);
             }
             touched.extend(writes);
         }
         exits[position] = written;
     }
+    ir.pointer_calls.extend(pointer_calls);
 }
 
-/// How many parameters the debug information declares for the function the
-/// pointer `through` holds, where the call passes each in an integer
-/// register: a parameter of the function still as it was entered, or a
-/// global or a member of a structure a parameter points to.
-fn declared_arity(
+/// `expr` in terms of the registers as the function was entered, where it
+/// reads only those, constants, and registers `values` gives in such terms,
+/// through additions and loads.
+fn in_entry_terms(
+    expr: &Expr,
+    values: &FxHashMap<u16, Expr>,
+    touched: &FxHashSet<u16>,
+) -> Option<Expr> {
+    match expr {
+        Expr::Const(_) => Some(expr.clone()),
+        Expr::Reg { index, .. } => values
+            .get(index)
+            .cloned()
+            .or_else(|| (!touched.contains(index)).then(|| expr.clone())),
+        Expr::Load {
+            addr,
+            width,
+            signed,
+        } => Some(Expr::Load {
+            addr: Box::new(in_entry_terms(addr, values, touched)?),
+            width: *width,
+            signed: *signed,
+        }),
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => Some(Expr::bin(
+            BinOp::Add,
+            in_entry_terms(lhs, values, touched)?,
+            in_entry_terms(rhs, values, touched)?,
+        )),
+        _ => None,
+    }
+}
+
+/// The function type the debug information declares for the pointer
+/// `through`, written in the registers as the function was entered, where
+/// the call passes each parameter in an integer register: a parameter, a
+/// global, or a member of a global structure or of one a parameter points
+/// to.
+fn declared_function(
     through: &Expr,
     types: &vlk_loader::loader::dwarf::FunctionTypes,
     convention: Convention,
     isa: vlk_base::target::Isa,
-    entered: &dyn Fn(u16) -> bool,
-) -> Option<usize> {
+) -> Option<CType> {
     let registers = convention.arguments();
     let in_registers = |ty: &CType| ty.integer().is_some() || ty.is_pointer();
     let parameter = |register: u16| {
@@ -409,15 +455,33 @@ fn declared_arity(
     };
     let word = vlk_arch::arch::pointer_bytes(isa);
     let pointer = match through {
-        Expr::Reg { index, .. } if entered(*index) => parameter(*index)?,
+        Expr::Reg { index, .. } => parameter(*index)?,
         Expr::Load { addr, width, .. } if *width == word => {
             let (base, offset) = match addr.as_ref() {
                 Expr::Const(address) => {
-                    return types
-                        .globals
-                        .iter()
-                        .find(|(global, _, _)| global == address)
-                        .and_then(|(_, ty, _)| arity(ty, registers.len(), in_registers));
+                    let (global, ty, _) = types.globals.iter().find(|(global, _, size)| {
+                        address
+                            .checked_sub(*global)
+                            .is_some_and(|within| within < *size)
+                    })?;
+                    let pointer = if address == global {
+                        ty.clone()
+                    } else {
+                        let CType::Named(name) = ty else {
+                            return None;
+                        };
+                        let structure = name.strip_prefix("struct ")?;
+                        let offset = i64::try_from(address - global).ok()?;
+                        types
+                            .members
+                            .iter()
+                            .find(|member| {
+                                member.structure == structure && member.offset == offset
+                            })?
+                            .ty
+                            .clone()
+                    };
+                    return function(&pointer, registers.len(), in_registers);
                 }
                 Expr::Reg { index, .. } => (*index, 0),
                 Expr::Bin {
@@ -430,9 +494,6 @@ fn declared_arity(
                 },
                 _ => return None,
             };
-            if !entered(base) {
-                return None;
-            }
             let structure = parameter(base)?;
             let structure = structure.pointee_struct()?;
             types
@@ -444,14 +505,14 @@ fn declared_arity(
         }
         _ => return None,
     };
-    arity(&pointer, registers.len(), in_registers)
+    function(&pointer, registers.len(), in_registers)
 }
 
-fn arity(
+fn function(
     pointer: &CType,
     registers: usize,
     in_registers: impl Fn(&CType) -> bool,
-) -> Option<usize> {
+) -> Option<CType> {
     let CType::Pointer(function) = pointer else {
         return None;
     };
@@ -463,5 +524,6 @@ fn arity(
     else {
         return None;
     };
-    (params.len() <= registers && params.iter().all(in_registers)).then_some(params.len())
+    (params.len() <= registers && params.iter().all(in_registers))
+        .then(|| function.as_ref().clone())
 }

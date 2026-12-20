@@ -29,7 +29,7 @@ int tail_direct(int x) {
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x202b0 */
 int tail_indirect(int (*f)(int), int x) {
-    int32_t v3 = ((uint64_t (*)())f)((int32_t)((uint32_t)x + 1));
+    int32_t v3 = f((uint32_t)x + 1);
     return v3;
 }
 

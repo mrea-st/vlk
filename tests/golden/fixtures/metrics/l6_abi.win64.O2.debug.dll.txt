@@ -28,7 +28,7 @@ int tail_direct(int x) {
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x180001020 */
 int tail_indirect(int (*f)(int), int x) {
-    return ((uint64_t (*)())f)((uint32_t)x + 1);
+    return f((uint32_t)x + 1);
 }
 
 == 0x180001030 six_args

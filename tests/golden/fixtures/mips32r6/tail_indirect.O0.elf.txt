@@ -9,7 +9,7 @@
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x20150 */
 int via_ptr(int (*f)(int), int x) {
-    return ((uint32_t (*)())f)((uint32_t)x + 1);
+    return f((uint32_t)x + 1);
 }
 
 == 0x2018c after_ptr
