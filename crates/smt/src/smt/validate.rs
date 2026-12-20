@@ -938,7 +938,7 @@ pub(super) fn modeled(op: Operation) -> bool {
     }
 }
 
-fn registers_read(expr: &Expr, out: &mut BTreeSet<u16>) {
+pub(super) fn registers_read(expr: &Expr, out: &mut BTreeSet<u16>) {
     if let Expr::Reg { index, .. } = expr {
         out.insert(*index);
     }

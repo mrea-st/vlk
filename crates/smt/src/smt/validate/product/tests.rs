@@ -7370,3 +7370,23 @@ fn the_stack_pointer_keeps_its_entry_alignment_in_every_block() {
     assert!(inferred(16).is_none());
     assert!(matches!(inferred(8), Some(Verdict::NotProved { .. })));
 }
+
+#[test]
+fn a_run_with_overlapping_pointers_breaks_what_holds_only_while_they_are_apart() {
+    // x = *p; *q = x + 1; then *p == x only where q misses p.
+    let blocks = vec![
+        block(
+            0,
+            vec![
+                assign(3, load_of(r(1), 8)),
+                store_of(r(2), plus(3, 1), 8),
+                br(1),
+            ],
+        ),
+        block(1, vec![ret(r(3))]),
+    ];
+    let application = application(blocks.clone(), blocks);
+    assert_eq!(samples::pointers(&application), vec![1, 2]);
+    let broken = samples::broken(&application, &[(r(3), load_of(r(1), 8))]);
+    assert_eq!(broken[1], BTreeSet::from([0]));
+}

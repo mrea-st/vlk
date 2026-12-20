@@ -19,7 +19,12 @@ pub(super) fn broken(application: &Application, candidates: &[Candidate]) -> Vec
     if runnable(application) {
         let followed = followed(candidates);
         for seed in 0..RUNS {
-            sample(application, candidates, &followed, seed, &mut broken);
+            if let Some(start) = starting(application, seed) {
+                sample(application, candidates, &followed, seed, start, &mut broken);
+            }
+        }
+        for (seed, start) in (RUNS..).zip(overlapping(application)) {
+            sample(application, candidates, &followed, seed, start, &mut broken);
         }
     }
     broken
@@ -238,11 +243,9 @@ fn sample(
     candidates: &[Candidate],
     followed: &[bool],
     seed: u64,
+    start: State,
     broken: &mut [Vec<bool>],
 ) {
-    let Some(start) = starting(application, seed) else {
-        return;
-    };
     let index = vlk_ir::ir::cfg::index(&application.before);
     let (mut old, mut new) = (start.clone(), start);
     let mut block = 0;
@@ -521,6 +524,89 @@ fn meets_facts(application: &Application, block: usize, old: &State, new: &State
                     register != *sp || entered & (alignment.modulus - 1) == alignment.residue
                 })
     })
+}
+
+/// The distances apart that the pointers of the starts in `overlapping` are.
+const OVERLAPS: [i64; 7] = [0, 8, 16, 32, -8, -16, -32];
+
+/// The most pointers whose pairs `overlapping` starts with.
+const POINTERS: usize = 4;
+
+/// Starts in which two of the registers the entry block reads memory through point
+/// near each other or at one place. A function may be passed overlapping buffers, and a
+/// candidate that holds only while they are apart, such as a byte one buffer holds being
+/// kept by the stores to another, is broken by running such a start instead of by a
+/// query that must find them overlapping through every store.
+fn overlapping(application: &Application) -> Vec<State> {
+    let pointers = pointers(application);
+    let mut starts = Vec::new();
+    for (at, &first) in pointers.iter().enumerate() {
+        for &second in &pointers[at + 1..] {
+            for distance in OVERLAPS {
+                let seed = RUNS + starts.len() as u64;
+                let Some(mut state) = starting(application, seed) else {
+                    return starts;
+                };
+                let mut value = state.register(first).wrapping_add(distance as u64);
+                if application.narrow_registers.contains(&second) {
+                    value &= 0xffff_ffff;
+                }
+                state.registers.insert(second, value);
+                starts.push(state);
+            }
+        }
+    }
+    starts
+}
+
+/// The registers, at most `POINTERS`, whose entry values the entry block's loads and
+/// stores take their addresses from, through the registers it sets from them.
+pub(super) fn pointers(application: &Application) -> Vec<u16> {
+    let Some(entry) = application.before.first() else {
+        return Vec::new();
+    };
+    let sp = application.stack_entries.0;
+    let mut from: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
+    let mut pointers = BTreeSet::new();
+    let entered = |expr: &Expr, from: &BTreeMap<u16, BTreeSet<u16>>| {
+        let mut read = BTreeSet::new();
+        crate::smt::validate::registers_read(expr, &mut read);
+        read.into_iter()
+            .flat_map(|register| {
+                from.get(&register)
+                    .cloned()
+                    .unwrap_or_else(|| BTreeSet::from([register]))
+            })
+            .collect::<BTreeSet<u16>>()
+    };
+    for stmt in &entry.stmts {
+        let mut addresses = Vec::new();
+        for operand in stmt.operands() {
+            loaded_from(operand, &mut addresses);
+        }
+        if let Stmt::Store { addr, .. } = stmt {
+            addresses.push(addr);
+        }
+        for address in addresses {
+            pointers.extend(entered(address, &from));
+        }
+        if let Stmt::Assign { dest, value, .. } = stmt {
+            let entries = entered(value, &from);
+            from.insert(dest.index, entries);
+        }
+    }
+    pointers.remove(&sp);
+    pointers.into_iter().take(POINTERS).collect()
+}
+
+/// The addresses of the loads in `expr`.
+fn loaded_from<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    if let Expr::Load { addr, .. } = expr {
+        out.push(addr);
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        loaded_from(child, out);
+    }
 }
 
 /// The state both sides start the function in, with the facts that
