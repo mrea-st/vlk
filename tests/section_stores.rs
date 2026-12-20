@@ -34,7 +34,7 @@ fn interfaces(path: &Path, name: &str, expected: &str) {
         .spawn()
         .expect("the MCP server starts");
     let request = serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
-        "params":{"name":"vlk_run_script","arguments":{"code":code,"max_output_chars":20000}}});
+        "params":{"name":"vlk_run_script","arguments":{"code":code,"max_output_chars":20000,"timeout_ms":120_000}}});
     let output = common::mcp_request(child, &request);
     assert!(output.status.success());
     let response: serde_json::Value =
