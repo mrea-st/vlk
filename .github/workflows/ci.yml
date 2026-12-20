@@ -234,9 +234,11 @@ jobs:
           cargo +nightly install cargo-fuzz --locked
       - run: python3 -I tests/scripts/fuzz.py --seed-only
       # Leak suppressions match function names, so the sanitizer needs the
-      # symbolizer of the runner's clang.
+      # symbolizer of the runner's clang. One thread keeps the memory the
+      # sanitizer holds for freed blocks to what one input uses.
       - env:
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
+          VLK_THREADS: 1
         run: |
           PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
           for target in elf pe macho functions decompile script_request mcp_request; do
