@@ -7476,3 +7476,70 @@ fn a_model_breaking_an_invariant_of_its_source_is_run_no_farther() {
         BTreeSet::from([0])
     );
 }
+
+#[test]
+fn the_pointers_of_overlapping_starts_are_those_any_block_reads_memory_through() {
+    // The entry block only copies p and tests n; a later block reads through the copy
+    // and writes through q, which it reaches without the entry block setting it.
+    let blocks = vec![
+        block(
+            0,
+            vec![
+                assign(5, r(1)),
+                Stmt::Brif {
+                    at: None,
+                    cond: Cond::Eq,
+                    lhs: r(3),
+                    rhs: Expr::Const(0),
+                    target: 2,
+                },
+            ],
+        ),
+        block(
+            1,
+            vec![
+                assign(6, load_of(r(5), 8)),
+                store_of(r(2), plus(6, 1), 8),
+                br(2),
+            ],
+        ),
+        block(2, vec![ret(r(6))]),
+    ];
+    let application = application(blocks.clone(), blocks);
+    assert_eq!(samples::pointers(&application), vec![1, 2]);
+}
+
+#[test]
+fn a_run_with_a_pointer_into_an_unfollowed_frame_breaks_what_holds_only_while_it_points_elsewhere()
+{
+    // x = *p; the new frame's lowest slot = x + 1; then *p == x only where p misses it.
+    let blocks = vec![
+        block(
+            0,
+            vec![
+                assign(31, plus(31, -32)),
+                assign(3, load_of(r(1), 8)),
+                store_of(r(31), plus(3, 1), 8),
+                br(1),
+            ],
+        ),
+        block(1, vec![ret(r(3))]),
+    ];
+    let entries = vec![Some(0), Some(-32)];
+    let application = Application {
+        stack_entries: (31, [entries.clone(), entries]),
+        ..application(blocks.clone(), blocks)
+    };
+    let candidates = [(r(3), load_of(r(1), 8))];
+    assert_eq!(
+        samples::broken(&application, &candidates)[1],
+        BTreeSet::from([0])
+    );
+    // Where the frame addresses are followed, a pointer from elsewhere misses the frame.
+    let followed = Application {
+        frame_addresses: [&application.before, &application.after]
+            .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 31, false)),
+        ..application.clone()
+    };
+    assert!(samples::broken(&followed, &candidates)[1].is_empty());
+}

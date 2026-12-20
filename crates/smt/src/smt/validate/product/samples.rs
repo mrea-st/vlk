@@ -563,14 +563,19 @@ fn meets_facts(application: &Application, block: usize, old: &State, new: &State
 /// The distances apart that the pointers of the starts in `overlapping` are.
 const OVERLAPS: [i64; 7] = [0, 8, 16, 32, -8, -16, -32];
 
+/// How far above the deepest stack pointer of the frame the pointers of the starts in
+/// `overlapping` that reach into it are.
+const INTO_FRAME: [u64; 4] = [0, 4, 8, 16];
+
 /// The most pointers whose pairs `overlapping` starts with.
 const POINTERS: usize = 4;
 
-/// Starts in which two of the registers the entry block reads memory through point
-/// near each other or at one place. A function may be passed overlapping buffers, and a
-/// candidate that holds only while they are apart, such as a byte one buffer holds being
-/// kept by the stores to another, is broken by running such a start instead of by a
-/// query that must find them overlapping through every store.
+/// Starts in which two of the registers the function reads memory through from their
+/// entry values point near each other or at one place, or one points into the frame
+/// where nothing keeps it out. A function may be passed
+/// overlapping buffers, and a candidate that holds only while they are apart, such as a
+/// byte one buffer holds being kept by the stores to another, is broken by running such
+/// a start instead of by a query that must find them overlapping through every store.
 fn overlapping(application: &Application) -> Vec<State> {
     let pointers = pointers(application);
     // A register the entry facts tie to others keeps the value `starting` gives it.
@@ -588,6 +593,36 @@ fn overlapping(application: &Application) -> Vec<State> {
                 .any(|(&half, &(whole, _))| register == half || register == whole)
     };
     let mut starts = Vec::new();
+    // Where neither side follows its frame addresses, nothing keeps a pointer from
+    // reaching into the frame the function makes below the entry stack pointer.
+    let sp = application.stack_entries.0;
+    let deepest = application.stack_entries.1[0]
+        .iter()
+        .flatten()
+        .min()
+        .copied();
+    if let Some(deepest) = deepest
+        && application.frame_addresses.iter().all(Option::is_none)
+        && application.private_frame.is_none()
+    {
+        for &pointer in pointers.iter().filter(|&&pointer| !tied(pointer)) {
+            for above in INTO_FRAME {
+                let seed = RUNS + starts.len() as u64;
+                let Some(mut state) = starting(application, seed) else {
+                    return starts;
+                };
+                let mut value = state
+                    .register(sp)
+                    .wrapping_add(deepest as u64)
+                    .wrapping_add(above);
+                if application.narrow_registers.contains(&pointer) {
+                    value &= 0xffff_ffff;
+                }
+                state.registers.insert(pointer, value);
+                starts.push(state);
+            }
+        }
+    }
     for (at, &first) in pointers.iter().enumerate() {
         for &second in pointers[at + 1..].iter().filter(|&&second| !tied(second)) {
             for distance in OVERLAPS {
@@ -607,27 +642,85 @@ fn overlapping(application: &Application) -> Vec<State> {
     starts
 }
 
-/// The registers, at most `POINTERS`, whose entry values the entry block's loads and
-/// stores take their addresses from, through the registers it sets from them.
+/// The registers, at most `POINTERS`, that the function reads on entry and whose entry
+/// values some load or store takes its address from, through the registers the function
+/// sets from them anywhere.
 pub(super) fn pointers(application: &Application) -> Vec<u16> {
-    let Some(entry) = application.before.first() else {
+    let blocks = &application.before;
+    let sp = application.stack_entries.0;
+    // The registers each block reads before it sets them, and those it sets.
+    let (reads, sets): (Vec<BTreeSet<u16>>, Vec<BTreeSet<u16>>) = blocks
+        .iter()
+        .map(|block| {
+            let (mut reads, mut sets) = (BTreeSet::new(), BTreeSet::new());
+            for stmt in &block.stmts {
+                for operand in stmt.operands() {
+                    let mut read = BTreeSet::new();
+                    crate::smt::validate::registers_read(operand, &mut read);
+                    reads.extend(read.difference(&sets).copied().collect::<Vec<_>>());
+                }
+                if let Stmt::Assign { dest, .. } = stmt {
+                    sets.insert(dest.index);
+                }
+            }
+            (reads, sets)
+        })
+        .unzip();
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let mut live = reads;
+    loop {
+        let mut grown = false;
+        for block in (0..blocks.len()).rev() {
+            let after: Vec<u16> = successors[block]
+                .iter()
+                .flat_map(|&next| &live[next])
+                .filter(|register| !sets[block].contains(register))
+                .copied()
+                .collect();
+            for register in after {
+                grown |= live[block].insert(register);
+            }
+        }
+        if !grown {
+            break;
+        }
+    }
+    let Some(mut entered) = live.into_iter().next() else {
         return Vec::new();
     };
-    let sp = application.stack_entries.0;
-    let mut from: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
-    let mut pointers = BTreeSet::new();
-    let entered = |expr: &Expr, from: &BTreeMap<u16, BTreeSet<u16>>| {
+    entered.remove(&sp);
+    // The entry registers each register may hold a value from, wherever it is set.
+    let mut from: BTreeMap<u16, BTreeSet<u16>> = entered
+        .iter()
+        .map(|&register| (register, BTreeSet::from([register])))
+        .collect();
+    let stmts = || application.before.iter().flat_map(|block| &block.stmts);
+    let sources = |expr: &Expr, from: &BTreeMap<u16, BTreeSet<u16>>| {
         let mut read = BTreeSet::new();
         crate::smt::validate::registers_read(expr, &mut read);
-        read.into_iter()
-            .flat_map(|register| {
-                from.get(&register)
-                    .cloned()
-                    .unwrap_or_else(|| BTreeSet::from([register]))
-            })
+        read.iter()
+            .filter_map(|register| from.get(register))
+            .flatten()
+            .copied()
             .collect::<BTreeSet<u16>>()
     };
-    for stmt in &entry.stmts {
+    loop {
+        let mut grown = false;
+        for stmt in stmts() {
+            if let Stmt::Assign { dest, value, .. } = stmt {
+                let more = sources(value, &from);
+                let held = from.entry(dest.index).or_default();
+                let before = held.len();
+                held.extend(more);
+                grown |= held.len() > before;
+            }
+        }
+        if !grown {
+            break;
+        }
+    }
+    let mut pointers = BTreeSet::new();
+    for stmt in stmts() {
         let mut addresses = Vec::new();
         for operand in stmt.operands() {
             loaded_from(operand, &mut addresses);
@@ -636,14 +729,9 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
             addresses.push(addr);
         }
         for address in addresses {
-            pointers.extend(entered(address, &from));
-        }
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            let entries = entered(value, &from);
-            from.insert(dest.index, entries);
+            pointers.extend(sources(address, &from));
         }
     }
-    pointers.remove(&sp);
     pointers.into_iter().take(POINTERS).collect()
 }
 
