@@ -14,6 +14,10 @@ use super::Application;
 /// What [`dead`] takes on trust of a frame whose addresses escape.
 pub(super) const UNADDRESSABLE_SAVES: &str = "callee-save slots are not addressable: no address the function computes from its frame or hands out reaches them";
 
+/// What [`unspecified`] takes on trust of the registers' entry values.
+pub(super) const MEANINGLESS_SCRATCH: &str =
+    "a scratch register that carries no argument has no meaningful value on entry";
+
 /// The frame bases before each statement, and the frame bytes each statement loads
 /// through them.
 struct Frame {
@@ -145,6 +149,66 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
         .iter()
         .zip(blocks)
         .any(|(&before, block)| before && block.stmts.iter().any(writes))
+}
+
+/// Whether the store at `at` keeps nothing: it is to the frame, and stores the value a
+/// register enters with that the convention gives no meaning, as a scratch register
+/// that takes no argument, and that nothing else reads. The original then runs as the
+/// rewrite does from the entry state in which the register enters with the bytes the
+/// store overwrites.
+fn unspecified(
+    application: &Application,
+    index: &rustc_hash::FxHashMap<u64, usize>,
+    absent: &BTreeSet<(usize, usize)>,
+    at: (usize, usize),
+    sp: u16,
+) -> bool {
+    let blocks = &application.before;
+    let Stmt::Store {
+        addr,
+        value: Expr::Reg {
+            index: register,
+            width: 64,
+        },
+        width: 8,
+        ..
+    } = &blocks[at.0].stmts[at.1]
+    else {
+        return false;
+    };
+    let convention = application.convention;
+    let entered = at.0 == 0
+        && vlk_ir::ir::cfg::predecessors(&vlk_ir::ir::cfg::block_successors(blocks))[0].is_empty()
+        && !blocks[0].stmts[..at.1].iter().any(|stmt| {
+            vlk_ir::ir::visit::statement_writes_register(stmt, *register)
+                || vlk_ir::ir::visit::statement_reads(stmt).contains(register)
+        });
+    entered
+        && *register != sp
+        && convention.clobbered().contains(register)
+        && !convention.arguments().contains(register)
+        && link_register(convention) != Some(*register)
+        && matches!(vlk_ir::ir::memory::split_offset(addr).0, Expr::Reg { index, .. } if *index == sp)
+        && unread(blocks, index, absent, at, *register).is_ok()
+}
+
+/// Whether [`check`] takes [`MEANINGLESS_SCRATCH`] on trust: it removes a store that
+/// [`unspecified`] finds keeps nothing.
+pub(super) fn assumes_meaningless_scratch(application: &Application) -> bool {
+    let Some(removed) = removed(&application.before, &application.after) else {
+        return false;
+    };
+    let index = vlk_ir::ir::cfg::index(&application.before);
+    let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
+    removed.iter().any(|&at| {
+        unspecified(
+            application,
+            &index,
+            &absent,
+            at,
+            application.stack_entries.0,
+        )
+    })
 }
 
 /// Whether [`check`] takes [`UNADDRESSABLE_SAVES`] on trust: it removes stores from a
@@ -289,25 +353,35 @@ fn dead(
         return Err("a store was removed from a function with landing pads");
     }
     let blocks = &application.before;
+    let index = vlk_ir::ir::cfg::index(blocks);
+    let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
+    let unspecified: BTreeSet<(usize, usize)> = removed
+        .iter()
+        .copied()
+        .filter(|&at| unspecified(application, &index, &absent, at, sp))
+        .collect();
     // Where the frame bases are followed, no address but theirs reaches the frame.
     // Where other addresses do, none reaches a callee-save slot, so only the saves
     // may be removed.
     let unfollowed = "a store was removed from a frame whose addresses are not followed";
     let Some(frame) = Frame::of(blocks, sp, application.frame_addresses[0].as_deref()) else {
-        return Err(unfollowed);
+        return if unspecified.len() == removed.len() {
+            Ok(())
+        } else {
+            Err(unfollowed)
+        };
     };
     if frame.escaped
-        && removed
-            .iter()
-            .any(|&(block, position)| match &blocks[block].stmts[position] {
-                Stmt::Store { .. } => !saves(application, &frame, (block, position), sp),
-                stmt => reload(stmt, sp).is_none(),
-            })
+        && removed.iter().any(|&(block, position)| {
+            !unspecified.contains(&(block, position))
+                && match &blocks[block].stmts[position] {
+                    Stmt::Store { .. } => !saves(application, &frame, (block, position), sp),
+                    stmt => reload(stmt, sp).is_none(),
+                }
+        })
     {
         return Err(unfollowed);
     }
-    let index = vlk_ir::ir::cfg::index(blocks);
-    let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
     let moves = |stmt: &Stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp);
     if removed
         .iter()
@@ -318,7 +392,7 @@ fn dead(
     }
     for &(block, position) in removed {
         // The stack pointer's moves were dealt with together.
-        if moves(&blocks[block].stmts[position]) {
+        if moves(&blocks[block].stmts[position]) || unspecified.contains(&(block, position)) {
             continue;
         }
         if let Some(register) = reload(&blocks[block].stmts[position], sp) {

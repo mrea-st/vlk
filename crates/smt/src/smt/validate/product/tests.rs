@@ -7661,3 +7661,61 @@ fn a_changed_mask_on_a_whole_lane_is_not_proved() {
     );
     assert!(matches!(verdict, Verdict::NotProved { .. }), "{verdict:?}");
 }
+
+#[test]
+fn a_push_of_a_register_entering_with_nothing_may_go_whatever_reads_its_slot() {
+    // push rax: rax (0) takes no argument, and a call of unknown arguments may read
+    // the slot as its first stack argument.
+    let unknown = || call_of(Convention::SysV, None);
+    let function = |pushed: bool, body: Vec<Stmt>| {
+        let mut all = vec![assign(4, plus(4, -8))];
+        if pushed {
+            all.push(store(r(4), r(0)));
+        }
+        all.extend(body);
+        all.push(assign(4, plus(4, 8)));
+        all.push(ret(r(1)));
+        vec![block(0x1000, all)]
+    };
+    let checked = |body: Vec<Stmt>| {
+        check(
+            &framed_unfollowed(function(true, body.clone()), function(false, body)),
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let cleared = vec![assign(0, Expr::Const(0)), unknown()];
+    assert_eq!(checked(cleared.clone()), Verdict::Proved);
+    let assumption = "a scratch register that carries no argument has no meaningful value on entry";
+    let pushed = framed_unfollowed(function(true, cleared.clone()), function(false, cleared));
+    assert!(pushed.assumptions().contains(&assumption));
+    let kept = framed_unfollowed(function(true, vec![]), function(true, vec![]));
+    assert!(!kept.assumptions().contains(&assumption));
+    // rax read again, here by the call, holds what the slot held.
+    assert_eq!(
+        checked(vec![unknown()]),
+        Verdict::Unchecked("a removed store is followed by a call of unknown arguments")
+    );
+    // rdi (7) takes an argument.
+    let argument = |pushed: bool| {
+        let mut all = vec![assign(4, plus(4, -8))];
+        if pushed {
+            all.push(store(r(4), r(7)));
+        }
+        all.extend([
+            assign(7, Expr::Const(0)),
+            unknown(),
+            assign(4, plus(4, 8)),
+            ret(r(1)),
+        ]);
+        vec![block(0x1000, all)]
+    };
+    assert_eq!(
+        check(
+            &framed_unfollowed(argument(true), argument(false)),
+            50_000_000,
+            1_000_000_000
+        ),
+        Verdict::Unchecked("a removed store is followed by a call of unknown arguments")
+    );
+}
