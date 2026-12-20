@@ -39,7 +39,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
                     __builtin_memmove(dst + (int64_t)((uint64_t)v5 + 0x20), src + (int64_t)((uint64_t)v5 + 0x20), 32);
                     __builtin_memmove(dst + (int64_t)((uint64_t)v5 + 0x40), src + (int64_t)((uint64_t)v5 + 0x40), 32);
                     __builtin_memmove(dst + (int64_t)((uint64_t)v5 + 0x60), src + (int64_t)((uint64_t)v5 + 0x60), 32);
-                    v5 = (uint64_t)v5 - -128;
+                    v5 = (uint64_t)v5 + 128;
                     v3 -= 4;
                 } while (v3 != 0);
             } else {

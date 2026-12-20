@@ -211,6 +211,30 @@ fn folds_an_offset_from_a_subtracted_base() {
     assert_eq!(*value, expected, "{}", ir.render());
 }
 
+/// `sub $-0x80, %rax` adds 0x80.
+#[test]
+fn subtracting_a_negative_constant_adds_its_magnitude() {
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![Stmt::Ret {
+            value: Expr::bin(
+                BinOp::Sub,
+                Expr::reg(7, 64),
+                Expr::Const(0x80u64.wrapping_neg()),
+            ),
+            at: None,
+        }],
+    );
+
+    simplify(&mut ir);
+
+    let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[0] else {
+        panic!("the return stays");
+    };
+    let expected = Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x80));
+    assert_eq!(*value, expected, "{}", ir.render());
+}
+
 #[test]
 fn a_narrow_read_of_a_constant_keeps_its_low_bits() {
     let mut ir = FunctionIr::single_block(

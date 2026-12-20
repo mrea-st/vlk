@@ -1368,7 +1368,8 @@ pub fn algebraic(expr: Expr) -> Expr {
 }
 
 /// Reassociates constant offsets so an address reads as one base plus one
-/// displacement (`(sp - 0x20) + 8` becomes `sp - 0x18`).
+/// displacement (`(sp - 0x20) + 8` becomes `sp - 0x18`), and subtracting a
+/// negative constant adds its magnitude.
 fn fold_offsets(expr: Expr) -> Expr {
     let Expr::Bin { op, lhs, rhs } = expr else {
         return expr;
@@ -1376,6 +1377,13 @@ fn fold_offsets(expr: Expr) -> Expr {
     let Expr::Const(delta) = rhs.as_ref() else {
         return Expr::Bin { op, lhs, rhs };
     };
+    if op == vlk_ir::ir::BinOp::Sub && (*delta as i64) < 0 && *delta != i64::MIN as u64 {
+        return fold_offsets(Expr::bin(
+            vlk_ir::ir::BinOp::Add,
+            *lhs,
+            Expr::constant(delta.wrapping_neg()),
+        ));
+    }
     let Expr::Bin {
         op: inner_op,
         lhs: base,

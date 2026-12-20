@@ -159,6 +159,49 @@ fn branch_offsets_and_round_trips_are_equivalent() {
 }
 
 #[test]
+fn subtracting_a_negative_constant_is_adding_its_magnitude() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for bits in [8, 16, 32, 64] {
+        let x = Expr::reg(0, bits);
+        for offset in [u64::MAX, 0x80u64.wrapping_neg(), 0xffff_ffff_8000_0000] {
+            let subtracted = raw_bin(BinOp::Sub, x.clone(), Expr::Const(offset));
+            let before = FunctionIr::single_block(
+                Isa::X86_64,
+                vec![
+                    assign(1, bits, subtracted.clone()),
+                    Stmt::Store {
+                        addr: subtracted,
+                        value: Expr::reg(1, bits),
+                        width: 8,
+                        at: None,
+                    },
+                    Stmt::Ret {
+                        value: Expr::reg(1, bits),
+                        at: None,
+                    },
+                ],
+            );
+            let mut after = before.clone();
+            vlk_analysis::passes::simplify::simplify(&mut after);
+            assert_ne!(
+                format!("{:?}", before.blocks),
+                format!("{:?}", after.blocks),
+                "the subtraction is rewritten"
+            );
+            proofs.function(
+                format!("negative offset/{bits}/{offset:#x}"),
+                &before,
+                &after,
+            );
+        }
+    }
+    proofs.check();
+}
+
+#[test]
 fn sums_substitutions_and_field_partitions_are_equivalent() {
     if !Proofs::available() {
         return;

@@ -650,7 +650,7 @@ metrics/struct_arrays.x86_64.O0.debug.elf: 25 lines, 3 prelude lines, 2 variable
 metrics/struct_arrays.x86_64.O0.stripped.elf: 24 lines, 7 prelude lines, 3 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 metrics/struct_arrays.x86_64.O2.debug.elf: 51 lines, 3 prelude lines, 8 variables, 17 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 metrics/struct_arrays.x86_64.O2.stripped.elf: 47 lines, 6 prelude lines, 6 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
-metrics/struct_calls.aarch64.O0.debug.elf: 123 lines, 9 prelude lines, 9 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
+metrics/struct_calls.aarch64.O0.debug.elf: 122 lines, 9 prelude lines, 8 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 metrics/struct_calls.aarch64.O0.stripped.elf: 48 lines, 23 prelude lines, 8 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 metrics/struct_calls.aarch64.O2.debug.elf: 133 lines, 24 prelude lines, 14 variables, 11 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
 metrics/struct_calls.aarch64.O2.stripped.elf: 59 lines, 38 prelude lines, 14 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
@@ -658,7 +658,7 @@ metrics/struct_calls.win64.O0.debug.dll: 125 lines, 9 prelude lines, 9 variables
 metrics/struct_calls.win64.O0.stripped.dll: 48 lines, 23 prelude lines, 8 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 metrics/struct_calls.win64.O2.debug.dll: 129 lines, 25 prelude lines, 10 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 metrics/struct_calls.win64.O2.stripped.dll: 53 lines, 36 prelude lines, 10 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
-metrics/struct_calls.x86_64.O0.debug.elf: 124 lines, 9 prelude lines, 10 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
+metrics/struct_calls.x86_64.O0.debug.elf: 123 lines, 7 prelude lines, 9 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 metrics/struct_calls.x86_64.O0.stripped.elf: 49 lines, 24 prelude lines, 9 variables, 5 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 metrics/struct_calls.x86_64.O2.debug.elf: 131 lines, 24 prelude lines, 9 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 metrics/struct_calls.x86_64.O2.stripped.elf: 57 lines, 38 prelude lines, 9 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
@@ -1546,7 +1546,7 @@ powerpc64/strings.O2.nodebug.elf: 5 lines, 5 prelude lines, 0 variables, 1 casts
 powerpc64/struct_arrays.O0.elf: 24 lines, 5 prelude lines, 4 variables, 19 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 powerpc64/struct_arrays.O2.elf: 72 lines, 23 prelude lines, 13 variables, 29 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
 powerpc64/struct_arrays.O2.nodebug.elf: 74 lines, 7 prelude lines, 14 variables, 13 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 3 nesting
-powerpc64/struct_calls.O0.elf: 123 lines, 9 prelude lines, 8 variables, 14 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
+powerpc64/struct_calls.O0.elf: 123 lines, 7 prelude lines, 8 variables, 12 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 powerpc64/struct_calls.O2.elf: 137 lines, 10 prelude lines, 17 variables, 7 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
 powerpc64/struct_calls.O2.nodebug.elf: 63 lines, 24 prelude lines, 17 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
 powerpc64/structs.O0.elf: 67 lines, 5 prelude lines, 12 variables, 25 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
