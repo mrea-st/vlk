@@ -32,7 +32,7 @@ void state_tally(struct state *s, unsigned char symbol) {
 
     v3 = (uintptr_t)((uint8_t *)s + 0x18 + ((symbol & 0xf) << 2)) & 0xffffffff;
     *(uint16_t *)v3 = *(uint16_t *)v3 + 1;
-    s->pending = s->pending + 1;
+    s->pending += 1;
 }
 
 == 0x2014c state_fill

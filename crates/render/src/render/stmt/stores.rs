@@ -147,7 +147,7 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: &u8, ctx: &Ctx<'_>) -> St
                             width: read_width,
                             ..
                         } = without_update_mask(lhs, stored_bits)
-                        && read.as_ref() == addr
+                        && expr::unmasked_object_address(read, ctx).as_ref() == addr
                         && read_width == width
                         && let Some(symbol) = match op {
                             BinOp::Shl => Some("<<"),

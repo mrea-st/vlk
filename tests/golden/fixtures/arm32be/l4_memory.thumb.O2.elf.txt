@@ -57,7 +57,7 @@ int array_sum(int *a, int n) {
         }
         v14 += *(uint32_t *)((uintptr_t)(a + v4) & 0xffffffff);
         if (v1 != 1) {
-            struct S1 *v13 = (struct S1 *)((uintptr_t)(a + v4) & 0xffffffff);
+            struct S1 *v13 = (struct S1 *)(a + v4);
             v14 += v13->f_4;
             if (v1 != 2) {
                 v14 += v13->f_8;

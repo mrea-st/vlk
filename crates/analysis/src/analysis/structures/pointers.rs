@@ -20,6 +20,15 @@ fn replace(value: &mut Expr, phases: &[(u16, u64)], bits: u8) {
         && let Some((_, phase)) = phases.iter().find(|(register, _)| register == index)
     {
         *value = Expr::bin(BinOp::Add, value.clone(), Expr::Const(*phase));
+        // The register keeps only `bits` bits of what it is assigned, so the phase put
+        // back wraps there too.
+        if bits < 64 {
+            *value = Expr::bin(
+                BinOp::And,
+                value.clone(),
+                Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
+            );
+        }
         return;
     }
     for child in vlk_ir::ir::visit::children_mut(value) {

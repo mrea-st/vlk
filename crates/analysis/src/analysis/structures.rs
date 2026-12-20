@@ -128,6 +128,11 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
             }
         }
         structures.push(structure);
+        // The wrap stays in the code: only the C of a 32-bit target, whose address
+        // arithmetic wraps at 32 bits, may read a field address without it.
+        if let Some(original) = original {
+            ir.blocks = original;
+        }
     }
     structures
 }
@@ -138,9 +143,9 @@ fn pointer_bits(ir: &FunctionIr) -> u8 {
 }
 
 /// The blocks of `ir` with the addresses at a small offset from `register`, or from a
-/// copy of it, no longer wrapped to 32 bits, or None where none is: the fields of an
-/// object a 32-bit pointer points to lie within the address space, so their addresses
-/// never wrap.
+/// copy of it, no longer wrapped to 32 bits, or None where none is, for finding the
+/// fields of the object a 32-bit pointer points to: they lie within the address space,
+/// so their addresses never wrap.
 fn unmasked(ir: &FunctionIr, register: u16) -> Option<Vec<vlk_ir::ir::Block>> {
     fn unmask(expr: &mut Expr, registers: &[u16], bits: u8) -> bool {
         if let Expr::Bin {
@@ -354,6 +359,10 @@ fn variable_structures(ir: &mut FunctionIr, function: &str, structures: &mut Vec
                     CType::pointer_to(CType::Named(format!("struct {name}"))),
                 );
             }
+        }
+        if let Some(original) = original {
+            ir.blocks = original;
+            touches = memory_accesses(ir);
         }
     }
 }

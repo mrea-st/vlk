@@ -114,6 +114,8 @@ pub(crate) fn float_operand(
                 Precision::Single => "float",
                 Precision::Double => "double",
             };
+            let unmasked = super::memory::unmasked_object_address(addr, ctx);
+            let addr = unmasked.as_ref();
             if let Some(member) = member_access(addr, *width, ctx)
                 && member.precision() == Some(precision)
             {

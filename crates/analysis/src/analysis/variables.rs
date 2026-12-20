@@ -1229,6 +1229,16 @@ fn copied(expr: &Expr) -> Option<u16> {
 }
 
 pub fn base(addr: &Expr) -> Option<u16> {
+    // An address wrapped to 32 bits, as a 32-bit target computes it.
+    if let Expr::Bin {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = addr
+        && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+    {
+        return base(lhs);
+    }
     fn terms<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
         match expr {
             Expr::Bin {

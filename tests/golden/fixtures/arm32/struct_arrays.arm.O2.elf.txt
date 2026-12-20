@@ -18,7 +18,7 @@ struct item {
     uint8_t gap_0xa[0x2];
 };
 int item_weight(struct item *items, int i) {
-    struct S1 *v1 = (struct S1 *)((uintptr_t)((uint8_t *)items + ((uint32_t)i * 3 << 2)) & 0xffffffff);
+    struct S1 *v1 = (struct S1 *)((uint8_t *)items + ((uint64_t)((uint32_t)i * 3) << 2));
     return v1->f_4 * v1->f_8;
 }
 

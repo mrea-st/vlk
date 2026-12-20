@@ -2220,7 +2220,7 @@ void blend(unsigned int *out, unsigned int *a, unsigned int *b, unsigned int *m,
                         vector.high.u64 = (*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32) & ~vector.high.u64 | vector.high.u64 & v25;
                         *v18 = vector.low.u64 << 32 | vector.low.u64 >> 32;
                         v18[1] = vector.high.u64 << 32 | vector.high.u64 >> 32;
-                        v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
+                        v18 += 0x2;
                         if (v32 == 0) break;
                     }
                     if (v1 == v2) {

@@ -686,3 +686,18 @@ fn frame_addresses_drop_a_base_two_edges_bring_at_different_offsets() {
     )];
     assert_eq!(frame_addresses(&moved, SP, false), None);
 }
+
+#[test]
+fn addresses_wrapped_to_32_bits_from_one_base_are_disjoint_modulo_the_wrap() {
+    let wrapped = |offset: u64| {
+        Expr::bin(
+            BinOp::And,
+            Expr::bin(BinOp::Add, Expr::reg(1, 32), Expr::Const(offset)),
+            Expr::Const(0xffff_ffff),
+        )
+    };
+    assert!(disjoint(&wrapped(0x10), 4, &wrapped(0x58), 2, None));
+    assert!(disjoint(&wrapped(0xffff_fffc), 4, &wrapped(0), 4, None));
+    assert!(!disjoint(&wrapped(0xffff_fffe), 4, &wrapped(0), 4, None));
+    assert!(!disjoint(&wrapped(0x10), 4, &wrapped(0x12), 2, None));
+}

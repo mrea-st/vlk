@@ -278,7 +278,7 @@ int skip_negatives(int *p, int n) {
         int32_t v16 = *(uint32_t *)((uintptr_t)(p + v4) & 0xffffffff);
         v20 += (v16 & (v16 >> 31 ^ 0xffffffff));
         if (v1 != 1) {
-            struct S1 *v17 = (struct S1 *)((uintptr_t)(p + v4) & 0xffffffff);
+            struct S1 *v17 = (struct S1 *)(p + v4);
             int32_t v22 = v17->f_4;
             v20 += (v22 & (v22 >> 31 ^ 0xffffffff));
             if (v1 != 2) {
@@ -309,7 +309,7 @@ int find_pair(int *p, int n, int target) {
                 uint32_t v5 = *(uint32_t *)((uintptr_t)(p + v3) & 0xffffffff);
                 uint32_t v6 = v3;
                 for (;;) {
-                    uint32_t *v7 = (uint32_t *)((uintptr_t)(p + v6) & 0xffffffff);
+                    int *v7 = p + v6;
                     if (v7[1] + v5 != target) {
                         uint32_t v8 = v2 + v6;
                         if (v8 != 0xfffffffe) {

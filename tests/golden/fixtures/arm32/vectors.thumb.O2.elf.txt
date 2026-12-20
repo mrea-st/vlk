@@ -2099,7 +2099,7 @@ void blend(unsigned int *out, unsigned int *a, unsigned int *b, unsigned int *m,
                         v15 = (v15 + 16) & 0xffffffff;
                         *v18 = vector_3.low.s64 & vector.low.s64 | vector_2.low.s64 & ~vector.low.s64;
                         v18[1] = vector_3.high.s64 & vector.high.s64 | vector_2.high.s64 & ~vector.high.s64;
-                        v18 = (uint64_t *)((uintptr_t)(v18 + 0x2) & 0xffffffff);
+                        v18 += 0x2;
                         if (v27 == 0) break;
                     }
                     if (v1 == v2) {

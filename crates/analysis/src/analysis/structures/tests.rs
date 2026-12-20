@@ -911,11 +911,9 @@ fn a_32_bit_integer_read_at_fixed_offsets_wrapped_to_32_bits_points_at_a_structu
         ir.params[0].ty,
         CType::pointer_to(CType::Named(format!("struct {}", structure.name)))
     );
+    // The code keeps the wrap, which the target computes.
     let Stmt::Store { addr, .. } = &ir.blocks[0].stmts[2] else {
         unreachable!();
     };
-    assert_eq!(
-        *addr,
-        Expr::bin(BinOp::Add, Expr::reg(7, 32), Expr::Const(16))
-    );
+    assert_eq!(*addr, wrapped(16));
 }

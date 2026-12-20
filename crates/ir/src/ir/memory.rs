@@ -606,6 +606,24 @@ pub fn disjoint(a: &Expr, a_width: u8, b: &Expr, b_width: u8, frame: Option<&Fra
     {
         return true;
     }
+    // Two addresses wrapped to 32 bits from one base lie a constant apart modulo 2^32.
+    fn wrapped(addr: &Expr) -> Option<(&Expr, i64)> {
+        match addr {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => Some(split_offset(lhs)),
+            _ => None,
+        }
+    }
+    if let (Some((a_base, a_offset)), Some((b_base, b_offset))) = (wrapped(a), wrapped(b)) {
+        if a_base != b_base {
+            return false;
+        }
+        let apart = b_offset.wrapping_sub(a_offset).rem_euclid(1 << 32);
+        return apart >= i64::from(a_width) && (1 << 32) - apart >= i64::from(b_width);
+    }
     let (a_base, a_offset) = split_offset(a);
     let (b_base, b_offset) = split_offset(b);
     if a_base != b_base {

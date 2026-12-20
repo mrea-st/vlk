@@ -39,7 +39,7 @@ fn update_of_same_location<'e>(
         BinOp::Mul => "*",
         _ => return None,
     };
-    let reads_place = |operand: &'e Expr| matches!(unmasked(operand), Expr::Load { addr: read, width: read_width, .. } if read.as_ref() == addr && *read_width == width);
+    let reads_place = |operand: &'e Expr| matches!(unmasked(operand), Expr::Load { addr: read, width: read_width, .. } if expr::unmasked_object_address(read, ctx).as_ref() == addr && *read_width == width);
     if reads_place(lhs) {
         return Some((symbol, rhs));
     }
@@ -579,8 +579,23 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
             {
                 return format!("++{target};");
             }
-            let printed = expr::print_declared_value(value, ctx, declared.copied());
             let pointer = ctx.pointer_types.get(&dest.index).map(String::as_str);
+            // Pointer arithmetic of a 32-bit target wraps at 32 bits itself.
+            let value = match value {
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                } if pointer.is_some()
+                    && vlk_arch::arch::pointer_bytes(ctx.isa) == 4
+                    && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff))
+                    && expr::print(lhs, ctx, 64).is_pointer() =>
+                {
+                    lhs.as_ref()
+                }
+                value => value,
+            };
+            let printed = expr::print_declared_value(value, ctx, declared.copied());
             let bits = declared.map_or(64, |declared| declared.bits);
             let printed_strength = printed.precedence;
             let text = conformed(value, printed, pointer, ctx);

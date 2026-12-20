@@ -55,7 +55,8 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
     while (v3 != 0) {
         v4 = v2->f_0;
         v2->f_0 = v4 + 1;
-        *(uint8_t *)(uintptr_t)(a0->f_4 + a0->f_14 + v1) = *(uint8_t *)v4;
+        uint8_t v5 = *(uint8_t *)v4;
+        *(uint8_t *)(uintptr_t)(a0->f_4 + a0->f_14 + v1) = v5;
         v2 = (struct state_fill_s1 *)(uintptr_t)a0->f_0;
         v3 = v2->f_4 - 1;
         v2->f_4 = v3;
