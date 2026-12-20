@@ -426,3 +426,35 @@ fn known_go_runtime_summaries() {
         }
     }
 }
+
+#[test]
+fn a_call_into_the_middle_of_a_function_is_summarized_alike_whether_asked_for_first() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe_arm64");
+    let summaries = |binary: &vlk::service::Binary| {
+        let program = binary.program();
+        let summaries = program.summaries.read().expect("summaries lock");
+        program
+            .image
+            .functions
+            .keys()
+            .map(|addr| (*addr, summaries.get(addr).copied()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let cold = vlk::service::Binary::open(&path).expect("fixture");
+    super::prepare(cold.program(), None, super::Bodies::Dropped).expect("no deadline");
+    let asked = vlk::service::Binary::open(&path).expect("fixture");
+    let program = asked.program();
+    let entries: std::collections::BTreeSet<u64> = program
+        .image
+        .functions
+        .keys()
+        .flat_map(|&addr| super::callees(program, addr).2)
+        .collect();
+    assert!(!entries.is_empty());
+    for &entry in &entries {
+        super::summary(program, entry);
+    }
+    super::prepare(program, None, super::Bodies::Dropped).expect("no deadline");
+    assert_eq!(summaries(&cold), summaries(&asked));
+}

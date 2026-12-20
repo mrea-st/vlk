@@ -432,12 +432,14 @@ fn summary_for_interior_entry(program: &Program, addr: u64) -> Summary {
     }
 }
 
-fn callees(program: &Program, addr: u64) -> (Vec<u64>, bool) {
+/// The functions the function at `addr` calls, whether it calls itself, and the calls
+/// it makes into the middle of functions.
+fn callees(program: &Program, addr: u64) -> (Vec<u64>, bool, Vec<u64>) {
     let image = &program.image;
     let Some(blocks) = body(program, addr, &|_| Summary::default()) else {
-        return (Vec::new(), false);
+        return (Vec::new(), false, Vec::new());
     };
-    let mut out: Vec<u64> = blocks
+    let (mut out, mut interior): (Vec<u64>, Vec<u64>) = blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(|stmt| match stmt {
@@ -447,13 +449,14 @@ fn callees(program: &Program, addr: u64) -> (Vec<u64>, bool) {
             } => Some(*target),
             _ => None,
         })
-        .filter(|target| image.functions.contains_key(target))
-        .collect();
+        .partition(|target| image.functions.contains_key(target));
     out.sort_unstable();
     out.dedup();
+    interior.sort_unstable();
+    interior.dedup();
     let calls_itself = out.contains(&addr);
     out.retain(|target| *target != addr);
-    (out, calls_itself)
+    (out, calls_itself, interior)
 }
 
 #[expect(
@@ -568,9 +571,16 @@ fn call_graph(
             found
         });
         let mut next = Vec::new();
-        for (addr, (callees, calls_itself)) in round.into_iter().zip(found) {
+        for (addr, (callees, calls_itself, interior)) in round.into_iter().zip(found) {
             if calls_itself {
                 recursive.insert(addr);
+            }
+            // A call into the middle of a function is summarized here as on its own,
+            // whatever asked for it before.
+            for entry in interior {
+                if !known.contains_key(&entry) && !runtime.contains_key(&entry) {
+                    runtime.insert(entry, summary_for_interior_entry(program, entry));
+                }
             }
             if use_runtime {
                 for callee in &callees {
