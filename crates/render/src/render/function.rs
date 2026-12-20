@@ -1190,7 +1190,7 @@ fn render_body(
             .filter(|local| local.size == 0 && local.fields.is_empty() && local.views.is_empty())
             .map(|local| local.name.clone())
             .chain(variable_types.iter().filter_map(|(index, ty)| {
-                if ty.integer().is_none()
+                if ty.integer().is_none() && !ty.is_pointer()
                     || matches!(ty, CType::Named(name)
                         if name.split_whitespace().any(|word| word == "volatile"))
                 {

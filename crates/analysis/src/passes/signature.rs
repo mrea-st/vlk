@@ -234,9 +234,9 @@ fn pointer_types(ir: &mut FunctionIr, prototypes: &Prototypes) {
         } = stmt
         {
             for (value, other) in [(lhs, rhs), (rhs, lhs)] {
+                // A test against null reads a pointer as well as an integer.
                 if other == &Expr::Const(0)
                     && let Expr::Reg { index, width: 64 } = value
-                    && types.get(index).is_some_and(CType::is_pointer)
                 {
                     accepted.insert(*index);
                 }
