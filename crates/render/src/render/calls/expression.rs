@@ -306,7 +306,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         let site = ArgumentSite {
             callee: &callee,
             position: 0,
-            recovered: false,
+            recovered: super::composites::recovered(signature, ctx.ir),
         };
         let scalar = |value: &Expr, ty: &vlk_types::types::CType| match precision(Some(ty)) {
             Some(precision) => super::super::expr::float_operand(value, precision, ctx, 0, false),
@@ -323,7 +323,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 .entry(callee.clone())
                 .and_modify(|seen| *seen |= returns_used)
                 .or_insert(returns_used);
-            return format!("{callee}({})", arguments.join(", "));
+            return format!("{callee}({})", whole(arguments));
         }
     }
     let unknown_arguments = args.is_none() && ctx.isa == vlk_base::target::Isa::I386;
@@ -411,7 +411,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .iter()
             .any(vlk_types::types::promoted_parameter)
         {
-            return format!("{callee}({})", args.join(", "));
+            return format!("{callee}({})", whole(args));
         }
     }
     let recovered_parameters = target
@@ -574,5 +574,13 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .map(|argument| args[*argument].clone())
             .collect();
     }
-    format!("{callee}({})", args.join(", "))
+    format!("{callee}({})", whole(args))
+}
+
+fn whole(arguments: Vec<String>) -> String {
+    arguments
+        .into_iter()
+        .map(super::super::naming::whole)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

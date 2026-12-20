@@ -75,11 +75,13 @@ int64_t sub_210468(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 == 0x21053c -
 -- decompile
 /* vlk pseudo-C: sub_21053c @ 0x21053c */
-int64_t sub_21053c(uint64_t a0, uint64_t a1, uint64_t a2, struct S1 *a3) {
-    a3->f_0 = a0 + a2;
-    a3->f_8 = a1 ^ a2;
-    a3->f_10 = a0 - a1;
-    return a0;
+struct S1 sub_21053c(uint64_t a0, uint64_t a1, uint64_t a2) {
+    struct S1 result = {0};
+
+    result.f_0 = a0 + a2;
+    result.f_8 = a1 ^ a2;
+    result.f_10 = a0 - a1;
+    return result;
 }
 
 == 0x210588 -

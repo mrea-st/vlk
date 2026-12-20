@@ -506,3 +506,32 @@ pub(super) fn declared(ty: &CType, param: bool) -> Option<expr::Declared> {
         }),
     }
 }
+
+pub(super) fn local_structures(
+    locals: &[super::super::locals::Local],
+) -> FxHashMap<String, (String, CType)> {
+    let mut found = FxHashMap::default();
+    for local in locals {
+        let Some(ty @ CType::Named(name)) = &local.ty else {
+            continue;
+        };
+        if local.size <= 0 || !name.starts_with("struct ") {
+            continue;
+        }
+        let first = local
+            .fields
+            .iter()
+            .filter(|field| field.slot == local.slot)
+            .map(|field| format!("&{}", field.name));
+        for address in [
+            format!("&{}", local.name),
+            format!("(uint8_t *)&{}", local.name),
+        ]
+        .into_iter()
+        .chain(first)
+        {
+            found.insert(address, (local.name.clone(), ty.clone()));
+        }
+    }
+    found
+}

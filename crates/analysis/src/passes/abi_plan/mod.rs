@@ -83,6 +83,10 @@ pub struct Plan {
     /// The parameters that arrive in a register of their own.
     pub kept: Vec<Param>,
     pub ret: CType,
+    /// The register holding the address of the result object, which the
+    /// body reads and writes it through, when it builds a result returned in
+    /// memory as it would in the memory its caller passes.
+    pub result_address: Option<u16>,
 }
 
 fn mask(value: &ValueAbi, piece: &AbiPiece) -> u64 {
@@ -313,7 +317,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         padded,
     }) = validate(ir)
     else {
-        return None;
+        return returned_object(ir);
     };
     let Ok(abi) = signature.abi.as_ref() else {
         unreachable!("ABI validation requires a supported signature");
@@ -375,6 +379,7 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
         fixed,
         kept,
         ret,
+        result_address: None,
     };
     fields::project(&mut rewritten, &mut plan);
     fields::captures(&rewritten, &mut plan);
@@ -386,6 +391,101 @@ pub fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
     mark_direct_captures(&rewritten, &mut plan);
     *ir = rewritten;
     Some(plan)
+}
+
+/// The plan of a function that returns by value the structure its result
+/// address points at: the body builds it in an object of its own, which it
+/// reaches through the variables the address passes to where that can be
+/// followed, else through one variable holding the object's address in
+/// place of the caller's, and keeps its other parameters as they are.
+fn returned_object(ir: &mut FunctionIr) -> Option<Plan> {
+    let register = ir.convention.indirect_result()?;
+    let CType::Named(name) = &ir.ret_type else {
+        return None;
+    };
+    let tag = name.strip_prefix("struct ")?.to_owned();
+    let address = ir.params.iter().find(|param| param.index == register)?;
+    if address.ty.pointee_struct() != Some(tag.as_str())
+        || !ir.stack_params.is_empty()
+        || ir.variadic
+    {
+        return None;
+    }
+    let kept: Vec<Param> = ir
+        .params
+        .iter()
+        .filter(|param| param.index != register)
+        .cloned()
+        .collect();
+    let size = ir
+        .structures
+        .iter()
+        .find(|structure| structure.name == tag)
+        .and_then(|structure| {
+            structure.size.or_else(|| {
+                structure
+                    .fields
+                    .iter()
+                    .map(|(offset, ty)| {
+                        offset
+                            + CType::pointer_to(ty.clone())
+                                .pointee_size()
+                                .map_or(8, u64::from)
+                    })
+                    .max()
+            })
+        })?;
+    let mut rewritten = ir.clone();
+    let pointers = abi_objects::prepare(
+        &mut rewritten,
+        &[abi_objects::Object {
+            offset: 0,
+            size,
+            source: abi_objects::Source::Register(register),
+            output: true,
+            defined_bits: vec![(0, size * 8)],
+        }],
+    )
+    .map(|bindings| {
+        *ir = rewritten;
+        bindings
+            .into_iter()
+            .map(|binding| Pointer {
+                register: binding.register,
+                offset: binding.offset,
+                parameter: None,
+            })
+            .collect::<Vec<_>>()
+    });
+    Some(Plan {
+        params: kept
+            .iter()
+            .map(|param| (param.name.clone(), param.ty.clone()))
+            .collect(),
+        variadic: false,
+        captures: Vec::new(),
+        result_address: pointers.is_none().then_some(register),
+        pointers: pointers.unwrap_or_default(),
+        result: Some(ResultObject {
+            ty: ir.ret_type.clone(),
+            pieces: Vec::new(),
+            indirect: true,
+            fields: Vec::new(),
+            parts: Vec::new(),
+        }),
+        big_endian: ir.big_endian,
+        words: false,
+        fixed: kept
+            .iter()
+            .enumerate()
+            .map(|(position, param)| Fixed {
+                position,
+                register: Some(param.index),
+            })
+            .collect(),
+        kept,
+        ret: ir.ret_type.clone(),
+    })
 }
 
 /// Where the values of a signature live on entry: the registers that

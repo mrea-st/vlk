@@ -73,7 +73,7 @@ int32_t send_value(int64_t a0, int64_t a1, int64_t a2) {
 /* vlk pseudo-C: _use_block @ 0x100000990 */
 /* ref: 0x100001020 __const */
 int64_t use_block(int64_t a0) {
-    return __use_block_block_invoke((&__block_literal_global), a0); /* via pointer at 0x100001030 */
+    return __use_block_block_invoke(&__block_literal_global, a0); /* via pointer at 0x100001030 */
 }
 -- references
 0x100001020 __const

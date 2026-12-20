@@ -85,6 +85,16 @@ pub struct ValueAbi {
 }
 
 impl ValueAbi {
+    /// The bytes from the start of the value to the end of its last defined bit.
+    #[must_use]
+    pub fn defined_bytes(&self) -> u64 {
+        self.defined_bits
+            .iter()
+            .map(|(offset, count)| (offset + count).div_ceil(8))
+            .max()
+            .unwrap_or(self.size)
+    }
+
     pub fn validate(&self) -> Result<(), AbiIssue> {
         if self.size == 0
             || !self.alignment.is_power_of_two()

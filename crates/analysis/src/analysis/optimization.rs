@@ -595,9 +595,12 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
     ir.callee_signatures = crate::analysis::calls::printable_signatures(program, &*ir);
     ir.callee_float_returns = crate::analysis::results::callee_float_returns(program, &*ir);
     ir.callee_composites = crate::analysis::abi::callee_composites(program, &*ir);
-    // A structure the code of a callee shows it returns is defined here too.
+    // A structure the code of a callee shows it returns is defined here too,
+    // and on AArch64 one the callee's debug information declares it returns.
     for target in ir.callee_composites.keys() {
-        if vlk_loader::loader::dwarf::function_types(image, *target).is_some() {
+        if image.isa != vlk_base::target::Isa::AArch64
+            && vlk_loader::loader::dwarf::function_types(image, *target).is_some()
+        {
             continue;
         }
         let Some(types) = crate::lift::pairs32::function_types(program, *target) else {

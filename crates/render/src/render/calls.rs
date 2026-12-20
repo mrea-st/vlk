@@ -10,7 +10,7 @@ use vlk_ir::ir::{BinOp, CallOutput, Cond, Expr, FunctionIr, Stmt, VARIABLE_BASE}
 const LINE: usize = 100;
 const CONDITION_CALL: usize = 60;
 
-mod composites;
+pub(super) mod composites;
 mod expression;
 pub(super) mod formats;
 mod outputs;

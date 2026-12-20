@@ -121,6 +121,39 @@ pub(super) fn indexed_end(
     0
 }
 
+/// The bytes a call writes at the result address it passes last, to a
+/// callee returning a structure in memory: those of the structure it defines.
+fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
+    let Stmt::Call {
+        target: Some(target),
+        through: None,
+        convention,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    let result = ir
+        .callee_composites
+        .get(target)?
+        .abi
+        .as_ref()
+        .ok()?
+        .result
+        .as_ref()?;
+    let vlk_types::types::Passing::Indirect {
+        pointer: vlk_types::types::AbiLocation::Register(register),
+        ..
+    } = result.passing
+    else {
+        return None;
+    };
+    if convention.indirect_result() != Some(register) {
+        return None;
+    }
+    i64::try_from(result.defined_bytes()).ok()
+}
+
 pub(super) fn buffer_extents(
     ir: &FunctionIr,
     sp: u16,
@@ -172,6 +205,7 @@ pub(super) fn buffer_extents(
                     Some(Expr::Const(size)) => i64::try_from(*size).ok(),
                     _ => None,
                 });
+                let returned = returned_bytes(ir, stmt);
                 for (index, arg) in args.iter().enumerate() {
                     let holder = match arg {
                         Expr::Load { addr, .. } => origin(addr, &state).flatten(),
@@ -188,8 +222,11 @@ pub(super) fn buffer_extents(
                         if slot >= 0 {
                             continue;
                         }
-                        let end = match size {
-                            Some(size)
+                        let end = match (size, returned) {
+                            (_, Some(bytes)) if index + 1 == args.len() => {
+                                slot.checked_add(bytes).filter(|end| *end <= 0)
+                            }
+                            (Some(size), _)
                                 if buffer
                                     .is_some_and(|buffer| buffer.arguments.contains(&index)) =>
                             {

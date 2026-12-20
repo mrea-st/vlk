@@ -20,6 +20,16 @@ pub(super) fn signature<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a Declare
     ctx.ir.callee_composites.get(target)
 }
 
+/// Whether the declaration is one the program's code shows rather than its
+/// debug information: that of a callee returning a structure recovered here.
+pub(in crate::render) fn recovered(
+    signature: &DeclaredSignature,
+    ir: &vlk_ir::ir::FunctionIr,
+) -> bool {
+    matches!(&signature.ret, CType::Named(name)
+        if name.strip_prefix("struct ").is_some_and(|name| ir.structures.iter().any(|structure| structure.name == name)))
+}
+
 /// The output a call of such a function returns a scalar in: the register
 /// its declaration places the result in, which for a float depends on the
 /// float convention.
@@ -54,7 +64,9 @@ pub(super) fn arguments<'a>(
     ctx: &Ctx<'_>,
 ) -> Option<(Option<&'a Expr>, Vec<String>)> {
     let Stmt::Call {
-        args: Some(values), ..
+        args: Some(values),
+        convention,
+        ..
     } = call
     else {
         return None;
@@ -62,6 +74,9 @@ pub(super) fn arguments<'a>(
     let abi = signature.abi.as_ref().ok()?;
     let mut values = values.iter();
     let address = match abi.result.as_ref().map(|value| &value.passing) {
+        Some(Passing::Indirect { pointer, .. }) if last_address(pointer, *convention) => {
+            Some(values.next_back()?)
+        }
         Some(Passing::Indirect { .. }) => Some(values.next()?),
         _ => None,
     };
@@ -80,6 +95,12 @@ pub(super) fn arguments<'a>(
         printed.push(aggregate(ty, value, pieces, &words, ctx));
     }
     values.next().is_none().then_some((address, printed))
+}
+
+/// Whether a call passes the address of the result memory last: in a
+/// register of its own, which calls list after the arguments.
+fn last_address(pointer: &AbiLocation, convention: vlk_types::types::Convention) -> bool {
+    matches!(pointer, AbiLocation::Register(register) if convention.indirect_result() == Some(*register))
 }
 
 /// The bytes of each word: four, or eight for a double register.
@@ -181,13 +202,39 @@ pub(super) fn returned(
     let ty = &signature.ret;
     if let Passing::Indirect { .. } = result.passing {
         let Stmt::Call {
-            args: Some(values), ..
+            args: Some(values),
+            convention,
+            ..
         } = call
         else {
             return None;
         };
-        let address = values.first()?;
+        let Passing::Indirect { pointer, .. } = &result.passing else {
+            return None;
+        };
+        let address = if last_address(pointer, *convention) {
+            values.last()?
+        } else {
+            values.first()?
+        };
         let address = crate::render::argument(address, ctx);
+        if let Some((local, _)) = ctx
+            .local_structures
+            .get(&address)
+            .filter(|(_, local)| local == ty)
+        {
+            return Some(format!("{local} = {text};"));
+        }
+        // A structure padded past what it defines, to be returned in memory
+        // at all, is copied into the caller's memory only as far as that.
+        let defined = result.defined_bytes();
+        if defined.next_multiple_of(result.alignment) < result.size {
+            let name = &ctx.call_outputs.temporary;
+            return Some(format!(
+                "{{\n    {} = {text};\n    __builtin_memcpy({address}, &{name}, {defined});\n}}",
+                crate::render::declaration(ty, name)
+            ));
+        }
         return Some(format!(
             "*({} *)({address}) = {text};",
             ty.to_string().trim_end()

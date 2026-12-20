@@ -442,6 +442,59 @@ pub(super) fn share_parameters(functions: &mut [Analysis], left_out: &dyn Fn(u64
     }
 }
 
+/// The functions that size the results `root` and its callees return in
+/// memory the caller passes: the callees that take such memory, those they
+/// pass it on to, and the callers of each.
+fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> Vec<u64> {
+    let image = &program.image;
+    if image.isa != crate::target::Isa::AArch64 || image.go_code(root) {
+        return Vec::new();
+    }
+    let takes = |target: u64| {
+        image.functions.contains_key(&target)
+            && !image.go_code(target)
+            && analysis::summary::summary(program, target).indirect_result
+    };
+    let body = |addr: u64| {
+        functions
+            .iter()
+            .find(|analysis| analysis.ir.addr == addr)
+            .map(|analysis| &analysis.ir)
+    };
+    let direct: Vec<u64> = body(root)
+        .into_iter()
+        .flat_map(calls)
+        .filter(|target| takes(*target))
+        .collect();
+    let mut wanted = direct.clone();
+    for addr in std::iter::once(root).chain(direct) {
+        if takes(addr) {
+            let callers = analysis::results::callers(program, addr);
+            if callers.len() <= crate::analysis::indirect_result::READ_CALLERS {
+                wanted.extend(callers);
+            }
+        }
+    }
+    // A callee passes the memory on to callees of its own.
+    let mut chain = vec![root];
+    let mut seen = FxHashSet::default();
+    while let Some(addr) = chain.pop() {
+        if !seen.insert(addr) {
+            continue;
+        }
+        let Some(ir) = body(addr) else {
+            continue;
+        };
+        for target in calls(ir).filter(|target| takes(*target)) {
+            wanted.push(target);
+            chain.push(target);
+        }
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    wanted
+}
+
 /// The analysis of `root` after it shared structure layouts, parameter
 /// types and declarations with the functions around it. `other` gives the
 /// analysis of one of those, or None for one to leave out.
@@ -486,6 +539,27 @@ pub(super) fn shared(
             Err(error) => return Err(error),
         }
     }
+    let mut asked = FxHashSet::default();
+    loop {
+        let wanted: Vec<u64> = result_dependencies(program, &functions, addr)
+            .into_iter()
+            .filter(|address| asked.insert(*address))
+            .collect();
+        if wanted.is_empty() {
+            break;
+        }
+        for address in wanted {
+            if functions.iter().any(|analysis| analysis.ir.addr == address) {
+                continue;
+            }
+            match other(address) {
+                Ok(Some(analysis)) => functions.push(analysis),
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    crate::analysis::indirect_result::settle(program, &mut functions, addr);
     share_parameters(&mut functions, &|address| {
         image.go_code(address)
             || image

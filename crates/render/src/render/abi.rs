@@ -47,6 +47,8 @@ pub(super) struct Plan {
     /// The parameters that arrive in a register of their own.
     kept: Vec<Param>,
     ret: CType,
+    /// The parameter the body reads the result object's address through.
+    result_address: Option<Param>,
 }
 
 pub use vlk_analysis::passes::abi_plan::prints_declaration;
@@ -66,6 +68,7 @@ impl Plan {
             fixed,
             kept,
             ret,
+            result_address,
         } = facts;
         let mut reserved = super::names::Names::over(
             [
@@ -144,6 +147,20 @@ impl Plan {
                 parts: result.parts,
             }
         });
+        // An address the body never replaces is the object's own, which it
+        // reaches the object through as it would any other.
+        let result_address = result_address.map(|register| {
+            let mut address = physical(register);
+            let written = ir
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .any(|stmt| vlk_ir::ir::visit::statement_writes(stmt).contains(&register));
+            if !written && let Some(result) = &result {
+                address.name = format!("(&{})", result.name);
+            }
+            address
+        });
         reserved.extend(
             params
                 .iter()
@@ -210,6 +227,7 @@ impl Plan {
             fixed,
             kept,
             ret,
+            result_address,
         }
     }
 
@@ -220,6 +238,7 @@ impl Plan {
         self.kept
             .iter()
             .cloned()
+            .chain(self.result_address.iter().cloned())
             .chain(self.captures.iter().map(|capture| Param {
                 index: capture.register,
                 name: capture.name.clone(),
@@ -382,6 +401,15 @@ impl Plan {
                 "{} = {{0}};",
                 declaration(&result.ty, &result.name)
             ));
+            if let Some(address) = &self.result_address
+                && !address.name.starts_with("(&")
+            {
+                declarations.push(format!(
+                    "{} = &{};",
+                    declaration(&address.ty, &address.name),
+                    result.name
+                ));
+            }
         }
         for capture in &self.captures {
             if capture.direct.is_some() {

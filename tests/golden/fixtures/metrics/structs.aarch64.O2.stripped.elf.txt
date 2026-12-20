@@ -109,13 +109,15 @@ int64_t sub_210290(uint64_t a0, uint64_t a1) {
 == 0x2102a8 -
 -- decompile
 /* vlk pseudo-C: sub_2102a8 @ 0x2102a8 */
-int64_t sub_2102a8(uint64_t a0, struct S3 *a1) {
+struct S3 sub_2102a8(uint64_t a0) {
+    struct S3 result = {0};
+
     uint64_t v1 = a0 << 1;
-    a1->f_0 = a0;
-    a1->f_8 = a0 + 1;
-    a1->f_10 = v1;
-    a1->f_18 = v1 + a0;
-    return a0;
+    result.f_0 = a0;
+    result.f_8 = a0 + 1;
+    result.f_10 = v1;
+    result.f_18 = v1 + a0;
+    return result;
 }
 
 == 0x2102c0 -

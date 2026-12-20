@@ -637,7 +637,7 @@ int32_t type_metadata_accessor_for_shapes_Shape(void) {
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Counter @ 0x1074 */
 int32_t type_metadata_accessor_for_shapes_Counter(void) {
-    return objc_opt_self((&__s6shapes7CounterCN));
+    return objc_opt_self(&__s6shapes7CounterCN);
 }
 
 == 0x1094 type metadata accessor for shapes.Tally

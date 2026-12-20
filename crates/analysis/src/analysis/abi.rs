@@ -331,21 +331,27 @@ fn aapcs32(
     })
 }
 
-/// The declarations of the functions `ir` calls directly on 32-bit ARM
-/// that take or return a structure or union.
+/// The declarations of the functions `ir` calls directly that take or
+/// return a structure or union: on 32-bit ARM any such, whose words the
+/// calls pass, and on `AArch64` those returning one in the memory a call
+/// passes in x8, whose other parameters are scalars.
 pub(crate) fn callee_composites(
     program: &vlk_program::program::Program,
     ir: &vlk_ir::ir::FunctionIr,
 ) -> std::collections::BTreeMap<u64, DeclaredSignature> {
     let image = &program.image;
     let mut found = std::collections::BTreeMap::new();
-    if image.isa != vlk_base::target::Isa::Arm32 {
+    if !matches!(
+        image.isa,
+        vlk_base::target::Isa::Arm32 | vlk_base::target::Isa::AArch64
+    ) {
         return found;
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let vlk_ir::ir::Stmt::Call {
             target: Some(target),
             through: None,
+            convention,
             ..
         } = stmt
         else {
@@ -360,11 +366,31 @@ pub(crate) fn callee_composites(
         if !has_aggregate(&types) {
             continue;
         }
-        let abi = crate::lift::soft_float::declared_float_abi(image, *target, types.variadic);
-        let signature = aapcs32_declaration(&types, abi);
-        if signature.abi.is_ok() {
-            found.insert(*target, signature);
+        let signature = if image.isa == vlk_base::target::Isa::Arm32 {
+            let abi = crate::lift::soft_float::declared_float_abi(image, *target, types.variadic);
+            aapcs32_declaration(&types, abi)
+        } else {
+            callee_declaration(&types)
+        };
+        let Ok(abi) = &signature.abi else {
+            continue;
+        };
+        if image.isa == vlk_base::target::Isa::AArch64
+            && !(abi.result.as_ref().is_some_and(|result| {
+                result.aggregate
+                    && matches!(result.passing, Passing::Indirect {
+                        pointer: AbiLocation::Register(register),
+                        ..
+                    } if convention.indirect_result() == Some(register))
+            }) && abi.arguments.iter().all(|argument| {
+                !argument.aggregate
+                    && matches!(&argument.passing, Passing::Direct(pieces)
+                        if pieces.iter().all(|piece| matches!(piece.location, AbiLocation::Register(_))))
+            }))
+        {
+            continue;
         }
+        found.insert(*target, signature);
     }
     found
 }

@@ -327,9 +327,7 @@ pub(super) fn object_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Pla
         }
         if let Some(CType::Named(ty)) = ty
             && let Some(structure) = ty.strip_prefix("struct ")
-            && ctx.arrays.contains_key(structure)
-            && let Some(member) = ctx.members.get(&(structure.to_owned(), offset))
-            && member.width == u64::from(width)
+            && let Some(member) = field_of(structure, offset, u64::from(width), ctx)
         {
             return Place {
                 text: format!("{}.{}", binding.object, member.name),
@@ -417,7 +415,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: format!("{}->{}", ctx.register(base, 64), member.name),
+            text: arrow(&ctx.register(base, 64), &member.name),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -430,7 +428,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: format!("{name}->{}", member.name),
+            text: arrow(name, &member.name),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -664,13 +662,7 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place {
             text: match index {
-                Expr::Const(0) => match name
-                    .strip_prefix("(&")
-                    .and_then(|name| name.strip_suffix(')'))
-                {
-                    Some(object) => format!("{object}.{}", member.name),
-                    None => format!("{name}->{}", member.name),
-                },
+                Expr::Const(0) => arrow(&name, &member.name),
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,
@@ -1036,3 +1028,27 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
 
 #[cfg(test)]
 mod tests;
+
+/// A member through a pointer: one written as the address of an object,
+/// `(&object)`, is the object's own member.
+fn arrow(pointer: &str, member: &str) -> String {
+    match pointer
+        .strip_prefix("(&")
+        .and_then(|object| object.strip_suffix(')'))
+    {
+        Some(object) => format!("{object}.{member}"),
+        None => format!("{pointer}->{member}"),
+    }
+}
+
+/// A whole expression, such as an argument: the address of an object,
+/// `(&object)`, needs no parentheses there.
+pub(super) fn whole(text: String) -> String {
+    match text
+        .strip_prefix("(&")
+        .and_then(|object| object.strip_suffix(')'))
+    {
+        Some(object) if !object.contains(['(', ')']) => format!("&{object}"),
+        _ => text,
+    }
+}

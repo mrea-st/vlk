@@ -65,6 +65,9 @@ pub(crate) struct Ctx<'a> {
     /// by width.
     pub(in crate::render) local_views: FxHashMap<String, Vec<(u8, String)>>,
     pub(in crate::render) local_element_types: FxHashMap<String, CType>,
+    /// The structure locals by the addresses of their first byte as printed:
+    /// their names and types.
+    pub(in crate::render) local_structures: FxHashMap<String, (String, CType)>,
     /// Pointer locals whose arithmetic C scales by a pointee wider than a byte.
     pub(in crate::render) local_scaled: rustc_hash::FxHashSet<String>,
     pub(in crate::render) local_floats: FxHashMap<String, Precision>,

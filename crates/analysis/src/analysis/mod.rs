@@ -16,7 +16,7 @@ mod float_result;
 mod go_entry;
 pub mod go_types;
 mod indirect;
-mod indirect_result;
+pub mod indirect_result;
 pub(crate) use indirect::constant_branch_targets;
 mod jump_table;
 pub mod layouts;

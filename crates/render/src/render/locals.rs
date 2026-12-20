@@ -2,6 +2,7 @@ mod accesses;
 mod caller_arguments;
 mod copies;
 mod debug;
+mod results;
 mod returns;
 mod storage;
 mod values;
@@ -291,6 +292,7 @@ pub(super) fn stack_locals_with_roles(
         local_aggregates: FxHashMap::default(),
         local_views: FxHashMap::default(),
         local_element_types: FxHashMap::default(),
+        local_structures: FxHashMap::default(),
         local_scaled: rustc_hash::FxHashSet::default(),
         local_floats: FxHashMap::default(),
         signed_locals: rustc_hash::FxHashSet::default(),
@@ -401,6 +403,7 @@ pub(super) fn stack_locals_with_roles(
         &mut slot_names,
         &mut reserved,
     );
+    results::apply(ir, sp, frames, &mut slot_names, accesses);
     let mut parts: FxHashMap<String, String> = rendered
         .iter()
         .filter_map(|(key, slot)| {

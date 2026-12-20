@@ -16,10 +16,10 @@ pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration, unused_signature};
 use types::{
     StructureMembers, body_variable_types, capture_declaration, declared, declared_types,
-    float_registers, local_element_types, local_floats, local_pointer_types, machine_registers,
-    plain_char_names, readonly_floats, register_element_types, register_pointer_types,
-    scaled_locals, scaled_registers, signed_locals, structure_layouts, structure_members,
-    type_machine_integers,
+    float_registers, local_element_types, local_floats, local_pointer_types, local_structures,
+    machine_registers, plain_char_names, readonly_floats, register_element_types,
+    register_pointer_types, scaled_locals, scaled_registers, signed_locals, structure_layouts,
+    structure_members, type_machine_integers,
 };
 
 use super::{
@@ -706,6 +706,7 @@ fn render_with(
             .collect(),
         signed_locals: signed_locals(&locals.declarations),
         local_element_types: local_element_types(&locals.declarations),
+        local_structures: local_structures(&locals.declarations),
         local_scaled: scaled_locals(&locals.declarations),
         wide_parameters,
         parameter_variables,
@@ -1027,7 +1028,8 @@ fn leading_comments(
         ));
     }
     // A pointer read as one scalar is no structure, and one to a structure
-    // the debug info names needs no note of its fields.
+    // the debug info names, or the result address to the object the body
+    // returns, needs no note of its fields.
     for (access, line) in ir
         .accesses
         .iter()
@@ -1037,6 +1039,10 @@ fn leading_comments(
             && !ctx.element_types.get(&access.register).is_some_and(
                 |target| matches!(target, CType::Named(name) if name.starts_with("struct ")),
             )
+            && !(ctx
+                .abi
+                .is_some_and(|abi| abi.result.as_ref().is_some_and(|result| result.indirect))
+                && ir.convention.indirect_result() == Some(access.register))
         {
             out.push_str(&format!("/* struct: {line} */\n"));
         }

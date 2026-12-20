@@ -72,13 +72,20 @@ pub(super) fn callees(input: &Input<'_>) -> String {
             {
                 return Some((callee, format!("#include <{header}>\n")));
             }
+            let named = crate::render::calls::composites::recovered(signature, ir);
             let params = if signature.params.is_empty() {
                 "void".to_owned()
             } else {
                 signature
                     .params
                     .iter()
-                    .map(|(_, ty)| ty.to_string())
+                    .map(|(name, ty)| {
+                        if named {
+                            declaration(ty, name)
+                        } else {
+                            ty.to_string()
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             };
