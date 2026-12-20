@@ -74,3 +74,39 @@ fn calls_through_declared_pointers_pass_their_parameters() {
         assert!(!code.contains("(*)()"), "{code}");
     }
 }
+
+/// A function returned as the pointer its own type declares converts
+/// without a cast. Skipped without a compiler for the target.
+#[test]
+fn functions_of_the_declared_type_return_without_a_cast() {
+    let compiler =
+        std::env::var_os("VLK_TEST_CC").map_or_else(|| "clang".into(), std::path::PathBuf::from);
+    let scratch = common::root().join("target/function-pointer-returns");
+    std::fs::create_dir_all(&scratch).expect("a scratch directory");
+    let source = scratch.join("input.c");
+    let object = scratch.join("input.o");
+    std::fs::write(
+        &source,
+        "static int twice(int x) { return x * 2; }\n\
+         static int square(int x) { return x * x; }\n\
+         int (*pick(int which))(int) { return which == 0 ? twice : square; }\n",
+    )
+    .expect("a scratch file");
+    let built = Command::new(&compiler)
+        .args(["--target=x86_64-unknown-linux-gnu", "-O2", "-g", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !built {
+        vlk_base::skip_test("the function return check: no compiler for the target on PATH");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap_or_else(|error| panic!("{error}"));
+    let code = decompiled(&mut binary, "pick");
+    assert!(
+        code.contains("return (which == 0 ? twice : square);"),
+        "{code}"
+    );
+}

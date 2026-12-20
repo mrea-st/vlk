@@ -164,6 +164,9 @@ pub(super) fn conformed(
     {
         return printed.text;
     }
+    if pointer.is_some_and(|ty| declared_functions(value, ty, ctx)) {
+        return printed.text;
+    }
     let target = naming::pointer_target(value, ctx);
     if printed.is_pointer()
         && !function_address(value, ctx)
@@ -221,6 +224,27 @@ fn pointer_to(ty: &str) -> String {
     match ty.split_once("(*") {
         Some((ret, declarator)) => format!("{ret}(**{declarator}"),
         None => format!("{ty}*"),
+    }
+}
+
+/// Whether `value` names functions each declared as `ty` points to, which
+/// C converts to the pointer without a cast.
+fn declared_functions(value: &Expr, ty: &str, ctx: &Ctx<'_>) -> bool {
+    match value {
+        Expr::Const(address) => ctx.callee_signatures.get(address).is_some_and(|signature| {
+            CType::pointer_to(CType::Function {
+                params: signature.params.iter().map(|(_, ty)| ty.clone()).collect(),
+                ret: Box::new(signature.ret.clone()),
+                variadic: signature.variadic,
+                convention: vlk_types::types::Convention::Cdecl,
+            })
+            .to_string()
+                == ty.trim_end()
+        }),
+        Expr::Select { then, els, .. } => {
+            declared_functions(then, ty, ctx) && declared_functions(els, ty, ctx)
+        }
+        _ => false,
     }
 }
 
