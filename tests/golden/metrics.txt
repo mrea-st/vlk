@@ -41,20 +41,20 @@ parameter pointer | x86_64.O0 | 195/197
 parameter pointer | x86_64.O2 | 194/197
 parameter width | aarch64.O0 | 154/161
 parameter width | aarch64.O2 | 150/161
-parameter width | i386.O0 | 15/15
-parameter width | i386.O2 | 15/15
-parameter width | win32.O0 | 23/23
-parameter width | win32.O2 | 23/23
+parameter width | i386.O0 | 14/14
+parameter width | i386.O2 | 14/14
+parameter width | win32.O0 | 22/22
+parameter width | win32.O2 | 22/22
 parameter width | win64.O0 | 187/200
 parameter width | win64.O2 | 178/194
 parameter width | x86_64.O0 | 155/161
 parameter width | x86_64.O2 | 153/161
 parameter sign | aarch64.O0 | 106/154
 parameter sign | aarch64.O2 | 101/150
-parameter sign | i386.O0 | 0/15
-parameter sign | i386.O2 | 0/15
-parameter sign | win32.O0 | 0/23
-parameter sign | win32.O2 | 0/23
+parameter sign | i386.O0 | 0/14
+parameter sign | i386.O2 | 0/14
+parameter sign | win32.O0 | 0/22
+parameter sign | win32.O2 | 0/22
 parameter sign | win64.O0 | 128/187
 parameter sign | win64.O2 | 125/178
 parameter sign | x86_64.O0 | 109/155
@@ -599,9 +599,9 @@ float.x86_64.O2 0x201270 truncate_to_int: ok
 float.x86_64.O2 0x201280 widen: ok
 float.x86_64.O2 0x201290 compare_doubles: ok
 imports.win32.O0 0x1000101b extra function
-imports.win32.O0 0x10001000 import_call: parameter 0 signedness differs
+imports.win32.O0 0x10001000 import_call: ok
 imports.win32.O2 0x10001011 extra function
-imports.win32.O2 0x10001000 import_call: parameter 0 signedness differs
+imports.win32.O2 0x10001000 import_call: ok
 integers.aarch64.O0 0x21022c narrow_add: parameter 0 is 4 bytes, expected 1; parameter 1 is 4 bytes, expected 1; returns 4 bytes, expected 1
 integers.aarch64.O0 0x21024c widen_mul: parameter 0 is 4 bytes, expected 1; parameter 1 is 4 bytes, expected 1; returns 4 bytes, expected 2
 integers.aarch64.O0 0x21026c mixed_sign: ok
@@ -993,12 +993,12 @@ memory.x86_64.O2 0x2013a0 swap_ints: returns int32_t, expected void
 relocations.i386.O0 0x1370 extra function
 relocations.i386.O0 0x1380 extra function
 relocations.i386.O0 0x12f0 add_bias: parameter 0 signedness differs
-relocations.i386.O0 0x1300 imported: parameter 0 signedness differs
+relocations.i386.O0 0x1300 imported: ok
 relocations.i386.O0 0x1330 via_plt: parameter 0 signedness differs
 relocations.i386.O2 0x1370 extra function
 relocations.i386.O2 0x1380 extra function
 relocations.i386.O2 0x12f0 add_bias: parameter 0 signedness differs
-relocations.i386.O2 0x1300 imported: parameter 0 signedness differs
+relocations.i386.O2 0x1300 imported: ok
 relocations.i386.O2 0x1330 via_plt: parameter 0 signedness differs
 strings.aarch64.O0 0x21019c pick: ok
 strings.aarch64.O2 0x21019c pick: ok

@@ -253,7 +253,10 @@ fn i386_stdcall_import_cleanup_preserves_following_arguments() {
         &[],
     );
     assert!(code.contains("GetFileType((void *)0x7)"), "{code}");
-    assert!(code.contains("GetFileType((void *)a0)"), "{code}");
+    // The parameter is read only to be passed on, so it takes the type of
+    // the parameter it is passed as.
+    assert!(code.contains("two_calls(void *a0)"), "{code}");
+    assert!(code.contains("GetFileType(a0)"), "{code}");
     assert!(!code.contains("esp"), "{code}");
 }
 

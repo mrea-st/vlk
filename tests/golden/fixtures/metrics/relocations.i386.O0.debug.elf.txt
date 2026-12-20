@@ -21,7 +21,7 @@ int add_bias(uint32_t a0) {
 == 0x1300 imported
 -- decompile
 /* vlk pseudo-C: imported @ 0x1300 */
-int imported(uint32_t a0) {
+int imported(int a0) {
     return (uint32_t)abs(a0) + 3;
 }
 

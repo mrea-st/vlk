@@ -1714,3 +1714,56 @@ fn a_stack_parameter_written_first_is_not_typed_by_the_format() {
     super::apply_prototypes(&mut ir, &image);
     assert_eq!(ir.stack_params[0].ty, CType::U32);
 }
+
+#[test]
+fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
+    let mut image = vlk_loader::loader::Image::from_code(Isa::I386, 0, Vec::new());
+    image.imports.insert(0x1000, "free".to_owned());
+    let slot = Expr::Load {
+        addr: Box::new(Expr::Bin {
+            op: vlk_ir::ir::BinOp::Add,
+            lhs: Box::new(Expr::reg(vlk_arch::arch::stack_pointer(Isa::I386), 64)),
+            rhs: Box::new(Expr::Const(4)),
+        }),
+        width: 4,
+        signed: false,
+    };
+    for read_elsewhere in [false, true] {
+        let mut call = crate::lift::call_through(
+            vlk_types::types::CallKind::Invoke,
+            &image,
+            Expr::Load {
+                addr: Box::new(Expr::Const(0x1000)),
+                width: 4,
+                signed: false,
+            },
+        );
+        let Stmt::Call { args, .. } = &mut call else {
+            unreachable!()
+        };
+        *args = Some(vec![slot.clone()]);
+        let mut stmts = vec![call];
+        if read_elsewhere {
+            stmts.push(Stmt::Ret {
+                value: slot.clone(),
+                at: None,
+            });
+        }
+        let mut ir = FunctionIr::single_block(Isa::I386, stmts);
+        ir.stack_params.push(vlk_types::types::StackParam {
+            offset: 4,
+            size: 4,
+            name: "a0".to_owned(),
+            ty: CType::U32,
+            position: 0,
+        });
+        super::apply_prototypes(&mut ir, &image);
+        // A value the body also uses itself keeps the type it is read as.
+        let expected = if read_elsewhere {
+            CType::U32
+        } else {
+            CType::pointer_to(CType::Void)
+        };
+        assert_eq!(ir.stack_params[0].ty, expected, "{read_elsewhere}");
+    }
+}

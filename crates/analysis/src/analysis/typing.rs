@@ -1494,8 +1494,9 @@ pub(crate) fn apply_dwarf_types(
     }
 }
 
-/// Library prototypes type the values the body passes and receives, and parameters
-/// passed on unchanged where a variadic format takes them.
+/// Library prototypes type the values the body passes and receives, and
+/// parameters passed on unchanged where a variadic format takes them, or
+/// stack parameters that the body reads only to pass on unchanged.
 pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::Image) {
     use vlk_ir::ir::{Expr, Stmt};
     use vlk_prototypes::prototypes::{called, conversion_types, preferred};
@@ -1521,6 +1522,8 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     let mut values = std::collections::BTreeMap::new();
     let mut variadic = std::collections::BTreeMap::new();
     let mut variadic_stack = std::collections::BTreeMap::new();
+    let mut named_stack = std::collections::BTreeMap::new();
+    let mut passed = std::collections::BTreeMap::<usize, usize>::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt::Call {
             args: Some(args),
@@ -1548,10 +1551,13 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         }
         let typed_arguments = args.iter().zip(&types).enumerate();
         for (position, (arg, ty)) in typed_arguments {
-            if position >= fixed
-                && let Some(slot) = stack_parameter(ir, arg)
-            {
-                offer(&mut variadic_stack, slot, ty);
+            if let Some(slot) = stack_parameter(ir, arg) {
+                if position >= fixed {
+                    offer(&mut variadic_stack, slot, ty);
+                } else {
+                    offer(&mut named_stack, slot, ty);
+                    *passed.entry(slot).or_default() += 1;
+                }
                 continue;
             }
             let Some(index) = held(arg) else {
@@ -1595,6 +1601,21 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
         }
     }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let reads = |offset: i64| {
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .flat_map(Stmt::operands)
+            .map(|operand| stack_slot_loads(operand, sp, offset))
+            .sum::<usize>()
+    };
+    for (slot, ty) in named_stack {
+        if !variadic_stack.contains_key(&slot)
+            && reads(ir.stack_params[slot].offset) == passed[&slot]
+        {
+            variadic_stack.insert(slot, ty);
+        }
+    }
     for (slot, ty) in variadic_stack {
         let param = &mut ir.stack_params[slot];
         let written = store_addresses
@@ -1642,6 +1663,17 @@ fn stack_parameter(ir: &FunctionIr, arg: &vlk_ir::ir::Expr) -> Option<usize> {
 }
 
 /// Whether `expr` reads the stack slot at `offset` from the stack pointer.
+/// How many loads in `expr` read the stack slot at `offset`.
+fn stack_slot_loads(expr: &vlk_ir::ir::Expr, sp: u16, offset: i64) -> usize {
+    let own = matches!(expr, vlk_ir::ir::Expr::Load { addr, .. }
+        if vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset));
+    usize::from(own)
+        + vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .map(|child| stack_slot_loads(child, sp, offset))
+            .sum::<usize>()
+}
+
 fn loads_stack_slot(expr: &vlk_ir::ir::Expr, sp: u16, offset: i64) -> bool {
     if let vlk_ir::ir::Expr::Load { addr, .. } = expr
         && vlk_ir::ir::memory::sp_offset(addr, sp) == Some(offset)

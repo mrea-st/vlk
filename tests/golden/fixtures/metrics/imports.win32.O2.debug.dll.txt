@@ -11,7 +11,7 @@ int (abs)(int);
 -- decompile
 /* vlk pseudo-C: _import_call @ 0x10001000 */
 /* ref: 0x100020dc .rdata */
-int _import_call(uint32_t a0) {
+int _import_call(int a0) {
     return (uint32_t)abs(a0) + 3;
 }
 -- references
@@ -21,7 +21,7 @@ int _import_call(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: abs @ 0x10001011 */
 /* ref: 0x100020dc .rdata */
-int32_t abs_plt(uint32_t a0) {
+int32_t abs_plt(int a0) {
     return abs(a0);
 }
 -- references

@@ -12,8 +12,8 @@ uint32_t (GetLastError)(void);
 -- decompile
 /* vlk pseudo-C: windows_file @ 0x10001000 */
 /* ref: 0x100020c0 .rdata */
-int32_t windows_file(uint32_t a0) {
-    return GetFileType((void *)(uintptr_t)a0);
+int32_t windows_file(void *a0) {
+    return GetFileType(a0);
 }
 -- references
 0x100020c0 .rdata

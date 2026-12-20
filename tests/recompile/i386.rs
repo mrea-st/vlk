@@ -255,7 +255,7 @@ fn windows_stdcall_imports_preserve_printed_arguments() {
     syntax::run_printed(
         &code,
         "uint32_t GetFileType(void *file) { return (uintptr_t)file + 3; }",
-        "return windows_file(17) != 20 || windows_file(73) != 76;",
+        "return windows_file((void *)17) != 20 || windows_file((void *)73) != 76;",
     );
 }
 

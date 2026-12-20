@@ -360,7 +360,7 @@ cpp_virtual_a64.elf: 101 lines, 15 prelude lines, 6 variables, 3 casts, 0 regist
 cpp_virtual_a64_stripped.elf: 95 lines, 15 prelude lines, 6 variables, 6 casts, 0 registers, 0 unsigned, 2 traps, 0 gotos, 3 indirect calls, 0 unknowns, 0 nesting
 cpp_virtual_x64.elf: 100 lines, 15 prelude lines, 8 variables, 5 casts, 0 registers, 0 unsigned, 2 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 cpp_virtual_x64_stripped.elf: 94 lines, 15 prelude lines, 8 variables, 8 casts, 0 registers, 0 unsigned, 2 traps, 0 gotos, 3 indirect calls, 0 unknowns, 0 nesting
-crt_windows.i686.exe: 157 lines, 26 prelude lines, 6 variables, 52 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
+crt_windows.i686.exe: 157 lines, 26 prelude lines, 6 variables, 18 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
 crt_windows.x86_64.exe: 73 lines, 19 prelude lines, 1 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 flattened_aarch64_O0.o: 57 lines, 3 prelude lines, 11 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
 flattened_aarch64_O2.o: 86 lines, 3 prelude lines, 14 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 5 nesting
@@ -1836,7 +1836,7 @@ wasm/tail_calls.O2.wasm: 15 lines, 5 prelude lines, 0 variables, 0 casts, 0 regi
 wasm/tail_indirect.O0.wasm: 11 lines, 3 prelude lines, 0 variables, 4 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 wasm/tail_indirect.O2.stripped.wasm: 11 lines, 3 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 wasm/tail_indirect.O2.wasm: 11 lines, 3 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-windows_types.pe32.dll: 10 lines, 6 prelude lines, 0 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+windows_types.pe32.dll: 10 lines, 6 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 x64_div.o: 72 lines, 3 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 x64_div_macho.o: 72 lines, 5 prelude lines, 0 variables, 1 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 x64_loops.o: 58 lines, 3 prelude lines, 11 variables, 9 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 6 nesting
