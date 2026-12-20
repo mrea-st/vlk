@@ -972,7 +972,10 @@ fn cached<'a>(
         return Err(error);
     }
     if let Entry::Vacant(entry) = analyses.entry(function.addr) {
-        let analyzed = match analysis::analyze(program, function, deadline) {
+        // Only the analysis the function is kept with records the passes it applies.
+        let analyzed = match crate::passes::pipeline(function.addr, || {
+            analysis::analyze(program, function, deadline)
+        }) {
             Ok(analysis) => Ok(analysis),
             Err(Error::Lift { source, .. }) => Err(source),
             Err(error) => return Err(error),

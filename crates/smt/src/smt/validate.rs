@@ -23,7 +23,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     repeats: Vec::new(),
     skipped: BTreeMap::new(),
     unchanged: 0,
-    applied: 0,
     unchecked: BTreeSet::new(),
     fingerprints: BTreeMap::new(),
     revisit: None,
@@ -37,14 +36,45 @@ struct State {
     repeats: Vec<Repeat>,
     skipped: BTreeMap<(&'static str, String), usize>,
     unchanged: usize,
-    /// Pass applications since the last [`begin`] or [`revisit`].
-    applied: usize,
-    unchecked: BTreeSet<usize>,
-    fingerprints: BTreeMap<usize, u64>,
+    unchecked: BTreeSet<ApplicationKey>,
+    fingerprints: BTreeMap<ApplicationKey, u64>,
     /// Applications to hand over whole instead of checking statements: keeping each
     /// application's function before and after until a large function is done would take
     /// gigabytes.
-    revisit: Option<(BTreeSet<usize>, Sink)>,
+    revisit: Option<(BTreeSet<ApplicationKey>, Sink)>,
+}
+
+/// A pass application: the entry of the function whose own analysis made it, and its
+/// place among the applications of that analysis. Each function is analyzed for itself
+/// once per opening of a binary, by the same passes whatever was analyzed before it, so
+/// a key names one application in every process and every opening.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ApplicationKey {
+    pub function: u64,
+    pub index: usize,
+}
+
+impl std::fmt::Display for ApplicationKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#x}:{}", self.function, self.index)
+    }
+}
+
+impl std::str::FromStr for ApplicationKey {
+    type Err = String;
+
+    /// A key as [`ApplicationKey`] prints it: the function's entry in hexadecimal, a
+    /// colon and the place.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let invalid = || format!("{text:?} is not a function entry and a place, as 0x1f00:12");
+        let (function, index) = text.trim().split_once(':').ok_or_else(invalid)?;
+        let function = function
+            .strip_prefix("0x")
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .ok_or_else(invalid)?;
+        let index = index.parse().map_err(|_| invalid())?;
+        Ok(Self { function, index })
+    }
 }
 
 type Sink = Box<dyn FnMut(product::Application) + Send>;
@@ -64,7 +94,7 @@ pub struct Obligation {
     /// The free bit-vector symbols of the query, for a counterexample.
     pub symbols: Vec<String>,
     /// The pass application that made the rewrite, as [`revisit`] takes it.
-    pub application: usize,
+    pub application: ApplicationKey,
     /// The query's digest, which its repeats carry.
     pub key: Digest,
 }
@@ -111,7 +141,7 @@ pub fn recalled(
 #[derive(Debug, Clone)]
 pub struct Repeat {
     pub site: &'static str,
-    pub application: usize,
+    pub application: ApplicationKey,
     pub key: Digest,
 }
 
@@ -122,9 +152,9 @@ pub struct Recorded {
     pub repeats: Vec<Repeat>,
     pub unchanged: usize,
     /// Applications with a rewrite the statement checks could not take.
-    pub unchecked: BTreeSet<usize>,
+    pub unchecked: BTreeSet<ApplicationKey>,
     /// A hash of each changing application's function before and after.
-    pub fingerprints: BTreeMap<usize, u64>,
+    pub fingerprints: BTreeMap<ApplicationKey, u64>,
 }
 
 static CONSTANT_DATA: std::sync::RwLock<Vec<(u64, Vec<u8>)>> = std::sync::RwLock::new(Vec::new());
@@ -215,7 +245,6 @@ pub fn begin(tag: &str) {
     install();
     let mut state = STATE.lock().expect("validation state");
     tag.clone_into(&mut state.tag);
-    state.applied = 0;
     state.revisit = None;
     ENABLED.store(true, Ordering::SeqCst);
 }
@@ -230,13 +259,12 @@ pub fn begin(tag: &str) {
 /// When a thread recording before panicked.
 pub fn revisit(
     tag: &str,
-    wanted: BTreeSet<usize>,
+    wanted: BTreeSet<ApplicationKey>,
     each: impl FnMut(product::Application) + Send + 'static,
 ) {
     install();
     let mut state = STATE.lock().expect("validation state");
     tag.clone_into(&mut state.tag);
-    state.applied = 0;
     state.revisit = Some((wanted, Box::new(each)));
     ENABLED.store(true, Ordering::SeqCst);
 }
@@ -306,10 +334,9 @@ pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-fn skip(site: &'static str, reason: String) {
+fn skip(site: &'static str, application: ApplicationKey, reason: String) {
     let mut state = STATE.lock().expect("validation state");
     *state.skipped.entry((site, reason)).or_default() += 1;
-    let application = state.applied;
     state.unchecked.insert(application);
 }
 
@@ -405,6 +432,7 @@ fn plain(ir: &FunctionIr) -> Option<FunctionIr> {
 /// place: `before` is the function it was given, `ir` what it left.
 fn applied(
     site: &'static str,
+    index: usize,
     before: FunctionIr,
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
@@ -425,12 +453,25 @@ fn applied(
         BTreeMap::new()
     };
     super::with_constant_reads(&reads, || {
-        record(site, before, ir, callees, changed, reads.clone())
+        let application = ApplicationKey {
+            function: before.addr,
+            index,
+        };
+        record(
+            site,
+            application,
+            before,
+            ir,
+            callees,
+            changed,
+            reads.clone(),
+        );
     });
 }
 
 fn record(
     site: &'static str,
+    application: ApplicationKey,
     before: FunctionIr,
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
@@ -453,10 +494,8 @@ fn record(
     let (meaning, after_meaning) = (Meaning::of(&original), Meaning::of(ir));
     let unmodeled = meaning.unmodeled(&after_meaning);
     let before = &original.blocks;
-    let (application, revisiting) = {
+    let revisiting = {
         let mut state = STATE.lock().expect("validation state");
-        state.applied += 1;
-        let application = state.applied;
         if changed {
             state
                 .fingerprints
@@ -639,18 +678,19 @@ fn record(
             }
             return;
         }
-        (application, revisiting)
+        revisiting
     };
     if !changed || revisiting {
         return;
     }
     if let Some(reason) = unmodeled {
-        skip(site, reason.to_owned());
+        skip(site, application, reason.to_owned());
         return;
     }
     if format!("{before:?}") == format!("{:?}", ir.blocks) {
         skip(
             site,
+            application,
             "the function's parameters or result changed".to_owned(),
         );
         return;
@@ -660,7 +700,7 @@ fn record(
     let mut kept = BTreeSet::new();
     for block in &ir.blocks {
         let Some(original) = originals.get(&block.start) else {
-            skip(site, "a block was added".to_owned());
+            skip(site, application, "a block was added".to_owned());
             continue;
         };
         kept.insert(block.start);
@@ -676,6 +716,7 @@ fn record(
             if format!("{:?}", original.stmts) != format!("{:?}", block.stmts) {
                 skip(
                     site,
+                    application,
                     "statements were added, removed or changed in kind".to_owned(),
                 );
             }
@@ -688,7 +729,7 @@ fn record(
         }
     }
     if before.iter().any(|block| !kept.contains(&block.start)) {
-        skip(site, "a block was removed".to_owned());
+        skip(site, application, "a block was removed".to_owned());
     }
     // A block without a branch at its end falls into the next one, so the
     // order of the blocks is part of what the function does.
@@ -701,7 +742,7 @@ fn record(
     };
     let starts: BTreeSet<u64> = originals.keys().copied().collect();
     if order(before, &kept) != order(&ir.blocks, &starts) {
-        skip(site, "blocks were reordered".to_owned());
+        skip(site, application, "blocks were reordered".to_owned());
     }
 }
 
@@ -1330,7 +1371,7 @@ impl Block {
     pub(crate) fn rewrite(
         &mut self,
         site: &'static str,
-        application: usize,
+        application: ApplicationKey,
         before: &Stmt,
         after: &Stmt,
     ) {
@@ -1344,12 +1385,16 @@ impl Block {
             return;
         }
         if let Some(reason) = self.lost {
-            skip(site, reason.to_owned());
+            skip(site, application, reason.to_owned());
             return;
         }
         // What follows an unchecked rewrite may read what it changed.
         if shape(before) != shape(after) {
-            skip(site, "the statement changed kind or target".to_owned());
+            skip(
+                site,
+                application,
+                "the statement changed kind or target".to_owned(),
+            );
             self.lost = Some("after a rewrite that was not checked");
             return;
         }
@@ -1358,7 +1403,7 @@ impl Block {
             .chain(expressions(after))
             .find_map(unmodeled)
         {
-            skip(site, format!("unmodeled {op:?}"));
+            skip(site, application, format!("unmodeled {op:?}"));
             self.lost = Some("after a rewrite that was not checked");
             return;
         }
@@ -1547,7 +1592,7 @@ pub fn solve(
 ) -> Vec<Option<Answer>> {
     let next = AtomicUsize::new(0);
     let answers: Mutex<Vec<Option<Answer>>> = Mutex::new(vec![None; obligations.len()]);
-    let first_unproved: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+    let first_unproved: Mutex<BTreeMap<ApplicationKey, usize>> = Mutex::new(BTreeMap::new());
     let settled_before = |obligation: &Obligation, index: usize| {
         first_unproved
             .lock()

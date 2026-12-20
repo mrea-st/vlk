@@ -141,7 +141,7 @@ control it:
 | `VLK_VALIDATE_WORKERS` | How many checks run at once; one per processor by default. |
 | `VLK_VALIDATE_SECONDS` | Elapsed time the check of one application may take; 60 by default, `0` for no bound. |
 | `VLK_VALIDATE_RETRY` | When set, checks again the applications an earlier checker left undecided. |
-| `VLK_VALIDATE_APPLICATIONS` | Checks only the listed application numbers, which a run prints, and reuses no saved answers. |
+| `VLK_VALIDATE_APPLICATIONS` | Checks only the listed applications, as a run prints them, and reuses no saved answers. Each is the entry of its function in hexadecimal and its place among the passes of that function's own analysis, as `0x1f00:12`. |
 
 Answers are kept in `target/validate-kept/` at two levels, each under everything it depends on.
 A proved application is filed under its inputs, a digest of the checker's and the IR's source,
@@ -200,8 +200,12 @@ undecided.
 ### What is recorded
 
 With the feature, each step of the pipeline that changes a function's IR runs through
-`passes::checked`, which records the whole function before and after it. Each side of a check
-reads its own function: its blocks, parameters and return type. A pass that changes the
+`passes::checked`, which records the whole function before and after it. Only the analysis a
+function is kept with records its applications, each under the function's entry and its place
+among them. The analyses made only to summarize every function for the structures they share, or
+to read another function while one is rendered, record nothing, so a function's applications are
+the same in every process and every opening of a binary, whether the shared structures are built
+anew or reused. Each side of a check reads its own function: its blocks, parameters and return type. A pass that changes the
 architecture, byte order, convention, landing pads, entry alignment or the extensions the function
 takes of its callers and callees is reported as not checked, since the check takes those as one fact
 of both sides; one that changes only the parameters or the return type is checked as a whole. A unit test reads the pipeline's

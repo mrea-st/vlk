@@ -59,9 +59,9 @@ pub struct Frames {
 pub struct Application {
     pub site: &'static str,
     pub tag: String,
-    /// The application's place among the passes applied to the work named
-    /// by `tag`.
-    pub index: usize,
+    /// The function the application rewrote and its place among the passes the
+    /// function's own analysis applied.
+    pub index: super::ApplicationKey,
     pub before: Vec<Block>,
     pub after: Vec<Block>,
     /// What the pass changed besides the blocks that the check takes as one fact of

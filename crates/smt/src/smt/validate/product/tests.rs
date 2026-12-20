@@ -70,7 +70,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
     Application {
         site: "test",
         tag: String::new(),
-        index: 0,
+        index: Default::default(),
         before,
         after,
         unmodeled: None,
@@ -119,7 +119,7 @@ fn assuming(
         &Application {
             site: "test",
             tag: String::new(),
-            index: 0,
+            index: Default::default(),
             before,
             after,
             unmodeled: None,
@@ -162,7 +162,7 @@ fn aligned(
         &Application {
             site: "test",
             tag: String::new(),
-            index: 0,
+            index: Default::default(),
             before,
             after,
             unmodeled: None,
@@ -1019,7 +1019,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             &Application {
                 site: "test",
                 tag: String::new(),
-                index: 0,
+                index: Default::default(),
                 before: vec![block(0, vec![ret(joined())])],
                 after: vec![block(
                     0,
@@ -1070,7 +1070,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             &Application {
                 site: "test",
                 tag: String::new(),
-                index: 0,
+                index: Default::default(),
                 before: vec![block(
                     0,
                     vec![
@@ -1802,7 +1802,7 @@ fn functions_are_compared_across_blocks_and_loops() {
         let mut application = Application {
             site: "test",
             tag: String::new(),
-            index: 0,
+            index: Default::default(),
             before: vec![
                 block(0, vec![assign(8, Expr::Const(5)), calling.clone()]),
                 block(1, vec![ret(Expr::Const(0))]),

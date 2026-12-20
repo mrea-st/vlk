@@ -34,7 +34,7 @@ fn assign(index: u16, width: u8, value: Expr) -> Stmt {
 fn answer(prefix: &[Stmt], before: &Stmt, after: &Stmt) -> Option<Answer> {
     let _serial = SERIAL.lock().expect("serial validation tests");
     begin("test");
-    Block::after(prefix).rewrite("test", 0, before, after);
+    Block::after(prefix).rewrite("test", ApplicationKey::default(), before, after);
     let recorded = take();
     assert!(recorded.skipped.is_empty(), "{:?}", recorded.skipped);
     let mut answers = solve(
@@ -95,7 +95,7 @@ fn whole_verdict(
         &product::Application {
             site: "test",
             tag: String::new(),
-            index: 0,
+            index: Default::default(),
             before,
             after,
             unmodeled: None,
@@ -437,14 +437,14 @@ fn a_repeated_query_keeps_its_application() {
         assign(1, 64, Expr::reg(0, 64)),
         assign(1, 64, Expr::reg(2, 64)),
     );
-    Block::after(&[]).rewrite("test", 1, &before, &after);
-    Block::after(&[]).rewrite("test", 2, &before, &after);
+    Block::after(&[]).rewrite("test", key(1), &before, &after);
+    Block::after(&[]).rewrite("test", key(2), &before, &after);
     let recorded = take();
     assert_eq!(recorded.obligations.len(), 1);
     let [repeat] = &recorded.repeats[..] else {
         panic!("{:?}", recorded.repeats);
     };
-    assert_eq!(repeat.application, 2);
+    assert_eq!(repeat.application, key(2));
     assert_eq!(repeat.key, recorded.obligations[0].key);
 }
 
@@ -462,6 +462,7 @@ fn reordered_blocks_go_to_the_whole_check() {
     begin("test");
     applied(
         "test",
+        0,
         before,
         &ir,
         &vlk_analysis::passes::Callees::default(),
@@ -474,7 +475,7 @@ fn reordered_blocks_go_to_the_whole_check() {
         "{:?}",
         recorded.skipped
     );
-    assert!(recorded.unchecked.contains(&1));
+    assert!(recorded.unchecked.contains(&ApplicationKey::default()));
 }
 
 /// The whole-function application `applied` makes of a pass that turned
@@ -483,11 +484,16 @@ fn whole_application(before: FunctionIr, after: &FunctionIr) -> product::Applica
     let _serial = SERIAL.lock().expect("serial validation tests");
     let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&taken);
-    revisit("test", BTreeSet::from([1]), move |application| {
-        sink.lock().expect("applications").push(application);
-    });
+    revisit(
+        "test",
+        BTreeSet::from([key_of(&before, 0)]),
+        move |application| {
+            sink.lock().expect("applications").push(application);
+        },
+    );
     applied(
         "test",
+        0,
         before,
         after,
         &vlk_analysis::passes::Callees::default(),
@@ -579,13 +585,22 @@ fn a_changed_result_alone_goes_to_the_whole_check() {
     begin("test");
     applied(
         "test",
+        0,
         before,
         &after,
         &vlk_analysis::passes::Callees::default(),
     );
     let recorded = take();
-    assert!(recorded.unchecked.contains(&1), "{:?}", recorded.skipped);
-    assert!(recorded.fingerprints.contains_key(&1));
+    assert!(
+        recorded.unchecked.contains(&ApplicationKey::default()),
+        "{:?}",
+        recorded.skipped
+    );
+    assert!(
+        recorded
+            .fingerprints
+            .contains_key(&ApplicationKey::default())
+    );
 }
 
 #[derive(Default)]
@@ -617,11 +632,16 @@ fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
     begin("test");
     Block::after(&[]).rewrite(
         "test",
-        0,
+        key(0),
         &assign(1, 64, doubled.clone()),
         &assign(1, 64, shifted),
     );
-    Block::after(&[]).rewrite("test", 1, &assign(1, 64, doubled), &assign(1, 64, tripled));
+    Block::after(&[]).rewrite(
+        "test",
+        key(1),
+        &assign(1, 64, doubled),
+        &assign(1, 64, tripled),
+    );
     let recorded = take();
     assert_eq!(recorded.obligations.len(), 2);
     let strategies = [Strategy::WordLevel, Strategy::Integer];
@@ -817,4 +837,16 @@ fn va_start_proves_only_with_the_named_count_it_stores() {
     assert!(matches!(verdict, product::Verdict::Proved), "{verdict:?}");
     assert!(matches!(check(2, 0), product::Verdict::NotProved { .. }));
     assert!(matches!(check(1, 1), product::Verdict::NotProved { .. }));
+}
+
+/// The key of the `index`-th application of `function`'s own analysis.
+fn key_of(function: &FunctionIr, index: usize) -> ApplicationKey {
+    ApplicationKey {
+        function: function.addr,
+        index,
+    }
+}
+
+fn key(index: usize) -> ApplicationKey {
+    ApplicationKey { function: 0, index }
 }

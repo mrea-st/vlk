@@ -56,10 +56,17 @@ pub(crate) fn checked_assuming<R>(
     #[cfg(feature = "validate")]
     if let Some(validation) = VALIDATION.get()
         && (validation.enabled)()
+        && let Some(index) = PIPELINE.with(|pipeline| match pipeline.get() {
+            Some((function, applied)) if function == ir.addr => {
+                pipeline.set(Some((function, applied + 1)));
+                Some(applied)
+            }
+            _ => None,
+        })
     {
         let before = ir.clone();
         let result = run(ir);
-        (validation.applied)(site, before, ir, callees);
+        (validation.applied)(site, index, before, ir, callees);
         return result;
     }
     #[cfg(not(feature = "validate"))]
@@ -67,10 +74,40 @@ pub(crate) fn checked_assuming<R>(
     run(ir)
 }
 
+/// Runs `run`, the pipeline that analyzes the function at `function` for its own
+/// analysis. With the `validate` feature, only the passes such a run applies to that
+/// function on this thread are reported, each with its place among them: an analysis
+/// made to summarize a function on behalf of others, or another function's passes
+/// run meanwhile, report nothing, so a function's applications are the same however
+/// many such analyses ran before it and on whichever threads.
+pub fn pipeline<R>(function: u64, run: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "validate")]
+    {
+        let outer = PIPELINE.with(|pipeline| pipeline.replace(Some((function, 0))));
+        let result = run();
+        PIPELINE.with(|pipeline| pipeline.set(outer));
+        result
+    }
+    #[cfg(not(feature = "validate"))]
+    {
+        let _ = function;
+        run()
+    }
+}
+
+#[cfg(feature = "validate")]
+thread_local! {
+    /// The function whose own pipeline runs on this thread, and how many passes it
+    /// has applied.
+    static PIPELINE: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(feature = "validate")]
 pub struct Validation {
     pub enabled: fn() -> bool,
-    pub applied: fn(&'static str, FunctionIr, &FunctionIr, &Callees),
+    /// Called with the pass, its place among the applications of the function's
+    /// pipeline, the function before and after it.
+    pub applied: fn(&'static str, usize, FunctionIr, &FunctionIr, &Callees),
 }
 
 #[cfg(feature = "validate")]

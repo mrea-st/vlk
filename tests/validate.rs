@@ -2,7 +2,8 @@
 //! `cargo test --release --features validate --test validate`. Environment:
 //! - `VLK_VALIDATE_FIXTURES`: comma-separated parts of the fixture paths to run.
 //! - `VLK_VALIDATE_SHARD`: `i/n` runs every n-th fixture from the i-th, counting from 0.
-//! - `VLK_VALIDATE_APPLICATIONS`: comma-separated application numbers to check whole, alone.
+//! - `VLK_VALIDATE_APPLICATIONS`: comma-separated applications to check whole, alone,
+//!   each the entry of its function in hexadecimal and its place there, as `0x1f00:12`.
 //! - `VLK_VALIDATE_WORKERS`: checks run at once; the processor count by default.
 //! - `VLK_VALIDATE_SECONDS`: limit of one whole check, 60 by default, none when 0.
 //! - `VLK_VALIDATE_RETRY`: when set, whole checks an earlier build of the checks left
@@ -40,6 +41,8 @@ const BOUNDED_RLIMIT: u64 = 1_000_000_000;
 const SECONDS: u64 = 60;
 /// The strategies a statement check tries, in turn while they leave it undecided.
 const STRATEGIES: [Strategy; 2] = [Strategy::WordLevel, Strategy::Integer];
+/// Held by a test while it records pass applications: a process has one record.
+static RECORDING: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct Sites {
@@ -92,12 +95,19 @@ fn saved(directory: &std::path::Path, application: &Application) -> std::path::P
     saved_at(directory, &application.tag, application.index)
 }
 
-fn saved_at(directory: &std::path::Path, tag: &str, index: usize) -> std::path::PathBuf {
+fn saved_at(
+    directory: &std::path::Path,
+    tag: &str,
+    index: validate::ApplicationKey,
+) -> std::path::PathBuf {
     let tag: String = tag
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    directory.join(format!("not-proved-{tag}-{index}.txt"))
+    directory.join(format!(
+        "not-proved-{tag}-{:x}-{}.txt",
+        index.function, index.index
+    ))
 }
 
 /// The solver's replies, kept by [`validate::Replies`] under everything a reply depends
@@ -455,7 +465,7 @@ fn hex(digest: &validate::Digest) -> String {
 
 struct Checked {
     site: &'static str,
-    index: usize,
+    index: validate::ApplicationKey,
     /// The entry of the function the application rewrote.
     function: Option<u64>,
     verdict: Verdict,
@@ -656,11 +666,14 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         vlk_base::skip_test("rewrite validation: z3 unavailable");
         return;
     }
+    let _recording = RECORDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let filter = std::env::var("VLK_VALIDATE_FIXTURES").ok();
-    let only: Option<BTreeSet<usize>> =
+    let only: Option<BTreeSet<validate::ApplicationKey>> =
         std::env::var("VLK_VALIDATE_APPLICATIONS").ok().map(|list| {
             list.split(',')
-                .map(|number| number.trim().parse().expect("an application number"))
+                .map(|key| key.parse().unwrap_or_else(|error| panic!("{error}")))
                 .collect()
         });
     let seconds = std::env::var("VLK_VALIDATE_SECONDS")
@@ -820,7 +833,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         decompile(fixture, &mut || statement_checks(validate::collect()));
         statement_checks(validate::take());
         let local = local.as_secs();
-        let wanted: BTreeSet<usize> = only
+        let wanted: BTreeSet<validate::ApplicationKey> = only
             .clone()
             .unwrap_or(wanted)
             .into_iter()
@@ -1054,4 +1067,76 @@ fn a_fixture_runs_right_after_the_one_it_repeats() {
             }
         }
     }
+}
+
+/// The fixture whose applications are recorded in another process and in this one.
+const KEYED_FIXTURE: &str = "cpp_classes_x64.o";
+/// Where the test of [`KEYED_FIXTURE`] has a fresh process write what it recorded.
+const KEYS_OUT: &str = "VLK_VALIDATE_KEYS_OUT";
+
+/// Each changing application recorded while decompiling every function of `fixture`
+/// in one opening, with a hash of the function before and after it; then each
+/// application whose rewrites the statement checks could not take.
+fn recorded_applications(fixture: &str) -> String {
+    validate::begin(fixture);
+    let mut fingerprints = BTreeMap::new();
+    let mut unchecked = BTreeSet::new();
+    let mut gather = |recorded: validate::Recorded| {
+        fingerprints.extend(recorded.fingerprints);
+        unchecked.extend(recorded.unchecked);
+    };
+    decompile(std::path::Path::new(fixture), &mut || {
+        gather(validate::collect());
+    });
+    gather(validate::take());
+    let mut text = String::new();
+    for (key, fingerprint) in &fingerprints {
+        writeln!(text, "{key} {fingerprint:x}").expect("writing to a String");
+    }
+    for key in &unchecked {
+        writeln!(text, "{key} unchecked").expect("writing to a String");
+    }
+    text
+}
+
+#[test]
+fn a_fresh_process_records_the_applications_of_the_keyed_fixture() {
+    let Ok(out) = std::env::var(KEYS_OUT) else {
+        return;
+    };
+    let _recording = RECORDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::fs::write(out, recorded_applications(KEYED_FIXTURE)).expect("write the applications");
+}
+
+#[test]
+fn applications_have_one_key_whether_the_structures_are_shared_anew_or_reused() {
+    let _recording = RECORDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The first opening in this process may share the structures anew; the second
+    // reuses what the first shared; another process shares them anew.
+    let first = recorded_applications(KEYED_FIXTURE);
+    let again = recorded_applications(KEYED_FIXTURE);
+    let out = common::root().join("target/validate-keys-fresh.txt");
+    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            "a_fresh_process_records_the_applications_of_the_keyed_fixture",
+            "--test-threads=1",
+        ])
+        .env(KEYS_OUT, &out)
+        .status()
+        .expect("run the test binary");
+    assert!(status.success());
+    let fresh = std::fs::read_to_string(&out).expect("read the applications");
+    let _ = std::fs::remove_file(&out);
+    let functions: BTreeSet<&str> = first
+        .lines()
+        .filter_map(|line| line.split_once(':').map(|(function, _)| function))
+        .collect();
+    assert!(functions.len() > 1, "{first}");
+    assert_eq!(first, again, "the reused structures");
+    assert_eq!(first, fresh, "another process");
 }
