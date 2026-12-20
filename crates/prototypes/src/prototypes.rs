@@ -568,6 +568,14 @@ fn pointer_to_named(name: &str) -> Conversion {
 /// the GNU C library's spellings of `ll`.
 fn integer_type(length: &str, signed: bool) -> Option<(&'static str, Width)> {
     Some(match (length, signed) {
+        ("w8", true) => ("int8_t", Width::Int),
+        ("w8", false) => ("uint8_t", Width::Int),
+        ("w16", true) => ("int16_t", Width::Int),
+        ("w16", false) => ("uint16_t", Width::Int),
+        ("w32", true) => ("int32_t", Width::Int),
+        ("w32", false) => ("uint32_t", Width::Int),
+        ("w64", true) => ("int64_t", Width::LongLong),
+        ("w64", false) => ("uint64_t", Width::LongLong),
         ("hh", true) => ("signed char", Width::Int),
         ("hh", false) => ("unsigned char", Width::Int),
         ("h", true) => ("short", Width::Int),
@@ -595,10 +603,10 @@ fn printed(letter: char, length: &str) -> Option<Conversion> {
         // The promotions make a narrower value an `int` or `unsigned int`.
         'd' | 'i' | 'o' | 'u' | 'x' | 'X' | 'b' | 'B' => {
             let signed = matches!(letter, 'd' | 'i');
-            let (name, width) = match integer_type(length, signed)? {
-                (_, Width::Int) if signed => ("int", Width::Int),
-                (_, Width::Int) => ("unsigned int", Width::Int),
-                found => found,
+            let (name, width) = match (integer_type(length, signed)?, length) {
+                (_, "" | "hh" | "h" | "w8" | "w16") if signed => ("int", Width::Int),
+                (_, "" | "hh" | "h" | "w8" | "w16") => ("unsigned int", Width::Int),
+                (found, _) => found,
             };
             Conversion {
                 ty: named(name),
@@ -707,6 +715,13 @@ pub fn conversions(format: &str, scans: bool) -> Option<Vec<Conversion>> {
                 }),
                 'm' if scans => allocates = true,
                 'h' | 'l' | 'q' | 'j' | 'z' | 't' | 'L' => length.push(next),
+                // C23's exact width, whose digits are part of the modifier.
+                'w' => {
+                    length.push(next);
+                    while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                        length.push(digit);
+                    }
+                }
                 _ if next.is_ascii_alphabetic() || next == '[' => break next,
                 '-' | '+' | ' ' | '#' | '0'..='9' | '.' | '$' | '\'' => {}
                 _ => return None,

@@ -222,6 +222,27 @@ fn length_modifiers_give_the_c_types_of_printf_arguments() {
     );
 }
 
+/// C23's `wN` names the exact-width types, which promote like the
+/// standard types of their widths; the fastest types of `wfN` differ
+/// between libraries.
+#[test]
+fn exact_width_modifiers_give_the_exact_width_types() {
+    assert_eq!(
+        names("%w8d %w16u %w32d %w64x %w64n", false),
+        ["int", "unsigned int", "int32_t", "uint64_t", "int64_t *"]
+    );
+    assert_eq!(
+        names("%w8u %w16d %w32x %w64d", true),
+        ["uint8_t *", "int16_t *", "uint32_t *", "int64_t *"]
+    );
+    assert_eq!(
+        sizes("%w32d %w64d", false),
+        [vec![4, 8], vec![4, 8], vec![4, 8]]
+    );
+    assert!(super::conversions("%wf16d", false).is_none());
+    assert!(super::conversions("%w12d", false).is_none());
+}
+
 #[test]
 fn length_modifiers_give_the_c_types_scanf_stores_through() {
     assert_eq!(
