@@ -125,7 +125,7 @@ int state_step(struct state *s, int flush) {
     int32_t v2 = state_fill(s, flush);
     if (v2 == 0 && s->lookahead != 0) {
         uint8_t v6 = s->window[s->position];
-        state_tally((void *)s, v6);
+        state_tally(s, v6);
         int64_t v7 = s->start;
         uint64_t v8 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)s + 0x1c), 0x1ffffffff);
         s->bits = s->level & 0x1 | s->bits << 1;

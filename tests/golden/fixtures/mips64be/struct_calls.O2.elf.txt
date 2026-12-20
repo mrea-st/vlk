@@ -110,7 +110,7 @@ int state_step(struct state *s, int flush) {
     int32_t result = -1;
     if (v2 == 0 && (int32_t)s->lookahead != 0) {
         int32_t v4 = s->window[s->position];
-        state_tally((void *)s, v4);
+        state_tally(s, v4);
         int32_t v6 = s->position + 1;
         s->position = v6;
         s->lookahead -= 1;
