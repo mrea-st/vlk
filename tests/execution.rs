@@ -291,15 +291,16 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     assert!(ended.written.is_empty(), "{output}");
 }
 
-/// A callee's printed declaration gives the widths a call passes, and
-/// whether it may pass more than it names.
+/// A callee's printed declaration gives the widths a call passes, whether
+/// it may pass more than it names, and the width of a narrow result.
 #[test]
 fn a_declaration_gives_each_parameters_width() {
     let code = "struct S1; int8_t f(struct S1 *a0, int32_t a1, double a2, uint8_t a3);\n\
                 void g(void);\n\
                 void h();\n\
                 int printf(const char *__format, ...);\n\
-                int64_t k(int64_t (*a0)(int, int), unsigned int a1);\n";
+                int64_t k(int64_t (*a0)(int, int), unsigned int a1);\n\
+                uint8_t *p(void);\n";
     let declared = |name| oracle::declaration(code, name).expect("a declaration");
     let f = declared("f");
     assert_eq!(
@@ -311,6 +312,15 @@ fn a_declaration_gives_each_parameters_width() {
     let printf = declared("printf");
     assert_eq!((printf.integers, printf.further), (vec![64], true));
     assert_eq!(declared("k").integers, vec![64, 32]);
+    assert_eq!(
+        [
+            declared("f").ret,
+            declared("printf").ret,
+            declared("k").ret,
+            declared("p").ret
+        ],
+        [Some(8), Some(32), None, None]
+    );
     assert!(oracle::declaration(code, "m").is_none());
 }
 

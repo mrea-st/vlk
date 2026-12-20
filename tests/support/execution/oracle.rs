@@ -163,6 +163,10 @@ pub struct Case {
     /// The parameters the printed code declares for each callee it names,
     /// by address.
     pub declared: BTreeMap<u64, Declared>,
+    /// The width of the integer each callee it names returns, by address,
+    /// where narrower than a register: as the printed code or the header
+    /// it includes declares it.
+    pub narrow_returns: BTreeMap<u64, u32>,
     /// The image's data objects it names as a header declares them, such
     /// as a library's stream copied into the image, by address.
     pub objects: BTreeMap<String, u64>,
@@ -662,6 +666,19 @@ fn case(
         ends,
         params,
         ret,
+        narrow_returns: used
+            .iter()
+            .filter_map(|(name, address)| {
+                let bits = match declaration(&code, name) {
+                    Some(declared) => declared.ret?,
+                    None => vlk::prototypes::for_image(name, binary.image())
+                        .and_then(|prototype| Kind::of(&prototype.ret))
+                        .filter(|kind| matches!(kind, Kind::Integer { .. }))?
+                        .bits(),
+                };
+                (bits < 64).then_some((*address, bits))
+            })
+            .collect(),
         declared: used
             .iter()
             .filter_map(|(name, address)| Some((*address, declaration(&code, name)?)))
@@ -688,6 +705,9 @@ pub struct Declared {
     /// Whether a call may pass more: the declaration has no prototype or
     /// takes further arguments.
     pub further: bool,
+    /// The width of the integer it returns, where narrower than a register:
+    /// a caller of it defines only those bits of the result.
+    pub ret: Option<u32>,
 }
 
 /// The parameters the printed code's declaration of `name` gives.
@@ -703,6 +723,17 @@ pub fn declaration(code: &str, name: &str) -> Option<Declared> {
         .filter(|line| !line.starts_with(char::is_whitespace) && line.ends_with(");"))
         .find_map(|line| Some((line, opened(line)?)))?;
     let inner = line[opened..].strip_suffix(");")?;
+    let returned = line[..opened - name.len() - 1]
+        .rsplit(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mut declared = Declared {
+        ret: (!returned.contains('*'))
+            .then(|| integer_width(returned.trim_start_matches("static ")))
+            .filter(|width| *width < 64),
+        ..Declared::default()
+    };
     let mut params = Vec::new();
     let (mut depth, mut start) = (0, 0);
     for (at, ch) in inner.char_indices() {
@@ -717,7 +748,6 @@ pub fn declaration(code: &str, name: &str) -> Option<Declared> {
         }
     }
     params.push(inner[start..].trim());
-    let mut declared = Declared::default();
     match params.as_slice() {
         [""] => {
             declared.further = true;
@@ -740,17 +770,20 @@ pub fn declaration(code: &str, name: &str) -> Option<Declared> {
         match ty.trim_start_matches("const ") {
             "float" => declared.floats.push(32),
             "double" => declared.floats.push(64),
-            "int8_t" | "uint8_t" | "char" | "signed char" | "unsigned char" | "bool" | "_Bool" => {
-                declared.integers.push(8);
-            }
-            "int16_t" | "uint16_t" | "short" | "unsigned short" => declared.integers.push(16),
-            "int32_t" | "uint32_t" | "int" | "unsigned" | "unsigned int" => {
-                declared.integers.push(32);
-            }
-            _ => declared.integers.push(64),
+            ty => declared.integers.push(integer_width(ty)),
         }
     }
     Some(declared)
+}
+
+/// The bits an integer type of that spelling holds; 64 for any other.
+fn integer_width(ty: &str) -> u32 {
+    match ty {
+        "int8_t" | "uint8_t" | "char" | "signed char" | "unsigned char" | "bool" | "_Bool" => 8,
+        "int16_t" | "uint16_t" | "short" | "unsigned short" => 16,
+        "int32_t" | "uint32_t" | "int" | "unsigned" | "unsigned int" => 32,
+        _ => 64,
+    }
 }
 
 /// The name the printed definition of the function at `address` has: the
@@ -1344,6 +1377,27 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// The bits of a value the printed code defines: where it is what a call
+    /// returned, only those its callee's declaration gives.
+    fn defined_width(&self, value: u64, c: &CRun) -> u32 {
+        let floats = self.unit.convention.float_arguments();
+        let results = self.unit.convention.results();
+        let Some(register) = results.iter().find(|register| !floats.contains(register)) else {
+            return 64;
+        };
+        c.calls
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| {
+                eval::hash(
+                    self.seed ^ (*at as u64 + 1),
+                    0x2_0000 + u64::from(*register),
+                ) == value
+            })
+            .find_map(|(_, call)| self.case.narrow_returns.get(&call.target).copied())
+            .unwrap_or(64)
+    }
+
     fn ir_stack(&self, value: u64) -> bool {
         let top = eval::stack_top(self.case.lifted.isa);
         (top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN).contains(&value)
@@ -1488,6 +1542,10 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
         return Compared::Differ(difference);
     }
     if let (Some(value), Some(kind)) = (value, case.ret) {
+        let bits = match kind {
+            Kind::Float { bits } => bits,
+            _ => kind.bits().min(context.defined_width(value, c)),
+        };
         let same = match kind {
             Kind::Float { bits } => {
                 let nan = |bits_of: u64| match bits {
@@ -1496,13 +1554,13 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
                 };
                 (value ^ c.end.1) & mask(bits) == 0 || nan(value) && nan(c.end.1)
             }
-            _ => context.same_value(value, c.end.1, kind.bits(), c.returned_pointee.as_deref()),
+            _ => context.same_value(value, c.end.1, bits, c.returned_pointee.as_deref()),
         };
         if !same {
             return Compared::Differ(format!(
                 "returns {} where the interpreter returns {}",
-                shown(c.end.1 & mask(kind.bits())),
-                shown(value & mask(kind.bits()))
+                shown(c.end.1 & mask(bits)),
+                shown(value & mask(bits))
             ));
         }
     }
@@ -1615,8 +1673,10 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
             let bits = callee
                 .and_then(|callee| callee.widths.get(position))
                 .into_iter()
-                .chain(&declared)
-                .fold(*bits, |bits, declared| bits.min(*declared));
+                .copied()
+                .chain(declared)
+                .fold(*bits, |bits, declared| bits.min(declared))
+                .min(context.defined_width(binary, c));
             if !context.same_value(binary, host, bits, pointee) {
                 return Some(format!(
                     "call {ordinal} passes {} as argument {} where the interpreter passes {}",
