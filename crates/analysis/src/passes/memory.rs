@@ -403,6 +403,10 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
                 };
                 return;
             }
+            if let Some(copied) = copied_load(addr, *width, *signed, pending) {
+                *expr = copied;
+                return;
+            }
             if parts && let Some(part) = stored_part(addr, *width, *signed, pending) {
                 *expr = part;
             }
@@ -446,6 +450,62 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
 
 /// The bytes a load reads from inside the value of a wider remembered store
 /// to the same base on a big-endian target.
+/// A load of bytes that stores copied from memory still holding them: the
+/// load of those bytes where they came from. Each stored value is a load
+/// of the store's width, and the pieces the load covers come from one run
+/// of bytes in their order, in either byte order.
+fn copied_load(addr: &Expr, width: u8, signed: bool, pending: &[(u8, Expr, Expr)]) -> Option<Expr> {
+    let (base, offset) = split_offset(addr);
+    let end = offset.checked_add(i64::from(width))?;
+    let mut source: Option<(&Expr, i64)> = None;
+    let mut at = offset;
+    while at < end {
+        let (start, stored_width, from) =
+            pending.iter().find_map(|(stored_width, stored, value)| {
+                let (stored_base, start) = split_offset(stored);
+                let Expr::Load {
+                    addr: from,
+                    width: loaded,
+                    ..
+                } = value
+                else {
+                    return None;
+                };
+                (stored_base == base
+                    && loaded == stored_width
+                    && start <= at
+                    && at < start.saturating_add(i64::from(*stored_width)))
+                .then_some((start, *stored_width, from.as_ref()))
+            })?;
+        let (from_base, from_offset) = split_offset(from);
+        // Where the load's first byte lies in the source.
+        let origin = from_offset
+            .wrapping_add(at.wrapping_sub(start))
+            .wrapping_sub(at.wrapping_sub(offset));
+        match source {
+            None => source = Some((from_base, origin)),
+            Some(found) if found == (from_base, origin) => {}
+            Some(_) => return None,
+        }
+        at = start.saturating_add(i64::from(stored_width));
+    }
+    let (from_base, origin) = source?;
+    let from = if origin == 0 {
+        from_base.clone()
+    } else {
+        Expr::bin(
+            vlk_ir::ir::BinOp::Add,
+            from_base.clone(),
+            Expr::Const(origin as u64),
+        )
+    };
+    Some(Expr::Load {
+        addr: Box::new(from),
+        width,
+        signed,
+    })
+}
+
 fn stored_part(addr: &Expr, width: u8, signed: bool, pending: &[(u8, Expr, Expr)]) -> Option<Expr> {
     let (base, offset) = split_offset(addr);
     pending.iter().find_map(|(stored_width, stored, value)| {

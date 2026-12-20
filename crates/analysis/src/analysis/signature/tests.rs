@@ -1772,3 +1772,23 @@ fn a_result_register_only_returned_is_no_register_parameter() {
         assert_eq!(takes_rax, takes);
     }
 }
+
+/// Under cdecl an eight-byte read of the caller's frame, as a vector move
+/// copies two words with, reads the arguments of both slots.
+#[test]
+fn an_eight_byte_read_of_two_i386_slots_reads_both_arguments() {
+    let esp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let blocks = vec![Block {
+        start: 0,
+        stmts: vec![
+            stack_assign(0, stack_load(esp, 4, 8)),
+            stack_assign(1, stack_load(esp, 12, 8)),
+            Stmt::Ret {
+                value: Expr::bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64)),
+                at: None,
+            },
+        ],
+    }];
+    let frame = super::stack_arguments(&blocks, &[], Isa::I386, Convention::Cdecl);
+    assert_eq!(frame.offsets, vec![4, 8, 12, 16]);
+}

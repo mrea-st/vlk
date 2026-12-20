@@ -1007,3 +1007,54 @@ fn a_signed_shift_of_a_stored_word_keeps_its_width() {
         ir.render()
     );
 }
+
+/// Words copied from the caller's frame in two eight-byte moves are read
+/// back where they came from, a word across the two moves too, while the
+/// bytes there still hold them.
+#[test]
+fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
+    let sum = |a, b, c| Expr::bin(BinOp::Add, a, Expr::bin(BinOp::Add, b, c));
+    let returned = |value| Stmt::Ret { value, at: None };
+    let copies = || vec![store(-24, load(4, 8), 8), store(-16, load(12, 8), 8)];
+    let read = sum(load(-24, 4), load(-20, 8), load(-12, 4));
+
+    let mut stmts = copies();
+    stmts.push(returned(read.clone()));
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    forward_stored_values(&mut ir);
+    assert!(
+        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. }
+            if *value == sum(load(4, 4), load(8, 8), load(16, 4))),
+        "{}",
+        ir.render()
+    );
+
+    // Once a source byte changes, the copy alone holds what was there.
+    let mut stmts = copies();
+    stmts.push(store(16, Expr::Const(7), 1));
+    stmts.push(returned(read));
+    let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+    forward_stored_values(&mut ir);
+    assert!(
+        matches!(&ir.blocks[0].stmts[3], Stmt::Ret { value, .. }
+            if *value == sum(load(4, 4), load(-20, 8), load(-12, 4))),
+        "{}",
+        ir.render()
+    );
+
+    // Bytes copied from places apart are no one run.
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            store(-24, load(4, 8), 8),
+            store(-16, load(32, 8), 8),
+            returned(load(-20, 8)),
+        ],
+    );
+    forward_stored_values(&mut ir);
+    assert!(
+        matches!(&ir.blocks[0].stmts[2], Stmt::Ret { value, .. } if *value == load(-20, 8)),
+        "{}",
+        ir.render()
+    );
+}

@@ -86,7 +86,7 @@ int32_t sub_210384(int64_t a0) {
     uint32_t local_0; /* [sp-4] */
 
     local_0 = a0;
-    if ((*(uint8_t *)&local_0 & 0x1) == 0) {
+    if ((a0 & 0x1) == 0) {
         int32_t v1 = *(uint8_t *)&local_0 >> 1 & 0x7;
         return v1;
     }

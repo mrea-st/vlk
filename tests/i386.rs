@@ -320,3 +320,47 @@ fn unknown_call_arguments_remain_visible_and_compile() {
         "{response}"
     );
 }
+
+/// A caller that passes its arguments on to printf reads them where the
+/// caller left them, at -O2 too, where vector moves copy them two words at
+/// a time to the outgoing arguments, and the string among them takes the
+/// format's type.
+#[test]
+fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
+    use std::process::Command;
+
+    let directory = common::root().join("target/i386-format-arguments");
+    std::fs::create_dir_all(&directory).expect("fixture directory");
+    let source = directory.join("show.c");
+    for level in ["-O0", "-O2"] {
+        let object = directory.join(format!("show{level}.o"));
+        common::compiler::compile_file(
+            Command::new("clang")
+                .args(["--target=i386-linux-gnu", level, "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            &source,
+            "int printf(const char *, ...);\n\
+             int show(int a, long long b, const char *s) { return printf(\"%d %lld %s\\n\", a, b, s); }\n",
+        );
+        let mut binary = vlk::service::Binary::open(&object).expect("format fixture");
+        let address = binary.find("show").expect("show").addr;
+        let code = binary.decompile(address, None, None).expect("decompiled");
+        let signature = code
+            .lines()
+            .find(|line| line.contains("show("))
+            .unwrap_or_else(|| panic!("{level}\n{code}"));
+        assert!(signature.ends_with("const char *a3) {"), "{level}\n{code}");
+        let call = code
+            .lines()
+            .find(|line| line.contains("printf("))
+            .unwrap_or_else(|| panic!("{level}\n{code}"));
+        assert!(
+            call.contains(r#"printf("%d %lld %s\n", a0, "#),
+            "{level}\n{code}"
+        );
+        assert!(call.ends_with(", a3);"), "{level}\n{code}");
+        assert!(!code.contains("local_"), "{level}\n{code}");
+    }
+}

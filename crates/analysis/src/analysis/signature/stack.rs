@@ -411,7 +411,9 @@ impl CallerFrame {
                         uses.last = uses.last.max(Some(self.slot(needed)));
                     }
                 } else if (at - self.start) % self.slot_bytes == 0 {
-                    uses.last = uses.last.max(Some(at));
+                    // A read wider than a slot reads the slots after it too.
+                    let end = at.saturating_add(i64::from(width).max(1) - 1);
+                    uses.last = uses.last.max(Some(self.slot(end)));
                 }
                 if self.go_assembly {
                     let reach = uses.extent.entry(self.slot(at)).or_default();

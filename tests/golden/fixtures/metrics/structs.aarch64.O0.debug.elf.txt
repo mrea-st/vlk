@@ -104,7 +104,7 @@ unsigned int flags_level(struct flags f) {
     uint32_t local_0; /* [sp-4] */
 
     local_0 = f_bits;
-    if ((*(uint8_t *)&local_0 & 0x1) == 0) {
+    if ((f_bits & 0x1) == 0) {
         uint32_t v1 = *(uint8_t *)&local_0 >> 1 & 0x7;
         return v1;
     }

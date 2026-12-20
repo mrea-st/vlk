@@ -85,9 +85,7 @@ int32_t abi_hfa2_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_
     uint64_t sp = vlk_entry_stack_pointer();
     double local_0; /* [sp-10] */
 
-    *(uint32_t *)&local_0 = a4;
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = a5;
-    local_0 = local_0 + *(double *)(sp + 0x18);
+    local_0 = *(double *)(sp + 0x10) + *(double *)(sp + 0x18);
     *(uint32_t *)(a0 + 12) = *(uint32_t *)((uint8_t *)&local_0 + 0x4);
     *(uint32_t *)(a0 + 8) = *(uint32_t *)&local_0;
     *(uint32_t *)(a0 + 4) = a3;
@@ -106,9 +104,7 @@ int32_t abi_hfa3_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_
 
     local_0 = a4;
     local_1 = a5;
-    *(uint32_t *)&local_2 = a6;
-    *(uint32_t *)((uint8_t *)&local_2 + 0x4) = a7;
-    local_2 = local_2 + *(double *)(sp + 0x20);
+    local_2 = *(double *)(sp + 0x18) + *(double *)(sp + 0x20);
     *(uint32_t *)(a0 + 20) = *(uint32_t *)((uint8_t *)&local_2 + 0x4);
     *(uint32_t *)(a0 + 16) = *(uint32_t *)&local_2;
     *(uint32_t *)(a0 + 12) = local_1;
@@ -133,9 +129,7 @@ int32_t abi_hfa4_adjust(uint32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_
     local_1 = a5;
     local_2 = a6;
     local_3 = a7;
-    *(uint32_t *)&local_4 = a8;
-    *(uint32_t *)((uint8_t *)&local_4 + 0x4) = a9;
-    local_4 = local_4 + *(double *)(sp + 0x28);
+    local_4 = *(double *)(sp + 0x20) + *(double *)(sp + 0x28);
     *(uint32_t *)(a0 + 28) = *(uint32_t *)((uint8_t *)&local_4 + 0x4);
     *(uint32_t *)(a0 + 24) = *(uint32_t *)&local_4;
     *(uint32_t *)(a0 + 20) = local_3;

@@ -90,13 +90,11 @@ int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
 /* ref: 0x31158 .got */
 int32_t abi_hfa2_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     uint64_t sp = vlk_entry_stack_pointer();
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; union { int64_t as_i64; uint32_t as_u32[2]; } f_8; } local_0; /* [sp-18] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; double f_8; } local_0; /* [sp-18] */
 
     local_0.f_0 = a2;
     local_0.f_4 = a3;
-    local_0.f_8.as_u32[0] = a4;
-    local_0.f_8.as_u32[1] = a5;
-    local_0.f_8.as_i64 = ((union { double value; uint64_t bits; }){ .value = *(double *)&(local_0.f_8.as_i64) + *(double *)(sp + 0x18) }).bits;
+    local_0.f_8 = *(double *)(sp + 0x10) + *(double *)(sp + 0x18);
     int32_t v3 = g_31158;
     return ((uint32_t (*)())(uint32_t)v3)((uint32_t)a0, &local_0.f_0, 16);
 }
@@ -109,15 +107,13 @@ int32_t abi_hfa2_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
 /* ref: 0x31158 .got */
 int32_t abi_hfa3_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
     uint64_t sp = vlk_entry_stack_pointer();
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; union { int64_t as_i64; uint32_t as_u32[2]; } f_10; } local_0; /* [sp-20] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; double f_10; } local_0; /* [sp-20] */
 
     local_0.f_0 = a2;
     local_0.f_4 = a3;
     local_0.f_8 = a4;
     local_0.f_c = a5;
-    local_0.f_10.as_u32[0] = a6;
-    local_0.f_10.as_u32[1] = a7;
-    local_0.f_10.as_i64 = ((union { double value; uint64_t bits; }){ .value = *(double *)&(local_0.f_10.as_i64) + *(double *)(sp + 0x20) }).bits;
+    local_0.f_10 = *(double *)(sp + 0x18) + *(double *)(sp + 0x20);
     int32_t v4 = g_31158;
     return ((uint32_t (*)())(uint32_t)v4)((uint32_t)a0, &local_0.f_0, 24);
 }
@@ -130,7 +126,7 @@ int32_t abi_hfa3_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
 /* ref: 0x31158 .got */
 int32_t abi_hfa4_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11) {
     uint64_t sp = vlk_entry_stack_pointer();
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; union { int64_t as_i64; uint32_t as_u32[2]; } f_18; } local_0; /* [sp-28] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; double f_18; } local_0; /* [sp-28] */
 
     local_0.f_0 = a2;
     local_0.f_4 = a3;
@@ -138,9 +134,7 @@ int32_t abi_hfa4_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     local_0.f_c = a5;
     local_0.f_10 = a6;
     local_0.f_14 = a7;
-    local_0.f_18.as_u32[0] = a8;
-    local_0.f_18.as_u32[1] = a9;
-    local_0.f_18.as_i64 = ((union { double value; uint64_t bits; }){ .value = *(double *)&(local_0.f_18.as_i64) + *(double *)(sp + 0x28) }).bits;
+    local_0.f_18 = *(double *)(sp + 0x20) + *(double *)(sp + 0x28);
     int32_t v6 = g_31158;
     return ((uint32_t (*)())(uint32_t)v6)((uint32_t)a0, &local_0.f_0, 32);
 }
