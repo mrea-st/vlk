@@ -52,7 +52,14 @@ impl Facts {
     }
 }
 
-fn slot(frame: &[u16], addr: &Expr) -> Option<Slot> {
+/// The frame slot `addr` names. A 32-bit address kept to its width names
+/// the slot it would without the mask.
+fn slot(frame: &[u16], addr: &Expr, image: &Image) -> Option<Slot> {
+    let addr = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
+        word(addr)
+    } else {
+        addr
+    };
     match addr {
         Expr::Reg { index, width: 64 } if frame.contains(index) => Some((*index, 0)),
         Expr::Bin {
@@ -132,7 +139,7 @@ pub(super) fn value(known: &Facts, expr: &Expr, image: &Image, rules: &Rules) ->
         Expr::Load { addr, width, .. }
             if rules.folds && *width == vlk_arch::arch::pointer_bytes(image.isa) =>
         {
-            match slot(rules.frame, addr) {
+            match slot(rules.frame, addr, image) {
                 Some(slot) => known.slots.get(&slot).copied(),
                 None => value(known, addr, image, rules)
                     .and_then(|address| image.fixed_table_entry(address)),
@@ -159,7 +166,7 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
         } => {
             if rules.folds
                 && !rules.frame.contains(&dest.index)
-                && let Some((register, offset)) = slot(rules.frame, word(assigned))
+                && let Some((register, offset)) = slot(rules.frame, word(assigned), image)
             {
                 let lowest = known.taken.entry(register).or_insert(offset);
                 if (offset as i64) < (*lowest as i64) {
@@ -183,7 +190,7 @@ pub(super) fn apply(known: &mut Facts, stmt: &Stmt, image: &Image, rules: &Rules
             value: stored,
             width,
             ..
-        } if rules.folds => match slot(rules.frame, addr) {
+        } if rules.folds => match slot(rules.frame, addr, image) {
             Some(slot) => {
                 let bytes = vlk_arch::arch::pointer_bytes(image.isa);
                 match value(known, stored, image, rules).filter(|_| *width == bytes) {
@@ -321,7 +328,7 @@ pub(super) fn entries(
             });
             let stored = later().any(|stmt| {
                 matches!(stmt, Stmt::Store { addr, .. }
-                    if slot(rules.frame, addr) == Some((register, offset)))
+                    if slot(rules.frame, addr, image) == Some((register, offset)))
             });
             let reached = ends.iter().flatten().any(|known| {
                 known

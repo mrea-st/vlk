@@ -91,6 +91,17 @@ fn straight_line_code_keeps_the_values_it_can_prove() {
             &[(2, Some(0x5a_4c90)), (3, None)],
         ),
         (
+            "a 32-bit address kept to its width names the same slot",
+            vec![
+                store(
+                    Expr::bin(BinOp::And, slot(16), Expr::Const(0xffff_ffff)),
+                    Expr::Const(0x99),
+                ),
+                assign(2, load(slot(16))),
+            ],
+            &[(2, Some(0x99))],
+        ),
+        (
             "a word stored over another is not known",
             vec![
                 store(slot(16), Expr::Const(1)),

@@ -599,9 +599,11 @@ pub(super) fn stack_locals_with_roles(
                 return None;
             };
             let spelling = param.ty.to_string();
-            // A pointer to a structure is a scalar.
+            // A pointer to a structure is a scalar; a `long double` is read
+            // by its words, as a structure is.
             let aggregate = (spelling.starts_with("struct ") || spelling.starts_with("union "))
-                && !spelling.ends_with('*');
+                && !spelling.ends_with('*')
+                || spelling == "long double";
             let name = if aggregate && *width == 1 {
                 format!("*((uint8_t *)&{} + 0x{within:x})", param.name)
             } else if aggregate {

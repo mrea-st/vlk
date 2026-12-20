@@ -401,8 +401,37 @@ fn recover_signature(
 fn stack_parameters(
     signature: &signature::Signature,
     function: &Function,
-    isa: Isa,
+    image: &Image,
 ) -> (Vec<StackParam>, Vec<Structure>) {
+    let isa = image.isa;
+    // An x87 load reads a `long double` where the target's is the
+    // extended format.
+    let long_double = vlk_arch::arch::DataModel::of(isa, image.format).long_double;
+    if long_double > 8 && !signature.stack_extended.is_empty() {
+        let mut params = Vec::new();
+        let mut end = i64::MIN;
+        for (slot, offset) in signature.stack.iter().enumerate() {
+            if *offset < end {
+                continue;
+            }
+            let position = signature.params.len() + params.len();
+            if signature.stack_extended.contains(offset) {
+                end = offset + i64::from(long_double);
+                params.push(StackParam {
+                    offset: *offset,
+                    size: u64::from(long_double),
+                    name: format!("a{position}"),
+                    ty: CType::Named("long double".to_owned()),
+                    position,
+                });
+            } else {
+                params.push(stack_slot_parameter(
+                    signature, slot, *offset, position, isa,
+                ));
+            }
+        }
+        return (params, Vec::new());
+    }
     match (signature.aggregate, signature.stack.first()) {
         (true, Some(first)) => {
             let position = signature.params.len();
@@ -435,30 +464,45 @@ fn stack_parameters(
                 .iter()
                 .enumerate()
                 .map(|(slot, offset)| {
-                    let position = signature.params.len() + slot;
-                    // Only the low bytes of a packed argument are read, as they are.
-                    let ty = match (
-                        signature.stack_widths.get(slot),
-                        signature.stack_pointees.get(slot).copied().flatten(),
-                    ) {
-                        (Some(width), _) if *width < vlk_arch::arch::pointer_bytes(isa) => {
-                            CType::int(*width, false)
-                        }
-                        (_, Some(element)) => CType::pointer_to(CType::int(element, false)),
-                        (Some(width), None) if *width < 8 => CType::int(*width, false),
-                        _ => CType::I64,
-                    };
-                    StackParam {
-                        offset: *offset,
-                        size: u64::from(vlk_arch::arch::pointer_bytes(isa)),
-                        name: format!("a{position}"),
-                        ty,
-                        position,
-                    }
+                    stack_slot_parameter(
+                        signature,
+                        slot,
+                        *offset,
+                        signature.params.len() + slot,
+                        isa,
+                    )
                 })
                 .collect();
             (stack_params, Vec::new())
         }
+    }
+}
+
+fn stack_slot_parameter(
+    signature: &signature::Signature,
+    slot: usize,
+    offset: i64,
+    position: usize,
+    isa: Isa,
+) -> StackParam {
+    // Only the low bytes of a packed argument are read, as they are.
+    let ty = match (
+        signature.stack_widths.get(slot),
+        signature.stack_pointees.get(slot).copied().flatten(),
+    ) {
+        (Some(width), _) if *width < vlk_arch::arch::pointer_bytes(isa) => {
+            CType::int(*width, false)
+        }
+        (_, Some(element)) => CType::pointer_to(CType::int(element, false)),
+        (Some(width), None) if *width < 8 => CType::int(*width, false),
+        _ => CType::I64,
+    };
+    StackParam {
+        offset,
+        size: u64::from(vlk_arch::arch::pointer_bytes(isa)),
+        name: format!("a{position}"),
+        ty,
+        position,
     }
 }
 
@@ -636,7 +680,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             signature.ret = CType::int(*width, *width > 1);
         }
     }
-    let (stack_params, structures) = stack_parameters(&signature, function, image.isa);
+    let (stack_params, structures) = stack_parameters(&signature, function, image);
     let mut ir = FunctionIr {
         isa: image.isa,
         convention: lift::convention_of(image, function.addr),

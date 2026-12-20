@@ -1431,6 +1431,15 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
                 "{target}: {constant}"
             );
         }
+        // Position-independent i386 code loads the double through the
+        // address of the global offset table, which a call finds: the
+        // sign and exponent of the widened 1.5 are known.
+        if target.starts_with("i386") {
+            assert!(
+                constant.ends_with(", 0x3fff } }.value, 7);"),
+                "{target}: {constant}"
+            );
+        }
         let passed = call("passed");
         assert!(
             passed.contains(r#"printf("%d %Lf %s\n", "#),
@@ -1522,5 +1531,99 @@ fn doubles_passed_to_a_format_function_print_as_the_machine_code_prints_them() {
         );
         let calls = "shown(7, \"text\", 2.5); many(-3, 1, 2, 3, 4, 5, 6, 7, 8, 9.5);";
         assert_eq!(run(target, &code, calls), expected, "{target}\n{code}");
+    }
+}
+
+#[test]
+fn an_x87_long_double_parameter_is_declared_and_passed_on_as_one() {
+    let dir = common::root().join("target/variadic-long-double-parameter-tests");
+    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let source = dir.join("input.c");
+    let text = "int printf(const char *, ...);\n\
+                int passed(int a, long double x, const char *s) { return printf(\"%d %Lf %s\\n\", a, x, s); }\n\
+                int last(int a, int b, int c, int d, int e, int f, long double x) \
+                { return printf(\"%d %d %d %d %d %d %Lf\\n\", a, b, c, d, e, f, x); }\n";
+    // On x86-64 the memory argument does not tell where it came among the
+    // register ones: those come first.
+    for (target, declared) in [
+        (
+            "x86_64-linux-gnu",
+            [
+                "passed(int a0, const char *a1, long double a2)",
+                "last(int a0, int a1, int a2, int a3, int a4, int32_t a5, long double a6)",
+            ],
+        ),
+        (
+            "i386-linux-gnu",
+            [
+                "passed(int a0, long double a1, const char *a2)",
+                "last(int a0, int a1, int a2, int a3, int a4, int a5, long double a6)",
+            ],
+        ),
+    ] {
+        let object = dir.join(format!("{target}.o"));
+        common::compiler::compile_file(
+            Command::new("clang")
+                .args([&format!("--target={target}"), "-O2", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            &source,
+            text,
+        );
+        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        let mut code = String::new();
+        for (name, declared) in ["passed", "last"].into_iter().zip(declared) {
+            let address = binary.find(name).expect("the fixture's function").addr;
+            let decompiled = binary.decompile(address, None, None).expect("decompiled");
+            assert!(decompiled.contains(declared), "{target}\n{decompiled}");
+            code.push_str(
+                decompiled
+                    .split("/* end vlk prelude */")
+                    .last()
+                    .expect("a body"),
+            );
+        }
+        if cfg!(all(target_arch = "x86_64", target_os = "linux")) && target.starts_with("x86_64") {
+            let run = |name: &str, code: &str, calls: &str| {
+                let driver = dir.join(format!("{name}.c"));
+                fs::write(
+                    &driver,
+                    format!(
+                        "#include <stdint.h>\n#include <stdio.h>\n{code}\n\
+                         int main(void) {{ {calls} return 0; }}\n"
+                    ),
+                )
+                .expect("the generated test files must be writable");
+                let executable = dir.join(name);
+                let built = Command::new("clang")
+                    .args(["-O1", "-fwrapv", "-fno-strict-aliasing", "-w"])
+                    .arg(&driver)
+                    .arg("-o")
+                    .arg(&executable)
+                    .output()
+                    .expect("the test compiler must be executable");
+                assert!(
+                    built.status.success(),
+                    "{name}: {}",
+                    String::from_utf8_lossy(&built.stderr)
+                );
+                let ran = Command::new(&executable)
+                    .output()
+                    .expect("the compiled test program must be executable");
+                String::from_utf8(ran.stdout).expect("printed text")
+            };
+            let expected = run(
+                "expected",
+                text,
+                "passed(7, 2.25L, \"text\"); last(1, 2, 3, 4, 5, 6, -0.5L);",
+            );
+            let decompiled = run(
+                "decompiled",
+                &code,
+                "passed(7, \"text\", 2.25L); last(1, 2, 3, 4, 5, 6, -0.5L);",
+            );
+            assert_eq!(decompiled, expected, "{code}");
+        }
     }
 }

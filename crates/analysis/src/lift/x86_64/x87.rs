@@ -9,6 +9,7 @@ use iced_x86::{CpuidFeature, MemorySize};
 use vlk_arch::arch::x86::st;
 use vlk_ir::ir::RegRef;
 use vlk_ir::ir::temporaries::X86_HELD;
+use vlk_loader::loader::Image;
 
 /// An extended value: its significand, then its sign and exponent.
 type Extended = (Expr, Expr);
@@ -22,25 +23,28 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
         return None;
     }
     let lifted = match instruction.mnemonic() {
-        Mnemonic::Fld => loaded(lifter, instruction).map(|value| push(lifter, value)),
+        Mnemonic::Fld => {
+            loaded(lifter, instruction).map(|value| push(&mut lifter.out.stmts, value))
+        }
         Mnemonic::Fldz => {
-            push(lifter, constant(0, 0));
+            push(&mut lifter.out.stmts, constant(0, 0));
             Some(())
         }
         Mnemonic::Fld1 => {
-            push(lifter, constant(1 << 63, 0x3fff));
+            push(&mut lifter.out.stmts, constant(1 << 63, 0x3fff));
             Some(())
         }
         Mnemonic::Fst | Mnemonic::Fstp => stored(lifter, instruction).map(|()| {
             if instruction.mnemonic() == Mnemonic::Fstp {
-                pop(lifter);
+                pop(&mut lifter.out.stmts);
             }
         }),
         Mnemonic::Fxch => {
             position(instruction.op_register(instruction.op_count() - 1)).map(|other| {
-                hold(lifter, &[0, other]);
-                set(lifter, 0, held(1));
-                set(lifter, other, held(0));
+                let out = &mut lifter.out.stmts;
+                hold(out, &[0, other]);
+                set(out, 0, held(1));
+                set(out, other, held(0));
             })
         }
         _ => None,
@@ -76,47 +80,55 @@ fn held(index: u16) -> Extended {
     )
 }
 
-fn assign(lifter: &mut Lifter, index: u16, value: Expr) {
-    lifter.out.stmts.push(Stmt::Assign {
+fn assign(out: &mut Vec<Stmt>, index: u16, value: Expr) {
+    out.push(Stmt::Assign {
         dest: RegRef { index, width: 64 },
         value,
         at: None,
     });
 }
 
-fn set(lifter: &mut Lifter, position: u16, (significand, top): Extended) {
-    assign(lifter, st(position, false), significand);
-    assign(lifter, st(position, true), top);
+fn set(out: &mut Vec<Stmt>, position: u16, (significand, top): Extended) {
+    assign(out, st(position, false), significand);
+    assign(out, st(position, true), top);
 }
 
 /// Copies the registers at `positions` aside, so that writing the stack
 /// does not change what they give.
-fn hold(lifter: &mut Lifter, positions: &[u16]) {
+fn hold(out: &mut Vec<Stmt>, positions: &[u16]) {
     for (index, position) in positions.iter().enumerate() {
         let (significand, top) = slot(*position);
         let index = index as u16;
-        assign(lifter, X86_HELD + 2 * index, significand);
-        assign(lifter, X86_HELD + 2 * index + 1, top);
+        assign(out, X86_HELD + 2 * index, significand);
+        assign(out, X86_HELD + 2 * index + 1, top);
     }
 }
 
-/// Pushes `value`, which may read the registers as they were.
-fn push(lifter: &mut Lifter, value: Extended) {
-    assign(lifter, X86_HELD, value.0);
-    assign(lifter, X86_HELD + 1, value.1);
+/// Pushes `value`, which may read the registers as they were. A value
+/// from memory or a constant goes straight to the top, so that what reads
+/// the stack sees the load itself.
+fn push(out: &mut Vec<Stmt>, value: Extended) {
+    let x87 = vlk_arch::arch::x86::ST0..vlk_arch::arch::x86::SLOTS;
+    let value = if matches!(&value.0, Expr::Reg { index, .. } if x87.contains(index)) {
+        assign(out, X86_HELD, value.0);
+        assign(out, X86_HELD + 1, value.1);
+        held(0)
+    } else {
+        value
+    };
     for position in (1..8).rev() {
-        set(lifter, position, slot(position - 1));
+        set(out, position, slot(position - 1));
     }
-    set(lifter, 0, held(0));
+    set(out, 0, value);
 }
 
 /// Pops the top of the stack; the register left past the others is empty.
-fn pop(lifter: &mut Lifter) {
+fn pop(out: &mut Vec<Stmt>) {
     for position in 0..7 {
-        set(lifter, position, slot(position + 1));
+        set(out, position, slot(position + 1));
     }
     let empty = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
-    set(lifter, 7, (empty(), empty()));
+    set(out, 7, (empty(), empty()));
 }
 
 /// The value `fld` pushes: a register's, the extended value memory holds,
@@ -129,20 +141,98 @@ fn loaded(lifter: &Lifter, instruction: &Instruction) -> Option<Extended> {
             let address = memory_address(instruction)?;
             match instruction.memory_size() {
                 MemorySize::Float80 => Some(memory(address)),
-                size @ (MemorySize::Float32 | MemorySize::Float64) => {
+                MemorySize::Float32 | MemorySize::Float64 => {
                     let Expr::Const(address) = address else {
                         return None;
                     };
-                    let bytes = if size == MemorySize::Float32 { 4 } else { 8 };
-                    let bits =
-                        crate::analysis::constant_data::constant(lifter.image, address, bytes)?;
-                    let (significand, top) = extend(bits, bytes);
-                    Some(constant(significand, u64::from(top)))
+                    fixed(lifter.image, address, widened_bytes(instruction)?)
                 }
                 _ => None,
             }
         }
         _ => None,
+    }
+}
+
+/// The bytes of the single or double an `fld` widens.
+fn widened_bytes(instruction: &Instruction) -> Option<u8> {
+    match instruction.memory_size() {
+        MemorySize::Float32 => Some(4),
+        MemorySize::Float64 => Some(8),
+        _ => None,
+    }
+}
+
+/// The extended value of the single or double of `bytes` bytes the image
+/// fixes at `address`.
+fn fixed(image: &Image, address: u64, bytes: u8) -> Option<Extended> {
+    let bits = crate::analysis::constant_data::constant(image, address, bytes)?;
+    let (significand, top) = extend(bits, bytes);
+    Some(constant(significand, u64::from(top)))
+}
+
+/// An `fld` of a single or double whose address the instruction alone
+/// does not fix, as a position-independent one through the global offset
+/// table's address is, is left unmodeled at its address. Where the values
+/// known in the function then fix the address in constant data, it pushes
+/// that constant.
+pub(in crate::lift) fn fold_constant_loads(
+    image: &Image,
+    rules: &crate::lift::constants::Rules,
+    extra_targets: &rustc_hash::FxHashSet<u64>,
+    blocks: &mut [vlk_ir::ir::Block],
+) {
+    let widened = |stmt: &Stmt| {
+        let Stmt::Unsupported { at: Some(ip), .. } = stmt else {
+            return None;
+        };
+        let bitness = if image.isa == vlk_base::target::Isa::I386 {
+            32
+        } else {
+            64
+        };
+        let code = image
+            .read_vaddr(*ip, 15)
+            .or_else(|| image.read_vaddr(*ip, 1))?;
+        let instruction =
+            iced_x86::Decoder::with_ip(bitness, code, *ip, iced_x86::DecoderOptions::NONE).decode();
+        (instruction.mnemonic() == Mnemonic::Fld && instruction.op0_kind() == OpKind::Memory)
+            .then(|| Some((memory_address(&instruction)?, widened_bytes(&instruction)?)))
+            .flatten()
+    };
+    if !blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| widened(stmt).is_some())
+    {
+        return;
+    }
+    // The address a call pushes and a pop reads back, as code finds its
+    // own address, is known too.
+    let rules = &crate::lift::constants::Rules {
+        frame: &[super::RSP],
+        folds: true,
+        ..rules.clone()
+    };
+    let begins = crate::lift::constants::entries(image, blocks, extra_targets, rules);
+    for block in blocks {
+        let mut known = begins.get(&block.start).cloned().unwrap_or_default();
+        let mut stmts = Vec::with_capacity(block.stmts.len());
+        for stmt in std::mem::take(&mut block.stmts) {
+            let value = widened(&stmt).and_then(|(address, bytes)| {
+                let address = crate::lift::constants::value(&known, &address, image, rules)?;
+                fixed(image, address, bytes)
+            });
+            let from = stmts.len();
+            match value {
+                Some(value) => push(&mut stmts, value),
+                None => stmts.push(stmt),
+            }
+            for stmt in &stmts[from..] {
+                crate::lift::constants::apply(&mut known, stmt, image, rules);
+            }
+        }
+        block.stmts = stmts;
     }
 }
 
@@ -166,7 +256,7 @@ fn stored(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     match instruction.op0_kind() {
         OpKind::Register => {
             let target = position(instruction.op0_register())?;
-            set(lifter, target, slot(0));
+            set(&mut lifter.out.stmts, target, slot(0));
             Some(())
         }
         OpKind::Memory if instruction.memory_size() == MemorySize::Float80 => {
@@ -221,8 +311,12 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction) {
             .flat_map(|position| [st(position, false), st(position, true)])
             .collect()
     });
+    // A widened load keeps its address, for the constants found later.
+    let widened = instruction.mnemonic() == Mnemonic::Fld
+        && instruction.op0_kind() == OpKind::Memory
+        && widened_bytes(instruction).is_some();
     lifter.out.stmts.push(Stmt::Unsupported {
-        at: None,
+        at: widened.then(|| instruction.ip()),
         text: format!("{:?} at 0x{:x}", instruction.mnemonic(), instruction.ip()),
         writes,
     });

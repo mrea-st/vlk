@@ -14,6 +14,9 @@ pub(super) struct StackFrame {
     /// first such access: the argument is a pointer to that element.
     pub(super) pointees: Vec<Option<u8>>,
     pub(super) results: Vec<(i64, u8)>,
+    /// The arguments an x87 load reads as an extended value, by the offset
+    /// of their significand.
+    pub(super) extended: Vec<i64>,
 }
 
 const STACK_SLOTS: usize = 64;
@@ -41,6 +44,7 @@ struct FrameUses {
     written: Vec<(i64, i64)>,
     handed: Vec<i64>,
     pointees: FxHashMap<i64, u8>,
+    extended: std::collections::BTreeSet<i64>,
 }
 
 /// Arguments are loads from the caller's frame up to the last one read. Under Go's
@@ -391,6 +395,17 @@ impl CallerFrame {
                     uses.pointees.entry(slot).or_insert(width);
                 }
             }
+            if let Stmt::Assign {
+                dest,
+                value: Expr::Load { addr, width: 8, .. },
+                ..
+            } = stmt
+                && matches!(self.isa, Isa::I386 | Isa::X86_64)
+                && dest.index == vlk_arch::arch::x86::st(0, false)
+                && let Some(at) = self.located(addr, &frame, &held)
+            {
+                uses.extended.insert(at);
+            }
             let loaded = match stmt {
                 Stmt::Assign { dest, value, .. } => {
                     Some((dest.index, self.argument_value(value, &frame, &held)))
@@ -547,6 +562,12 @@ impl CallerFrame {
             .map(|at| uses.pointees.get(at).copied())
             .collect();
         StackFrame {
+            extended: uses
+                .extended
+                .iter()
+                .copied()
+                .filter(|at| offsets.contains(at))
+                .collect(),
             offsets,
             widths,
             pointees,

@@ -374,6 +374,9 @@ fn build<M: Machine>(
     if image.isa.mips() {
         super::mips32::split_shared_calls(image, summaries, extra_targets, &mut blocks);
     }
+    if matches!(image.isa, Isa::I386 | Isa::X86_64) {
+        super::x86_64::fold_constant_loads(image, &rules, extra_targets, &mut blocks);
+    }
     calls::count_formats(image, summaries, &rules, extra_targets, &mut blocks);
     if image.isa == Isa::I386 {
         calls::guess_stack_arguments(image.isa, &mut blocks);

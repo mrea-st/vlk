@@ -23,6 +23,7 @@ use string::{lift_string, string_size};
 use vector::lift_vector;
 #[cfg(test)]
 pub(super) use x87::extend;
+pub(super) use x87::fold_constant_loads;
 use x87::lift_x87;
 
 use iced_x86::{

@@ -34,6 +34,8 @@ pub struct Signature {
     /// The stack arguments come while argument registers are left free:
     /// they are one structure passed by value.
     pub aggregate: bool,
+    /// The stack arguments that start an x87 extended value.
+    pub stack_extended: Vec<i64>,
 }
 
 fn reads(expr: &Expr, into: &mut FxHashSet<u16>) {
@@ -730,6 +732,7 @@ fn recover_in(
             Vec::new()
         },
         stack_results: frame.results,
+        stack_extended: frame.extended,
         indirect_result: convention
             .indirect_result()
             .is_some_and(|register| inputs.contains(&register)),
