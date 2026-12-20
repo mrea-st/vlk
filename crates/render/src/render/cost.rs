@@ -1,4 +1,5 @@
-/// Casts to a scalar, pointer or structure type, such as `(int8_t)` or `(struct s1 *)`.
+/// Casts to a scalar, pointer or structure type, such as `(int8_t)` or `(struct s1 *)`,
+/// or to a pointer to a function returning one, such as `(int (*)(int))`.
 /// A type before a brace, as in `(struct s1){ 1, 2 }`, writes a value of
 /// the type and converts nothing, and one right after a name or a
 /// parenthesis, as in `int (*f)(int)`, lists parameters.
@@ -12,7 +13,18 @@ pub(crate) fn casts(code: &str) -> usize {
             let Some(end) = rest.find(')') else {
                 return None;
             };
-            (!rest[end + 1..].starts_with('{')).then_some(&rest[..end])
+            let ty = match rest[..end].split_once(" (*") {
+                // The result type of a pointer to a function, past its
+                // declarator and parameters.
+                Some((result, pointers)) if pointers.bytes().all(|b| b == b'*') => {
+                    let close = closing(&rest[end + 1..])?;
+                    let after = &rest[end + 1 + close + 1..];
+                    (rest[end + 1..].starts_with('(') && !after.starts_with('{'))
+                        .then_some(result)?
+                }
+                _ => rest[..end].trim_end(),
+            };
+            (!rest[end + 1..].starts_with('{')).then_some(ty)
         })
         .filter(|ty| {
             let ty = ty.trim();
@@ -49,6 +61,25 @@ pub(crate) fn casts(code: &str) -> usize {
                 || (inner == "void" && ty.ends_with('*'))
         })
         .count()
+}
+
+/// Where the parenthesis that closes the one `text` begins with closes,
+/// and with it the cast that holds it.
+fn closing(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return text[index + 1..].starts_with(')').then_some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a parenthesis after `before` opens a parameter list: one that
@@ -135,6 +166,10 @@ mod tests {
             ("x = (int)y", 1, 0),
             ("(uint32_t)(int16_t)x", 2, 2),
             ("(*p)(int)", 0, 0),
+            ("(int (*)(int))twice", 1, 0),
+            ("((uint64_t (*)())f)(x)", 1, 0),
+            ("(int (**)(int, char *))p", 1, 0),
+            ("(int (*f)(int))", 0, 0),
             ("(struct item){ 1 }", 0, 1),
             ("(struct item) { 1 }", 1, 1),
             ("(uint64_t", 0, 0),
