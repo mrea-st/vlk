@@ -330,6 +330,17 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
             call(&super::super::vector_helpers::name(op), None)
         }
         Operation::Results => call(&vlk_ir::ir::operation_name(op), None),
+        Operation::LongDouble(words) => {
+            let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
+            let parts: Vec<String> = args
+                .iter()
+                .map(|arg| integral(arg, ctx, bits).text)
+                .collect();
+            format!(
+                "(union {{ uint{bits}_t words[{words}]; long double value; }}){{ {{ {} }} }}.value",
+                parts.join(", ")
+            )
+        }
         // Any value would do; the comment says none was meant.
         Operation::Undefined => "0 /* undefined */".to_owned(),
         Operation::CountLeadingZeros(bits) => zero_count("clz", bits, &args[0], ctx),

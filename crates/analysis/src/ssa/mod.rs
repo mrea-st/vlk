@@ -603,27 +603,8 @@ pub fn count_variadic_arguments(ir: &mut FunctionIr, image: &vlk_loader::loader:
                 );
                 continue;
             }
-            let count = fixed.saturating_add(unnamed.len());
-            // System V passes a `long double` in memory, among the arguments
-            // the registers leave to the stack.
-            let in_memory = |conversion: &vlk_prototypes::prototypes::Conversion| {
-                conversion.width == vlk_prototypes::prototypes::Width::LongDouble
-            };
-            if *convention == vlk_types::types::Convention::SysV
-                && count > registers.len()
-                && vlk_prototypes::prototypes::conversions(&format, prototype.scans, dialect)
-                    .is_some_and(|all| all.iter().any(in_memory))
-            {
-                continue;
-            }
-            // The rest are read from the stack, where the call finds them.
-            *args = crate::lift::arguments(
-                *kind,
-                *convention,
-                ir.isa,
-                Some(count),
-                count.saturating_sub(registers.len()),
-            );
+            *args =
+                crate::lift::format_arguments(*kind, *convention, ir.isa, fixed, &unnamed, model);
         }
     }
 }

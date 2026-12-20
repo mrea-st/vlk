@@ -163,6 +163,7 @@ pub fn operation_name(op: Operation) -> String {
         } => format!("compress{bits}_from{parts}_part{position}"),
         Operation::LaneMask(bits) => format!("lane_mask{bits}"),
         Operation::Results => "results".to_owned(),
+        Operation::LongDouble(words) => format!("long_double{words}"),
         Operation::Undefined => "undefined".to_owned(),
         Operation::CountLeadingZeros(bits) => format!("clz{bits}"),
         Operation::CountTrailingZeros(bits) => format!("ctz{bits}"),

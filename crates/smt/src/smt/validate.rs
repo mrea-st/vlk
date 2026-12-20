@@ -930,6 +930,7 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::ReciprocalEstimate { .. } => true,
         Operation::MultiplyAddPairs
         | Operation::Results
+        | Operation::LongDouble(_)
         | Operation::Undefined
         | Operation::Crc32 { .. }
         | Operation::Aes { .. }

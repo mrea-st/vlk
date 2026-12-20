@@ -133,12 +133,16 @@ mod tests {
     }
 
     #[test]
-    fn a_long_double_on_the_stack_leaves_the_arguments_unknown() {
-        // Twelve bytes, which the words pushed here do not make.
+    fn a_long_double_on_the_stack_takes_three_words() {
+        // The format, then the twelve bytes of the x87 value: the two words
+        // pushed and the one above them.
         let analysis = format_call("%Lf");
-        assert_eq!(call_arguments(&analysis), None);
+        assert_eq!(call_arguments(&analysis), Some(2));
         let text = vlk_render::render::render(&analysis.ir, &[], &Default::default(), &[]);
-        assert!(text.contains("/* unknown call arguments */"), "{text}");
+        assert!(
+            text.contains("(union { uint32_t words[3]; long double value; }){ { 0, 0, "),
+            "{text}"
+        );
     }
 
     #[test]

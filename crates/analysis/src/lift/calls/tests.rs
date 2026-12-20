@@ -332,3 +332,120 @@ fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() 
         None
     );
 }
+
+/// The arguments a call to a function of one named parameter passes for
+/// `format` under `convention`.
+fn format_arguments(isa: Isa, convention: Convention, format: &str) -> Vec<Expr> {
+    let model = vlk_arch::arch::DataModel::of(isa, vlk_base::target::Format::Elf);
+    let unnamed = vlk_prototypes::prototypes::integer_conversions(
+        format,
+        false,
+        vlk_prototypes::prototypes::Dialect::Posix,
+        convention,
+        model,
+    )
+    .expect("known conversions");
+    super::format_arguments(CallKind::Invoke, convention, isa, 1, &unnamed, model)
+        .expect("placed arguments")
+}
+
+fn register(convention: Convention, position: usize) -> Expr {
+    Expr::reg(convention.arguments()[position], 64)
+}
+
+fn stack_word(isa: Isa, offset: u64) -> Expr {
+    Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
+            Expr::Const(offset),
+        )),
+        width: 8,
+        signed: false,
+    }
+}
+
+fn long_double(words: Vec<Expr>) -> Expr {
+    Expr::apply(vlk_ir::ir::Operation::LongDouble(2), words)
+}
+
+#[test]
+fn a_long_double_takes_an_aligned_pair_of_places_where_floats_take_integer_ones() {
+    for (isa, convention) in [
+        (Isa::RiscV64, Convention::Lp64),
+        (Isa::Mips64, Convention::N64),
+    ] {
+        let at = |position| register(convention, position);
+        assert_eq!(
+            format_arguments(isa, convention, "%Lf %d"),
+            [at(0), long_double(vec![at(2), at(3)]), at(4)],
+            "{convention:?}"
+        );
+        assert_eq!(
+            format_arguments(isa, convention, "%d %Lf %f"),
+            [at(0), at(1), long_double(vec![at(2), at(3)]), at(4)],
+            "{convention:?}"
+        );
+        // Past the last odd register, the pair starts the stack.
+        assert_eq!(
+            format_arguments(isa, convention, "%d %d %d %d %d %d %Lf %d"),
+            [
+                at(0),
+                at(1),
+                at(2),
+                at(3),
+                at(4),
+                at(5),
+                at(6),
+                long_double(vec![stack_word(isa, 0), stack_word(isa, 8)]),
+                stack_word(isa, 16),
+            ],
+            "{convention:?}"
+        );
+    }
+}
+
+#[test]
+fn a_powerpc_long_double_aligns_as_the_doubles_it_is_made_of() {
+    let convention = Convention::Elfv2;
+    let at = |position| register(convention, position);
+    assert_eq!(
+        format_arguments(Isa::PowerPc64, convention, "%Lf %d"),
+        [at(0), long_double(vec![at(1), at(2)]), at(3)]
+    );
+    // One that starts in the last register ends on the stack, in the
+    // parameter save area past the registers' places.
+    let wanted = long_double(vec![at(7), stack_word(Isa::PowerPc64, 96)]);
+    assert_eq!(
+        format_arguments(Isa::PowerPc64, convention, "%d %d %d %d %d %d %Lf")[7],
+        wanted
+    );
+}
+
+#[test]
+fn system_v_passes_a_long_double_in_memory_whatever_registers_remain() {
+    let convention = Convention::SysV;
+    let at = |position| register(convention, position);
+    let stack = |offset| stack_word(Isa::X86_64, offset);
+    assert_eq!(
+        format_arguments(Isa::X86_64, convention, "%Lf %d %f"),
+        [at(0), long_double(vec![stack(0), stack(8)]), at(1)]
+    );
+    // An integer past the registers takes the stack's next word, a `long
+    // double` its next sixteen bytes.
+    assert_eq!(
+        format_arguments(Isa::X86_64, convention, "%d %d %d %d %d %d %Lf %d %Lf"),
+        [
+            at(0),
+            at(1),
+            at(2),
+            at(3),
+            at(4),
+            at(5),
+            stack(0),
+            long_double(vec![stack(16), stack(24)]),
+            stack(32),
+            long_double(vec![stack(48), stack(56)]),
+        ]
+    );
+}

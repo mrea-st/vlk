@@ -812,10 +812,9 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
 /// The arguments of the conversions of `format` that a call under
 /// `convention` passes among its integer arguments, in their order: all
 /// but the floating ones where the convention passes those in float
-/// registers or in memory of their own. `None` where a conversion is
-/// unknown, or a `long double` takes integer places the count of them
-/// cannot give: on 32-bit RISC-V, where the caller passes the address of
-/// one, it is a pointer.
+/// registers, though System V x86-64 passes a `long double` on the stack
+/// with them. On 32-bit RISC-V, where the caller passes the address of a
+/// `long double`, it is a pointer. `None` where a conversion is unknown.
 #[must_use]
 pub fn integer_conversions(
     format: &str,
@@ -825,21 +824,24 @@ pub fn integer_conversions(
     model: vlk_arch::arch::DataModel,
 ) -> Option<Vec<Conversion>> {
     let mut found = conversions(format, scans, dialect)?;
+    let in_memory = |conversion: &Conversion| {
+        convention == Convention::SysV
+            && conversion.width == Width::LongDouble
+            && model.long_double > 8
+    };
     if !convention.unnamed_floats_take_integer_places() {
-        found.retain(|conversion| !conversion.floating());
+        found.retain(|conversion| !conversion.floating() || in_memory(conversion));
         return Some(found);
     }
-    for conversion in &mut found {
-        if conversion.width != Width::LongDouble || model.long_double == 8 {
-            continue;
+    if convention == Convention::Ilp32 && model.long_double > 8 {
+        for conversion in &mut found {
+            if conversion.width == Width::LongDouble {
+                *conversion = Conversion {
+                    ty: CType::pointer_to(conversion.ty.clone()),
+                    width: Width::Pointer,
+                };
+            }
         }
-        if convention != Convention::Ilp32 {
-            return None;
-        }
-        *conversion = Conversion {
-            ty: CType::pointer_to(conversion.ty.clone()),
-            width: Width::Pointer,
-        };
     }
     Some(found)
 }

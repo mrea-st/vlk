@@ -390,27 +390,109 @@ pub(crate) fn arguments(
         .iter()
         .map(|register| Expr::reg(*register, vlk_arch::arch::pointer_bytes(isa) * 8))
         .collect();
-    if let Some(start) = convention.stack_arguments() {
-        let sp = vlk_arch::arch::stack_pointer(isa);
+    if convention.stack_arguments().is_some() {
         for slot in 0..stack {
-            let Some(offset) = i64::try_from(slot)
-                .ok()
-                .and_then(|slot| slot.checked_mul(word))
-                .and_then(|slot| start.checked_add(slot))
-                .and_then(|callee| kind.stack_offset(isa, convention, callee))
-            else {
-                return None;
-            };
-            args.push(Expr::Load {
-                addr: Box::new(Expr::bin(
-                    vlk_ir::ir::BinOp::Add,
-                    Expr::reg(sp, 64),
-                    Expr::Const(offset as u64),
-                )),
-                width: word as u8,
-                signed: false,
-            });
+            args.push(stack_argument(
+                kind,
+                convention,
+                isa,
+                i64::try_from(slot).ok()?.checked_mul(word)?,
+            )?);
         }
+    }
+    Some(args)
+}
+
+/// The word `offset` bytes into the arguments a call passes on the stack.
+fn stack_argument(kind: CallKind, convention: Convention, isa: Isa, offset: i64) -> Option<Expr> {
+    let offset = kind.stack_offset(
+        isa,
+        convention,
+        convention.stack_arguments()?.checked_add(offset)?,
+    )?;
+    Some(Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(isa), 64),
+            Expr::Const(offset as u64),
+        )),
+        width: vlk_arch::arch::pointer_bytes(isa),
+        signed: false,
+    })
+}
+
+/// The arguments of a call under a convention that keeps every argument in
+/// whole words, of a variadic function with `fixed` named ones and then the
+/// values of `unnamed`. Each value of a word takes the next argument
+/// register, or past them the next word of the stack. A `long double` of
+/// two words takes the next two of those places, the first of an even pair
+/// where the convention aligns it to sixteen bytes, as 64-bit RISC-V and
+/// MIPS do; PowerPC's, a pair of doubles, aligns as a double. System V
+/// x86-64 passes one in memory alone, at the next sixteen bytes of the
+/// stack, whatever registers remain.
+pub(crate) fn format_arguments(
+    kind: CallKind,
+    convention: Convention,
+    isa: Isa,
+    fixed: usize,
+    unnamed: &[vlk_prototypes::prototypes::Conversion],
+    model: vlk_arch::arch::DataModel,
+) -> Option<Vec<Expr>> {
+    kind.push_bytes(isa, convention)?;
+    let word = usize::from(vlk_arch::arch::pointer_bytes(isa));
+    let registers = convention.arguments();
+    let place = |position: usize| match registers.get(position) {
+        Some(register) => Some(Expr::reg(*register, (word * 8) as u8)),
+        None => stack_argument(
+            kind,
+            convention,
+            isa,
+            i64::try_from((position - registers.len()) * word).ok()?,
+        ),
+    };
+    let mut args = (0..fixed).map(place).collect::<Option<Vec<_>>>()?;
+    // The next place, counting the registers and then the stack's words.
+    let mut position = fixed;
+    // On System V, the bytes of the stack taken.
+    let mut stack = 0usize;
+    for conversion in unnamed {
+        let words = usize::from(conversion.width.bytes(model)).div_ceil(word);
+        let parts: Vec<Expr> = if convention == Convention::SysV {
+            if words == 1 && position < registers.len() {
+                position += 1;
+                vec![place(position - 1)?]
+            } else {
+                stack = stack.next_multiple_of(if words == 1 { word } else { 16 });
+                let parts = (0..words)
+                    .map(|part| {
+                        stack_argument(
+                            kind,
+                            convention,
+                            isa,
+                            i64::try_from(stack + part * word).ok()?,
+                        )
+                    })
+                    .collect::<Option<_>>()?;
+                stack += words * word;
+                parts
+            }
+        } else {
+            if words > 1 && convention != Convention::Elfv2 {
+                position = position.next_multiple_of(16 / word);
+            }
+            position += words;
+            (position - words..position)
+                .map(place)
+                .collect::<Option<_>>()?
+        };
+        args.extend(if words == 1 {
+            parts
+        } else {
+            vec![Expr::apply(
+                vlk_ir::ir::Operation::LongDouble(u8::try_from(words).ok()?),
+                parts,
+            )]
+        });
     }
     Some(args)
 }

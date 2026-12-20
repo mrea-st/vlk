@@ -391,12 +391,13 @@ pub(crate) fn allocate(
         let ty = match argument {
             Argument::Scalar(ty) => ty,
             Argument::Composite(composite) => {
-                if isa != Isa::Arm32 {
-                    return None;
-                }
-                result.push(Placed::Composite(composite_pieces(
-                    abi, composite, &mut word, &mut stack, &mut vfp,
-                )?));
+                result.push(Placed::Composite(match isa {
+                    Isa::Arm32 => {
+                        composite_pieces(abi, composite, &mut word, &mut stack, &mut vfp)?
+                    }
+                    Isa::I386 => stack_pieces(composite, &mut stack)?,
+                    _ => return None,
+                }));
                 continue;
             }
         };
@@ -461,6 +462,22 @@ pub(crate) fn allocate(
         stack = stack.checked_add(words)?;
     }
     Some(result)
+}
+
+/// The words of a composite argument on i386, which passes every argument
+/// on the stack: from the next word at its alignment.
+fn stack_pieces(composite: &Composite, stack: &mut u16) -> Option<Vec<Piece>> {
+    *stack = stack.next_multiple_of(u16::try_from(composite.alignment.div_ceil(4)).ok()?.max(1));
+    let words = u16::try_from(composite.size.div_ceil(4)).ok()?;
+    let pieces = (0..words)
+        .map(|index| Piece {
+            offset: u64::from(index) * 4,
+            bytes: (composite.size - u64::from(index) * 4).min(4),
+            at: Word::Stack(stack_first(Isa::I386) + i64::from(*stack + index) * 4),
+        })
+        .collect();
+    *stack = stack.checked_add(words)?;
+    Some(pieces)
 }
 
 /// The words of a composite argument on ARM: a homogeneous aggregate of
@@ -820,14 +837,15 @@ fn composite_call(
 /// convention aligns them past the named ones, and a floating-point one
 /// among them as its bits.
 /// The types the values of `unnamed` conversions are passed as: pointers
-/// as they are, other values as integers of their bytes.
+/// and a `long double` wider than a double as they are, other values as
+/// integers of their bytes.
 fn passed_conversions(
     image: &Image,
     unnamed: &[vlk_prototypes::prototypes::Conversion],
 ) -> impl Iterator<Item = CType> {
     let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
     unnamed.iter().map(move |conversion| {
-        if conversion.ty.is_pointer() {
+        if conversion.ty.is_pointer() || conversion.width.bytes(model) > 8 {
             conversion.ty.clone()
         } else {
             let signed = conversion.ty.integer().is_none_or(|(_, signed)| signed);
@@ -884,12 +902,29 @@ pub(crate) fn variadic_arguments(
     if !convention.splits_wide_arguments() {
         return None;
     }
+    let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
     let params: Vec<CType> = named
         .iter()
         .cloned()
         .chain(passed_conversions(image, unnamed))
         .collect();
-    let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
+    // A `long double` wider than a double is passed in the words of its
+    // bytes, aligned as the target aligns it.
+    let long_double = Composite {
+        size: u64::from(model.long_double),
+        alignment: if model.long_double == 16 { 16 } else { 4 },
+        homogeneous: None,
+    };
+    let arguments: Vec<_> = params
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| match index.checked_sub(named.len()) {
+            Some(unnamed_index) if unnamed[unnamed_index].width.bytes(model) > 8 => {
+                Argument::Composite(long_double)
+            }
+            _ => Argument::Scalar(ty),
+        })
+        .collect();
     let placed = allocate(
         image.isa,
         vlk_base::target::FloatAbi::Soft,
@@ -903,7 +938,22 @@ pub(crate) fn variadic_arguments(
             Placed::Scalar(location, pair) => {
                 location_value(image, kind, convention, location, pair)
             }
-            Placed::Composite(_) => None,
+            Placed::Composite(pieces) => {
+                let words = pieces
+                    .iter()
+                    .map(|piece| match piece.at {
+                        Word::Stack(offset) => Some(stack_word(
+                            image.isa,
+                            kind.stack_offset(image.isa, convention, offset)?,
+                        )),
+                        Word::Core(_) | Word::Single(_) | Word::Double(_) => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Expr::apply(
+                    vlk_ir::ir::Operation::LongDouble(u8::try_from(words.len()).ok()?),
+                    words,
+                ))
+            }
         })
         .collect()
 }

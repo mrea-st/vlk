@@ -368,6 +368,10 @@ pub enum Operation {
     /// The values a function returns in several registers, the first in the
     /// return register; as a value, the first.
     Results,
+    /// The target's `long double` made of this many argument words, each
+    /// as wide as an address, in the order memory holds them; as a value,
+    /// the first word. Only a call passes it.
+    LongDouble(u8),
     /// What a register holds after a call that changes it without returning
     /// anything in it: no value the code may rely on. It takes no
     /// arguments, and the interpreter reads it as zero.
@@ -507,6 +511,7 @@ impl Operation {
             | Operation::FloatToHalf(_)
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
+            Operation::LongDouble(words) => usize::from(words),
             Operation::Compress { parts, .. } => 2 + usize::from(parts),
             Operation::Undefined => 0,
             Operation::FloatMulAdd(_) => 3,

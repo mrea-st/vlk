@@ -397,10 +397,11 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
     };
-    // In vector registers, or for `long double` in memory.
+    // In vector registers, though System V passes a `long double` on the
+    // stack among the integer arguments.
     assert_eq!(
         types(Isa::X86_64, Format::Elf, Convention::SysV),
-        ["int", "long long"]
+        ["int", "long double", "long long"]
     );
     assert_eq!(
         types(Isa::AArch64, Format::Elf, Convention::Aapcs64),
@@ -410,7 +411,7 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
         types(Isa::PowerPc, Format::Elf, Convention::PowerPc),
         ["int", "long long"]
     );
-    // In integer registers or slots: a `long double` that is a double too.
+    // On Windows a `long double` is a double, in an integer place.
     assert_eq!(
         types(Isa::X86_64, Format::Pe, Convention::Win64),
         ["int", "double", "long double", "long long"]
@@ -424,10 +425,17 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
         types(Isa::RiscV32, Format::Elf, Convention::Ilp32),
         ["int", "double", "long double *", "long long"]
     );
-    // Nowhere a count of integer places tells: two aligned ones on 64-bit
-    // RISC-V, three words on i386.
-    assert!(types(Isa::RiscV64, Format::Elf, Convention::Lp64).is_empty());
-    assert!(types(Isa::I386, Format::Elf, Convention::Cdecl).is_empty());
+    // Elsewhere one wider than a double takes the integer places of its
+    // bytes: two on 64-bit RISC-V, three words on i386.
+    for (isa, convention) in [
+        (Isa::RiscV64, Convention::Lp64),
+        (Isa::I386, Convention::Cdecl),
+    ] {
+        assert_eq!(
+            types(isa, Format::Elf, convention),
+            ["int", "double", "long double", "long long"]
+        );
+    }
     assert_eq!(
         conversion_types(
             "%d %f",

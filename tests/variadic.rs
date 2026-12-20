@@ -1372,3 +1372,75 @@ int main(void) {{
         }
     }
 }
+
+#[test]
+fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
+    let dir = common::root().join("target/variadic-long-double-tests");
+    fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let source = dir.join("input.c");
+    let text = "int printf(const char *, ...);\n\
+                int constant(void) { return printf(\"%Lf %d\\n\", 1.5L, 7); }\n\
+                int passed(int a, long double x, const char *s) { return printf(\"%d %Lf %s\\n\", a, x, s); }\n";
+    // The words of 1.5 in the order memory holds them: binary128 on RISC-V
+    // and MIPS, two doubles on PowerPC.
+    for (target, words) in [
+        ("riscv64-linux-gnu", Some("0, 0x3fff800000000000")),
+        ("mips64-linux-gnuabi64", Some("0x3fff800000000000, 0")),
+        ("powerpc64le-linux-gnu", Some("0x3ff8000000000000, 0")),
+        ("x86_64-linux-gnu", None),
+        ("i386-linux-gnu", None),
+    ] {
+        let object = dir.join(format!("{target}.o"));
+        common::compiler::compile_file(
+            Command::new("clang")
+                .args([&format!("--target={target}"), "-O2", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            &source,
+            text,
+        );
+        let mut binary = Binary::open(&object).expect("the compiled fixture must be readable");
+        let union = if target.starts_with("i386") {
+            "(union { uint32_t words[3]; long double value; }){ { "
+        } else {
+            "(union { uint64_t words[2]; long double value; }){ { "
+        };
+        let mut call = |name: &str| {
+            let address = binary.find(name).expect("the fixture's function").addr;
+            let code = binary.decompile(address, None, None).expect("decompiled");
+            code.lines()
+                .find(|line| line.contains("printf("))
+                .unwrap_or_else(|| panic!("{target}\n{code}"))
+                .to_owned()
+        };
+        let constant = call("constant");
+        assert!(
+            constant.contains(r#"printf("%Lf %d\n", "#),
+            "{target}: {constant}"
+        );
+        assert!(constant.contains(union), "{target}: {constant}");
+        assert!(
+            constant.ends_with(" } }.value, 7);"),
+            "{target}: {constant}"
+        );
+        if let Some(words) = words {
+            assert!(
+                constant.contains(&format!("{union}{words} }} }}.value")),
+                "{target}: {constant}"
+            );
+        }
+        let passed = call("passed");
+        assert!(
+            passed.contains(r#"printf("%d %Lf %s\n", "#),
+            "{target}: {passed}"
+        );
+        assert!(passed.contains(union), "{target}: {passed}");
+        // The string follows the value made of the words.
+        let after = passed.split(" } }.value, ").nth(1);
+        assert!(
+            after.is_some_and(|rest| rest.ends_with(");") && !rest.contains(", ")),
+            "{target}: {passed}"
+        );
+    }
+}
