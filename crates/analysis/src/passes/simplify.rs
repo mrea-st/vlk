@@ -13,6 +13,7 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     } else {
         rustc_hash::FxHashSet::default()
     };
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     for block in &mut ir.blocks {
         let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
         let mut words: FxHashMap<u16, (Half, Expr)> = FxHashMap::default();
@@ -37,7 +38,28 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
                 };
             }
         }
+        block.stmts.retain(|stmt| !stores_what_it_holds(stmt, sp));
     }
+}
+
+/// Whether `stmt` stores to the stack the bytes it loads from the same
+/// place, which leaves memory as it was.
+fn stores_what_it_holds(stmt: &Stmt, sp: u16) -> bool {
+    matches!(
+        stmt,
+        Stmt::Store {
+            addr,
+            value: Expr::Load {
+                addr: from,
+                width: read,
+                ..
+            },
+            width,
+            ..
+        } if **from == *addr
+            && read == width
+            && crate::passes::frame_slots::frame_slot(addr, 0, sp).is_some()
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

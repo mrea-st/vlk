@@ -839,3 +839,34 @@ fn a_byte_written_into_an_undefined_register_keeps_its_value() {
         assert_eq!(super::algebraic(mask(undefined(), low)), undefined());
     }
 }
+
+#[test]
+fn a_store_of_what_its_stack_bytes_hold_goes() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::Arm32);
+    let at = |offset| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let load = |addr: Expr, width| Expr::Load {
+        addr: Box::new(addr),
+        width,
+        signed: false,
+    };
+    let store = |addr: Expr, value, width| Stmt::Store {
+        addr,
+        value,
+        width,
+        at: None,
+    };
+    let kept = vec![
+        // Other bytes, a narrower read, or memory not on the stack.
+        store(at(4), load(at(0), 4), 4),
+        store(at(0), load(at(0), 2), 4),
+        store(Expr::reg(1, 64), load(Expr::reg(1, 64), 4), 4),
+    ];
+    let mut stmts = vec![
+        store(Expr::reg(sp, 64), load(Expr::reg(sp, 64), 4), 4),
+        store(at(8), load(at(8), 8), 8),
+    ];
+    stmts.extend(kept.iter().cloned());
+    let mut ir = FunctionIr::single_block(Isa::Arm32, stmts);
+    simplify(&mut ir);
+    assert_eq!(ir.blocks[0].stmts, kept);
+}

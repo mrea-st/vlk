@@ -34,7 +34,6 @@ unsigned long long frame_bounds(unsigned long long seed) {
         local_0.f_218 = v5;
         local_0.f_21c = v13;
         local_0.f_4 = local_0.f_14;
-        local_0.f_14 = local_0.f_14;
         local_0.f_14 += 8;
         v14 = (local_0.f_14 ^ sp - 16) != 0;
     } while (v14 != 0);
@@ -48,7 +47,6 @@ unsigned long long frame_bounds(unsigned long long seed) {
         local_0.f_c ^= v15;
         local_0.f_8 ^= v11;
         local_0.f_0 = local_0.f_14;
-        local_0.f_14 = local_0.f_14;
         local_0.f_14 += 8;
         v16 = (local_0.f_14 ^ sp - 16) != 0;
     } while (v16 != 0);

@@ -152,14 +152,14 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
-    uint32_t local_0; /* [sp-24] */
-    uint32_t local_1; /* [sp-28] */
-    uint32_t local_2; /* [sp-1c] */
+    uint32_t local_0; /* [sp-1c] */
+    uint32_t local_1; /* [sp-24] */
+    uint32_t local_2; /* [sp-28] */
     uint32_t local_3; /* [sp-20] */
 
-    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
-    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
-    local_2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
+    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
+    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
+    local_2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
     local_3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
     int32_t v2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
     int32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
@@ -167,10 +167,10 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     __builtin_memcpy(result_address + 0x4, &(uint32_t){value_bits_2}, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v2}, 4);
     __builtin_memcpy(result_address + 0xc, &(uint32_t){v3}, 4);
-    int32_t v5 = local_0;
+    int32_t v5 = local_1;
     int32_t v10 = local_3;
-    int32_t v11 = local_2;
-    __builtin_memcpy(result_address + 0x10, &(uint32_t){local_1}, 4);
+    int32_t v11 = local_0;
+    __builtin_memcpy(result_address + 0x10, &(uint32_t){local_2}, 4);
     __builtin_memcpy(result_address + 0x14, &(uint32_t){v5}, 4);
     __builtin_memcpy(result_address + 0x18, &(uint32_t){v10}, 4);
     __builtin_memcpy(result_address + 0x1c, &(uint32_t){v11}, 4);

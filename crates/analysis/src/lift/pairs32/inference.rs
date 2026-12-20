@@ -521,19 +521,14 @@ impl Evidence {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;
                     };
-                    (
-                        self.eval(&super::stack_word(image.isa, offset), state),
-                        self.eval(
-                            &super::stack_word(
-                                image.isa,
-                                match offset.checked_add(4) {
-                                    Some(high) => high,
-                                    None => return None,
-                                },
-                            ),
-                            state,
-                        ),
-                    )
+                    let low = self.eval(&super::stack_word(image.isa, offset), state);
+                    // A word argument reads no word past it.
+                    let high = if pair {
+                        self.eval(&super::stack_word(image.isa, offset.checked_add(4)?), state)
+                    } else {
+                        Value::default()
+                    };
+                    (low, high)
                 }
             };
             inputs |= low.inputs;
@@ -1205,16 +1200,16 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             false,
             &|stmt| vlk_prototypes::prototypes::called(image, stmt),
         );
-        let registers = if image.isa == Isa::I386 {
-            0
-        } else {
-            signature.params.len()
-        };
         let first = super::stack_first(image.isa);
         let stack = signature.stack.iter().max().map_or(0, |offset| {
             (offset.saturating_sub(first).max(0) / 4 + 1) as usize
         });
-        let count = registers + stack;
+        // The words of the stack follow those of every register.
+        let count = if stack > 0 {
+            usize::from(super::register_words(image.isa)) + stack
+        } else {
+            signature.params.len()
+        };
         if count > 16 {
             return None;
         }

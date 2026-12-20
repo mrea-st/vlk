@@ -49,10 +49,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
     let atomic_private_frame = fixed_private_frame(ir, sp);
     let convention = ir.convention;
     let bases = statement_frame_bases(&ir.blocks, sp);
-    // The printed C reads memory in its host's byte order, so on a
-    // big-endian target a load of bytes inside a wider store reads them out
-    // of its value instead.
-    let parts = ir.big_endian;
+    let big_endian = ir.big_endian;
     let mut frame_reads = Vec::new();
     for (block, bases) in ir.blocks.iter().zip(bases.iter().flatten()) {
         for (stmt, bases) in block.stmts.iter().zip(bases) {
@@ -83,8 +80,8 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                     addr, value, width, ..
                 } => {
                     // A store reads its address and value before it writes.
-                    forward_expr(addr, &pending, parts);
-                    forward_expr(value, &pending, parts);
+                    forward_expr(addr, &pending, big_endian);
+                    forward_expr(value, &pending, big_endian);
                     // A newer store replaces every older one it may overlap,
                     // and every remembered value that loads what it overwrites.
                     pending.retain(|(stored_width, stored, remembered)| {
@@ -127,10 +124,10 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                 Stmt::Call { through, args, .. } => {
                     let clobbered = call_writes.as_ref().expect("call definitions");
                     if let Some(through) = through {
-                        forward_expr(through, &pending, parts);
+                        forward_expr(through, &pending, big_endian);
                     }
                     for value in args.iter_mut().flatten() {
-                        forward_expr(value, &pending, parts);
+                        forward_expr(value, &pending, big_endian);
                     }
                     let kept = |offset: i64, width: u8| match reach {
                         Some(reach @ CallReach::Stack { .. }) => {
@@ -193,7 +190,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                             .collect();
                         continue;
                     }
-                    forward_expr(value, &pending, parts);
+                    forward_expr(value, &pending, big_endian);
                     // A remembered store that reads the register now describes
                     // its old value.
                     pending.retain(|(_, addr, stored)| {
@@ -204,7 +201,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                     });
                 }
                 Stmt::Brif { cond, lhs, rhs, .. } => {
-                    forward_comparison(*cond, lhs, rhs, &pending, parts);
+                    forward_comparison(*cond, lhs, rhs, &pending, big_endian);
                 }
                 Stmt::Machine {
                     instruction,
@@ -233,7 +230,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                         });
                     }
                     for input in inputs {
-                        forward_expr(input, &pending, parts);
+                        forward_expr(input, &pending, big_endian);
                     }
                     pending.retain(|(_, addr, stored)| {
                         let mut reads = rustc_hash::FxHashSet::default();
@@ -242,7 +239,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
                         !outputs.iter().any(|output| reads.contains(&output.index))
                     });
                 }
-                Stmt::Ret { value, .. } => forward_expr(value, &pending, parts),
+                Stmt::Ret { value, .. } => forward_expr(value, &pending, big_endian),
                 _ => {}
             }
         }
@@ -355,21 +352,21 @@ fn forward_comparison(
     lhs: &mut Expr,
     rhs: &mut Expr,
     pending: &[(u8, Expr, Expr)],
-    parts: bool,
+    big_endian: bool,
 ) {
     let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
     let original = (lhs.clone(), rhs.clone());
-    forward_expr(lhs, pending, parts);
-    forward_expr(rhs, pending, parts);
+    forward_expr(lhs, pending, big_endian);
+    forward_expr(rhs, pending, big_endian);
     if !super::copies::comparison_preserved(cond, bits, lhs, rhs) {
         (*lhs, *rhs) = original;
     }
 }
 
-/// Replaces loads of remembered stores with the stored values, and with
-/// `parts` on a big-endian target, loads of bytes inside a wider store with
-/// those bytes of its value.
-fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
+/// Replaces loads of remembered stores with the stored values, and loads
+/// of bytes inside a wider store with those bytes of its value where
+/// [`stored_part`] takes them.
+fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], big_endian: bool) {
     match expr {
         Expr::Load {
             addr,
@@ -377,7 +374,7 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
             signed,
         } => {
             // Stores are keyed by their forwarded addresses.
-            forward_expr(addr, pending, parts);
+            forward_expr(addr, pending, big_endian);
             if let Some((_, _, value)) = pending.iter().find(|(stored_width, stored, _)| {
                 *stored_width == *width && stored == addr.as_ref()
             }) {
@@ -407,7 +404,12 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
                 *expr = copied;
                 return;
             }
-            if parts && let Some(part) = stored_part(addr, *width, *signed, pending) {
+            let order = if big_endian {
+                object::Endianness::Big
+            } else {
+                object::Endianness::Little
+            };
+            if let Some(part) = stored_part(addr, *width, *signed, pending, order) {
                 *expr = part;
             }
         }
@@ -419,15 +421,15 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
             );
             let bits = vlk_ir::ir::semantics::operand_width(lhs, rhs);
             let original = signed.then(|| (lhs.clone(), rhs.clone()));
-            forward_expr(lhs, pending, parts);
-            forward_expr(rhs, pending, parts);
+            forward_expr(lhs, pending, big_endian);
+            forward_expr(rhs, pending, big_endian);
             if let Some(original) = original
                 && vlk_ir::ir::semantics::operand_width(lhs, rhs) != bits
             {
                 (*lhs, *rhs) = original;
             }
         }
-        Expr::SignExtend { value, .. } => forward_expr(value, pending, parts),
+        Expr::SignExtend { value, .. } => forward_expr(value, pending, big_endian),
         Expr::Select {
             cond,
             lhs,
@@ -435,21 +437,19 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], parts: bool) {
             then,
             els,
         } => {
-            forward_comparison(*cond, lhs, rhs, pending, parts);
-            forward_expr(then, pending, parts);
-            forward_expr(els, pending, parts);
+            forward_comparison(*cond, lhs, rhs, pending, big_endian);
+            forward_expr(then, pending, big_endian);
+            forward_expr(els, pending, big_endian);
         }
         Expr::Apply { args, .. } => {
             for arg in args {
-                forward_expr(arg, pending, parts);
+                forward_expr(arg, pending, big_endian);
             }
         }
         _ => {}
     }
 }
 
-/// The bytes a load reads from inside the value of a wider remembered store
-/// to the same base on a big-endian target.
 /// A load of bytes that stores copied from memory still holding them: the
 /// load of those bytes where they came from. Each stored value is a load
 /// of the store's width, and the pieces the load covers come from one run
@@ -506,18 +506,37 @@ fn copied_load(addr: &Expr, width: u8, signed: bool, pending: &[(u8, Expr, Expr)
     })
 }
 
-fn stored_part(addr: &Expr, width: u8, signed: bool, pending: &[(u8, Expr, Expr)]) -> Option<Expr> {
+/// The bytes a load reads from inside the value of a wider remembered store
+/// to the same base. The printed C reads memory in its host's byte order,
+/// so on a big-endian target such a load reads them out of the value; on a
+/// little-endian one it reads memory as the target does, and only a
+/// constant's bytes are taken from it.
+fn stored_part(
+    addr: &Expr,
+    width: u8,
+    signed: bool,
+    pending: &[(u8, Expr, Expr)],
+    order: object::Endianness,
+) -> Option<Expr> {
+    let big_endian = order == object::Endianness::Big;
     let (base, offset) = split_offset(addr);
     pending.iter().find_map(|(stored_width, stored, value)| {
         let (stored_base, start) = split_offset(stored);
         let within = offset.wrapping_sub(start);
+        if !big_endian && !matches!(value, Expr::Const(_)) {
+            return None;
+        }
         if stored_base != base
             || *stored_width <= width
             || !(0..=i64::from(*stored_width - width)).contains(&within)
         {
             return None;
         }
-        let place = i64::from(*stored_width - width) - within;
+        let place = if big_endian {
+            i64::from(*stored_width - width) - within
+        } else {
+            within
+        };
         let bits = u32::from(width) * 8;
         let part = Expr::bin(
             vlk_ir::ir::BinOp::And,

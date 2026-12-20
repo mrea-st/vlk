@@ -17,14 +17,12 @@ unsigned long long frame_bounds(unsigned long long seed) {
     do {
         *local_1 = local_0.f_200;
         local_0.f_200 = (uint64_t)local_0.f_200 * 0x19660d + 0x3c6ef35f;
-        local_1 = local_1;
         local_1 = local_1 + 0x1;
     } while (local_1 != (void *)(&local_0.f_200));
     result = 0;
     local_1 = (uint64_t *)(local_0.gap_0);
     do {
         result ^= *local_1;
-        local_1 = local_1;
         local_1 = local_1 + 0x1;
     } while (local_1 != (void *)(&local_0.f_200));
     return result;

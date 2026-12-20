@@ -362,7 +362,65 @@ pub(super) fn recover_for(
     {
         follow_wasm_type(&mut signature, ty);
     }
+    // The program's entry and an exception handler are not called with the
+    // convention's arguments: what they read on the stack is no argument
+    // after the registers.
+    let called = image.entry != Some(function.addr)
+        && !blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(stmt, Stmt::ExceptionReturn { .. }));
+    if called {
+        declare_registers_before_stack(&mut signature, image.isa, convention);
+    }
     signature
+}
+
+/// These conventions pass an argument on the stack only once the general
+/// argument registers are taken, or, where floating-point ones have their
+/// own registers, once those are: a stack argument while some of the
+/// floating-point registers are free comes after every general one, even
+/// one the body never reads.
+pub(super) fn declare_registers_before_stack(
+    signature: &mut Signature,
+    isa: Isa,
+    convention: Convention,
+) {
+    let arguments = convention.arguments();
+    let floats = convention.float_arguments();
+    let declared = |register: &u16| {
+        signature
+            .params
+            .iter()
+            .any(|param| param.index == *register)
+    };
+    let every_float = !floats.is_empty() && floats.iter().all(declared);
+    let follows = match convention {
+        Convention::Lp64 | Convention::Ilp32 | Convention::O32 | Convention::Elfv2 => true,
+        Convention::Aapcs32 | Convention::Aapcs64 | Convention::PowerPc => !every_float,
+        _ => false,
+    };
+    let count = arguments
+        .iter()
+        .rposition(declared)
+        .map_or(0, |last| last + 1);
+    if signature.stack.is_empty() || !follows || count == arguments.len() {
+        return;
+    }
+    let floats = signature.params.split_off(count);
+    signature
+        .params
+        .extend(arguments[count..].iter().map(|register| Param {
+            index: *register,
+            name: String::new(),
+            ty: register_word(isa),
+        }));
+    signature.params.extend(floats);
+    for (position, param) in signature.params.iter_mut().enumerate() {
+        if param.name != "closure" {
+            param.name = format!("a{position}");
+        }
+    }
 }
 
 /// A WebAssembly function takes and returns what its type says, whether or

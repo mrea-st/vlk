@@ -550,19 +550,86 @@ fn incoming_stack_arguments_do_not_require_every_integer_register() {
             value: Expr::reg(12, 64),
             at: None,
         });
-        let signature = recover_aapcs_stack(stmts);
+        let mut signature = recover_aapcs_stack(stmts);
+        super::declare_registers_before_stack(&mut signature, Isa::AArch64, Convention::Aapcs64);
         assert_eq!(
             signature
                 .params
                 .iter()
                 .map(|param| param.index)
                 .collect::<Vec<_>>(),
-            vec![0, 1, 2, 3, 4, 5, 6]
+            // x7 is taken before the stack is, if only by an argument that
+            // did not fit in it: a prototype without it would pass the
+            // first stack argument in x7.
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
         );
         assert_eq!(signature.stack, vec![0, 8, 16]);
         assert_eq!(signature.stack_widths, vec![8, 8, 8]);
         assert!(!signature.aggregate);
     }
+}
+
+#[test]
+fn a_stack_argument_follows_every_general_argument_register() {
+    let read_on_stack = |isa: Isa, convention: Convention, reads: Vec<Expr>| {
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let value = reads.into_iter().fold(stack_load(sp, 0, 4), |sum, read| {
+            Expr::bin(BinOp::Add, sum, read)
+        });
+        let mut signature = recover(
+            &[Block {
+                start: 0,
+                stmts: vec![Stmt::Ret { value, at: None }],
+            }],
+            isa,
+            convention,
+            false,
+        );
+        super::declare_registers_before_stack(&mut signature, isa, convention);
+        (
+            signature
+                .params
+                .iter()
+                .map(|param| (param.index, param.name.clone()))
+                .collect::<Vec<_>>(),
+            signature.stack,
+        )
+    };
+    let named = |indices: &[u16]| {
+        indices
+            .iter()
+            .enumerate()
+            .map(|(position, index)| (*index, format!("a{position}")))
+            .collect::<Vec<_>>()
+    };
+    // The fifth word of an ARM call is on the stack: r0 to r3 come first.
+    assert_eq!(
+        read_on_stack(Isa::Arm32, Convention::Aapcs32, Vec::new()),
+        (named(&[0, 1, 2, 3]), vec![0])
+    );
+    assert_eq!(
+        read_on_stack(Isa::Arm32, Convention::Aapcs32, vec![Expr::reg(1, 64)]),
+        (named(&[0, 1, 2, 3]), vec![0])
+    );
+    // Where every floating-point argument register is read, the stack
+    // argument may be a floating-point one: the general registers stay as
+    // they are read.
+    let floats: Vec<Expr> = Convention::Aapcs64
+        .float_arguments()
+        .iter()
+        .map(|register| Expr::reg(*register, 64))
+        .collect();
+    let (params, stack) = read_on_stack(Isa::AArch64, Convention::Aapcs64, floats);
+    assert!(
+        params
+            .iter()
+            .all(|(index, _)| !Convention::Aapcs64.arguments().contains(index)),
+        "{params:?}"
+    );
+    assert_eq!(stack, vec![0]);
+    // System V passes some arguments in memory with registers free.
+    let (params, _) = read_on_stack(Isa::X86_64, Convention::SysV, Vec::new());
+    assert!(params.is_empty(), "{params:?}");
 }
 
 #[test]

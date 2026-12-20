@@ -969,3 +969,56 @@ fn printf_arguments(printed: &str) -> Option<Vec<String>> {
             .collect(),
     )
 }
+
+#[test]
+fn a_stack_argument_is_declared_after_every_argument_register() {
+    let scratch = common::root().join("target/pairs32-stack-arguments");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("input.c");
+    std::fs::write(
+        &source,
+        "int printf(const char *, ...);\n\
+         int fifth(int a, int b, int c, int d, int e) { return printf(\"%d\", e); }\n\
+         int after_pair(int a, long long b, const char *s) { return printf(\"%d %lld %s\", a, b, s); }\n",
+    )
+    .unwrap();
+    for mode in ["-marm", "-mthumb"] {
+        let object = scratch.join(format!("input{mode}.o"));
+        let output = common::compiler::run(
+            Command::new("clang")
+                .args(["-target", "armv7a-linux-gnueabihf", mode, "-O2", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            None,
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut binary = Binary::open(&object).unwrap();
+        for (function, declared, call) in [
+            // The fifth word is on the stack: the four registers are taken.
+            (
+                "fifth",
+                "fifth(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int a4)",
+                "printf(\"%d\", a4)",
+            ),
+            // The string after a pair in r2 and r3 is the stack's first word,
+            // and nothing past it is an argument; storing it back where it
+            // was leaves no statement.
+            (
+                "after_pair",
+                "after_pair(int a0, long long a1, const char *a2)",
+                ", a1, a2)",
+            ),
+        ] {
+            let address = binary.find(function).unwrap().addr;
+            let printed = binary.decompile(address, None, None).unwrap();
+            assert!(printed.contains(declared), "{mode}: {printed}");
+            assert!(printed.contains(call), "{mode}: {printed}");
+            assert!(!printed.contains("a2 = a2"), "{mode}: {printed}");
+        }
+    }
+}

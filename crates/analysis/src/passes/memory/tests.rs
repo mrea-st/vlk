@@ -683,6 +683,7 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
             }),
         ),
         (true, 6, 4, false, None),
+        // Little-endian, memory is read as the target reads it.
         (false, 4, 4, false, None),
     ] {
         let read = Expr::Load {
@@ -1057,4 +1058,46 @@ fn a_load_of_copied_bytes_reads_them_where_they_came_from() {
         "{}",
         ir.render()
     );
+}
+
+#[test]
+fn a_load_inside_a_wider_constant_store_reads_those_bytes_of_the_constant() {
+    for (big_endian, offset, width, expected) in [
+        (false, 0, 4, 0),
+        (false, 4, 4, 0xc000_0000),
+        (false, 6, 2, 0xc000),
+        (true, 0, 4, 0xc000_0000),
+        (true, 4, 4, 0),
+    ] {
+        let isa = if big_endian { Isa::PowerPc } else { Isa::I386 };
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let slot =
+            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                Stmt::Store {
+                    addr: slot(-16),
+                    value: Expr::Const(0xc000_0000_0000_0000),
+                    width: 8,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::Load {
+                        addr: Box::new(slot(-16 + offset)),
+                        width,
+                        signed: false,
+                    },
+                    at: None,
+                },
+            ],
+        );
+        ir.big_endian = big_endian;
+        forward_stored_values(&mut ir);
+        crate::passes::simplify::simplify(&mut ir);
+        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+            panic!("return");
+        };
+        assert_eq!(*value, Expr::Const(expected), "{}", ir.render());
+    }
 }
