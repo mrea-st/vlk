@@ -253,7 +253,7 @@ codeview/structs.O2.obj: 100 lines, 18 prelude lines, 19 variables, 31 casts, 0 
 codeview/structs.O2.stripped.dll: 74 lines, 21 prelude lines, 13 variables, 19 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 2 nesting
 cold_gcc: 94 lines, 25 prelude lines, 14 variables, 14 casts, 2 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 4 nesting
 cold_gcc_stripped: 94 lines, 25 prelude lines, 14 variables, 14 casts, 2 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 1 unknowns, 4 nesting
-com_i686.dll: 72 lines, 61 prelude lines, 11 variables, 49 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+com_i686.dll: 70 lines, 61 prelude lines, 9 variables, 24 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 com_x86_64.dll: 49 lines, 61 prelude lines, 0 variables, 3 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 compilers/calls.clang15.elf: 213 lines, 52 prelude lines, 68 variables, 23 casts, 2 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 1 unknowns, 8 nesting
 compilers/calls.clang16.elf: 159 lines, 52 prelude lines, 33 variables, 25 casts, 2 registers, 0 unsigned, 0 traps, 0 gotos, 1 indirect calls, 1 unknowns, 7 nesting
