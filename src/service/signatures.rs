@@ -219,6 +219,7 @@ impl Binary {
             self.symbols = render::callee_names(&self.program);
             self.analyses.clear();
             self.shared_analyses.clear();
+            self.sharing = None;
         }
         Ok(Identification {
             matches,

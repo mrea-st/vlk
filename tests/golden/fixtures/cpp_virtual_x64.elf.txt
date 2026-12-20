@@ -98,8 +98,8 @@ int32_t Square__Square(struct S1 *a0, int32_t a1) {
 == 0x201430 Square::area() const
 -- decompile
 /* vlk pseudo-C: Square::area() const @ 0x201430 */
-int32_t Square__area(uint32_t *a0) {
-    uint32_t v1 = a0[2];
+int32_t Square__area(struct S1 *a0) {
+    uint32_t v1 = a0->f_8;
     return v1 * v1;
 }
 
@@ -126,7 +126,7 @@ int32_t Rect__area(struct S3 *a0) {
 == 0x201470 Rect::scaled(int) const
 -- decompile
 /* vlk pseudo-C: Rect::scaled(int) const @ 0x201470 */
-int32_t Rect__scaled(struct S3 *a0, uint32_t a1) {
+int32_t Rect__scaled(struct S2 *a0, uint32_t a1) {
     return a1 * a0->f_8 * a0->f_c + 1;
 }
 

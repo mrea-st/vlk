@@ -125,6 +125,9 @@ pub struct Binary {
     data_ranges: Vec<(u64, u64)>,
     analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
     shared_analyses: FxHashMap<u64, Result<Analysis, LiftError>>,
+    /// The structures every function of the binary shares, and whether the
+    /// analysis cache lacks them.
+    sharing: Option<(std::sync::Arc<analysis::shared_structures::Sharing>, bool)>,
 }
 
 pub struct Failure {
@@ -769,21 +772,29 @@ impl Binary {
             self.shared_analyses.insert(addr, root.clone());
             return Ok(());
         };
-        let root_analysis = root_analysis.clone();
+        let mut root_analysis = root_analysis.clone();
+        let sharing = match self.sharing(deadline) {
+            Ok(sharing) => sharing,
+            Err(error) => return Err(error),
+        };
+        sharing.apply(&mut root_analysis.ir);
         let program = &self.program;
         let image = &program.image;
         let analyses = &mut self.analyses;
-        let analysis =
-            match batch::shared(program, &self.data_ranges, root_analysis, None, |address| {
-                let Some(function) = image.functions.get(&address) else {
-                    return Ok(None);
-                };
-                cached(analyses, program, function, deadline)
-                    .map(|analysis| analysis.as_ref().ok().cloned())
-            }) {
-                Ok(analysis) => analysis,
-                Err(error) => return Err(error),
+        let analysis = match batch::shared(program, root_analysis, |address| {
+            let Some(function) = image.functions.get(&address) else {
+                return Ok(None);
             };
+            cached(analyses, program, function, deadline).map(|analysis| {
+                analysis.as_ref().ok().cloned().map(|mut analysis| {
+                    sharing.apply(&mut analysis.ir);
+                    analysis
+                })
+            })
+        }) {
+            Ok(analysis) => analysis,
+            Err(error) => return Err(error),
+        };
         if let Err(error) = passed(deadline) {
             return Err(error);
         }
@@ -1003,7 +1014,12 @@ impl Binary {
     /// does the same.
     pub fn save_cache(&mut self) {
         if let Some(mut cache) = self.cache.take() {
-            cache.write(&self.program, self.navigation.as_ref());
+            let structures = self
+                .sharing
+                .as_ref()
+                .filter(|(_, unsaved)| *unsaved)
+                .map(|(sharing, _)| sharing.as_ref());
+            cache.write(&self.program, self.navigation.as_ref(), structures);
         }
     }
 }

@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 struct S1 {
-    uint8_t gap_0x0[0x8];
+    uint64_t f_0;
     uint64_t f_8;
     uint32_t f_10;
     uint32_t f_14;
@@ -22,7 +22,7 @@ struct S2 { uint8_t *f_0; uint32_t f_8; };
 struct S3 {
     struct S2 *f_0;
     uint8_t *f_8;
-    uint8_t gap_0x10[0x4];
+    uint32_t f_10;
     uint32_t f_14;
     union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
     uint8_t gap_0x20[0x40];
@@ -41,18 +41,7 @@ struct S4 {
     uint32_t f_64;
     int32_t f_68;
 };
-struct S5 {
-    uint64_t f_0;
-    uint64_t f_8;
-    uint32_t f_10;
-    uint32_t f_14;
-    union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
-    uint8_t gap_0x20[0x40];
-    union { uint32_t as_u32; uint16_t as_u16; } f_60;
-    uint32_t f_64;
-    int32_t f_68;
-};
-struct S6 { uint8_t gap_0x0[0x10]; struct S5 *f_10; uint32_t f_18; };
+struct S5 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint32_t f_18; };
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -128,8 +117,8 @@ int32_t sub_180001070(struct S4 *a0, int64_t a1) {
 == 0x1800010e0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010e0 @ 0x1800010e0 */
-int32_t sub_1800010e0(struct S6 *a0, int64_t a1) {
-    struct S5 *v1 = a0->f_10;
+int32_t sub_1800010e0(struct S5 *a0, int64_t a1) {
+    struct S1 *v1 = a0->f_10;
     if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
         int32_t v2 = sub_180001070(v1, a1);
         a0->f_18 += v1->f_10;

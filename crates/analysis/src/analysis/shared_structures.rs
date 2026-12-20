@@ -9,7 +9,7 @@ use super::structures::{FrameSlots, Layout, Strides, element_name};
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 enum Node {
     Register(usize, u16),
     Return(usize),
@@ -808,6 +808,7 @@ type Declared<'s> = (Option<u64>, Option<&'s Layout>);
 
 /// A structure shared along the pointer flow, with the nodes that point at it, each
 /// with the tag of the layout its function recovered for it, if any.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Shared {
     name: String,
     declared: Structure,
@@ -817,6 +818,7 @@ struct Shared {
 }
 
 /// The structures a set of functions share along the pointer flow between them.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sharing {
     addresses: Vec<u64>,
     shared: Vec<Shared>,

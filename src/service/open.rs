@@ -304,6 +304,7 @@ impl Binary {
             symbolic_identifications: OnceLock::new(),
             analyses: FxHashMap::default(),
             shared_analyses: FxHashMap::default(),
+            sharing: None,
         };
         if !reused
             && (!signatures.files.is_empty() || needs_defaults)
@@ -323,7 +324,7 @@ impl Binary {
         if let Some(cache) = &mut cache
             && !reused
         {
-            cache.write(&binary.program, binary.navigation.as_ref());
+            cache.write(&binary.program, binary.navigation.as_ref(), None);
         }
         binary.cache = cache;
         Ok(binary)

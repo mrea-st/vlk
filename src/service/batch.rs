@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -495,16 +496,13 @@ fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> 
     wanted
 }
 
-/// The analysis of `root` after it shared structure layouts, parameter
-/// types and declarations with the functions around it. `other` gives the
-/// analysis of one of those, or None for one to leave out.
-/// Where `sharing` is given, the analyses already hold the structures it shares;
-/// otherwise the neighborhood shares its own.
+/// The analysis of `root` after it shared parameter types and declarations
+/// with the functions around it. `other` gives the analysis of one of those,
+/// or None for one to leave out. The analyses already hold the structures the
+/// binary shares.
 pub(super) fn shared(
     program: &Program,
-    data_ranges: &[(u64, u64)],
     root: Analysis,
-    sharing: Option<&Sharing>,
     mut other: impl FnMut(u64) -> Result<Option<Analysis>>,
 ) -> Result<Analysis> {
     let image = &program.image;
@@ -520,15 +518,6 @@ pub(super) fn shared(
         }
     }
     functions.sort_by_key(|analysis| analysis.ir.addr);
-    if sharing.is_none() {
-        // A single request shares layouts over its bounded neighborhood. Merged
-        // layouts never become inputs to another function's neighborhood.
-        let mut irs: Vec<_> = functions
-            .iter_mut()
-            .map(|analysis| &mut analysis.ir)
-            .collect();
-        analysis::shared_structures::share(&mut irs, data_ranges);
-    }
     for address in dependencies {
         if functions.iter().any(|analysis| analysis.ir.addr == address) {
             continue;
@@ -698,13 +687,7 @@ impl Binary {
             Ok(overrides) => overrides,
             Err(error) => return Err(error),
         };
-        if crate::parallel::threads() > 1
-            && let Err(error) = analysis::summary::prepare(
-                &self.program,
-                deadline,
-                analysis::summary::Bodies::Dropped,
-            )
-        {
+        if let Err(error) = self.prepare_summaries(deadline) {
             return Err(error);
         }
         let spill = match Spill::new() {
@@ -712,9 +695,19 @@ impl Binary {
             Err(error) => return Err(error),
         };
         let kept = addresses.len() <= KEPT_ANALYSES;
-        let (sharing, made) = match self.share_program(addresses, &spill, kept, deadline) {
-            Ok(shared) => shared,
-            Err(error) => return Err(error),
+        let held = self.held_sharing();
+        let (made_sharing, made) =
+            match self.share_program(addresses, Some((&spill, kept)), held.is_none(), deadline) {
+                Ok(shared) => shared,
+                Err(error) => return Err(error),
+            };
+        let sharing = match held {
+            Some(sharing) => sharing,
+            None => {
+                let sharing = Arc::new(made_sharing.expect("the structures were shared"));
+                self.sharing = Some((Arc::clone(&sharing), true));
+                sharing
+            }
         };
         let originals = Mutex::new(Held {
             analyses: Analyses::default(),
@@ -763,69 +756,119 @@ impl Binary {
         Ok(results)
     }
 
-    /// Analyses the functions of `addresses` and those around them, keeps each
-    /// analysis in `spill`, and unifies the structures they share along the
-    /// pointer flow between all of them. Gives back as well the analyses made
-    /// now when `kept`.
+    /// Runs the call summaries of the whole binary ahead, where threads can
+    /// share the work.
+    fn prepare_summaries(&self, deadline: Option<Instant>) -> Result<()> {
+        if crate::parallel::threads() > 1 {
+            return analysis::summary::prepare(
+                &self.program,
+                deadline,
+                analysis::summary::Bodies::Dropped,
+            );
+        }
+        Ok(())
+    }
+
+    /// The structures every function of the binary shares, if this process or
+    /// the analysis cache holds them.
+    fn held_sharing(&mut self) -> Option<Arc<Sharing>> {
+        if self.sharing.is_none() {
+            self.sharing = self
+                .cache
+                .as_mut()
+                .and_then(super::cache::Cache::read_structures)
+                .map(|sharing| (Arc::new(sharing), false));
+        }
+        self.sharing
+            .as_ref()
+            .map(|(sharing, _)| Arc::clone(sharing))
+    }
+
+    /// The structures every function of the binary shares, unified once along
+    /// the pointer flow between all of them, so that a function prints them
+    /// alike whatever else a request asks for.
+    pub(super) fn sharing(&mut self, deadline: Option<Instant>) -> Result<Arc<Sharing>> {
+        if let Some(sharing) = self.held_sharing() {
+            return Ok(sharing);
+        }
+        if let Err(error) = self.prepare_summaries(deadline) {
+            return Err(error);
+        }
+        let sharing = match self.share_program(&[], None, true, deadline) {
+            Ok((sharing, _)) => Arc::new(sharing.expect("the structures were shared")),
+            Err(error) => return Err(error),
+        };
+        self.sharing = Some((Arc::clone(&sharing), true));
+        Ok(sharing)
+    }
+
+    /// Analyses the functions of `addresses` and those around them and keeps
+    /// each analysis in the spill of `stored`, giving back those made now as
+    /// well where its flag says so. With `summarized`, summarizes every
+    /// function of the binary too and unifies the structures they share along
+    /// the pointer flow between all of them.
     fn share_program(
         &self,
         addresses: &[u64],
-        spill: &Spill,
-        kept: bool,
+        stored: Option<(&Spill, bool)>,
+        summarized: bool,
         deadline: Option<Instant>,
-    ) -> Result<(Sharing, Made)> {
+    ) -> Result<(Option<Sharing>, Made)> {
         let image = &self.program.image;
         let made = Mutex::new(Vec::new());
-        let summarize = |addr: u64, around: bool| -> Result<(Option<Summary>, Vec<u64>)> {
-            if let Err(error) = passed(deadline) {
-                return Err(error);
-            }
-            let analyzed = match self.analyses.get(&addr) {
-                Some(analysis) => std::borrow::Cow::Borrowed(analysis),
-                None => {
-                    let Some(function) = image.functions.get(&addr) else {
-                        return Ok((None, Vec::new()));
-                    };
-                    let analyzed = match analysis::analyze(&self.program, function, deadline) {
-                        Ok(analysis) => Ok(analysis),
-                        Err(Error::Lift { source, .. }) => Err(source),
-                        Err(error) => return Err(error),
-                    };
-                    // What asks for the function from here on reads its
-                    // analysis; the few questions callers still ask of its
-                    // body lift it again.
-                    self.program.lifts.forget_function(addr);
-                    std::borrow::Cow::Owned(analyzed)
+        let summarize =
+            |addr: u64, around: bool, kept_here: bool| -> Result<(Option<Summary>, Vec<u64>)> {
+                if let Err(error) = passed(deadline) {
+                    return Err(error);
                 }
+                let analyzed = match self.analyses.get(&addr) {
+                    Some(analysis) => std::borrow::Cow::Borrowed(analysis),
+                    None => {
+                        let Some(function) = image.functions.get(&addr) else {
+                            return Ok((None, Vec::new()));
+                        };
+                        let analyzed = match analysis::analyze(&self.program, function, deadline) {
+                            Ok(analysis) => Ok(analysis),
+                            Err(Error::Lift { source, .. }) => Err(source),
+                            Err(error) => return Err(error),
+                        };
+                        // What asks for the function from here on reads its
+                        // analysis; the few questions callers still ask of its
+                        // body lift it again.
+                        self.program.lifts.forget_function(addr);
+                        std::borrow::Cow::Owned(analyzed)
+                    }
+                };
+                let found = match analyzed.as_ref() {
+                    Ok(analysis) => (
+                        summarized.then(|| Summary::of(&analysis.ir, &self.data_ranges)),
+                        if around {
+                            neighbors(&self.program, analysis)
+                        } else {
+                            Vec::new()
+                        },
+                    ),
+                    Err(_) => (None, Vec::new()),
+                };
+                let Some((spill, kept)) = stored.filter(|_| kept_here) else {
+                    return Ok(found);
+                };
+                if let Err(error) = spill.store(addr, &analyzed) {
+                    return Err(error);
+                }
+                if kept && let std::borrow::Cow::Owned(analyzed) = analyzed {
+                    made.lock().expect("analyses lock").push((addr, analyzed));
+                }
+                Ok(found)
             };
-            let found = match analyzed.as_ref() {
-                Ok(analysis) => (
-                    Some(Summary::of(&analysis.ir, &self.data_ranges)),
-                    if around {
-                        neighbors(&self.program, analysis)
-                    } else {
-                        Vec::new()
-                    },
-                ),
-                Err(_) => (None, Vec::new()),
-            };
-            if let Err(error) = spill.store(addr, &analyzed) {
-                return Err(error);
-            }
-            if kept && let std::borrow::Cow::Owned(analyzed) = analyzed {
-                made.lock().expect("analyses lock").push((addr, analyzed));
-            }
-            Ok(found)
-        };
-        let requested: Vec<u64> = addresses
+        let requested: BTreeSet<u64> = addresses
             .iter()
             .map(|&addr| image.code_address(addr))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
             .collect();
         let mut summaries = Vec::new();
-        let mut around = std::collections::BTreeSet::new();
-        for found in crate::parallel::map(&requested, |&addr| summarize(addr, true)) {
+        let mut around = BTreeSet::new();
+        let first: Vec<u64> = requested.iter().copied().collect();
+        for found in crate::parallel::map(&first, |&addr| summarize(addr, true, true)) {
             match found {
                 Ok((summary, near)) => {
                     summaries.extend(summary);
@@ -834,17 +877,24 @@ impl Binary {
                 Err(error) => return Err(error),
             }
         }
-        let around: Vec<u64> = around
+        let rest: Vec<u64> = if summarized {
+            image.functions.keys().copied().collect()
+        } else {
+            around.iter().copied().collect()
+        };
+        let rest: Vec<u64> = rest
             .into_iter()
-            .filter(|addr| !spill.holds(*addr))
+            .filter(|addr| !requested.contains(addr))
             .collect();
-        for found in crate::parallel::map(&around, |&addr| summarize(addr, false)) {
+        for found in crate::parallel::map(&rest, |&addr| {
+            summarize(addr, false, around.contains(&addr))
+        }) {
             match found {
                 Ok((summary, _)) => summaries.extend(summary),
                 Err(error) => return Err(error),
             }
         }
-        let sharing = Sharing::of(&summaries.iter().collect::<Vec<_>>());
+        let sharing = summarized.then(|| Sharing::of(&summaries.iter().collect::<Vec<_>>()));
         Ok((sharing, made.into_inner().expect("analyses lock")))
     }
 
@@ -976,16 +1026,10 @@ impl Binary {
                 });
             }
         };
-        shared(
-            &self.program,
-            &self.data_ranges,
-            root.clone(),
-            Some(request.sharing),
-            |address| {
-                original(&self.program, request, address)
-                    .map(|analysis| analysis.as_ref().as_ref().ok().cloned())
-            },
-        )
+        shared(&self.program, root.clone(), |address| {
+            original(&self.program, request, address)
+                .map(|analysis| analysis.as_ref().as_ref().ok().cloned())
+        })
     }
 
     fn render_one(&self, addr: u64, request: &Request<'_>) -> Rendered {

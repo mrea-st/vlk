@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 struct S1 {
-    uint8_t gap_0x0[0x8];
+    uint64_t f_0;
     uint64_t f_8;
     uint64_t f_10;
     int32_t f_18;
@@ -23,7 +23,7 @@ struct S1 {
 struct S2 {
     struct state_fill_s1 *f_0;
     uint8_t *f_8;
-    uint8_t gap_0x10[0x8];
+    uint64_t f_10;
     int32_t f_18;
     int32_t f_1c;
     int32_t f_20;
@@ -48,21 +48,7 @@ struct S3 {
     uint8_t gap_0x6c[0x4];
     int64_t f_70;
 };
-struct S4 {
-    uint64_t f_0;
-    uint64_t f_8;
-    uint64_t f_10;
-    int32_t f_18;
-    int32_t f_1c;
-    int32_t f_20;
-    uint8_t gap_0x24[0x40];
-    int16_t f_64;
-    uint8_t gap_0x66[0x2];
-    int32_t f_68;
-    uint8_t gap_0x6c[0x4];
-    int64_t f_70;
-};
-struct S5 { uint8_t gap_0x0[0x10]; struct S4 *f_10; uint64_t f_18; };
+struct S4 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
 struct state_fill_s1 { uint8_t *f_0; int32_t f_8; };
 
 int32_t state_step();
@@ -135,8 +121,8 @@ int32_t state_step(struct S3 *a0, int64_t a1) {
 == 0x1129c stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x1129c */
-int64_t stream_run(struct S5 *a0, int64_t a1) {
-    struct S4 *v1 = a0->f_10;
+int64_t stream_run(struct S4 *a0, int64_t a1) {
+    struct S1 *v1 = a0->f_10;
     if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
         int64_t v2 = state_step(v1, a1);
         a0->f_18 += v1->f_10;

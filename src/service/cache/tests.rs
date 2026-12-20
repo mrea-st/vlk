@@ -270,7 +270,7 @@ fn cache_destinations_cannot_replace_analysis_inputs() {
 }
 
 #[test]
-fn summaries_round_trip_full_register_masks_and_lazy_navigation() {
+fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures() {
     let directory = directory("summaries");
     let binary_path = directory.join("input.o");
     fs::copy(
@@ -286,6 +286,7 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation() {
     let mut binary = Binary::open_input(&binary_path, None, &options).unwrap();
     let navigation = serde_json::to_value(binary.navigation(None).unwrap()).unwrap();
     let address = binary.find("tail_one").unwrap().addr;
+    let structures = serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap();
     binary.program.summaries.write().unwrap().insert(
         address,
         Summary {
@@ -306,12 +307,18 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation() {
         serde_json::to_value(cache.read_navigation().unwrap()).unwrap(),
         navigation
     );
-    let mut file = fs::OpenOptions::new()
-        .append(true)
+    assert_eq!(
+        serde_json::to_value(cache.read_structures().unwrap()).unwrap(),
+        structures
+    );
+    // The structures are saved last; a shortened file loses them alone.
+    let file = fs::OpenOptions::new()
+        .write(true)
         .open(&cache.path)
         .unwrap();
-    file.write_all(b"damaged").unwrap();
-    assert!(cache.read_navigation().is_none());
+    file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    assert!(cache.read_structures().is_none());
+    assert!(cache.read_navigation().is_some());
 }
 
 #[test]

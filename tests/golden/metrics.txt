@@ -1007,10 +1007,10 @@ strings.win64.O2 0x180001000 pick: ok
 strings.x86_64.O0 0x2011b0 pick: ok
 strings.x86_64.O2 0x2011b0 pick: ok
 struct_arrays.aarch64.O0 0x210184 item_weight: ok
-struct_arrays.aarch64.O0 0x2101bc cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns struct S1 *, expected void
+struct_arrays.aarch64.O0 0x2101bc cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns struct S2 *, expected void
 struct_arrays.aarch64.O0 0x210208 item_last_key: ok
 struct_arrays.aarch64.O2 0x210174 item_weight: ok
-struct_arrays.aarch64.O2 0x210188 cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns struct S1 *, expected void
+struct_arrays.aarch64.O2 0x210188 cell_set: parameter 1 signedness differs; parameter 2 signedness differs; returns struct S2 *, expected void
 struct_arrays.aarch64.O2 0x2101a0 item_last_key: ok
 struct_arrays.win64.O0 0x180001000 item_weight: ok
 struct_arrays.win64.O0 0x180001040 cell_set: parameter 2 signedness differs; returns int64_t, expected void

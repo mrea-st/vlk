@@ -10,8 +10,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; };
-struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S2 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; };
+struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 /* end vlk prelude */
 
 == 0x112b4 rect_area
@@ -33,7 +33,7 @@ long record_total(struct record *items, int n) {
     result = 0;
     for (i = 0; i < n; i++) {
         int32_t v1 = i;
-        struct S1 *v5 = (struct S1 *)(((uint64_t)v1 << 4) + ((uint64_t)v1 << 3) + (uint8_t *)items);
+        struct S2 *v5 = (struct S2 *)(((uint64_t)v1 << 4) + ((uint64_t)v1 << 3) + (uint8_t *)items);
         result += v5->f_8 * v5->f_10;
     }
     return result;
@@ -50,7 +50,7 @@ int32_t point_add(int64_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: big_make @ 0x11362 */
 /* struct: a1 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
-int64_t big_make(struct S2 *a0, uint64_t a1) {
+int64_t big_make(struct S3 *a0, uint64_t a1) {
     a0->f_0 = a1;
     a0->f_8 = a1 + 1;
     a0->f_10 = a1 << 1;
@@ -62,7 +62,7 @@ int64_t big_make(struct S2 *a0, uint64_t a1) {
 == 0x11396 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x11396 */
-long big_sum(struct S2 *a0) {
+long big_sum(struct S3 *a0) {
     return a0->f_0 + a0->f_8 + a0->f_10 + a0->f_18;
 }
 

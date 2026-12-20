@@ -2,7 +2,8 @@
 
 Opening a binary saves discovered functions and boundaries, library signature
 matches, exception information, and completed call summaries. A completed
-navigation index is saved after its first query. These results are reused by a
+navigation index is saved after its first query, and the structures the functions
+share after the first request for C. These results are reused by a
 later process; function C is still rendered on request. The navigation index is
 read only when a query needs it.
 
@@ -42,8 +43,8 @@ processes see complete files. A failed write reports one diagnostic per opened
 binary and leaves analysis available. Cache paths cannot replace the binary,
 project, or selected signature databases.
 
-Queries can add summaries and a navigation index to the saved results when the
-binary handle is released. Explicit signature identification through a handle
+Queries can add summaries, a navigation index and shared structures to the saved
+results when the binary handle is released. Explicit signature identification through a handle
 stops further cache writes for that handle, since it changes its analysis options.
 
 Opening a binary again in the same process, as a script or MCP session does for

@@ -47,10 +47,9 @@
 #include <stdint.h>
 
 struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
-struct S2 { uint64_t f_0; uint32_t f_8; };
-struct S3 { uint64_t *f_0; uint64_t f_8; };
-struct S4 { uint64_t *f_0; uint32_t f_8; };
-struct S5 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
+struct S2 { uint64_t *f_0; uint64_t f_8; };
+struct S3 { uint64_t *f_0; uint32_t f_8; };
+struct S4 { uint64_t f_0; uint32_t f_8; };
 
 extern uint32_t g_204160; /* address: 0x204160 */
 extern uint8_t Multiple_vtable_0; /* address: 0x202e80 */
@@ -126,7 +125,7 @@ void sub_201a5a(void) {
 /* C++ object initialization or destruction: Single vtable at 0x202e58. */
 /* vlk pseudo-C: sub_201a60 @ 0x201a60 */
 /* ref: 0x202e58 .data.rel.ro */
-int32_t sub_201a60(struct S2 *a0, int64_t a1) {
+int32_t sub_201a60(struct S1 *a0, int64_t a1) {
     sub_201a30(a0, a1);
     a0->f_0 = (uintptr_t)(&Single_vtable_0);
     return (uintptr_t)(&Single_vtable_0);
@@ -137,8 +136,8 @@ int32_t sub_201a60(struct S2 *a0, int64_t a1) {
 == 0x201a78 -
 -- decompile
 /* vlk pseudo-C: sub_201a78 @ 0x201a78 */
-int32_t sub_201a78(uint32_t *a0) {
-    return a0[2] + 1;
+int32_t sub_201a78(struct S1 *a0) {
+    return a0->f_8 + 1;
 }
 
 == 0x201a80 -
@@ -213,8 +212,8 @@ int32_t sub_201b00(uint32_t *a0) {
 == 0x201b08 -
 -- decompile
 /* vlk pseudo-C: sub_201b08 @ 0x201b08 */
-int32_t sub_201b08(uint32_t *a0) {
-    return a0[2] + 3;
+int32_t sub_201b08(struct S1 *a0) {
+    return a0->f_8 + 3;
 }
 
 == 0x201b10 -
@@ -253,7 +252,7 @@ void sub_201b30(void) {
 == 0x201b40 -
 -- decompile
 /* vlk pseudo-C: sub_201b40 @ 0x201b40 */
-int64_t sub_201b40(struct S4 *a0, struct S3 *a1) {
+int64_t sub_201b40(struct S3 *a0, struct S2 *a1) {
     uint64_t *v1 = a1->f_0;
     a0->f_0 = v1;
     int64_t v2 = v1[-3];
@@ -269,7 +268,7 @@ int64_t sub_201b40(struct S4 *a0, struct S3 *a1) {
 /* vlk pseudo-C: sub_201b60 @ 0x201b60 */
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
-int32_t sub_201b60(struct S5 *a0, int64_t a1) {
+int32_t sub_201b60(struct S1 *a0, int64_t a1) {
     sub_201a30((uint8_t *)a0 + 0x10, a1);
     a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
     a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
@@ -283,7 +282,7 @@ int32_t sub_201b60(struct S5 *a0, int64_t a1) {
 == 0x201b90 -
 -- decompile
 /* vlk pseudo-C: sub_201b90 @ 0x201b90 */
-int32_t sub_201b90(struct S2 *a0) {
+int32_t sub_201b90(struct S4 *a0) {
     return a0->f_8 + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(a0->f_0 - 0x18) + 0x8);
 }
 

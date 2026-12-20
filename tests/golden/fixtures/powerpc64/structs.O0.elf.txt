@@ -10,7 +10,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 /* end vlk prelude */
 
 == 0x10010220 rect_area
@@ -56,7 +56,7 @@ int64_t point_add(int64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: big_make @ 0x10010330 */
 /* struct: a1 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
-int64_t big_make(struct S1 *a0, uint64_t a1) {
+int64_t big_make(struct S2 *a0, uint64_t a1) {
     a0->f_0 = a1;
     a0->f_8 = a1 + 1;
     a0->f_10 = a1 << 1;

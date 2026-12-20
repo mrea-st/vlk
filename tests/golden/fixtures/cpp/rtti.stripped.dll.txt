@@ -107,7 +107,7 @@ L_180001024:
 /* C++ object initialization or destruction: Single vtable at 0x180002028. */
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
 /* ref: 0x180002028 .rdata */
-struct S2 *sub_180001040(struct S2 *a0, int64_t a1) {
+struct S1 *sub_180001040(struct S1 *a0, int64_t a1) {
     sub_180001000(a0, a1);
     a0->f_0 = (uintptr_t)(&Single_vtable_0);
     return a0;
@@ -118,8 +118,8 @@ struct S2 *sub_180001040(struct S2 *a0, int64_t a1) {
 == 0x180001060 -
 -- decompile
 /* vlk pseudo-C: sub_180001060 @ 0x180001060 */
-int32_t sub_180001060(uint32_t *a0) {
-    return a0[2] + 1;
+int32_t sub_180001060(struct S1 *a0) {
+    return a0->f_8 + 1;
 }
 
 == 0x180001070 -

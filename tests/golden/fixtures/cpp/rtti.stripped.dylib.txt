@@ -56,11 +56,9 @@
 #include <stdint.h>
 
 struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
-struct S2 { uint64_t f_0; uint32_t f_8; };
-struct S3 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
-struct S4 { uint64_t *f_0; uint32_t f_8; };
-struct S5 { uint64_t *f_0; uint64_t f_8; };
-struct S6 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
+struct S2 { uint64_t *f_0; uint32_t f_8; };
+struct S3 { uint64_t *f_0; uint64_t f_8; };
+struct S4 { uint64_t f_0; uint32_t f_8; };
 
 extern uint32_t g_8028; /* address: 0x8028 */
 extern uint8_t Multiple_vtable_0; /* address: 0x4060 */
@@ -108,7 +106,7 @@ struct S1 *sub_6a0(struct S1 *a0, int32_t a1) {
 == 0x6b4 -
 -- decompile
 /* vlk pseudo-C: sub_6b4 @ 0x6b4 */
-int32_t sub_6b4(struct S2 *a0, int64_t a1) {
+int32_t sub_6b4(struct S1 *a0, int64_t a1) {
     sub_6a0(a0, a1);
     return (uintptr_t)a0;
 }
@@ -153,7 +151,7 @@ int64_t operator_delete_6d0(int64_t a0) {
 -- decompile
 /* C++ object initialization or destruction: Single vtable at 0x4038. */
 /* vlk pseudo-C: sub_6d4 @ 0x6d4 */
-void sub_6d4(struct S2 *a0, int64_t a1) {
+void sub_6d4(struct S1 *a0, int64_t a1) {
     sub_6a0(a0, a1);
     a0->f_0 = (uintptr_t)(&Single_vtable_0);
 }
@@ -161,7 +159,7 @@ void sub_6d4(struct S2 *a0, int64_t a1) {
 == 0x6f4 -
 -- decompile
 /* vlk pseudo-C: sub_6f4 @ 0x6f4 */
-void sub_6f4(void *a0, int64_t a1) {
+void sub_6f4(struct S1 *a0, int64_t a1) {
     sub_6d4(a0, a1);
 }
 
@@ -252,7 +250,7 @@ void sub_798(uint64_t *a0) {
 == 0x7a8 -
 -- decompile
 /* vlk pseudo-C: sub_7a8 @ 0x7a8 */
-void sub_7a8(struct S3 *a0, int64_t a1) {
+void sub_7a8(struct S1 *a0, int64_t a1) {
     sub_758(a0, a1);
 }
 
@@ -318,7 +316,7 @@ int32_t sub_7e0(uint64_t a0) {
 == 0x7e8 -
 -- decompile
 /* vlk pseudo-C: sub_7e8 @ 0x7e8 */
-struct S4 *sub_7e8(struct S4 *a0, struct S5 *a1) {
+struct S2 *sub_7e8(struct S2 *a0, struct S3 *a1) {
     uint64_t *v1 = a1->f_0;
     a0->f_0 = v1;
     *(uint64_t *)((uint8_t *)a0 + v1[-3]) = a1->f_8;
@@ -331,7 +329,7 @@ struct S4 *sub_7e8(struct S4 *a0, struct S5 *a1) {
 /* C++ object initialization or destruction: Virtual vtable at 0x40c0. */
 /* C++ object initialization or destruction: Virtual vtable at 0x40f8. */
 /* vlk pseudo-C: sub_808 @ 0x808 */
-struct S6 *sub_808(struct S6 *a0, int64_t a1) {
+struct S1 *sub_808(struct S1 *a0, int64_t a1) {
     sub_6a0((uint8_t *)a0 + 0x10, a1);
     a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
     a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
@@ -342,7 +340,7 @@ struct S6 *sub_808(struct S6 *a0, int64_t a1) {
 == 0x84c -
 -- decompile
 /* vlk pseudo-C: sub_84c @ 0x84c */
-int32_t sub_84c(struct S2 *a0) {
+int32_t sub_84c(struct S4 *a0) {
     return a0->f_8 + *(uint32_t *)((uint8_t *)a0 + *(uint64_t *)(a0->f_0 - 0x18) + 0x8);
 }
 

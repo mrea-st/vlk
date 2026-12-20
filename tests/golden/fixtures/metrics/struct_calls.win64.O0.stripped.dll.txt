@@ -8,7 +8,7 @@
 
 struct S1_e20 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
 struct S1 {
-    uint8_t gap_0x0[0x8];
+    uint64_t f_0;
     uint64_t f_8;
     uint32_t f_10;
     uint32_t f_14;
@@ -23,11 +23,11 @@ struct S1 {
 struct S2 {
     void *f_0;
     uint8_t *f_8;
-    uint8_t gap_0x10[0x4];
+    uint32_t f_10;
     uint32_t f_14;
     uint32_t f_18;
     uint32_t f_1c;
-    uint8_t gap_0x20[0x40];
+    struct S1_e20 f_20[16];
     uint16_t f_60;
     uint8_t gap_0x62[0x2];
     uint32_t f_64;
@@ -46,20 +46,7 @@ struct S3 {
     uint32_t f_64;
     int32_t f_68;
 };
-struct S4 {
-    uint64_t f_0;
-    uint64_t f_8;
-    uint32_t f_10;
-    uint32_t f_14;
-    uint32_t f_18;
-    uint32_t f_1c;
-    uint8_t gap_0x20[0x40];
-    uint16_t f_60;
-    uint8_t gap_0x62[0x2];
-    uint32_t f_64;
-    int32_t f_68;
-};
-struct S5 { uint8_t gap_0x0[0x10]; struct S4 *f_10; uint32_t f_18; };
+struct S4 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint32_t f_18; };
 
 int32_t sub_180001040();
 int32_t sub_1800010d0();
@@ -116,8 +103,8 @@ int32_t sub_1800010d0(struct S3 *a0, int32_t a1) {
 == 0x1800011a0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
-int32_t sub_1800011a0(struct S5 *a0, int32_t a1) {
-    struct S4 *v1 = a0->f_10;
+int32_t sub_1800011a0(struct S4 *a0, int32_t a1) {
+    struct S1 *v1 = a0->f_10;
     if (v1 != 0 && v1->f_0 == (uintptr_t)a0) {
         int32_t v2 = sub_1800010d0(v1, (uint32_t)a1);
         a0->f_18 += v1->f_10;

@@ -36,10 +36,6 @@ impl Spill {
         })
     }
 
-    pub(super) fn holds(&self, addr: u64) -> bool {
-        self.stored.lock().expect("spill lock").contains_key(&addr)
-    }
-
     pub(super) fn store(&self, addr: u64, analysis: &Result<Analysis, LiftError>) -> Result<()> {
         let stored = match analysis {
             Ok(analysis) => {

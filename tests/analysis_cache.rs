@@ -86,7 +86,8 @@ fn cached_c_and_navigation_match_uncached_results_on_every_architecture() {
             !saved["summaries"].as_object().unwrap().is_empty(),
             "{name}"
         );
-        assert!(envelope["navigation"].is_string(), "{name}");
+        assert!(envelope["navigation"]["checksum"].is_string(), "{name}");
+        assert!(envelope["structures"]["checksum"].is_string(), "{name}");
         for operation in ["--decompile", "--xrefs"] {
             let mut results = Vec::new();
             for selection in ["off", cache.to_str().unwrap()] {

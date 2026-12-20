@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::OpenOptions;
+use crate::analysis::shared_structures::Sharing;
 use crate::loader::{ArmMode, Function, Image, ParameterKinds, Summary};
 use crate::program::Program;
 
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 7;
 const MAX_SIZE: u64 = 256 << 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -34,7 +35,21 @@ struct Envelope {
     key: String,
     checksum: String,
     payload: String,
-    navigation: Option<String>,
+    navigation: Option<Section>,
+    structures: Option<Section>,
+}
+
+/// Bytes saved after the envelope line, in the order of its fields.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Section {
+    checksum: String,
+    length: u64,
+}
+
+#[derive(Clone)]
+struct Placed {
+    section: Section,
+    offset: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,7 +235,8 @@ impl Saved {
 #[derive(PartialEq)]
 struct Checksums {
     analysis: String,
-    navigation: Option<String>,
+    navigation: Option<Section>,
+    structures: Option<Section>,
 }
 
 pub(super) struct Cache {
@@ -228,8 +244,8 @@ pub(super) struct Cache {
     path: PathBuf,
     key: String,
     warned: bool,
-    navigation: Option<String>,
-    navigation_offset: u64,
+    navigation: Option<Placed>,
+    structures: Option<Placed>,
     written: Option<Checksums>,
 }
 
@@ -322,7 +338,7 @@ impl Cache {
             key: crate::loader::hex(&hash.finalize()),
             warned: false,
             navigation: None,
-            navigation_offset: 0,
+            structures: None,
             needs_defaults: false,
             written: None,
         })
@@ -361,29 +377,46 @@ impl Cache {
             return None;
         };
         self.needs_defaults = saved.needs_defaults;
-        self.navigation_offset = bytes.len() as u64;
-        self.navigation = envelope.navigation.clone();
-        self.written = Some(Checksums {
+        let checksums = Checksums {
             analysis: envelope.checksum,
             navigation: envelope.navigation,
-        });
+            structures: envelope.structures,
+        };
+        self.place(&checksums, bytes.len() as u64);
+        self.written = Some(checksums);
         Some(saved)
     }
 
-    fn navigation_bytes(&self) -> Option<Vec<u8>> {
-        let Some(checksum) = &self.navigation else {
+    fn place(&mut self, checksums: &Checksums, offset: u64) {
+        let navigation_end = offset
+            + checksums
+                .navigation
+                .as_ref()
+                .map_or(0, |section| section.length);
+        self.navigation = checksums
+            .navigation
+            .clone()
+            .map(|section| Placed { section, offset });
+        self.structures = checksums.structures.clone().map(|section| Placed {
+            section,
+            offset: navigation_end,
+        });
+    }
+
+    fn section_bytes(&self, placed: Option<&Placed>) -> Option<Vec<u8>> {
+        let Some(Placed { section, offset }) = placed else {
             return None;
         };
         let Ok(mut file) = fs::File::open(&self.path) else {
             return None;
         };
-        if file.seek(SeekFrom::Start(self.navigation_offset)).is_err() {
+        if section.length > MAX_SIZE || file.seek(SeekFrom::Start(*offset)).is_err() {
             return None;
         }
         let mut bytes = Vec::new();
-        if file.take(MAX_SIZE + 1).read_to_end(&mut bytes).is_err()
-            || bytes.len() as u64 > MAX_SIZE
-            || digest(&bytes) != *checksum
+        if file.take(section.length).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 != section.length
+            || digest(&bytes) != section.checksum
         {
             return None;
         }
@@ -392,7 +425,7 @@ impl Cache {
 
     pub(super) fn read_navigation(&mut self) -> Option<crate::xrefs::Index> {
         let result = self
-            .navigation_bytes()
+            .section_bytes(self.navigation.as_ref())
             .and_then(|bytes| serde_json::from_slice::<crate::xrefs::SavedIndex>(&bytes).ok());
         if result.is_none() {
             self.navigation = None;
@@ -400,7 +433,24 @@ impl Cache {
         result.map(crate::xrefs::SavedIndex::restore)
     }
 
-    pub(super) fn write(&mut self, program: &Program, navigation: Option<&crate::xrefs::Index>) {
+    pub(super) fn read_structures(&mut self) -> Option<Sharing> {
+        let result = self
+            .section_bytes(self.structures.as_ref())
+            .and_then(|bytes| serde_json::from_slice::<Sharing>(&bytes).ok());
+        if result.is_none() {
+            self.structures = None;
+        }
+        result
+    }
+
+    /// Saves the analysis with `navigation` and `structures`, or with those saved
+    /// before where they are None.
+    pub(super) fn write(
+        &mut self,
+        program: &Program,
+        navigation: Option<&crate::xrefs::Index>,
+        structures: Option<&Sharing>,
+    ) {
         if self.warned {
             return;
         }
@@ -409,28 +459,44 @@ impl Cache {
             return;
         };
         let checksum = digest(payload.as_bytes());
-        let navigation_bytes = match navigation {
-            Some(index) => match serde_json::to_vec(&crate::xrefs::SavedIndex::capture(index)) {
-                Ok(bytes) => Some(bytes),
-                Err(_) => return,
-            },
-            None if self.written.as_ref()
+        let Ok(navigation_bytes) = navigation
+            .map(|index| serde_json::to_vec(&crate::xrefs::SavedIndex::capture(index)))
+            .transpose()
+        else {
+            return;
+        };
+        let Ok(structures_bytes) = structures.map(serde_json::to_vec).transpose() else {
+            return;
+        };
+        let section =
+            |placed: &Option<Placed>| placed.as_ref().map(|placed| placed.section.clone());
+        if navigation_bytes.is_none()
+            && structures_bytes.is_none()
+            && self.written.as_ref()
                 == Some(&Checksums {
                     analysis: checksum.clone(),
-                    navigation: self.navigation.clone(),
-                }) =>
-            {
-                return;
-            }
-            None => self.navigation_bytes(),
-        };
-        let navigation_checksum = navigation_bytes.as_ref().map(|bytes| digest(bytes));
-        if self.written.as_ref()
-            == Some(&Checksums {
-                analysis: checksum.clone(),
-                navigation: navigation_checksum.clone(),
-            })
+                    navigation: section(&self.navigation),
+                    structures: section(&self.structures),
+                })
         {
+            return;
+        }
+        let navigation_bytes =
+            navigation_bytes.or_else(|| self.section_bytes(self.navigation.as_ref()));
+        let structures_bytes =
+            structures_bytes.or_else(|| self.section_bytes(self.structures.as_ref()));
+        let section = |bytes: &Option<Vec<u8>>| {
+            bytes.as_ref().map(|bytes| Section {
+                checksum: digest(bytes),
+                length: bytes.len() as u64,
+            })
+        };
+        let checksums = Checksums {
+            analysis: checksum.clone(),
+            navigation: section(&navigation_bytes),
+            structures: section(&structures_bytes),
+        };
+        if self.written.as_ref() == Some(&checksums) {
             return;
         }
         let envelope = Envelope {
@@ -438,18 +504,18 @@ impl Cache {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             build: env!("VLK_ANALYSIS_BUILD").to_owned(),
             key: self.key.clone(),
-            checksum: checksum.clone(),
+            checksum,
             payload,
-            navigation: navigation_checksum.clone(),
+            navigation: checksums.navigation.clone(),
+            structures: checksums.structures.clone(),
         };
         let Ok(mut bytes) = serde_json::to_vec(&envelope) else {
             return;
         };
         bytes.push(b'\n');
-        let navigation_offset = bytes.len() as u64;
-        if let Some(navigation) = navigation_bytes {
-            bytes.extend(navigation);
-        }
+        let offset = bytes.len() as u64;
+        bytes.extend(navigation_bytes.into_iter().flatten());
+        bytes.extend(structures_bytes.into_iter().flatten());
         if bytes.len() as u64 > MAX_SIZE {
             return;
         }
@@ -482,12 +548,8 @@ impl Cache {
             );
             self.warned = true;
         } else {
-            self.written = Some(Checksums {
-                analysis: checksum,
-                navigation: navigation_checksum.clone(),
-            });
-            self.navigation = navigation_checksum;
-            self.navigation_offset = navigation_offset;
+            self.place(&checksums, offset);
+            self.written = Some(checksums);
         }
     }
 }

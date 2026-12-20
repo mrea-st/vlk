@@ -14,8 +14,7 @@
 #include <stdint.h>
 
 struct S1 { uint64_t f_0; uint64_t f_8; };
-struct S2 { uint64_t f_0; uint64_t f_8; };
-struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
+struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 /* end vlk prelude */
 
@@ -102,7 +101,7 @@ int64_t sub_180001110(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, int64_
 == 0x1800011a0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
-struct S3 *sub_1800011a0(struct S3 *a0, struct S2 *a1, uint64_t a2) {
+struct S2 *sub_1800011a0(struct S2 *a0, struct S1 *a1, uint64_t a2) {
     uint64_t v2 = a1->f_0;
     a0->f_0 = v2 + a2;
     uint64_t v3 = a1->f_8;
