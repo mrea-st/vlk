@@ -51,8 +51,9 @@ only at offset 0 that receives a pointer to a larger structure may point at its 
 member rather than the structure, so it is not joined with it. Unknown indirect calls
 connect nothing. Structures are shared over the connections between all the functions of
 the binary, so a function prints the same declarations and numbers alone as among the
-others. The first request computes them; later requests in the same process reuse them, and
-the analysis cache saves them for a later process. Pointers are followed in full 64-bit registers
+others. The first request computes them; later requests in the same process reuse them, also for
+the same binary opened again with the same options and without a cache, and the analysis
+cache saves them for a later process. Pointers are followed in full 64-bit registers
 and in frame slots whose address never leaves the function and which only full 8-byte
 stores write, as unoptimized code keeps its variables. A slot that holds a loaded pointer,
 such as one read from another structure's field, gets a structure of its own unless the

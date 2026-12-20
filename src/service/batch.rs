@@ -15,6 +15,12 @@ use crate::sigs::Database;
 
 type Analyses = FxHashMap<u64, Arc<Result<Analysis, LiftError>>>;
 
+/// The structures of the binaries this process shared last, by what their
+/// analysis depends on, so that a binary opened again shares them without
+/// another pass over all its functions.
+static SHARINGS: Mutex<Vec<(String, Arc<Sharing>)>> = Mutex::new(Vec::new());
+const SHARINGS_KEPT: usize = 8;
+
 /// The analyses a request holds while it renders, and for a large request
 /// how many of its functions still want each of them.
 struct Held {
@@ -705,6 +711,7 @@ impl Binary {
             Some(sharing) => sharing,
             None => {
                 let sharing = Arc::new(made_sharing.expect("the structures were shared"));
+                self.keep_sharing(&sharing);
                 self.sharing = Some((Arc::clone(&sharing), true));
                 sharing
             }
@@ -772,16 +779,51 @@ impl Binary {
     /// The structures every function of the binary shares, if this process or
     /// the analysis cache holds them.
     fn held_sharing(&mut self) -> Option<Arc<Sharing>> {
-        if self.sharing.is_none() {
-            self.sharing = self
-                .cache
-                .as_mut()
-                .and_then(super::cache::Cache::read_structures)
-                .map(|sharing| (Arc::new(sharing), false));
+        if self.sharing.is_none()
+            && let Some(key) = &self.analysis_key
+        {
+            let kept = SHARINGS
+                .lock()
+                .expect("sharings lock")
+                .iter()
+                .find(|(known, _)| known == key)
+                .map(|(_, sharing)| Arc::clone(sharing));
+            self.sharing = match kept {
+                Some(sharing) => {
+                    let unsaved = self
+                        .cache
+                        .as_ref()
+                        .is_some_and(|cache| !cache.holds_structures());
+                    Some((sharing, unsaved))
+                }
+                None => {
+                    let read = self
+                        .cache
+                        .as_mut()
+                        .and_then(super::cache::Cache::read_structures)
+                        .map(Arc::new);
+                    if let Some(sharing) = &read {
+                        self.keep_sharing(sharing);
+                    }
+                    read.map(|sharing| (sharing, false))
+                }
+            };
         }
         self.sharing
             .as_ref()
             .map(|(sharing, _)| Arc::clone(sharing))
+    }
+
+    fn keep_sharing(&self, sharing: &Arc<Sharing>) {
+        let Some(key) = &self.analysis_key else {
+            return;
+        };
+        let mut kept = SHARINGS.lock().expect("sharings lock");
+        kept.retain(|(known, _)| known != key);
+        if kept.len() == SHARINGS_KEPT {
+            kept.remove(0);
+        }
+        kept.push((key.clone(), Arc::clone(sharing)));
     }
 
     /// The structures every function of the binary shares, unified once along
@@ -798,6 +840,7 @@ impl Binary {
             Ok((sharing, _)) => Arc::new(sharing.expect("the structures were shared")),
             Err(error) => return Err(error),
         };
+        self.keep_sharing(&sharing);
         self.sharing = Some((Arc::clone(&sharing), true));
         Ok(sharing)
     }

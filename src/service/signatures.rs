@@ -220,6 +220,7 @@ impl Binary {
             self.analyses.clear();
             self.shared_analyses.clear();
             self.sharing = None;
+            self.analysis_key = None;
         }
         Ok(Identification {
             matches,

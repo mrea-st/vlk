@@ -315,27 +315,12 @@ impl Cache {
             eprintln!("analysis cache: destination is a debug file; saving disabled");
             return None;
         }
-        let mut hash = Sha256::new();
-        let settings = (
-            &options.arch,
-            &options.raw,
-            signatures,
-            project,
-            std::env::consts::ARCH,
-            std::env::consts::OS,
-        );
-        let Ok(settings) = serde_json::to_vec(&settings) else {
+        let Some(key) = analysis_key(source_digest, options, signatures, project) else {
             return None;
         };
-        hash.update(settings);
-        if let Some(member) = &options.member {
-            hash.update(b"member\0");
-            hash.update(member.as_bytes());
-        }
-        hash.update(source_digest.as_bytes());
         Some(Self {
             path,
-            key: crate::loader::hex(&hash.finalize()),
+            key,
             warned: false,
             navigation: None,
             structures: None,
@@ -431,6 +416,10 @@ impl Cache {
             self.navigation = None;
         }
         result.map(crate::xrefs::SavedIndex::restore)
+    }
+
+    pub(super) fn holds_structures(&self) -> bool {
+        self.structures.is_some()
     }
 
     pub(super) fn read_structures(&mut self) -> Option<Sharing> {
@@ -604,6 +593,35 @@ impl Stamp {
                 })
         })
     }
+}
+
+/// What an analysis of the binary depends on: its contents and those of the
+/// files it reads, the options it was opened with, and the project.
+pub(super) fn analysis_key(
+    source_digest: &str,
+    options: &OpenOptions,
+    signatures: &super::SignatureOptions,
+    project: Option<&crate::project::Project>,
+) -> Option<String> {
+    let mut hash = Sha256::new();
+    let settings = (
+        &options.arch,
+        &options.raw,
+        signatures,
+        project,
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+    );
+    let Ok(settings) = serde_json::to_vec(&settings) else {
+        return None;
+    };
+    hash.update(settings);
+    if let Some(member) = &options.member {
+        hash.update(b"member\0");
+        hash.update(member.as_bytes());
+    }
+    hash.update(source_digest.as_bytes());
+    Some(crate::loader::hex(&hash.finalize()))
 }
 
 pub(super) fn source_digest(binary: &Path, signatures: &super::SignatureOptions) -> Option<String> {

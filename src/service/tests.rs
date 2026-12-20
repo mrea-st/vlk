@@ -338,3 +338,14 @@ fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
         assert!(compared > 0, "{name}");
     }
 }
+
+#[test]
+fn a_binary_opened_again_without_a_cache_shares_the_structures_shared_before() {
+    let mut first = fixture("tail_calls.o");
+    let shared = first.sharing(None).unwrap();
+    let mut again = fixture("tail_calls.o");
+    assert!(std::sync::Arc::ptr_eq(
+        &shared,
+        &again.sharing(None).unwrap()
+    ));
+}

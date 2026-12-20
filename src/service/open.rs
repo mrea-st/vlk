@@ -242,6 +242,7 @@ impl Binary {
         let Loaded {
             mut program,
             source_digest,
+            analysis_key,
             mut cache,
             reused,
         } = match load_program(&files, &options, signatures) {
@@ -305,6 +306,7 @@ impl Binary {
             analyses: FxHashMap::default(),
             shared_analyses: FxHashMap::default(),
             sharing: None,
+            analysis_key,
         };
         if !reused
             && (!signatures.files.is_empty() || needs_defaults)
@@ -421,6 +423,7 @@ struct InputFiles<'a> {
 struct Loaded {
     program: Program,
     source_digest: Option<String>,
+    analysis_key: Option<String>,
     cache: Option<cache::Cache>,
     reused: bool,
 }
@@ -434,6 +437,7 @@ fn load_program(
     signatures: &SignatureOptions,
 ) -> Result<Loaded> {
     let mut source_digest = None;
+    let mut analysis_key = None;
     let mut cache = None;
     let mut saved = None;
     let program = match loader::load(
@@ -447,6 +451,9 @@ fn load_program(
                 return false;
             }
             source_digest = cache::image_source_digest(image, signatures);
+            analysis_key = source_digest
+                .as_deref()
+                .and_then(|digest| cache::analysis_key(digest, options, signatures, files.project));
             cache = cache::Cache::new(
                 files.path,
                 files.project_path,
@@ -476,6 +483,7 @@ fn load_program(
     Ok(Loaded {
         program,
         source_digest,
+        analysis_key,
         cache,
         reused,
     })

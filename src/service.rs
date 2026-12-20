@@ -128,6 +128,8 @@ pub struct Binary {
     /// The structures every function of the binary shares, and whether the
     /// analysis cache lacks them.
     sharing: Option<(std::sync::Arc<analysis::shared_structures::Sharing>, bool)>,
+    /// What the analysis depends on, while nothing else changed it.
+    analysis_key: Option<String>,
 }
 
 pub struct Failure {
