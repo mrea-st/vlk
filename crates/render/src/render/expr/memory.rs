@@ -248,7 +248,10 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
                 if &text == name && ctx.local_floats.contains_key(name) {
                     text = format!("*({} *)&{name}", type_of(width, signed));
                 }
-                if width == 8 && &text == name && ctx.local_pointer_types.contains_key(name) {
+                if width == vlk_arch::arch::pointer_bytes(ctx.isa)
+                    && &text == name
+                    && ctx.local_pointer_types.contains_key(name)
+                {
                     return Printed::pointer(text, 13);
                 }
                 let viewed = ctx

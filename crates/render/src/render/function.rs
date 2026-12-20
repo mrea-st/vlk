@@ -700,7 +700,21 @@ fn render_with(
         local_widths: locals.widths,
         local_aggregates: super::aggregates::layouts(&locals.declarations),
         local_views: locals.views,
-        local_pointer_types: local_pointer_types(&locals.declarations),
+        local_pointer_types: local_pointer_types(&locals.declarations)
+            .into_iter()
+            .chain(
+                interface
+                    .stack_params
+                    .iter()
+                    .filter(|param| param.ty.is_pointer())
+                    .map(|param| {
+                        (
+                            param.name.clone(),
+                            param.ty.to_string().trim_end().to_owned(),
+                        )
+                    }),
+            )
+            .collect(),
         local_floats: local_floats(&locals.declarations)
             .into_iter()
             .chain(interface.stack_params.iter().filter_map(|param| {
