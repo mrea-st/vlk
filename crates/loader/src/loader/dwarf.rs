@@ -119,6 +119,11 @@ fn type_name(
                 .unwrap_or(CType::Void);
             Some(CType::pointer_to(target))
         }
+        gimli::DW_TAG_typedef
+            if let Some(keyword) = outer.and_then(|offset| untagged_aggregate(unit, offset)) =>
+        {
+            name.map(|name| CType::Named(format!("{keyword} {name}")))
+        }
         gimli::DW_TAG_const_type
         | gimli::DW_TAG_volatile_type
         | gimli::DW_TAG_restrict_type
@@ -197,6 +202,46 @@ fn type_name(
         }
         _ => name.map(CType::Named),
     }
+}
+
+/// The keyword of the structure or union at `offset` when it has no tag, as
+/// one a typedef names; such a structure takes the typedef's name as its tag.
+fn untagged_aggregate(
+    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+    offset: gimli::UnitOffset<usize>,
+) -> Option<&'static str> {
+    let entry = unit.entry(offset).ok()?;
+    let keyword = match entry.tag() {
+        gimli::DW_TAG_structure_type => "struct",
+        gimli::DW_TAG_union_type => "union",
+        _ => return None,
+    };
+    attribute(&entry, gimli::DW_AT_name)
+        .is_none()
+        .then_some(keyword)
+}
+
+/// The tags the typedefs of the unit give the structures and unions that
+/// have none, by the offset of each.
+fn typedef_tags(
+    dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
+    unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
+) -> rustc_hash::FxHashMap<gimli::UnitOffset<usize>, String> {
+    let mut tags = rustc_hash::FxHashMap::default();
+    let mut entries = unit.entries();
+    while let Ok(Some(entry)) = entries.next_dfs() {
+        if entry.tag() != gimli::DW_TAG_typedef {
+            continue;
+        }
+        if let Some(AttributeValue::UnitRef(target)) = attribute(entry, gimli::DW_AT_type)
+            && untagged_aggregate(unit, target).is_some()
+            && let Some(name) = attribute(entry, gimli::DW_AT_name)
+                .and_then(|value| attribute_string(dwarf, unit, value))
+        {
+            tags.entry(target).or_insert(name);
+        }
+    }
+    tags
 }
 
 /// The type the function returns that the type at `offset` points to, where

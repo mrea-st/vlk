@@ -1,10 +1,13 @@
 use super::{
     attribute, attribute_offset, attribute_string, byte_count, layout, plausible_type, source_id,
-    type_name, type_size,
+    type_name, type_size, typedef_tags,
 };
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::calls::CallMember;
 use vlk_types::types::{AbiProfile, CType, Definition, Member};
+
+#[cfg(test)]
+mod tests;
 
 /// The C definition of each named structure and union in the unit whose
 /// members all have a known type and size; a member that is a bit-field,
@@ -72,6 +75,7 @@ fn named_aggregates(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
 ) -> Vec<(gimli::UnitOffset<usize>, String, bool, u64)> {
+    let tags = typedef_tags(dwarf, unit);
     let mut entries = unit.entries();
     let mut aggregates = Vec::new();
     while let Ok(Some(entry)) = entries.next_dfs() {
@@ -86,6 +90,7 @@ fn named_aggregates(
         }
         let Some(name) = attribute(entry, gimli::DW_AT_name)
             .and_then(|value| attribute_string(dwarf, unit, value))
+            .or_else(|| tags.get(&entry.offset()).cloned())
         else {
             continue;
         };
@@ -319,6 +324,7 @@ fn direct_fields(
     let mut fields: StructureFields = FxHashMap::default();
     let mut aliases: FxHashMap<gimli::UnitOffset, gimli::UnitOffset> = FxHashMap::default();
     let mut declared = FxHashMap::default();
+    let tags = typedef_tags(dwarf, unit);
     let mut entries = unit.entries();
     let mut ancestors = Vec::new();
     let type_of =
@@ -339,7 +345,8 @@ fn direct_fields(
         match entry.tag() {
             gimli::DW_TAG_structure_type | gimli::DW_TAG_union_type => {
                 let name = attribute(entry, gimli::DW_AT_name)
-                    .and_then(|value| attribute_string(dwarf, unit, value));
+                    .and_then(|value| attribute_string(dwarf, unit, value))
+                    .or_else(|| tags.get(&entry.offset()).cloned());
                 let keyword = if entry.tag() == gimli::DW_TAG_union_type {
                     "union"
                 } else {

@@ -1,4 +1,7 @@
-use super::{attribute, attribute_string, byte_count, plausible_type, type_name, type_size};
+use super::{
+    attribute, attribute_string, byte_count, plausible_type, type_name, type_size,
+    untagged_aggregate,
+};
 use gimli::{AttributeValue, Dwarf, EndianSlice, RunTimeEndian, Unit};
 use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
 use vlk_types::types::{AbiIssue, Precision};
@@ -434,13 +437,22 @@ pub(super) fn declaration(
     let Some(entry) = unit.entry(offset).ok() else {
         return None;
     };
+    let target = type_offset(&entry).ok();
     match entry.tag() {
+        gimli::DW_TAG_typedef
+            if target.is_some_and(|target| untagged_aggregate(unit, target).is_some()) =>
+        {
+            let Some(ty) = type_name(dwarf, unit, offset, depth) else {
+                return None;
+            };
+            Some(format!("{};", ty.declaration(name)))
+        }
         gimli::DW_TAG_typedef
         | gimli::DW_TAG_const_type
         | gimli::DW_TAG_volatile_type
         | gimli::DW_TAG_restrict_type
         | gimli::DW_TAG_atomic_type => {
-            let Some(target) = type_offset(&entry).ok() else {
+            let Some(target) = target else {
                 return None;
             };
             declaration(dwarf, unit, target, name, depth - 1)
