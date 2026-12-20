@@ -585,7 +585,6 @@ impl Solver {
                 .collect();
             declared += hints.len().max(1);
             self.held = None;
-            self.satisfied = None;
             let answer = self
                 .checked(&format!(
                     "{}{guesses}(check-sat-assuming ({}))",
@@ -596,7 +595,6 @@ impl Solver {
             self.held = Some((key, declared));
             match answer.as_str() {
                 "sat" => {
-                    self.satisfied = Some(query.to_owned());
                     let values = booleans(
                         &self
                             .reply(&format!("(get-value ({}))", names.join(" ")))
@@ -625,12 +623,6 @@ impl Solver {
             }
         }
         None
-    }
-
-    /// The values of `symbols` in the model of `query` the last sample found, if the
-    /// sampling process holds it.
-    pub(super) fn sampled_model(&mut self, query: &str, symbols: &[&str]) -> Option<String> {
-        self.sampler.as_mut()?.held_model(query, symbols)
     }
 
     /// The values of `symbols` in the model z3 holds of `query`, if it holds one: asking for

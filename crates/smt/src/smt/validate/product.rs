@@ -859,7 +859,11 @@ impl Product {
                 };
                 // Most candidates in a large group fail in states cheap to find by guessing,
                 // while z3 can take seconds to find one: a few such states take them out first.
-                if open(&invariants[target]).len() >= SAMPLED && !barren.contains(&(source, edge)) {
+                // Where the models are run on, those of the queries do as much.
+                if !self.runnable
+                    && open(&invariants[target]).len() >= SAMPLED
+                    && !barren.contains(&(source, edge))
+                {
                     let (query, _) = script.query(&format!(
                         "(and {assumed} {path} (or true {}))",
                         conjunction(&open(&invariants[target]), holds)
@@ -889,19 +893,6 @@ impl Product {
                             if !value {
                                 invariants[target].remove(candidate);
                             }
-                        }
-                        if self.runnable
-                            && let Some(source) = source
-                            && let Some(values) = solver.sampled_model(&query, &declared(&query))
-                        {
-                            self.run_on(
-                                application,
-                                &sharing,
-                                &values,
-                                &mut models,
-                                source,
-                                &mut invariants,
-                            );
                         }
                         weakened = true;
                     }
