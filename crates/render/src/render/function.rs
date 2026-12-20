@@ -346,12 +346,18 @@ impl Prepared {
             Variables::Merged => super::initializers::Placement::Assignments,
             Variables::Split => super::initializers::Placement::Scoped,
         };
-        let variable_types = vlk_analysis::analysis::variables::variable_types(
-            &split,
-            &narrow_registers(&split),
-            interface.ret_type.precision(),
-            vlk_analysis::analysis::variables::MixedAccess::Bytes,
-        );
+        let typed = |split: &FunctionIr| {
+            vlk_analysis::analysis::variables::variable_types(
+                split,
+                &narrow_registers(split),
+                interface.ret_type.precision(),
+                vlk_analysis::analysis::variables::MixedAccess::Bytes,
+            )
+        };
+        let mut variable_types = typed(&split);
+        if vlk_analysis::analysis::variables::field_value_types(&mut split, &variable_types) {
+            variable_types = typed(&split);
+        }
         if let Some(locations) = split_locations {
             super::structure::lower::coalesce_render_variables(
                 &mut split,

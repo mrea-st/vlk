@@ -630,7 +630,24 @@ pub fn literal_offsets(ir: &FunctionIr) -> FxHashSet<u16> {
 pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
     let held = field_pointers(ir, types);
     let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
-    // A variable holding only a shared pointer field's value is a pointer of its type.
+    for structure in &mut ir.structures {
+        // A structure shared over several functions has the members they all show.
+        if ir.shared_structures.contains(&structure.name) {
+            continue;
+        }
+        let name = structure.name.clone();
+        settle_pointer_fields(structure, pointer, |offset| {
+            held.get(&(name.clone(), offset)).cloned().flatten()
+        });
+    }
+}
+
+/// Gives a variable whose every value is the whole value of one pointer field of a
+/// shared structure that field's type, unless `types` already gives it a more specific
+/// pointer type; whether any variable took one. A register reused for unrelated values
+/// is one variable for each web of them only once they are split, so this types the
+/// variables of split code.
+pub fn field_value_types(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> bool {
     let held_values: Vec<(u16, CType)> = loaded_fields(ir, &field_of(ir, types))
         .into_iter()
         .filter_map(|(index, key)| {
@@ -650,22 +667,14 @@ pub fn pointer_fields(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) {
             ty.is_pointer().then(|| (index, ty.clone()))
         })
         .collect();
+    let mut changed = false;
     for (index, ty) in held_values {
         if !ir.pointer_values.contains(&index) {
             ir.pointer_values.push(index);
         }
-        ir.value_types.insert(index, ty);
+        changed |= ir.value_types.insert(index, ty.clone()) != Some(ty);
     }
-    for structure in &mut ir.structures {
-        // A structure shared over several functions has the members they all show.
-        if ir.shared_structures.contains(&structure.name) {
-            continue;
-        }
-        let name = structure.name.clone();
-        settle_pointer_fields(structure, pointer, |offset| {
-            held.get(&(name.clone(), offset)).cloned().flatten()
-        });
-    }
+    changed
 }
 
 /// What the code shows of the fields of recovered structures that may hold
@@ -809,14 +818,20 @@ fn loaded_fields(
     ir: &FunctionIr,
     field: &impl Fn(&Expr) -> Option<(String, u64)>,
 ) -> FxHashMap<u16, Option<(String, u64)>> {
-    let mut loaded: FxHashMap<u16, Option<(String, u64)>> = FxHashMap::default();
+    // A parameter holds its entry value too.
+    let mut loaded: FxHashMap<u16, Option<(String, u64)>> =
+        ir.params.iter().map(|param| (param.index, None)).collect();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            let key = match value {
-                Expr::Load { addr, width: 8, .. } if dest.width == 64 => field(addr),
-                _ => None,
-            };
-            let entry = loaded.entry(dest.index).or_insert_with(|| key.clone());
+        let key = match stmt {
+            Stmt::Assign {
+                dest,
+                value: Expr::Load { addr, width: 8, .. },
+                ..
+            } if dest.width == 64 => field(addr),
+            _ => None,
+        };
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            let entry = loaded.entry(register).or_insert_with(|| key.clone());
             if *entry != key {
                 *entry = None;
             }
@@ -1394,5 +1409,65 @@ mod tests {
             pointer_fields(&mut ir, &stored.into_iter().collect());
             assert_eq!(ir.structures[0].fields, [(0, expected)], "{name}");
         }
+    }
+
+    /// A variable holding only a shared structure's pointer field takes the field's
+    /// type; a register that also holds a call's result is two webs of values, which
+    /// share no type until they are split into variables of their own.
+    #[test]
+    fn only_a_web_holding_a_shared_pointer_field_takes_its_type() {
+        let field = || Expr::Load {
+            addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(8))),
+            width: 8,
+            signed: false,
+        };
+        let load = |index| Stmt::Assign {
+            dest: vlk_ir::ir::RegRef { index, width: 64 },
+            value: field(),
+            at: None,
+        };
+        let call = Stmt::Call {
+            kind: vlk_types::types::CallKind::Invoke,
+            target: Some(0x1000),
+            through: None,
+            convention: vlk_types::types::Convention::SysV,
+            args: Some(Vec::new()),
+            floats_named: true,
+            outputs: vec![vlk_ir::ir::CallOutput {
+                register: 0,
+                dest: vlk_ir::ir::RegRef {
+                    index: 0,
+                    width: 64,
+                },
+            }],
+            clobbers: None,
+            via: None,
+            pushed_args: 0,
+            stack_depth: 0,
+            argument_bytes: None,
+            at: None,
+        };
+        let variable = VARIABLE_BASE;
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![load(0), load(variable), call],
+        );
+        ir.params.push(vlk_types::types::Param {
+            index: 7,
+            name: "a0".into(),
+            ty: CType::pointer_to(CType::Named("struct S".into())),
+        });
+        let pointer = CType::pointer_to(CType::U32);
+        ir.structures.push(vlk_types::types::Structure {
+            name: "S".into(),
+            fields: vec![(8, pointer.clone())],
+            size: None,
+            elements: Vec::new(),
+        });
+        ir.shared_structures.insert("S".into());
+        assert!(field_value_types(&mut ir, &BTreeMap::new()));
+        assert_eq!(ir.value_types.get(&variable), Some(&pointer));
+        assert_eq!(ir.value_types.get(&0), None);
+        assert!(!field_value_types(&mut ir, &BTreeMap::new()));
     }
 }
