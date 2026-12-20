@@ -1,7 +1,7 @@
 //! The objects a function's frame holds, as its accesses bound them: where
 //! each starts and how many bytes it spans, and which accessed slots lie
-//! inside a wider one. The printer names and types them; nothing checks
-//! that the bounds hold.
+//! inside a wider one. The printer names and types them; the checker holds
+//! the accesses to them as [`place`] records them.
 
 mod accesses;
 mod buffers;
@@ -18,7 +18,7 @@ pub use debug::candidates;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{ArgumentReach, Expr, FrameObjects, FunctionIr, Stmt};
 use vlk_types::types::CType;
 
 /// How far above a buffer's start another indexed place still counts as
@@ -54,6 +54,40 @@ pub struct Layout {
     pub frame_pointer_indexed: bool,
     /// Where the frame object an advancing pointer may reach ends.
     pub frame_end: i64,
+    /// The bytes calls reach through arguments, as their callees'
+    /// declarations say.
+    pub reaches: Vec<ArgumentReach>,
+}
+
+impl Layout {
+    /// The objects as the printer declares them, each slot inside a wider
+    /// one part of it.
+    #[must_use]
+    pub fn placement(&self) -> FrameObjects {
+        let mut objects: Vec<(i64, u64)> = self
+            .objects
+            .values()
+            .filter(|object| !self.enclosing.contains_key(&object.slot))
+            .map(|object| {
+                (
+                    object.slot,
+                    object.size.max(i64::from(object.width)).unsigned_abs(),
+                )
+            })
+            .collect();
+        objects.sort_unstable();
+        FrameObjects {
+            objects,
+            reaches: self.reaches.clone(),
+        }
+    }
+}
+
+/// Records the objects `layout` places in the frame of `ir`, the function
+/// it was found from.
+pub fn place(ir: &mut FunctionIr, layout: &Layout) {
+    ir.frame_objects = layout.placement();
+    super::recorded("passes::frame_objects::place", ir);
 }
 
 /// The frame objects of a function, with `objects` the ranges known to be
@@ -104,7 +138,7 @@ pub fn layout(
         }
     }
     debug::extend(ir, &mut slot_names);
-    let extents = buffer_extents(ir, sp, call_names, &accesses);
+    let (extents, reaches) = buffer_extents(ir, sp, call_names, &accesses);
     let indexed_extents = indexed::extents(ir, sp);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
         .iter()
@@ -253,6 +287,7 @@ pub fn layout(
         indexed,
         frame_pointer_indexed,
         frame_end,
+        reaches,
     }
 }
 

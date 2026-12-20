@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 mod integer;
 mod narrow;
+pub mod objects;
 pub mod product;
 
 use super::{Value, condition, constant, low};
@@ -25,6 +26,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     unchanged: 0,
     unchecked: BTreeSet::new(),
     fingerprints: BTreeMap::new(),
+    facts: Vec::new(),
     revisit: None,
 });
 
@@ -38,6 +40,7 @@ struct State {
     unchanged: usize,
     unchecked: BTreeSet<ApplicationKey>,
     fingerprints: BTreeMap<ApplicationKey, u64>,
+    facts: Vec<Fact>,
     /// Applications to hand over whole instead of checking statements: keeping each
     /// application's function before and after until a large function is done would take
     /// gigabytes.
@@ -155,6 +158,25 @@ pub struct Recorded {
     pub unchecked: BTreeSet<ApplicationKey>,
     /// A hash of each changing application's function before and after.
     pub fingerprints: BTreeMap<ApplicationKey, u64>,
+    pub facts: Vec<Fact>,
+}
+
+/// What a pass records of a function besides its meaning, checked on the
+/// function as the pass leaves it.
+#[derive(Debug, Clone)]
+pub struct Fact {
+    pub site: &'static str,
+    pub function: u64,
+    pub outcome: objects::Outcome,
+}
+
+fn recorded(site: &'static str, ir: &FunctionIr) {
+    let fact = Fact {
+        site,
+        function: ir.addr,
+        outcome: objects::check(ir),
+    };
+    STATE.lock().expect("validation state").facts.push(fact);
 }
 
 static CONSTANT_DATA: std::sync::RwLock<Vec<(u64, Vec<u8>)>> = std::sync::RwLock::new(Vec::new());
@@ -322,12 +344,16 @@ pub fn collect() -> Recorded {
         unchanged: std::mem::take(&mut state.unchanged),
         unchecked: std::mem::take(&mut state.unchecked),
         fingerprints: std::mem::take(&mut state.fingerprints),
+        facts: std::mem::take(&mut state.facts),
     }
 }
 
 fn install() {
-    let _ =
-        vlk_analysis::passes::VALIDATION.set(vlk_analysis::passes::Validation { enabled, applied });
+    let _ = vlk_analysis::passes::VALIDATION.set(vlk_analysis::passes::Validation {
+        enabled,
+        applied,
+        recorded,
+    });
 }
 
 pub(crate) fn enabled() -> bool {

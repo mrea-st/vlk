@@ -3838,6 +3838,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         callee_float_bits: Default::default(),
         value_types: Default::default(),
         variable_registers: Default::default(),
+        frame_objects: Default::default(),
         addr: 0,
         name: Some(name.to_owned()),
         size: 0,

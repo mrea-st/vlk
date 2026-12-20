@@ -741,6 +741,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         callee_float_bits: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
+        frame_objects: Default::default(),
         addr: function.addr,
         name: function.name.clone(),
         size,

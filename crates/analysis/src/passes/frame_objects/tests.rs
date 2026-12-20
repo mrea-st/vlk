@@ -1,6 +1,6 @@
 use super::layout;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{ArgumentReach, BinOp, Expr, FunctionIr, Stmt};
 
 const SP: u16 = 31;
 
@@ -28,9 +28,26 @@ fn a_buffer_a_call_fills_holds_the_slots_inside_it() {
     }
 }
 
+/// The placement records the outer objects, and the bytes the call reaches
+/// through its buffer whether or not they make one object.
+#[test]
+fn the_placement_holds_the_outer_objects_and_the_reach_of_the_call() {
+    let reach = |bytes| ArgumentReach {
+        at: 0x200,
+        argument: 0,
+        bytes,
+    };
+    let placement = filled(16).placement();
+    assert_eq!(placement.objects, vec![(-16, 16)]);
+    assert_eq!(placement.reaches, vec![reach(16)]);
+    let placement = filled(8).placement();
+    assert_eq!(placement.objects, vec![(-16, 8), (-8, 1)]);
+    assert_eq!(placement.reaches, vec![reach(8)]);
+}
+
 fn filled(bytes: i64) -> super::Layout {
     let call = Stmt::Call {
-        at: None,
+        at: Some(0x200),
         kind: vlk_types::types::CallKind::Invoke,
         target: Some(0x100),
         through: None,

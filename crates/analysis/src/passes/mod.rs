@@ -75,6 +75,20 @@ pub(crate) fn checked_assuming<R>(
     run(ir)
 }
 
+/// Reports what the pass `site` recorded in `ir` for the checker to hold the
+/// function to.
+#[inline]
+pub(crate) fn recorded(site: &'static str, ir: &FunctionIr) {
+    #[cfg(feature = "validate")]
+    if let Some(validation) = VALIDATION.get()
+        && (validation.enabled)()
+    {
+        (validation.recorded)(site, ir);
+    }
+    #[cfg(not(feature = "validate"))]
+    let _ = (site, ir);
+}
+
 /// Runs `run`, the pipeline that analyzes the function at `function` for its own
 /// analysis. With the `validate` feature, only the passes such a run applies to that
 /// function on this thread are reported, each with its place among them: an analysis
@@ -109,6 +123,9 @@ pub struct Validation {
     /// Called with the pass, its place among the applications of the function's
     /// pipeline, the function before and after it.
     pub applied: fn(&'static str, usize, FunctionIr, &FunctionIr, &Callees),
+    /// Called with what the pass `site` recorded of the function for the
+    /// checker besides its meaning, wherever the pass runs.
+    pub recorded: fn(&'static str, &FunctionIr),
 }
 
 #[cfg(feature = "validate")]

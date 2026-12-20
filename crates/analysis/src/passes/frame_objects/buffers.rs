@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+use vlk_ir::ir::{ArgumentReach, Expr, FunctionIr, Stmt};
 
 use super::{FrameAccess, frame_after};
 
@@ -154,19 +154,22 @@ fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
     i64::try_from(result.defined_bytes()).ok()
 }
 
+/// Where each frame buffer passed to a call ends, by its start, and the bytes
+/// calls reach through arguments as their callees' declarations say.
 pub(super) fn buffer_extents(
     ir: &FunctionIr,
     sp: u16,
     call_names: &dyn Fn(&Stmt) -> Option<String>,
     accesses: &[FrameAccess],
-) -> FxHashMap<i64, i64> {
+) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>) {
     use crate::passes::stack_origins::{origin, origins, transfer};
     let mut extents = FxHashMap::default();
+    let mut reaches = Vec::new();
     if ir.blocks.is_empty() {
-        return extents;
+        return (extents, reaches);
     }
     let Some(entries) = origins(ir, &std::collections::BTreeMap::from([(sp, Some(0))])) else {
-        return extents;
+        return (extents, reaches);
     };
     // A frame address kept in a frame slot reaches a call that takes the
     // slot's value, loaded directly or through a register, as far as one
@@ -193,7 +196,9 @@ pub(super) fn buffer_extents(
         let mut loaded: FxHashMap<u16, i64> = FxHashMap::default();
         for stmt in &block.stmts {
             if let Stmt::Call {
-                args: Some(args), ..
+                args: Some(args),
+                at,
+                ..
             } = stmt
             {
                 let name = call_names(stmt);
@@ -207,6 +212,24 @@ pub(super) fn buffer_extents(
                 });
                 let returned = returned_bytes(ir, stmt);
                 for (index, arg) in args.iter().enumerate() {
+                    let reach = match (size, returned) {
+                        (_, Some(bytes)) if index + 1 == args.len() => Some(bytes),
+                        (Some(size), _)
+                            if buffer.is_some_and(|buffer| buffer.arguments.contains(&index)) =>
+                        {
+                            Some(size)
+                        }
+                        _ => None,
+                    };
+                    if let (Some(at), Some(bytes)) = (at, reach)
+                        && let Ok(bytes) = u64::try_from(bytes)
+                    {
+                        reaches.push(ArgumentReach {
+                            at: *at,
+                            argument: index,
+                            bytes,
+                        });
+                    }
                     let holder = match arg {
                         Expr::Load { addr, .. } => origin(addr, &state).flatten(),
                         Expr::Reg { index, .. } => loaded.get(index).copied(),
@@ -222,17 +245,9 @@ pub(super) fn buffer_extents(
                         if slot >= 0 {
                             continue;
                         }
-                        let end = match (size, returned) {
-                            (_, Some(bytes)) if index + 1 == args.len() => {
-                                slot.checked_add(bytes).filter(|end| *end <= 0)
-                            }
-                            (Some(size), _)
-                                if buffer
-                                    .is_some_and(|buffer| buffer.arguments.contains(&index)) =>
-                            {
-                                slot.checked_add(size).filter(|end| *end <= 0)
-                            }
-                            _ => {
+                        let end = match reach {
+                            Some(bytes) => slot.checked_add(bytes).filter(|end| *end <= 0),
+                            None => {
                                 let boundary = accesses
                                     .iter()
                                     .filter_map(|(offset, _, width, _)| {
@@ -274,5 +289,5 @@ pub(super) fn buffer_extents(
             transfer(stmt, &mut state);
         }
     }
-    extents
+    (extents, reaches)
 }

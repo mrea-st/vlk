@@ -51,6 +51,8 @@ struct Sites {
     proved: usize,
     not_proved: usize,
     unknown: usize,
+    facts_held: usize,
+    facts_refuted: usize,
     unchecked: BTreeMap<&'static str, usize>,
     /// Proved applications by an assumption their check takes rather than proves.
     assumed: BTreeMap<&'static str, usize>,
@@ -743,6 +745,24 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
             statements += recorded.obligations.len();
             wanted.extend(recorded.unchecked);
             fingerprints.extend(recorded.fingerprints);
+            for fact in recorded.facts {
+                let site = sites.entry(fact.site).or_default();
+                match fact.outcome {
+                    validate::objects::Outcome::Holds => site.facts_held += 1,
+                    validate::objects::Outcome::Unchecked(reason) => {
+                        *site.unchecked.entry(reason).or_default() += 1;
+                    }
+                    validate::objects::Outcome::Refuted(what) => {
+                        site.facts_refuted += 1;
+                        writeln!(
+                            report,
+                            "{} in {tag} ({:#x}): {what}",
+                            fact.site, fact.function
+                        )
+                        .expect("writing to a String");
+                    }
+                }
+            }
             if only.is_some() {
                 return;
             }
@@ -974,6 +994,12 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
              applications: {} proved, {} not proved, {} undecided",
             tally.statements, tally.deferred, tally.proved, tally.not_proved, tally.unknown
         );
+        if tally.facts_held + tally.facts_refuted > 0 {
+            eprintln!(
+                "    facts: {} hold, {} refuted",
+                tally.facts_held, tally.facts_refuted
+            );
+        }
         for (reason, count) in &tally.unchecked {
             eprintln!("    {count} applications not checked: {reason}");
         }

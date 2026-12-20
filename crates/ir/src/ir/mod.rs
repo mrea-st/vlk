@@ -1240,6 +1240,26 @@ pub struct ConstantTable {
     pub values: Vec<u64>,
 }
 
+/// The objects a frame holds as C declares them: an access that reaches an
+/// object's bytes may reach no others, nor may a callee through its address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrameObjects {
+    /// Each object's offset past the stack pointer's entry value and its
+    /// size, in order of offset.
+    pub objects: Vec<(i64, u64)>,
+    /// The bytes calls reach through an argument, as their callees'
+    /// declarations say.
+    pub reaches: Vec<ArgumentReach>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArgumentReach {
+    /// The call's instruction.
+    pub at: u64,
+    pub argument: usize,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FunctionIr {
     pub isa: Isa,
@@ -1331,6 +1351,9 @@ pub struct FunctionIr {
     /// give the variables it passes them and those holding their results.
     pub value_types: std::collections::BTreeMap<u16, CType>,
     pub variable_registers: std::collections::BTreeMap<u16, u16>,
+    /// The objects the frame is printed as, for the checker to hold the
+    /// accesses to.
+    pub frame_objects: FrameObjects,
     pub addr: u64,
     pub name: Option<String>,
     pub size: u64,
@@ -1380,6 +1403,7 @@ impl FunctionIr {
             callee_float_bits: Default::default(),
             value_types: std::collections::BTreeMap::new(),
             variable_registers: std::collections::BTreeMap::new(),
+            frame_objects: FrameObjects::default(),
             addr: 0,
             name: None,
             size: 0,
