@@ -859,10 +859,19 @@ impl Binary {
     ) -> Result<(Option<Sharing>, Made)> {
         let image = &self.program.image;
         let made = Mutex::new(Vec::new());
+        // Only a pass that keeps no analyses goes on from the summaries an interrupted
+        // one made.
+        let resumed = summarized && stored.is_none();
         let summarize =
             |addr: u64, around: bool, kept_here: bool| -> Result<(Option<Summary>, Vec<u64>)> {
                 if let Err(error) = passed(deadline) {
                     return Err(error);
+                }
+                if resumed
+                    && let Some(summary) =
+                        self.summaries.lock().expect("summaries lock").remove(&addr)
+                {
+                    return Ok((summary, Vec::new()));
                 }
                 let analyzed = match self.analyses.get(&addr) {
                     Some(analysis) => std::borrow::Cow::Borrowed(analysis),
@@ -911,14 +920,29 @@ impl Binary {
         let mut summaries = Vec::new();
         let mut around = BTreeSet::new();
         let first: Vec<u64> = requested.iter().copied().collect();
-        for found in crate::parallel::map(&first, |&addr| summarize(addr, true, true)) {
+        let mut interrupted = None;
+        for (addr, found) in first.iter().zip(crate::parallel::map(&first, |&addr| {
+            summarize(addr, true, true)
+        })) {
             match found {
                 Ok((summary, near)) => {
-                    summaries.extend(summary);
+                    summaries.push((*addr, summary));
                     around.extend(near);
                 }
-                Err(error) => return Err(error),
+                Err(error) => interrupted = interrupted.or(Some(error)),
             }
+        }
+        let keep = |summaries: Vec<(u64, Option<Summary>)>| {
+            if resumed {
+                self.summaries
+                    .lock()
+                    .expect("summaries lock")
+                    .extend(summaries);
+            }
+        };
+        if let Some(error) = interrupted {
+            keep(summaries);
+            return Err(error);
         }
         let rest: Vec<u64> = if summarized {
             image.functions.keys().copied().collect()
@@ -929,15 +953,26 @@ impl Binary {
             .into_iter()
             .filter(|addr| !requested.contains(addr))
             .collect();
-        for found in crate::parallel::map(&rest, |&addr| {
+        for (addr, found) in rest.iter().zip(crate::parallel::map(&rest, |&addr| {
             summarize(addr, false, around.contains(&addr))
-        }) {
+        })) {
             match found {
-                Ok((summary, _)) => summaries.extend(summary),
-                Err(error) => return Err(error),
+                Ok((summary, _)) => summaries.push((*addr, summary)),
+                Err(error) => interrupted = interrupted.or(Some(error)),
             }
         }
-        let sharing = summarized.then(|| Sharing::of(&summaries.iter().collect::<Vec<_>>()));
+        if let Some(error) = interrupted {
+            keep(summaries);
+            return Err(error);
+        }
+        let sharing = summarized.then(|| {
+            Sharing::of(
+                &summaries
+                    .iter()
+                    .filter_map(|(_, summary)| summary.as_ref())
+                    .collect::<Vec<_>>(),
+            )
+        });
         Ok((sharing, made.into_inner().expect("analyses lock")))
     }
 

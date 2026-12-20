@@ -76,7 +76,7 @@ Each call has fresh JS variables; binaries and analysis remain cached. \
 Return console output, then the final value, limited to 4000 characters by default. \
 Longer output ends with a cursor; pass it to vlk_next_page for the rest, or filter inside the script. \
 Select one function with b.getFunction(nameOrAddr); '*' is not supported. \
-First navigation queries build a whole-binary index and may need a larger timeout_ms.";
+First navigation queries build a whole-binary index, and the first decompilation shares structures over every function of the binary; either may need a larger timeout_ms, and a retry goes on from where an interrupted structure pass stopped.";
 
 const READ_DESCRIPTION: &str = "Read this first: omit topic for API overview and worked examples. \
 Use binary for opening, listing, navigation and annotations; func for per-function \
@@ -196,7 +196,7 @@ fn tools() -> Value {
                         "minimum": 1,
                         "maximum": MAX_TIMEOUT_MS,
                         "default": DEFAULT_TIMEOUT_MS,
-                        "description": "Time budget in milliseconds, checked at JavaScript interrupts and analysis boundaries; first navigation on large binaries can be slow."
+                        "description": "Time budget in milliseconds, checked at JavaScript interrupts and analysis boundaries; first navigation and the first decompilation on large binaries can be slow."
                     }
                 },
                 "required": ["code"],

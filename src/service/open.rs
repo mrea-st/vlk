@@ -306,6 +306,7 @@ impl Binary {
             analyses: FxHashMap::default(),
             shared_analyses: FxHashMap::default(),
             sharing: None,
+            summaries: std::sync::Mutex::default(),
             analysis_key,
         };
         if !reused

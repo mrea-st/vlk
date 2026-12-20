@@ -44,16 +44,20 @@ overlaps.
 
 Direct pointer copies, calls, returns, shared static addresses and pointers loaded from
 one field of a shared structure connect layouts across functions. The pointers form
-classes that grow one connection at a time, each joined only where the fields, widths,
-alignments and strides of both agree; a conflict keeps two classes apart without stopping
-the rest. A field one function reads signed is signed for all of them. A parameter read
-only at offset 0 that receives a pointer to a larger structure may point at its first
-member rather than the structure, so it is not joined with it. Unknown indirect calls
-connect nothing. Structures are shared over the connections between all the functions of
-the binary, so a function prints the same declarations and numbers alone as among the
-others. The first request computes them; later requests in the same process reuse them, also for
-the same binary opened again with the same options and without a cache, and the analysis
-cache saves them for a later process. Pointers are followed in full 64-bit registers
+classes that grow one connection at a time, those within each function first and those
+through calls after them, each joined only where the fields, widths, alignments and
+strides of both agree; a conflict keeps two classes apart without stopping the rest. A
+field one function reads signed is signed for all of them. A parameter read only at
+offset 0 that receives a pointer to a larger structure may point at its first member
+rather than the structure, so it is not joined with it. A parameter or result whose
+callers use it with types that conflict, while its own function shows nothing they
+conflict with, is generic, as an allocator's result is, and joins none of them. Unknown
+indirect calls connect nothing. Structures are shared over the connections between all
+the functions of the binary, so a function prints the same declarations and numbers alone
+as among the others. The first request computes them within its time limit, and a request
+after one that ran out goes on from the functions it summarized; later requests in the
+same process reuse them, also for the same binary opened again with the same options and
+without a cache, and the analysis cache saves them for a later process. Pointers are followed in full 64-bit registers
 and in frame slots whose address never leaves the function and which only full 8-byte
 stores write, as unoptimized code keeps its variables. A slot that holds a loaded pointer,
 such as one read from another structure's field, gets a structure of its own unless the

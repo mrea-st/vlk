@@ -118,8 +118,14 @@ fn go_runtime_pointer_returns_match_cli_javascript_and_mcp() {
             String::from_utf8(cli.stdout).unwrap().trim(),
             outcome.output.trim()
         );
-        let responses = exchange(&[script(1, &code)]);
-        assert_eq!(responses[0]["result"]["isError"], false);
+        // The first decompilation shares structures over the whole binary, which
+        // may take longer than a script's default time.
+        let responses = exchange(&[tool(
+            1,
+            "vlk_run_script",
+            json!({"code": code, "timeout_ms": 120_000}),
+        )]);
+        assert_eq!(responses[0]["result"]["isError"], false, "{}", responses[0]);
         assert_eq!(text(&responses[0]), outcome.output);
     }
 }

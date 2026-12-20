@@ -128,6 +128,9 @@ pub struct Binary {
     /// The structures every function of the binary shares, and whether the
     /// analysis cache lacks them.
     sharing: Option<(std::sync::Arc<analysis::shared_structures::Sharing>, bool)>,
+    /// The summaries of the functions an interrupted pass of sharing made, by address,
+    /// so that the next request goes on from them.
+    summaries: std::sync::Mutex<FxHashMap<u64, Option<analysis::shared_structures::Summary>>>,
     /// What the analysis depends on, while nothing else changed it.
     analysis_key: Option<String>,
 }

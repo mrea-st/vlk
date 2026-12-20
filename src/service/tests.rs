@@ -349,3 +349,28 @@ fn a_binary_opened_again_without_a_cache_shares_the_structures_shared_before() {
         &again.sharing(None).unwrap()
     ));
 }
+
+#[test]
+fn an_interrupted_sharing_pass_keeps_no_structures_and_a_retry_goes_on_from_it() {
+    let mut binary = fixture("cpp_demo.o");
+    let mut expected = Vec::new();
+    for function in binary.program.image.functions.values() {
+        if let Ok(analysis) = analysis::analyze(&binary.program, function, None) {
+            expected.push(analysis::shared_structures::Summary::of(
+                &analysis.ir,
+                &binary.data_ranges,
+            ));
+        }
+    }
+    let expected = analysis::shared_structures::Sharing::of(&expected.iter().collect::<Vec<_>>());
+    for wait in [0, 1, 5] {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+        if binary.sharing(Some(deadline)).is_err() {
+            assert!(binary.sharing.is_none());
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(binary.sharing(None).unwrap().as_ref()).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+}

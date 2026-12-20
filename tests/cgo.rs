@@ -14,6 +14,28 @@ fn decompiled(fixture: &str, address: u64) -> String {
         .expect("the function's code")
 }
 
+/// Whether `code` has `prototype`, where `struct S_` stands for the tag the
+/// structures of the whole binary number, and declares that structure as the frame
+/// Go hands a trampoline: the count, the base and the factor.
+fn has_frame_prototype(code: &str, prototype: &str) -> bool {
+    let (before, after) = prototype
+        .split_once("struct S_")
+        .expect("a frame parameter");
+    code.lines().any(|line| {
+        let Some(tag) = line
+            .strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .and_then(|rest| rest.strip_prefix("struct S"))
+            .filter(|tag| !tag.is_empty() && tag.chars().all(|c| c.is_ascii_digit()))
+        else {
+            return false;
+        };
+        code.contains(&format!(
+            "struct S{tag} {{ uint32_t f_0; uint8_t gap_0x4[0x4]; uint64_t f_8; uint64_t f_10; }};"
+        ))
+    })
+}
+
 const C_SCALE: u64 = 0x46a550;
 const C_CHECKSUM: u64 = 0x46a570;
 const C_GREETING: u64 = 0x46a5b0;
@@ -36,11 +58,15 @@ fn c_functions_take_their_declared_prototypes() {
         (C_GREETING, "char *c_greeting(int formal) {"),
         (
             CFUNC_C_SCALE,
-            "void _cgo_0042ca5c174c_Cfunc_c_scale(struct S1 *v) {",
+            "void _cgo_0042ca5c174c_Cfunc_c_scale(struct S_ *v) {",
         ),
     ] {
         let code = decompiled("cgo_probe", address);
-        assert!(code.contains(prototype), "{code}");
+        if prototype.contains("struct S_") {
+            assert!(has_frame_prototype(&code, prototype), "{code}");
+        } else {
+            assert!(code.contains(prototype), "{code}");
+        }
     }
     // The trampoline passes the fields of the frame Go hands it in the
     // registers of the platform's convention.
@@ -58,10 +84,14 @@ fn c_functions_without_symbols_take_the_platform_convention() {
             C_SCALE,
             "int64_t sub_46a550(int32_t a0, uint64_t a1, double a2) {",
         ),
-        (CFUNC_C_SCALE, "int64_t sub_46a510(struct S1 *a0) {"),
+        (CFUNC_C_SCALE, "int64_t sub_46a510(struct S_ *a0) {"),
     ] {
         let code = decompiled("cgo_probe_stripped", address);
-        assert!(code.contains(prototype), "{code}");
+        if prototype.contains("struct S_") {
+            assert!(has_frame_prototype(&code, prototype), "{code}");
+        } else {
+            assert!(code.contains(prototype), "{code}");
+        }
     }
 }
 

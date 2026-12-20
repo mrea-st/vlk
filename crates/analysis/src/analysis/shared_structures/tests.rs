@@ -1034,3 +1034,68 @@ fn a_parameter_read_only_at_its_start_may_point_at_the_first_member() {
         fields
     );
 }
+
+/// A function whose result or parameter is used with conflicting structures by its
+/// callers, each of them agreeing with its own code, is generic: it takes none of them,
+/// and each caller keeps its own.
+#[test]
+fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
+    let layouts: [&[(u64, u8)]; 2] = [&[(0, 4), (8, 4)], &[(0, 8), (16, 4)]];
+    for result in [true, false] {
+        let mut callee = function(1, &[]);
+        if result {
+            callee.ret_type = callee.params[0].ty.clone();
+            callee.blocks[0].stmts.push(Stmt::Ret {
+                value: Expr::reg(7, 64),
+                at: None,
+            });
+        }
+        let mut callers: Vec<FunctionIr> = layouts
+            .iter()
+            .enumerate()
+            .map(|(at, fields)| {
+                let addr = 2 + at as u64;
+                if !result {
+                    let mut caller = function(addr, fields);
+                    caller.blocks[0].stmts.push(call(1, Expr::reg(7, 64)));
+                    return caller;
+                }
+                let mut caller = function(addr, &[]);
+                let variable = VARIABLE_BASE;
+                let mut invoke = call(1, Expr::reg(7, 64));
+                if let Stmt::Call { outputs, .. } = &mut invoke {
+                    outputs.push(CallOutput {
+                        register: 0,
+                        dest: RegRef {
+                            index: variable,
+                            width: 64,
+                        },
+                    });
+                }
+                caller.blocks[0].stmts.push(invoke);
+                caller.blocks[0].stmts.extend(
+                    fields
+                        .iter()
+                        .map(|(offset, width)| put(variable, *offset, *width)),
+                );
+                super::super::structures::recover(&mut caller);
+                caller
+            })
+            .collect();
+        let before: Vec<_> = callers
+            .iter()
+            .map(|caller| caller.structures.clone())
+            .collect();
+        let [first, second] = callers.as_mut_slice() else {
+            unreachable!();
+        };
+        share(&mut [&mut callee, first, second], &[]);
+        assert!(callee.structures.is_empty(), "{:?}", callee.structures);
+        assert_eq!(callee.params[0].ty, CType::pointer_to(CType::U32));
+        for (caller, before) in callers.iter().zip(&before) {
+            assert_eq!(caller.structures.len(), 1);
+            assert_eq!(caller.structures[0].fields, before[0].fields);
+        }
+        assert_ne!(callers[0].structures[0].name, callers[1].structures[0].name);
+    }
+}

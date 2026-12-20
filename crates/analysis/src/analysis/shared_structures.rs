@@ -500,7 +500,10 @@ fn node_facts(ir: &FunctionIr, facts: &super::structures::Facts, node: Node) -> 
 /// The pointer flow of a set of functions: which nodes hold the same pointers, and
 /// the layouts the functions already recovered for some of them.
 struct Flow<'s> {
+    /// The edges within one function, or through a shared static address.
     edges: Vec<(Node, Node)>,
+    /// The edges from a caller to its callee's parameter or result, the callee's last.
+    calls: Vec<(Node, Node)>,
     /// The edges from an argument to the callee's parameter.
     arguments: BTreeSet<(Node, Node)>,
     seeds: BTreeMap<Node, &'s Seed>,
@@ -514,6 +517,7 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
         .collect();
     let mut flow = Flow {
         edges: Vec::new(),
+        calls: Vec::new(),
         arguments: BTreeSet::new(),
         seeds: BTreeMap::new(),
     };
@@ -529,7 +533,7 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
                         && summaries[callee].pointer_params.contains(register)
                     {
                         let edge = (from.of(i), Node::Register(callee, *register));
-                        flow.edges.push(edge);
+                        flow.calls.push(edge);
                         flow.arguments.insert(edge);
                     }
                 }
@@ -537,14 +541,14 @@ fn flow<'s>(summaries: &[&'s Summary]) -> Flow<'s> {
                     if let Some(&callee) = positions.get(target)
                         && summaries[callee].returns_pointer
                     {
-                        flow.edges.push((dest.of(i), Node::Return(callee)));
+                        flow.calls.push((dest.of(i), Node::Return(callee)));
                     }
                 }
                 Edge::Tail(target) => {
                     if let Some(&callee) = positions.get(target)
                         && summaries[callee].returns_pointer
                     {
-                        flow.edges.push((Node::Return(i), Node::Return(callee)));
+                        flow.calls.push((Node::Return(i), Node::Return(callee)));
                     }
                 }
             }
@@ -597,6 +601,7 @@ enum Evidence {
 
 /// A set of nodes found to hold pointers to one structure, with their evidence
 /// together.
+#[derive(Clone)]
 struct Class {
     nodes: Vec<Node>,
     layout: Layout,
@@ -708,15 +713,20 @@ impl Unifier<'_, '_> {
             return;
         }
         self.root.insert(node, node);
+        let class = self.alone(node);
+        self.classes.insert(node, class);
+    }
+
+    /// The class of `node` by itself.
+    fn alone(&mut self, node: Node) -> Class {
         let size = self.size_of(node);
-        let class = self.class(vec![node], size).unwrap_or(Class {
+        self.class(vec![node], size).unwrap_or(Class {
             nodes: vec![node],
             layout: Layout::default(),
             size,
             seeded: false,
             accessed: 0,
-        });
-        self.classes.insert(node, class);
+        })
     }
     /// Joins the classes of `a` and `b` when their evidence agrees. Where `a` is an
     /// argument for the parameter `b`, a parameter read only at offset 0 may take the
@@ -728,27 +738,8 @@ impl Unifier<'_, '_> {
         if a == b {
             return false;
         }
-        let (first, second) = (&self.classes[&a], &self.classes[&b]);
-        if argument
-            && second.layout.first_member_only()
-            && (first.layout.fields.iter().any(|(offset, _)| *offset != 0)
-                || !first.layout.arrays.is_empty())
-        {
-            return false;
-        }
-        // A recovered layout's element size is its own; a stride shows only a
-        // multiple of the size.
-        let size = match (first.seeded, second.seeded) {
-            (true, true) if first.size != second.size => return false,
-            (true, _) => first.size,
-            (false, true) => second.size,
-            (false, false) => match (first.size, second.size) {
-                (Some(one), Some(other)) if one != other => return false,
-                (one, other) => one.or(other),
-            },
-        };
-        let nodes: Vec<Node> = first.nodes.iter().chain(&second.nodes).copied().collect();
-        let Some(class) = self.class(nodes, size) else {
+        let (first, second) = (self.classes[&a].clone(), self.classes[&b].clone());
+        let Some(class) = self.merged(&first, &second, argument) else {
             return false;
         };
         let (keep, gone) = (a.min(b), a.max(b));
@@ -756,6 +747,55 @@ impl Unifier<'_, '_> {
         self.classes.remove(&gone);
         self.classes.insert(keep, class);
         true
+    }
+
+    /// The class of the nodes of `first` and `second` together, or None where their
+    /// evidence conflicts.
+    fn merged(&mut self, first: &Class, second: &Class, argument: bool) -> Option<Class> {
+        if argument
+            && second.layout.first_member_only()
+            && (first.layout.fields.iter().any(|(offset, _)| *offset != 0)
+                || !first.layout.arrays.is_empty())
+        {
+            return None;
+        }
+        // A recovered layout's element size is its own; a stride shows only a
+        // multiple of the size.
+        let size = match (first.seeded, second.seeded) {
+            (true, true) if first.size != second.size => return None,
+            (true, _) => first.size,
+            (false, true) => second.size,
+            (false, false) => match (first.size, second.size) {
+                (Some(one), Some(other)) if one != other => return None,
+                (one, other) => one.or(other),
+            },
+        };
+        let nodes: Vec<Node> = first.nodes.iter().chain(&second.nodes).copied().collect();
+        self.class(nodes, size)
+    }
+
+    /// Whether a node of `class` shows anything of what it points at.
+    fn evidenced(&mut self, class: &Class) -> bool {
+        class
+            .nodes
+            .iter()
+            .any(|node| !matches!(self.evidence(*node, class.size), Evidence::Nothing))
+    }
+
+    /// The class `node` had in `state`, a copy of the unifier's roots and classes.
+    fn class_in(
+        &mut self,
+        state: &(BTreeMap<Node, Node>, BTreeMap<Node, Class>),
+        node: Node,
+    ) -> Class {
+        let mut at = node;
+        while let Some(parent) = state.0.get(&at).filter(|parent| **parent != at) {
+            at = *parent;
+        }
+        match state.1.get(&at) {
+            Some(class) => class.clone(),
+            None => self.alone(node),
+        }
     }
 }
 
@@ -774,7 +814,32 @@ fn unify(flow: &Flow<'_>, summaries: &[&Summary]) -> Vec<Class> {
         unifier.start(*node);
     }
     for (a, b) in &flow.edges {
-        unifier.join(*a, *b, flow.arguments.contains(&(*a, *b)));
+        unifier.join(*a, *b, false);
+    }
+    // A parameter or result that the callers' types meet at, where they conflict among
+    // themselves while the callee's own code shows nothing they conflict with, is
+    // generic, as an allocator's result is: it takes none of them.
+    let within = (unifier.root.clone(), unifier.classes.clone());
+    let mut generic: BTreeSet<Node> = BTreeSet::new();
+    loop {
+        let mut found = Vec::new();
+        for (a, b) in flow.calls.iter().filter(|(_, b)| !generic.contains(b)) {
+            let argument = flow.arguments.contains(&(*a, *b));
+            let joined = unifier.join(*a, *b, argument);
+            if joined || unifier.find(*a) == unifier.find(*b) {
+                continue;
+            }
+            let (caller, callee) = (unifier.class_in(&within, *a), unifier.class_in(&within, *b));
+            if !unifier.evidenced(&callee) || unifier.merged(&caller, &callee, argument).is_some() {
+                found.push(*b);
+            }
+        }
+        if found.is_empty() {
+            break;
+        }
+        generic.extend(found);
+        unifier.root = within.0.clone();
+        unifier.classes = within.1.clone();
     }
     loop {
         // The same field of one structure holds the same pointers.

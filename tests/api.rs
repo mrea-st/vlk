@@ -672,18 +672,43 @@ fn a_timeout_stops_an_operation_over_the_binary() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
+/// The first decompilation in a binary shares structures over all its functions; the
+/// time allowed stops that pass as well, and an interrupted pass leaves nothing a later
+/// request would reuse. Once the structures are shared, it stops one function's
+/// analysis.
 #[test]
 fn a_timeout_stops_one_function_analysis() {
     let path = common::fixtures_dir().join("go_probe");
     let script = format!("vlk.open({path:?}).getFunction('main.main').decompile()");
     let open = format!("vlk.open({path:?}); null");
+    let timed_out = |outcome: &vlk::script::Outcome| {
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("timed out"))
+    };
+
+    let first = Engine::new().expect("an engine");
+    assert_eq!(first.run(&open, None).error, None);
+    let started = std::time::Instant::now();
+    let interrupted = first.run(&script, Some(std::time::Duration::from_millis(100)));
+    let interrupted_time = started.elapsed();
+    assert!(timed_out(&interrupted), "{:?}", interrupted.error);
+    let started = std::time::Instant::now();
+    let shared = first.run(&script, None);
+    let shared_time = started.elapsed();
+    assert_eq!(shared.error, None);
+    assert!(shared.output.contains("main"), "{}", shared.output);
+    eprintln!("sharing pass: interrupted={interrupted_time:?}, whole={shared_time:?}");
+    assert!(interrupted_time < shared_time / 2);
+
     let unlimited_engine = Engine::new().expect("an engine");
     assert_eq!(unlimited_engine.run(&open, None).error, None);
     let started = std::time::Instant::now();
     let unlimited = unlimited_engine.run(&script, None);
     let unlimited_time = started.elapsed();
     assert_eq!(unlimited.error, None);
-    assert!(unlimited.output.contains("main"), "{}", unlimited.output);
+    assert_eq!(unlimited.output, shared.output);
 
     let engine = Engine::new().expect("an engine");
     assert_eq!(engine.run(&open, None).error, None);
@@ -691,14 +716,7 @@ fn a_timeout_stops_one_function_analysis() {
     let limited = engine.run(&script, Some(unlimited_time / 10));
     let limited_time = started.elapsed();
     eprintln!("function decompilation: limited={limited_time:?}, unlimited={unlimited_time:?}");
-    assert!(
-        limited
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("timed out")),
-        "{:?}",
-        limited.error
-    );
+    assert!(timed_out(&limited), "{:?}", limited.error);
     let retry = engine.run(&script, None);
     assert_eq!(retry.error, None);
     assert_eq!(retry.output, unlimited.output);
