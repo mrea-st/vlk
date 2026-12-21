@@ -997,6 +997,9 @@ struct Script {
     /// Each definition and width it is read in the low bits of, with the definition
     /// written by what those bits depend on where that differs from it.
     narrowed: rustc_hash::FxHashMap<(String, u32), Option<String>>,
+    /// Each body normalized so far with its normal form, none for one already normal. The
+    /// names in a body keep their definitions, so its normal form stays what it was.
+    normal_forms: rustc_hash::FxHashMap<String, Option<String>>,
     fresh: usize,
 }
 

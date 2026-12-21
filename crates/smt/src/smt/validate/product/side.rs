@@ -505,6 +505,14 @@ impl Side {
     }
 
     pub(super) fn read(&mut self, script: &mut Script, expr: &Expr) -> Value {
+        // Most candidates equate registers, whose values need no translation.
+        if let Expr::Reg { index, width } = expr {
+            let term = low(&self.term(script, *index), u32::from(*width));
+            return Value {
+                term: script.normalized(term),
+                defined: "(and true )".to_owned(),
+            };
+        }
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
         for index in read {

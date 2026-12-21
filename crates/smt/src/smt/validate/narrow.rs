@@ -191,9 +191,14 @@ impl Script {
         {
             return body;
         }
+        if let Some(normal) = self.normal_forms.get(&body) {
+            return normal.clone().unwrap_or(body);
+        }
         let term = parse(&body);
         let normal = self.normal(&term);
-        if normal == term { body } else { text(&normal) }
+        let normal = (normal != term).then(|| text(&normal));
+        self.normal_forms.insert(body.clone(), normal.clone());
+        normal.unwrap_or(body)
     }
 
     fn normal(&mut self, term: &Term) -> Term {

@@ -294,3 +294,21 @@ fn a_whole_word_read_as_its_low_bits_keeps_a_mask() {
     let name = script.define(BITS, whole.clone());
     assert_eq!(script.definitions[script.named[&name]].2, whole);
 }
+
+#[test]
+fn a_body_normalized_again_gets_the_same_form_and_defines_nothing() {
+    let mut script = Script::default();
+    script.declare("x", BITS);
+    let sum = script.define(BITS, format!("(bvadd {} {})", low("x", 32), constant(1)));
+    for body in [
+        low(&sum, 8),
+        format!("(bvand {sum} {})", constant(0xff)),
+        format!("(bvadd {sum} {})", low("x", 64)),
+        format!("(bvand {sum} {})", constant(0xff00)),
+    ] {
+        let first = script.normalized(body.clone());
+        let defined = script.definitions.len();
+        assert_eq!(script.normalized(body), first);
+        assert_eq!(script.definitions.len(), defined);
+    }
+}
