@@ -1,7 +1,7 @@
 //! Checks with z3 every rewrite the passes apply while decompiling the fixtures:
 //! `cargo test --release --features validate --test validate`. Environment:
 //! - `VLK_VALIDATE_FIXTURES`: comma-separated parts of the fixture paths to run.
-//! - `VLK_VALIDATE_SHARD`: `i/n` runs every n-th fixture from the i-th, counting from 0.
+//! - `VLK_VALIDATE_SHARD`: `i/n` runs the i-th of n shares of the fixtures, counting from 0.
 //! - `VLK_VALIDATE_APPLICATIONS`: comma-separated applications to check whole, alone,
 //!   each the entry of its function in hexadecimal and its place there, as `0x1f00:12`.
 //! - `VLK_VALIDATE_WORKERS`: checks run at once; the processor count by default.
@@ -39,10 +39,38 @@ const SAVED_SECONDS: f64 = 60.0;
 /// Horn query.
 const BOUNDED_RLIMIT: u64 = 1_000_000_000;
 const SECONDS: u64 = 60;
+/// Seconds of checks above which a fixture is shared between shards.
+const SHARED_SECONDS: u64 = 1800;
 /// The strategies a statement check tries, in turn while they leave it undecided.
 const STRATEGIES: [Strategy; 2] = [Strategy::WordLevel, Strategy::Integer];
 /// Held by a test while it records pass applications: a process has one record.
 static RECORDING: Mutex<()> = Mutex::new(());
+
+/// The functions of a fixture one shard checks: the `index`-th of `count` shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Share {
+    index: u64,
+    count: u64,
+}
+
+impl Share {
+    const WHOLE: Share = Share { index: 0, count: 1 };
+
+    /// Whether the function entered at `entry` is in this share. The entry is hashed,
+    /// since entries are aligned and share their low bits.
+    fn holds(self, entry: u64) -> bool {
+        (entry.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) % self.count == self.index
+    }
+}
+
+impl std::fmt::Display for Share {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.count == 1 {
+            return Ok(());
+        }
+        write!(f, " share {}/{}", self.index, self.count)
+    }
+}
 
 #[derive(Default)]
 struct Sites {
@@ -570,13 +598,14 @@ fn check_one(
 /// took on each, from the progress lines ("N/M fixture: …, Ss of Ts"); one not listed
 /// counts as the median of those listed. A fixture listed with another whose checks it repeats runs
 /// right after that one in its shard, finding the answers kept, and is listed with the
-/// seconds of such a run. Each fixture with those repeating it goes, largest first, to
-/// the shard with the least work so far.
+/// seconds of such a run. A fixture taking, with those repeating it, more than
+/// [`SHARED_SECONDS`] is split by function into shares of at most that. Each share goes,
+/// largest first, to the shard with the least work so far.
 fn shard_fixtures(
     fixtures: Vec<std::path::PathBuf>,
     index: usize,
     count: usize,
-) -> Vec<std::path::PathBuf> {
+) -> Vec<(std::path::PathBuf, Share)> {
     let table = SecondsTable::read();
     let name = |fixture: &std::path::Path| fixture.to_string_lossy().into_owned();
     let present: BTreeSet<String> = fixtures.iter().map(|fixture| name(fixture)).collect();
@@ -601,33 +630,39 @@ fn shard_fixtures(
             .copied()
             .unwrap_or(unknown)
     };
-    let mut order: Vec<_> = units.iter().collect();
-    order.sort_by_key(|(_, members)| {
-        std::cmp::Reverse(members.iter().map(|member| cost(member)).sum::<u64>())
-    });
+    let mut order = Vec::new();
+    for (first, members) in &units {
+        let seconds: u64 = members.iter().map(|member| cost(member)).sum();
+        let count = seconds.div_ceil(SHARED_SECONDS).max(1);
+        order.extend((0..count).map(|index| (seconds / count, first, Share { index, count })));
+    }
+    order.sort_by_key(|(seconds, _, _)| std::cmp::Reverse(*seconds));
     let mut loads = vec![0; count];
-    let mut mine = BTreeSet::new();
-    for (first, members) in order {
+    let mut mine: BTreeMap<&String, Vec<Share>> = BTreeMap::new();
+    for (seconds, first, share) in order {
         let least = (0..count)
             .min_by_key(|shard| loads[*shard])
             .expect("a shard");
-        loads[least] += members.iter().map(|member| cost(member)).sum::<u64>();
+        loads[least] += seconds;
         if least == index {
-            mine.insert(first.clone());
+            mine.entry(first).or_default().push(share);
         }
     }
-    fixtures
-        .iter()
-        .filter(|fixture| mine.contains(&name(fixture)))
-        .flat_map(|fixture| {
-            let mut members = units[&name(fixture)].clone();
-            members.sort_by_key(|member| *member != fixture);
-            members.into_iter().cloned()
-        })
-        .collect()
+    let mut chosen = Vec::new();
+    for fixture in &fixtures {
+        let Some(shares) = mine.get(&name(fixture)) else {
+            continue;
+        };
+        let mut members = units[&name(fixture)].clone();
+        members.sort_by_key(|member| *member != fixture);
+        for share in shares {
+            chosen.extend(members.iter().map(|member| ((*member).clone(), *share)));
+        }
+    }
+    chosen
 }
 
-/// `tests/validate_seconds.tsv`: a fixture, its seconds, and the fixture whose checks it
+/// `tests/validate_seconds.tsv`: a fixture, the seconds all its shares take, and the fixture whose checks it
 /// repeats, if any.
 struct SecondsTable {
     seconds: BTreeMap<String, u64>,
@@ -699,7 +734,10 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 .expect("VLK_VALIDATE_SHARD is i/n");
             shard_fixtures(fixtures, index, count)
         }
-        Err(_) => fixtures,
+        Err(_) => fixtures
+            .into_iter()
+            .map(|fixture| (fixture, Share::WHOLE))
+            .collect(),
     };
     let workers = std::env::var("VLK_VALIDATE_WORKERS").map_or_else(
         |_| std::thread::available_parallelism().map_or(4, |count| count.get()),
@@ -730,7 +768,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
     let mut report = String::new();
     let listed = SecondsTable::read().seconds;
     let mut unlisted = Vec::new();
-    for (number, fixture) in fixtures.iter().enumerate() {
+    for (number, (fixture, share)) in fixtures.iter().enumerate() {
         let tag = fixture.to_string_lossy().into_owned();
         let begun = std::time::Instant::now();
         let mut statements = 0;
@@ -739,13 +777,18 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         let mut fingerprints = BTreeMap::new();
         let mut answered: BTreeMap<validate::Digest, bool> = BTreeMap::new();
         let mut statement_checks = |recorded: validate::Recorded| {
-            for (key, count) in recorded.skipped {
-                *skipped.entry(key).or_default() += count;
+            if share.index == 0 {
+                for (key, count) in recorded.skipped {
+                    *skipped.entry(key).or_default() += count;
+                }
             }
             statements += recorded.obligations.len();
             wanted.extend(recorded.unchecked);
             fingerprints.extend(recorded.fingerprints);
             for fact in recorded.facts {
+                if !share.holds(fact.function) {
+                    continue;
+                }
                 let site = sites.entry(fact.site).or_default();
                 match fact.outcome {
                     validate::objects::Outcome::Holds => site.facts_held += 1,
@@ -835,6 +878,9 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                         .map(|repeat| (repeat.site, repeat.application, repeat.key)),
                 );
             for (site, application, key) in checks {
+                if !share.holds(application.function) {
+                    continue;
+                }
                 let site = sites.entry(site).or_default();
                 if answered.get(&key) == Some(&true) {
                     site.statements += 1;
@@ -844,11 +890,13 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
                 }
             }
         };
-        std::io::Write::write_all(
-            &mut verdicts,
-            format!("{tag}\t-\t-\t-\tvalidated\n").as_bytes(),
-        )
-        .expect("write the verdicts");
+        if share.index == 0 {
+            std::io::Write::write_all(
+                &mut verdicts,
+                format!("{tag}\t-\t-\t-\tvalidated\n").as_bytes(),
+            )
+            .expect("write the verdicts");
+        }
         validate::begin(&tag);
         decompile(fixture, &mut || statement_checks(validate::collect()));
         statement_checks(validate::take());
@@ -857,7 +905,9 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
             .clone()
             .unwrap_or(wanted)
             .into_iter()
-            .filter(|application| fingerprints.contains_key(application))
+            .filter(|application| {
+                share.holds(application.function) && fingerprints.contains_key(application)
+            })
             .collect();
         if !wanted.is_empty() {
             // Each application goes to the workers as its pass returns,
@@ -962,7 +1012,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
             );
         }
         eprintln!(
-            "{}/{} {tag}: {statements} statement checks in {local}s, {} applications checked whole, \
+            "{}/{} {tag}{share}: {statements} statement checks in {local}s, {} applications checked whole, \
              {}s of {}s",
             number + 1,
             fixtures.len(),
@@ -1039,16 +1089,29 @@ fn workflow_shards() -> usize {
 }
 
 #[test]
-fn every_fixture_falls_in_one_shard() {
+fn every_share_of_a_fixture_falls_in_one_shard() {
     let fixtures = common::fixtures();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<std::path::PathBuf, BTreeSet<Share>> = BTreeMap::new();
     let count = workflow_shards();
     for index in 0..count {
-        for fixture in shard_fixtures(fixtures.clone(), index, count) {
-            assert!(seen.insert(fixture.clone()), "{}", fixture.display());
+        for (fixture, share) in shard_fixtures(fixtures.clone(), index, count) {
+            assert!(
+                seen.entry(fixture.clone()).or_default().insert(share),
+                "{}{share}",
+                fixture.display()
+            );
         }
     }
     assert_eq!(seen.len(), fixtures.len());
+    for (fixture, shares) in &seen {
+        let count = shares.first().expect("a share").count;
+        let every: BTreeSet<Share> = (0..count).map(|index| Share { index, count }).collect();
+        assert_eq!(*shares, every, "{}", fixture.display());
+        for entry in (0x1_0000_0000..0x1_0000_4000).step_by(4) {
+            let holding = shares.iter().filter(|share| share.holds(entry)).count();
+            assert_eq!(holding, 1, "{entry:#x} of {}", fixture.display());
+        }
+    }
 }
 
 #[test]
@@ -1079,13 +1142,15 @@ fn a_fixture_runs_right_after_the_one_it_repeats() {
     let table = SecondsTable::read();
     let count = workflow_shards();
     for index in 0..count {
-        let shard: Vec<String> = shard_fixtures(fixtures.clone(), index, count)
-            .iter()
-            .map(|fixture| fixture.to_string_lossy().into_owned())
+        let shard: Vec<(String, Share)> = shard_fixtures(fixtures.clone(), index, count)
+            .into_iter()
+            .map(|(fixture, share)| (fixture.to_string_lossy().into_owned(), share))
             .collect();
-        for (at, fixture) in shard.iter().enumerate() {
+        for (at, (fixture, share)) in shard.iter().enumerate() {
             if let Some(first) = table.repeats.get(fixture) {
-                let position = shard.iter().position(|other| other == first);
+                let position = shard
+                    .iter()
+                    .position(|(other, held)| other == first && held == share);
                 assert!(
                     position.is_some_and(|position| position < at),
                     "{fixture} runs before {first} or without it"

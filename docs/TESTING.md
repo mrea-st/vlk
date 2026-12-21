@@ -107,10 +107,12 @@ The rewrite validation (`tests/validate.rs`) is too long for every change. The
 a newer commit cancels it, and the kept answers make
 the next run shorter. It reports problems but blocks nothing. The jobs share the fixtures by the
 seconds each took in a run without kept answers, listed in
-[validate_seconds.tsv](../tests/validate_seconds.tsv); update a fixture's row from its progress
-line when it grows or is added. A fixture built from the same code as another, as a stripped
-copy, names that one in the third column: it runs right after it in the same job, where the
-answers kept from it leave little to check, and its row gives the seconds of such a run.
+[validate_seconds.tsv](../tests/validate_seconds.tsv); a fixture that would keep one job busy too
+long is split by function into shares, which several jobs run. Update a fixture's row from its
+progress lines, adding those of all its shares, when it grows or is added. A fixture built from the
+same code as another, as a stripped copy, names that one in the third column: it runs right after it
+in the same job, where the answers kept from it leave little to check, and its row gives the seconds
+of such a run.
 
 ## Updating golden files
 
