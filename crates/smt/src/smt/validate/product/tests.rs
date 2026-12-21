@@ -3435,6 +3435,55 @@ fn concrete_runs_break_only_equations_some_state_breaks() {
 }
 
 #[test]
+fn a_run_judges_again_what_changed_since_it_last_entered_a_block() {
+    // Entering block 1 the second time, r2 and r4 hold what they held the first time;
+    // the bytes at r2 differ on the two sides, and so does r3 past its low eight bits.
+    let side = |stored: u64, high: u64| {
+        vec![
+            block(
+                0,
+                vec![
+                    assign(1, Expr::Const(0)),
+                    assign(2, Expr::Const(0x9000)),
+                    assign(3, Expr::Const(5)),
+                    assign(4, Expr::Const(5)),
+                    store(r(2), Expr::Const(0)),
+                    br(1),
+                ],
+            ),
+            block(
+                1,
+                vec![
+                    store(r(2), Expr::Const(stored)),
+                    assign(3, Expr::Const(high + 5)),
+                    assign(1, plus(1, 1)),
+                    Stmt::Brif {
+                        at: None,
+                        cond: Cond::Eq,
+                        lhs: r(1),
+                        rhs: Expr::Const(1),
+                        target: 1,
+                    },
+                    ret(r(1)),
+                ],
+            ),
+        ]
+    };
+    let low = |index: u16| Expr::reg(index, 8);
+    let candidates = [
+        (load_of(r(2), 8), load_of(r(2), 8)),
+        (r(3), r(3)),
+        (low(3), low(3)),
+        (r(3), r(4)),
+        (low(3), r(4)),
+        (r(1), Expr::Const(0)),
+        (r(4), Expr::Const(5)),
+    ];
+    let broken = samples::broken(&application(side(7, 0x100), side(8, 0x200)), &candidates);
+    assert_eq!(broken[1], BTreeSet::from([0, 1, 3, 5]));
+}
+
+#[test]
 fn a_run_judges_no_equation_that_applies_an_undefined_value() {
     let blocks = vec![block(0, vec![assign(1, Expr::Const(5)), ret(r(1))])];
     let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());

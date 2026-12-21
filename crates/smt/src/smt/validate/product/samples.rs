@@ -15,24 +15,26 @@ const RUNS: u64 = 16;
 const STEPS: usize = 40_000;
 
 pub(super) fn broken(application: &Application, candidates: &[Candidate]) -> Vec<BTreeSet<usize>> {
-    let mut broken = vec![Vec::new(); application.before.len()];
-    if runnable(application) {
-        let followed = followed(candidates);
-        for seed in 0..RUNS {
-            if let Some(start) = starting(application, seed) {
-                sample(application, candidates, &followed, seed, start, &mut broken);
-            }
-        }
-        for (seed, start) in (RUNS..).zip(overlapping(application)) {
-            sample(application, candidates, &followed, seed, start, &mut broken);
+    if !runnable(application) {
+        return vec![BTreeSet::new(); application.before.len()];
+    }
+    let followed = followed(candidates);
+    let mut watch = Watch::new(application.before.len(), candidates, &followed);
+    for seed in 0..RUNS {
+        if let Some(start) = starting(application, seed) {
+            sample(application, &mut watch, seed, start);
         }
     }
-    broken
-        .into_iter()
-        .map(|block: Vec<bool>| {
-            let numbers = block.iter().enumerate();
-            numbers
-                .filter_map(|(number, &broken)| broken.then_some(number))
+    for (seed, start) in (RUNS..).zip(overlapping(application)) {
+        sample(application, &mut watch, seed, start);
+    }
+    watch
+        .kept
+        .iter()
+        .map(|kept| {
+            let kept: BTreeSet<usize> = kept.iter().copied().collect();
+            (0..candidates.len())
+                .filter(|&number| followed[number] && !kept.contains(&number))
                 .collect()
         })
         .collect()
@@ -243,14 +245,101 @@ impl State {
     }
 }
 
-fn sample(
-    application: &Application,
-    candidates: &[Candidate],
-    followed: &[bool],
-    seed: u64,
-    start: State,
-    broken: &mut [Vec<bool>],
-) {
+/// The candidates no run has broken at each block, and the registers they read, whose
+/// values are looked up once for all of them.
+struct Watch<'a> {
+    candidates: &'a [Candidate],
+    registers: Vec<u16>,
+    /// The places in `registers` of those each candidate reads on each side, and whether
+    /// it reads memory.
+    reads: Vec<([Vec<usize>; 2], bool)>,
+    kept: Vec<Vec<usize>>,
+    /// The run that last entered each block, and the registers' values on each side then.
+    entered: Vec<Option<(u64, [Vec<u64>; 2])>>,
+}
+
+impl<'a> Watch<'a> {
+    fn new(blocks: usize, candidates: &'a [Candidate], followed: &[bool]) -> Self {
+        let read = |expr: &Expr| {
+            let mut read = BTreeSet::new();
+            crate::smt::validate::registers_read(expr, &mut read);
+            read
+        };
+        let sides: Vec<[BTreeSet<u16>; 2]> = candidates
+            .iter()
+            .map(|(old, new)| [read(old), read(new)])
+            .collect();
+        let registers: Vec<u16> = sides
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<u16>>()
+            .into_iter()
+            .collect();
+        let place = |register: &u16| registers.binary_search(register).expect("a register read");
+        let reads = sides
+            .iter()
+            .zip(candidates)
+            .map(|(sides, (old, new))| {
+                (
+                    sides
+                        .each_ref()
+                        .map(|side| side.iter().map(place).collect()),
+                    super::candidates::loads(old) || super::candidates::loads(new),
+                )
+            })
+            .collect();
+        let kept: Vec<usize> = (0..candidates.len())
+            .filter(|&number| followed[number])
+            .collect();
+        Self {
+            candidates,
+            registers,
+            reads,
+            kept: vec![kept; blocks],
+            entered: vec![None; blocks],
+        }
+    }
+
+    /// Takes out of those kept at `block` the candidates that run `seed` breaks on entering
+    /// it with `old` and `new`. One that reads no memory and only registers that hold what
+    /// they held when the run last entered the block holds as it did then.
+    fn enter(&mut self, block: usize, seed: u64, old: &State, new: &State) {
+        let values =
+            [old, new].map(|side| self.registers.iter().map(|&at| side.register(at)).collect());
+        let last = self.entered[block].take().filter(|(run, _)| *run == seed);
+        let mut none = || chosen(&[seed, 3]);
+        let (candidates, reads) = (self.candidates, &self.reads);
+        self.kept[block].retain(|&number| {
+            let (places, loads) = &reads[number];
+            if let Some((_, last)) = &last
+                && !loads
+                && (0..2).all(|side| {
+                    let (now, then): (&Vec<u64>, &Vec<u64>) = (&values[side], &last[side]);
+                    places[side].iter().all(|&place| now[place] == then[place])
+                })
+            {
+                return true;
+            }
+            let (old_expr, new_expr) = &candidates[number];
+            if let (Expr::Reg { width: a, .. }, Expr::Reg { width: b, .. }) = (old_expr, new_expr) {
+                return values[0][places[0][0]] & mask(u32::from(*a))
+                    == values[1][places[1][0]] & mask(u32::from(*b));
+            }
+            match (
+                old.evaluate(old_expr, &mut none),
+                new.evaluate(new_expr, &mut none),
+            ) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+        });
+        self.entered[block] = Some((seed, values));
+    }
+}
+
+fn sample(application: &Application, watch: &mut Watch, seed: u64, start: State) {
     let index = vlk_ir::ir::cfg::index(&application.before);
     let (mut old, mut new) = (start.clone(), start);
     let mut block = 0;
@@ -260,20 +349,7 @@ fn sample(
         if !meets_facts(application, block, &old, &new) {
             return;
         }
-        let mut none = || chosen(&[seed, 3]);
-        for (number, (old_expr, new_expr)) in candidates.iter().enumerate() {
-            if !followed[number] || broken[block].get(number) == Some(&true) {
-                continue;
-            }
-            if let (Some(a), Some(b)) = (
-                old.evaluate(old_expr, &mut none),
-                new.evaluate(new_expr, &mut none),
-            ) && a != b
-            {
-                broken[block].resize(candidates.len(), false);
-                broken[block][number] = true;
-            }
-        }
+        watch.enter(block, seed, &old, &new);
         let visit = visits.entry(block).or_default();
         *visit += 1;
         let key = [seed, block as u64, *visit];
