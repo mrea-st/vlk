@@ -47,9 +47,9 @@ checks that reach nothing but the SMT model and the tests. It needs `llvm-profda
 uv run --no-project python -I tests/scripts/rule_coverage.py
 ```
 
-The Validate workflow runs it weekly and on demand, and shows the counts per module in its
-summary. Reaching a function is not proving it: a check covers the cases it builds, and the
-families below are the ones whose checks are known to fall short.
+The Validate workflow runs it weekly and shows the counts per module in its summary. Reaching a
+function is not proving it: a check covers the cases it builds, and the families below are the ones
+whose checks are known to fall short.
 
 ## How the rule checks work
 

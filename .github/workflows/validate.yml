@@ -92,9 +92,10 @@ jobs:
           cargo test --release --test single_request -- --ignored
 
   # Which functions each rule check reaches, measured on a coverage build; see
-  # docs/SMT_RULES.md. Coverage moves slowly, so only the weekly and manual runs.
+  # docs/SMT_RULES.md. Coverage moves slowly, so only the weekly run, which
+  # leaves the runner to the checks in the others.
   rule-coverage:
-    if: github.event_name != 'workflow_run'
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     permissions:
