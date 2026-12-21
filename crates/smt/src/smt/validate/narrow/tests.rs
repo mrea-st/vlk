@@ -271,3 +271,15 @@ fn a_mask_the_low_part_drops_reads_as_the_value_masked() {
         script.define(BITS, low(&format!("(bvmul {sum} a)"), 32))
     );
 }
+
+#[test]
+fn a_whole_word_read_as_its_low_bits_keeps_a_mask() {
+    let mut script = Script::default();
+    script.declare("a", BITS);
+    let whole = format!(
+        "((_ zero_extend 0) ((_ extract 63 0) (bvand a {})))",
+        constant(0x0101_0101_0101_0101)
+    );
+    let name = script.define(BITS, whole.clone());
+    assert_eq!(script.definitions[script.named[&name]].2, whole);
+}

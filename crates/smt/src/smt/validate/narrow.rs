@@ -115,7 +115,7 @@ fn low(term: &Term) -> Option<(u32, &Term)> {
     }
     let extension: u32 = atom(extension)?.parse().ok()?;
     let high: u32 = atom(high)?.parse().ok()?;
-    (extension + high + 1 == 64).then_some((high + 1, operand))
+    (extension > 0 && extension + high + 1 == 64).then_some((high + 1, operand))
 }
 
 /// `(bvand x 2^k-1)` as `low(x, k)`, the one form of the low bits.

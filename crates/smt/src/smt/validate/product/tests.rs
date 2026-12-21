@@ -7606,3 +7606,34 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         unfollowed
     );
 }
+
+#[test]
+fn a_mask_on_a_whole_lane_is_compared_on_both_sides() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let lanes = |a: Expr, b: Expr| Expr::Apply {
+        op: vlk_ir::ir::Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64),
+        args: vec![a, b],
+    };
+    let mask = |e: Expr| raw_bin(BinOp::And, e, Expr::Const(0x0101_0101_0101_0101));
+    let shifted = |index| raw_bin(BinOp::Shr, r(index), Expr::Const(6));
+    let before = vec![block(
+        0,
+        vec![
+            assign(2, shifted(0)),
+            assign(3, shifted(1)),
+            assign(0, lanes(mask(r(2)), mask(r(3)))),
+            ret(r(0)),
+        ],
+    )];
+    let after = vec![block(
+        0,
+        vec![
+            assign(0, lanes(mask(shifted(0)), mask(shifted(1)))),
+            ret(r(0)),
+        ],
+    )];
+    let verdict = check(&followed(before, after), 50_000_000, 1_000_000_000);
+    assert_eq!(verdict, Verdict::Proved);
+}
