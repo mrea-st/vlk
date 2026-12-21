@@ -533,172 +533,10 @@ pub fn prepare(fixture: &Path, mode: Mode) -> Fixture {
     let mut excluded: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut candidates = Vec::new();
     for function in &functions {
-        if calls(binary.program(), function) {
-            *excluded.entry("calls").or_default() += 1;
-            continue;
+        match function_candidates(&mut binary, fixture, function, mode) {
+            Ok(found) => candidates.extend(found),
+            Err(reason) => *excluded.entry(reason).or_default() += 1,
         }
-        let Ok(analysis) = binary.analysis(function.addr, None) else {
-            *excluded.entry("does not lift").or_default() += 1;
-            continue;
-        };
-        if let Err(reason) = qualifies(&analysis.ir, analysis.references.is_empty(), mode) {
-            *excluded.entry(reason).or_default() += 1;
-            continue;
-        }
-        let ir = analysis.ir.clone();
-        let rendered = binary
-            .decompile_with_dependencies(function.addr, None, None)
-            .unwrap_or_else(|error| panic!("{error}"));
-        if mode == Mode::Registers && !rendered.segment_bases.is_empty() {
-            *excluded.entry("requires segment state").or_default() += 1;
-            continue;
-        }
-        let code = rendered.code;
-        // Register inputs outside the signature have no defined C value.
-        // Inspect the IR so the exclusion does not depend on local names.
-        let foreign = |index: u16| {
-            index < vlk::ir::TEMP_BASE
-                && index != vlk::arch::stack_pointer(ir.isa)
-                && !ir.params.iter().any(|param| param.index == index)
-                && machine_register(&vlk::ir::reg_name(ir.isa, index, 64))
-        };
-        if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
-            match stmt {
-                Stmt::Ret { .. } if ir.ret_type == CType::Void => false,
-                // A further result word left as it came in prints as
-                // undefined: a run returning it returns another value with
-                // another seed and is left out alone.
-                Stmt::Ret {
-                    value:
-                        Expr::Apply {
-                            op: Operation::Results,
-                            args,
-                        },
-                    ..
-                } => args.first().is_some_and(|first| {
-                    let mut reads = rustc_hash::FxHashSet::default();
-                    vlk::ir::visit::expr_reads(first, &mut reads);
-                    reads.into_iter().any(foreign)
-                }),
-                _ => vlk::ir::visit::statement_reads(stmt)
-                    .into_iter()
-                    .any(foreign),
-            }
-        }) {
-            *excluded
-                .entry("reads a register that is not a parameter")
-                .or_default() += 1;
-            continue;
-        }
-        let image = binary.image();
-        let mut inputs: Vec<Vec<u64>> = (0..trials::TRIALS)
-            .map(|trial| {
-                let registers = trials::registers(image, trial);
-                ir.params
-                    .iter()
-                    .enumerate()
-                    .map(|(position, param)| {
-                        // A pointer points into the region, each its own part.
-                        if param.ty.is_pointer() {
-                            return region_start(image.isa)
-                                + 0x2000
-                                + 0x2000 * (position as u64 % 6);
-                        }
-                        if let Some(register) = trials::register_pair(&ir, param) {
-                            return trials::pair_input(register, &registers, trial, ir.big_endian);
-                        }
-                        registers
-                            .iter()
-                            .find(|(register, _)| *register == param.index)
-                            .map_or_else(|| eval::hash(trial, u64::from(param.index)), |r| r.1)
-                    })
-                    .collect()
-            })
-            .collect();
-        let marshalling = physical_stack_call(&ir, inputs.len());
-        if marshalling.is_some() {
-            for (trial, input) in inputs.iter_mut().enumerate() {
-                let bytes = vlk::arch::pointer_bytes(ir.isa);
-                input.extend(ir.stack_params.iter().flat_map(|param| {
-                    (0..param.size.div_ceil(u64::from(bytes))).map(move |word| {
-                        incoming_stack_word(
-                            trial as u64,
-                            param.offset + (word * u64::from(bytes)) as i64,
-                        )
-                    })
-                }));
-            }
-        }
-        let params = if let Some(call) = &marshalling {
-            let abi = call.signature.abi.as_ref().expect("a physical layout");
-            // One input word for each eight bytes of an argument.
-            call.signature
-                .params
-                .iter()
-                .zip(&abi.arguments)
-                .flat_map(|((_, ty), value)| {
-                    std::iter::repeat_n(ty.to_string(), value.size.div_ceil(8) as usize)
-                })
-                .collect()
-        } else {
-            ir.params.iter().map(|param| param.ty.to_string()).collect()
-        };
-        candidates.push(Candidate {
-            marshalling,
-            label: format!(
-                "{} {} {}",
-                fixture.display(),
-                vlk::addr::format(function.addr),
-                function.name.as_deref().unwrap_or("-")
-            ),
-            params,
-            void: ir.ret_type == CType::Void,
-            member: 0,
-            states: if rendered.segment_bases.is_empty() {
-                Vec::new()
-            } else {
-                segment_states()
-            },
-            segment_bases: rendered.segment_bases,
-            ir,
-            code,
-            inputs,
-        });
-        // Each further value a structure of results holds compares as
-        // the value the function returns.
-        let first = candidates.last().expect("the candidate just added");
-        let mut further = Vec::new();
-        for member in 1..returned_members(&first.code) {
-            let mut ir = first.ir.clone();
-            let mut held = true;
-            for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-                if let Stmt::Ret { value, .. } = stmt {
-                    match value {
-                        Expr::Apply {
-                            op: Operation::Results,
-                            args,
-                        } if member < args.len() => *value = args[member].clone(),
-                        _ => held = false,
-                    }
-                }
-            }
-            if !held {
-                break;
-            }
-            further.push(Candidate {
-                label: format!("{} result {member}", first.label),
-                ir,
-                code: first.code.clone(),
-                segment_bases: first.segment_bases.clone(),
-                states: first.states.clone(),
-                marshalling: first.marshalling.clone(),
-                params: first.params.clone(),
-                inputs: first.inputs.clone(),
-                void: false,
-                member,
-            });
-        }
-        candidates.extend(further);
     }
     Fixture {
         name: fixture.to_owned(),
@@ -709,6 +547,172 @@ pub fn prepare(fixture: &Path, mode: Mode) -> Fixture {
         excluded,
         candidates,
     }
+}
+
+/// The function as the comparison of `mode` runs it, once for each value it
+/// returns, or why the comparison leaves it out.
+pub fn function_candidates(
+    binary: &mut Binary,
+    fixture: &Path,
+    function: &vlk::loader::Function,
+    mode: Mode,
+) -> Result<Vec<Candidate>, &'static str> {
+    if calls(binary.program(), function) {
+        return Err("calls");
+    }
+    let analysis = binary
+        .analysis(function.addr, None)
+        .map_err(|_| "does not lift")?;
+    qualifies(&analysis.ir, analysis.references.is_empty(), mode)?;
+    let ir = analysis.ir.clone();
+    let rendered = binary
+        .decompile_with_dependencies(function.addr, None, None)
+        .unwrap_or_else(|error| panic!("{error}"));
+    if mode == Mode::Registers && !rendered.segment_bases.is_empty() {
+        return Err("requires segment state");
+    }
+    let code = rendered.code;
+    // Register inputs outside the signature have no defined C value.
+    // Inspect the IR so the exclusion does not depend on local names.
+    let foreign = |index: u16| {
+        index < vlk::ir::TEMP_BASE
+            && index != vlk::arch::stack_pointer(ir.isa)
+            && !ir.params.iter().any(|param| param.index == index)
+            && machine_register(&vlk::ir::reg_name(ir.isa, index, 64))
+    };
+    if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        match stmt {
+            Stmt::Ret { .. } if ir.ret_type == CType::Void => false,
+            // A further result word left as it came in prints as
+            // undefined: a run returning it returns another value with
+            // another seed and is left out alone.
+            Stmt::Ret {
+                value:
+                    Expr::Apply {
+                        op: Operation::Results,
+                        args,
+                    },
+                ..
+            } => args.first().is_some_and(|first| {
+                let mut reads = rustc_hash::FxHashSet::default();
+                vlk::ir::visit::expr_reads(first, &mut reads);
+                reads.into_iter().any(foreign)
+            }),
+            _ => vlk::ir::visit::statement_reads(stmt)
+                .into_iter()
+                .any(foreign),
+        }
+    }) {
+        return Err("reads a register that is not a parameter");
+    }
+    let image = binary.image();
+    let mut inputs: Vec<Vec<u64>> = (0..trials::TRIALS)
+        .map(|trial| {
+            let registers = trials::registers(image, trial);
+            ir.params
+                .iter()
+                .enumerate()
+                .map(|(position, param)| {
+                    // A pointer points into the region, each its own part.
+                    if param.ty.is_pointer() {
+                        return region_start(image.isa) + 0x2000 + 0x2000 * (position as u64 % 6);
+                    }
+                    if let Some(register) = trials::register_pair(&ir, param) {
+                        return trials::pair_input(register, &registers, trial, ir.big_endian);
+                    }
+                    registers
+                        .iter()
+                        .find(|(register, _)| *register == param.index)
+                        .map_or_else(|| eval::hash(trial, u64::from(param.index)), |r| r.1)
+                })
+                .collect()
+        })
+        .collect();
+    let marshalling = physical_stack_call(&ir, inputs.len());
+    if marshalling.is_some() {
+        for (trial, input) in inputs.iter_mut().enumerate() {
+            let bytes = vlk::arch::pointer_bytes(ir.isa);
+            input.extend(ir.stack_params.iter().flat_map(|param| {
+                (0..param.size.div_ceil(u64::from(bytes))).map(move |word| {
+                    incoming_stack_word(
+                        trial as u64,
+                        param.offset + (word * u64::from(bytes)) as i64,
+                    )
+                })
+            }));
+        }
+    }
+    let params = if let Some(call) = &marshalling {
+        let abi = call.signature.abi.as_ref().expect("a physical layout");
+        // One input word for each eight bytes of an argument.
+        call.signature
+            .params
+            .iter()
+            .zip(&abi.arguments)
+            .flat_map(|((_, ty), value)| {
+                std::iter::repeat_n(ty.to_string(), value.size.div_ceil(8) as usize)
+            })
+            .collect()
+    } else {
+        ir.params.iter().map(|param| param.ty.to_string()).collect()
+    };
+    let mut candidates = vec![Candidate {
+        marshalling,
+        label: format!(
+            "{} {} {}",
+            fixture.display(),
+            vlk::addr::format(function.addr),
+            function.name.as_deref().unwrap_or("-")
+        ),
+        params,
+        void: ir.ret_type == CType::Void,
+        member: 0,
+        states: if rendered.segment_bases.is_empty() {
+            Vec::new()
+        } else {
+            segment_states()
+        },
+        segment_bases: rendered.segment_bases,
+        ir,
+        code,
+        inputs,
+    }];
+    // Each further value a structure of results holds compares as
+    // the value the function returns.
+    let first = &candidates[0];
+    let mut further = Vec::new();
+    for member in 1..returned_members(&first.code) {
+        let mut ir = first.ir.clone();
+        let mut held = true;
+        for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let Stmt::Ret { value, .. } = stmt {
+                match value {
+                    Expr::Apply {
+                        op: Operation::Results,
+                        args,
+                    } if member < args.len() => *value = args[member].clone(),
+                    _ => held = false,
+                }
+            }
+        }
+        if !held {
+            break;
+        }
+        further.push(Candidate {
+            label: format!("{} result {member}", first.label),
+            ir,
+            code: first.code.clone(),
+            segment_bases: first.segment_bases.clone(),
+            states: first.states.clone(),
+            marshalling: first.marshalling.clone(),
+            params: first.params.clone(),
+            inputs: first.inputs.clone(),
+            void: false,
+            member,
+        });
+    }
+    candidates.extend(further);
+    Ok(candidates)
 }
 
 /// Whether the function's code calls another function, which analysis

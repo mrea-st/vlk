@@ -39,3 +39,38 @@ pub fn compile_x86_64_assembly(compiler: &Path, assembly: &Path, object: &Path, 
         source,
     );
 }
+
+/// Compiles a program of printed C and its checks for this host at two
+/// optimization levels and runs each: it prints each check that fails and
+/// then exits with another status than zero.
+pub fn compile_and_run(source: &Path) -> Result<(), String> {
+    for level in ["-O0", "-O2"] {
+        let executable = source.with_extension(level.trim_start_matches('-'));
+        let output = Command::new(std::env::var("VLK_TEST_CC").unwrap_or("clang".into()))
+            .args([
+                "-fwrapv",
+                "-fno-strict-aliasing",
+                "-Werror=implicit-function-declaration",
+                level,
+            ])
+            .arg(source)
+            .arg("-o")
+            .arg(&executable)
+            .output()
+            .expect("running the C compiler");
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        let ran = Command::new(&executable)
+            .output()
+            .expect("running the compiled checks");
+        if !ran.status.success() {
+            return Err(format!(
+                "{level}: {}{}",
+                ran.status,
+                String::from_utf8_lossy(&ran.stdout)
+            ));
+        }
+    }
+    Ok(())
+}

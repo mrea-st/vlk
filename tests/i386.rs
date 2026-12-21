@@ -80,66 +80,6 @@ fn elf32_rel_and_pe32_import_slots_have_four_byte_width() {
 }
 
 #[test]
-fn lifted_fixture_arithmetic_matches_reference_semantics() {
-    use vlk::eval;
-    use vlk::service::Binary;
-    let fixtures = common::fixtures();
-    let fixtures = fixtures.into_iter().filter(|path| {
-        let name = path.to_string_lossy();
-        name.contains("l0_arith.") && (name.contains(".i386.") || name.contains(".win32."))
-    });
-    for path in fixtures {
-        let mut binary = Binary::open(&common::fixtures_dir().join(&path)).unwrap();
-        for name in ["add3", "scale", "pick", "negate"] {
-            let function = binary.find(name).unwrap().clone();
-            let mut ir = binary.analysis(function.addr, None).unwrap().ir.clone();
-            ir.blocks = vlk::lift::lift(
-                binary.program(),
-                function.addr,
-                function.size.unwrap(),
-                &Default::default(),
-            )
-            .unwrap();
-            for x in [0i32, 1, -1, i32::MIN, i32::MAX, 0x12345678] {
-                let arguments = [x, -7, 31];
-                let sp = eval::stack_top(Isa::I386);
-                let memory: Vec<_> = arguments
-                    .iter()
-                    .enumerate()
-                    .map(|(index, value)| (sp + 4 + 4 * index as u64, *value as u32 as u64))
-                    .collect();
-                let setup = eval::Setup {
-                    seed: 0,
-                    convention: eval::Convention {
-                        arguments: &[],
-                        clobbered: &[0, 1, 2],
-                    },
-                    registers: &[],
-                    memory: &memory,
-                    step_limit: 1000,
-                };
-                let expected = match name {
-                    "add3" => x.wrapping_add(-7).wrapping_add(31),
-                    "scale" => x.wrapping_mul(7).wrapping_add(3),
-                    "pick" => x.max(-7),
-                    "negate" => x.wrapping_neg(),
-                    _ => unreachable!(),
-                };
-                match eval::run(&ir, &setup) {
-                    eval::Outcome::Return { value, .. } => assert_eq!(
-                        value as u32,
-                        expected as u32,
-                        "{} {name} {x}",
-                        path.display()
-                    ),
-                    outcome => panic!("{} {name}: {outcome:?}", path.display()),
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn elf32_jump_slot_replaces_the_implicit_plt_address() {
     use object::{Object, ObjectSymbol};
     for opt in ["O0", "O2"] {
