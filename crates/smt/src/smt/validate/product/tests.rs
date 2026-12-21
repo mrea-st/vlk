@@ -7637,3 +7637,27 @@ fn a_mask_on_a_whole_lane_is_compared_on_both_sides() {
     let verdict = check(&followed(before, after), 50_000_000, 1_000_000_000);
     assert_eq!(verdict, Verdict::Proved);
 }
+
+#[test]
+fn a_changed_mask_on_a_whole_lane_is_not_proved() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let function = |mask: u64| {
+        let masked = raw_bin(BinOp::And, r(0), Expr::Const(mask));
+        let sum = Expr::Apply {
+            op: vlk_ir::ir::Operation::Lanes(vlk_ir::ir::LaneOp::Add, 64),
+            args: vec![masked, r(1)],
+        };
+        vec![block(0, vec![assign(0, sum), ret(r(0))])]
+    };
+    let verdict = check(
+        &followed(
+            function(0x0101_0101_0101_0101),
+            function(0x0303_0303_0303_0303),
+        ),
+        50_000_000,
+        1_000_000_000,
+    );
+    assert!(matches!(verdict, Verdict::NotProved { .. }), "{verdict:?}");
+}

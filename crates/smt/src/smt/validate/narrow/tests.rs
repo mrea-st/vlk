@@ -165,6 +165,16 @@ impl Numbers {
     }
 }
 
+/// The low `bits` bits of `value` as an extract and an extension, also for all 64,
+/// as an operation on whole words writes them.
+fn extracted(value: &str, bits: u32) -> String {
+    format!(
+        "((_ zero_extend {}) ((_ extract {} 0) {value}))",
+        64 - bits,
+        bits - 1
+    )
+}
+
 /// A random term over `a` and `b`, as text and as the definitions of `script` read it,
 /// with some of its parts defined there rather than written out.
 fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> (String, String) {
@@ -182,7 +192,7 @@ fn random(numbers: &mut Numbers, script: &mut Script, depth: u32) -> (String, St
             0 => {
                 let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
                 let (text, defined) = random(numbers, script, depth - 1);
-                (low(&text, bits), low(&defined, bits))
+                (extracted(&text, bits), extracted(&defined, bits))
             }
             1 => {
                 let (text, defined) = random(numbers, script, depth - 1);
@@ -234,12 +244,13 @@ fn normalized_terms_equal_the_terms_they_come_from() {
         script.declare("a", BITS);
         script.declare("b", BITS);
         let (text, defined) = random(&mut numbers, &mut script, 5);
-        let name = script.define(BITS, low(&defined, 32));
+        let bits = WIDTHS[numbers.below(WIDTHS.len() as u64) as usize];
+        let name = script.define(BITS, extracted(&defined, bits));
         let named = &script.definitions[script.named[&name]].2;
-        if *named != low(&defined, 32) {
+        if *named != extracted(&defined, bits) {
             narrowed += 1;
         }
-        let (query, _) = script.query(&format!("(not (= {name} {}))", low(&text, 32)));
+        let (query, _) = script.query(&format!("(not (= {name} {}))", extracted(&text, bits)));
         queries.push(query);
     }
     // Many of the terms have something to drop, so the rules are exercised.
