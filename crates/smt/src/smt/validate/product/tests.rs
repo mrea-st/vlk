@@ -7719,3 +7719,31 @@ fn a_push_of_a_register_entering_with_nothing_may_go_whatever_reads_its_slot() {
         Verdict::Unchecked("a removed store is followed by a call of unknown arguments")
     );
 }
+
+#[test]
+fn a_split_variable_is_related_only_to_the_registers_live_with_it() {
+    let function = |names: [u16; 3]| {
+        vec![
+            block(0, vec![assign(names[0], r(0)), br(1)]),
+            block(1, vec![assign(names[1], plus(names[0], 1)), br(2)]),
+            block(
+                2,
+                vec![
+                    assign(names[2], raw_bin(BinOp::Mul, r(names[1]), Expr::Const(2))),
+                    ret(r(names[2])),
+                ],
+            ),
+        ]
+    };
+    let split = application(function([1, 1, 1]), function([10, 11, 12]));
+    let found = candidates(&split);
+    for (a, b) in [(1, 10), (1, 11)] {
+        assert!(found.contains(&(r(a), r(b))), "r{a} and r{b}: {found:?}");
+    }
+    for (a, b) in [(10, 11), (11, 10), (10, 1), (11, 1), (10, 12)] {
+        assert!(!found.contains(&(r(a), r(b))), "r{a} and r{b}: {found:?}");
+    }
+    if crate::smt::z3_available("product validation") {
+        assert_eq!(check(&split, 50_000_000, 1_000_000_000), Verdict::Proved);
+    }
+}

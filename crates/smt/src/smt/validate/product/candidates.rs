@@ -412,16 +412,37 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             .or_default()
             .push(register);
     }
+    // Only registers some block enters with both still to be read, the first on the
+    // original side and the second on the rewritten one, as a variable split into
+    // many registers has a few of them live in each block.
+    let successors =
+        vlk_ir::ir::cfg::Cfg::new(&application.before, &application.landing_pads).successors;
+    let (old, new) = (
+        live(&application.before, &successors),
+        live(&application.after, &successors),
+    );
+    let mut related: BTreeSet<(u16, u16)> = BTreeSet::new();
     for class in members.values() {
-        for &a in class {
-            for &b in class {
-                if a != b {
-                    push((Expr::reg(a, 64), Expr::reg(b, 64)));
-                    for width in narrow(a, b) {
-                        push((Expr::reg(a, width), Expr::reg(b, width)));
-                    }
-                }
+        let entering = |live: &BTreeSet<u16>| -> Vec<u16> {
+            class
+                .iter()
+                .copied()
+                .filter(|&register| {
+                    live.contains(&register) || read_anywhere(application, register)
+                })
+                .collect()
+        };
+        for (old, new) in old.iter().zip(&new) {
+            let (old, new) = (entering(old), entering(new));
+            for &a in &old {
+                related.extend(new.iter().filter(|&&b| a != b).map(|&b| (a, b)));
             }
+        }
+    }
+    for (a, b) in related {
+        push((Expr::reg(a, 64), Expr::reg(b, 64)));
+        for width in narrow(a, b) {
+            push((Expr::reg(a, width), Expr::reg(b, width)));
         }
     }
     // A register assigned under a mask, or from a narrow load, may keep
@@ -1041,6 +1062,59 @@ pub(super) fn loads(expr: &Expr) -> bool {
     matches!(expr, Expr::Load { .. }) || vlk_ir::ir::visit::children(expr).into_iter().any(loads)
 }
 
+/// Registers every block's facts and comparisons may read: the stack pointer, the
+/// private frame's and the narrow stack's registers, and the undefined-bit masks.
+fn read_anywhere(application: &Application, register: u16) -> bool {
+    super::poison::is(register)
+        || register == application.stack_entries.0
+        || application.private_frame == Some(register)
+        || application.narrow_stack == Some(register)
+}
+
+/// The registers each block's side reads from its entry on before assigning them.
+fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<u16>> {
+    let effects: Vec<(BTreeSet<u16>, BTreeSet<u16>)> = blocks
+        .iter()
+        .map(|block| {
+            let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
+            for stmt in block.stmts.iter().rev() {
+                if let Stmt::Assign { dest, .. } = stmt {
+                    reads.remove(&dest.index);
+                    writes.insert(dest.index);
+                }
+                for expr in expressions(stmt) {
+                    registers_read(expr, &mut reads);
+                }
+                if matches!(stmt, Stmt::Call { .. }) {
+                    reads.extend(stmt.unnamed_call_reads());
+                }
+            }
+            (reads, writes)
+        })
+        .collect();
+    let mut live: Vec<BTreeSet<u16>> = effects.iter().map(|(reads, _)| reads.clone()).collect();
+    loop {
+        let mut changed = false;
+        for index in (0..blocks.len()).rev() {
+            let mut next = live[index].clone();
+            for &successor in &successors[index] {
+                next.extend(
+                    live[successor]
+                        .iter()
+                        .filter(|register| !effects[index].1.contains(register)),
+                );
+            }
+            if next != live[index] {
+                live[index] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            return live;
+        }
+    }
+}
+
 /// The candidates each block mostly does without: those that read no memory and only
 /// registers neither side reads from that block on before assigning them, which matter
 /// only where they relate kept candidates through a register. A register a call
@@ -1053,55 +1127,11 @@ pub(super) fn unread(
     successors: &[Vec<usize>],
     candidates: &[Candidate],
 ) -> Vec<BTreeSet<usize>> {
-    let read_anywhere = |register: u16| {
-        super::poison::is(register)
-            || register == application.stack_entries.0
-            || application.private_frame == Some(register)
-            || application.narrow_stack == Some(register)
-    };
-    let live = |blocks: &[Block]| -> Vec<BTreeSet<u16>> {
-        let effects: Vec<(BTreeSet<u16>, BTreeSet<u16>)> = blocks
-            .iter()
-            .map(|block| {
-                let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
-                for stmt in block.stmts.iter().rev() {
-                    if let Stmt::Assign { dest, .. } = stmt {
-                        reads.remove(&dest.index);
-                        writes.insert(dest.index);
-                    }
-                    for expr in expressions(stmt) {
-                        registers_read(expr, &mut reads);
-                    }
-                    if matches!(stmt, Stmt::Call { .. }) {
-                        reads.extend(stmt.unnamed_call_reads());
-                    }
-                }
-                (reads, writes)
-            })
-            .collect();
-        let mut live: Vec<BTreeSet<u16>> = effects.iter().map(|(reads, _)| reads.clone()).collect();
-        loop {
-            let mut changed = false;
-            for index in (0..blocks.len()).rev() {
-                let mut next = live[index].clone();
-                for &successor in &successors[index] {
-                    next.extend(
-                        live[successor]
-                            .iter()
-                            .filter(|register| !effects[index].1.contains(register)),
-                    );
-                }
-                if next != live[index] {
-                    live[index] = next;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return live;
-            }
-        }
-    };
-    let (old, new) = (live(&application.before), live(&application.after));
+    let read_anywhere = |register: u16| read_anywhere(application, register);
+    let (old, new) = (
+        live(&application.before, successors),
+        live(&application.after, successors),
+    );
     let reads = |expr: &Expr, live: &BTreeSet<u16>| {
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
