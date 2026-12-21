@@ -689,7 +689,7 @@ fn type_size(
         gimli::DW_TAG_pointer_type => Some(
             attribute(&entry, gimli::DW_AT_byte_size)
                 .and_then(byte_count)
-                .unwrap_or(8),
+                .unwrap_or(u64::from(unit.encoding().address_size)),
         ),
         gimli::DW_TAG_array_type => {
             let Some(element) = inner() else {

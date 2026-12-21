@@ -173,3 +173,84 @@ fn a_structure_held_by_value_is_listed_beside_its_fields() {
         [("outer", 4, "in", CType::Named("struct inner".into()), 8)]
     );
 }
+
+/// `struct node { char *name; int count; };` for a target with 4-byte
+/// addresses, whose pointer type gives no size of its own.
+fn narrow_pointers() -> (Vec<u8>, Vec<u8>) {
+    let mut abbrev = Vec::new();
+    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
+    let entries: &[Abbreviation] = &[
+        (1, 0x11, true, &[]),
+        (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
+        (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
+        (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
+        (5, 0x0f, false, &[(0x49, 0x13)]),
+    ];
+    for (code, tag, children, attributes) in entries {
+        abbrev.extend([*code, *tag, u8::from(*children)]);
+        for (name, form) in *attributes {
+            abbrev.extend([*name, *form]);
+        }
+        abbrev.extend([0, 0]);
+    }
+    abbrev.push(0);
+    let header = 11;
+    let mut dies = vec![1];
+    let integer = dies.len() + header;
+    dies.push(2);
+    dies.extend(b"int\0");
+    dies.extend([4, 5]);
+    let character = dies.len() + header;
+    dies.push(2);
+    dies.extend(b"char\0");
+    dies.extend([1, 6]);
+    let pointer = dies.len() + header;
+    dies.push(5);
+    let pointed = reference(&mut dies);
+    dies.push(3);
+    dies.extend(b"node\0");
+    dies.push(8);
+    let mut fields = Vec::new();
+    for (name, at) in [("name", 0u8), ("count", 4)] {
+        dies.push(4);
+        dies.extend(name.as_bytes());
+        dies.push(0);
+        fields.push(reference(&mut dies));
+        dies.push(at);
+    }
+    dies.push(0);
+    dies.push(0);
+    patch(&mut dies, pointed, character);
+    patch(&mut dies, fields[0], pointer);
+    patch(&mut dies, fields[1], integer);
+    let mut info = information(&dies);
+    // The unit header's address size.
+    info[10] = 4;
+    (info, abbrev)
+}
+
+#[test]
+fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
+    let (info, abbrev) = narrow_pointers();
+    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
+        Ok(EndianSlice::new(
+            match id {
+                SectionId::DebugInfo => &info[..],
+                SectionId::DebugAbbrev => &abbrev[..],
+                _ => &[],
+            },
+            RunTimeEndian::Little,
+        ))
+    })
+    .unwrap();
+    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let definitions = super::definitions(&dwarf, &unit, None);
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].members, ["char *name;", "int count;"]);
+    let (members, _) = super::structure_members(&dwarf, &unit, &definitions);
+    let layout: Vec<_> = members
+        .iter()
+        .map(|member| (member.offset, member.name.as_str(), member.width))
+        .collect();
+    assert_eq!(layout, [(0, "name", 4), (4, "count", 4)]);
+}
