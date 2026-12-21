@@ -1,0 +1,240 @@
+use super::*;
+
+/// What s0 to s7 hold after writes of the singles in `writes`, one
+/// write each, and reads of those in `reads`.
+fn after(writes: &[u16], reads: u16) -> Results {
+    let mut results = Results::returned(None, 0);
+    for written in writes {
+        results.write(*written);
+    }
+    results.read((reads, 0));
+    results
+}
+
+#[test]
+fn writing_s0_alone_or_d0_whole_leaves_a_single_or_a_double() {
+    let single = after(&[1], 0);
+    assert_eq!(
+        float_result(&[single], (0, 0)),
+        Some((Precision::Single, 1))
+    );
+    let double = after(&[3], 0);
+    assert_eq!(
+        float_result(&[double], (0, 0)),
+        Some((Precision::Double, 1))
+    );
+    // s1 written alone after d0 leaves no double there.
+    assert_eq!(
+        float_result(&[after(&[3, 2], 0)], (0, 0)),
+        Some((Precision::Single, 2))
+    );
+    // r0 written after s0 is the result.
+    let mut core = single;
+    core.core = true;
+    assert_eq!(float_result(&[core], (0, 0)), None);
+}
+
+#[test]
+fn a_float_read_after_it_was_written_needs_a_caller_reading_it() {
+    // A float the function stores is no result of it.
+    let stored = after(&[1], 1);
+    assert_eq!(float_result(&[stored], (0, 0)), None);
+    assert_eq!(
+        float_result(&[stored], (1, 0)),
+        Some((Precision::Single, 1))
+    );
+    // One return that leaves it unread is enough.
+    assert_eq!(
+        float_result(&[stored, after(&[1], 0)], (0, 0)),
+        Some((Precision::Single, 1))
+    );
+    // Every return has to leave one.
+    assert_eq!(
+        float_result(&[after(&[1], 0), Results::returned(None, 0)], (1, 0)),
+        None
+    );
+    // A caller reading a half of d0 alone reads a float.
+    assert_eq!(
+        float_result(&[after(&[3], 3)], (1, 0)),
+        Some((Precision::Single, 1))
+    );
+    assert_eq!(float_result(&[], (1, 0)), None);
+}
+
+#[test]
+fn floats_or_doubles_in_a_row_come_back_as_a_homogeneous_aggregate() {
+    // s0 and s1 written apart and left unread: two floats.
+    assert_eq!(
+        float_result(&[after(&[1, 2], 0)], (0, 0)),
+        Some((Precision::Single, 2))
+    );
+    // d0 to d2 written whole: three doubles.
+    assert_eq!(
+        float_result(&[after(&[3, 0xc, 0x30], 0)], (0, 0)),
+        Some((Precision::Double, 3))
+    );
+    // s0 to s3, of which callers read s3 though the function reads them all.
+    let read = after(&[1, 2, 4, 8], 0xf);
+    assert_eq!(float_result(&[read], (8, 0)), Some((Precision::Single, 4)));
+    // No more than every return writes in a row from s0.
+    assert_eq!(
+        float_result(&[after(&[1, 4], 0)], (0, 0)),
+        Some((Precision::Single, 1))
+    );
+    // A call's homogeneous result passed on.
+    assert_eq!(
+        float_result(&[Results::returned(Some(Precision::Double), 4)], (0, 0)),
+        Some((Precision::Double, 4))
+    );
+}
+
+fn evidence() -> Evidence {
+    Evidence {
+        isa: Isa::I386,
+        high_first: false,
+        used: 0,
+        reads: 0,
+        pairs: 0,
+        parameter_pairs: 0,
+        carry_pairs: 0,
+        values: 0,
+        floats: None,
+    }
+}
+
+fn word(expr: Expr) -> Expr {
+    Expr::bin(BinOp::And, expr, Expr::constant(0xffff_ffff))
+}
+
+fn load(address: Expr) -> Expr {
+    Expr::Load {
+        addr: Box::new(address),
+        width: 4,
+        signed: false,
+    }
+}
+
+/// eax and edx hold the first two argument words, ecx a value of no
+/// argument.
+fn arguments() -> State {
+    let mut state = State::default();
+    state.registers.insert(0, Value::input(0));
+    state.registers.insert(2, Value::input(1));
+    state.registers.insert(1, Value::default());
+    state
+}
+
+#[test]
+fn the_high_word_of_a_widening_product_belongs_to_its_low_word() {
+    let mut evidence = evidence();
+    let mut state = arguments();
+    // The product is computed once into a temporary, as the lifted
+    // multiplication does, and each word is taken from it.
+    let product = Expr::bin(BinOp::Mul, word(Expr::reg(0, 64)), word(Expr::reg(2, 64)));
+    let temporary = 100;
+    let value = evidence.eval(&product, &state);
+    state.registers.insert(temporary, value);
+    let low = evidence.eval(&word(Expr::reg(temporary, 64)), &state);
+    let high = evidence.eval(
+        &word(Expr::bin(
+            BinOp::Shr,
+            Expr::reg(temporary, 64),
+            Expr::constant(32),
+        )),
+        &state,
+    );
+    assert!(low.low_of.is_some());
+    assert_eq!(high.high_of, low.low_of);
+    // Another product is a value of its own.
+    let other = evidence.eval(&product, &state);
+    assert_ne!(other.low_of, low.low_of);
+    // A shift by anything else takes no word of it.
+    let shifted = evidence.eval(
+        &Expr::bin(BinOp::Shr, Expr::reg(temporary, 64), Expr::constant(31)),
+        &state,
+    );
+    assert_eq!(shifted.high_of, None);
+}
+
+#[test]
+fn words_loaded_four_bytes_apart_through_one_value_are_placed_by_it() {
+    let mut evidence = evidence();
+    let state = arguments();
+    let at = |evidence: &mut Evidence, base: u16, offset: u64| {
+        let address = Expr::bin(
+            BinOp::Add,
+            word(Expr::reg(base, 64)),
+            Expr::constant(offset),
+        );
+        evidence.eval(&load(word(address)), &state).place
+    };
+    let low = evidence.eval(&load(word(Expr::reg(0, 64))), &state).place;
+    assert_eq!(low, Some((Base::Word(0), 0)));
+    assert_eq!(at(&mut evidence, 0, 4), Some((Base::Word(0), 4)));
+    // Through another argument word, another place.
+    assert_eq!(at(&mut evidence, 2, 4), Some((Base::Word(1), 4)));
+    // Through a value neither an argument word nor computed here, none.
+    assert_eq!(at(&mut evidence, 1, 4), None);
+    // The mask that keeps a loaded word to 32 bits keeps where it was.
+    let masked = evidence.eval(&word(load(Expr::reg(0, 64))), &state);
+    assert_eq!(masked.place, low);
+    // The argument word the address is made of is used for the word loaded.
+    assert_eq!(masked.address_inputs, 1);
+    // Anything else computed from it was not loaded there.
+    let sum = Expr::bin(BinOp::Add, load(Expr::reg(0, 64)), Expr::constant(1));
+    assert_eq!(evidence.eval(&sum, &state).place, None);
+}
+
+#[test]
+fn a_value_merged_from_two_paths_keeps_only_the_ids_both_agree_on() {
+    let pair = Value {
+        low_of: Some(1),
+        high_of: Some(2),
+        place: Some((Base::Word(0), 4)),
+        ..Value::default()
+    };
+    assert_eq!(pair.merge(pair).low_of, Some(1));
+    assert_eq!(pair.merge(pair).place, Some((Base::Word(0), 4)));
+    let other = Value {
+        low_of: Some(3),
+        high_of: Some(2),
+        place: Some((Base::Word(0), 0)),
+        ..Value::default()
+    };
+    let merged = pair.merge(other);
+    assert_eq!(merged.low_of, None);
+    assert_eq!(merged.high_of, Some(2));
+    assert_eq!(merged.place, None);
+}
+
+#[test]
+fn two_words_of_one_load_are_the_words_after_one_another() {
+    let base = || word(Expr::reg(1, 64));
+    let at = |offset: u64| {
+        word(load(word(Expr::bin(
+            BinOp::Add,
+            base(),
+            Expr::constant(offset),
+        ))))
+    };
+    assert!(loaded_pair(&load(base()), &at(4), false));
+    assert!(loaded_pair(&at(8), &at(12), false));
+    // A big-endian pair has its high word first.
+    assert!(loaded_pair(&at(4), &load(base()), true));
+    assert!(!loaded_pair(&load(base()), &at(4), true));
+    // Words apart, or through other addresses, are not one value.
+    assert!(!loaded_pair(&load(base()), &at(8), false));
+    let elsewhere = word(load(Expr::bin(
+        BinOp::Add,
+        word(Expr::reg(2, 64)),
+        Expr::constant(4),
+    )));
+    assert!(!loaded_pair(&load(base()), &elsewhere, false));
+    // A narrower load is no word of a pair.
+    let byte = Expr::Load {
+        addr: Box::new(base()),
+        width: 1,
+        signed: false,
+    };
+    assert!(!loaded_pair(&byte, &at(4), false));
+}

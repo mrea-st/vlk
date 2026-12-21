@@ -92,6 +92,26 @@ pub struct Value {
     carry_words: u64,
     high: bool,
     narrow: bool,
+    /// The sum or product this is the low word of, one id each.
+    low_of: Option<u32>,
+    /// The product whose 64 bits this holds.
+    product: Option<u32>,
+    /// The sum whose carry out this is.
+    carry_of: Option<u32>,
+    /// The sum or product whose high word this is.
+    high_of: Option<u32>,
+    /// Where a word loaded through an argument word or a computed value
+    /// was: that word or value, and the offset from it.
+    place: Option<(Base, i64)>,
+    /// The argument words the address a word was loaded from is made of.
+    address_inputs: u64,
+}
+
+/// What an address is an offset from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Base {
+    Word(u32),
+    Value(u32),
 }
 
 impl Value {
@@ -143,6 +163,12 @@ impl Value {
             carry_words: self.carry_words & other.carry_words,
             high: self.high && other.high,
             narrow: self.narrow && other.narrow,
+            low_of: self.low_of.filter(|id| Some(*id) == other.low_of),
+            product: self.product.filter(|id| Some(*id) == other.product),
+            carry_of: self.carry_of.filter(|id| Some(*id) == other.carry_of),
+            high_of: self.high_of.filter(|id| Some(*id) == other.high_of),
+            place: self.place.filter(|place| Some(*place) == other.place),
+            address_inputs: self.address_inputs | other.address_inputs,
         }
     }
 }
@@ -247,6 +273,10 @@ struct Evidence {
     reads: u64,
     pairs: u64,
     parameter_pairs: u64,
+    /// The pairs a carry from one word into the next proves.
+    carry_pairs: u64,
+    /// The last id given to a sum or a product.
+    values: u32,
     /// Where the VFP variant of the ARM standard passes floats in float
     /// registers.
     floats: Option<Floats>,
@@ -330,8 +360,30 @@ impl Evidence {
             Expr::Load { addr, width, .. } if matches!(width, 1 | 2 | 4) => {
                 let address = self.eval(addr, state);
                 let Some(offset) = address.frame else {
+                    let place = if *width == 4 {
+                        let (base, offset) = match word_of(addr) {
+                            Expr::Bin {
+                                op: BinOp::Add,
+                                lhs,
+                                rhs,
+                            } => match rhs.as_ref() {
+                                Expr::Const(offset) => (word_of(lhs), *offset as i64),
+                                _ => (word_of(addr), 0),
+                            },
+                            address => (address, 0),
+                        };
+                        let base = self.eval(base, state);
+                        base.word
+                            .map(Base::Word)
+                            .or(base.low_of.map(Base::Value))
+                            .map(|base| (base, offset))
+                    } else {
+                        None
+                    };
                     return Value {
                         known: address.constant.is_some(),
+                        place,
+                        address_inputs: address.inputs,
                         ..Value::default()
                     };
                 };
@@ -394,6 +446,24 @@ impl Evidence {
                 let no = self.eval(els, state);
                 let mut value = yes.merge(no);
                 value.inputs |= a.inputs | b.inputs;
+                // A comparison of a sum, alone or as an operand, with what
+                // it was made from tells its carry out.
+                value.carry_of = [lhs, rhs]
+                    .into_iter()
+                    .flat_map(|side| match side.as_ref() {
+                        Expr::Bin {
+                            op: BinOp::Add | BinOp::Sub,
+                            lhs,
+                            rhs,
+                        } => vec![lhs.as_ref(), rhs.as_ref()],
+                        other => vec![other],
+                    })
+                    .find_map(|compared| match compared {
+                        Expr::Reg { index, .. } => {
+                            state.registers.get(index).and_then(|value| value.low_of)
+                        }
+                        _ => None,
+                    });
 
                 value.known &= a.known && b.known;
                 // MIPS and RISC-V have no carry flag: the carry of a sum is
@@ -728,7 +798,13 @@ impl Evidence {
         };
         let carry = matches!(op, BinOp::Add | BinOp::Sub) && right.carry;
         if carry {
-            self.pair(right, left);
+            let proven = self.pair(right, left);
+            // Only the carry out of a sum joins the words it adds to the
+            // words above them; a carry a shift or a comparison leaves may
+            // join anything.
+            if right.carry_of.is_some() {
+                self.carry_pairs |= proven;
+            }
         }
         // The carry out of low words joins the sum of the words above them.
         if matches!(op, BinOp::Add | BinOp::Sub) {
@@ -843,7 +919,25 @@ impl Evidence {
         }
         let keeps_carry =
             left.carry && right.constant.is_some() && matches!(op, BinOp::And | BinOp::Xor);
+        let word_mask = *op == BinOp::And && right.constant == Some(0xffff_ffff);
+        let fresh = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul).then(|| {
+            self.values += 1;
+            self.values
+        });
+        let (low_of, product, high_of) = match op {
+            BinOp::Mul => (fresh, fresh, None),
+            BinOp::Add | BinOp::Sub => (fresh, None, right.carry_of.filter(|_| carry)),
+            BinOp::And if word_mask => (left.low_of, None, left.high_of),
+            BinOp::Shr if right.constant == Some(32) => (None, None, left.product),
+            _ => (None, None, None),
+        };
         Value {
+            low_of,
+            product,
+            high_of,
+            place: left.place.filter(|_| word_mask),
+            address_inputs: if word_mask { left.address_inputs } else { 0 },
+            carry_of: if keeps_carry { left.carry_of } else { None },
             inputs: left.inputs | right.inputs,
             wide_words: None,
             products,
@@ -912,6 +1006,8 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         reads: 0,
         pairs: 0,
         parameter_pairs: 0,
+        carry_pairs: 0,
+        values: 0,
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
         .then(Floats::default),
@@ -934,6 +1030,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     let successors = vlk_ir::ir::cfg::block_successors(&blocks);
     let mut pending = vec![(0, entry, FxHashSet::default(), Vec::<Condition>::new())];
     let mut returns = Vec::new();
+    // Whether each return leaves in the result registers the two words of
+    // one 64-bit value.
+    let mut paired = Vec::new();
     let mut visited = 0;
     let mut narrow_call = false;
     let mut partial = blocks.len() > 64;
@@ -1085,10 +1184,42 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                             state.registers.get(&0).copied().unwrap_or_default().inputs;
                     }
                     let (low, high) = super::result_registers(image);
-                    returns.push((
+                    let (low_value, high_value) = (
                         state.registers.get(&low).copied().unwrap_or_default(),
                         state.registers.get(&high).copied().unwrap_or_default(),
-                    ));
+                    );
+                    let expression = |register| {
+                        state
+                            .expressions
+                            .iter()
+                            .find(|(written, _)| *written == register)
+                            .map(|(_, expression)| expression)
+                    };
+                    let (first, second) = if evidence.high_first {
+                        (high_value, low_value)
+                    } else {
+                        (low_value, high_value)
+                    };
+                    // Two argument words in the result registers are one
+                    // value loaded from the stack; words that arrived in
+                    // registers may only have been left where they came.
+                    let loaded = first.word.is_some_and(|word| {
+                        word >= u32::from(super::register_words(evidence.isa))
+                            && second.word == Some(word + 1)
+                    }) || first.place.zip(second.place).is_some_and(
+                        |(first, second)| {
+                            first.0 == second.0 && first.1.checked_add(4) == Some(second.1)
+                        },
+                    ) || expression(low)
+                        .zip(expression(high))
+                        .is_some_and(|(low, high)| loaded_pair(low, high, evidence.high_first));
+                    paired.push(
+                        loaded
+                            || low_value
+                                .low_of
+                                .is_some_and(|id| high_value.high_of == Some(id)),
+                    );
+                    returns.push((low_value, high_value));
                 }
                 Stmt::Brif { lhs, rhs, .. } => {
                     let a = evidence.eval(lhs, &state);
@@ -1154,12 +1285,20 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         image.isa != Isa::Arm32 || returns.iter().any(|(_, high)| high.word != Some(1));
     let ret = if !partial
         && !returns.is_empty()
-        && caller_evidence.high_result
         && changes_high
-        && returns.iter().all(|(low, high)| low.known && high.known)
-    {
-        for (_, high) in &returns {
+        && returns.iter().zip(&paired).all(|((low, high), paired)| {
+            *paired || caller_evidence.high_result && low.known && high.known
+        }) {
+        for ((low, high), paired) in returns.iter().zip(&paired) {
             evidence.used |= high.inputs;
+            if *paired {
+                // Two argument words returned as the halves of one value
+                // are that value.
+                evidence.pair(*low, *high);
+                // An argument the address of the result is made from is
+                // used.
+                evidence.used |= low.address_inputs | high.address_inputs;
+            }
         }
         Some(CType::U64)
     } else if !partial
@@ -1188,7 +1327,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         return Some(declaration);
     }
     if ret.is_none() {
-        evidence.pairs &= evidence.parameter_pairs;
+        evidence.pairs &= evidence.parameter_pairs | evidence.carry_pairs;
         if evidence.pairs == 0 {
             return None;
         }
@@ -1222,6 +1361,46 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         ret,
         homogeneous: None,
     })
+}
+
+/// `expr` without the mask that keeps it to a word.
+fn word_of(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if **rhs == Expr::Const(0xffff_ffff) => lhs,
+        other => other,
+    }
+}
+
+/// Whether `low` and `high` are the words of one 64-bit load: loads of a
+/// word each, the high one four bytes past the low one, or before it where
+/// the high word comes first.
+fn loaded_pair(low: &Expr, high: &Expr, high_first: bool) -> bool {
+    use word_of as word;
+    fn place(expr: &Expr) -> Option<(&Expr, i64)> {
+        let Expr::Load { addr, width: 4, .. } = word(expr) else {
+            return None;
+        };
+        Some(match word(addr) {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => match rhs.as_ref() {
+                Expr::Const(offset) => (word(lhs), *offset as i64),
+                _ => (word(addr), 0),
+            },
+            address => (address, 0),
+        })
+    }
+    let (Some((low_base, low)), Some((high_base, high))) = (place(low), place(high)) else {
+        return false;
+    };
+    let (first, second) = if high_first { (high, low) } else { (low, high) };
+    low_base == high_base && first.checked_add(4) == Some(second)
 }
 
 /// The parameters of the first `words` argument words: a word, or a pair
@@ -1419,94 +1598,4 @@ fn runtime_result(image: &Image, target: Option<u64>) -> Option<RuntimeResult> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What s0 to s7 hold after writes of the singles in `writes`, one
-    /// write each, and reads of those in `reads`.
-    fn after(writes: &[u16], reads: u16) -> Results {
-        let mut results = Results::returned(None, 0);
-        for written in writes {
-            results.write(*written);
-        }
-        results.read((reads, 0));
-        results
-    }
-
-    #[test]
-    fn writing_s0_alone_or_d0_whole_leaves_a_single_or_a_double() {
-        let single = after(&[1], 0);
-        assert_eq!(
-            float_result(&[single], (0, 0)),
-            Some((Precision::Single, 1))
-        );
-        let double = after(&[3], 0);
-        assert_eq!(
-            float_result(&[double], (0, 0)),
-            Some((Precision::Double, 1))
-        );
-        // s1 written alone after d0 leaves no double there.
-        assert_eq!(
-            float_result(&[after(&[3, 2], 0)], (0, 0)),
-            Some((Precision::Single, 2))
-        );
-        // r0 written after s0 is the result.
-        let mut core = single;
-        core.core = true;
-        assert_eq!(float_result(&[core], (0, 0)), None);
-    }
-
-    #[test]
-    fn a_float_read_after_it_was_written_needs_a_caller_reading_it() {
-        // A float the function stores is no result of it.
-        let stored = after(&[1], 1);
-        assert_eq!(float_result(&[stored], (0, 0)), None);
-        assert_eq!(
-            float_result(&[stored], (1, 0)),
-            Some((Precision::Single, 1))
-        );
-        // One return that leaves it unread is enough.
-        assert_eq!(
-            float_result(&[stored, after(&[1], 0)], (0, 0)),
-            Some((Precision::Single, 1))
-        );
-        // Every return has to leave one.
-        assert_eq!(
-            float_result(&[after(&[1], 0), Results::returned(None, 0)], (1, 0)),
-            None
-        );
-        // A caller reading a half of d0 alone reads a float.
-        assert_eq!(
-            float_result(&[after(&[3], 3)], (1, 0)),
-            Some((Precision::Single, 1))
-        );
-        assert_eq!(float_result(&[], (1, 0)), None);
-    }
-
-    #[test]
-    fn floats_or_doubles_in_a_row_come_back_as_a_homogeneous_aggregate() {
-        // s0 and s1 written apart and left unread: two floats.
-        assert_eq!(
-            float_result(&[after(&[1, 2], 0)], (0, 0)),
-            Some((Precision::Single, 2))
-        );
-        // d0 to d2 written whole: three doubles.
-        assert_eq!(
-            float_result(&[after(&[3, 0xc, 0x30], 0)], (0, 0)),
-            Some((Precision::Double, 3))
-        );
-        // s0 to s3, of which callers read s3 though the function reads them all.
-        let read = after(&[1, 2, 4, 8], 0xf);
-        assert_eq!(float_result(&[read], (8, 0)), Some((Precision::Single, 4)));
-        // No more than every return writes in a row from s0.
-        assert_eq!(
-            float_result(&[after(&[1, 4], 0)], (0, 0)),
-            Some((Precision::Single, 1))
-        );
-        // A call's homogeneous result passed on.
-        assert_eq!(
-            float_result(&[Results::returned(Some(Precision::Double), 4)], (0, 0)),
-            Some((Precision::Double, 4))
-        );
-    }
-}
+mod tests;

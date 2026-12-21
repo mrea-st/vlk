@@ -1022,3 +1022,96 @@ fn a_stack_argument_is_declared_after_every_argument_register() {
         }
     }
 }
+
+/// With no caller and no debug information, an i386 function takes two
+/// argument words as one 64-bit value when its own code joins them with a
+/// carry, and returns edx:eax as one when, at every return, edx holds the
+/// high word of the value whose low word is in eax: the carry of the sum,
+/// the high word of a widening product, the next word of a load, or the next
+/// argument word. The printed functions compute what the compiled ones do.
+#[test]
+fn i386_word_pairs_are_inferred_from_the_code_alone() {
+    let scratch = common::root().join("target/pairs32-uncalled");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("uncalled.c");
+    std::fs::write(
+        &source,
+        "long long add64(long long a, long long b) { return a + b; }\n\
+         unsigned long long mix(int x, unsigned long long y, int z) { return y * 3 + x - z; }\n\
+         long long neg(long long v) { return -v; }\n\
+         long long load(long long *p) { return *p; }\n\
+         unsigned long long widen(unsigned a, unsigned b) { return (unsigned long long)a * b; }\n\
+         long long same(long long x) { return x; }\n\
+         int low_sum(long long a, long long b) { return (int)(a + b); }\n\
+         int first(int a, int b) { return a; }\n",
+    )
+    .unwrap();
+    let signatures = [
+        ("add64", "uint64_t add64(uint64_t a0, uint64_t a1)"),
+        ("mix", "uint64_t mix(uint32_t a0, uint64_t a1, uint32_t a2)"),
+        ("neg", "uint64_t neg(uint64_t a0)"),
+        ("load", "uint64_t load(uint32_t *a0)"),
+        ("widen", "uint64_t widen(uint32_t a0, uint32_t a1)"),
+        ("same", "uint64_t same(uint64_t a0)"),
+        ("low_sum", "int32_t low_sum("),
+        ("first", "int32_t first("),
+    ];
+    for level in ["-O0", "-O2"] {
+        let object = scratch.join(format!("uncalled{level}.o"));
+        let output = common::compiler::run(
+            Command::new("clang")
+                .args(["-target", "i386-linux-gnu", "-c", "-fno-pic", level])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            None,
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut binary = Binary::open(&object).unwrap();
+        let mut printed = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
+        for (function, signature) in signatures {
+            let address = binary.find(function).unwrap().addr;
+            let function = binary.decompile(address, None, None).unwrap();
+            assert!(function.contains(signature), "{level}: {function}");
+            printed.push_str(&function);
+        }
+        // `load` is left out: its 32-bit address arithmetic does not hold a
+        // host pointer.
+        let check = scratch.join(format!("check{level}.c"));
+        std::fs::write(
+            &check,
+            format!(
+                "{printed}\nint main(void) {{\n\
+                 uint64_t a = 0x00000001ffffffffull, b = 0x0000000200000003ull;\n\
+                 return add64(a, b) != 0x0000000400000002ull\n\
+                 || mix(5, a, 2) != a * 3 + 3\n\
+                 || neg(a) != 0xfffffffe00000001ull\n\
+                 || widen(0xffffffffu, 3) != 0x2fffffffdull\n\
+                 || same(b) != b;\n}}\n"
+            ),
+        )
+        .unwrap();
+        let executable = scratch.join(format!("check{level}"));
+        let output = common::compiler::run(
+            Command::new("clang")
+                .args(["-std=c17", "-Werror", "-O2"])
+                .arg(&check)
+                .arg("-o")
+                .arg(&executable),
+            None,
+        );
+        assert!(
+            output.status.success(),
+            "{}\n{printed}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            Command::new(executable).output().unwrap().status.success(),
+            "{level}: {printed}"
+        );
+    }
+}

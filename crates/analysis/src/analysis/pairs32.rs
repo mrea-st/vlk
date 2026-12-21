@@ -74,7 +74,28 @@ pub(super) fn place_inferred(
 
 pub(super) fn place_inferred_parameters(params: Vec<vlk_types::types::CType>, ir: &mut FunctionIr) {
     let named: Vec<_> = params.into_iter().map(|ty| (None, Some(ty))).collect();
+    let (registers, stack) = (ir.params.clone(), ir.stack_params.clone());
     place_named_parameters(&named, ir);
+    // The inference tells a word from a pair, not what a word holds: a word
+    // read through as a pointer stays one.
+    for param in &mut ir.params {
+        if param.ty == vlk_types::types::CType::U32
+            && let Some(before) = registers
+                .iter()
+                .find(|before| before.index == param.index && before.ty.is_pointer())
+        {
+            param.ty = before.ty.clone();
+        }
+    }
+    for param in &mut ir.stack_params {
+        if param.ty == vlk_types::types::CType::U32
+            && let Some(before) = stack.iter().find(|before| {
+                before.offset == param.offset && before.size == param.size && before.ty.is_pointer()
+            })
+        {
+            param.ty = before.ty.clone();
+        }
+    }
 }
 
 fn place_named_parameters(
