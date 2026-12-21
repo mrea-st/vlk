@@ -486,3 +486,72 @@ fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
         assert!(!text.contains("p->"), "{text}");
     }
 }
+
+/// A member's address names the member and an array's names the array, while
+/// an access there that is not the member's own stays bytes from the
+/// structure's pointer.
+#[test]
+fn member_addresses_name_the_members_they_reach() {
+    let stored = |offset: u64, target: u64| Stmt::Store {
+        addr: address(offset),
+        value: address(target),
+        width: 8,
+        at: None,
+    };
+    let mut ir = function(vec![
+        stored(0, 0x10),
+        stored(8, 0x20),
+        stored(0x30, 0x10),
+        stored(0x38, 0x28),
+        store(0x28, 8, 1),
+        ret(Expr::Const(0)),
+    ]);
+    let member = |offset: i64, name: &str, ty: CType, width: u64| Member {
+        structure: "record".to_owned(),
+        offset,
+        name: name.to_owned(),
+        ty,
+        width,
+    };
+    let inner = || CType::Named("struct inner".to_owned());
+    ir.members = vec![
+        member(0, "link", CType::pointer_to(inner()), 8),
+        member(8, "next", CType::pointer_to(CType::U32), 8),
+        member(0x10, "in.value", CType::U64, 8),
+        member(0x20, "codes", CType::Array(Box::new(CType::U32)), 16),
+        member(0x28, "count", CType::U32, 4),
+        member(0x30, "bytes", CType::pointer_to(CType::int(1, false)), 8),
+        member(0x38, "counter", CType::pointer_to(CType::U32), 8),
+    ];
+    ir.embedded_members = vec![member(0x10, "in", inner(), 16)];
+    ir.definitions = vec![Definition {
+        name: "struct record".to_owned(),
+        members: vec![
+            "struct inner *link;".to_owned(),
+            "uint32_t *next;".to_owned(),
+            "struct inner in;".to_owned(),
+            "uint32_t codes[4];".to_owned(),
+            "uint32_t count;".to_owned(),
+            "uint8_t gap_0x2c[0x4];".to_owned(),
+            "uint8_t *bytes;".to_owned(),
+            "uint32_t *counter;".to_owned(),
+        ],
+        fields: ["link", "next", "in", "codes", "count", "bytes", "counter"]
+            .map(str::to_owned)
+            .to_vec(),
+        contains: vec!["struct inner".to_owned()],
+        size: 0x40,
+        alignment: None,
+        compatible_profiles: Vec::new(),
+    }];
+    let text = rendered(&ir);
+    for expected in [
+        "p->counter = &p->count;",
+        "*(uint64_t *)((uint8_t *)p + 0x28) = 1;",
+        "p->link = &p->in;",
+        "p->next = p->codes;",
+        "p->bytes = (uint8_t *)&p->in;",
+    ] {
+        assert!(text.contains(expected), "{expected:?} in {text}");
+    }
+}

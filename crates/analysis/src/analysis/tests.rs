@@ -85,6 +85,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             param_aggregate_sizes: Vec::new(),
             variadic: false,
             members: Vec::new(),
+            embedded_members: Vec::new(),
             definitions: Vec::new(),
             locals: Vec::new(),
             registers: Vec::new(),

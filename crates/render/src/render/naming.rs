@@ -675,6 +675,60 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     ))
 }
 
+/// A pointer to a member of the structure a pointer points at, as the text,
+/// the type it points to and the member's size: the member's address,
+/// `&p->strm`, or an array, `p->codes`, which C takes as a pointer to its
+/// first element. At offset 0 the address is the pointer's own, and a member
+/// of unknown type has no type for its address.
+pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
+    let (pointer, base, offset) = if let Some((base, offset)) = member_address(addr, ctx) {
+        (ctx.register(base, 64), Expr::reg(base, 64), offset)
+    } else {
+        let (base, offset) = held_member_address(addr)?;
+        let Expr::Load { addr: slot, .. } = base else {
+            return None;
+        };
+        (
+            ctx.slots.get(&render_expr(slot, ctx))?.clone(),
+            base.clone(),
+            offset,
+        )
+    };
+    if offset == 0 {
+        return None;
+    }
+    let structure = pointee_of(&base, ctx)?;
+    if ctx.arrays.contains_key(&structure) {
+        return None;
+    }
+    if let Some(member) = ctx
+        .ir
+        .embedded_members
+        .iter()
+        .find(|member| member.structure == structure && member.offset == offset)
+    {
+        let place = Place {
+            text: format!("&{}", arrow(&pointer, &member.name, ctx)),
+            ty: member.ty.clone(),
+        };
+        return Some((place, member.width));
+    }
+    let member = ctx.members.get(&(structure, offset))?;
+    let text = arrow(&pointer, &member.name, ctx);
+    let place = match &member.ty {
+        CType::Array(element) => Place {
+            text,
+            ty: element.as_ref().clone(),
+        },
+        CType::Void => return None,
+        ty => Place {
+            text: format!("&{text}"),
+            ty: ty.clone(),
+        },
+    };
+    Some((place, member.width))
+}
+
 /// The address of a field inside an element of an array of structures,
 /// `&p[i].f_8`; the start of an element reads as `p + i`.
 pub(crate) fn field_address(addr: &Expr, ctx: &Ctx<'_>) -> Option<String> {
@@ -781,15 +835,18 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             if super::expr::local_plus_offset(expr, ctx).is_some() {
                 return Some(CType::int(1, false));
             }
-            if let Some((_, _, _, offset, base)) = element_terms(expr, ctx) {
-                if offset == 0 {
-                    return pointer_target(base, ctx);
-                }
-                if !ctx.arrays.is_empty()
-                    && let Some((field, _)) = array_field(expr, ctx)
-                {
-                    return Some(field.ty);
-                }
+            if let Some((_, _, _, offset, base)) = element_terms(expr, ctx)
+                && offset == 0
+            {
+                return pointer_target(base, ctx);
+            }
+            if let Some((member, _)) = member_pointer(expr, ctx) {
+                return Some(member.ty);
+            }
+            if !ctx.arrays.is_empty()
+                && let Some((field, _)) = array_field(expr, ctx)
+            {
+                return Some(field.ty);
             }
             let byte_target = |pointer: &Expr| {
                 pointer_target(pointer, ctx)

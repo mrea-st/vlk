@@ -746,6 +746,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         },
         accesses: signature.accesses,
         members: Vec::new(),
+        embedded_members: Vec::new(),
         definitions: Vec::new(),
         structures,
         shared_structures: std::collections::BTreeSet::new(),

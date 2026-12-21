@@ -361,18 +361,42 @@ pub(crate) fn pointer_operand(value: &Expr, ctx: &Ctx<'_>) -> Printed {
     pointer_source(value, print_address(value, ctx).assigned(64))
 }
 
-/// `value` cast to a pointer to `ty`, parenthesized only where the cast would
-/// bind tighter than it.
+/// `value` cast to a pointer to `ty` for an access, parenthesized only where
+/// the cast would bind tighter than it. An access that is not the member's
+/// own at a member's address stays bytes from the structure's pointer.
 pub(crate) fn pointer_cast(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
-    format!(
-        "({ty} *){}",
-        pointer_operand(value, ctx).within(12, false).text
-    )
+    match member_bytes(value, ctx) {
+        Some(address) => format!("({ty} *)({address})"),
+        None => format!(
+            "({ty} *){}",
+            pointer_operand(value, ctx).within(12, false).text
+        ),
+    }
 }
 
 /// The memory of type `ty` at `value`.
 pub(crate) fn dereferenced(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
     format!("*{}", pointer_cast(ty, value, ctx))
+}
+
+/// `value`, the address of a structure's member, as bytes from the
+/// structure's pointer: `(uint8_t *)p + 0x1c`.
+pub(crate) fn member_bytes(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
+    crate::render::naming::member_pointer(value, ctx)?;
+    let Expr::Bin {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    } = value
+    else {
+        return None;
+    };
+    let ((pointer, Expr::Const(offset)) | (Expr::Const(offset), pointer)) =
+        (lhs.as_ref(), rhs.as_ref())
+    else {
+        return None;
+    };
+    Some(format!("{} + 0x{offset:x}", byte_pointer(pointer, ctx)?))
 }
 
 /// `printed`, the C of `value`, as the operand of a cast to a pointer. C converts
@@ -846,6 +870,11 @@ fn arithmetic(
                     10,
                 ),
             };
+        }
+        if op == BinOp::Add
+            && let Some((member, _)) = crate::render::naming::member_pointer(value, ctx)
+        {
+            return Printed::pointer(member.text, 12);
         }
         if let Some(text) = byte_sum(value, ctx) {
             return Printed::pointer(text, 10);

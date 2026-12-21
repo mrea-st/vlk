@@ -127,6 +127,11 @@ fn copy_address(value: &Expr, bytes: u64, view: View, ctx: &Ctx<'_>) -> Option<S
     if let Some((pointer, _)) = ctx.transfer_addresses.get(&key) {
         return Some(pointer.clone());
     }
+    // A member's address reaches that member only, so a wider range starts
+    // at bytes from the structure's pointer.
+    if naming::member_pointer(value, ctx).is_some_and(|(_, width)| width < bytes) {
+        return expr::member_bytes(value, ctx);
+    }
     if let Expr::Const(value) = value {
         if bytes > view.width() {
             return Some(ctx.globals.array_pointer(*value, view));

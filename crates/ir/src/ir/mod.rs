@@ -1282,6 +1282,9 @@ pub struct FunctionIr {
     pub ret_type: CType,
     pub accesses: Vec<Access>,
     pub members: Vec<Member>,
+    /// The structures and unions held by value inside another, each by its
+    /// path and offset in the outermost.
+    pub embedded_members: Vec<Member>,
     pub definitions: Vec<Definition>,
     /// Structures recovered from the accesses through pointer parameters.
     pub structures: Vec<Structure>,
@@ -1377,6 +1380,7 @@ impl FunctionIr {
             ret_type: CType::U64,
             accesses: Vec::new(),
             members: Vec::new(),
+            embedded_members: Vec::new(),
             definitions: Vec::new(),
             structures: Vec::new(),
             shared_structures: std::collections::BTreeSet::new(),

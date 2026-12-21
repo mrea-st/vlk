@@ -266,6 +266,7 @@ mod declarations {
             param_aggregate_sizes: vec![aggregate.then_some(8)],
             variadic: false,
             members: Vec::new(),
+            embedded_members: Vec::new(),
             definitions: Vec::new(),
             param_layouts: vec![Ok(layout.clone())],
             ret_layout: Ok(Some(layout.clone())),

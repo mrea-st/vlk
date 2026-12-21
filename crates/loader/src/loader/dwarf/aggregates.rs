@@ -259,12 +259,14 @@ type StructureFields = rustc_hash::FxHashMap<
 
 /// The named fields of every structure in the unit, by byte offset. A field
 /// that is itself a structure or union names the fields inside it with a
-/// path, as `max.x`, since an access reaches those.
+/// path, as `max.x`, since an access reaches those; the second list holds
+/// those structures and unions themselves, whose address a pointer to them
+/// takes.
 pub(super) fn structure_members(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
     definitions: &[Definition],
-) -> Vec<Member> {
+) -> (Vec<Member>, Vec<Member>) {
     let (fields, aliases) = direct_fields(dwarf, unit, definitions);
     let resolve = |mut ty: gimli::UnitOffset| {
         for _ in 0..8 {
@@ -276,6 +278,7 @@ pub(super) fn structure_members(
         ty
     };
     let mut members = Vec::new();
+    let mut embedded = Vec::new();
     for (offset, (name, _)) in &fields {
         let Some(structure) = name else {
             continue;
@@ -284,7 +287,7 @@ pub(super) fn structure_members(
         flatten(*offset, 0, "", 0, &fields, &resolve, &mut flat);
         // Fields sharing an offset, as in a union, keep the first.
         let mut seen = rustc_hash::FxHashSet::default();
-        for (field_offset, path, ty_offset) in flat {
+        for (field_offset, path, ty_offset, aggregate) in flat {
             let Some(ty) = type_name(dwarf, unit, ty_offset, 8).filter(plausible_type) else {
                 continue;
             };
@@ -294,19 +297,23 @@ pub(super) fn structure_members(
             let Ok(offset) = i64::try_from(field_offset) else {
                 continue;
             };
-            if seen.insert(field_offset) {
-                members.push(Member {
-                    structure: structure.clone(),
-                    offset,
-                    name: path,
-                    ty,
-                    width,
-                });
+            let member = Member {
+                structure: structure.clone(),
+                offset,
+                name: path,
+                ty,
+                width,
+            };
+            if aggregate {
+                embedded.push(member);
+            } else if seen.insert(field_offset) {
+                members.push(member);
             }
         }
     }
     members.sort_by(|a, b| (&a.structure, a.offset).cmp(&(&b.structure, b.offset)));
-    members
+    embedded.sort_by(|a, b| (&a.structure, a.offset).cmp(&(&b.structure, b.offset)));
+    (members, embedded)
 }
 
 /// The direct fields of each structure and union of the unit, where
@@ -405,8 +412,8 @@ fn direct_fields(
 }
 
 /// Adds to `out` the fields of `structure` at `base`, each named by its
-/// path from `prefix`; a field that is itself a structure gives its own
-/// fields instead, to four levels.
+/// path from `prefix`; a field that is itself a structure is marked an
+/// aggregate and followed by its own fields, to four levels.
 fn flatten(
     structure: gimli::UnitOffset,
     base: u64,
@@ -414,7 +421,7 @@ fn flatten(
     depth: usize,
     fields: &StructureFields,
     resolve: &dyn Fn(gimli::UnitOffset) -> gimli::UnitOffset,
-    out: &mut Vec<(u64, String, gimli::UnitOffset)>,
+    out: &mut Vec<(u64, String, gimli::UnitOffset, bool)>,
 ) {
     let Some((_, list)) = fields.get(&structure) else {
         return;
@@ -426,6 +433,7 @@ fn flatten(
         let path = format!("{prefix}{name}");
         let inner = resolve(*ty);
         if fields.contains_key(&inner) && depth < 4 {
+            out.push((at, path.clone(), *ty, true));
             flatten(
                 inner,
                 at,
@@ -436,7 +444,7 @@ fn flatten(
                 out,
             );
         } else {
-            out.push((at, path, *ty));
+            out.push((at, path, *ty, false));
         }
     }
 }

@@ -323,6 +323,7 @@ fn call_function_types(
         locals: Vec::new(),
         registers: Vec::new(),
         members: Vec::new(),
+        embedded_members: Vec::new(),
         definitions: Vec::new(),
         param_layouts,
         ret_layout,

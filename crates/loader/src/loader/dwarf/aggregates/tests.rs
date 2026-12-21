@@ -82,3 +82,94 @@ fn a_structure_without_a_tag_takes_its_typedefs_name() {
         Some(CType::pointer_to(CType::Named("struct pair".into())))
     );
 }
+
+/// `struct inner { int a; int b; }; struct outer { int x; struct inner in; };`
+fn nested() -> (Vec<u8>, Vec<u8>) {
+    let mut abbrev = Vec::new();
+    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
+    let entries: &[Abbreviation] = &[
+        (1, 0x11, true, &[]),
+        (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
+        (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
+        (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
+    ];
+    for (code, tag, children, attributes) in entries {
+        abbrev.extend([*code, *tag, u8::from(*children)]);
+        for (name, form) in *attributes {
+            abbrev.extend([*name, *form]);
+        }
+        abbrev.extend([0, 0]);
+    }
+    abbrev.push(0);
+    let header = 11;
+    let mut dies = vec![1];
+    let integer = dies.len() + header;
+    dies.push(2);
+    dies.extend(b"int\0");
+    dies.extend([4, 5]);
+    let structure = |dies: &mut Vec<u8>, name: &str, size: u8, fields: &[(&str, u8)]| {
+        let at = dies.len() + header;
+        dies.push(3);
+        dies.extend(name.as_bytes());
+        dies.extend([0, size]);
+        let mut references = Vec::new();
+        for (field, offset) in fields {
+            dies.push(4);
+            dies.extend(field.as_bytes());
+            dies.push(0);
+            references.push(reference(dies));
+            dies.push(*offset);
+        }
+        dies.push(0);
+        (at, references)
+    };
+    let (inner, inner_fields) = structure(&mut dies, "inner", 8, &[("a", 0), ("b", 4)]);
+    let (_, outer_fields) = structure(&mut dies, "outer", 12, &[("x", 0), ("in", 4)]);
+    dies.push(0);
+    for at in inner_fields.into_iter().chain([outer_fields[0]]) {
+        patch(&mut dies, at, integer);
+    }
+    patch(&mut dies, outer_fields[1], inner);
+    (information(&dies), abbrev)
+}
+
+#[test]
+fn a_structure_held_by_value_is_listed_beside_its_fields() {
+    let (info, abbrev) = nested();
+    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
+        Ok(EndianSlice::new(
+            match id {
+                SectionId::DebugInfo => &info[..],
+                SectionId::DebugAbbrev => &abbrev[..],
+                _ => &[],
+            },
+            RunTimeEndian::Little,
+        ))
+    })
+    .unwrap();
+    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let definitions = super::definitions(&dwarf, &unit, None);
+    let (members, embedded) = super::structure_members(&dwarf, &unit, &definitions);
+    let outer: Vec<_> = members
+        .iter()
+        .filter(|member| member.structure == "outer")
+        .map(|member| (member.offset, member.name.as_str()))
+        .collect();
+    assert_eq!(outer, [(0, "x"), (4, "in.a"), (8, "in.b")]);
+    let embedded: Vec<_> = embedded
+        .iter()
+        .map(|member| {
+            (
+                member.structure.as_str(),
+                member.offset,
+                member.name.as_str(),
+                member.ty.clone(),
+                member.width,
+            )
+        })
+        .collect();
+    assert_eq!(
+        embedded,
+        [("outer", 4, "in", CType::Named("struct inner".into()), 8)]
+    );
+}

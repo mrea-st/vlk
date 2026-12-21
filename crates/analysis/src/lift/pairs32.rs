@@ -129,6 +129,7 @@ fn homogeneous_types(
                 width: bytes,
             })
             .collect(),
+        embedded_members: Vec::new(),
         definitions: vec![vlk_types::types::Definition {
             name: format!("struct {structure}"),
             members: fields

@@ -1446,6 +1446,7 @@ pub(crate) fn apply_dwarf_types(
         return;
     };
     ir.members = types.members.clone();
+    ir.embedded_members = types.embedded_members.clone();
     ir.debug_globals = types.globals.clone();
     ir.definitions = types.definitions.clone();
     // An aggregate result is returned as its pieces or through memory the

@@ -3812,6 +3812,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         ret_type,
         accesses: Vec::new(),
         members: Vec::new(),
+        embedded_members: Vec::new(),
         definitions: Vec::new(),
         structures: Vec::new(),
         shared_structures: Default::default(),

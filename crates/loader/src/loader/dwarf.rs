@@ -41,6 +41,9 @@ pub struct FunctionTypes {
     /// Further, variadic, parameters follow the declared ones.
     pub variadic: bool,
     pub members: Vec<Member>,
+    /// The structures and unions held by value inside another, each by its
+    /// path and offset in the outermost.
+    pub embedded_members: Vec<Member>,
     pub definitions: Vec<Definition>,
     pub param_layouts: Vec<Result<TypeLayout, AbiIssue>>,
     pub ret_layout: Result<Option<TypeLayout>, AbiIssue>,
@@ -560,6 +563,11 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         } else {
             Vec::new()
         };
+        let (members, embedded_members) = if details == TypeDetails::Complete {
+            structure_members(&dwarf, &unit, &definitions)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         return Some(FunctionTypes {
             globals: if details == TypeDetails::Complete {
                 globals::read(&dwarf, &unit, image)
@@ -574,11 +582,8 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             ret_aggregate_size,
             param_aggregate_sizes,
             variadic,
-            members: if details == TypeDetails::Complete {
-                structure_members(&dwarf, &unit, &definitions)
-            } else {
-                Vec::new()
-            },
+            members,
+            embedded_members,
             definitions,
             param_layouts,
             ret_layout,
