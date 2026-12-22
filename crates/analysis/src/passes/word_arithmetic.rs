@@ -128,6 +128,12 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         layout: crate::passes::simplify::Layout::new(&ssa.ir, stack),
         stack,
         private_frame,
+        arguments: ssa
+            .ir
+            .stack_params
+            .iter()
+            .map(|param| (param.offset, param.size))
+            .collect(),
         defined,
         writes,
         at: std::cell::Cell::new((0, 0)),
@@ -166,6 +172,9 @@ struct Words {
     /// Whether only accesses through the stack pointer reach the stack
     /// arguments.
     private_frame: bool,
+    /// Where each stack argument lies from the stack pointer on entry, and
+    /// its size.
+    arguments: Vec<(i64, u64)>,
     /// The block and statement a joined value is computed at.
     at: std::cell::Cell<(usize, usize)>,
 }
@@ -516,6 +525,21 @@ impl Words {
             || (argument
                 && self.private_frame
                 && matches!(stmt, Stmt::Store { addr, .. } if !reads(addr, self.stack)))
+    }
+
+    /// Whether the eight bytes at `addr` may be read as one value: they are
+    /// not stack arguments, or one stack argument of their size, rather than
+    /// parts of others.
+    fn one_argument(&self, addr: &Expr) -> bool {
+        let (base, offset) = vlk_ir::ir::memory::split_offset(address(addr));
+        !matches!(base, Expr::Reg { index, .. } if *index == self.stack)
+            || self
+                .arguments
+                .iter()
+                .filter(|&&(start, size)| {
+                    start < offset + 8 && offset < start.saturating_add_unsigned(size)
+                })
+                .all(|&(start, size)| start == offset && size == 8)
     }
 
     /// Whether `a` and `b` have the same low word.
@@ -1001,6 +1025,7 @@ impl Search<'_> {
         let words = self.words;
         if let (Some(low), Some(high)) = (words.loaded(low), words.loaded(high))
             && let Some(whole) = words.layout.whole(address(low), address(high))
+            && words.one_argument(whole)
         {
             return Some(Expr::Load {
                 addr: Box::new(whole.clone()),

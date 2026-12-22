@@ -581,3 +581,32 @@ fn stores_join_only_where_nothing_between_touches_what_they_move() {
         assert_eq!(ir.blocks[0].stmts, before, "{name}: {}", ir.render());
     }
 }
+
+#[test]
+fn stack_words_of_two_arguments_stay_two() {
+    let param = |offset, size| vlk_types::types::StackParam {
+        offset,
+        size,
+        name: format!("a{offset}"),
+        ty: if size == 8 {
+            vlk_types::types::CType::U64
+        } else {
+            vlk_types::types::CType::U32
+        },
+        position: 0,
+    };
+    for (params, joined) in [
+        (vec![param(16, 8)], true),
+        (vec![param(16, 4), param(20, 4)], false),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::Mips32, stack_sum());
+        ir.stack_params = params;
+        super::join(&mut ir);
+        assert_eq!(
+            matches!(returned(&ir), Expr::Bin { op: BinOp::Add, .. }),
+            joined,
+            "{}",
+            ir.render()
+        );
+    }
+}
