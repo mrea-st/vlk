@@ -386,16 +386,25 @@ fn definitions(ir: &FunctionIr, index: u16) -> impl Iterator<Item = &vlk_ir::ir:
 }
 
 /// Whether `expr` is a sum, difference, product or left shift at 64 bits that may
-/// pass bit 31 though its operands fit below it, or chooses such a value.
+/// pass bit 31 though its operands fit below it, or chooses or joins such a value.
 fn carries(expr: &vlk_ir::ir::Expr) -> bool {
     use vlk_ir::ir::{BinOp, Expr};
     match expr {
         Expr::Select { then, els, .. } => carries(then) || carries(els),
+        // Two words joined carry into bit 32 by the shift of the upper one.
         Expr::Bin {
-            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl,
+            op: BinOp::Or | BinOp::Xor,
+            lhs,
+            rhs,
+        } => carries(lhs) || carries(rhs),
+        Expr::Bin {
+            op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl),
+            rhs,
             ..
         } => {
-            vlk_ir::ir::semantics::width(expr) > 32
+            // Only a 64-bit shift moves by 32 or more, whatever it shifts.
+            let past_word = *op == BinOp::Shl && matches!(**rhs, Expr::Const(32..));
+            (past_word || vlk_ir::ir::semantics::width(expr) > 32)
                 && crate::ssa::ranges::of(expr).possible() >> 32 != 0
         }
         _ => false,

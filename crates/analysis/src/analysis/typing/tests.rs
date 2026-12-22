@@ -1415,6 +1415,32 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             false,
         ),
         (
+            "two words joined",
+            of_words(Expr::bin(
+                BinOp::Or,
+                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff_ffff)),
+                Expr::bin(
+                    BinOp::Shl,
+                    Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(0xffff_ffff)),
+                    Expr::Const(32),
+                ),
+            )),
+            true,
+        ),
+        (
+            "two halves joined",
+            of_words(Expr::bin(
+                BinOp::Or,
+                Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff)),
+                Expr::bin(
+                    BinOp::Shl,
+                    Expr::bin(BinOp::And, Expr::reg(2, 64), Expr::Const(0xffff)),
+                    Expr::Const(16),
+                ),
+            )),
+            false,
+        ),
+        (
             "a word chosen by a wide comparison",
             of_words(choice(load(8), Expr::reg(1, 64))),
             false,
