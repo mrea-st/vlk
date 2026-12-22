@@ -29,10 +29,18 @@ struct Frame {
 }
 
 impl Frame {
-    fn of(blocks: &[Block], sp: u16, entries: Option<&[FrameAddresses]>) -> Option<Self> {
-        let (bases, escaped) = match statement_frame_bases(blocks, sp) {
+    fn of(
+        blocks: &[Block],
+        sp: u16,
+        entries: Option<&[FrameAddresses]>,
+        landing_pads: &[(u64, Vec<(u64, u64)>)],
+    ) -> Option<Self> {
+        // The frame addresses are followed from the entries into the landing pads only
+        // where no address but the bases' reaches the frame.
+        let (bases, escaped) = match statement_frame_bases(blocks, sp, landing_pads) {
             Some(bases) => (bases, false),
-            None => (escaped_bases(blocks, sp, entries?)?, true),
+            None if landing_pads.is_empty() => (escaped_bases(blocks, sp, entries?)?, true),
+            None => return None,
         };
         let loads = blocks
             .iter()
@@ -189,7 +197,7 @@ fn unspecified(
         && !convention.arguments().contains(register)
         && link_register(convention) != Some(*register)
         && matches!(vlk_ir::ir::memory::split_offset(addr).0, Expr::Reg { index, .. } if *index == sp)
-        && unread(blocks, index, absent, at, *register).is_ok()
+        && unread(application, index, absent, at, *register).is_ok()
 }
 
 /// Whether [`check`] takes [`MEANINGLESS_SCRATCH`] on trust: it removes a store that
@@ -222,7 +230,7 @@ pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
                 Stmt::Store { .. }
             )
         })
-    }) && statement_frame_bases(&application.before, sp).is_none()
+    }) && statement_frame_bases(&application.before, sp, &application.landing_pads).is_none()
         && application.frame_addresses[0].is_some()
 }
 
@@ -304,11 +312,28 @@ pub(super) fn check(application: &Application) -> Option<Result<(), &'static str
 /// `current`: the blocks it may branch to, and whether the block ends
 /// with it. An error for a statement the walk does not follow.
 fn follow(
-    stmt: &Stmt,
+    application: &Application,
+    (block, stmt): (usize, &Stmt),
     index: &rustc_hash::FxHashMap<u64, usize>,
     pending: &mut Vec<(usize, usize)>,
 ) -> Result<bool, &'static str> {
     let out = "a removed statement is followed out of the blocks";
+    // A call may unwind into a landing pad, which reads what the frame and the
+    // registers the unwinding keeps hold there.
+    if let Stmt::Call { kind, at, .. } = stmt
+        && *kind != vlk_types::types::CallKind::Tail
+    {
+        for (pad, sites) in &application.landing_pads {
+            if vlk_ir::ir::cfg::unwinds_into(&application.before, block, *at, sites) {
+                let Some(pad) = index.get(pad) else {
+                    return Err(
+                        "a removed statement is followed into a landing pad out of the blocks",
+                    );
+                };
+                pending.push((*pad, 0));
+            }
+        }
+    }
     match stmt {
         Stmt::Ret { .. } | Stmt::Trap { .. } | Stmt::ExceptionReturn { .. } => Ok(true),
         Stmt::Br { target, .. } => {
@@ -349,9 +374,6 @@ fn dead(
     sp: u16,
     removed: &[(usize, usize)],
 ) -> Result<(), &'static str> {
-    if !application.landing_pads.is_empty() {
-        return Err("a store was removed from a function with landing pads");
-    }
     let blocks = &application.before;
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
@@ -364,7 +386,12 @@ fn dead(
     // Where other addresses do, none reaches a callee-save slot, so only the saves
     // may be removed.
     let unfollowed = "a store was removed from a frame whose addresses are not followed";
-    let Some(frame) = Frame::of(blocks, sp, application.frame_addresses[0].as_deref()) else {
+    let Some(frame) = Frame::of(
+        blocks,
+        sp,
+        application.frame_addresses[0].as_deref(),
+        &application.landing_pads,
+    ) else {
         return if unspecified.len() == removed.len() {
             Ok(())
         } else {
@@ -403,7 +430,7 @@ fn dead(
             {
                 return Err("a reload was removed of a register the caller does not keep");
             }
-            if let Err(reason) = unread(blocks, &index, &absent, (block, position), register) {
+            if let Err(reason) = unread(application, &index, &absent, (block, position), register) {
                 return Err(reason);
             }
             continue;
@@ -456,7 +483,7 @@ fn dead(
                     Stmt::Call { args: None, .. } => {
                         return Err("a removed store is followed by a call of unknown arguments");
                     }
-                    other => match follow(other, &index, &mut pending) {
+                    other => match follow(application, (current, other), &index, &mut pending) {
                         Ok(over) => ended = over,
                         Err(reason) => return Err(reason),
                     },
@@ -480,12 +507,13 @@ fn dead(
 /// written again or the function returns, the statements in `absent`
 /// left out.
 fn unread(
-    blocks: &[Block],
+    application: &Application,
     index: &rustc_hash::FxHashMap<u64, usize>,
     absent: &BTreeSet<(usize, usize)>,
     from: (usize, usize),
     register: u16,
 ) -> Result<(), &'static str> {
+    let blocks = &application.before;
     let mut pending = vec![(from.0, from.1 + 1)];
     let mut entered = vec![false; blocks.len()];
     while let Some((current, from)) = pending.pop() {
@@ -502,7 +530,7 @@ fn unread(
             }
             ended = match stmt {
                 Stmt::Assign { dest, .. } if dest.index == register => true,
-                other => match follow(other, index, &mut pending) {
+                other => match follow(application, (current, other), index, &mut pending) {
                     Ok(over) => over,
                     Err(reason) => return Err(reason),
                 },

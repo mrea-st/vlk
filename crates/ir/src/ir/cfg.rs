@@ -128,6 +128,18 @@ pub fn known_successors(blocks: &[Block]) -> Vec<Vec<usize>> {
     normal_table(blocks, &index(blocks), UnknownBranch::Stop)
 }
 
+/// Whether a call in block `block`, at instruction `at` when known, may unwind into the
+/// landing pad that protects `sites`: one at a known instruction where a site holds it,
+/// one at none where a site overlaps the block.
+pub fn unwinds_into(blocks: &[Block], block: usize, at: Option<u64>, sites: &[(u64, u64)]) -> bool {
+    let start = blocks[block].start;
+    let end = blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
+    sites.iter().any(|&(from, to)| match at {
+        Some(at) => from <= at && at < to,
+        None => from < to && start < to && from < end,
+    })
+}
+
 fn merged_successors(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],

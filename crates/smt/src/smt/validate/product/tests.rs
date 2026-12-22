@@ -7829,3 +7829,133 @@ fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
     let verdict = check(&wrong, 50_000_000, 1_000_000_000);
     assert!(matches!(verdict, Verdict::NotProved { .. }), "{verdict:?}");
 }
+
+#[test]
+fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
+    let mut call = call_of(Convention::SysV, Some(Vec::new()));
+    if let Stmt::Call { at, .. } = &mut call {
+        *at = Some(0x10);
+    }
+    let function = |stored: bool, before_call: Vec<Stmt>, pad: Vec<Stmt>| {
+        let mut entry = vec![assign(4, plus(4, -16))];
+        if stored {
+            entry.push(store(plus(4, 8), r(1)));
+        }
+        entry.extend(before_call);
+        entry.extend([call.clone(), assign(4, plus(4, 16)), ret(r(0))]);
+        let mut pad = pad;
+        pad.extend([assign(4, plus(4, 16)), ret(r(0))]);
+        vec![block(0, entry), block(0x40, pad)]
+    };
+    let checked = |before_call: Vec<Stmt>, pad: Vec<Stmt>| {
+        let mut application = framed_unfollowed(
+            function(true, before_call.clone(), pad.clone()),
+            function(false, before_call, pad),
+        );
+        application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(
+        checked(vec![], vec![assign(0, Expr::Const(0))]),
+        Verdict::Proved
+    );
+    let read = Verdict::Unchecked("a removed store is read");
+    assert_eq!(checked(vec![], vec![assign(0, frame_load(8))]), read);
+    // rbx (3) keeps the frame address the unwinding restores.
+    let through_rbx = Expr::Load {
+        addr: Box::new(plus(3, 8)),
+        width: 8,
+        signed: false,
+    };
+    assert_eq!(
+        checked(vec![assign(3, r(4))], vec![assign(0, through_rbx)]),
+        read
+    );
+}
+
+#[test]
+fn a_landing_pad_finds_the_removed_store_past_the_arguments_pushed_for_the_call() {
+    // The call pushed 8 bytes of arguments, which the landing pad is entered
+    // without: its stack pointer is 8 above the one at the call, so its slot 0
+    // is the call's slot 8.
+    let mut call = call_of(Convention::SysV, Some(Vec::new()));
+    if let Stmt::Call {
+        at, pushed_args, ..
+    } = &mut call
+    {
+        *at = Some(0x10);
+        *pushed_args = 8;
+    }
+    let function = |stored: bool, pad_read: i64| {
+        let mut entry = vec![assign(4, plus(4, -16))];
+        if stored {
+            entry.push(store(plus(4, 8), r(1)));
+        }
+        entry.extend([call.clone(), assign(4, plus(4, 16)), ret(r(0))]);
+        vec![
+            block(0, entry),
+            block(
+                0x40,
+                vec![
+                    assign(0, frame_load(pad_read)),
+                    assign(4, plus(4, 8)),
+                    ret(r(0)),
+                ],
+            ),
+        ]
+    };
+    let checked = |pad_read: i64| {
+        let mut application =
+            framed_unfollowed(function(true, pad_read), function(false, pad_read));
+        application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(0), Verdict::Unchecked("a removed store is read"));
+    assert_eq!(checked(-8), Verdict::Proved);
+}
+
+#[test]
+fn a_scratch_register_holding_a_frame_address_is_not_read_in_a_landing_pad() {
+    // The callee leaves rsi (6) alone, so it still holds the frame address after a
+    // normal return; unwinding gives no such promise for a register the caller does
+    // not keep.
+    let mut call = call_of(Convention::SysV, Some(Vec::new()));
+    if let Stmt::Call { at, clobbers, .. } = &mut call {
+        *at = Some(0x10);
+        *clobbers = Some(vlk_types::types::Registers::default());
+    }
+    let through_rsi = Expr::Load {
+        addr: Box::new(plus(6, 8)),
+        width: 8,
+        signed: false,
+    };
+    let function = |stored: bool| {
+        let mut entry = vec![assign(4, plus(4, -16))];
+        if stored {
+            entry.push(store(plus(4, 8), r(1)));
+        }
+        entry.extend([
+            assign(6, r(4)),
+            call.clone(),
+            assign(4, plus(4, 16)),
+            ret(r(0)),
+        ]);
+        vec![
+            block(0, entry),
+            block(
+                0x40,
+                vec![
+                    assign(0, through_rsi.clone()),
+                    assign(4, plus(4, 16)),
+                    ret(r(0)),
+                ],
+            ),
+        ]
+    };
+    let mut application = framed_unfollowed(function(true), function(false));
+    application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+    assert!(matches!(
+        check(&application, 50_000_000, 1_000_000_000),
+        Verdict::Unchecked(_)
+    ));
+}

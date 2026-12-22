@@ -280,12 +280,16 @@ pub fn step_frame_bases(bases: &mut FrameBases, stmt: &Stmt, sp: u16) -> Option<
 /// The frame bases on entry to each block, the stack pointer's among them,
 /// when [`step_frame_bases`] follows every statement and every block is
 /// reached along the edges from the entry with the stack pointer at one
-/// place. A register that edges into a block leave holding different frame
+/// place, a call's unwinding into one of `landing_pads` among the edges. A register that edges into a block leave holding different frame
 /// addresses, or a frame address on some and none on others, is no base
 /// there, and nothing may read it before it is written. No address outside
 /// the frame bases then reaches the frame, as no other register and no
 /// memory comes to hold one that is used.
-pub fn frame_bases(blocks: &[Block], sp: u16) -> Option<Vec<FrameBases>> {
+pub fn frame_bases(
+    blocks: &[Block],
+    sp: u16,
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+) -> Option<Vec<FrameBases>> {
     #[derive(Clone, PartialEq)]
     struct Followed {
         bases: FrameBases,
@@ -327,8 +331,36 @@ pub fn frame_bases(blocks: &[Block], sp: u16) -> Option<Vec<FrameBases>> {
                 joined
             })
         },
-        &[],
-        |state: &Followed, _| state.clone(),
+        landing_pads,
+        // A landing pad is entered with the stack pointer where it was at the call,
+        // less the arguments pushed for it, and the bases in registers the convention
+        // keeps for the caller, which unwinding restores. The others may still hold a
+        // frame address or not, so nothing may read them before writing them.
+        |state: &Followed, call| {
+            let mut state = state.clone();
+            if let Stmt::Call {
+                pushed_args,
+                convention,
+                ..
+            } = call
+            {
+                let clobbered = convention.clobbered();
+                let lost: Vec<u16> = state
+                    .bases
+                    .keys()
+                    .copied()
+                    .filter(|register| *register != sp && clobbered.contains(register))
+                    .collect();
+                for register in lost {
+                    state.bases.remove(&register);
+                    state.mixed.insert(register);
+                }
+                if let Some(at) = state.bases.get_mut(&sp) {
+                    *at = at.wrapping_add_unsigned(*pushed_args);
+                }
+            }
+            state
+        },
     )?;
     entries
         .into_iter()
@@ -338,8 +370,12 @@ pub fn frame_bases(blocks: &[Block], sp: u16) -> Option<Vec<FrameBases>> {
 
 /// The frame bases before each statement of each block, where
 /// [`frame_bases`] follows them.
-pub fn statement_frame_bases(blocks: &[Block], sp: u16) -> Option<Vec<Vec<FrameBases>>> {
-    let entries = frame_bases(blocks, sp)?;
+pub fn statement_frame_bases(
+    blocks: &[Block],
+    sp: u16,
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+) -> Option<Vec<Vec<FrameBases>>> {
+    let entries = frame_bases(blocks, sp, landing_pads)?;
     let statements = blocks
         .iter()
         .zip(entries)
@@ -699,10 +735,12 @@ pub fn stack_offsets(
         }
         bases.contains_key(&sp).then_some(())
     };
-    let unwind = |bases: &FrameBases, pushed_args: u64| {
+    let unwind = |bases: &FrameBases, call: &Stmt| {
         let mut bases = bases.clone();
-        if let Some(at) = bases.get_mut(&sp) {
-            *at = at.wrapping_add_unsigned(pushed_args);
+        if let Stmt::Call { pushed_args, .. } = call
+            && let Some(at) = bases.get_mut(&sp)
+        {
+            *at = at.wrapping_add_unsigned(*pushed_args);
         }
         bases
     };
@@ -730,7 +768,7 @@ pub fn stack_offsets(
 /// each statement reached, which it is given with its block and position,
 /// and `join` combining the states edges bring a block. A call other than a
 /// tail call that unwinds into one of `landing_pads` brings it the state after
-/// the call that `unwind` gives for the arguments pushed for the call. The
+/// the call that `unwind` gives for the call. The
 /// state on entry to each block; none in a block no edge reaches, and none
 /// at all when `step` or `join` gives none.
 fn follow<S: Clone + PartialEq>(
@@ -739,7 +777,7 @@ fn follow<S: Clone + PartialEq>(
     mut step: impl FnMut(&mut S, (usize, usize), &Stmt) -> Option<()>,
     join: impl Fn(&S, &S) -> Option<S>,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-    unwind: impl Fn(&S, u64) -> S,
+    unwind: impl Fn(&S, &Stmt) -> S,
 ) -> Option<Vec<Option<S>>> {
     let index = crate::ir::cfg::index(blocks);
     let mut entries: Vec<Option<S>> = vec![None; blocks.len()];
@@ -780,21 +818,14 @@ fn follow<S: Clone + PartialEq>(
                 | Stmt::Trap { .. }
                 | Stmt::ExceptionReturn { .. }
                 | Stmt::BrIndirect { .. } => ended = true,
-                Stmt::Call {
-                    kind,
-                    at,
-                    pushed_args,
-                    ..
-                } if !landing_pads.is_empty() && *kind != vlk_types::types::CallKind::Tail => {
-                    let start = blocks[block].start;
-                    let end = blocks.get(block + 1).map_or(u64::MAX, |next| next.start);
+                Stmt::Call { kind, at, .. }
+                    if !landing_pads.is_empty() && *kind != vlk_types::types::CallKind::Tail =>
+                {
                     for (pad, sites) in landing_pads {
-                        let unwinds = sites.iter().any(|&(from, to)| match at {
-                            Some(at) => from <= *at && *at < to,
-                            None => from < to && start < to && from < end,
-                        });
-                        if unwinds && let Some(pad) = index.get(pad) {
-                            targets.push((*pad, unwind(&state, *pushed_args)));
+                        if crate::ir::cfg::unwinds_into(blocks, block, *at, sites)
+                            && let Some(pad) = index.get(pad)
+                        {
+                            targets.push((*pad, unwind(&state, stmt)));
                         }
                     }
                 }

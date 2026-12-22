@@ -930,7 +930,7 @@ impl FrameSlots {
             pointer,
         };
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let Some(bases) = statement_frame_bases(&ir.blocks, sp) else {
+        let Some(bases) = statement_frame_bases(&ir.blocks, sp, &[]) else {
             return slots;
         };
         // The writes to the frame as the bytes they cover, with the value of

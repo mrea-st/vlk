@@ -48,7 +48,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
     let private_frame = !frame_address_escapes(ir, sp);
     let atomic_private_frame = fixed_private_frame(ir, sp);
     let convention = ir.convention;
-    let bases = statement_frame_bases(&ir.blocks, sp);
+    let bases = statement_frame_bases(&ir.blocks, sp, &[]);
     let big_endian = ir.big_endian;
     let mut frame_reads = Vec::new();
     for (block, bases) in ir.blocks.iter().zip(bases.iter().flatten()) {
