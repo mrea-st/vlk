@@ -1274,3 +1274,35 @@ fn narrowed_extended_words_are_equivalent() {
     assert_eq!(changed, first.len() * second.len() * compared.len());
     proofs.check();
 }
+
+#[test]
+fn a_double_made_of_an_integer_word_is_the_integer_converted() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let x = Expr::reg(3, 32);
+    let flipped = raw_bin(BinOp::Xor, x.clone(), Expr::Const(0x8000_0000));
+    for (name, word, bias) in [
+        ("unsigned", x.clone(), 0x4330_0000_0000_0000),
+        ("signed", flipped, 0x4330_0000_8000_0000),
+        ("signed, flipped before", x, 0x4330_0000_8000_0000),
+    ] {
+        let joined = raw_bin(BinOp::Or, word, Expr::Const(0x4330_0000_0000_0000));
+        let before = FunctionIr::single_block(
+            Isa::PowerPc,
+            vec![Stmt::Ret {
+                value: Expr::apply(
+                    vlk_ir::ir::Operation::FloatSub(vlk_types::types::Precision::Double),
+                    vec![joined, Expr::Const(bias)],
+                ),
+                at: None,
+            }],
+        );
+        let mut after = before.clone();
+        vlk_analysis::passes::simplify::simplify(&mut after);
+        assert_ne!(before.blocks[0].stmts, after.blocks[0].stmts, "{name}");
+        proofs.function(format!("converted word, {name}"), &before, &after);
+    }
+    proofs.check();
+}

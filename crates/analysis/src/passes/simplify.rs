@@ -865,7 +865,9 @@ fn simplify_expr(expr: Expr, constants: &FxHashMap<u16, u64>) -> Expr {
                 Some(value) => Expr::constant(value),
                 None => {
                     let applied = Expr::Apply { op, args };
-                    counted_bits(&applied).unwrap_or(applied)
+                    counted_bits(&applied)
+                        .or_else(|| converted_word(&applied))
+                        .unwrap_or(applied)
                 }
             }
         }
@@ -1010,6 +1012,73 @@ fn counted_bits(expr: &Expr) -> Option<Expr> {
     counts
         .into_iter()
         .reduce(|sum, count| Expr::bin(vlk_ir::ir::BinOp::Add, sum, count))
+}
+
+/// The conversion of a 32-bit integer to a double that a machine without an
+/// instruction for it makes of the double's words: below `0x43300000` a word
+/// `w` makes 2^52 + w, and w is left once 2^52 is taken off. A signed integer
+/// has its sign bit flipped first, which adds 2^31 to take off too.
+fn converted_word(expr: &Expr) -> Option<Expr> {
+    use vlk_ir::ir::Operation;
+    use vlk_types::types::Precision;
+    const TWO_52: u64 = 0x4330_0000_0000_0000;
+    const SIGN: u64 = 0x8000_0000;
+    let Expr::Apply {
+        op: Operation::FloatSub(Precision::Double),
+        args,
+    } = expr
+    else {
+        return None;
+    };
+    let [
+        Expr::Bin {
+            op: BinOp::Or,
+            lhs: word,
+            rhs: high,
+        },
+        Expr::Const(bias),
+    ] = args.as_slice()
+    else {
+        return None;
+    };
+    if **high != Expr::Const(TWO_52) || !fits32(word) {
+        return None;
+    }
+    let convert = |signed, value: &Expr| {
+        let to = Precision::Double;
+        let op = Operation::IntToFloat {
+            signed,
+            bits: 32,
+            to,
+        };
+        Some(Expr::apply(op, vec![value.clone()]))
+    };
+    if *bias == TWO_52 {
+        return convert(false, word);
+    }
+    if *bias != TWO_52 | SIGN {
+        return None;
+    }
+    let flipped = match word.as_ref() {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if **rhs == Expr::Const(0xffff_ffff) => lhs,
+        word => word,
+    };
+    match flipped {
+        Expr::Bin {
+            op: BinOp::Xor,
+            lhs,
+            rhs,
+        } if **rhs == Expr::Const(SIGN) => convert(true, lhs),
+        // The bit was flipped where the word was set.
+        word => convert(
+            true,
+            &Expr::bin(BinOp::Xor, word.clone(), Expr::Const(SIGN)),
+        ),
+    }
 }
 
 /// `x` without a mask to 32 bits it does not need: a value that already

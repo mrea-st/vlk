@@ -365,7 +365,8 @@ fn forward_comparison(
 
 /// Replaces loads of remembered stores with the stored values, and loads
 /// of bytes inside a wider store with those bytes of its value where
-/// [`stored_part`] takes them.
+/// [`stored_part`] takes them, or over several narrower ones with their
+/// values joined where [`stored_words`] does.
 fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], big_endian: bool) {
     match expr {
         Expr::Load {
@@ -409,8 +410,10 @@ fn forward_expr(expr: &mut Expr, pending: &[(u8, Expr, Expr)], big_endian: bool)
             } else {
                 object::Endianness::Little
             };
-            if let Some(part) = stored_part(addr, *width, *signed, pending, order) {
-                *expr = part;
+            if let Some(value) = stored_part(addr, *width, *signed, pending, order)
+                .or_else(|| stored_words(addr, *width, *signed, pending, order))
+            {
+                *expr = value;
             }
         }
         Expr::Bin { op, lhs, rhs } => {
@@ -555,6 +558,58 @@ fn stored_part(
         } else {
             part
         })
+    })
+}
+
+/// The value a load reads from several narrower remembered stores to the
+/// same base that cover its bytes between them. As for [`stored_part`], only
+/// a big-endian target needs it.
+fn stored_words(
+    addr: &Expr,
+    width: u8,
+    signed: bool,
+    pending: &[(u8, Expr, Expr)],
+    order: object::Endianness,
+) -> Option<Expr> {
+    use vlk_ir::ir::BinOp;
+    if order == object::Endianness::Little {
+        return None;
+    }
+    let (base, offset) = split_offset(addr);
+    let mut left = width;
+    let mut joined: Option<Expr> = None;
+    while left > 0 {
+        let at = offset.checked_add(i64::from(width - left))?;
+        let (stored_width, value) = pending.iter().find_map(|(stored_width, stored, value)| {
+            let (stored_base, start) = split_offset(stored);
+            (stored_base == base && start == at && *stored_width <= left)
+                .then_some((*stored_width, value))
+        })?;
+        left -= stored_width;
+        let bits = u32::from(stored_width) * 8;
+        let part = Expr::bin(
+            BinOp::And,
+            value.clone(),
+            Expr::Const(vlk_ir::ir::semantics::mask(bits)),
+        );
+        let placed = if left == 0 {
+            part
+        } else {
+            Expr::bin(BinOp::Shl, part, Expr::Const(u64::from(left) * 8))
+        };
+        joined = Some(match joined {
+            None => placed,
+            Some(above) => Expr::bin(BinOp::Or, placed, above),
+        });
+    }
+    let value = joined?;
+    Some(if signed {
+        Expr::SignExtend {
+            value: Box::new(value),
+            width,
+        }
+    } else {
+        value
     })
 }
 

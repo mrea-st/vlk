@@ -715,6 +715,77 @@ fn a_big_endian_load_inside_a_wider_store_reads_those_bytes_of_its_value() {
     }
 }
 
+#[test]
+fn a_big_endian_load_over_narrower_stores_joins_their_values() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let store = |offset: i64, register: u16, width: u8| Stmt::Store {
+        addr: slot(offset),
+        value: Expr::reg(register, 64),
+        width,
+        at: None,
+    };
+    let part = |register: u16, mask: u64, shift: u64| {
+        let part = Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::Const(mask));
+        if shift == 0 {
+            part
+        } else {
+            Expr::bin(BinOp::Shl, part, Expr::Const(shift))
+        }
+    };
+    let words = Expr::bin(BinOp::Or, part(4, 0xffff_ffff, 0), part(3, 0xffff_ffff, 32));
+    for (big_endian, stores, width, signed, expected) in [
+        (true, vec![(-16, 3, 4), (-12, 4, 4)], 8, false, Some(words)),
+        (
+            true,
+            vec![(-14, 4, 1), (-13, 5, 1), (-16, 3, 2)],
+            4,
+            true,
+            Some(Expr::SignExtend {
+                value: Box::new(Expr::bin(
+                    BinOp::Or,
+                    part(5, 0xff, 0),
+                    Expr::bin(BinOp::Or, part(4, 0xff, 8), part(3, 0xffff, 16)),
+                )),
+                width: 4,
+            }),
+        ),
+        // Bytes no store wrote, and a store that reaches past the load.
+        (true, vec![(-16, 3, 4)], 8, false, None),
+        (true, vec![(-16, 3, 2), (-14, 4, 4)], 4, false, None),
+        // The later store wrote over part of the first.
+        (
+            true,
+            vec![(-16, 3, 4), (-12, 4, 4), (-14, 5, 1)],
+            8,
+            false,
+            None,
+        ),
+        (false, vec![(-16, 3, 4), (-12, 4, 4)], 8, false, None),
+    ] {
+        let read = Expr::Load {
+            addr: Box::new(slot(-16)),
+            width,
+            signed,
+        };
+        let mut stmts: Vec<Stmt> = stores
+            .into_iter()
+            .map(|(offset, register, width)| store(offset, register, width))
+            .collect();
+        stmts.push(Stmt::Ret {
+            value: read.clone(),
+            at: None,
+        });
+        let mut ir = FunctionIr::single_block(Isa::PowerPc, stmts);
+        ir.big_endian = big_endian;
+        forward_stored_values(&mut ir);
+        let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+            panic!("return");
+        };
+        assert_eq!(*value, expected.unwrap_or(read), "{}", ir.render());
+    }
+}
+
 /// An atomic add of x6 at x2, or an atomic store there.
 fn atomic(op: vlk_ir::ir::AtomicOp) -> Stmt {
     let observed = op != vlk_ir::ir::AtomicOp::Store;

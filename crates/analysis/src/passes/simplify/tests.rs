@@ -894,3 +894,93 @@ fn a_store_of_what_its_stack_bytes_hold_goes() {
     simplify(&mut ir);
     assert_eq!(ir.blocks[0].stmts, kept);
 }
+
+#[test]
+fn a_double_made_of_an_integer_word_is_the_integer_converted() {
+    use vlk_ir::ir::Operation;
+    use vlk_types::types::Precision;
+    let flipped = |value: Expr| Expr::bin(BinOp::Xor, value, Expr::Const(0x8000_0000));
+    let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    let x = Expr::reg(3, 32);
+    let wide = Expr::reg(4, 64);
+    let (two_52, signed_bias) = (0x4330_0000_0000_0000, 0x4330_0000_8000_0000);
+    for (word, high, bias, expected) in [
+        (x.clone(), 0x4330_0000, two_52, Some((false, x.clone()))),
+        (
+            flipped(x.clone()),
+            0x4330_0000,
+            signed_bias,
+            Some((true, x.clone())),
+        ),
+        (
+            low(flipped(wide.clone())),
+            0x4330_0000,
+            signed_bias,
+            Some((true, wide.clone())),
+        ),
+        // Where the word was set with the sign flipped, it is flipped back;
+        // other constants leave another value.
+        (
+            x.clone(),
+            0x4330_0000,
+            signed_bias,
+            Some((true, flipped(x.clone()))),
+        ),
+        (x.clone(), 0x4340_0000, two_52, None),
+        (x, 0x4330_0000, two_52 + 1, None),
+        (wide, 0x4330_0000, two_52, None),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::PowerPc,
+            vec![Stmt::Ret {
+                value: Expr::apply(
+                    Operation::FloatSub(Precision::Double),
+                    vec![joined_words(word, Expr::Const(high)), Expr::Const(bias)],
+                ),
+                at: None,
+            }],
+        );
+        let before = ir.clone();
+        simplify(&mut ir);
+        let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[0] else {
+            panic!("return");
+        };
+        let conversion = |signed| Operation::IntToFloat {
+            signed,
+            bits: 32,
+            to: Precision::Double,
+        };
+        match expected {
+            Some((signed, from)) => {
+                assert_eq!(*value, Expr::apply(conversion(signed), vec![from]));
+            }
+            None => assert!(!ir.render().contains("int"), "{}", ir.render()),
+        }
+        for word in [0, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x1234_5678] {
+            let registers = [(3, word), (4, word | 0xabcd << 32)];
+            let run = |ir: &FunctionIr| {
+                vlk_eval::eval::run(
+                    ir,
+                    &vlk_eval::eval::Setup {
+                        seed: 1,
+                        convention: vlk_eval::eval::Convention {
+                            arguments: &[],
+                            clobbered: &[],
+                        },
+                        registers: &registers,
+                        memory: &[],
+                        step_limit: 8,
+                    },
+                )
+            };
+            let (
+                vlk_eval::eval::Outcome::Return { value: a, .. },
+                vlk_eval::eval::Outcome::Return { value: b, .. },
+            ) = (run(&before), run(&ir))
+            else {
+                panic!("return");
+            };
+            assert_eq!(a, b, "{word:x}");
+        }
+    }
+}

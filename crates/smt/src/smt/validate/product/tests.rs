@@ -4748,6 +4748,41 @@ fn a_load_past_a_store_through_another_register_reads_what_the_addresses_decide(
 }
 
 #[test]
+fn a_big_endian_load_over_narrower_stores_is_their_values_joined() {
+    let isa = vlk_base::target::Isa::PowerPc;
+    let sp = vlk_arch::arch::stack_pointer(isa);
+    let slot = |offset| raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let stores = vec![
+        store_of(slot(0x10), r(3), 4),
+        store_of(slot(0x14), r(4), 2),
+        store_of(slot(0x16), r(5), 2),
+    ];
+    let mut stmts = stores.clone();
+    stmts.push(ret(load_of(slot(0x10), 8)));
+    let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, stmts);
+    ir.big_endian = true;
+    let before = ir.blocks.clone();
+    vlk_analysis::passes::memory::forward_stored_values(&mut ir);
+    assert!(!ir.render().contains("load"), "{}", ir.render());
+    let against = |after: Vec<Block>| {
+        let mut application = application(before.clone(), after);
+        application.big_endian = true;
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(against(ir.blocks.clone()), Verdict::Proved);
+    // The words in the other order.
+    let low = |register| raw_bin(BinOp::And, r(register), Expr::Const(0xffff_ffff));
+    let mut swapped = stores;
+    swapped.push(ret(raw_bin(
+        BinOp::Or,
+        raw_bin(BinOp::Shl, low(4), Expr::Const(32)),
+        low(3),
+    )));
+    let start = before[0].start;
+    assert!(not_proved(&against(vec![block(start, swapped)])));
+}
+
+#[test]
 fn a_store_compared_with_part_of_a_load_starts_at_that_part() {
     // The newer store gives the load's low bytes; the older one, through another register,
     // may give some of the others.
