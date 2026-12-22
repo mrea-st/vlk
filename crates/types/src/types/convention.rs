@@ -319,10 +319,31 @@ impl Convention {
 
     /// Whether a function may return more than one integer in registers:
     /// Go's register ABI returns each result in one, and the System V,
-    /// `AArch64` and ELF v2 conventions return a value of two words in two.
+    /// `AArch64`, RISC-V, n64 and ELF v2 conventions return a value of two
+    /// words in two.
     #[must_use]
     pub fn several_results(self) -> bool {
-        self.go_registers() || matches!(self, Self::SysV | Self::Aapcs64 | Self::Lp64 | Self::Elfv2)
+        self.go_registers()
+            || matches!(
+                self,
+                Self::SysV | Self::Aapcs64 | Self::Lp64 | Self::N64 | Self::Elfv2
+            )
+    }
+
+    /// The registers of `results` that hold integers, which come before
+    /// those that hold floats.
+    #[must_use]
+    pub fn integer_results(self) -> &'static [u16] {
+        let results = self.results();
+        let count = match self {
+            // f0 and f2 return floats and pass no argument.
+            Self::O32 | Self::N64 => 2,
+            _ => results
+                .iter()
+                .take_while(|register| !self.float_arguments().contains(register))
+                .count(),
+        };
+        &results[..count]
     }
 
     /// Whether the convention is Go's register ABI, whose callee spills its
@@ -689,10 +710,10 @@ impl Convention {
                 0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82, 83,
                 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
             ],
-            // And xmm0 to xmm7 and the x87 registers.
+            // And xmm0 to xmm7, the x87 registers and the float a call returns there.
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => &[
                 0, 1, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 282, 283,
-                284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+                284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 318,
             ],
             // a0 to a7, t0 to t6 and ra; ft0 to ft7, fa0 to fa7 and ft8 to
             // ft11.

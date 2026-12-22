@@ -79,6 +79,14 @@ pub(super) fn argument(value: &Expr, ctx: &Ctx<'_>) -> String {
             ctx,
         );
     }
+    if vlk_arch::arch::pointer_bytes(ctx.isa) == 4
+        && matches!(
+            value,
+            Expr::Reg { width: ..=32, .. } | Expr::Load { width: ..=4, .. }
+        )
+    {
+        return expr::render_value_at(value, ctx, 32, false);
+    }
     render_value(value, ctx)
 }
 

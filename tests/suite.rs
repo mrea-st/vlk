@@ -82,6 +82,7 @@ mod unpack;
 mod upx_builtin;
 mod variadic;
 mod wasm;
+mod x87;
 mod xrefs;
 
 /// Cargo builds only what a module here names, so a file left out would

@@ -2,6 +2,8 @@
 //! signed operations and comparisons act at the wider of their operands' widths, as the
 //! instruction they came from did.
 
+mod extended;
+
 use super::{BinOp, Cond, Expr, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
@@ -66,11 +68,12 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::LaneMask(_)
             | Operation::Results
             | Operation::LongDouble(_)
-            | Operation::VaList => 64,
+            | Operation::VaList
+            | Operation::ExtendSignificand(_) => 64,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
             Operation::HalfToFloat(precision) => u32::from(precision.bits()),
-            Operation::FloatToHalf(_) => 16,
+            Operation::FloatToHalf(_) | Operation::ExtendTop(_) => 16,
             Operation::WideDivide { bits, .. } => u32::from(*bits),
             Operation::SignBits(bits) => 64 / u32::from(*bits),
             // A count of up to 64 bits, with no sign.
@@ -358,7 +361,10 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatUnordered(p)
         | Operation::FloatToInt { from: p, .. }
         | Operation::FloatConvert { from: p, .. }
-        | Operation::FloatToHalf(p) => p.bits(),
+        | Operation::FloatToHalf(p)
+        | Operation::ExtendSignificand(p)
+        | Operation::ExtendTop(p)
+        | Operation::FloatQuiet(p) => p.bits(),
         Operation::HalfToFloat(_) => 16,
         Operation::ReciprocalEstimate { .. } => 32,
         Operation::Lanes(..)
@@ -381,6 +387,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::Results
         | Operation::LongDouble(_)
         | Operation::VaList
+        | Operation::RoundExtended(_)
         | Operation::Undefined => 64,
         Operation::WideDivide { bits, .. } => bits,
         Operation::IntToFloat { bits, .. }
@@ -696,6 +703,10 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             Precision::Double => args[0],
             Precision::Single => widen(args[0] as u32),
         })),
+        Operation::ExtendSignificand(precision) => extended::widen(args[0], precision).0,
+        Operation::ExtendTop(precision) => extended::widen(args[0], precision).1,
+        Operation::RoundExtended(precision) => extended::round(args[0], args[1], precision),
+        Operation::FloatQuiet(precision) => extended::quiet(args[0], precision),
         Operation::ReciprocalEstimate {
             square_root,
             float: false,

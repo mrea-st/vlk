@@ -1456,3 +1456,55 @@ fn flips_by_constants_are_one_flip() {
     }
     proofs.check();
 }
+
+#[test]
+fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
+    use vlk_ir::ir::Operation;
+    use vlk_types::types::Precision::{Double, Single};
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let mut wrong = Proofs::default();
+    let returned = |value| FunctionIr::single_block(Isa::I386, vec![Stmt::Ret { value, at: None }]);
+    let (a, b) = (Expr::reg(1, 64), Expr::reg(2, 64));
+    for (precision, other) in [(Single, Double), (Double, Single)] {
+        let through = |from, significand: &Expr, top: &Expr| {
+            returned(Expr::apply(
+                Operation::RoundExtended(precision),
+                vec![
+                    Expr::apply(
+                        Operation::ExtendSignificand(from),
+                        vec![significand.clone()],
+                    ),
+                    Expr::apply(Operation::ExtendTop(from), vec![top.clone()]),
+                ],
+            ))
+        };
+        let before = through(precision, &a, &a);
+        let mut after = before.clone();
+        vlk_analysis::passes::simplify::simplify(&mut after);
+        let quiet = Expr::apply(Operation::FloatQuiet(precision), vec![a.clone()]);
+        assert_eq!(after.blocks[0].stmts, returned(quiet).blocks[0].stmts);
+        proofs.function(format!("x87 stack, {precision:?}"), &before, &after);
+        // A signalling NaN does not come back as it was.
+        let bits = Expr::bin(
+            BinOp::And,
+            a.clone(),
+            Expr::constant(vlk_ir::ir::semantics::mask(u32::from(precision.bits()))),
+        );
+        wrong.function(
+            format!("x87 stack, {precision:?}"),
+            &before,
+            &returned(bits),
+        );
+        // Rounded to another precision, or made of two values, it stays.
+        for before in [through(other, &a, &a), through(precision, &a, &b)] {
+            let mut after = before.clone();
+            vlk_analysis::passes::simplify::simplify(&mut after);
+            assert_eq!(before.blocks[0].stmts, after.blocks[0].stmts);
+        }
+    }
+    proofs.check();
+    wrong.refuted().check();
+}

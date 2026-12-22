@@ -29,14 +29,14 @@ uint64_t sub_113de();
 -- decompile
 /* vlk pseudo-C: l3 @ 0x1126c */
 int32_t l3(int32_t a0, int32_t a1) {
-    return sub_11274((uint32_t)a0, (uint32_t)a1, 3, 0);
+    return sub_11274(a0, a1, 3, 0);
 }
 
 == 0x1127e l10
 -- decompile
 /* vlk pseudo-C: l10 @ 0x1127e */
 int32_t l10(int32_t a0, int32_t a1) {
-    return sub_11286((uint32_t)a0, (uint32_t)a1, 10, 0);
+    return sub_11286(a0, a1, 10, 0);
 }
 
 == 0x11290 h3
@@ -131,7 +131,7 @@ int32_t pdiv16l(uint32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: lmod10x @ 0x113d6 */
 int32_t lmod10x(int32_t a0, int32_t a1) {
-    return sub_113de((uint32_t)a0, (uint32_t)a1, 10, 0);
+    return sub_113de(a0, a1, 10, 0);
 }
 
 == 0x113e8 umod10x

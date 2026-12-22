@@ -4,7 +4,8 @@
 //! An access is private to its side when that side hands out no address in its frame
 //! ([`super::facts::frame_private`]), the access's address is a frame base plus a constant
 //! ([`vlk_ir::ir::memory::FrameAddresses::offset`]), and every byte it reaches lies below
-//! the stack pointer's value on entry. Nothing but the function then reaches those bytes,
+//! the stack pointer's value on entry, or where the convention has the caller leave room
+//! for the function to keep its register arguments. Nothing but the function then reaches those bytes,
 //! and a callee only from its own stack pointer, as far as [`call_reach`] says. Each slot,
 //! the bytes such accesses reach, is a register both sides have: a store to it assigns the
 //! register and a load reads it, so that a pass that adds or removes such stores changes
@@ -18,6 +19,7 @@ use vlk_ir::ir::{Block, Expr, RegRef, Stmt};
 
 use super::Application;
 use super::facts::frame_private;
+use super::run::observable;
 use crate::smt::validate::{expressions, expressions_mut, registers_read};
 
 /// A slot: its register, how far past the stack pointer's entry value it starts, and how
@@ -45,6 +47,15 @@ pub struct Separated {
 /// slot model does not see which slots such a callee reads.
 pub const UNSEEN_STACK_READ: &str = "a frame slot a callee of unknown arguments may read";
 
+/// Whether the `width` bytes at `offset` all lie in `spills`.
+pub(super) fn within(spills: Option<(i64, i64)>, offset: i64, width: u8) -> bool {
+    spills.is_some_and(|(start, limit)| start <= offset && offset + i64::from(width) <= limit)
+}
+
+/// What registers and memory hold of the frame, and the bytes past the stack pointer on
+/// entry that are the function's too.
+struct Frame<'s>(&'s FrameAddresses, Option<(i64, i64)>);
+
 /// Where an access goes.
 enum Place {
     Slot(i64, u8),
@@ -52,21 +63,31 @@ enum Place {
 }
 
 /// Where the `width` bytes at `addr` lie, with the frame as `state` holds it; none where
-/// the address is in the frame at no constant offset, or reaches both the private bytes
-/// and those past them.
-fn place(state: &FrameAddresses, addr: &Expr, width: u8) -> Option<Place> {
+/// the address is in the frame at no constant offset, or reaches both the private bytes,
+/// `spills` among them, and others.
+fn place(state: &Frame<'_>, addr: &Expr, width: u8) -> Option<Place> {
+    let Frame(state, spills) = *state;
     match state.offset(addr) {
-        Some(offset) if offset.checked_add(i64::from(width))? <= 0 => {
+        Some(offset)
+            if offset.checked_add(i64::from(width))? <= 0 || within(spills, offset, width) =>
+        {
             Some(Place::Slot(offset, width))
         }
-        Some(offset) if offset >= 0 => Some(Place::Memory),
+        Some(offset)
+            if offset >= 0
+                && spills.is_none_or(|(start, limit)| {
+                    offset + i64::from(width) <= start || limit <= offset
+                }) =>
+        {
+            Some(Place::Memory)
+        }
         Some(_) => None,
         None => state.outside(addr).then_some(Place::Memory),
     }
 }
 
 /// The accesses of the loads in `expr`.
-fn loads(state: &FrameAddresses, expr: &Expr, found: &mut Vec<Option<Place>>) {
+fn loads(state: &Frame<'_>, expr: &Expr, found: &mut Vec<Option<Place>>) {
     if let Expr::Load { addr, width, .. } = expr {
         found.push(place(state, addr, *width));
     }
@@ -76,7 +97,7 @@ fn loads(state: &FrameAddresses, expr: &Expr, found: &mut Vec<Option<Place>>) {
 }
 
 /// The accesses `stmt` makes, with the frame as `state` holds it before it.
-fn accesses(state: &FrameAddresses, stmt: &Stmt) -> Vec<Option<Place>> {
+fn accesses(state: &Frame<'_>, stmt: &Stmt) -> Vec<Option<Place>> {
     let mut found = Vec::new();
     if let Stmt::Store { addr, width, .. } = stmt {
         found.push(place(state, addr, *width));
@@ -88,7 +109,7 @@ fn accesses(state: &FrameAddresses, stmt: &Stmt) -> Vec<Option<Place>> {
 }
 
 /// Replaces the loads of slots in `expr` by their registers.
-fn read(state: &FrameAddresses, expr: &mut Expr, slots: &[Slot]) {
+fn read(state: &Frame<'_>, expr: &mut Expr, slots: &[Slot]) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
         read(state, child, slots);
     }
@@ -119,6 +140,28 @@ fn read(state: &FrameAddresses, expr: &mut Expr, slots: &[Slot]) {
 /// private and every access the function makes is a slot whole, a slot no access overlaps
 /// otherwise, or memory past the frame.
 pub fn separated(application: &Application) -> Option<Application> {
+    let apart = keeping_apart(application, None);
+    let Some(spills) = application.spills else {
+        return apart;
+    };
+    // The room for register arguments is told from the caller's memory only where the two
+    // sides do not store to it alike.
+    let alike = |apart: &Application| {
+        let counted = |blocks: &[Block]| -> Vec<usize> {
+            blocks
+                .iter()
+                .map(|block| block.stmts.iter().filter(|stmt| observable(stmt)).count())
+                .collect()
+        };
+        counted(&apart.before) == counted(&apart.after)
+    };
+    if apart.as_ref().is_some_and(alike) {
+        return apart;
+    }
+    keeping_apart(application, Some(spills)).or(apart)
+}
+
+fn keeping_apart(application: &Application, spills: Option<(i64, i64)>) -> Option<Application> {
     let sp = application.private_frame?;
     if !application.landing_pads.is_empty() || !frame_private(&application.after, &[], sp) {
         return None;
@@ -135,7 +178,7 @@ pub fn separated(application: &Application) -> Option<Application> {
         for (index, (block, entry)) in blocks.iter().zip(entries).enumerate() {
             let mut state = entry.clone();
             for (position, stmt) in block.stmts.iter().enumerate() {
-                for access in accesses(&state, stmt) {
+                for access in accesses(&Frame(&state, spills), stmt) {
                     if let Place::Slot(offset, width) = access? {
                         found.insert((offset, width));
                     }
@@ -202,7 +245,7 @@ pub fn separated(application: &Application) -> Option<Application> {
                     .map(|stmt| {
                         let mut rewritten = stmt.clone();
                         for expr in expressions_mut(&mut rewritten) {
-                            read(&state, expr, &slots);
+                            read(&Frame(&state, spills), expr, &slots);
                         }
                         if let Stmt::Store {
                             at,
@@ -210,7 +253,8 @@ pub fn separated(application: &Application) -> Option<Application> {
                             value,
                             width,
                         } = &rewritten
-                            && let Some(Place::Slot(offset, _)) = place(&state, addr, *width)
+                            && let Some(Place::Slot(offset, _)) =
+                                place(&Frame(&state, spills), addr, *width)
                         {
                             let slot = slots
                                 .iter()

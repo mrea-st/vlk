@@ -138,7 +138,7 @@ int32_t smod10(int32_t a0) {
 /* ref: 0x30518 .got */
 int32_t lmod10(int32_t a0, int32_t a1) {
     int32_t v1 = g_30518;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 10, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 10, 0);
 }
 -- references
 0x30518 .got
@@ -209,7 +209,7 @@ int32_t lnegate(uint32_t a0) {
 /* ref: 0x30518 .got */
 int32_t lmod3(int32_t a0, int32_t a1) {
     int32_t v1 = g_30518;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 3, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 3, 0);
 }
 -- references
 0x30518 .got
@@ -220,7 +220,7 @@ int32_t lmod3(int32_t a0, int32_t a1) {
 /* ref: 0x3051c .got */
 int32_t ldiv3(int32_t a0, int32_t a1) {
     int32_t v1 = g_3051c;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 3, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 3, 0);
 }
 -- references
 0x3051c .got
@@ -231,7 +231,7 @@ int32_t ldiv3(int32_t a0, int32_t a1) {
 /* ref: 0x3051c .got */
 int32_t ldiv10(int32_t a0, int32_t a1) {
     int32_t v1 = g_3051c;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 10, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 10, 0);
 }
 -- references
 0x3051c .got

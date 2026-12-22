@@ -3,10 +3,11 @@
 
 use rustc_hash::FxHashMap;
 
+use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Expr, Stmt, Table, Via};
+use vlk_ir::ir::{BinOp, CallOutput, Expr, RegRef, Stmt, Table, Via};
 use vlk_loader::loader::Image;
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::{CType, CallKind, Convention, Precision};
 
 use super::Summaries;
 use super::constants::{Facts, Rules, apply, value, word};
@@ -228,7 +229,11 @@ impl Calls {
             }
             apply(&mut self.known, &stmts[index], image, &self.rules);
             self.loaded.clear();
-            return Some(index + 1);
+            let widened = widened_result(&stmts[index]);
+            drop_note(stmts, index, &widened);
+            let next = index + 1 + widened.len();
+            stmts.splice(index + 1..=index, widened);
+            return Some(next);
         }
         let kind = *kind;
         let mut call = super::call(kind, image, summaries, target, self.start);
@@ -261,6 +266,11 @@ impl Calls {
         } else if let (CallKind::Invoke, Some(target)) = (kind, target) {
             made.extend(cleanup(image, target));
             made.extend(super::stack_results(image, summaries, target));
+        }
+        if !ends {
+            let widened = widened_result(&made[0]);
+            drop_note(stmts, index, &widened);
+            made.extend(widened);
         }
         for stmt in &made[1..] {
             apply(&mut self.known, stmt, image, &self.rules);
@@ -339,6 +349,7 @@ impl Calls {
 pub(super) fn count_formats(
     image: &Image,
     summaries: Summaries<'_>,
+    convention: Convention,
     rules: &Rules,
     extra_targets: &rustc_hash::FxHashSet<u64>,
     blocks: &mut [vlk_ir::ir::Block],
@@ -351,11 +362,21 @@ pub(super) fn count_formats(
         return;
     }
     let begins = super::constants::entries(image, blocks, extra_targets, rules);
-    for block in blocks {
+    let further = |stmt: &Stmt| {
+        matches!(stmt, Stmt::Call { target: Some(target), args: None, .. }
+            if summaries(*target).further_from != 0)
+    };
+    let holds = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(further)
+        .then(|| Held::at_entries(convention, blocks));
+    for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
         // address is known: a call through one reaches what the slot holds.
         let mut loaded = rustc_hash::FxHashMap::<u16, Expr>::default();
+        let mut held = holds.as_ref().map(|holds| holds[position].clone());
         for stmt in &mut block.stmts {
             if matches!(
                 stmt,
@@ -378,6 +399,12 @@ pub(super) fn count_formats(
             format_call_lifted(image, stmt, through.as_ref(), |expr| {
                 super::constants::value(&known, expr, image, rules)
             });
+            if let Some(held) = &mut held {
+                count_further(image, summaries, stmt, held, |register| {
+                    known.registers.get(&register).copied()
+                });
+                held.pass(stmt);
+            }
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 loaded.remove(&register);
             });
@@ -405,6 +432,172 @@ pub(super) fn count_formats(
             apply(&mut known, stmt, image, rules);
         }
     }
+}
+
+/// What the argument registers hold on every path to a place in the code.
+#[derive(Clone, PartialEq)]
+struct Held {
+    /// Written since the previous call and not read after.
+    set: rustc_hash::FxHashSet<u16>,
+    /// Still what the function was entered with.
+    entered: rustc_hash::FxHashSet<u16>,
+}
+
+impl Held {
+    fn pass(&mut self, stmt: &Stmt) {
+        if matches!(stmt, Stmt::Call { kind, .. } if *kind != CallKind::Syscall) {
+            self.set.clear();
+            self.entered.clear();
+            return;
+        }
+        let mut read = rustc_hash::FxHashSet::default();
+        for operand in stmt.operands() {
+            crate::analysis::call_arguments::collect_used(operand, &mut read);
+        }
+        self.set.retain(|register| !read.contains(register));
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            self.set.insert(register);
+            self.entered.remove(&register);
+        });
+    }
+
+    /// What each block starts with. A block no path reaches holds nothing.
+    fn at_entries(convention: Convention, blocks: &[vlk_ir::ir::Block]) -> Vec<Self> {
+        let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+        let mut entries: Vec<Option<Self>> = vec![None; blocks.len()];
+        entries[0] = Some(Self {
+            set: rustc_hash::FxHashSet::default(),
+            entered: convention.arguments().iter().copied().collect(),
+        });
+        let mut pending = vec![0];
+        while let Some(position) = pending.pop() {
+            let Some(mut held) = entries[position].clone() else {
+                continue;
+            };
+            for stmt in &blocks[position].stmts {
+                held.pass(stmt);
+            }
+            for &next in &successors[position] {
+                let joined = match &entries[next] {
+                    None => held.clone(),
+                    Some(before) => Self {
+                        set: before.set.intersection(&held.set).copied().collect(),
+                        entered: before
+                            .entered
+                            .intersection(&held.entered)
+                            .copied()
+                            .collect(),
+                    },
+                };
+                if entries[next].as_ref() != Some(&joined) {
+                    entries[next] = Some(joined);
+                    pending.push(next);
+                }
+            }
+        }
+        entries
+            .into_iter()
+            .map(|held| {
+                held.unwrap_or_else(|| Self {
+                    set: rustc_hash::FxHashSet::default(),
+                    entered: rustc_hash::FxHashSet::default(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Gives a call to a function of the program that takes further arguments
+/// those its caller passes: what the last named one asks for, where it is a
+/// constant format that covers every argument register the caller sets, or
+/// the registers up to the last one set. A caller that sets none of the
+/// further ones may pass on its own.
+fn count_further(
+    image: &Image,
+    summaries: Summaries<'_>,
+    call: &mut Stmt,
+    held: &Held,
+    constant: impl Fn(u16) -> Option<u64>,
+) {
+    let Stmt::Call {
+        target: Some(target),
+        kind,
+        convention,
+        args: args @ None,
+        floats_named,
+        ..
+    } = call
+    else {
+        return;
+    };
+    let registers = convention.arguments();
+    let summary = summaries(*target);
+    let named = usize::from(summary.further_from);
+    if named == 0 || registers.is_empty() {
+        return;
+    }
+    let sets_past = |registers: &[u16], count: usize| {
+        registers[count..]
+            .iter()
+            .any(|register| held.set.contains(register))
+    };
+    // What the calls of an import show is the least it takes; one that sets
+    // more tells its own count.
+    if image.functions.get(target).is_some_and(|function| {
+        function
+            .sources
+            .contains(&vlk_loader::loader::NameSource::Plt)
+    }) {
+        if !sets_past(registers, named) {
+            *args = arguments(*kind, *convention, image.isa, Some(named), 0);
+            let floats = summary
+                .floats
+                .filter(|floats| !sets_past(convention.float_arguments(), *floats));
+            *floats_named = append_float_arguments(args, *convention, floats);
+        }
+        return;
+    }
+    let format = registers
+        .get(named - 1)
+        .and_then(|register| constant(*register))
+        .and_then(|address| crate::ssa::c_string(image, address));
+    if let Some(format) = format {
+        let prototype = vlk_prototypes::prototypes::Prototype {
+            params: vec![CType::pointer_to(CType::Void); named],
+            parameter_names: Vec::new(),
+            ret: CType::I32,
+            variadic: true,
+            format: Some(named - 1),
+            scans: false,
+        };
+        let placed = format_call_arguments(image, *kind, *convention, &prototype, &format);
+        let mut passed = rustc_hash::FxHashSet::default();
+        for arg in placed.iter().flatten() {
+            vlk_ir::ir::visit::collect_reads(arg, &mut passed);
+        }
+        if placed.is_some()
+            && registers
+                .iter()
+                .all(|register| !held.set.contains(register) || passed.contains(register))
+        {
+            *args = placed;
+            *floats_named = !convention.splits_wide_arguments();
+            return;
+        }
+    }
+    let count = registers
+        .iter()
+        .rposition(|register| held.set.contains(register))
+        .map(|last| last + 1)
+        .filter(|set| *set > named)
+        .unwrap_or_else(|| {
+            let passed_on = registers
+                .iter()
+                .skip(named)
+                .take_while(|register| held.entered.contains(register));
+            named + passed_on.count()
+        });
+    *args = arguments(*kind, *convention, image.isa, Some(count), 0);
 }
 
 /// The prototype of the library function `call` makes, where it reads a
@@ -734,7 +927,14 @@ pub(crate) fn call(
             .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
             .is_some_and(|prototype| prototype.variadic)
     });
-    let summary = target.filter(|_| !variadic).map(summaries);
+    // The callee's code shows how many arguments it names, not how many a
+    // call passes. MIPS calls count them as they are lifted.
+    let summary = target
+        .filter(|_| !variadic)
+        .map(summaries)
+        .filter(|summary| {
+            summary.further_from == 0 || matches!(convention, Convention::O32 | Convention::N64)
+        });
     let cleanup_slots = if convention == Convention::Stdcall {
         target
             .and_then(|target| crate::lift::callee_cleanup(image, target))
@@ -832,7 +1032,14 @@ pub(crate) fn call(
     {
         args.push(Expr::reg(register, 64));
     }
-    let clobbers = summary.and_then(|summary| summary.clobbers);
+    let mut clobbers = summary.and_then(|summary| summary.clobbers);
+    let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers);
+    if let Some(output) = x87_result(image, summary.as_ref()) {
+        if let Some(clobbers) = &mut clobbers {
+            clobbers.insert(output.register);
+        }
+        outputs.push(output);
+    }
     let argument_bytes = target
         .filter(|_| convention.go_assembly())
         .and_then(|target| image.go_argument_sizes.get()?.get(&target).copied());
@@ -843,7 +1050,7 @@ pub(crate) fn call(
         convention,
         args,
         floats_named,
-        outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers),
+        outputs,
         clobbers,
         via: None,
         pushed_args: 0,
@@ -941,6 +1148,8 @@ pub(crate) fn call_through_as(
             .and_then(|summary| summary.floats)
             .filter(|count| *count != 0),
     );
+    let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, None);
+    outputs.extend(x87_result(image, summary.as_ref()));
     Stmt::Call {
         kind,
         target: None,
@@ -949,13 +1158,51 @@ pub(crate) fn call_through_as(
         args,
         floats_named,
         clobbers: None,
-        outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
+        outputs,
         via: None,
         pushed_args: 0,
         stack_depth: 0,
         argument_bytes: None,
         at: None,
     }
+}
+
+/// The `float` or `double` a callee on i386 returns.
+fn x87_result(image: &Image, summary: Option<&vlk_loader::loader::Summary>) -> Option<CallOutput> {
+    let bytes = summary.map_or(0, |summary| summary.float_return);
+    (image.isa == Isa::I386 && bytes != 0).then_some(CallOutput {
+        register: X87_RESULT,
+        dest: RegRef {
+            index: X87_RESULT,
+            width: bytes * 8,
+        },
+    })
+}
+
+/// Drops the note that the call at `index` left an unknown value on the x87
+/// stack, where it is `widened`.
+fn drop_note(stmts: &mut Vec<Stmt>, index: usize, widened: &[Stmt]) {
+    if !widened.is_empty()
+        && stmts
+            .get(index + 1)
+            .is_some_and(super::x86_64::unknown_result)
+    {
+        stmts.remove(index + 1);
+    }
+}
+
+/// The statements after `call` that leave the float it returned in st(0).
+fn widened_result(call: &Stmt) -> Vec<Stmt> {
+    let returned = call
+        .call_outputs()
+        .iter()
+        .find(|output| output.register == X87_RESULT);
+    returned.map_or(Vec::new(), |output| {
+        super::x86_64::returned_float(match output.dest.width {
+            32 => Precision::Single,
+            _ => Precision::Double,
+        })
+    })
 }
 
 /// A jump out of the function: the callee's result is this function's,
@@ -1001,7 +1248,11 @@ mod tests;
 /// first word it leaves alone. A store after the block's previous call is all that
 /// counts, as the callee could not see the stores before it. A call through a
 /// pointer is left to what the pointer's type says.
-pub(super) fn guess_stack_arguments(isa: Isa, blocks: &mut [vlk_ir::ir::Block]) {
+pub(super) fn guess_stack_arguments(
+    isa: Isa,
+    summaries: Summaries<'_>,
+    blocks: &mut [vlk_ir::ir::Block],
+) {
     let sp = vlk_arch::arch::stack_pointer(isa);
     let word = i64::from(vlk_arch::arch::pointer_bytes(isa));
     let mask = u64::MAX >> (64 - 8 * word);
@@ -1037,7 +1288,7 @@ pub(super) fn guess_stack_arguments(isa: Isa, blocks: &mut [vlk_ir::ir::Block]) 
         for at in 0..block.stmts.len() {
             let Stmt::Call {
                 kind: CallKind::Invoke,
-                target: Some(_),
+                target: Some(target),
                 convention,
                 args: None,
                 ..
@@ -1046,6 +1297,7 @@ pub(super) fn guess_stack_arguments(isa: Isa, blocks: &mut [vlk_ir::ir::Block]) 
                 continue;
             };
             let convention = *convention;
+            let named = usize::from(summaries(*target).further_from);
             if !convention.arguments().is_empty() || convention.stack_arguments().is_none() {
                 continue;
             }
@@ -1095,7 +1347,8 @@ pub(super) fn guess_stack_arguments(isa: Isa, blocks: &mut [vlk_ir::ir::Block]) 
             }
             let count = (0..)
                 .take_while(|slot| stored.contains(&(slot * word)))
-                .count();
+                .count()
+                .max(named);
             if count == 0 {
                 continue;
             }

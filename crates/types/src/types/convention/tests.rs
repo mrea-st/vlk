@@ -24,6 +24,25 @@ fn both(convention: Convention, ty: &str) -> (Option<Extension>, Option<Extensio
 }
 
 #[test]
+fn integer_results_leave_out_the_float_registers() {
+    for (convention, expected) in [
+        (Convention::SysV, &[0, 2][..]),
+        (Convention::Win64, &[0]),
+        (Convention::Aapcs64, &[0, 1]),
+        (Convention::Aapcs32, &[0, 1]),
+        (Convention::Lp64, &[0, 1]),
+        (Convention::Ilp32, &[0, 1]),
+        (Convention::O32, &[0, 1]),
+        (Convention::N64, &[0, 1]),
+        (Convention::PowerPc, &[0, 1]),
+        (Convention::Elfv2, &[0, 1]),
+        (Convention::GoAmd64, &[0, 3, 1, 7, 6, 8, 9, 10, 11]),
+    ] {
+        assert_eq!(convention.integer_results(), expected, "{convention:?}");
+    }
+}
+
+#[test]
 fn risc_v_and_mips64_sign_extend_every_32_bit_integer() {
     for convention in [Convention::Lp64, Convention::N64] {
         for ty in [

@@ -55,16 +55,16 @@ int32_t apply_table(uint32_t a0, int32_t a1) {
     v1 = a0 - v1;
     int32_t v6 = a1;
     if (v1 != 0 && v1 == 1) {
-        return square((uint32_t)v6);
+        return square(v6);
     }
-    return twice((uint32_t)v6);
+    return twice(v6);
 }
 
 == 0x11222 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x11222 */
 int32_t apply_pointer(int32_t a0, int32_t a1) {
-    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)((uint32_t)a1)) + 1;
+    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1)) + 1;
 }
 
 == 0x11234 factorial
@@ -118,7 +118,7 @@ int32_t sum9(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, ui
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x11276 */
 int32_t call_sum9(int32_t a0) {
-    return sum9((uint32_t)a0, 1, 2, 3, 4, 5, 6, 7, 8);
+    return sum9(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0x11294 sum_varargs

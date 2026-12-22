@@ -18,6 +18,7 @@
 //! - The frame lies outside the binary's `loaded` sections.
 
 mod abstraction;
+mod block_sets;
 mod candidates;
 mod dead_stores;
 mod facts;
@@ -132,6 +133,11 @@ pub struct Application {
     /// no parameter: the caller leaves nothing the function may rely on in
     /// them.
     pub unset_on_entry: BTreeSet<u16>,
+    /// The bytes past the stack pointer on entry the convention gives the function to
+    /// keep its register arguments in, which nothing of its caller is in.
+    pub spills: Option<(i64, i64)>,
+    /// Blocks to be shown never reached, which [`paired`] gives.
+    pub unreached: BTreeSet<u64>,
     /// The slots of the private frame the blocks read and write as registers, which
     /// [`slots::separated`] gives; none in an application as a pass made it.
     pub separated: Option<slots::Separated>,
@@ -183,6 +189,8 @@ impl Application {
             constant_reads,
             loaded,
             unset_on_entry,
+            spills,
+            unreached,
             separated,
         } = self;
         let mut hashing = Hashing(sha2::Sha256::new());
@@ -207,6 +215,12 @@ impl Application {
              separated {separated:?}\n"
         )
         .expect("hashing does not fail");
+        if let Some(spills) = spills {
+            writeln!(hashing, "spills {spills:?}").expect("hashing does not fail");
+        }
+        if !unreached.is_empty() {
+            writeln!(hashing, "unreached {unreached:?}").expect("hashing does not fail");
+        }
         hashing.0.finalize().into()
     }
 
@@ -381,6 +395,7 @@ pub fn private_frame(
     facts::frame_private(blocks, landing_pads, sp).then_some(sp)
 }
 
+pub use block_sets::paired;
 pub use facts::scratch_reads;
 
 /// An application the time runs out on is undecided unless proved or refuted by then: a

@@ -3789,3 +3789,44 @@ fn a_vector_result_assigned_to_a_float_variable_is_reinterpreted() {
         .unwrap_or_else(|| panic!("{text}"));
     assert!(line.contains(".bits = vlk_sub_lanes32("), "{text}");
 }
+
+#[test]
+fn a_call_given_the_address_of_its_result_says_so() {
+    let call = Stmt::Call {
+        kind: vlk_types::types::CallKind::Invoke,
+        target: Some(0x2000),
+        through: None,
+        convention: vlk_types::types::Convention::Aapcs64,
+        args: Some(vec![Expr::Const(1), Expr::Const(0x5000)]),
+        floats_named: true,
+        outputs: Vec::new(),
+        clobbers: None,
+        via: None,
+        pushed_args: 0,
+        stack_depth: 0,
+        argument_bytes: None,
+        at: Some(0),
+    };
+    let ret = Stmt::Ret {
+        value: Expr::Const(0),
+        at: Some(4),
+    };
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![call, ret]);
+    let comment = "/* last argument: result address */";
+    assert!(!rendered(&ir).contains(comment));
+    ir.callee_result_addresses.insert(0x2000);
+    let code = rendered(&ir);
+    let line = code.lines().find(|line| line.contains(comment)).unwrap();
+    assert!(line.contains("0x5000)"), "{code}");
+    // One returned by value is no argument.
+    ir.callee_composites.insert(
+        0x2000,
+        vlk_types::types::DeclaredSignature {
+            ret: CType::Named("struct pair".to_owned()),
+            params: Vec::new(),
+            variadic: false,
+            abi: Err(vlk_types::types::AbiIssue::UnknownLayout),
+        },
+    );
+    assert!(!rendered(&ir).contains(comment));
+}

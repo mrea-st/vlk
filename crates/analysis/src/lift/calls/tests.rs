@@ -268,7 +268,7 @@ fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
         start: START,
         stmts,
     }];
-    super::guess_stack_arguments(Isa::I386, &mut blocks);
+    super::guess_stack_arguments(Isa::I386, &|_| Default::default(), &mut blocks);
     blocks[0].stmts.iter().find_map(|stmt| match stmt {
         Stmt::Call {
             target: Some(CALLEE),
@@ -498,4 +498,170 @@ fn doubles_take_the_vector_registers_and_then_the_stack_beside_the_integers() {
         format_arguments(Isa::AArch64, convention, "%Lf"),
         [register(convention, 0), long_double(vec![half(0), half(1)])]
     );
+}
+
+#[test]
+fn a_stack_call_passes_at_least_what_its_callee_names() {
+    let mut blocks = vec![vlk_ir::ir::Block {
+        start: START,
+        stmts: vec![i386_call()],
+    }];
+    let summary = Summary {
+        further_from: 2,
+        ..Default::default()
+    };
+    super::guess_stack_arguments(Isa::I386, &|_| summary, &mut blocks);
+    let Stmt::Call { args, .. } = &blocks[0].stmts[0] else {
+        panic!("a call");
+    };
+    assert_eq!(args.as_ref().map(Vec::len), Some(2));
+}
+
+/// The arguments of a call to a function that names one and takes further
+/// ones, with `text` as the first, after `set` was written.
+fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
+    let mut code = vec![0; 64];
+    code.extend_from_slice(text);
+    code.push(0);
+    let image = Image::from_code(isa, START, code);
+    let summary = Summary {
+        arity: Some(1),
+        further_from: 1,
+        ..Default::default()
+    };
+    let mut call = super::call(CallKind::Invoke, &image, &|_| summary, Some(CALLEE), START);
+    let Stmt::Call {
+        convention, args, ..
+    } = &call
+    else {
+        panic!("a call");
+    };
+    assert_eq!(*args, None);
+    let registers = convention.arguments();
+    let held = super::Held {
+        set: set.iter().map(|position| registers[*position]).collect(),
+        entered: Default::default(),
+    };
+    super::count_further(&image, &|_| summary, &mut call, &held, |register| {
+        (register == registers[0]).then_some(START + 64)
+    });
+    let Stmt::Call { args, .. } = call else {
+        unreachable!()
+    };
+    args
+}
+
+#[test]
+fn a_local_format_counts_the_arguments_where_it_covers_those_set() {
+    let count =
+        |isa, text: &str, set: &[usize]| counted(isa, text.as_bytes(), set).map(|a| a.len());
+    for isa in [Isa::X86_64, Isa::AArch64, Isa::RiscV64, Isa::Arm32] {
+        assert_eq!(count(isa, "plain", &[0]), Some(1), "{isa:?}");
+        assert_eq!(count(isa, "%d and %d", &[0, 1, 2]), Some(3), "{isa:?}");
+        // A value already in place is passed all the same.
+        assert_eq!(count(isa, "%d and %d", &[0, 1]), Some(3), "{isa:?}");
+        // The string is no format: the caller sets more than it asks for.
+        assert_eq!(count(isa, "plain", &[0, 1, 2]), Some(3), "{isa:?}");
+        assert_eq!(count(isa, "%y", &[0, 1]), Some(2), "{isa:?}");
+    }
+    // Four registers, then the stack.
+    let args = counted(Isa::Arm32, b"%d %d %d %d %d", &[0, 1, 2, 3]).expect("known conversions");
+    assert_eq!(args.len(), 6);
+    assert!(matches!(args[4..], [Expr::Load { .. }, Expr::Load { .. }]));
+}
+
+#[test]
+fn a_call_with_further_arguments_passes_what_its_caller_sets_or_was_entered_with() {
+    let image = image(Isa::X86_64);
+    let registers = Convention::SysV.arguments();
+    let set = |position: usize| assign(registers[position], Expr::Const(1));
+    let summary = Summary {
+        further_from: 2,
+        ..Default::default()
+    };
+    let further = || super::call(CallKind::Invoke, &image, &|_| summary, Some(CALLEE), START);
+    let other = || bare(CallKind::Invoke, &image, Some(0x3000));
+    let count = |blocks: Vec<Vec<Stmt>>| {
+        let mut blocks: Vec<_> = blocks
+            .into_iter()
+            .enumerate()
+            .map(|(index, stmts)| vlk_ir::ir::Block {
+                start: START + 0x10 * index as u64,
+                stmts,
+            })
+            .collect();
+        let summaries = |target| {
+            if target == CALLEE {
+                summary
+            } else {
+                Summary::default()
+            }
+        };
+        super::count_formats(
+            &image,
+            &summaries,
+            Convention::SysV,
+            &Rules::default(),
+            &Default::default(),
+            &mut blocks,
+        );
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match stmt {
+                Stmt::Call {
+                    target: Some(CALLEE),
+                    args,
+                    ..
+                } => args.as_ref().map(Vec::len),
+                _ => None,
+            })
+    };
+    // f(a0, a1, 1): no more than it sets, here or on every path before.
+    assert_eq!(count(vec![vec![set(2), further()]]), Some(3));
+    assert_eq!(count(vec![vec![set(2)], vec![further()]]), Some(3));
+    // None of the further ones is set, and each may be the caller's own.
+    assert_eq!(count(vec![vec![further()]]), Some(6));
+    assert_eq!(count(vec![vec![set(0)], vec![further()]]), Some(6));
+    // Another call leaves nothing in them.
+    assert_eq!(count(vec![vec![other(), set(0), further()]]), Some(2));
+    assert_eq!(count(vec![vec![other()], vec![further()]]), Some(2));
+}
+
+#[test]
+fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
+    let mut image = image(Isa::AArch64);
+    image.functions.insert(
+        CALLEE,
+        vlk_loader::loader::Function {
+            addr: CALLEE,
+            size: None,
+            size_estimated: false,
+            name: Some("undeclared".into()),
+            aliases: Vec::new(),
+            library: None,
+            sources: vec![vlk_loader::loader::NameSource::Plt],
+        },
+    );
+    let summary = Summary {
+        further_from: 1,
+        ..Default::default()
+    };
+    let count = |set: &[u16], entered: &[u16]| {
+        let mut call = super::call(CallKind::Invoke, &image, &|_| summary, Some(CALLEE), START);
+        let held = super::Held {
+            set: set.iter().copied().collect(),
+            entered: entered.iter().copied().collect(),
+        };
+        super::count_further(&image, &|_| summary, &mut call, &held, |_| None);
+        let Stmt::Call { args, .. } = call else {
+            unreachable!()
+        };
+        args.map(|args| args.len())
+    };
+    // The result of the call before it, or what the caller was entered with.
+    assert_eq!(count(&[], &[]), Some(1));
+    assert_eq!(count(&[0], &[1, 2]), Some(1));
+    // One that sets more is counted by what it sets.
+    assert_eq!(count(&[0, 2], &[]), None);
 }

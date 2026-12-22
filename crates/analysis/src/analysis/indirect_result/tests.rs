@@ -159,6 +159,35 @@ fn a_call_result_given_the_address_may_be_it() {
     assert_eq!(memory(&ir), None);
 }
 
+/// A call of unknown arguments, whose result the function returns, after the
+/// address has moved to `kept`.
+fn returned_from_a_call_of_unknown_arguments(kept: u16) -> FunctionIr {
+    let mut called = call(0x200, Vec::new());
+    if let Stmt::Call { args, outputs, .. } = &mut called {
+        *args = None;
+        outputs.push(vlk_ir::ir::CallOutput {
+            register: 0,
+            dest: RegRef {
+                index: 0,
+                width: 64,
+            },
+        });
+    }
+    function(vec![
+        assign(kept, reg(X8)),
+        assign(X8, Expr::Const(0)),
+        called,
+        store(Expr::Const(0x1000), reg(0), 8),
+        ret(),
+    ])
+}
+
+#[test]
+fn a_call_of_unknown_arguments_may_return_the_address_only_from_an_argument_register() {
+    assert!(memory(&returned_from_a_call_of_unknown_arguments(X19)).is_some());
+    assert_eq!(memory(&returned_from_a_call_of_unknown_arguments(1)), None);
+}
+
 #[test]
 fn an_address_passed_on_as_a_callees_result_is_recorded() {
     let ir = function(vec![call(0x200, vec![reg(0), reg(X8)]), ret()]);

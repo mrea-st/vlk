@@ -445,9 +445,8 @@ fn result_position(call: &Stmt, output: &CallOutput) -> Option<usize> {
         return None;
     };
     convention
-        .results()
+        .integer_results()
         .iter()
-        .take_while(|register| !convention.float_arguments().contains(register))
         .position(|register| *register == output.register)
 }
 

@@ -442,6 +442,19 @@ pub enum Operation {
     /// precision in the low 16 bits; a value too large gives an infinity,
     /// and a NaN a quiet NaN keeping the top of its payload.
     FloatToHalf(Precision),
+    /// The significand, its integer bit explicit, of a float of the precision
+    /// widened to the x87 80-bit format, exactly; a NaN becomes quiet and
+    /// keeps its payload at the top.
+    ExtendSignificand(Precision),
+    /// The sign and the 15-bit exponent of the same value, in the low 16 bits.
+    ExtendTop(Precision),
+    /// The 80-bit value of a significand and, in the low 16 bits of the second
+    /// argument, a sign and exponent, rounded to nearest, ties to even, to a
+    /// float of the precision; an encoding of no value gives the default NaN,
+    /// and any other NaN a quiet one keeping the top of its payload.
+    RoundExtended(Precision),
+    /// The same float, a NaN made quiet.
+    FloatQuiet(Precision),
     /// The estimate Advanced SIMD gives, to 8 bits, of the reciprocal or,
     /// with `square_root`, of the reciprocal square root of a 32-bit value:
     /// an unsigned fraction below one, or with `float` a single whose
@@ -466,7 +479,9 @@ impl Operation {
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
             | Operation::IntToFloat { to: p, .. }
-            | Operation::FloatConvert { to: p, .. } => Some(p),
+            | Operation::FloatConvert { to: p, .. }
+            | Operation::RoundExtended(p)
+            | Operation::FloatQuiet(p) => Some(p),
             _ => None,
         }
     }
@@ -488,7 +503,10 @@ impl Operation {
             | Operation::FloatLessEqual(p)
             | Operation::FloatUnordered(p)
             | Operation::FloatToInt { from: p, .. }
-            | Operation::FloatConvert { from: p, .. } => Some(p),
+            | Operation::FloatConvert { from: p, .. }
+            | Operation::ExtendSignificand(p)
+            | Operation::ExtendTop(p)
+            | Operation::FloatQuiet(p) => Some(p),
             _ => None,
         }
     }
@@ -513,6 +531,9 @@ impl Operation {
             | Operation::HalfToFloat(_)
             | Operation::FloatToHalf(_)
             | Operation::VaList
+            | Operation::ExtendSignificand(_)
+            | Operation::ExtendTop(_)
+            | Operation::FloatQuiet(_)
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::LongDouble(words) => usize::from(words),
@@ -1361,6 +1382,10 @@ pub struct FunctionIr {
     /// How many arguments each function called directly names before the
     /// ones it reads as its last named argument, a format, asks for.
     pub callee_named_arguments: std::collections::BTreeMap<u64, u8>,
+    /// The callees whose calls pass the address of the result memory in a
+    /// register of its own: the last argument printed, unless
+    /// `callee_composites` says that they return a structure by value.
+    pub callee_result_addresses: std::collections::BTreeSet<u64>,
     /// The functions called here that return a float in the float return
     /// register, with its type.
     pub callee_float_returns: std::collections::BTreeMap<u64, CType>,
@@ -1429,6 +1454,7 @@ impl FunctionIr {
             float_abi: vlk_base::target::FloatAbi::default(),
             callee_results: Default::default(),
             callee_named_arguments: Default::default(),
+            callee_result_addresses: Default::default(),
             callee_float_returns: Default::default(),
             pointer_calls: Default::default(),
             listed_callees: Default::default(),

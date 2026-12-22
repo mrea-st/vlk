@@ -26,7 +26,7 @@ int32_t report(const char *s) {
     int32_t s_2 = (uintptr_t)s;
     puts(s);
     uint32_t len = (uint32_t)(strlen((const char *)(uintptr_t)(uint32_t)s_2));
-    return ((uint32_t)(sub_103b4((uint32_t)s_2, 3))) + len;
+    return ((uint32_t)(sub_103b4(s_2, 3))) + len;
 }
 
 == 0x103b4 -
@@ -83,7 +83,7 @@ int32_t copy(void *a0, const char *s) {
     int32_t src = (uintptr_t)s;
     uint32_t len = (uint32_t)(strlen(s));
     memcpy((void *)(uintptr_t)(uint32_t)dst, (const void *)(uintptr_t)(uint32_t)src, len + 1);
-    return sub_103b4((uint32_t)dst, 1);
+    return sub_103b4(dst, 1);
 }
 
 == 0x10500 puts

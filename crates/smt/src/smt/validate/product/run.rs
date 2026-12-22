@@ -184,7 +184,8 @@ pub(super) fn instantiate(
 /// Whether two statements at one place are of one kind: a call may name the
 /// destinations of its outputs differently on the two sides, leave outputs out on the
 /// rewritten side, name its arguments on one side only, and push them on one side only,
-/// the unwinding into a landing pad following each side's stack pointer.
+/// the unwinding into a landing pad following each side's stack pointer. A switch may
+/// leave out on the rewritten side where it goes for no case.
 pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     fn kind(stmt: &Stmt) -> Stmt {
         let mut kind = stmt.clone();
@@ -203,7 +204,12 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
         }
         kind
     }
-    shape(&kind(old)) == shape(&kind(new)) && keeps_outputs(old, new)
+    let mut original = kind(old);
+    if let (Stmt::Switch { default, .. }, Stmt::Switch { default: None, .. }) = (&mut original, new)
+    {
+        *default = None;
+    }
+    shape(&original) == shape(&kind(new)) && keeps_outputs(old, new)
 }
 
 /// Whether the outputs of `new` are some of those of `old`, in their order.
@@ -626,7 +632,9 @@ pub(super) fn run(
                     ..
                 },
                 Stmt::Switch {
-                    index: new_index, ..
+                    index: new_index,
+                    default: new_default,
+                    ..
                 },
             ) => {
                 let (old, new) = compare(
@@ -650,7 +658,14 @@ pub(super) fn run(
                 }
                 if let Some(address) = default {
                     let taken = script.define("Bool", format!("(and {path} {})", others.join(" ")));
-                    edges.push((target(*address)?, taken, before.clone(), after.clone()));
+                    if new_default.is_some() {
+                        edges.push((target(*address)?, taken, before.clone(), after.clone()));
+                    } else {
+                        obligations.push((
+                            format!("{what}: the index is one of its cases"),
+                            format!("(and {taken} {})", before.defined),
+                        ));
+                    }
                 }
                 ended = true;
             }
@@ -1146,6 +1161,18 @@ pub(super) fn run(
             ));
         }
     }
+    // A way to a block the rewritten side does not go to has to be one never taken.
+    edges.retain(|(target, path, before, _)| {
+        let start = application.before[*target].start;
+        let goes_on = !application.unreached.contains(&start);
+        if !goes_on {
+            obligations.push((
+                format!("the way to block {start:#x}, where only the original goes"),
+                format!("(and {path} {})", before.defined),
+            ));
+        }
+        goes_on
+    });
     for (target, path, before, after) in &edges {
         if let Some(undefined) = undefined_after(path, before, after) {
             obligations.push((

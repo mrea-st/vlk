@@ -455,6 +455,32 @@ fn float_to_int_operations(from: Precision) -> Vec<Operation> {
     operations
 }
 
+/// Zero, denormals, encodings of no value, NaNs, and halves between two
+/// singles or two doubles with their neighbours.
+const EXTENDED_SIGNIFICANDS: [u64; 14] = [
+    0,
+    1,
+    0x4000_0000_0000_0000,
+    0x7fff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000,
+    0x8000_0000_0000_0001,
+    0x8000_0080_0000_0000,
+    0x8000_0080_0000_0001,
+    0x8000_0180_0000_0000,
+    0x8000_0000_0000_0400,
+    0x8000_0000_0000_0c00,
+    0xc000_0000_0000_0000,
+    0xffff_ff80_0000_0000,
+    0xffff_ffff_ffff_fc00,
+];
+
+/// The ends of the extended exponents and, for singles and doubles, those of
+/// the subnormals, the normals and the overflowing values.
+const EXTENDED_EXPONENTS: [u64; 16] = [
+    0, 1, 0x3bcb, 0x3bcc, 0x3bcd, 0x3c00, 0x3c01, 0x3f69, 0x3f6a, 0x3f80, 0x3f81, 0x3fff, 0x407e,
+    0x407f, 0x43fe, 0x7fff,
+];
+
 /// Operations on constants, at the edges of their domains: what the IR folds them to
 /// is what the translation computes. The operations on tables of halves, which nested
 /// random expressions reach seldom, are compared on random arguments too.
@@ -601,6 +627,10 @@ fn constant_operations_agree_with_the_interpreter() {
     for precision in [Precision::Single, Precision::Double] {
         operations.push(Operation::HalfToFloat(precision));
         operations.push(Operation::FloatToHalf(precision));
+        operations.push(Operation::ExtendSignificand(precision));
+        operations.push(Operation::ExtendTop(precision));
+        operations.push(Operation::RoundExtended(precision));
+        operations.push(Operation::FloatQuiet(precision));
     }
     for square_root in [false, true] {
         for float in [false, true] {
@@ -651,6 +681,9 @@ fn constant_operations_agree_with_the_interpreter() {
             op,
             Operation::HalfToFloat(_)
                 | Operation::FloatToHalf(_)
+                | Operation::ExtendSignificand(_)
+                | Operation::ExtendTop(_)
+                | Operation::FloatQuiet(_)
                 | Operation::ReciprocalEstimate { .. }
         );
         for trial in 0..if float { 40 + FLOAT_EDGES.len() } else { 40 } {
@@ -663,6 +696,16 @@ fn constant_operations_agree_with_the_interpreter() {
                 })
                 .collect();
             applications.push((op, args));
+        }
+    }
+    for precision in [Precision::Single, Precision::Double] {
+        for significand in EXTENDED_SIGNIFICANDS {
+            for exponent in EXTENDED_EXPONENTS {
+                for sign in [0, 0x8000] {
+                    let args = vec![significand, sign | exponent];
+                    applications.push((Operation::RoundExtended(precision), args));
+                }
+            }
         }
     }
     let mut failures = Vec::new();

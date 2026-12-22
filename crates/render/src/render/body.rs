@@ -505,6 +505,14 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
 pub(super) fn via_comment(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     let mut comment = match stmt {
         Stmt::Call {
+            target: Some(target),
+            ..
+        } if ctx.ir.callee_result_addresses.contains(target)
+            && !ctx.ir.callee_composites.contains_key(target) =>
+        {
+            " /* last argument: result address */".to_owned()
+        }
+        Stmt::Call {
             target: None,
             through: Some(through),
             ..
@@ -564,7 +572,12 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
     }
     match node {
         Node::Stmt(stmt) => {
-            let text = format!("{}{}", render_stmt(stmt, ctx), via_comment(stmt, ctx));
+            // A call's own line is the first: what else it returns follows.
+            let mut text = render_stmt(stmt, ctx);
+            text.insert_str(
+                text.find('\n').unwrap_or(text.len()),
+                &via_comment(stmt, ctx),
+            );
             if !text.is_empty() {
                 for line in text.lines() {
                     indent(depth, out);

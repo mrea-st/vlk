@@ -1526,6 +1526,11 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
             passed.contains(r#"printf("%d %Lf %s\n", "#),
             "{target}: {passed}"
         );
+        if target.starts_with("x86_64") || target.starts_with("i386") {
+            // The parameter whose words they are.
+            assert!(!passed.contains("union"), "{target}: {passed}");
+            continue;
+        }
         assert!(passed.contains(union), "{target}: {passed}");
         // The words are the ones passed in, copied through the x87 stack
         // on x86, not a local left unwritten.
@@ -1785,7 +1790,8 @@ size_t strlen(const char *);
         for level in ["-O0", "-O2"] {
             let object = dir.join(format!("{name}{level}.o"));
             let output = Command::new(&compiler)
-                .args(["-target", target, level, "-g", "-fno-builtin", "-c"])
+                .args(["-target", target, level, "-g", "-fno-builtin"])
+                .args(["-fno-stack-protector", "-c"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&object)

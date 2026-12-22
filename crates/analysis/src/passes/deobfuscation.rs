@@ -120,13 +120,13 @@ fn predicates_unchecked(ir: &mut FunctionIr) -> Simplification {
             }
         }
     }
-    {
+    let ssa = {
         vlk_base::timing::scope!("deobfuscation::constants");
-        crate::ssa::propagate_constants(ir);
-    }
+        crate::ssa::propagate_constants_in_form(ir)
+    };
     {
         vlk_base::timing::scope!("deobfuscation::ranges");
-        crate::ssa::ranges::simplify(ir);
+        crate::ssa::ranges::simplify_with(ir, ssa);
     }
     let removed = before.saturating_sub(branches(ir));
     Simplification {

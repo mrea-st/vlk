@@ -52,7 +52,7 @@ int (*pick_op(int which))(int) {
 /* ref: 0x10020724 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
     int32_t v2 = *(uint32_t *)((0x10020724 + ((index - ((uint64_t)index * 0xaaaaaaab >> 32 >> 1) * 3) << 2)) & 0xffffffff);
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v2)((uint32_t)x);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v2)(x);
 }
 -- references
 0x10020724 .data.rel.ro
@@ -106,7 +106,7 @@ int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, i
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x10010594 */
 int32_t call_sum9(int32_t x) {
-    return sum9((uint32_t)x, 1, 2, 3, 4, 5, 6, 7, 8);
+    return sum9(x, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0x100105ec sum_varargs

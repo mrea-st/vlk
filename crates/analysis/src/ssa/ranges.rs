@@ -1281,11 +1281,20 @@ impl Changes {
 /// are read from; reads under a comparison or a signed operation keep the width it
 /// acts at, as constant propagation's do.
 pub fn simplify(ir: &mut FunctionIr) -> Changes {
-    crate::passes::checked("ssa::ranges::simplify", ir, simplify_unchecked)
+    crate::passes::checked("ssa::ranges::simplify", ir, |ir| {
+        simplify_unchecked(ir, None)
+    })
 }
 
-fn simplify_unchecked(ir: &mut FunctionIr) -> Changes {
-    let Some(mut ssa) = super::build(ir) else {
+/// [`simplify`] with the SSA form of `ir`, where the caller has it.
+pub(crate) fn simplify_with(ir: &mut FunctionIr, ssa: Option<Ssa>) -> Changes {
+    crate::passes::checked("ssa::ranges::simplify", ir, |ir| {
+        simplify_unchecked(ir, ssa)
+    })
+}
+
+fn simplify_unchecked(ir: &mut FunctionIr, ssa: Option<Ssa>) -> Changes {
+    let Some(mut ssa) = ssa.or_else(|| super::build(ir)) else {
         return Changes::default();
     };
     let Some(ranges) = Ranges::solve(&ssa) else {

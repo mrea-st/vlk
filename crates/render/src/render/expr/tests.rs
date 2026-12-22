@@ -310,6 +310,50 @@ fn nested_masked_float_results_keep_precedence_and_fused_operations() {
 }
 
 #[test]
+fn a_float_made_quiet_prints_as_the_float() {
+    let double = CType::Named("double".to_owned());
+    let params = [double.clone(), double.clone(), double.clone()];
+    let of = |op, args| Expr::apply(op, args);
+    let quiet = |value| of(Operation::FloatQuiet(Precision::Double), vec![value]);
+    let sum = of(
+        Operation::FloatAdd(Precision::Double),
+        vec![Expr::reg(7, 64), quiet(Expr::reg(6, 64))],
+    );
+    let product = of(
+        Operation::FloatMul(Precision::Double),
+        vec![quiet(sum), Expr::reg(2, 64)],
+    );
+    let text = global_returned(quiet(product), double, &params);
+    assert!(text.contains("return (a0 + a1) * a2;"), "{text}");
+}
+
+#[test]
+fn a_float_widened_and_rounded_to_another_precision_prints_as_its_conversion() {
+    let (single, double) = (
+        CType::Named("float".to_owned()),
+        CType::Named("double".to_owned()),
+    );
+    let through = |from, to, value: Expr| {
+        Expr::apply(
+            Operation::RoundExtended(to),
+            vec![
+                Expr::apply(Operation::ExtendSignificand(from), vec![value.clone()]),
+                Expr::apply(Operation::ExtendTop(from), vec![value]),
+            ],
+        )
+    };
+    let narrowed = through(Precision::Double, Precision::Single, Expr::reg(7, 64));
+    let text = global_returned(narrowed.clone(), single, std::slice::from_ref(&double));
+    assert!(text.contains("return a0;"), "{text}");
+    let sum = Expr::apply(
+        Operation::FloatAdd(Precision::Single),
+        vec![narrowed.clone(), narrowed],
+    );
+    let text = global_returned(sum, CType::Named("float".to_owned()), &[double]);
+    assert!(text.contains("return (float)a0 + (float)a0;"), "{text}");
+}
+
+#[test]
 fn a_float_mask_view_rejects_changed_bits_and_precision() {
     let float = |precision| {
         Expr::apply(

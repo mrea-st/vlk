@@ -53,19 +53,19 @@ int32_t apply_table(uint32_t a0, int32_t a1) {
     uint32_t v1 = (uint64_t)a0 * 0xaaaaaaab >> 32;
     int32_t v5 = a0 - ((v1 & 0xfffffffe) + (v1 >> 1));
     if (v5 == 0) {
-        return twice((uint32_t)a1);
+        return twice(a1);
     }
     if (1 != v5) {
-        return twice((uint32_t)a1);
+        return twice(a1);
     }
-    return square((uint32_t)a1);
+    return square(a1);
 }
 
 == 0x100b0 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x100b0 */
 int32_t apply_pointer(int32_t a0, int32_t a1) {
-    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)((uint32_t)a1)) + 1;
+    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1)) + 1;
 }
 
 == 0x100d4 factorial
@@ -117,7 +117,7 @@ int32_t sum9(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, ui
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x101a4 */
 int32_t call_sum9(int32_t a0) {
-    return sum9((uint32_t)a0, 1, 2, 3, 4, 5, 6, 7, 8);
+    return sum9(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0x10200 sum_varargs

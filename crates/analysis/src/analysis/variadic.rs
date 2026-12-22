@@ -332,11 +332,85 @@ fn pointer_saves(ir: &FunctionIr, (area, word): (i64, u8)) -> Option<RegisterSav
     })
 }
 
+/// How many integer arguments a function names before the further ones its
+/// code shows it takes, or zero.
+pub(crate) fn further_arguments_from(
+    isa: vlk_base::target::Isa,
+    convention: Convention,
+    blocks: &[vlk_ir::ir::Block],
+) -> u8 {
+    if matches!(convention, Convention::O32 | Convention::N64) {
+        return mips_further_arguments_from(blocks, convention);
+    }
+    let arguments = convention.arguments();
+    let stores_last = |block: &vlk_ir::ir::Block| {
+        block.stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::Store { value: Expr::Reg { index, .. }, .. }
+                if Some(index) == arguments.last())
+        })
+    };
+    let on_stack = isa == vlk_base::target::Isa::I386 && convention.stack_arguments().is_some();
+    if !(on_stack || blocks.first().is_some_and(stores_last)) {
+        return 0;
+    }
+    let mut ir = FunctionIr::single_block(isa, Vec::new());
+    ir.convention = convention;
+    ir.blocks = blocks.to_vec();
+    crate::passes::frame_slots::settle(&mut ir);
+    if on_stack {
+        return stack_arguments_from(&ir);
+    }
+    // A register written after its save is another value.
+    let split = super::optimization::registers_to_split(&ir);
+    crate::ssa::split_variables(&mut ir, &split);
+    let saves = if convention == Convention::Win64 {
+        // The caller provides the home area, just past the return address.
+        pointer_saves(&ir, (8, 8))
+    } else {
+        register_saves(&ir)
+            .or_else(|| with_direct_saves(&ir).and_then(|direct| register_saves(&direct)))
+    };
+    saves.map_or(0, |saves| (arguments.len() - saves.unnamed.len()) as u8)
+}
+
+/// Where every argument is on the stack, the list is the address of the word
+/// after the last named one, which the function does not read itself.
+fn stack_arguments_from(ir: &FunctionIr) -> u8 {
+    let registers = ir.convention.arguments().len();
+    let Some(first) = ir.convention.stack_arguments() else {
+        return 0;
+    };
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let word = i64::from(vlk_arch::arch::pointer_bytes(ir.isa));
+    let mut read = FxHashSet::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for operand in stmt.operands() {
+            loaded_slots(operand, sp, &mut read);
+        }
+    }
+    let place = |position: i64| (first + word * position) as u64;
+    (1..=16)
+        .find(|named| {
+            address_taken(ir, place(*named))
+                && (*named..32).all(|position| !read.contains(&place(position)))
+        })
+        .map_or(0, |named| (registers as i64 + named) as u8)
+}
+
+fn loaded_slots(expr: &Expr, sp: u16, found: &mut FxHashSet<u64>) {
+    if let Expr::Load { addr, .. } = expr {
+        found.extend(slot(addr, sp));
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        loaded_slots(child, sp, found);
+    }
+}
+
 /// An O32 function takes further arguments when it stores every argument register
 /// from some one on to the caller's home area and takes the first one's address. An
 /// n64 function stores them the same way to the 64 bytes below its arguments on the
 /// stack.
-pub(crate) fn further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convention) -> u8 {
+fn mips_further_arguments_from(blocks: &[vlk_ir::ir::Block], convention: Convention) -> u8 {
     let word: u8 = match convention {
         Convention::O32 => 4,
         Convention::N64 => 8,

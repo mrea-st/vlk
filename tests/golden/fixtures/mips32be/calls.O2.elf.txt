@@ -55,11 +55,11 @@ int apply_table(unsigned int index, int x) {
     int32_t v5 = index - ((v1 & 0xfffffffe) + (v1 >> 1));
     switch (v5) {
     case 0:
-        return twice((uint32_t)x);
+        return twice(x);
     case 1:
-        return square((uint32_t)x);
+        return square(x);
     default:
-        return twice((uint32_t)x);
+        return twice(x);
     }
 }
 
@@ -67,7 +67,7 @@ int apply_table(unsigned int index, int x) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x20210 */
 int apply_pointer(int (*f)(int), int x) {
-    return (((uint32_t (*)())f)((uint32_t)x)) + 1;
+    return (((uint32_t (*)())f)(x)) + 1;
 }
 
 == 0x20234 factorial
@@ -119,7 +119,7 @@ int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, i
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x20308 */
 int32_t call_sum9(int32_t x) {
-    return sum9((uint32_t)x, 1, 2, 3, 4, 5, 6, 7, 8);
+    return sum9(x, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0x20364 sum_varargs

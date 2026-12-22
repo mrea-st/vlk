@@ -919,7 +919,8 @@ fn settle(
             *gathered = merge_kinds(*gathered, found_kinds.unwrap_or_default());
             let merged = merge(current[addr], found);
             // A caller reads only what its lift and its narrow return do.
-            let heard = |summary: Summary| (call_summary(summary), summary.narrow_return);
+            let heard =
+                |summary: Summary| (call_summary(image.isa, summary), summary.narrow_return);
             if heard(merged) != heard(current[addr]) {
                 next.extend(callers.get(addr).into_iter().flatten());
             }
@@ -1095,7 +1096,7 @@ fn merge(current: Summary, next: Summary) -> Summary {
     }
 }
 
-fn by_name(image: &Image, addr: u64) -> Summary {
+pub(super) fn by_name(image: &Image, addr: u64) -> Summary {
     let Some(function) = image.functions.get(&addr) else {
         return Summary::default();
     };
@@ -1269,7 +1270,8 @@ fn compute(
     };
     // A linkage stub only jumps on: its callee is in another module.
     if function.sources.contains(&NameSource::Plt) {
-        return (named, named_kinds, None);
+        let shown = super::import_arguments::shown(program, addr, named);
+        return (shown, named_kinds, None);
     }
     let Some(blocks) = body(program, addr, summaries) else {
         return (named, named_kinds, None);
@@ -1383,6 +1385,14 @@ fn compute(
             (None, _) if let Some((_, ret)) = crate::lift::pairs32::declared_types(image, addr) => {
                 returned_float(&ret)
             }
+            // Whatever its parameters are.
+            (None, _)
+                if image.isa == vlk_base::target::Isa::I386
+                    && let Some(ret) = vlk_loader::loader::dwarf::function_types(image, addr)
+                        .and_then(|types| types.ret) =>
+            {
+                returned_float(&ret)
+            }
             // A float result the code of an ARM function shows.
             (None, _)
                 if let Some((_, ret)) = crate::lift::pairs32::types(program, addr)
@@ -1401,8 +1411,12 @@ fn compute(
         clobbers: with_clobbers
             .then(|| clobbers_of(image, addr, &blocks))
             .flatten(),
-        further_from: if runtime.is_none() {
-            super::variadic::further_arguments_from(&blocks, convention)
+        further_from: if runtime.is_none()
+            && !image.go_code(addr)
+            && !matches!(super::calls::declaration(image, addr), Ok(Some(declaration))
+                if !declaration.signature.variadic)
+        {
+            super::variadic::further_arguments_from(image.isa, convention, &blocks)
         } else {
             0
         },

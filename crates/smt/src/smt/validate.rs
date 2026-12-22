@@ -292,6 +292,18 @@ pub fn revisit(
     ENABLED.store(true, Ordering::SeqCst);
 }
 
+/// Where past the stack pointer on entry the caller leaves the function room for its
+/// register arguments: the home slots of Windows x64 and MIPS O32, unless the debug info
+/// places a parameter in the caller's frame there, and what Go's function data gives.
+fn spills(ir: &FunctionIr) -> Option<(i64, i64)> {
+    use vlk_types::types::Convention;
+    match ir.convention {
+        Convention::Win64 => Some((8, 40)),
+        Convention::O32 if ir.stack_params.is_empty() => Some((0, 16)),
+        _ => ir.stack_spills,
+    }
+}
+
 /// The low bits of a returned value the function keeps: those its return
 /// type keeps, or fewer when every return reads one register at a narrower
 /// width, which is the pass's choice of that type; none for `void`.
@@ -567,6 +579,20 @@ fn record(
                 .is_some_and(|(wanted, _)| wanted.contains(&application))
         {
             let tag = state.tag.clone();
+            let paired = product::paired(before, &ir.blocks, &original.landing_pads);
+            let sides = paired.map(|paired| {
+                let with = |function: &FunctionIr, blocks| FunctionIr {
+                    blocks,
+                    ..function.clone()
+                };
+                let sides = (with(&original, paired.before), with(ir, paired.after));
+                (sides, paired.unreached)
+            });
+            let (original, ir, unreached) = match &sides {
+                Some(((original, ir), unreached)) => (original, ir, unreached.clone()),
+                None => (&original, ir, BTreeSet::new()),
+            };
+            let before = &original.blocks;
             let sp = vlk_arch::arch::stack_pointer(ir.isa);
             let private_frame = product::private_frame(before, &original.landing_pads, sp);
             let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
@@ -607,7 +633,7 @@ fn record(
             let frames = (private_frame.is_some() && !exclusive)
                 .then(|| {
                     Some(product::Frames {
-                        before: offsets(&original)?,
+                        before: offsets(original)?,
                         after: offsets(ir)?,
                     })
                 })
@@ -702,6 +728,8 @@ fn record(
                 result_narrowed: after_meaning.returned < meaning.returned,
                 frame_disputed,
                 landing_pads: original.landing_pads.clone(),
+                spills: spills(original),
+                unreached,
                 separated: None,
                 narrow_stack: (pointer_bits(original.isa) == 32).then_some(sp),
                 big_endian: original.big_endian,
@@ -989,6 +1017,10 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::SumAbsoluteDifferences
         | Operation::HalfToFloat(_)
         | Operation::FloatToHalf(_)
+        | Operation::ExtendSignificand(_)
+        | Operation::ExtendTop(_)
+        | Operation::RoundExtended(_)
+        | Operation::FloatQuiet(_)
         | Operation::ReciprocalEstimate { .. } => true,
         Operation::MultiplyAddPairs
         | Operation::Results

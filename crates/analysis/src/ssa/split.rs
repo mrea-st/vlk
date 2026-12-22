@@ -329,7 +329,11 @@ fn lane_operands(
             | Operation::IntToFloat { .. }
             | Operation::FloatToInt { .. }
             | Operation::FloatRound(..)
-            | Operation::FloatConvert { .. } => *float = true,
+            | Operation::FloatConvert { .. }
+            | Operation::ExtendSignificand(_)
+            | Operation::ExtendTop(_)
+            | Operation::RoundExtended(_)
+            | Operation::FloatQuiet(_) => *float = true,
             _ => {}
         }
     }

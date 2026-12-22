@@ -243,6 +243,9 @@ fn build<M: Machine>(
     let mut pending = Vec::new();
     let mut expected = start;
     let rules = machine.rules();
+    machine.prepare(decoded, extra_targets, &|target| {
+        !summaries(target).noreturn
+    });
     let mut calls = calls::Calls::new(rules.clone(), start);
     begin(&mut machine, &mut calls, carried, start);
     for d in decoded {
@@ -374,12 +377,16 @@ fn build<M: Machine>(
     if image.isa.mips() {
         super::mips32::split_shared_calls(image, summaries, extra_targets, &mut blocks);
     }
-    if matches!(image.isa, Isa::I386 | Isa::X86_64) {
-        super::x86_64::fold_constant_loads(image, &rules, extra_targets, &mut blocks);
-    }
-    calls::count_formats(image, summaries, &rules, extra_targets, &mut blocks);
+    calls::count_formats(
+        image,
+        summaries,
+        super::convention_of(image, start),
+        &rules,
+        extra_targets,
+        &mut blocks,
+    );
     if image.isa == Isa::I386 {
-        calls::guess_stack_arguments(image.isa, &mut blocks);
+        calls::guess_stack_arguments(image.isa, summaries, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);
     Ok((blocks, exits, pulled))

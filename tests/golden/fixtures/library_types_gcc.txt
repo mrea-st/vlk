@@ -269,7 +269,7 @@ int restart_on(int sig, int64_t a1) {
         --v2;
     } while (v2 != 0);
     local_0.f_88 = 0x10000000;
-    return sigaction(sig & 0xffffffff, (const struct sigaction *)((uint8_t *)&local_0), 0x0);
+    return sigaction(sig, (const struct sigaction *)((uint8_t *)&local_0), 0x0);
 }
 
 == 0x1550 wait_readable
@@ -288,8 +288,8 @@ int wait_readable(int32_t a0, int64_t a1) {
         ++v4;
         --v1;
     } while (v1 != 0);
-    int64_t v6 = __fdelt_chk(v2);
-    uint64_t *t1 = (uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x10) + (int64_t)((uint64_t)v6 * 0x8));
+    int64_t v5 = __fdelt_chk((int64_t)v2);
+    uint64_t *t1 = (uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x10) + (int64_t)((uint64_t)v5 * 0x8));
     *t1 |= 0x1ULL << (v2 & 0x3f);
     return select((uint32_t)v2 + 1, (fd_set *)((uint8_t *)&local_0 + 0x10), 0x0, 0x0, (struct timeval *)((uint8_t *)&local_0));
 }

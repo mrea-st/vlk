@@ -81,6 +81,85 @@ pub(super) fn half(op: Operation) -> Option<String> {
     Some(guarded(&name, &body))
 }
 
+/// The widening to the x87 80-bit format and the rounding from it, with a
+/// float of the precision as itself and the format as its two integers.
+pub(super) fn extended(op: Operation) -> Option<String> {
+    let (Operation::ExtendSignificand(precision)
+    | Operation::ExtendTop(precision)
+    | Operation::RoundExtended(precision)) = op
+    else {
+        return None;
+    };
+    let name = super::name(op);
+    let (float, bits, fraction_bits, special, sign_shift, rebias) = match precision {
+        Precision::Single => ("float", "uint32_t", 23, "0xff", 31, 16383 - 127),
+        Precision::Double => ("double", "uint64_t", 52, "0x7ff", 63, 16383 - 1023),
+    };
+    let unused = 63 - fraction_bits;
+    let taken = format!(
+        "    union {{ {float} value; {bits} bits; }} in = {{ .value = value }};
+    uint64_t exponent = in.bits >> {fraction_bits} & {special}, fraction = (uint64_t)in.bits << {} >> 1;
+",
+        64 - fraction_bits
+    );
+    let body = match op {
+        Operation::ExtendSignificand(_) => format!(
+            "static inline uint64_t {name}({float} value) {{
+{taken}    if (exponent == {special} && fraction) return fraction | 0xc000000000000000u;
+    if (exponent) return fraction | 0x8000000000000000u;
+    while (fraction && !(fraction >> 63)) fraction <<= 1;
+    return fraction;
+}}
+"
+        ),
+        Operation::ExtendTop(_) => format!(
+            "static inline uint64_t {name}({float} value) {{
+{taken}    uint64_t sign = (uint64_t)(in.bits >> {sign_shift}) << 15;
+    if (exponent == {special}) return sign | 0x7fff;
+    if (exponent) return sign | (exponent + {rebias});
+    if (!fraction) return sign;
+    for (exponent = {}; !(fraction >> 63); --exponent) fraction <<= 1;
+    return sign | exponent;
+}}
+",
+            1 + rebias
+        ),
+        _ => format!(
+            "static inline {float} {name}(uint64_t significand, uint64_t top) {{
+    const uint64_t infinity = (uint64_t){special} << {fraction_bits}, quiet = (uint64_t)1 << {};
+    uint64_t sign = (top >> 15 & 1) << {sign_shift}, result = sign;
+    int exponent = (int)(top & 0x7fff);
+    if (exponent && !(significand >> 63)) {{
+        /* No value has this encoding. */
+        result = (uint64_t)1 << {sign_shift} | infinity | quiet;
+    }} else if (exponent == 0x7fff) {{
+        uint64_t fraction = significand << 1;
+        result |= infinity | (fraction ? quiet | fraction >> {} : 0);
+    }} else if (significand) {{
+        if (!exponent) exponent = 1;
+        for (; !(significand >> 63); --exponent) significand <<= 1;
+        exponent -= {rebias};
+        int dropped = {unused} + (exponent < 1 ? 1 - exponent : 0);
+        if (exponent >= {special}) {{
+            result |= infinity;
+        }} else if (dropped <= 64) {{
+            uint64_t half = (uint64_t)1 << (dropped - 1), rest = significand & (half | (half - 1));
+            uint64_t kept = dropped < 64 ? significand >> dropped : 0;
+            kept += rest > half || (rest == half && (kept & 1));
+            result |= ((uint64_t)(exponent < 1 ? 0 : exponent - 1) << {fraction_bits}) + kept;
+        }}
+    }}
+    union {{ {bits} bits; {float} value; }} out = {{ .bits = ({bits})result }};
+    return out.value;
+}}
+",
+            fraction_bits - 1,
+            unused + 1
+        ),
+    };
+    Some(guarded(&name, &body))
+}
+
 /// The 8-bit reciprocal and reciprocal square root estimates.
 pub(super) fn estimate(op: Operation) -> Option<String> {
     let Operation::ReciprocalEstimate { square_root, float } = op else {

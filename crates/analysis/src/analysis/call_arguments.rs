@@ -45,7 +45,8 @@ pub(crate) fn system_call_arguments(
     registers.get(1..(arity + 1).min(registers.len()))
 }
 
-fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
+/// The registers `expr` uses other than as the address of a load.
+pub(crate) fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
     match expr {
         Expr::Load { addr, .. } => match addr.as_ref() {
             Expr::Reg { .. } => {}

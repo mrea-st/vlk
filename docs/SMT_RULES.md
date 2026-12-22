@@ -255,10 +255,11 @@ a time, the application is checked as a whole:
   ([`slots`](../crates/smt/src/smt/validate/product/slots.rs)). An access is private to its side
   when that side hands out no address in its frame, by the check's own finding, its address is a
   frame base plus a constant, and every byte it reaches lies below the stack pointer's value on
-  entry: nothing but the function reaches those bytes then, and a callee only from its own stack
-  pointer. When on both sides every access is either private and spans a slot whole, slots being
-  bytes no two accesses share otherwise, or reaches no private byte, each slot is a register both
-  sides have, entering the function alike. A store to a slot assigns its register and a load
+  entry, or in the room the convention has the caller leave for register arguments: nothing but
+  the function reaches those bytes then, and a callee only from its own stack pointer. When on
+  both sides every access is either private and spans a slot whole, slots being bytes no two
+  accesses share otherwise, or reaches no private byte, each slot is a register both sides have,
+  entering the function alike. A store to a slot assigns its register and a load
   reads it, so stores one side alone makes are its own, as assignments are. A callee whose
   arguments are not known reads every slot, which must agree on both sides, and writes them all,
   alike. Such a callee may read any slot at or above its stack pointer as a stack argument, or
@@ -267,6 +268,16 @@ a time, the application is checked as a whole:
   convention lets it, alike on both sides: both make one call, and a pass describes the frame
   anew, as settling it does, without moving where the callee runs. A function with landing pads,
   or a call that may write any memory, keeps one memory.
+- A pass that leaves a function other blocks, by sharing or merging some, moving them, or
+  leaving out a branch and what it alone led to, is checked on two functions with the same
+  blocks ([`block_sets`](../crates/smt/src/smt/validate/product/block_sets.rs)). A jump to a
+  block one side does not have is followed by that block's statements in its place, and a block
+  no path reaches is left out. Where the rewritten side has no branch the original has, it gets
+  one of constants that goes where the side goes on, which must then agree with the original's;
+  what lies the other way is the original's own, and the way there must be shown never taken.
+  Functions with landing pads, and ones whose statements do not pair so, stay unchecked. A
+  switch that loses only where it goes for no case is checked as it is: its index must be one of
+  its cases.
 - A store the rewritten side makes in place of narrower ones that the original makes one after
   another, side by side, is checked as those stores of the parts of its value, in the byte order
   of the target. They stand where the one store stands, so what the original loads between its
@@ -470,6 +481,13 @@ The whole-function check assumes the following:
   keeps nothing it reads after the call, and only the arguments passed on the stack count. A call
   with unknown arguments between two functions of the AArch64 procedure call standard writes only
   the stack arguments in the caller's frame.
+- The room a caller leaves for register arguments is the function's own, and its caller reads
+  nothing there afterwards: the 32 bytes past the return address on Windows x64, the first 16 of
+  the caller's frame under MIPS O32, and for a function of Go's register convention the bytes its
+  function data gives. A store there may be removed as one to the function's own frame may.
+- A store may be removed wherever it is to when the rest of its block writes over it at addresses
+  a constant from its own, with nothing between that may read memory but loads at such addresses
+  that share no byte with it.
 - When, in addition, the function moves its stack pointer only by adding constants, an atomic or a
   barrier writes nothing below the stack pointer's entry value that a load from the stack pointer
   plus a constant reads. This is not assumed when two edges bring the stack pointer to a block at

@@ -41,6 +41,15 @@ pub(super) trait Machine {
     /// A block begins: what the lifter remembers of the instructions before
     /// it no longer holds.
     fn enter_block(&mut self) {}
+    /// Looks at all of the function's instructions before the first is lifted.
+    /// `returns` tells whether the function at an address returns.
+    fn prepare(
+        &mut self,
+        _: &[Decoded<Self::Instruction>],
+        _extra_targets: &FxHashSet<u64>,
+        _returns: &dyn Fn(u64) -> bool,
+    ) {
+    }
     fn rules(&self) -> constants::Rules {
         constants::Rules::default()
     }

@@ -11,7 +11,8 @@ pub(super) fn name(op: Operation) -> String {
     format!("vlk_{}", vlk_ir::ir::operation_name(op))
 }
 
-pub(super) fn definitions(ir: &FunctionIr) -> String {
+/// The definitions of the functions `code` calls for the operations in `ir`.
+pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
     fn collect(expr: &Expr, found: &mut BTreeMap<String, String>) {
         if let Expr::Apply { op, .. } = expr
             && let Some(body) = definition(*op)
@@ -28,13 +29,24 @@ pub(super) fn definitions(ir: &FunctionIr) -> String {
             collect(value, &mut found);
         }
     }
-    found.into_values().collect()
+    if found.is_empty() {
+        return String::new();
+    }
+    let called: rustc_hash::FxHashSet<&str> = super::function::code_names(code).collect();
+    found
+        .into_iter()
+        .filter(|(name, _)| called.contains(name.as_str()))
+        .map(|(_, body)| body)
+        .collect()
 }
 
 fn definition(op: Operation) -> Option<String> {
     match op {
         Operation::Aes { round, high } => return Some(aes::definition(round, high)),
         Operation::HalfToFloat(_) | Operation::FloatToHalf(_) => return float_bits::half(op),
+        Operation::ExtendSignificand(_) | Operation::ExtendTop(_) | Operation::RoundExtended(_) => {
+            return float_bits::extended(op);
+        }
         Operation::ReciprocalEstimate { .. } => return float_bits::estimate(op),
         _ => {}
     }

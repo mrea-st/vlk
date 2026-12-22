@@ -437,6 +437,37 @@ fn trailing_arguments_the_caller_left_unset_are_not_passed() {
 }
 
 #[test]
+fn an_argument_nothing_declares_keeps_the_sign_the_machine_code_extends() {
+    let render = |arg: Expr| {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                call(0x1000, vec![arg]),
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+        );
+        ir.params = vec![Param {
+            index: 7,
+            name: "a0".to_owned(),
+            ty: CType::I32,
+        }];
+        crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
+    };
+    let low = || Expr::reg(7, 32);
+    let text = render(Expr::SignExtend {
+        value: Box::new(low()),
+        width: 4,
+    });
+    assert!(text.contains("sub_1000((int64_t)a0);"), "{text}");
+    // A constant without a sign needs no more bits than it has.
+    let text = render(Expr::Const(7));
+    assert!(text.contains("sub_1000(7);"), "{text}");
+}
+
+#[test]
 fn a_parameter_named_after_a_register_the_call_writes_keeps_its_own_value() {
     use vlk_arch::arch::x86::XMM0;
     for (name, parameter, register, argument, outputs, preserved, returned, expected, absent) in [

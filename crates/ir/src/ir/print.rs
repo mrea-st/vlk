@@ -127,6 +127,12 @@ pub fn operation_name(op: Operation) -> String {
         }
         Operation::HalfToFloat(to) => format!("half_to_{}", precision_name(to)),
         Operation::FloatToHalf(from) => format!("{}_to_half", precision_name(from)),
+        Operation::ExtendSignificand(from) => {
+            format!("{}_to_extended_significand", precision_name(from))
+        }
+        Operation::ExtendTop(from) => format!("{}_to_extended_top", precision_name(from)),
+        Operation::RoundExtended(to) => format!("extended_to_{}", precision_name(to)),
+        Operation::FloatQuiet(x) => format!("fquiet.{}", precision_suffix(x)),
         Operation::ReciprocalEstimate { square_root, float } => format!(
             "reciprocal{}_estimate_{}32",
             if square_root { "_sqrt" } else { "" },

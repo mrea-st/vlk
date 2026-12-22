@@ -624,11 +624,7 @@ pub(super) fn stack_locals_with_roles(
             } else if aggregate && *width == 1 {
                 format!("*((uint8_t *)&{} + 0x{within:x})", param.name)
             } else if aggregate {
-                format!(
-                    "*({} *)((uint8_t *)&{} + 0x{within:x})",
-                    type_of(*width, false),
-                    param.name
-                )
+                part_of(&param.name, *width, within)
             } else if scalar_storage_size(&param.ty, ir.isa) == Some(*width) && within == 0 {
                 param.name.clone()
             } else {
@@ -701,6 +697,14 @@ pub(super) fn stack_locals_with_roles(
     };
     locals.caller_argument = locals.bind_caller_arguments(ir, argument_accesses, symbols, &base);
     locals
+}
+
+/// `width` bytes of the parameter `name`, `within` bytes into it.
+pub(super) fn part_of(name: &str, width: u8, within: i64) -> String {
+    format!(
+        "*({} *)((uint8_t *)&{name} + 0x{within:x})",
+        type_of(width, false)
+    )
 }
 
 fn scalar_parameter_addresses(

@@ -94,7 +94,10 @@ fn rename_reads(stmt: &mut Stmt, rename: &mut dyn FnMut(u16) -> u16) {
 struct Builder {
     origin: Vec<u16>,
     entry: FxHashMap<u16, u16>,
-    stacks: FxHashMap<u16, Vec<u16>>,
+    /// The value each register holds where the renaming stands.
+    current: FxHashMap<u16, u16>,
+    /// What each register set on the way there held before.
+    replaced: Vec<(u16, Option<u16>)>,
 }
 
 impl Builder {
@@ -110,7 +113,7 @@ impl Builder {
     }
 
     fn current(&mut self, register: u16) -> u16 {
-        if let Some(value) = self.stacks.get(&register).and_then(|stack| stack.last()) {
+        if let Some(value) = self.current.get(&register) {
             return *value;
         }
         if let Some(value) = self.entry.get(&register) {
@@ -119,6 +122,21 @@ impl Builder {
         let value = self.fresh(register);
         self.entry.insert(register, value);
         value
+    }
+
+    fn set(&mut self, register: u16, value: u16) {
+        let before = self.current.insert(register, value);
+        self.replaced.push((register, before));
+    }
+
+    /// Goes back to where only the first `kept` registers had been set.
+    fn undo(&mut self, kept: usize) {
+        for (register, before) in self.replaced.drain(kept..).rev() {
+            match before {
+                Some(value) => self.current.insert(register, value),
+                None => self.current.remove(&register),
+            };
+        }
     }
 }
 
@@ -159,10 +177,6 @@ fn distinct_outputs(ir: &FunctionIr) -> bool {
 
 /// Puts the function into SSA form, or None when it has more definitions
 /// than value indices.
-///
-/// # Panics
-///
-/// Panics if a renamed definition has no register stack to unwind.
 #[must_use]
 pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     if !distinct_outputs(ir) {
@@ -178,11 +192,23 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     }
     let live = live_in(ir);
 
-    // The blocks defining each register, ascending.
+    // Only a register live into a block where paths meet can need a φ.
+    let joined: FxHashSet<u16> = frontier
+        .iter()
+        .flatten()
+        .collect::<FxHashSet<_>>()
+        .into_iter()
+        .flat_map(|join| &live[*join])
+        .copied()
+        .collect();
+    // The blocks defining each of those, ascending.
     let mut defining: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
     for (block, contents) in ir.blocks.iter().enumerate() {
         for stmt in &contents.stmts {
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                if !joined.contains(&register) {
+                    return;
+                }
                 let blocks = defining.entry(register).or_default();
                 if blocks.last() != Some(&block) {
                     blocks.push(block);
@@ -194,7 +220,8 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     let mut builder = Builder {
         origin: Vec::new(),
         entry: FxHashMap::default(),
-        stacks: FxHashMap::default(),
+        current: FxHashMap::default(),
+        replaced: Vec::new(),
     };
     let mut phi_registers: Vec<Vec<u16>> = vec![Vec::new(); count];
     let mut registers: Vec<u16> = defining.keys().copied().collect();
@@ -236,7 +263,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     roots.extend((1..count).filter(|block| dominators.idom[*block].is_none()));
     enum Step {
         Enter(usize),
-        Leave(Vec<u16>),
+        Leave(usize),
     }
     for root in roots {
         if count == 0 {
@@ -246,17 +273,14 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
         while let Some(step) = steps.pop() {
             let block = match step {
                 Step::Enter(block) => block,
-                Step::Leave(pushed) => {
-                    for register in pushed {
-                        builder.stacks.get_mut(&register).expect("pushed").pop();
-                    }
+                Step::Leave(kept) => {
+                    builder.undo(kept);
                     continue;
                 }
             };
-            let mut pushed = Vec::new();
+            let kept = builder.replaced.len();
             for (phi, register) in phis[block].iter().zip(&phi_registers[block]) {
-                builder.stacks.entry(*register).or_default().push(phi.value);
-                pushed.push(*register);
+                builder.set(*register, phi.value);
             }
             for position in 0..renamed.blocks[block].stmts.len() {
                 let stmt = &mut renamed.blocks[block].stmts[position];
@@ -309,8 +333,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 let mut destinations = vlk_ir::ir::visit::statement_destinations_mut(stmt);
                 for register in writes {
                     let value = builder.fresh(register);
-                    builder.stacks.entry(register).or_default().push(value);
-                    pushed.push(register);
+                    builder.set(register, value);
                     if let Some(dest) = destinations.iter_mut().find(|dest| dest.index == register)
                     {
                         dest.index = value;
@@ -337,7 +360,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                     }
                 }
             }
-            steps.push(Step::Leave(pushed));
+            steps.push(Step::Leave(kept));
             for child in dominators.children(block).iter().rev() {
                 steps.push(Step::Enter(*child));
             }
@@ -583,6 +606,12 @@ pub(crate) fn c_string(image: &vlk_loader::loader::Image, address: u64) -> Optio
 }
 
 pub fn propagate_constants(ir: &mut FunctionIr) {
+    propagate_constants_in_form(ir);
+}
+
+/// [`propagate_constants`], returning the SSA form of `ir` where that
+/// changed nothing.
+pub(crate) fn propagate_constants_in_form(ir: &mut FunctionIr) -> Option<Ssa> {
     crate::passes::checked(
         "ssa::propagate_constants",
         ir,
@@ -590,13 +619,13 @@ pub fn propagate_constants(ir: &mut FunctionIr) {
     )
 }
 
-fn propagate_constants_unchecked(ir: &mut FunctionIr) {
-    let Some(mut ssa) = build(ir) else {
-        return;
-    };
+fn propagate_constants_unchecked(ir: &mut FunctionIr) -> Option<Ssa> {
+    let mut ssa = build(ir)?;
     if sccp::propagate(&mut ssa) {
         *ir = lower(&ssa);
+        return None;
     }
+    Some(ssa)
 }
 
 /// Leaves SSA form by giving every value its register back. Correct as long

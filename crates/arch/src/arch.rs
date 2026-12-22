@@ -34,7 +34,14 @@ pub mod x86 {
     /// st(7), two slots each: the 64-bit significand, then the sign and the
     /// exponent in the low 16 bits.
     pub const ST0: u16 = 282;
-    pub const SLOTS: u16 = 298;
+    /// The floats the values of the ten places above were widened from, which no
+    /// instruction names: the single and then the double of each register of the
+    /// x87 stack, and of the two values an instruction may hold aside.
+    pub const X87_FLOATS: u16 = 298;
+    /// The `float` or `double` a call on i386 returned, as its bits. The
+    /// convention returns it in st(0), widened; no instruction names this one.
+    pub const X87_RESULT: u16 = 318;
+    pub const SLOTS: u16 = 319;
 
     /// The slot of st(`position`): its significand, or, where `high` is
     /// set, its sign and exponent.

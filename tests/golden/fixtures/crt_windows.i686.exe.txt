@@ -1,4 +1,4 @@
-# crt_windows.i686.exe: pe i386 0x40116f, 30 functions, 0 lift failures, 1 unsupported, 0 gotos
+# crt_windows.i686.exe: pe i386 0x40116f, 30 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x401000 27 crt_stdio dynamic
 0x40101b 27 crt_alloc dynamic
 0x401036 35 crt_number dynamic
@@ -81,7 +81,7 @@ int32_t crt_number(const char *a0, char **a1) {
 -- decompile
 /* vlk pseudo-C: crt_string @ 0x401059 */
 int32_t crt_string(const char *a0, int a1) {
-    return ((int32_t)((uint64_t)strchr_plt(a0, (uint32_t)a1)));
+    return ((int32_t)((uint64_t)strchr_plt(a0, a1)));
 }
 
 == 0x401074 crt_wide
@@ -105,20 +105,11 @@ int32_t crt_time(int32_t *a0) {
 -- decompile
 /* vlk pseudo-C: crt_math @ 0x40109b */
 /* ref: 0x402220 .rdata */
-int32_t crt_math(void) {
-    uint64_t v2;
-    uint64_t v3;
-    int32_t v1;
+int32_t crt_math(uint32_t a0, uint32_t a1) {
+    uint64_t v4;
 
-    /* unsupported (2 steps): Fld at 0x40109e, Fstp at 0x4010a2 */
-    {
-        uint64_t call_values[2];
-        /* unresolved call signature */ ((double (*)())sin)();
-        call_values[0] = v3; /* also returned by the call */
-        call_values[1] = v2; /* also returned by the call */
-        v1 = (uint32_t)(call_values[0]);
-        v2 = (uint32_t)(call_values[1]);
-    }
+    /* unresolved call signature */ ((double (*)())sin)();
+    int32_t v1 = (uint32_t)(v4); /* also returned by the call */
     return v1;
 }
 -- references
@@ -159,7 +150,7 @@ int32_t crt_process(void) {
 /* vlk pseudo-C: crt_io @ 0x401104 */
 /* ref: 0x402200 .rdata */
 int32_t crt_io(int a0) {
-    return _close((uint32_t)a0);
+    return _close(a0);
 }
 -- references
 0x402200 .rdata
@@ -178,7 +169,7 @@ int32_t crt_errno(void) {
 -- decompile
 /* vlk pseudo-C: crt_locale @ 0x401125 */
 int32_t crt_locale(int a0, const char *a1) {
-    return ((int32_t)((uint64_t)setlocale_plt((uint32_t)a0, a1)));
+    return ((int32_t)((uint64_t)setlocale_plt(a0, a1)));
 }
 
 == 0x401140 crt_ctype
@@ -186,7 +177,7 @@ int32_t crt_locale(int a0, const char *a1) {
 /* vlk pseudo-C: crt_ctype @ 0x401140 */
 /* ref: 0x402214 .rdata */
 int32_t crt_ctype(int a0) {
-    return isalpha((uint32_t)a0);
+    return isalpha(a0);
 }
 -- references
 0x402214 .rdata
@@ -196,7 +187,7 @@ int32_t crt_ctype(int a0) {
 /* vlk pseudo-C: crt_format @ 0x401154 */
 /* ref: 0x402000 "%d\n" */
 int32_t crt_format(int a0) {
-    return printf_plt("%d\n", (uint32_t)a0);
+    return printf_plt("%d\n", a0);
 }
 -- references
 0x402000 "%d\n"
@@ -212,7 +203,7 @@ void sub_40116f(void) {
 /* vlk pseudo-C: _close @ 0x401170 */
 /* ref: 0x402200 .rdata */
 int32_t _close_plt(int a0) {
-    return _close((uint32_t)a0);
+    return _close(a0);
 }
 -- references
 0x402200 .rdata
@@ -262,7 +253,7 @@ int32_t fputs_plt(const char *a0, FILE *a1) {
 /* vlk pseudo-C: isalpha @ 0x401198 */
 /* ref: 0x402214 .rdata */
 int32_t isalpha_plt(int a0) {
-    return isalpha((uint32_t)a0);
+    return isalpha(a0);
 }
 -- references
 0x402214 .rdata
@@ -284,7 +275,7 @@ int printf_plt(const char *format, ...) {
 /* vlk pseudo-C: setlocale @ 0x4011a8 */
 /* ref: 0x40221c .rdata */
 int32_t setlocale_plt(int a0, const char *a1) {
-    return ((int32_t)((uint64_t)setlocale((uint32_t)a0, a1)));
+    return ((int32_t)((uint64_t)setlocale(a0, a1)));
 }
 -- references
 0x40221c .rdata
@@ -294,7 +285,7 @@ int32_t setlocale_plt(int a0, const char *a1) {
 /* vlk pseudo-C: strchr @ 0x4011b0 */
 /* ref: 0x402224 .rdata */
 int32_t strchr_plt(const char *a0, int a1) {
-    return ((int32_t)((uint64_t)strchr(a0, (uint32_t)a1)));
+    return ((int32_t)((uint64_t)strchr(a0, a1)));
 }
 -- references
 0x402224 .rdata
@@ -314,7 +305,7 @@ int32_t strcpy_s_plt(char *a0, unsigned int a1, const char *a2) {
 /* vlk pseudo-C: strtol @ 0x4011c0 */
 /* ref: 0x40222c .rdata */
 int32_t strtol_plt(const char *a0, char **a1, int a2) {
-    return strtol(a0, a1, (uint32_t)a2);
+    return strtol(a0, a1, a2);
 }
 -- references
 0x40222c .rdata

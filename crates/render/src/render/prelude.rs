@@ -442,15 +442,20 @@ fn undeclared_tags(support: &str, body: &str) -> BTreeSet<String> {
     }
     let mut declared = rustc_hash::FxHashSet::default();
     let mut found = BTreeSet::new();
-    for line in support.lines().chain(body.lines()) {
-        if line.starts_with(|c: char| c.is_whitespace() || matches!(c, '/' | '#' | '}')) {
+    let support = support.lines().map(|line| (line, true));
+    // What a script prints around the code is not code.
+    let body = body.lines().map(|line| (line, line.contains(") {")));
+    for (line, prototype) in support.chain(body) {
+        if !line.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
             continue;
         }
         let line = without_attributes(line);
         let (before, parameters) = line.split_once('(').unwrap_or((&line, ""));
         let parameters = parameters.split('{').next().unwrap_or("");
         declared.extend(tags(before));
-        found.extend(tags(parameters).filter(|tag| !declared.contains(tag)));
+        if prototype {
+            found.extend(tags(parameters).filter(|tag| !declared.contains(tag)));
+        }
     }
     found
 }
@@ -628,6 +633,12 @@ mod tests {
             section("void get(struct flags *);\n")
         );
         assert!(combine(&late).contains("struct flags;\n"));
+        for text in [
+            "{\"type\":\"void (*)(struct flags *)\"}",
+            "void get(struct flags *)\n",
+        ] {
+            assert_eq!(combine(text), text);
+        }
         // One defined or named outside the parameters first needs none.
         for before in [
             "struct s { int x; };\n",

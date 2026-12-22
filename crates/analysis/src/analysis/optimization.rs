@@ -6,6 +6,7 @@ use vlk_prototypes::prototypes;
 use crate::passes;
 use vlk_base::deadline::passed;
 use vlk_base::error::Error;
+use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT};
 use vlk_ir::ir::{FunctionIr, Stmt};
 
 use super::call_arguments::set_up_arguments;
@@ -30,6 +31,12 @@ pub(super) fn optimize(
         estimated_tables,
         types,
     } = lifted;
+    passes::x87::read_floats(&mut ir);
+    if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
+        passes::checked("x87::drop_unread", &mut ir, |ir| {
+            crate::lift::drop_unread_x87(&mut ir.blocks);
+        });
+    }
     let consumed = super::call_arguments::consumed_writes(&ir);
     prepare_frame(&mut ir, image, types.as_ref());
     let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
@@ -256,7 +263,7 @@ fn may_promote_frame_slots(ir: &FunctionIr, image: &vlk_loader::loader::Image) -
     })
 }
 
-fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
+pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let fp = vlk_arch::arch::frame_pointer(ir.isa);
     let addresses_frame = ir
@@ -331,6 +338,26 @@ fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
         vlk_base::target::Isa::Arm32 => (0..=vlk_arch::arch::arm32::QC).collect(),
         _ => (0..16).collect(),
     };
+    let x87_slots = vlk_arch::arch::x87_registers(ir.isa);
+    // A call changes them all, which is no use of them.
+    let uses_x87 = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| match stmt {
+            Stmt::Assign { dest, .. } => x87_slots.contains(&dest.index),
+            _ => stmt
+                .call_outputs()
+                .iter()
+                .any(|output| x87_slots.contains(&output.register)),
+        });
+    let x87: Vec<u16> = if uses_x87 {
+        x87_slots
+            .chain(X86_HELD..X86_HELD + X86_HELD_COUNT)
+            .collect()
+    } else {
+        Vec::new()
+    };
     general
         .into_iter()
         .filter(|register| *register != sp && (*register != fp || !addresses_frame))
@@ -344,6 +371,7 @@ fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
                         || named.contains(register)
                 }),
         )
+        .chain(x87)
         .chain(vlk_ir::ir::FLAG_OPERANDS)
         .chain(vlk_ir::ir::FLAG_CARRIED)
         .chain([vlk_ir::ir::EXCHANGE, vlk_ir::ir::SWITCH_INDEX])
@@ -643,6 +671,21 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             }
         }
     }
+    ir.callee_result_addresses = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            vlk_ir::ir::Stmt::Call {
+                target: Some(target),
+                args: Some(_),
+                convention,
+                ..
+            } if convention.indirect_result().is_some() => Some(*target),
+            _ => None,
+        })
+        .filter(|target| summary::summary(program, *target).indirect_result)
+        .collect();
     ir.callee_named_arguments = ir
         .blocks
         .iter()

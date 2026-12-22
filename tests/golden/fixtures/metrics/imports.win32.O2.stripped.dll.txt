@@ -12,7 +12,7 @@ int (abs)(int);
 /* vlk pseudo-C: import_call @ 0x10001000 */
 /* ref: 0x100020dc .rdata */
 int32_t import_call(int a0) {
-    return (uint32_t)abs((uint32_t)a0) + 3;
+    return (uint32_t)abs(a0) + 3;
 }
 -- references
 0x100020dc .rdata
@@ -22,7 +22,7 @@ int32_t import_call(int a0) {
 /* vlk pseudo-C: abs @ 0x10001011 */
 /* ref: 0x100020dc .rdata */
 int32_t abs_plt(int a0) {
-    return abs((uint32_t)a0);
+    return abs(a0);
 }
 -- references
 0x100020dc .rdata

@@ -46,6 +46,9 @@ pub struct Program {
     /// The table each function leaves at the start of the object its first
     /// argument points to, as a constructor does, filled on demand.
     pub installs: std::sync::Mutex<FxHashMap<u64, Option<u64>>>,
+    /// What the calls of each import that nothing declares show of its
+    /// arguments. Built on first use.
+    pub import_arguments: std::sync::OnceLock<FxHashMap<u64, Summary>>,
 }
 
 impl Program {
@@ -66,6 +69,7 @@ impl Program {
             lifts: Default::default(),
             word_pairs: Default::default(),
             installs: Default::default(),
+            import_arguments: Default::default(),
         }
     }
 }

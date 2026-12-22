@@ -86,7 +86,7 @@ int state_step(struct state *s, int flush) {
     uint32_t local_0; /* [sp-10] */
 
     local_0 = (uintptr_t)s;
-    int32_t v1 = state_fill(s, (uint32_t)flush);
+    int32_t v1 = state_fill(s, flush);
     if (v1 == 0 && *(uint32_t *)(uintptr_t)(local_0 + 16) != 0) {
         struct S2 *v2 = (struct S2 *)(uintptr_t)local_0;
         state_tally((void *)v2, *(uint8_t *)(uintptr_t)(v2->f_4 + v2->f_14));
@@ -122,7 +122,7 @@ int stream_run(struct stream *strm, int flush) {
     local_0 = (uintptr_t)strm;
     local_1 = *(uint32_t *)((uint8_t *)strm + 0x8);
     if (local_1 != 0 && *(uint32_t *)(uintptr_t)local_1 == (uint32_t)(uintptr_t)strm) {
-        int32_t v1 = (uint32_t)(state_step(local_1, (uint32_t)flush));
+        int32_t v1 = (uint32_t)(state_step(local_1, flush));
         v2 = local_0;
         *(uint32_t *)((v2 + 12) & 0xffffffff) = *(uint32_t *)((v2 + 12) & 0xffffffff) + *(uint32_t *)(uintptr_t)(local_1 + 8);
         return v1;

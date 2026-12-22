@@ -800,9 +800,7 @@ fn render_with(
     out.push_str(&super::prelude::section(&super::go_values::definitions(
         &go_groups,
     )));
-    out.push_str(&super::prelude::section(
-        &super::vector_helpers::definitions(ir),
-    ));
+    let helpers_at = out.len();
     let name = ir
         .name
         .clone()
@@ -959,6 +957,8 @@ fn render_with(
     out.insert_str(definitions_at, &super::prelude::section(&globals));
     let debug = debug_definitions(ir, &out, &ctx.arrays, &symbols.user_definitions);
     out.insert_str(definitions_at, &debug);
+    let helpers = super::vector_helpers::definitions(ir, &out);
+    out.insert_str(helpers_at, &super::prelude::section(&helpers));
     if uses_machine_instruction(ir, |instruction| {
         matches!(instruction, MachineInstruction::ArmPacGeneric)
     }) {

@@ -24,6 +24,9 @@ struct vlk_callee {
     uint64_t address;
     /* The integer arguments it reads as strings, one bit each. */
     uint32_t strings;
+    /* Whether it returns a structure at the address its first argument is,
+       which it returns too. */
+    uint32_t result;
 };
 extern unsigned long long (*const vlk_entries[])(const unsigned long long *arguments);
 extern const struct vlk_callee vlk_callees[];
@@ -284,13 +287,13 @@ static void vlk_finish(const char *stop, uint64_t address) {
     siglongjmp(vlk_jump, 1);
 }
 
-static int vlk_callee_strings(uint64_t target) {
+static struct vlk_callee vlk_callee_at(uint64_t target) {
     for (unsigned i = 0; i < vlk_callee_count; i++) {
         if (vlk_callees[i].address == target) {
-            return (int)vlk_callees[i].strings;
+            return vlk_callees[i];
         }
     }
-    return 0;
+    return (struct vlk_callee){0};
 }
 
 /* The callees this run ends at, as functions that do not return. */
@@ -320,9 +323,9 @@ static void vlk_record_call(vlk_context *context) {
         char tag[4] = {'p', ' ', (char)('0' + i), 0};
         vlk_pointee(tag, vlk_integer_argument(context, i));
     }
-    int strings = vlk_callee_strings(target);
+    struct vlk_callee callee = vlk_callee_at(target);
     for (int i = 0; i < 8; i++) {
-        if (!(strings >> i & 1)) {
+        if (!(callee.strings >> i & 1)) {
             continue;
         }
         const volatile uint8_t *text =
@@ -348,6 +351,9 @@ static void vlk_record_call(vlk_context *context) {
     for (int i = 0; i < 2; i++) {
         integers[i] = vlk_hash(vlk_seed ^ vlk_ordinal, vlk_result_keys[i]);
         floats[i] = vlk_hash(vlk_seed ^ vlk_ordinal, vlk_result_keys[2 + i]);
+    }
+    if (callee.result) {
+        integers[0] = vlk_integer_argument(context, 0);
     }
     vlk_return(context, integers, floats);
 }

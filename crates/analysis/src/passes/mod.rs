@@ -27,6 +27,7 @@ pub mod va_list;
 pub mod widths;
 pub mod word_arithmetic;
 pub mod word_pairs;
+pub mod x87;
 
 use vlk_ir::ir::FunctionIr;
 

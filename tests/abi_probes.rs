@@ -164,36 +164,56 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "a declared double in two general registers is printed as two integers",
     ),
     (
-        "formats",
-        &["x86_64", "arm32", "thumb"],
-        &["plain", "two", "pair", "lng"],
-        "a call passes what the registers happened to hold",
-    ),
-    (
-        "formats",
-        &["aarch64", "powerpc", "powerpc64", "riscv32", "riscv64"],
-        &["plain", "two", "pair", "many", "lng"],
-        "a call passes what the registers happened to hold",
-    ),
-    (
-        "formats",
-        &["arm32", "thumb"],
-        &["many"],
-        "a call leaves out the arguments on the stack",
-    ),
-    (
-        "formats",
-        &["i386"],
-        &["two", "pair", "many", "lng", "passed"],
-        "a call leaves out the arguments on the stack",
-    ),
-    (
         "widened",
         &[
             "arm32", "thumb", "mips32", "mips32be", "mips32r6", "powerpc", "riscv32",
         ],
         &["stacked"],
         "a short on the stack is read as the word it was passed in, by address",
+    ),
+    (
+        "i386 conventions",
+        &["i386"],
+        &["stdcall result", "fastcall result", "thiscall result"],
+        "the high half of a 64-bit result is lost",
+    ),
+    (
+        "float formats",
+        &["powerpc"],
+        &["mixed", "floats"],
+        "a call leaves out the floating-point arguments of its format",
+    ),
+    (
+        "unread registers",
+        &["x86_64", "mips64", "mips64be", "mips64r6"],
+        &["call"],
+        "arguments on the stack take the places of registers the callee leaves unread",
+    ),
+    (
+        "spilled",
+        &[
+            "thumb", "aarch64", "riscv32", "riscv64", "mips32", "mips32be", "mips32r6", "mips64",
+            "mips64be", "mips64r6", "powerpc",
+        ],
+        &["calls"],
+        "a call leaves out an argument whose register is also stored to the frame",
+    ),
+    (
+        "spilled",
+        &["i386"],
+        &["calls"],
+        "a call passes a stack word nothing was stored to",
+    ),
+    (
+        "i386 conventions",
+        &["i386"],
+        &[
+            "cdecl pointer",
+            "stdcall pointer",
+            "fastcall pointer",
+            "thiscall pointer",
+        ],
+        "a call through a pointer leaves out its arguments",
     ),
 ];
 
@@ -609,8 +629,17 @@ int main(void) {
 }
 
 /// The arguments of the call to `say` after the format, without casts and
-/// the parentheses they need.
+/// the parentheses they need, each local as the value it is declared with.
 fn arguments(code: &str) -> Vec<String> {
+    let mut code = code.to_owned();
+    while let Some((before, declared)) = code.split_once("uint32_t v")
+        && let Some((rest, after)) = declared.split_once(";\n")
+        && let Some((number, value)) = rest.split_once(" = ")
+        && !value.contains("say(")
+    {
+        code = format!("{before}{}", after.replace(&format!("v{number}"), value));
+    }
+    let code = code.as_str();
     let call = code
         .split_once("(say(")
         .or_else(|| code.split_once("= say("))
@@ -665,10 +694,11 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
         let Some(mut binary) = build(target, "formats", &source, &flags, false) else {
             continue;
         };
-        let wide: &[&str] = if target.name.contains("64") {
-            &["wide"]
-        } else {
-            &["wide[0]", "wide[1]"]
+        let wide: &[&str] = match target.name {
+            name if name.contains("64") => &["wide"],
+            "arm32" | "thumb" | "riscv32" => &["wide[0] | uint64_twide[1] << 32"],
+            "powerpc" => &["wide[1] | uint64_twide[0] << 32"],
+            _ => &["wide[0]", "wide[1]"],
         };
         let registers = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"][..match target.name {
             // Both on the stack, where nothing shows a further one.
@@ -764,4 +794,193 @@ fn strings_of_an_object_print_as_literals() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+const TWO_WORDS: &str = "\
+struct pair { long a, b; };
+__attribute__((noinline)) struct pair make(long a, long b) { struct pair r = {a + b, a - b}; return r; }
+long use_make(long a, long b) { struct pair r = make(a, b + 1); return r.a * 3 + r.b; }
+";
+
+/// A structure of two doublewords comes back in two registers, and the
+/// caller reads both.
+#[test]
+fn both_words_of_a_result_reach_the_caller() {
+    let scratch = scratch("two-words");
+    let source = scratch.join("two_words.c");
+    std::fs::write(&source, TWO_WORDS).expect("the source is written");
+    let targets: Vec<&Target> = TARGETS
+        .iter()
+        .filter(|target| target.name.contains("64"))
+        .collect();
+    let outcomes = common::in_parallel(&targets, |target| {
+        let flags = [&["-O2"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "two words", &source, &flags, true) else {
+            return Vec::new();
+        };
+        let code = ["make", "use_make"].map(|name| printed(&mut binary, name));
+        let run = check(
+            &scratch.join(format!("{}.c", target.name)),
+            "",
+            &code,
+            "\
+int main(void) {
+    static const int32_t values[] = {0, 5, -3, 1000};
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
+        int32_t a = values[i], b = values[j];
+        if ((int32_t)use_make(a, b) != (a + b + 1) * 3 + a - b - 1) { printf(\"use_make(%d, %d)\\n\", a, b); return 1; }
+    }
+    return 0;
+}
+",
+        );
+        vec![(target.name, "run", run)]
+    });
+    assert_only_known_fail("two words", outcomes.concat());
+}
+
+/// Every i386 convention returns a 64-bit integer in two registers, and a
+/// call through a pointer passes what the convention of its type says.
+#[test]
+fn i386_conventions_pass_and_return_whole_values() {
+    const CONVENTIONS: [&str; 4] = ["cdecl", "stdcall", "fastcall", "thiscall"];
+    let target = TARGETS
+        .iter()
+        .find(|target| target.name == "i386")
+        .expect("the i386 target");
+    let scratch = scratch("i386-conventions");
+    let mut outcomes = Vec::new();
+    for name in CONVENTIONS {
+        let source = scratch.join(format!("{name}.c"));
+        std::fs::write(
+            &source,
+            format!(
+                "#define CONVENTION __attribute__(({name}))\n\
+                 __attribute__((noinline)) CONVENTION long long sum(long long a, int b) {{ return a * 3 + b; }}\n\
+                 long long use_sum(long long v, int n) {{ return sum(v + 1, n - 2) + v; }}\n\
+                 int through(CONVENTION int (*p)(int, int), int a, int b) {{ return p(a + 1, b ^ 3) + 1; }}\n"
+            ),
+        )
+        .expect("the source is written");
+        let flags = [&["-O2", "-g"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "i386 conventions", &source, &flags, true) else {
+            return;
+        };
+        let code = ["sum", "use_sum"].map(|name| printed(&mut binary, name));
+        let run = check(
+            &scratch.join(format!("{name}.printed.c")),
+            "",
+            &code,
+            "\
+int main(void) {
+    static const int64_t values[] = {0, 1, -1, INT64_C(0x123456789), INT64_C(-0x500000000)};
+    for (int i = 0; i < 5; i++) for (int n = -5; n < 9; n += 7) {
+        int64_t v = values[i];
+        if ((int64_t)use_sum(v, n) != (v + 1) * 3 + n - 2 + v) { printf(\"use_sum(%lld, %d)\\n\", (long long)v, n); return 1; }
+    }
+    return 0;
+}
+",
+        );
+        let through = printed(&mut binary, "through");
+        let passed = ensure(
+            !through.contains("unknown call arguments") && through.contains("^ 0x3"),
+            &through,
+        );
+        let [wide, pointer] = match name {
+            "cdecl" => ["cdecl result", "cdecl pointer"],
+            "stdcall" => ["stdcall result", "stdcall pointer"],
+            "fastcall" => ["fastcall result", "fastcall pointer"],
+            _ => ["thiscall result", "thiscall pointer"],
+        };
+        outcomes.extend([(target.name, wide, run), (target.name, pointer, passed)]);
+    }
+    assert_only_known_fail("i386 conventions", outcomes);
+}
+
+/// Unoptimized code may keep a constant it passes on in the frame as well,
+/// for a later call: the register still holds the argument.
+#[test]
+fn an_argument_also_spilled_to_the_frame_is_passed() {
+    let scratch = scratch("spilled");
+    let source = scratch.join("spilled.c");
+    std::fs::write(
+        &source,
+        "int fill(int *p, int n);\n\
+         int two(int *p, int *q) { fill(p, 1); fill(q, 1); return *p; }\n",
+    )
+    .expect("the source is written");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let flags = [&["-O0"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "spilled", &source, &flags, false) else {
+            return Vec::new();
+        };
+        let code = printed(&mut binary, "two");
+        let calls = code.matches(", 1);").count();
+        vec![(target.name, "calls", ensure(calls == 2, &code))]
+    });
+    assert_only_known_fail("spilled", outcomes.concat());
+}
+
+/// Each floating-point conversion of a library function's format has an
+/// argument, in whichever registers the convention passes it.
+#[test]
+fn a_format_passes_its_floating_point_arguments() {
+    let scratch = scratch("float-formats");
+    let source = scratch.join("float_formats.c");
+    std::fs::write(
+        &source,
+        "int printf(const char *, ...);\n\
+         int mixed(double d, int n) { return printf(\"%d %f\\n\", n, d) + 1; }\n\
+         int floats(double a, double b) { return printf(\"%g %g\\n\", b, a) + 1; }\n",
+    )
+    .expect("the source is written");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let flags = [&["-O2"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "float formats", &source, &flags, false) else {
+            return Vec::new();
+        };
+        ["mixed", "floats"]
+            .map(|name| {
+                let code = printed(&mut binary, name);
+                // The format and one argument for each conversion.
+                let passed = code
+                    .lines()
+                    .find_map(|line| line.split_once("printf("))
+                    .is_some_and(|(_, call)| call.matches(", ").count() == 2);
+                let passed = ensure(passed, &code);
+                (target.name, name, passed)
+            })
+            .to_vec()
+    });
+    assert_only_known_fail("float formats", outcomes.concat());
+}
+
+/// Arguments on the stack come after every argument register, those the
+/// function leaves unread as well.
+#[test]
+fn stack_arguments_follow_unread_registers() {
+    let scratch = scratch("unread-registers");
+    let source = scratch.join("unread.c");
+    std::fs::write(
+        &source,
+        "__attribute__((noinline)) int last(int a, int b, int c, int d, int e, int f,\n\
+         int g, int h, int i, int j) { return a + i * 3 + j; }\n\
+         int call(int x) { return last(x, 2, 3, 4, 5, 6, 7, 8, 9, 10) + 1; }\n",
+    )
+    .expect("the source is written");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let flags = [&["-O2"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "unread registers", &source, &flags, false) else {
+            return Vec::new();
+        };
+        let code = printed(&mut binary, "call");
+        let passed = code
+            .lines()
+            .filter(|line| !line.contains("last();"))
+            .find_map(|line| line.split_once("last("))
+            .is_some_and(|(_, call)| call.matches(", ").count() == 9);
+        vec![(target.name, "call", ensure(passed, &code))]
+    });
+    assert_only_known_fail("unread registers", outcomes.concat());
 }

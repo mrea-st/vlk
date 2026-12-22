@@ -390,8 +390,8 @@ int32_t sub_201c60(int32_t a0) {
    catch (Error) { handler L_201c98; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201c90 @ 0x201c90 */
-int64_t sub_201c90(void) {
-    return imported_value();
+int64_t sub_201c90(int64_t a0) {
+    return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x201c91-0x201c96 arrives here */
 L_201c98:;
     uint32_t *v2 = __cxa_begin_catch((void *)vlk_exception_value());
@@ -408,12 +408,12 @@ L_201c98:;
    catch (...) { handler L_201cbf; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201cb0 @ 0x201cb0 */
-int64_t sub_201cb0(void) {
+int64_t sub_201cb0(int64_t a0) {
     int64_t v1;
     uint32_t *v4;
     uint32_t v7;
 
-    return imported_value();
+    return imported_value(a0);
 L_201cb8:
     return v1;
 /* landing pad: an exception thrown by a call at 0x201cb3-0x201cb8 arrives here */
@@ -447,10 +447,10 @@ L_201cbf:;
    cleanup { handler L_201d30; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201d00 @ 0x201d00 */
-int64_t sub_201d00(void) {
+int64_t sub_201d00(int64_t a0) {
     int64_t v1;
 
-    return imported_value();
+    return imported_value(a0);
 L_201d09:
     return v1;
 /* landing pad: an exception thrown by a call at 0x201d04-0x201d09 arrives here */
@@ -489,12 +489,12 @@ int32_t sub_201d60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
     sub_201a60(local_0, a0 & 0xffffffff);
-    int32_t v8 = imported_value(((uint32_t)(sub_201a78(local_0))));
-    int32_t v6 = v8;
+    int32_t v7 = imported_value(((uint32_t)(sub_201a78(local_0))));
+    int32_t v5 = v7;
     sub_201a80(local_0);
-    return v6;
+    return v5;
 L_201d8b:
-    return v6;
+    return v5;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */
 L_201d93:
     sub_201a80(local_0);

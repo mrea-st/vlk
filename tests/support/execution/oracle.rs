@@ -20,7 +20,7 @@ use vlk::eval::{self, Data, DataRange, Outcome, trials};
 use vlk::ir::{Expr, FunctionIr, Stmt};
 use vlk::service::Binary;
 use vlk::target::Isa;
-use vlk::types::{CType, Convention};
+use vlk::types::{AbiLocation, CType, Convention, Passing};
 
 use crate::support::execution::{bound_globals, cache, compiler, replace_c_identifier};
 
@@ -74,6 +74,36 @@ pub fn host() -> Option<Host> {
 /// call on the stack.
 fn host_integer_registers() -> usize {
     if cfg!(target_arch = "x86_64") { 6 } else { 8 }
+}
+
+/// The callees that return a structure at an address the binary's call
+/// passes in a register of its own, by address, where the host's call passes
+/// that address as its first argument: such a structure is larger than
+/// System V x86-64 returns in registers.
+fn result_addresses(ir: &FunctionIr) -> BTreeSet<u64> {
+    let Some(register) = ir
+        .convention
+        .indirect_result()
+        .filter(|_| cfg!(target_arch = "x86_64"))
+    else {
+        return BTreeSet::new();
+    };
+    ir.callee_composites
+        .iter()
+        .chain(&ir.callee_signatures)
+        .filter(|(_, signature)| {
+            let result = signature
+                .abi
+                .as_ref()
+                .ok()
+                .and_then(|abi| abi.result.as_ref());
+            result.is_some_and(|result| {
+                matches!(result.passing, Passing::Indirect { pointer, .. }
+                    if pointer == AbiLocation::Register(register))
+            })
+        })
+        .map(|(target, _)| *target)
+        .collect()
 }
 
 fn variadic_on_stack() -> bool {
@@ -250,6 +280,8 @@ pub struct Case {
     /// The parameters the printed code declares for each callee it names,
     /// by address.
     pub declared: BTreeMap<u64, Declared>,
+    /// The callees the host passes the address of their result first.
+    pub result_addresses: BTreeSet<u64>,
     /// The width of the integer each callee it names returns, by address,
     /// where narrower than a register: as the printed code or the header
     /// it includes declares it, and whether a declaration outside the
@@ -814,6 +846,7 @@ fn case(
             .iter()
             .filter_map(|(name, address)| Some((*address, declaration(&code, name)?)))
             .collect(),
+        result_addresses: result_addresses(&optimized),
         code,
         callees: used,
         objects,
@@ -1099,7 +1132,7 @@ fn tags(code: &str, name: &str) -> bool {
 /// of their string arguments, the result keys, and the entries.
 pub fn callee_unit(unit: &Unit, entries: &[usize]) -> String {
     let mut text = String::from("#include <stdint.h>\n");
-    text.push_str("struct vlk_callee { uint64_t address; uint32_t strings; };\n");
+    text.push_str("struct vlk_callee { uint64_t address; uint32_t strings; uint32_t result; };\n");
     text.push_str("const struct vlk_callee vlk_callees[] = {\n");
     let mut addresses = BTreeMap::new();
     for callee in unit.callees.values() {
@@ -1107,9 +1140,16 @@ pub fn callee_unit(unit: &Unit, entries: &[usize]) -> String {
         *strings |= callee.strings;
     }
     for (address, strings) in &addresses {
-        writeln!(text, "    {{0x{address:x}ULL, 0x{strings:x}}},").expect("writing to a String");
+        let result = u32::from(
+            entries
+                .iter()
+                .any(|entry| unit.cases[*entry].result_addresses.contains(address)),
+        );
+        let strings = strings << result;
+        writeln!(text, "    {{0x{address:x}ULL, 0x{strings:x}, {result}}},")
+            .expect("writing to a String");
     }
-    text.push_str("    {0, 0}\n};\n");
+    text.push_str("    {0, 0, 0}\n};\n");
     writeln!(
         text,
         "const unsigned vlk_callee_count = {};",
@@ -1925,6 +1965,8 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
         // narrow parameter leaves the bits above it undefined, and no
         // argument past the last parameter.
         let declared = context.case.declared.get(&b.target);
+        // Where the host's arguments start, past the address of the result.
+        let first = usize::from(context.case.result_addresses.contains(&b.target));
         let mut host_stack = 0;
         for (position, bits) in site.integers.iter().enumerate() {
             let declared = match declared {
@@ -1944,7 +1986,9 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 }
             };
             let further = named.is_some_and(|named| position >= named);
-            let host = if (further && variadic_on_stack()) || position >= host_integer_registers() {
+            let host = if (further && variadic_on_stack())
+                || first + position >= host_integer_registers()
+            {
                 let value = b.stack.get(host_stack).copied();
                 host_stack += 1;
                 match value {
@@ -1952,9 +1996,9 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                     None => continue,
                 }
             } else {
-                b.integers[position]
+                b.integers[first + position]
             };
-            let pointee = b.pointees.get(&position).map(Vec::as_slice);
+            let pointee = b.pointees.get(&(first + position)).map(Vec::as_slice);
             let bits = callee
                 .and_then(|callee| callee.widths.get(position))
                 .into_iter()
@@ -2016,7 +2060,11 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
             }
         }
         for (position, (bytes, ended)) in &a.strings {
-            let host = b.strings.get(position).cloned().unwrap_or_default();
+            let host = b
+                .strings
+                .get(&(first + position))
+                .cloned()
+                .unwrap_or_default();
             let same = if *ended {
                 host == *bytes
             } else {

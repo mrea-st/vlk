@@ -994,7 +994,7 @@ impl FrameSlots {
         }
         for (start, end, value) in &writes {
             if let Some(value) = value
-                && *end == start + i64::from(pointer)
+                && start.checked_add(i64::from(pointer)) == Some(*end)
             {
                 slots
                     .stored
@@ -1006,8 +1006,10 @@ impl FrameSlots {
         slots.stored.retain(|slot, _| {
             writes.iter().all(|(start, end, value)| {
                 *end <= *slot
-                    || *start >= slot + i64::from(pointer)
-                    || (value.is_some() && start == slot && *end == slot + i64::from(pointer))
+                    || *start >= slot.saturating_add(i64::from(pointer))
+                    || (value.is_some()
+                        && start == slot
+                        && *end == slot.saturating_add(i64::from(pointer)))
             })
         });
         slots.places = places

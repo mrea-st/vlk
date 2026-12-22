@@ -30,7 +30,7 @@ extern uint32_t g_3046c; /* address: 0x3046c */
 /* ref: 0x30468 .got */
 int32_t l3(int32_t a0, int32_t a1) {
     int32_t v1 = g_30468;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 3, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 3, 0);
 }
 -- references
 0x30468 .got
@@ -41,7 +41,7 @@ int32_t l3(int32_t a0, int32_t a1) {
 /* ref: 0x30468 .got */
 int32_t l10(int32_t a0, int32_t a1) {
     int32_t v1 = g_30468;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 10, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 10, 0);
 }
 -- references
 0x30468 .got
@@ -139,7 +139,7 @@ int32_t pdiv16l(uint32_t a0, int32_t a1) {
 /* ref: 0x3046c .got */
 int32_t lmod10x(int32_t a0, int32_t a1) {
     int32_t v1 = g_3046c;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)((uint32_t)a0, (uint32_t)a1, 10, 0);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 10, 0);
 }
 -- references
 0x3046c .got

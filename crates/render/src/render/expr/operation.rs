@@ -2,6 +2,7 @@ use super::memory::copied_load;
 use super::{Ctx, binary, integral, operand, precedence, print, render_expr, type_of};
 use crate::render::globals::View;
 use crate::render::int::{ALL, Int, Printed, Range};
+use crate::render::locals::part_of;
 use crate::render::naming::{global_pointer, member_access};
 use vlk_ir::ir::{BinOp, Expr, Operation, Rounding};
 use vlk_types::types::Precision;
@@ -313,6 +314,20 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
             float_type(to),
             float_operand(&args[0], from, ctx, 12, false)
         ),
+        // A float widened to the x87 format and rounded to another precision.
+        Operation::RoundExtended(to) if let Some((from, value)) = widened(args) => format!(
+            "({}){}",
+            float_type(to),
+            float_operand(value, from, ctx, 12, false)
+        ),
+        Operation::RoundExtended(to) if let Some(name) = extended_parameter(args, ctx) => {
+            format!("({}){name}", float_type(to))
+        }
+        // C does not say whether a copy of a signalling NaN is quiet.
+        Operation::FloatQuiet(p) => float_operand(&args[0], p, ctx, 0, false),
+        Operation::ExtendSignificand(p) | Operation::ExtendTop(p) => {
+            call(&super::super::vector_helpers::name(op), Some(p))
+        }
         Operation::Lanes(..)
         | Operation::InterleaveLow(_)
         | Operation::InterleaveHigh(_)
@@ -332,10 +347,26 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
         | Operation::LaneMask(_)
         | Operation::HalfToFloat(_)
         | Operation::FloatToHalf(_)
+        | Operation::RoundExtended(_)
         | Operation::ReciprocalEstimate { .. } => {
             call(&super::super::vector_helpers::name(op), None)
         }
         Operation::Results => call(&vlk_ir::ir::operation_name(op), None),
+        Operation::LongDouble(_)
+            if let Some((from, value)) = extended_words(args).as_ref().and_then(|x| widened(x)) =>
+        {
+            format!(
+                "(long double){}",
+                float_operand(value, from, ctx, 12, false)
+            )
+        }
+        Operation::LongDouble(_)
+            if let Some(name) = extended_parameter(args, ctx).or_else(|| {
+                extended_words(args).and_then(|words| extended_parameter(&words, ctx))
+            }) =>
+        {
+            name
+        }
         Operation::LongDouble(words) => {
             let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
             let parts: Vec<String> = args
@@ -395,6 +426,96 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
     }
 }
 
+/// The float whose widened significand and top `args` are, with its precision.
+pub(super) fn widened(args: &[Expr]) -> Option<(Precision, &Expr)> {
+    let [
+        Expr::Apply {
+            op: Operation::ExtendSignificand(from),
+            args: value,
+        },
+        Expr::Apply {
+            op: Operation::ExtendTop(other),
+            args: same,
+        },
+    ] = args
+    else {
+        return None;
+    };
+    (from == other && value == same).then(|| (*from, &value[0]))
+}
+
+/// The significand and top of the extended value whose words in memory `args`
+/// are.
+fn extended_words(args: &[Expr]) -> Option<[Expr; 2]> {
+    match args {
+        [significand, top] => Some([significand.clone(), top.clone()]),
+        [
+            low,
+            Expr::Bin {
+                op: BinOp::Shr,
+                lhs: significand,
+                rhs,
+            },
+            top,
+        ] if **rhs == Expr::Const(32) => {
+            let low = match low {
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                } if **rhs == Expr::Const(0xffff_ffff) => lhs,
+                low => low,
+            };
+            (low == significand.as_ref()).then(|| [low.clone(), top.clone()])
+        }
+        _ => None,
+    }
+}
+
+/// The `long double` parameter whose ten bytes `args` load, in order.
+fn extended_parameter(args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
+    let mut start = None;
+    let mut loaded = 0;
+    for arg in args {
+        let (addr, width) = whole_load(arg)?;
+        let (base, offset) = vlk_ir::ir::memory::split_offset(addr);
+        let (_, first, from, _) = *start.get_or_insert((addr, base, offset, width));
+        if (base, offset) != (first, from + loaded) {
+            return None;
+        }
+        loaded += i64::from(width);
+    }
+    let (addr, _, _, width) = start.filter(|_| loaded == 10)?;
+    let read = ctx.slots.get(&render_expr(addr, ctx))?;
+    ctx.ir
+        .stack_params
+        .iter()
+        .find(|param| param.ty.is_long_double() && *read == part_of(&param.name, width, 0))
+        .map(|param| param.name.clone())
+}
+
+/// The address and width of an unsigned load, under a mask that keeps all of it.
+fn whole_load(expr: &Expr) -> Option<(&Expr, u8)> {
+    match expr {
+        Expr::Load {
+            addr,
+            width,
+            signed: false,
+        } => Some((addr, *width)),
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } => {
+            let (addr, width) = whole_load(lhs)?;
+            let kept = vlk_ir::ir::semantics::mask(u32::from(width) * 8);
+            matches!(rhs.as_ref(), Expr::Const(mask) if mask & kept == kept)
+                .then_some((addr, width))
+        }
+        _ => None,
+    }
+}
+
 fn double_operand(expr: &Expr, ctx: &Ctx<'_>) -> bool {
     match expr {
         Expr::Const(_) => true,
@@ -440,6 +561,13 @@ fn implicit_conversion(
     match op {
         Operation::FloatConvert { from, to } if *to == precision => {
             Some(float_operand(&args[0], *from, ctx, parent, right))
+        }
+        Operation::RoundExtended(to) if *to == precision => match widened(args) {
+            Some((from, value)) => Some(float_operand(value, from, ctx, parent, right)),
+            None => extended_parameter(args, ctx),
+        },
+        Operation::FloatQuiet(of) if *of == precision => {
+            implicit_conversion(&args[0], precision, ctx, parent, right)
         }
         Operation::IntToFloat { signed, bits, to } if *to == precision => {
             let operand = integral(&args[0], ctx, u32::from(*bits));

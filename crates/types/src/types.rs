@@ -226,6 +226,11 @@ impl CType {
     }
 
     #[must_use]
+    pub fn is_long_double(&self) -> bool {
+        matches!(self, CType::Named(name) if name.split_whitespace().eq(["long", "double"]))
+    }
+
+    #[must_use]
     pub fn precision(&self) -> Option<Precision> {
         let CType::Named(name) = self else {
             return None;

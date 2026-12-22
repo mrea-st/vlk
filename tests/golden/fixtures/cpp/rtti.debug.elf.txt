@@ -389,7 +389,7 @@ int virtual_base(int value) {
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: catch_one @ 0x201c90 */
 int catch_one(int value) {
-    return imported_value();
+    return imported_value(value);
 /* landing pad: an exception thrown by a call at 0x201c91-0x201c96 arrives here */
 L_201c98:;
     uint32_t *v2 = __cxa_begin_catch((void *)vlk_exception_value());
@@ -411,7 +411,7 @@ int catch_many(int value) {
     uint32_t *v4;
     int32_t v7;
 
-    return imported_value();
+    return imported_value(value);
 L_201cb8:
     return v1;
 /* landing pad: an exception thrown by a call at 0x201cb3-0x201cb8 arrives here */
@@ -448,7 +448,7 @@ L_201cbf:;
 int catch_nested(int value) {
     int32_t v1;
 
-    return imported_value();
+    return imported_value(value);
 L_201d09:
     return v1;
 /* landing pad: an exception thrown by a call at 0x201d04-0x201d09 arrives here */
@@ -487,12 +487,12 @@ int catch_cleanup(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
     Single__Single(local_0, value & 0xffffffff);
-    int32_t v8 = imported_value(((uint32_t)(Single__value(local_0))));
-    int32_t v6 = v8;
+    int32_t v7 = imported_value(((uint32_t)(Single__value(local_0))));
+    int32_t v5 = v7;
     Single___Single_201a80(local_0);
-    return v6;
+    return v5;
 L_201d8b:
-    return v6;
+    return v5;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */
 L_201d93:
     Single___Single_201a80(local_0);

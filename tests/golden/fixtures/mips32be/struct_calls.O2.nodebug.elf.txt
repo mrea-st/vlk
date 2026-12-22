@@ -73,7 +73,7 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
 /* vlk pseudo-C: state_step @ 0x201f0 */
 int32_t state_step(struct S2 *a0, int32_t a1) {
     struct S2 *v1 = a0;
-    int32_t v2 = state_fill(a0, (uint32_t)a1);
+    int32_t v2 = state_fill(a0, a1);
     if (v2 != 0 || v1->f_10 == 0) {
         return -1;
     }
@@ -98,7 +98,7 @@ int32_t stream_run(struct S3 *a0, int32_t a1) {
     if (v1 == 0 || v1->f_0 != (uint32_t)(uintptr_t)a0) {
         return -2;
     }
-    int32_t v5 = state_step(v1, (uint32_t)a1);
+    int32_t v5 = state_step(v1, a1);
     a0->f_c += v1->f_8;
     return v5;
 }

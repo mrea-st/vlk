@@ -321,6 +321,16 @@ fn settle_register_return(
     if let (Some(precision), Some(slot)) = (float, slot) {
         set_returns(blocks, &Expr::reg(slot, precision.bits()));
     }
+    if let (Some(precision), Isa::I386) = (float, image.isa) {
+        set_returns(blocks, &lift::x87_float_result(precision));
+    }
+    if declared.is_some_and(CType::is_long_double)
+        && matches!(image.isa, Isa::I386 | Isa::X86_64)
+        && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8
+    {
+        let word = vlk_arch::arch::pointer_bytes(image.isa) * 8;
+        set_returns(blocks, &lift::x87_long_double_result(word));
+    }
     if further > 0 {
         let convention = lift::language_convention(image, function.addr);
         let returned: Vec<Expr> = convention.results()[..=further]
@@ -680,6 +690,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     }
     jump_table::apply(&mut blocks, &tables);
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
+    if matches!(image.isa, Isa::I386 | Isa::X86_64) {
+        lift::drop_unread_x87(&mut blocks);
+    }
     // Code no path reaches, through the calls' landing pads too, is dead; so is
     // a linkage stub's code for binding its import on first use. Exception
     // handlers other than landing pads enter code no modeled edge reaches.
@@ -767,6 +780,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         callee_results: Default::default(),
         callee_composites: Default::default(),
         callee_named_arguments: Default::default(),
+        callee_result_addresses: Default::default(),
         callee_float_returns: Default::default(),
         pointer_calls: Default::default(),
         listed_callees: Default::default(),

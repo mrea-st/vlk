@@ -21,10 +21,9 @@ use operands::{
 use packed::lift_packed;
 use string::{lift_string, string_size};
 use vector::lift_vector;
-#[cfg(test)]
-pub(super) use x87::extend;
-pub(super) use x87::fold_constant_loads;
-use x87::lift_x87;
+use x87::{call_leaving_results, lift_x87};
+pub(crate) use x87::{drop_unread, float_result, long_double_result};
+pub(super) use x87::{returned_float, unknown_result};
 
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, EncodingKind, FlowControl, Instruction, Mnemonic,
@@ -62,6 +61,7 @@ pub(super) struct Lifter<'a> {
     /// The convention of a call through a pointer: that of the language
     /// of the function lifted.
     indirect: vlk_types::types::Convention,
+    x87: x87::Stack,
 }
 
 impl<'a> Lifter<'a> {
@@ -74,6 +74,7 @@ impl<'a> Lifter<'a> {
             zeroed_dividend: None,
             image,
             indirect: crate::lift::language_convention(image, addr),
+            x87: x87::Stack::default(),
         }
     }
 
@@ -283,29 +284,21 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
         OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
     ) {
         let target = resolved_target(ins, relocation_target);
-        lifter
-            .out
-            .stmts
-            .push(bare(CallKind::Invoke, lifter.image, Some(target)));
+        let call = bare(CallKind::Invoke, lifter.image, Some(target));
+        call_leaving_results(lifter, ins, call);
     } else if let Some(through) = operand(lifter, ins, 0) {
         // A pointer the image fills itself is a call to its function.
         if let Some(target) = super::pointer_target(lifter.image, &through) {
-            lifter
-                .out
-                .stmts
-                .push(bare(CallKind::Invoke, lifter.image, Some(target)));
+            let call = bare(CallKind::Invoke, lifter.image, Some(target));
+            call_leaving_results(lifter, ins, call);
         } else {
             let noreturn = super::import_called(lifter.image, &through)
                 .is_some_and(|summary| summary.noreturn);
             let cleanup = vlk_prototypes::prototypes::import_name(lifter.image, &through)
                 .and_then(|name| vlk_prototypes::prototypes::i386_import(lifter.image, name))
                 .map_or(0, |properties| properties.1);
-            lifter.out.stmts.push(call_through_as(
-                CallKind::Invoke,
-                lifter.image,
-                through,
-                lifter.indirect,
-            ));
+            let call = call_through_as(CallKind::Invoke, lifter.image, through, lifter.indirect);
+            call_leaving_results(lifter, ins, call);
             if cleanup != 0 {
                 stack_adjust(lifter, i64::from(cleanup));
             }
@@ -315,10 +308,8 @@ fn call(lifter: &mut Lifter, ins: &Instruction, relocation_target: Option<u64>) 
             }
         }
     } else {
-        lifter
-            .out
-            .stmts
-            .push(bare(CallKind::Invoke, lifter.image, None));
+        let call = bare(CallKind::Invoke, lifter.image, None);
+        call_leaving_results(lifter, ins, call);
     }
     lifter.assign(DIRECTION, 64, Expr::constant(0));
     false
@@ -950,6 +941,26 @@ impl Machine for Lifter<'_> {
 
     fn branch_target(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
         branch_target(instruction, self.image.relocations.get(&pc).copied())
+    }
+
+    fn prepare(
+        &mut self,
+        decoded: &[Decoded<Instruction>],
+        extra_targets: &rustc_hash::FxHashSet<u64>,
+        returns: &dyn Fn(u64) -> bool,
+    ) {
+        self.x87 = x87::Stack::of(
+            decoded,
+            extra_targets,
+            returns,
+            &|instruction| match instruction.flow_control() {
+                FlowControl::Call => {
+                    let relocated = self.image.relocations.get(&instruction.ip()).copied();
+                    Some(resolved_target(instruction, relocated))
+                }
+                _ => self.branch_target(instruction, instruction.ip()),
+            },
+        );
     }
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {

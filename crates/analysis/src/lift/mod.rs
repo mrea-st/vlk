@@ -31,6 +31,10 @@ pub use scan::scan;
 mod stack_results;
 mod windows;
 mod x86_64;
+pub(crate) use x86_64::{
+    drop_unread as drop_unread_x87, float_result as x87_float_result,
+    long_double_result as x87_long_double_result,
+};
 
 use build::lift_continuing;
 use calls::tail_call;
@@ -133,10 +137,11 @@ pub(crate) fn lift_shared_with_targets(
     extra_targets: &FxHashSet<u64>,
     summaries: Summaries<'_>,
 ) -> Result<Arc<Vec<Block>>, LiftError> {
+    let isa = program.image.isa;
     if let Some(found) = program
         .lifts
         .find(addr, size, extra_targets, |target, summary| {
-            call_summary(summaries(target)) == summary
+            call_summary(isa, summaries(target)) == summary
         })
     {
         return found;
@@ -144,7 +149,9 @@ pub(crate) fn lift_shared_with_targets(
     let answers = std::cell::RefCell::new(Vec::new());
     let blocks = lift_with(program, addr, size, extra_targets, &|target| {
         let summary = summaries(target);
-        answers.borrow_mut().push((target, call_summary(summary)));
+        answers
+            .borrow_mut()
+            .push((target, call_summary(isa, summary)));
         summary
     })
     .map(|mut blocks| {
@@ -157,7 +164,7 @@ pub(crate) fn lift_shared_with_targets(
     let mut answers = answers.into_inner();
     answers.sort_unstable_by_key(|(target, _)| *target);
     answers.dedup_by_key(|(target, _)| *target);
-    let unknown = call_summary(Summary::default());
+    let unknown = call_summary(isa, Summary::default());
     let without_summaries = answers.iter().all(|(_, answer)| *answer == unknown);
     program.lifts.record(
         addr,
@@ -171,10 +178,15 @@ pub(crate) fn lift_shared_with_targets(
 
 /// What a call needs of its callee's summary. Lifting reads nothing else,
 /// so lifts that differ only in the rest are the same lift.
-pub(crate) fn call_summary(summary: Summary) -> Summary {
+pub(crate) fn call_summary(isa: Isa, summary: Summary) -> Summary {
     Summary {
         narrow_return: false,
-        float_return: 0,
+        // On i386 a float comes back on the x87 stack, widened.
+        float_return: if isa == Isa::I386 {
+            summary.float_return
+        } else {
+            0
+        },
         ..summary
     }
 }
@@ -361,7 +373,7 @@ fn lift_bytes(
     mode: execution::Mode,
 ) -> Result<Vec<Block>, LiftError> {
     let image = &program.image;
-    let summaries: Summaries<'_> = &|target| call_summary(summaries(target));
+    let summaries: Summaries<'_> = &|target| call_summary(image.isa, summaries(target));
     match image.isa {
         Isa::Arm32 => match mode {
             execution::Mode::Analysis => {

@@ -27,7 +27,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
         Expr::bin(BinOp::Sub, Expr::reg(SP, 64), Expr::Const(0x28)),
     );
     let from = |stmts: Vec<Stmt>, convention| {
-        super::further_arguments_from(
+        super::mips_further_arguments_from(
             &[Block {
                 start: 0x1000,
                 stmts,
@@ -49,7 +49,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     // The address taken in a later block, where only some paths need the
     // list; not past a move of the stack pointer.
     let later = |second: Vec<Stmt>| {
-        super::further_arguments_from(
+        super::mips_further_arguments_from(
             &[
                 Block {
                     start: 0x1000,
@@ -704,4 +704,91 @@ fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
             ir.render()
         );
     }
+}
+
+#[test]
+fn a_function_that_saves_its_registers_names_the_ones_before() {
+    use vlk_types::types::Convention;
+    let from = |ir: &FunctionIr| super::further_arguments_from(ir.isa, ir.convention, &ir.blocks);
+    let mut ir = saves_from_register(3);
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    // The list keeps the end of the saved registers.
+    ir.blocks[0].stmts.insert(
+        0,
+        Stmt::Store {
+            addr: Expr::Const(0x4000),
+            value: Expr::reg(sp, 64),
+            width: 8,
+            at: None,
+        },
+    );
+    assert_eq!(from(&ir), 3);
+    for isa in [Isa::RiscV64, Isa::RiscV32, Isa::Arm32] {
+        assert_eq!(from(&pointer_entry(isa, |_| {})), 1, "{isa:?}");
+        // Without the address of the first, the saves are plain spills.
+        let spilled = pointer_entry(isa, |stmts| {
+            let list = stmts.len() - 2;
+            stmts.remove(list);
+        });
+        assert_eq!(from(&spilled), 0, "{isa:?}");
+    }
+
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+    let store = |addr: Expr, value: Expr| Stmt::Store {
+        addr,
+        value,
+        width: 8,
+        at: None,
+    };
+    let arguments = Convention::Win64.arguments();
+    let mut home: Vec<Stmt> = (1..4)
+        .map(|position| {
+            store(
+                slot(8 + 8 * position),
+                Expr::reg(arguments[position as usize], 64),
+            )
+        })
+        .collect();
+    home.push(store(slot(-8), slot(16)));
+    home.push(Stmt::Ret {
+        value: Expr::reg(arguments[0], 64),
+        at: None,
+    });
+    let mut ir = FunctionIr::single_block(Isa::X86_64, home);
+    ir.convention = Convention::Win64;
+    assert_eq!(from(&ir), 1);
+}
+
+#[test]
+fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let slot = |offset: u64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset));
+    let word = |offset: u64| Expr::Load {
+        addr: Box::new(slot(offset)),
+        width: 4,
+        signed: false,
+    };
+    let from = |list: u64, read: u64| {
+        let ir = FunctionIr::single_block(
+            Isa::I386,
+            vec![
+                Stmt::Store {
+                    addr: slot(-8i64 as u64),
+                    value: slot(list),
+                    width: 4,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: word(read),
+                    at: None,
+                },
+            ],
+        );
+        super::further_arguments_from(ir.isa, ir.convention, &ir.blocks)
+    };
+    assert_eq!(from(8, 4), 1);
+    assert_eq!(from(12, 8), 2);
+    // The address of a named argument, with one read after it.
+    assert_eq!(from(8, 12), 0);
 }

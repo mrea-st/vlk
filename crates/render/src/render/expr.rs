@@ -79,7 +79,7 @@ fn precedence(expr: &Expr) -> u8 {
         Expr::Select { .. } => 1,
         Expr::Bin { op, .. } => binding(*op),
         Expr::SignExtend { .. } => 12,
-        Expr::Apply { op, .. } => match op {
+        Expr::Apply { op, args } => match op {
             Operation::FloatAdd(_) | Operation::FloatSub(_) => 10,
             Operation::FloatMul(_) | Operation::FloatDiv(_) => 11,
             Operation::FloatLess(_) | Operation::FloatLessEqual(_) => 8,
@@ -88,6 +88,8 @@ fn precedence(expr: &Expr) -> u8 {
             | Operation::FloatToInt { .. }
             | Operation::FloatConvert { .. }
             | Operation::FloatNegate(_) => 12,
+            Operation::RoundExtended(_) if operation::widened(args).is_some() => 12,
+            Operation::FloatQuiet(_) => precedence(&args[0]),
             _ => 13,
         },
         _ => 13,

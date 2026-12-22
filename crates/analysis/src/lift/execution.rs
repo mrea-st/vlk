@@ -80,6 +80,15 @@ impl<M: Machine> Machine for Located<M> {
         self.inner.enter_block();
     }
 
+    fn prepare(
+        &mut self,
+        decoded: &[super::Decoded<Self::Instruction>],
+        extra_targets: &rustc_hash::FxHashSet<u64>,
+        returns: &dyn Fn(u64) -> bool,
+    ) {
+        self.inner.prepare(decoded, extra_targets, returns);
+    }
+
     fn rules(&self) -> super::constants::Rules {
         self.inner.rules()
     }

@@ -144,7 +144,7 @@ fn mips32_calls_through_the_table_pass_what_the_format_asks_for() {
         );
         let call = line("printf(");
         assert!(
-            call.contains(r#"printf("%d %lld %s\n", (uint32_t)a0, a1, a2)"#),
+            call.contains(r#"printf("%d %lld %s\n", a0, a1, a2)"#),
             "{level}\n{code}"
         );
     }

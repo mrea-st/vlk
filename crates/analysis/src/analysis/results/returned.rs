@@ -146,12 +146,7 @@ pub(crate) fn result_registers(
     addr: u64,
     convention: Convention,
 ) -> (Vec<u16>, usize) {
-    let registers: Vec<u16> = convention
-        .results()
-        .iter()
-        .copied()
-        .take_while(|register| !convention.float_arguments().contains(register))
-        .collect();
+    let registers = convention.integer_results().to_vec();
     let taken = if convention.go_registers() {
         vlk_loader::loader::go::argument_registers(&program.image, addr)
             .or_else(|| super::super::summary::summary(program, addr).arity)

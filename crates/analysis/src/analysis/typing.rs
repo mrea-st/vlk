@@ -1427,6 +1427,12 @@ fn placed_parameters(
                     Some(integers[at])
                 }
             }
+            // The extended format is passed in memory, aligned to its size.
+            Convention::SysV if ty.is_long_double() => {
+                size = 16;
+                stack = ((stack + 7) & !15) + 8;
+                None
+            }
             // Each argument has its place, in a general or a float
             // register of that place.
             Convention::Win64 | Convention::N64 => (index < integers.len()).then(|| {

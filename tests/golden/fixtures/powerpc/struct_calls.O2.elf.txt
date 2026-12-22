@@ -102,7 +102,7 @@ struct state {
 };
 int state_step(struct state *s, int flush) {
     struct state *v1 = s;
-    int32_t v2 = state_fill(s, (uint32_t)flush);
+    int32_t v2 = state_fill(s, flush);
     if (v2 != 0 || v1->lookahead == 0) {
         return -1;
     }
@@ -146,7 +146,7 @@ int stream_run(struct stream *strm, int flush) {
     if (v2 == 0 || *(uint32_t *)v2 != (uint32_t)(uintptr_t)v1) {
         return -2;
     }
-    int32_t v5 = state_step(v2, (uint32_t)flush);
+    int32_t v5 = state_step(v2, flush);
     v1->total += v2->pending;
     return v5;
 }

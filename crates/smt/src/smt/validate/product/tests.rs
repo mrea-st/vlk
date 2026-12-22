@@ -104,6 +104,8 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         constant_reads: BTreeMap::new(),
         loaded: Vec::new(),
         unset_on_entry: BTreeSet::new(),
+        spills: None,
+        unreached: BTreeSet::new(),
     }
 }
 
@@ -153,6 +155,8 @@ fn assuming(
             constant_reads: BTreeMap::new(),
             loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
+            spills: None,
+            unreached: BTreeSet::new(),
         },
         50_000_000,
         1_000_000_000,
@@ -196,6 +200,8 @@ fn aligned(
             constant_reads: BTreeMap::new(),
             loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
+            spills: None,
+            unreached: BTreeSet::new(),
         },
         50_000_000,
         1_000_000_000,
@@ -1060,6 +1066,8 @@ fn functions_are_compared_across_blocks_and_loops() {
                 constant_reads: BTreeMap::new(),
                 loaded: Vec::new(),
                 unset_on_entry: BTreeSet::new(),
+                spills: None,
+                unreached: BTreeSet::new(),
             },
             50_000_000,
             1_000_000_000,
@@ -1113,6 +1121,8 @@ fn functions_are_compared_across_blocks_and_loops() {
                 constant_reads: BTreeMap::new(),
                 loaded: Vec::new(),
                 unset_on_entry: BTreeSet::new(),
+                spills: None,
+                unreached: BTreeSet::new(),
             },
             50_000_000,
             1_000_000_000,
@@ -1839,6 +1849,8 @@ fn functions_are_compared_across_blocks_and_loops() {
             constant_reads: BTreeMap::new(),
             loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
+            spills: None,
+            unreached: BTreeSet::new(),
         };
         application.without_result_address = without;
         check(&application, 50_000_000, 1_000_000_000)
@@ -2650,6 +2662,58 @@ fn a_removed_store_is_followed_along_every_branch() {
     };
     assert_eq!(checked(false), Verdict::Proved);
     assert_eq!(checked(true), Verdict::Unchecked("a removed store is read"));
+}
+
+#[test]
+fn a_store_written_over_in_its_block_is_removed_from_any_memory() {
+    // Nothing is known of where r1 points.
+    let first = |offset: i64| store(plus(1, offset), r(2));
+    let verdict = |narrow: bool, removed: Stmt, rest: Vec<Stmt>| {
+        let rest = [rest, vec![ret(r(0))]].concat();
+        let before = [vec![removed], rest.clone()].concat();
+        let mut application = application(vec![block(0, before)], vec![block(0, rest)]);
+        application.narrow_stack = narrow.then_some(13);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let over = || store(plus(1, 8), r(3));
+    let halves = |at: i64| {
+        vec![
+            store_of(plus(1, at + 4), r(3), 4),
+            store_of(plus(1, at), r(3), 4),
+        ]
+    };
+    let load = |addr: Expr| Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    };
+    for rest in [
+        vec![over()],
+        halves(8),
+        vec![assign(5, load(plus(1, 16))), over()],
+        vec![store(r(6), r(3)), over()],
+    ] {
+        assert_eq!(verdict(false, first(8), rest), Verdict::Proved);
+    }
+    for rest in [
+        vec![],
+        vec![halves(8)[0].clone()],
+        halves(12),
+        vec![assign(5, load(plus(1, 15))), over()],
+        vec![assign(5, load(r(6))), over()],
+        vec![store(r(6), load(plus(1, 8))), over()],
+        vec![assign(1, plus(1, 8)), over()],
+        vec![store(plus(1, 8), load(plus(1, 8)))],
+        vec![call(), over()],
+    ] {
+        let verdict = verdict(false, first(8), rest.clone());
+        assert!(!matches!(verdict, Verdict::Proved), "{rest:?}");
+    }
+    // Four bytes below r1 and 2^32 - 4 bytes past it are one place only with 32-bit pointers.
+    let turned = || vec![store(plus(1, -4), r(3))];
+    let far = first((1 << 32) - 4);
+    assert_eq!(verdict(true, far.clone(), turned()), Verdict::Proved);
+    assert!(!matches!(verdict(false, far, turned()), Verdict::Proved));
 }
 
 #[test]
@@ -6913,6 +6977,299 @@ fn the_private_frame_is_slots_where_every_access_is_one_whole() {
     let kept = vec![entered(), narrow.clone(), ret(Expr::Const(0))];
     let leaked = vec![entered(), narrow, store(r(2), r(4)), ret(Expr::Const(0))];
     assert!(separated(kept, leaked).is_none());
+}
+
+/// The room the convention has a caller leave for register arguments is part of the
+/// function's own frame, and what lies past it is not.
+#[test]
+fn the_room_for_register_arguments_is_the_functions_own() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let entered = || assign(4, plus(4, -32));
+    // Eight bytes past the stack pointer on entry.
+    let kept = |offset: i64| store(plus(4, 40 + offset), r(3));
+    let checked = |spills: Option<(i64, i64)>, old: Vec<Stmt>, new: Vec<Stmt>| {
+        let side = |stmts: Vec<Stmt>| {
+            let mut entire = vec![entered()];
+            entire.extend(stmts);
+            vec![block(0, entire)]
+        };
+        let (before, after) = (side(old), side(new));
+        let frames = Frames {
+            before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
+        };
+        check(
+            &Application {
+                private_frame: private_frame(&before, &[], 4),
+                frames: Some(frames),
+                spills,
+                ..followed(before, after)
+            },
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let read_back = |spills, result: Expr| {
+        checked(
+            spills,
+            vec![kept(0), call(), ret(load_of(plus(4, 40), 8))],
+            vec![call(), ret(result)],
+        )
+    };
+    let room = Some((8, 24));
+    assert_eq!(read_back(room, r(3)), Verdict::Proved);
+    let wrong = read_back(room, plus(3, 1));
+    assert!(not_proved(&wrong), "{wrong:?}");
+    // Without such room, or with one the slot only reaches into, the store is the caller's.
+    for other in [None, Some((8, 12)), Some((12, 24))] {
+        let caller = read_back(other, r(3));
+        assert!(matches!(caller, Verdict::Unchecked(_)), "{caller:?}");
+    }
+
+    let removed = |offset| {
+        checked(
+            room,
+            vec![kept(offset), call(), ret(r(3))],
+            vec![call(), ret(r(3))],
+        )
+    };
+    assert_eq!(removed(0), Verdict::Proved);
+    assert_eq!(removed(8), Verdict::Proved);
+    for outside in [-8, 12, 16] {
+        let caller = removed(outside);
+        assert!(matches!(caller, Verdict::Unchecked(_)), "{caller:?}");
+    }
+}
+
+/// The check of two functions with different blocks, or none where [`paired`] does not give
+/// them the same.
+fn checked_with_paired_blocks(before: &[Block], after: &[Block]) -> Option<Verdict> {
+    let paired = paired(before, after, &[])?;
+    let starts = |blocks: &[Block]| blocks.iter().map(|block| block.start).collect::<Vec<_>>();
+    assert_eq!(starts(&paired.before), starts(&paired.after));
+    let application = Application {
+        unreached: paired.unreached,
+        ..application(paired.before, paired.after)
+    };
+    Some(check(&application, 50_000_000, 1_000_000_000))
+}
+
+fn when(cond: Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
+    Stmt::Brif {
+        at: None,
+        cond,
+        lhs,
+        rhs: Expr::Const(rhs),
+        target,
+    }
+}
+
+#[test]
+fn blocks_shared_merged_or_moved_are_followed_to_the_same_statements() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let exit = |value: u64| vec![store(r(1), Expr::Const(value)), ret(r(3))];
+    let before = [
+        block(0, vec![when(Cond::Eq, r(2), 0, 0x20)]),
+        block(0x10, [vec![assign(3, r(5))], exit(7)].concat()),
+        block(0x20, [vec![assign(3, r(6))], exit(7)].concat()),
+    ];
+    let sharing = |first: Expr, value| {
+        [
+            block(0, vec![when(Cond::Eq, r(2), 0, 0x20)]),
+            block(0x10, vec![assign(3, first), br(0x30)]),
+            block(0x20, vec![assign(3, r(6)), br(0x30)]),
+            block(0x30, exit(value)),
+        ]
+    };
+    let shared = sharing(r(5), 7);
+    let checked = |before: &[Block], after: &[Block]| {
+        checked_with_paired_blocks(before, after).expect("the same blocks")
+    };
+    assert_eq!(checked(&before, &shared), Verdict::Proved);
+    // As when the blocks were shared before, or one of them runs on into the last.
+    assert_eq!(checked(&shared, &before), Verdict::Proved);
+    let mut running_on = shared.clone();
+    running_on[2].stmts.pop();
+    assert_eq!(checked(&before, &running_on), Verdict::Proved);
+    let moved = [shared[0].clone(), shared[1].clone()]
+        .into_iter()
+        .chain([shared[3].clone(), shared[2].clone()])
+        .collect::<Vec<_>>();
+    assert_eq!(checked(&before, &moved), Verdict::Proved);
+    for wrong in [sharing(r(6), 7), sharing(r(5), 8)] {
+        let verdict = checked(&before, &wrong);
+        assert!(not_proved(&verdict), "{verdict:?}");
+    }
+    // One of the ways goes to the other's block.
+    let mut crossed = shared.clone();
+    crossed[0].stmts = vec![when(Cond::Ne, r(2), 0, 0x20)];
+    let verdict = checked(&before, &crossed);
+    assert!(not_proved(&verdict), "{verdict:?}");
+
+    // The same blocks need no pairing, and other statements in them are not of blocks.
+    assert!(paired(&before, &before, &[]).is_none());
+    assert!(paired(&before, &shared, &[(0x20, vec![(0, 0x10)])]).is_none());
+    let mut more = shared;
+    more[3].stmts.insert(0, store(r(6), r(1)));
+    assert!(paired(&before, &more, &[]).is_none());
+}
+
+#[test]
+fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // Whether r5 is zero decides the branch: r2 & 1 cannot be 2.
+    let bit = || raw_bin(BinOp::And, r(2), Expr::Const(1));
+    let function = |tested: Expr, value| {
+        vec![
+            block(
+                0,
+                vec![assign(5, tested), when(Cond::Eq, r(5), value, 0x20)],
+            ),
+            block(0x10, vec![store(r(1), r(3)), br(0x30)]),
+            block(0x20, vec![store(r(1), r(6)), br(0x30)]),
+            block(0x30, vec![ret(r(3))]),
+        ]
+    };
+    let checked = |before: &[Block], after: &[Block]| {
+        checked_with_paired_blocks(before, after).expect("the same blocks")
+    };
+    let goes = |value: Expr| {
+        [
+            // Merged into one block, or by a jump to the block kept.
+            vec![block(0, vec![store(r(1), value.clone()), ret(r(3))])],
+            vec![
+                block(0, vec![store(r(1), value)]),
+                block(0x30, vec![ret(r(3))]),
+            ],
+        ]
+    };
+    let never = function(bit(), 2);
+    let always = function(raw_bin(BinOp::Or, bit(), Expr::Const(2)), 2);
+    let always = {
+        let mut always = always;
+        always[0].stmts[1] = when(Cond::Cs, r(5), 2, 0x20);
+        always
+    };
+    let open = function(bit(), 1);
+    for after in goes(r(3)) {
+        assert_eq!(checked(&never, &after), Verdict::Proved);
+        for wrong in [&always, &open] {
+            let verdict = checked(wrong, &after);
+            assert!(not_proved(&verdict), "{verdict:?}");
+        }
+    }
+    for after in goes(r(6)) {
+        assert_eq!(checked(&always, &after), Verdict::Proved);
+        for wrong in [&never, &open] {
+            let verdict = checked(wrong, &after);
+            assert!(not_proved(&verdict), "{verdict:?}");
+        }
+    }
+    let jumping = |target| {
+        vec![
+            block(0, vec![br(target)]),
+            block(target, never[(target >> 4) as usize].stmts.clone()),
+            block(0x30, vec![ret(r(3))]),
+        ]
+    };
+    assert_eq!(checked(&never, &jumping(0x10)), Verdict::Proved);
+    assert_eq!(checked(&always, &jumping(0x20)), Verdict::Proved);
+    for (before, target) in [
+        (&never, 0x20),
+        (&always, 0x10),
+        (&open, 0x10),
+        (&open, 0x20),
+    ] {
+        let verdict = checked(before, &jumping(target));
+        assert!(not_proved(&verdict), "{verdict:?}");
+    }
+
+    // Both sides compute what the store takes before the branch, from what it overwrites.
+    let stepped = |by, last: Vec<Stmt>, blocks: &[Block]| {
+        let first = [vec![assign(6, bit()), assign(2, plus(2, by))], last].concat();
+        [&[block(0, first)], blocks].concat()
+    };
+    let written = || vec![store(r(1), raw_bin(BinOp::Add, r(2), r(6))), ret(r(3))];
+    let ways = [block(0x10, written()), block(0x20, vec![ret(r(1))])];
+    let before = stepped(8, vec![when(Cond::Eq, r(6), 2, 0x20)], &ways);
+    let merged = |by| stepped(by, written(), &[]);
+    assert_eq!(checked(&before, &merged(8)), Verdict::Proved);
+    let verdict = checked(&before, &merged(9));
+    assert!(not_proved(&verdict), "{verdict:?}");
+
+    // Neither way has a statement the rewritten side still has.
+    for after in goes(plus(3, 1)) {
+        assert!(paired(&never, &after, &[]).is_none());
+    }
+
+    let switching = |index: Expr| {
+        vec![
+            block(
+                0,
+                vec![Stmt::Switch {
+                    at: None,
+                    index,
+                    cases: vec![(1, 0x10), (3, 0x20)],
+                    default: Some(0x30),
+                }],
+            ),
+            never[1].clone(),
+            never[2].clone(),
+            never[3].clone(),
+        ]
+    };
+    let three = || raw_bin(BinOp::Or, bit(), Expr::Const(3));
+    assert_eq!(
+        checked(&switching(three()), &jumping(0x20)),
+        Verdict::Proved
+    );
+    for (index, target) in [(three(), 0x10), (bit(), 0x10), (r(2), 0x20)] {
+        let verdict = checked(&switching(index), &jumping(target));
+        assert!(not_proved(&verdict), "{verdict:?}");
+    }
+}
+
+#[test]
+fn a_switch_loses_only_a_default_no_index_takes() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let function = |index: Expr, default| {
+        vec![
+            block(
+                0,
+                vec![Stmt::Switch {
+                    at: None,
+                    index,
+                    cases: vec![(0, 0x10), (1, 0x20)],
+                    default,
+                }],
+            ),
+            block(0x10, vec![ret(r(3))]),
+            block(0x20, vec![ret(r(6))]),
+            block(0x30, vec![ret(r(1))]),
+        ]
+    };
+    let checked = |index: Expr, defaults: [Option<u64>; 2]| {
+        let [before, after] = defaults.map(|default| function(index.clone(), default));
+        check(&application(before, after), 50_000_000, 1_000_000_000)
+    };
+    let within = |bits| raw_bin(BinOp::And, r(2), Expr::Const(bits));
+    assert_eq!(checked(within(1), [Some(0x30), None]), Verdict::Proved);
+    for index in [within(2), within(3), r(2)] {
+        let verdict = checked(index, [Some(0x30), None]);
+        assert!(not_proved(&verdict), "{verdict:?}");
+    }
+    for defaults in [[None, Some(0x30)], [Some(0x30), Some(0x10)]] {
+        let verdict = checked(within(1), defaults);
+        assert!(matches!(verdict, Verdict::Unchecked(_)), "{verdict:?}");
+    }
 }
 
 /// Replies kept in memory, as a run keeps them in a file.

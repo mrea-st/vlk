@@ -44,7 +44,7 @@ int32_t copy_bytes(uint32_t a0, uint32_t a1, int32_t a2) {
 /* vlk pseudo-C: fill_bytes @ 0x10024 */
 void *fill_bytes(void *dst, int c, size_t n) {
     if ((uint32_t)n != 0) {
-        dst = (void *)(uintptr_t)((uint32_t)((uint64_t)memset(dst, (uint32_t)c, (uint32_t)n)));
+        dst = (void *)(uintptr_t)((uint32_t)((uint64_t)memset(dst, c, (uint32_t)n)));
     }
     return dst;
 }

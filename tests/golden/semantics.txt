@@ -1,4 +1,4 @@
-# 36610 functions, 409149 compared runs
+# 36610 functions, 409161 compared runs
 # runs left unfinished:
 #   an exception return (C and C++): 12
 #   cache maintenance requires external memory state (Go): 3
@@ -10,5 +10,4 @@
 #   step limit (Go): 17873
 #   step limit (Rust): 6067
 #   switch without a matching case (Rust): 329
-#   unsupported instruction (C and C++): 12
 #   unsupported instruction (Go): 84

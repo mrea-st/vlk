@@ -1,11 +1,11 @@
-//! Checks without the solver a rewrite that only removes stores to the function's own
-//! frame and whole-register assignments: no path reads what was removed before writing
-//! it again or returning.
+//! Checks without the solver a rewrite that only removes stores and whole-register
+//! assignments: no path reads what was removed before writing it again or returning.
+//! A store other than to the function's own frame is written over in its block.
 
 use std::collections::BTreeSet;
 
 use vlk_ir::ir::memory::{
-    FrameAddresses, FrameBases, frame_loads, frame_offset, statement_frame_bases,
+    FrameAddresses, FrameBases, frame_loads, frame_offset, split_offset, statement_frame_bases,
 };
 use vlk_ir::ir::{Block, Expr, Stmt};
 
@@ -223,7 +223,7 @@ pub(super) fn assumes_meaningless_scratch(application: &Application) -> bool {
 /// frame whose addresses escape.
 pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
     let sp = application.stack_entries.0;
-    removed(&application.before, &application.after).is_some_and(|removed| {
+    removed_for_good(application).is_some_and(|removed| {
         removed.iter().any(|(block, position)| {
             matches!(
                 application.before[*block].stmts[*position],
@@ -268,6 +268,91 @@ fn removed(before: &[Block], after: &[Block]) -> Option<Vec<(usize, usize)>> {
         }
     }
     (!removed.is_empty()).then_some(removed)
+}
+
+/// Whether the rest of its block writes over the store at `at`, wherever it is to, before
+/// anything may read it: at addresses a constant from its own, with only loads between that
+/// are at such addresses too and of other bytes.
+fn overwritten(
+    application: &Application,
+    absent: &BTreeSet<(usize, usize)>,
+    at: (usize, usize),
+) -> bool {
+    let stmts = &application.before[at.0].stmts;
+    let Stmt::Store { addr, width, .. } = &stmts[at.1] else {
+        return false;
+    };
+    let (base, start) = split_offset(addr);
+    let mut registers = BTreeSet::new();
+    crate::smt::validate::registers_read(base, &mut registers);
+    if reads_memory(base) {
+        return false;
+    }
+    let addresses = vlk_ir::ir::semantics::mask(application.pointer_bits());
+    // The bytes of an access that are the store's, if it is a constant from the store.
+    let shared = |addr: &Expr, bytes: u8| -> Option<Vec<usize>> {
+        let (other, offset) = split_offset(addr);
+        (other == base).then(|| {
+            (0..u64::from(bytes))
+                .map(|byte| (offset.wrapping_sub(start) as u64).wrapping_add(byte) & addresses)
+                .filter(|&past| past < u64::from(*width))
+                .map(|past| past as usize)
+                .collect()
+        })
+    };
+    fn avoids(expr: &Expr, shared: &dyn Fn(&Expr, u8) -> Option<Vec<usize>>) -> bool {
+        let clear = match expr {
+            Expr::Load { addr, width, .. } => {
+                shared(addr, *width).is_some_and(|bytes| bytes.is_empty())
+            }
+            _ => true,
+        };
+        clear
+            && vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .all(|child| avoids(child, shared))
+    }
+    let mut left = vec![true; usize::from(*width)];
+    for (number, stmt) in stmts.iter().enumerate().skip(at.1 + 1) {
+        let kept = !absent.contains(&(at.0, number));
+        if kept
+            && !stmt
+                .operands()
+                .into_iter()
+                .all(|operand| avoids(operand, &shared))
+        {
+            return false;
+        }
+        match stmt {
+            Stmt::Store { addr, width, .. } if kept => {
+                for byte in shared(addr, *width).unwrap_or_default() {
+                    left[byte] = false;
+                }
+                if !left.contains(&true) {
+                    return true;
+                }
+            }
+            Stmt::Store { .. } => {}
+            Stmt::Assign { dest, .. } if !registers.contains(&dest.index) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn reads_memory(expr: &Expr) -> bool {
+    matches!(expr, Expr::Load { .. })
+        || vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(reads_memory)
+}
+
+/// The statements removed but for the stores [`overwritten`].
+fn removed_for_good(application: &Application) -> Option<Vec<(usize, usize)>> {
+    let mut removed = removed(&application.before, &application.after)?;
+    let absent = removed.iter().copied().collect();
+    removed.retain(|&at| !overwritten(application, &absent, at));
+    Some(removed)
 }
 
 fn overlap(start: i64, width: u8, other: i64, other_width: u8) -> bool {
@@ -377,6 +462,14 @@ fn dead(
     let blocks = &application.before;
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
+    let removed: Vec<(usize, usize)> = removed
+        .iter()
+        .copied()
+        .filter(|&at| !overwritten(application, &absent, at))
+        .collect();
+    if removed.is_empty() {
+        return Ok(());
+    }
     let unspecified: BTreeSet<(usize, usize)> = removed
         .iter()
         .copied()
@@ -417,7 +510,7 @@ fn dead(
     {
         return Err(reason);
     }
-    for &(block, position) in removed {
+    for (block, position) in removed {
         // The stack pointer's moves were dealt with together.
         if moves(&blocks[block].stmts[position]) || unspecified.contains(&(block, position)) {
             continue;
@@ -442,8 +535,10 @@ fn dead(
             return Err("a store was removed that is not to the frame");
         };
         // Bytes at or past where the stack pointer was on entry are the
-        // caller's, which a pointer the function was given may reach.
-        if start + i64::from(*width) > 0 {
+        // caller's, which a pointer the function was given may reach, but those the
+        // convention gives the function.
+        if start + i64::from(*width) > 0 && !super::slots::within(application.spills, start, *width)
+        {
             return Err("a removed store is to the caller's frame");
         }
         let mut pending = vec![(block, position + 1)];

@@ -252,7 +252,8 @@ fn loads(
 }
 
 /// Carries what derives from the result address through `stmt`: a value
-/// computed from it derives from it, and a call given it may return it.
+/// computed from it derives from it, and a call given it, among the argument
+/// registers where its arguments are unknown, may return it.
 fn derive(stmt: &Stmt, state: &mut Derived) {
     use crate::passes::stack_origins::{contains_origin, origin};
     let derived = match stmt {
@@ -266,7 +267,11 @@ fn derive(stmt: &Stmt, state: &mut Derived) {
                 .iter()
                 .chain(args.iter().flatten())
                 .any(|arg| contains_origin(arg, state))
-                || (args.is_none() && !state.is_empty()) =>
+                || (args.is_none()
+                    && stmt
+                        .unnamed_call_reads()
+                        .iter()
+                        .any(|register| state.contains_key(register))) =>
         {
             Some(
                 stmt.call_outputs()

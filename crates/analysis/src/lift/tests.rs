@@ -1145,6 +1145,125 @@ fn a_string_compare_on_unknown_flags_reads_no_output_of_an_earlier_instruction()
     }
 }
 
+fn blocks(code: Vec<u8>) -> Vec<vlk_ir::ir::Block> {
+    let len = code.len() as u64;
+    let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
+    lift(&program, 0, len, &FxHashSet::default()).expect("lifts")
+}
+
+#[test]
+fn x87_widens_and_rounds_the_floats_it_moves() {
+    let moved = |load: [u8; 2], store: [u8; 2], bits: u64, width: usize| {
+        let code = [load.as_slice(), &store, &[0xc3]].concat();
+        let memory = memory_after(code, &[(7, 0x1000), (6, 0x2000)], &[(0x1000, bits)]);
+        let mut value = [0; 8];
+        for (at, byte) in value.iter_mut().enumerate() {
+            *byte = memory.get(&(0x2000 + at as u64)).copied().unwrap_or(0);
+        }
+        assert!(value[width..].iter().all(|byte| *byte == 0));
+        u64::from_le_bytes(value)
+    };
+    let (fld32, fld64) = ([0xd9, 0x07], [0xdd, 0x07]);
+    let (fstp32, fstp64) = ([0xd9, 0x1e], [0xdd, 0x1e]);
+    for (bits, expected) in [
+        (0x3ff8_0000_0000_0000, 0x3ff8_0000_0000_0000),
+        (0x8000_0000_0000_0001, 0x8000_0000_0000_0001),
+        // A signalling NaN becomes quiet.
+        (0x7ff0_0000_0000_0001, 0x7ff8_0000_0000_0001),
+    ] {
+        assert_eq!(moved(fld64, fstp64, bits, 8), expected);
+    }
+    assert_eq!(moved(fld32, fstp32, 0xff80_0001, 4), 0xffc0_0001);
+    assert_eq!(moved(fld32, fstp64, 0x3fc0_0000, 8), 0x3ff8_0000_0000_0000);
+    // Halfway between two singles, to the even one, and just past halfway.
+    assert_eq!(moved(fld64, fstp32, 0x3ff0_0000_1000_0000, 4), 0x3f80_0000);
+    assert_eq!(moved(fld64, fstp32, 0x3ff0_0000_1000_0001, 4), 0x3f80_0001);
+    assert_eq!(moved(fld64, fstp32, 0x47ef_ffff_f000_0000, 4), 0x7f80_0000);
+}
+
+#[test]
+fn an_x87_store_is_left_unmodeled_where_the_rounding_may_be_another() {
+    let unmodeled = |code: &[u8]| {
+        blocks(code.to_vec())
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| matches!(stmt, Stmt::Unsupported { text, .. } if text.starts_with("Fstp")))
+    };
+    // fld qword [rdi]; fstp dword [rsi]; ret
+    assert!(!unmodeled(&[0xdd, 0x07, 0xd9, 0x1e, 0xc3]));
+    // fldcw [rdx]; fld qword [rdi]; fstp dword [rsi]; ret
+    assert!(unmodeled(&[0xd9, 0x2a, 0xdd, 0x07, 0xd9, 0x1e, 0xc3]));
+    // The same with fstp tbyte [rsi], which does not round.
+    assert!(!unmodeled(&[0xd9, 0x2a, 0xdd, 0x07, 0xdb, 0x3e, 0xc3]));
+}
+
+#[test]
+fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
+    use vlk_arch::arch::x86::st;
+    let written = |code: &[u8]| -> Vec<u16> {
+        blocks(code.to_vec())
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .find_map(|stmt| match stmt {
+                Stmt::Unsupported { writes, .. } => writes.clone(),
+                _ => None,
+            })
+            .expect("an unmodeled instruction")
+    };
+    let slots = |positions: std::ops::Range<u16>| -> Vec<u16> {
+        positions
+            .flat_map(|position| [st(position, false), st(position, true)])
+            .collect()
+    };
+    // fld1; fldz; fchs; ret
+    assert_eq!(
+        written(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xe0, 0xc3]),
+        slots(0..1)
+    );
+    // fld1; fldz; faddp st(1), st; ret
+    assert_eq!(
+        written(&[0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xc1, 0xc3]),
+        slots(0..2)
+    );
+    // fild dword [rdi]; ret
+    assert_eq!(written(&[0xdb, 0x07, 0xc3]), slots(0..1));
+    // fld1; fistp dword [rdi]; ret: the pop empties the register.
+    assert_eq!(written(&[0xd9, 0xe8, 0xdb, 0x1f, 0xc3]), slots(0..1));
+    // fchs; ret: of a value the function was not called with, by the ABI.
+    assert_eq!(written(&[0xd9, 0xe0, 0xc3]), slots(0..1));
+}
+
+#[test]
+fn what_only_an_unmodeled_x87_instruction_reads_is_dropped() {
+    use vlk_arch::arch::x86::{ST0, X87_FLOATS};
+    let kept = |code: &[u8]| -> Vec<bool> {
+        let mut blocks = blocks(code.to_vec());
+        super::drop_unread_x87(&mut blocks);
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter_map(|stmt| match stmt {
+                Stmt::Assign { dest, .. } if (ST0..X87_FLOATS).contains(&dest.index) => Some(true),
+                Stmt::Assign { value, .. } => {
+                    assert!(matches!(value, Expr::Load { .. }));
+                    Some(false)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // fld qword [rdi]; fadd qword [rsi]; ret: the load is all that stays.
+    assert_eq!(kept(&[0xdd, 0x07, 0xdc, 0x06, 0xc3]), [false]);
+    // fld qword [rdi]; fstp qword [rsi]; ret
+    assert_eq!(kept(&[0xdd, 0x07, 0xdd, 0x1e, 0xc3]), [false, true, true]);
+    // fld qword [rdi]; test eax, eax; je +2; fstp qword [rsi]; ret: read on
+    // one way only.
+    assert_eq!(
+        kept(&[0xdd, 0x07, 0x85, 0xc0, 0x74, 0x02, 0xdd, 0x1e, 0xc3]),
+        [false, true, true]
+    );
+}
+
 #[test]
 fn x87_moves_keep_the_extended_values_they_move() {
     let bytes = |memory: &std::collections::BTreeMap<u64, u8>, at: u64| -> Vec<u8> {
@@ -1193,30 +1312,4 @@ fn x87_moves_keep_the_extended_values_they_move() {
         bytes(&copied, 0x2010),
         [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
     );
-}
-
-#[test]
-fn singles_and_doubles_extend_exactly() {
-    use super::x86_64::extend;
-    for (bits, bytes, expected) in [
-        // 1.5, -2.0, the smallest normal and subnormal doubles, infinity,
-        // a NaN and negative zero.
-        (
-            0x3ff8_0000_0000_0000u64,
-            8,
-            (0xc000_0000_0000_0000u64, 0x3fffu16),
-        ),
-        (0xc000_0000_0000_0000, 8, (0x8000_0000_0000_0000, 0xc000)),
-        (0x0010_0000_0000_0000, 8, (0x8000_0000_0000_0000, 0x3c01)),
-        (0x0000_0000_0000_0001, 8, (0x8000_0000_0000_0000, 0x3bcd)),
-        (0x7ff0_0000_0000_0000, 8, (0x8000_0000_0000_0000, 0x7fff)),
-        (0x7ff8_0000_0000_0000, 8, (0xc000_0000_0000_0000, 0x7fff)),
-        (0x8000_0000_0000_0000, 8, (0, 0x8000)),
-        // 1.5f, the smallest normal and subnormal singles.
-        (0x3fc0_0000, 4, (0xc000_0000_0000_0000, 0x3fff)),
-        (0x0080_0000, 4, (0x8000_0000_0000_0000, 0x3f81)),
-        (0x0000_0001, 4, (0x8000_0000_0000_0000, 0x3f6a)),
-    ] {
-        assert_eq!(extend(bits, bytes), expected, "{bits:#x}");
-    }
 }

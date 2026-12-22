@@ -53,9 +53,9 @@ int apply_table(unsigned int index, int x) {
     int32_t v4 = index - v2;
     int32_t v6 = x;
     if (index != v2 && v4 == 1) {
-        return square((uint32_t)v6);
+        return square(v6);
     }
-    return twice((uint32_t)v6);
+    return twice(v6);
 }
 
 == 0x2017c apply_pointer
@@ -135,7 +135,7 @@ int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, i
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x20228 */
 int32_t call_sum9(int32_t x) {
-    return sum9((uint32_t)x, 1, 2, 3, 4, 5, 6, 7, 8);
+    return sum9(x, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0x20254 sum_varargs

@@ -162,10 +162,9 @@ fn further_result_registers(
 ) -> Vec<u16> {
     let go = convention.go_registers();
     convention
-        .results()
+        .integer_results()
         .iter()
         .copied()
-        .take_while(|register| !convention.float_arguments().contains(register))
         .enumerate()
         .take_while(|(position, register)| {
             summary

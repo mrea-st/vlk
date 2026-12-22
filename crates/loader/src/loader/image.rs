@@ -148,7 +148,8 @@ pub struct Summary {
     /// is known; the ones it saves and restores are not among them.
     pub clobbers: Option<vlk_types::types::Registers>,
     /// How many integer arguments it names before the further ones it
-    /// takes, when its code shows that it takes further ones; else zero.
+    /// takes, when its code shows that it takes further ones; else zero. Of
+    /// an import nothing declares, how many every call of it passes.
     #[serde(default)]
     pub further_from: u8,
 

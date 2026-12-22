@@ -123,6 +123,8 @@ fn whole_verdict(
             constant_reads: BTreeMap::new(),
             loaded: Vec::new(),
             unset_on_entry: BTreeSet::new(),
+            spills: None,
+            unreached: BTreeSet::new(),
         },
         50_000_000,
         1_000_000_000,

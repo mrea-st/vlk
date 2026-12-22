@@ -162,7 +162,11 @@ fn declared_argument(
         && (matches!(ty, vlk_types::types::CType::Named(name) if matches!(name.as_str(), "_Bool" | "bool"))
             || !super::super::expr::print_value_at(value, ctx, 64, false).is_pointer())
     {
-        return None;
+        // A parameter of two words reads the bits above the first.
+        return ty
+            .integer()
+            .filter(|(bits, _)| *bits > u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8)
+            .map(|_| super::super::expr::render_value_at(value, ctx, 64, false));
     }
     if let Some((bits, signed)) = ty.integer()
         && !ty.is_pointer()
@@ -242,7 +246,8 @@ fn prototype_argument(
     let printed = if preserve_address {
         super::super::expr::print_address(value, ctx)
     } else {
-        super::super::expr::print_value_at(value, ctx, 64, false)
+        let bits = ty.integer().map_or(64, |(width, _)| width.max(32));
+        super::super::expr::print_value_at(value, ctx, bits, false)
     };
     super::super::conformed(value, printed, pointer.as_deref(), ctx)
 }
@@ -496,6 +501,12 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         if let Some(values) = values {
             format_arguments(&mut args, values, prototype, *convention, ctx);
         }
+    } else {
+        for (text, value) in args.iter_mut().zip(values.iter().flatten()) {
+            if let Some(whole) = extended_argument(value, text, *convention, ctx) {
+                *text = whole;
+            }
+        }
     }
     // A list left as the frame object it is has a type of its own; where
     // `va_list` is a structure, no cast makes it one.
@@ -583,6 +594,39 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .collect();
     }
     format!("{callee}({})", whole(args, ctx))
+}
+
+/// `value`, printed as `text`, cast to the width of its register where the
+/// machine code extends its sign and C would pass an `int`: nothing declares
+/// the parameter, so C does not convert to it, and the ABI leaves the bits
+/// above an `int` undefined unless the convention extends one itself.
+fn extended_argument(
+    value: &Expr,
+    text: &str,
+    convention: vlk_types::types::Convention,
+    ctx: &Ctx<'_>,
+) -> Option<String> {
+    let format = ctx
+        .symbols
+        .target_format
+        .unwrap_or(vlk_base::target::Format::Elf);
+    if vlk_arch::arch::pointer_bytes(ctx.isa) != 8
+        || convention
+            .argument_extension(&vlk_types::types::CType::I32, format)
+            .is_some_and(|extension| extension.width == 64)
+    {
+        return None;
+    }
+    // A parameter handed on whole brings what its caller left above it.
+    if matches!(value, Expr::Reg { .. }) && ctx.ir.params.iter().any(|param| param.name == text) {
+        return None;
+    }
+    let printed = super::super::expr::print_value_at(value, ctx, 64, false);
+    let extends = printed.kind == crate::render::int::ValueKind::Integer
+        && printed.ty == crate::render::int::Int::INT
+        && printed.exact == 64
+        && printed.unsigned_bits() == crate::render::int::ALL;
+    (extends && printed.text == text).then(|| printed.cast(64, true, 64).text)
 }
 
 /// The values a call passes for the conversions of its constant format, a

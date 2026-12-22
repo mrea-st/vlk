@@ -79,7 +79,7 @@ int32_t abi_hfa1_adjust(int32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_
     double v1 = ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value + *(double *)(sp + 0x10);
     local_0.f_0 = v1;
     int32_t v4 = g_31158;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v4)((uint32_t)a0, &local_0.f_0, 8);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v4)(a0, &local_0.f_0, 8);
 }
 -- references
 0x31158 .got
@@ -96,7 +96,7 @@ int32_t abi_hfa2_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     local_0.f_4 = a3;
     local_0.f_8 = *(double *)(sp + 0x10) + *(double *)(sp + 0x18);
     int32_t v3 = g_31158;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v3)((uint32_t)a0, &local_0.f_0, 16);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v3)(a0, &local_0.f_0, 16);
 }
 -- references
 0x31158 .got
@@ -115,7 +115,7 @@ int32_t abi_hfa3_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     local_0.f_c = a5;
     local_0.f_10 = *(double *)(sp + 0x18) + *(double *)(sp + 0x20);
     int32_t v4 = g_31158;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v4)((uint32_t)a0, &local_0.f_0, 24);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v4)(a0, &local_0.f_0, 24);
 }
 -- references
 0x31158 .got
@@ -136,7 +136,7 @@ int32_t abi_hfa4_adjust(int32_t a0, int32_t a1, int32_t a2, int32_t a3, uint32_t
     local_0.f_14 = a7;
     local_0.f_18 = *(double *)(sp + 0x20) + *(double *)(sp + 0x28);
     int32_t v6 = g_31158;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v6)((uint32_t)a0, &local_0.f_0, 32);
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v6)(a0, &local_0.f_0, 32);
 }
 -- references
 0x31158 .got

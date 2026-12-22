@@ -215,7 +215,11 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::IntToFloat { .. }
                 | Operation::FloatToInt { .. }
                 | Operation::FloatRound(..)
-                | Operation::FloatConvert { .. } => *scalar = true,
+                | Operation::FloatConvert { .. }
+                | Operation::ExtendSignificand(_)
+                | Operation::ExtendTop(_)
+                | Operation::RoundExtended(_)
+                | Operation::FloatQuiet(_) => *scalar = true,
                 _ => {}
             }
         }

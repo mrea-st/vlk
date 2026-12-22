@@ -101,8 +101,219 @@ fn half(op: Operation, raw: &str) -> Option<String> {
     })
 }
 
+/// The conversions to and from the x87 80-bit format, and quieting, in
+/// bit-vectors: through the floating-point theory the solver gives no answer for
+/// a double widened and rounded back.
+fn extended(op: Operation, args: &[Value]) -> Option<String> {
+    let (Operation::ExtendSignificand(precision)
+    | Operation::ExtendTop(precision)
+    | Operation::RoundExtended(precision)
+    | Operation::FloatQuiet(precision)) = op
+    else {
+        return None;
+    };
+    let mut terms = Terms::default();
+    if let Operation::RoundExtended(_) = op {
+        terms.bind("significand", args[0].term.clone());
+        terms.bind("top", format!("((_ extract 15 0) {})", args[1].term));
+        return Some(rounded(terms, precision));
+    }
+    let (exponent, significand) = format_widths(precision);
+    let (width, fraction) = (exponent + significand, significand - 1);
+    terms.bind(
+        "x",
+        format!("((_ extract {} 0) {})", width - 1, args[0].term),
+    );
+    terms.bind("sign", bits_of("x", width - 1, width - 1));
+    terms.bind("exponent", bits_of("x", width - 2, fraction));
+    terms.bind("fraction", bits_of("x", fraction - 1, 0));
+    let special = format!("(= exponent {})", ones(exponent));
+    terms.bind(
+        "quiet",
+        format!(
+            "(ite (and {special} (not (= fraction {}))) (bvor fraction {}) fraction)",
+            zeros(fraction),
+            number(1 << (fraction - 1), fraction)
+        ),
+    );
+    if let Operation::FloatQuiet(_) = op {
+        return Some(terms.word("(concat sign exponent quiet)", width));
+    }
+    // A subnormal's leading bit becomes the integer bit, moved up by the powers
+    // of two there are zeros for.
+    terms.bind("n6", format!("(concat fraction {})", zeros(64 - fraction)));
+    for power in (0..6).rev() {
+        let (from, to, shift) = (
+            format!("n{}", power + 1),
+            format!("n{power}"),
+            1u32 << power,
+        );
+        terms.bind(
+            &format!("z{power}"),
+            format!("(= {} {})", bits_of(&from, 63, 64 - shift), zeros(shift)),
+        );
+        terms.bind(
+            &to,
+            format!(
+                "(ite z{power} (concat {} {}) {from})",
+                bits_of(&from, 63 - shift, 0),
+                zeros(shift)
+            ),
+        );
+    }
+    let subnormal = format!("(= exponent {})", zeros(exponent));
+    if let Operation::ExtendSignificand(_) = op {
+        return Some(terms.word(
+            &format!(
+                "(ite {subnormal} n0 (concat #b1 quiet {}))",
+                zeros(63 - fraction)
+            ),
+            64,
+        ));
+    }
+    let moved: String = (0..6)
+        .rev()
+        .map(|power| format!(" (ite z{power} #b1 #b0)"))
+        .collect();
+    let rebias = number(rebias(precision), 15);
+    Some(terms.word(
+        &format!(
+            "(concat sign (ite {subnormal} (ite (= fraction {}) {} (bvsub {rebias} (concat {}{moved}))) (ite {special} {} (bvadd ((_ zero_extend {}) exponent) {rebias}))))",
+            zeros(fraction),
+            zeros(15),
+            zeros(9),
+            ones(15),
+            15 - exponent
+        ),
+        16,
+    ))
+}
+
+/// `significand` and `top` rounded to nearest, ties to even.
+fn rounded(mut terms: Terms, precision: Precision) -> String {
+    let (exponent, significand) = format_widths(precision);
+    let (width, fraction) = (exponent + significand, significand - 1);
+    let lowest = rebias(precision) + 1;
+    let special = (1 << exponent) - 1;
+    terms.bind("sign", bits_of("top", 15, 15));
+    terms.bind("field", bits_of("top", 14, 0));
+    terms.bind("integer", bits_of("significand", 63, 63));
+    terms.bind("rest", bits_of("significand", 62, 0));
+    terms.bind(
+        "power",
+        format!("(ite (= field {}) {} field)", zeros(15), number(1, 15)),
+    );
+    terms.bind("small", format!("(bvult power {})", number(lowest, 15)));
+    // Past 66 places nothing is left that rounding could see.
+    terms.bind("below", format!("(bvsub {} power)", number(lowest, 15)));
+    terms.bind("wide", format!("(concat significand {})", zeros(64)));
+    terms.bind(
+        "placed",
+        format!(
+            "(ite small (bvlshr wide ((_ zero_extend 113) (ite (bvugt below {0}) {0} below))) wide)",
+            number(66, 15)
+        ),
+    );
+    let last = 128 - significand;
+    terms.bind(
+        "up",
+        format!(
+            "(and (= {} #b1) (or (= {} #b1) (not (= {} {}))))",
+            bits_of("placed", last - 1, last - 1),
+            bits_of("placed", last, last),
+            bits_of("placed", last - 2, 0),
+            zeros(last - 1)
+        ),
+    );
+    // The integer bit adds one to the exponent field, as does a carry out of
+    // the fraction.
+    terms.bind(
+        "magnitude",
+        format!(
+            "(bvadd (ite small {} (concat #b0 {} {})) ((_ zero_extend {exponent}) {}) (ite up {} {}))",
+            zeros(width),
+            bits_of(
+                &format!("(bvsub power {})", number(lowest, 15)),
+                exponent - 1,
+                0
+            ),
+            zeros(fraction),
+            bits_of("placed", 127, last),
+            number(1, width),
+            zeros(width)
+        ),
+    );
+    let infinity = number(special << fraction, width);
+    let value = format!(
+        "(bvor (concat sign {}) (ite (or (bvuge power {}) (bvuge magnitude {infinity})) {infinity} magnitude))",
+        zeros(width - 1),
+        number(lowest - 1 + special, 15)
+    );
+    // No value has a clear integer bit under an exponent: it gives the default
+    // NaN.
+    terms.word(
+        &format!(
+            "(ite (and (= integer #b0) (not (= field {}))) (concat {} {}) (ite (and (= field {}) (not (= rest {}))) (concat sign {} {}) {value}))",
+            zeros(15),
+            ones(exponent + 2),
+            zeros(fraction - 1),
+            ones(15),
+            zeros(63),
+            ones(exponent + 1),
+            bits_of("rest", 61, 63 - fraction)
+        ),
+        width,
+    )
+}
+
+/// How much larger an exponent field is in the extended format.
+fn rebias(precision: Precision) -> u64 {
+    match precision {
+        Precision::Single => 16383 - 127,
+        Precision::Double => 16383 - 1023,
+    }
+}
+
+fn number(value: u64, bits: u32) -> String {
+    format!("(_ bv{value} {bits})")
+}
+
+fn zeros(bits: u32) -> String {
+    number(0, bits)
+}
+
+fn ones(bits: u32) -> String {
+    format!("#b{}", "1".repeat(bits as usize))
+}
+
+fn bits_of(value: &str, high: u32, low: u32) -> String {
+    format!("((_ extract {high} {low}) {value})")
+}
+
+/// Names for the parts of a term, each of which may read those before it.
+#[derive(Default)]
+struct Terms(Vec<(String, String)>);
+
+impl Terms {
+    fn bind(&mut self, name: &str, term: String) {
+        self.0.push((name.to_owned(), term));
+    }
+
+    /// `value` of `bits` bits under the names, extended to a word.
+    fn word(self, value: &str, bits: u32) -> String {
+        let value = if bits == 64 {
+            value.to_owned()
+        } else {
+            format!("((_ zero_extend {}) {value})", 64 - bits)
+        };
+        self.0.into_iter().rev().fold(value, |inner, (name, term)| {
+            format!("(let (({name} {term})) {inner})")
+        })
+    }
+}
+
 pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
-    if let Some(converted) = half(op, &args[0].term) {
+    if let Some(converted) = half(op, &args[0].term).or_else(|| extended(op, args)) {
         return Some(converted);
     }
     let precision = match op {

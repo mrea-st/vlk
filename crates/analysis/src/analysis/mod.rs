@@ -1,5 +1,5 @@
 pub(crate) mod abi;
-mod call_arguments;
+pub(crate) mod call_arguments;
 mod call_return;
 pub mod calls;
 mod clobbers;
@@ -15,6 +15,7 @@ mod extensions;
 mod float_result;
 mod go_entry;
 pub mod go_types;
+mod import_arguments;
 mod indirect;
 pub mod indirect_result;
 pub(crate) use indirect::constant_branch_targets;

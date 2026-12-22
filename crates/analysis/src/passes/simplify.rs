@@ -931,6 +931,7 @@ fn simplify_expr(expr: Expr, constants: &FxHashMap<u16, u64>) -> Expr {
                     let applied = Expr::Apply { op, args };
                     counted_bits(&applied)
                         .or_else(|| converted_word(&applied))
+                        .or_else(|| rounded_back(&applied))
                         .unwrap_or(applied)
                 }
             }
@@ -1076,6 +1077,34 @@ fn counted_bits(expr: &Expr) -> Option<Expr> {
     counts
         .into_iter()
         .reduce(|sum, count| Expr::bin(vlk_ir::ir::BinOp::Add, sum, count))
+}
+
+/// A float widened to the x87 format and rounded back is itself, a NaN made
+/// quiet.
+fn rounded_back(expr: &Expr) -> Option<Expr> {
+    use vlk_ir::ir::Operation;
+    let Expr::Apply {
+        op: Operation::RoundExtended(to),
+        args,
+    } = expr
+    else {
+        return None;
+    };
+    match args.as_slice() {
+        [
+            Expr::Apply {
+                op: Operation::ExtendSignificand(from),
+                args: value,
+            },
+            Expr::Apply {
+                op: Operation::ExtendTop(other),
+                args: same,
+            },
+        ] if from == to && other == to && value == same => {
+            Some(Expr::apply(Operation::FloatQuiet(*to), value.clone()))
+        }
+        _ => None,
+    }
 }
 
 /// The conversion of a 32-bit integer to a double that a machine without an
