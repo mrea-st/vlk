@@ -1367,6 +1367,13 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
         width,
         signed: false,
     };
+    let choice = |compared: Expr, then: Expr| Expr::Select {
+        cond: vlk_ir::ir::Cond::Lt,
+        lhs: Box::new(compared),
+        rhs: Box::new(Expr::Const(0)),
+        then: Box::new(then),
+        els: Box::new(Expr::Const(1)),
+    };
     let returns_nine = |values: Vec<Expr>| {
         let mut stmts: Vec<_> = values.into_iter().map(|value| assign(9, value)).collect();
         stmts.push(Stmt::Ret {
@@ -1406,6 +1413,16 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
                 Expr::Const(1),
             )),
             false,
+        ),
+        (
+            "a word chosen by a wide comparison",
+            of_words(choice(load(8), Expr::reg(1, 64))),
+            false,
+        ),
+        (
+            "a wide value chosen by a comparison of words",
+            of_words(choice(Expr::reg(1, 64), load(8))),
+            true,
         ),
         (
             "a wide sum overwritten by a constant",

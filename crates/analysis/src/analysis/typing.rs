@@ -516,15 +516,8 @@ fn collect_wide_registers(
             }
             collect_wide_registers(value, true, isa, wide);
         }
-        Expr::Select {
-            lhs,
-            rhs,
-            then,
-            els,
-            ..
-        } => {
-            collect_wide_registers(lhs, narrow, isa, wide);
-            collect_wide_registers(rhs, narrow, isa, wide);
+        // What is compared says nothing about the width of what is chosen.
+        Expr::Select { then, els, .. } => {
             collect_wide_registers(then, narrow, isa, wide);
             collect_wide_registers(els, narrow, isa, wide);
         }
