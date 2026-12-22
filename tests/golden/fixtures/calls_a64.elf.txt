@@ -188,12 +188,14 @@ int32_t sum_varargs(int32_t a0, ...) {
     va_start(varargs, a0);
 
     if (a0 < 1) {
-        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
+        va_end(varargs);
+        return 0;
     }
     int32_t v3 = 0;
     do {
         a0 = (uint32_t)a0 - 1;
         v3 = va_arg(varargs, int) + v3;
     } while (a0 != 0);
-    { uint64_t variadic_result = v3; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return v3;
 }

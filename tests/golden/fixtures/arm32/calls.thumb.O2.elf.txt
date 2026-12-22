@@ -164,7 +164,8 @@ int sum_varargs(int count, ...) {
                 }
             }
             if (v2 == 0) {
-                { uint64_t variadic_result = v3; va_end(varargs); return variadic_result; }
+                va_end(varargs);
+                return v3;
             }
         }
         v3 += va_arg(varargs, int);
@@ -172,11 +173,15 @@ int sum_varargs(int count, ...) {
             v3 += va_arg(varargs, int);
             if (v2 != 2) {
                 v3 += va_arg(varargs, int);
-                { uint64_t variadic_result = v3; va_end(varargs); return variadic_result; }
+                va_end(varargs);
+                return v3;
             }
-            { uint64_t variadic_result = v3; va_end(varargs); return variadic_result; }
+            va_end(varargs);
+            return v3;
         }
-        { uint64_t variadic_result = v3; va_end(varargs); return variadic_result; }
+        va_end(varargs);
+        return v3;
     }
-    { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return 0;
 }

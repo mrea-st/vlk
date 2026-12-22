@@ -30,7 +30,7 @@ unsigned short widen_mul(unsigned char a, unsigned char b) {
 -- decompile
 /* vlk pseudo-C: mixed_sign @ 0x111ae */
 long long mixed_sign(int a, unsigned int b) {
-    return a - b | (uint64_t)((uint32_t)(a >> 31) - (a < b)) << 32;
+    return (int64_t)a - b;
 }
 
 == 0x111be in_range

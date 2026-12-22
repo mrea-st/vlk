@@ -120,5 +120,6 @@ int32_t sub_201540(int32_t a0, ...) {
     for (i = 0; i < a0; i++) {
         result += va_arg(varargs, int);
     }
-    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return result;
 }

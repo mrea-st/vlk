@@ -42,7 +42,5 @@ int six_args(int a, int b, int c, int d, int e, int f) {
 -- decompile
 /* vlk pseudo-C: wide_add @ 0x20138 */
 unsigned long long wide_add(unsigned long long a, unsigned long long b) {
-    uint32_t v2 = b;
-    uint32_t v1 = a + v2;
-    return v1 | ((a >> 32) + (b >> 32) + (v1 - v2 > (v2 ^ 0xffffffff))) << 32;
+    return a + b;
 }

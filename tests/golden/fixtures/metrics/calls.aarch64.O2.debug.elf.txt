@@ -177,12 +177,14 @@ int sum_varargs(int count, ...) {
     va_start(varargs, count);
 
     if (count < 1) {
-        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
+        va_end(varargs);
+        return 0;
     }
     int32_t v3 = 0;
     do {
         count = (uint32_t)count - 1;
         v3 = va_arg(varargs, int) + v3;
     } while (count != 0);
-    { uint64_t variadic_result = v3; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return v3;
 }

@@ -129,7 +129,8 @@ int sum_varargs(int count, ...) {
     va_start(varargs, count);
 
     if (count <= 0) {
-        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
+        va_end(varargs);
+        return 0;
     }
     int32_t v5 = 0;
     uint32_t v7 = 0;
@@ -138,5 +139,6 @@ int sum_varargs(int count, ...) {
         ++v7;
         v5 = v6 + v5;
     } while (v7 != ((uint32_t)count - 1 & 0x3fffffff) + 1);
-    { uint64_t variadic_result = v5; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return v5;
 }

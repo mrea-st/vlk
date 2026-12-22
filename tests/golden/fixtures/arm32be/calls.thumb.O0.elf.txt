@@ -119,5 +119,6 @@ int sum_varargs(int count, ...) {
     for (i = 0; i < count; i++) {
         result += va_arg(varargs, int);
     }
-    { uint64_t variadic_result = result; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return result;
 }

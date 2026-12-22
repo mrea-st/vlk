@@ -200,7 +200,8 @@ int32_t sub_2014f0(int32_t a0, ...) {
     int32_t v4;
 
     if (a0 <= 0) {
-        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
+        va_end(varargs);
+        return 0;
     }
     if (a0 != 1) {
         uint32_t v6 = a0 & 0x7ffffffe;
@@ -216,5 +217,6 @@ int32_t sub_2014f0(int32_t a0, ...) {
     if ((a0 & 0x1) != 0) {
         v4 += va_arg(varargs, int);
     }
-    { uint64_t variadic_result = v4; va_end(varargs); return variadic_result; }
+    va_end(varargs);
+    return v4;
 }
