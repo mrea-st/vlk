@@ -1015,7 +1015,10 @@ impl Product {
                 continue;
             }
             let shared = self.shared(invariant);
-            let mut run = self.run(application, index, &shared);
+            let mut run = match sharing[index].take() {
+                Some((current, run)) if current == shared => run,
+                _ => self.run(application, index, &shared),
+            };
             let mut assumed = format!(
                 "(and {} {})",
                 conjunction(invariant, &run.assumed),
