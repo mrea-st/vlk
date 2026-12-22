@@ -51,6 +51,38 @@ pub(in crate::lift) fn resolve_internal_pc_loads(
     targets
 }
 
+/// The address of the word that the instruction at `pc` loads into a register from beside
+/// the code.
+pub fn literal_address(image: &Image, pc: u64) -> Option<u64> {
+    let (base, offset, add) = if image.arm_mode(pc) == ArmMode::Thumb {
+        let half = |at: u64| {
+            let bytes = image.read_vaddr(at, 2)?;
+            Some(u32::from(u16::from_le_bytes(bytes.try_into().ok()?)))
+        };
+        let first = half(pc)?;
+        let base = pc.wrapping_add(4) & !3;
+        if first & 0xf800 == 0x4800 {
+            (base, (first & 0xff) * 4, true)
+        } else if first & 0xff7f == 0xf85f {
+            (base, half(pc.checked_add(2)?)? & 0xfff, first & 0x80 != 0)
+        } else {
+            return None;
+        }
+    } else {
+        let word = u32::from_le_bytes(image.read_vaddr(pc, 4)?.try_into().ok()?);
+        if word & 0x0f7f_0000 != 0x051f_0000 || word >> 28 == 0xf {
+            return None;
+        }
+        (pc.wrapping_add(8), word & 0xfff, word & 1 << 23 != 0)
+    };
+    let offset = u64::from(offset);
+    Some(if add {
+        base.wrapping_add(offset)
+    } else {
+        base.wrapping_sub(offset)
+    })
+}
+
 pub fn literal(image: &Image, addr: &Expr, width: u8, signed: bool) -> Option<Expr> {
     if !matches!(width, 1 | 2 | 4 | 8) {
         return None;

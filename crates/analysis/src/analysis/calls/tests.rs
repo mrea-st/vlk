@@ -267,6 +267,7 @@ mod declarations {
             variadic: false,
             members: Vec::new(),
             embedded_members: Vec::new(),
+            union_members: Vec::new(),
             definitions: Vec::new(),
             param_layouts: vec![Ok(layout.clone())],
             ret_layout: Ok(Some(layout.clone())),

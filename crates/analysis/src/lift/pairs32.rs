@@ -130,6 +130,7 @@ fn homogeneous_types(
             })
             .collect(),
         embedded_members: Vec::new(),
+        union_members: Vec::new(),
         definitions: vec![vlk_types::types::Definition {
             name: format!("struct {structure}"),
             members: fields

@@ -86,6 +86,7 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             variadic: false,
             members: Vec::new(),
             embedded_members: Vec::new(),
+            union_members: Vec::new(),
             definitions: Vec::new(),
             locals: Vec::new(),
             registers: Vec::new(),
@@ -970,4 +971,79 @@ fn a_callee_result_returned_from_another_block_gives_its_width() {
     );
     super::call_return::apply_call_return(&mut used, &program);
     assert_eq!(used.ret_type, CType::I64);
+}
+
+/// A function that only passes on what its callees return keeps a pointer
+/// whole, also where another of them returns an integer as wide.
+#[test]
+fn a_pointer_a_callee_returns_is_passed_on_whole() {
+    use vlk_types::types::CType;
+    let words: [u32; 13] = [
+        // 0x0, a pointer or null: cbz x1, 0xc; str x1, [x0]; ret;
+        0xb400_0061,
+        0xf900_0001,
+        0xd65f_03c0, // mov x0, #0; ret
+        0xd280_0000,
+        0xd65f_03c0, // 0x14, a 64-bit sum: add x0, x0, x1; ret
+        0x8b01_0000,
+        0xd65f_03c0, // 0x1c, the pointer: b 0x0
+        0x17ff_fff9, // 0x20, either: cbz x2, 0x28; b 0x0; b 0x14
+        0xb400_0042,
+        0x17ff_fff7,
+        0x17ff_fffb,
+        0xd503_201f,
+        0xd503_201f,
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut program = vlk_program::program::Program::new(vlk_loader::loader::Image::from_code(
+        vlk_base::target::Isa::AArch64,
+        0,
+        code,
+    ));
+    for (addr, size) in [(0, 0x14), (0x14, 8), (0x1c, 4), (0x20, 0xc)] {
+        program.image.functions.insert(
+            addr,
+            vlk_loader::loader::Function {
+                addr,
+                size: Some(size),
+                size_estimated: false,
+                name: Some(format!("f_{addr:x}")),
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            },
+        );
+    }
+    let returned = |addr: u64| {
+        super::analyze(&program, &program.image.functions[&addr], None)
+            .expect("the code lifts")
+            .ir
+            .ret_type
+    };
+    assert!(returned(0).is_pointer());
+    assert_eq!(returned(0x1c), CType::pointer_to(CType::Void));
+    assert_eq!(returned(0x20).integer().map(|(bits, _)| bits), Some(64));
+}
+
+/// The code sets the low byte of a register alone and returns it as a
+/// `_Bool`: what the register held above is no part of the result.
+#[test]
+fn a_returned_bool_is_the_low_byte_of_its_register() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/compilers/integers.gcc16.elf");
+    let program =
+        vlk_program::program::Program::new(crate::lift::load(&path).expect("the fixture"));
+    let function = program
+        .image
+        .functions
+        .values()
+        .find(|function| function.name.as_deref() == Some("in_range"))
+        .expect("in_range");
+    let ir = super::analyze(&program, function, None)
+        .expect("the code lifts")
+        .ir;
+    assert_eq!(ir.ret_type.to_string().trim_end(), "_Bool");
+    let text = ir.render();
+    assert!(!text.contains("rax"), "{text}");
+    assert!(!text.contains("0xffffffffffffff00"), "{text}");
 }

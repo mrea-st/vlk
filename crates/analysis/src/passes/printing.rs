@@ -21,7 +21,7 @@ pub struct Inputs<'a> {
     /// Whether a call keeps the load of its target, for a reader that
     /// names the call by where the target comes from.
     pub keeps_target: &'a dyn Fn(&FunctionIr, &Stmt) -> bool,
-    pub va_list: Option<super::va_list::Facts>,
+    pub va_list: Option<super::va_list::Facts<'a>>,
     /// The parameter and result types of the functions the function calls.
     pub prototypes: &'a dyn Fn(&FunctionIr) -> Prototypes,
     /// The types the program gives the function's registers.
@@ -93,9 +93,9 @@ fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     // A saved parameter returned reads as the parameter now.
     crate::analysis::typing::apply_pointer_return(&mut ir);
     super::signature::standard_main(&mut ir, inputs.name, inputs.format == Some(Format::MachO));
-    let float_entries = super::signature::physical_float_parameters(&mut ir);
-    let plan = super::abi_plan::prepare(&mut ir);
     let prototypes = (inputs.prototypes)(&ir);
+    let float_entries = super::signature::physical_float_parameters(&mut ir, &prototypes);
+    let plan = super::abi_plan::prepare(&mut ir);
     super::signature::call_pointer_types(&mut ir, &prototypes);
     let incoming = if plan.is_none() {
         super::stack_bytes::prepare(&mut ir)

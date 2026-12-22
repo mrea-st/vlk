@@ -582,6 +582,7 @@ pub fn frame_addresses_escape(blocks: &[Block], sp: u16) -> bool {
                     escapes(addr, sp)
                 }
             }
+            list if super::va_list::is_list(list) => false,
             other => super::visit::children(other)
                 .into_iter()
                 .any(|child| escapes(child, sp)),

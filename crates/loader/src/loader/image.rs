@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -310,6 +310,14 @@ pub struct Image {
     pub relocations: BTreeMap<u64, u64>,
     /// Names from relocations in executable sections, keyed by the relocated field.
     pub relocation_symbols: BTreeMap<u64, String>,
+    /// The addresses, but for those of branches, that relocations put into the code of an
+    /// object, keyed by the relocated field. The sections of an object start low, where the
+    /// value alone does not tell an address from a number. Those of MIPS and PowerPC start
+    /// higher, and their relocations are not listed.
+    pub relocated_addresses: BTreeMap<u64, u64>,
+    /// The words beside the ARM code of an object that relocations make the distance to an
+    /// address from an instruction that adds its own.
+    pub relocated_distances: BTreeSet<u64>,
     /// The file is a relocatable object, whose branches to other modules
     /// stay unresolved.
     pub relocatable: bool,
@@ -536,6 +544,8 @@ impl Image {
             exception_handlers: Vec::new(),
             relocations: BTreeMap::new(),
             relocation_symbols: BTreeMap::new(),
+            relocated_addresses: BTreeMap::new(),
+            relocated_distances: BTreeSet::new(),
             relocatable: false,
             go: false,
             languages: Default::default(),

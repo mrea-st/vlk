@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use vlk::loader::NameSource;
 use vlk::service::Binary;

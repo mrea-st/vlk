@@ -3,21 +3,63 @@
 //! tests/support/execution/oracle.rs. The fixtures run in four parts, each
 //! with its report in target/reports/execution_<part>.txt.
 
-mod common;
+use crate::common;
 #[allow(
     dead_code,
     reason = "the oracle uses the compiler and cache of the recompile harness alone"
 )]
-#[path = "support/execution/mod.rs"]
-mod execution;
-#[path = "support/execution/oracle.rs"]
-mod oracle;
+use crate::support::execution;
+use crate::support::execution::oracle;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// How many fixture functions of each part must agree.
 const FLOORS: [usize; 4] = [1900, 1600, 1300, 1300];
+
+/// The fixture functions known to differ, by fixture and address, and why.
+/// Any other that differs fails the test, and so does one listed here that
+/// agrees: the line goes with the fix.
+const KNOWN: &[(&str, &str)] = &[];
+
+/// What is wrong with the `known` differences given the `verdicts`, by
+/// label, of the functions of `fixtures`. One that this host cannot compare
+/// says nothing either way.
+fn unexpected(
+    known: &[(&str, &str)],
+    fixtures: &[PathBuf],
+    verdicts: &[(String, oracle::Verdict)],
+) -> Vec<String> {
+    let names = |label: &str, function: &str| {
+        label
+            .strip_prefix(function)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    let mut wrong = Vec::new();
+    for (label, verdict) in verdicts {
+        let listed = known.iter().find(|(function, _)| names(label, function));
+        match (verdict, listed) {
+            (oracle::Verdict::Disagree { detail }, None) => {
+                wrong.push(format!("differs: {label}: {detail}"));
+            }
+            (oracle::Verdict::Agree { .. }, Some((_, reason))) => {
+                wrong.push(format!("agrees, though listed as \"{reason}\": {label}"));
+            }
+            _ => {}
+        }
+    }
+    for (function, _) in known {
+        let fixture = function.split(' ').next().unwrap_or(function);
+        if fixtures
+            .iter()
+            .any(|path| path == std::path::Path::new(fixture))
+            && !verdicts.iter().any(|(label, _)| names(label, function))
+        {
+            wrong.push(format!("listed, but no function: {function}"));
+        }
+    }
+    wrong
+}
 
 fn ready() -> Option<oracle::Host> {
     if std::process::Command::new(execution::compiler())
@@ -43,8 +85,12 @@ fn ready() -> Option<oracle::Host> {
 type Binary = (PathBuf, PathBuf, Option<BTreeSet<String>>);
 
 /// Runs the oracle over `binaries` and writes the report `name` and the
-/// table `correctness`.
-fn run(binaries: &[Binary], name: &str, correctness: &str) -> oracle::Counts {
+/// table `correctness`. Gives each function's verdict too.
+fn run(
+    binaries: &[Binary],
+    name: &str,
+    correctness: &str,
+) -> (oracle::Counts, Vec<(String, oracle::Verdict)>) {
     let host = oracle::host().expect("a host the oracle runs on");
     let scratch = execution::scratch_dir(name);
     // Each binary is prepared and checked on one thread, the binaries side
@@ -82,7 +128,20 @@ fn run(binaries: &[Binary], name: &str, correctness: &str) -> oracle::Counts {
     let path = common::root().join(format!("target/reports/{correctness}.tsv"));
     std::fs::write(&path, table).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     eprintln!("{summary}");
-    counts
+    let verdicts = results
+        .into_iter()
+        .flat_map(|(_, settled, checked)| {
+            settled
+                .into_iter()
+                .map(|(label, _, verdict)| (label, verdict))
+                .chain(
+                    checked
+                        .into_iter()
+                        .map(|checked| (checked.label, checked.verdict)),
+                )
+        })
+        .collect();
+    (counts, verdicts)
 }
 
 #[test]
@@ -119,10 +178,17 @@ fn printed_code_runs_as_the_machine_code_does(part: usize) {
         .filter(|(index, _)| index % FLOORS.len() == part)
         .map(|(_, fixture)| (common::fixtures_dir().join(&fixture), fixture, None))
         .collect();
-    let counts = run(
+    let (counts, verdicts) = run(
         &paths,
         &format!("execution_{part}"),
         &format!("correctness_{part}"),
+    );
+    let fixtures: Vec<PathBuf> = paths.into_iter().map(|(_, label, _)| label).collect();
+    let wrong = unexpected(KNOWN, &fixtures, &verdicts);
+    assert!(
+        wrong.is_empty(),
+        "unexpected results, see target/reports/execution_{part}.txt:\n{}",
+        wrong.join("\n")
     );
     assert!(
         counts.agree >= FLOORS[part],
@@ -374,6 +440,110 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {
     std::fs::remove_dir_all(&scratch).ok();
 }
 
+/// The bits above a narrow argument are undefined: a function that passes
+/// them on agrees with C that extends the argument where its declaration is
+/// known, is not compared where only the printed C says it is narrow, and
+/// disagrees where the C loses bits within the argument.
+#[test]
+fn bits_above_a_narrow_argument_count_only_where_nothing_defines_them() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let fixture = "cpp_demo.o";
+    let path = common::fixtures_dir().join(fixture);
+    let unit = oracle::prepare(&path, std::path::Path::new(fixture), None);
+    let case = unit
+        .cases
+        .iter()
+        .find(|case| case.address == 0x10)
+        .expect("use(int) is compared");
+    assert_eq!(case.proved, [true], "the mangled name gives the width");
+    let mut unproved = case.clone();
+    unproved.proved = vec![false];
+    let mut cut = case.clone();
+    cut.code = case.code.replacen("(a0", "(a0 & 0xffff", 2);
+    assert_ne!(cut.code, case.code);
+    let scratch = execution::scratch_dir("execution-widths");
+    let checked = oracle::check_cases(&unit, &[case.clone(), unproved, cut], &host, &scratch, 1);
+    assert!(
+        matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
+        "{:?}",
+        checked[0].verdict
+    );
+    assert!(
+        matches!(&checked[1].verdict, oracle::Verdict::NotComparable(reason)
+            if reason.starts_with("width not known")),
+        "{:?}",
+        checked[1].verdict
+    );
+    assert!(
+        matches!(checked[2].verdict, oracle::Verdict::Disagree { .. }),
+        "{:?}",
+        checked[2].verdict
+    );
+    std::fs::remove_dir_all(&scratch).ok();
+}
+
+/// A difference must be listed, and a listed one must differ, unless the
+/// host cannot compare it; a line names a function of its fixture.
+#[test]
+fn only_listed_differences_pass() {
+    let verdict = |label: &str, verdict| (label.to_owned(), verdict);
+    let agree = || oracle::Verdict::Agree { trials: 1 };
+    let differ = || oracle::Verdict::Disagree {
+        detail: "returns 1".to_owned(),
+    };
+    let fixtures = [PathBuf::from("a.o")];
+    let known = [("a.o 0x10", "a reason")];
+    let wrong = |verdicts: &[(String, oracle::Verdict)]| unexpected(&known, &fixtures, verdicts);
+    assert!(
+        wrong(&[
+            verdict("a.o 0x10 f", differ()),
+            verdict("a.o 0x20 g", agree())
+        ])
+        .is_empty()
+    );
+    let skipped = oracle::Verdict::NotComparable("no page".to_owned());
+    assert!(wrong(&[verdict("a.o 0x10 f", skipped)]).is_empty());
+    assert_eq!(
+        wrong(&[verdict("a.o 0x10 f", agree())]),
+        ["agrees, though listed as \"a reason\": a.o 0x10 f"]
+    );
+    assert_eq!(
+        wrong(&[
+            verdict("a.o 0x10 f", differ()),
+            verdict("a.o 0x100 g", differ())
+        ]),
+        ["differs: a.o 0x100 g: returns 1"]
+    );
+    assert_eq!(
+        wrong(&[verdict("a.o 0x20 g", agree())]),
+        ["listed, but no function: a.o 0x10"]
+    );
+    assert!(unexpected(&known, &[PathBuf::from("b.o")], &[]).is_empty());
+}
+
+/// A mangled name gives the widths of a function's integer parameters, but
+/// none where the function may be a member or a parameter is no integer.
+#[test]
+fn a_mangled_name_gives_the_widths_of_its_integers() {
+    for (name, widths) in [
+        ("use(int)", vec![32]),
+        (
+            "f(bool, char const*, unsigned short, long)",
+            vec![8, 64, 16, 64],
+        ),
+        ("f()", vec![]),
+        ("f(int, double)", vec![]),
+        ("f(int, Record)", vec![]),
+        ("space::f(int)", vec![]),
+        ("f<int>(int)", vec![]),
+        ("f", vec![]),
+    ] {
+        assert_eq!(oracle::mangled_widths(name), widths, "{name}");
+    }
+}
+
 /// A run of the machine code reaches the addresses the host holds by the
 /// memory it reads or writes and by the calls it makes, and by nothing else.
 #[test]
@@ -426,7 +596,10 @@ fn a_declaration_gives_each_parameters_width() {
         (f.integers, f.floats, f.further),
         (vec![64, 32, 8], vec![64], false)
     );
-    assert_eq!(declared("g"), oracle::Declared::default());
+    assert_eq!(
+        (declared("g").integers, declared("g").ret),
+        (vec![], Some(0))
+    );
     assert!(declared("h").further);
     let printf = declared("printf");
     assert_eq!((printf.integers, printf.further), (vec![64], true));

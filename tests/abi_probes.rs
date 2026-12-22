@@ -3,7 +3,7 @@
 //! host can run the printed C, it must do what the source does. A target the
 //! compiler on PATH cannot build for is skipped.
 
-mod common;
+use crate::common;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -164,18 +164,6 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "a declared double in two general registers is printed as two integers",
     ),
     (
-        "floats",
-        &["x86_64"],
-        &["calls", "run"],
-        "float parameters that change places for a call are declared as integers",
-    ),
-    (
-        "floats",
-        &["aarch64"],
-        &["calls"],
-        "a float parameter that changes places for a call goes through its bits",
-    ),
-    (
         "formats",
         &["x86_64", "arm32", "thumb"],
         &["plain", "two", "pair", "lng"],
@@ -200,12 +188,12 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "a call leaves out the arguments on the stack",
     ),
     (
-        "formats",
+        "widened",
         &[
-            "x86_64", "aarch64", "i386", "arm32", "thumb", "riscv32", "riscv64",
+            "arm32", "thumb", "mips32", "mips32be", "mips32r6", "powerpc", "riscv32",
         ],
-        &["literal"],
-        "a string of an object file is printed as its address or symbol",
+        &["stacked"],
+        "a short on the stack is read as the word it was passed in, by address",
     ),
 ];
 
@@ -304,6 +292,78 @@ fn check(path: &Path, before: &str, printed: &[String], after: &str) -> Result<(
     std::fs::write(path, program).expect("the program is written");
     common::compiler::compile_and_run(path)
         .map_err(|error| format!("{}: {error}\n{printed}", path.display()))
+}
+
+const WIDENED: &str = "\
+typedef unsigned long long u64;
+u64 scaled(int x) { return (unsigned)(x * 7); }
+u64 plus(int x, int y) { return (unsigned)x + (unsigned)y; }
+u64 flip(int x, int y) { return (unsigned)x ^ (unsigned)y; }
+u64 shift(int x) { return (unsigned)x >> 4; }
+u64 same(int x) { return (unsigned)x; }
+u64 extended(int x) { return (long long)x; }
+u64 joined(int x, int y) { return ((u64)(unsigned)x << 32) | (unsigned)(y * 7); }
+u64 narrow(signed char x, short y) { return (unsigned)(x * 7 + y); }
+u64 stacked(u64 a, u64 b, u64 c, u64 d, int x, short y, unsigned z) {
+    return (u64)(unsigned)x + (unsigned)(y * 3) + z + a + b + c + d;
+}
+";
+
+/// A signed argument whose bits a wider result takes without a sign: C
+/// would extend it with one, in a register as on the stack.
+#[test]
+fn signed_arguments_widen_without_their_sign() {
+    const NAMES: [&str; 9] = [
+        "scaled", "plus", "flip", "shift", "same", "extended", "joined", "narrow", "stacked",
+    ];
+    let levels: Vec<(&Target, &'static str)> = TARGETS
+        .iter()
+        .flat_map(|target| ["-O0", "-O2"].map(|level| (target, level)))
+        .collect();
+    let scratch = scratch("widened");
+    let outcomes = common::in_parallel(&levels, |(target, level)| {
+        let source = scratch.join(format!("{}{level}.c", target.name));
+        std::fs::write(&source, WIDENED).expect("the source is written");
+        let Some(mut binary) = build(target, "widened", &source, &[level, "-g"], false) else {
+            return Vec::new();
+        };
+        let renamed: String = NAMES
+            .iter()
+            .map(|name| format!("#define {name} source_{name}\n"))
+            .collect();
+        let restored: String = NAMES
+            .iter()
+            .map(|name| format!("#undef {name}\n"))
+            .collect();
+        NAMES
+            .map(|name| {
+                let arguments = match name {
+                    "plus" | "flip" | "joined" | "narrow" => "x, y",
+                    "stacked" => "1, 2, 3, 4, x, y, y",
+                    _ => "x",
+                };
+                let run = check(
+                    &scratch.join(format!("{}{level}.{name}.printed.c", target.name)),
+                    &format!("{renamed}{WIDENED}{restored}"),
+                    &[printed(&mut binary, name)],
+                    &format!(
+                        "\
+int main(void) {{
+    static const int values[] = {{0, 1, -1, 100, -100, 32767, -32768, 0x7fffffff, -0x7fffffff - 1}};
+    for (int i = 0; i < 9; i++) for (int j = 0; j < 9; j++) {{
+        int x = values[i], y = values[j];
+        if ((uint64_t){name}({arguments}) != source_{name}({arguments})) {{ printf(\"%d %d\\n\", x, y); return 1; }}
+    }}
+    return 0;
+}}
+"
+                    ),
+                );
+                (target.name, name, run)
+            })
+            .to_vec()
+    });
+    assert_only_known_fail("widened", outcomes.concat());
 }
 
 const FLOATS: &str = "\
@@ -640,4 +700,68 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
         outcomes.push((target.name, "literal", literal));
     }
     assert_only_known_fail("formats", outcomes);
+}
+
+/// A string passed to a function of an object file prints as a literal however
+/// the code holds its address, in a function printed alone and with the others.
+#[test]
+fn strings_of_an_object_print_as_literals() {
+    let scratch = scratch("strings");
+    let source = scratch.join("strings.c");
+    std::fs::write(
+        &source,
+        "__attribute__((noinline)) int first(const char *s) { return s[0]; }\n\
+         int plain(void) { return first(\"plain\") + 1; }\n\
+         int other(void) { return first(\"other text\") + 1; }\n",
+    )
+    .expect("the source is written");
+    let pool = |name, mode| Target {
+        name,
+        flags: mode,
+        emulation: "armelf_linux_eabi",
+        fixed: FIXED,
+    };
+    let pools = [
+        pool("armv5", &["--target=armv5te-linux-gnueabi", "-marm"]),
+        pool("thumbv5", &["--target=armv5te-linux-gnueabi", "-mthumb"]),
+    ];
+    let mut wrong = Vec::new();
+    let listed = TARGETS
+        .iter()
+        .filter(|target| !target.name.starts_with("mips") && !target.name.starts_with("powerpc"));
+    let mut builds: Vec<_> = listed
+        .chain(&pools)
+        .map(|target| (target, target.fixed))
+        .collect();
+    builds.extend(
+        TARGETS
+            .iter()
+            .chain(&pools)
+            .filter(|target| ["i386", "arm32", "thumb", "armv5", "thumbv5"].contains(&target.name))
+            .map(|target| (target, &["-fPIC"][..])),
+    );
+    for (target, model) in builds {
+        let flags = [&["-O1"][..], model].concat();
+        let Some(mut binary) = build(target, "strings", &source, &flags, false) else {
+            continue;
+        };
+        let addresses = ["plain", "other", "first"].map(|name| binary.find(name).expect(name).addr);
+        for (position, (function, passed)) in
+            [("plain", "\"plain\")"), ("other", "\"other text\")")]
+                .into_iter()
+                .enumerate()
+        {
+            let together = binary
+                .decompile_program(&addresses, None, None)
+                .expect("the functions are printed")
+                .remove(position)
+                .expect(function);
+            for code in [printed(&mut binary, function), together] {
+                if !code.contains(passed) {
+                    wrong.push(format!("{} {model:?}: {code}", target.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

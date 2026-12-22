@@ -49,6 +49,7 @@ license.workspace = true
 repository.workspace = true
 description = "A decompiler that turns machine code back into C that compiles"
 readme = "README.md"
+autotests = false
 keywords = ["decompiler", "reverse-engineering", "disassembler", "binary-analysis"]
 categories = ["command-line-utilities", "development-tools"]
 include = ["/src", "/build.rs", "/README.md", "/LICENSE"]
@@ -101,6 +102,17 @@ sha2 = "0.11.1"
 [dev-dependencies]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "3.0.9", features = ["full", "visit"] }
+
+# The integration tests are modules of one crate, so that vlk is linked for
+# them once.
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "validate"
+path = "tests/validate.rs"
+required-features = ["validate"]
 
 [lints.clippy]
 question_mark = "allow"

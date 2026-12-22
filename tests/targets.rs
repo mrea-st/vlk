@@ -7,13 +7,8 @@
 //! leave out, those that call or take arguments on the stack, the printed C,
 //! compiled and run on this host, must give the source's result here.
 
-mod common;
-#[expect(
-    dead_code,
-    reason = "the table uses the recompilation harness only to know what it compares"
-)]
-#[path = "support/execution/mod.rs"]
-mod execution;
+use crate::common;
+use crate::support::execution;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -1,6 +1,6 @@
 //! Built-in decoding is compared with independently packed, self-built programs.
 
-mod common;
+use crate::common;
 
 use std::fs;
 

@@ -22,7 +22,7 @@ use vlk::service::Binary;
 use vlk::target::Isa;
 use vlk::types::{CType, Convention};
 
-use crate::execution::{bound_globals, cache, compiler, replace_c_identifier};
+use crate::support::execution::{bound_globals, cache, compiler, replace_c_identifier};
 
 /// The bounds every integer parameter takes once, beside the hashed trials.
 pub const BOUNDARIES: u64 = 5;
@@ -32,7 +32,7 @@ pub const IMPORTS: u64 = 0x4000_0000_0000;
 /// The most bytes of a string argument either side reads.
 pub const STRING: usize = 256;
 /// Where pointer parameters point, each to its own part.
-pub const REGION: u64 = crate::execution::REGION;
+pub const REGION: u64 = crate::support::execution::REGION;
 pub const LEVEL: &str = "-O1";
 pub const BATCH: usize = 24;
 
@@ -99,7 +99,7 @@ impl Kind {
                 _ => None,
             };
         }
-        if !crate::execution::integer(ty) {
+        if !crate::support::execution::integer(ty) {
             return None;
         }
         let (bits, signed) = match ty {
@@ -130,6 +130,8 @@ fn mask(bits: u32) -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct Site {
     pub integers: Vec<u32>,
+    /// Which integer arguments vlk finds undefined at the call.
+    pub undefined: Vec<bool>,
     pub floats: Option<Vec<u32>>,
 }
 
@@ -143,6 +145,88 @@ pub struct Callee {
     /// The width of each integer parameter its declaration names, which
     /// is all a caller must pass.
     pub widths: Vec<u32>,
+    /// The width of the integer its declaration returns.
+    pub ret: Option<u32>,
+}
+
+/// The widths of the integers a declaration outside the printed code gives
+/// a function, 64 where it gives none: its parameters, and what it returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Widths {
+    pub params: Vec<u32>,
+    pub ret: Option<u32>,
+}
+
+/// How much of the register a function returning `ty` leaves its result
+/// in it defines: nothing where it returns nothing.
+fn returned_bits(ty: &CType) -> Option<u32> {
+    match Kind::of(ty) {
+        _ if *ty == CType::Void => Some(0),
+        Some(Kind::Integer { bits, .. }) => Some(bits),
+        _ => None,
+    }
+}
+
+/// What the debug information or the mangled name of a function declares.
+fn declared_widths(image: &vlk::loader::Image, address: u64, name: &str) -> Widths {
+    let bits = |ty: &CType| match Kind::of(ty) {
+        Some(Kind::Integer { bits, .. }) => bits,
+        _ => 64,
+    };
+    if let Some(types) = vlk::loader::dwarf::function_types(image, address)
+        && types.param_aggregate_sizes.iter().all(Option::is_none)
+        && types.ret_aggregate_size.is_none()
+        && !types.params.iter().any(|(_, ty)| {
+            ty.as_ref()
+                .is_none_or(|ty| matches!(Kind::of(ty), None | Some(Kind::Float { .. })))
+        })
+    {
+        return Widths {
+            params: types
+                .params
+                .iter()
+                .map(|(_, ty)| ty.as_ref().map_or(64, bits))
+                .collect(),
+            ret: types.ret.as_ref().map(bits),
+        };
+    }
+    Widths {
+        params: mangled_widths(name),
+        ret: None,
+    }
+}
+
+/// The widths of the integer parameters a demangled C++ name lists, none
+/// for a function that may be a member: the name does not tell a namespace
+/// from a class, whose functions take the object first.
+pub fn mangled_widths(name: &str) -> Vec<u32> {
+    let Some((function, rest)) = name.split_once('(') else {
+        return Vec::new();
+    };
+    let Some(params) = rest.strip_suffix(')') else {
+        return Vec::new();
+    };
+    if function.contains(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        || params.contains(['(', '<', '['])
+    {
+        return Vec::new();
+    }
+    let widths: Vec<Option<u32>> = params
+        .split(", ")
+        .map(|param| match param {
+            "bool" | "char" | "signed char" | "unsigned char" => Some(8),
+            "short" | "unsigned short" => Some(16),
+            "int" | "unsigned int" => Some(32),
+            "long" | "unsigned long" | "long long" | "unsigned long long" => Some(64),
+            _ if param.ends_with(['*', '&']) => Some(64),
+            // A float takes no integer register, and a class may take several.
+            _ => None,
+        })
+        .collect();
+    widths
+        .into_iter()
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 #[derive(Clone)]
@@ -155,6 +239,9 @@ pub struct Case {
     pub ends: BTreeSet<u64>,
     /// The binary register and the kind of each parameter.
     pub params: Vec<(u16, Kind)>,
+    /// Which parameters a declaration outside the printed code makes as
+    /// narrow as the printed one.
+    pub proved: Vec<bool>,
     pub ret: Option<Kind>,
     /// The printed code with its definition named `vlk_function`.
     pub code: String,
@@ -165,8 +252,9 @@ pub struct Case {
     pub declared: BTreeMap<u64, Declared>,
     /// The width of the integer each callee it names returns, by address,
     /// where narrower than a register: as the printed code or the header
-    /// it includes declares it.
-    pub narrow_returns: BTreeMap<u64, u32>,
+    /// it includes declares it, and whether a declaration outside the
+    /// printed code does too.
+    pub narrow_returns: BTreeMap<u64, (u32, bool)>,
     /// The image's data objects it names as a header declares them, such
     /// as a library's stream copied into the image, by address.
     pub objects: BTreeMap<String, u64>,
@@ -230,7 +318,7 @@ fn framed(data: &Data, isa: Isa) -> Data {
     ranges.push(DataRange {
         start: top - FRAME,
         bytes: (top - FRAME..top)
-            .map(|address| eval::hash(crate::execution::OTHER_SEED, address) as u8)
+            .map(|address| eval::hash(crate::support::execution::OTHER_SEED, address) as u8)
             .collect(),
         read_only: false,
     });
@@ -378,6 +466,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             strings: 0,
             named: None,
             widths: Vec::new(),
+            ret: None,
         });
     }
     let mut bound = BTreeMap::new();
@@ -395,6 +484,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             strings: 0,
             named: None,
             widths: Vec::new(),
+            ret: None,
         });
     }
     for function in &functions {
@@ -405,21 +495,26 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             strings: 0,
             named: None,
             widths: Vec::new(),
+            ret: None,
         });
     }
-    let library: BTreeMap<String, (bool, usize, Vec<u32>)> = symbols
+    let described = |prototype: &vlk::prototypes::Prototype| {
+        (
+            prototype.variadic,
+            prototype.params.len(),
+            Widths {
+                params: prototype
+                    .integer_params()
+                    .map(|ty| Kind::of(ty).map_or(64, Kind::bits))
+                    .collect(),
+                ret: returned_bits(&prototype.ret),
+            },
+        )
+    };
+    let library: BTreeMap<String, (bool, usize, Widths)> = symbols
         .library_prototypes
         .iter()
-        .map(|(name, prototype)| {
-            let widths = prototype
-                .integer_params()
-                .map(|ty| Kind::of(ty).map_or(64, Kind::bits))
-                .collect();
-            (
-                vlk::types::sanitize(name),
-                (prototype.variadic, prototype.params.len(), widths),
-            )
-        })
+        .map(|(name, prototype)| (vlk::types::sanitize(name), described(prototype)))
         .collect();
     let variadic: BTreeMap<u64, usize> = symbols
         .variadic_functions
@@ -432,14 +527,26 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
             .contains(&callee.address)
             .then_some(callee.address);
         callee.strings = string_arguments(&binary, known, name);
-        callee.named = library
+        // The symbols name an import as the object format spells it, the
+        // printed code as C does.
+        let prototype = library
             .get(name)
+            .cloned()
+            .or_else(|| vlk::prototypes::for_image(name, binary.image()).map(described));
+        callee.named = prototype
+            .as_ref()
             .and_then(|(variadic, named, _)| variadic.then_some(*named))
             .or_else(|| variadic.get(&callee.address).copied());
-        callee.widths = library
-            .get(name)
-            .map(|(_, _, widths)| widths.clone())
-            .unwrap_or_default();
+        let widths = prototype.map_or_else(
+            || {
+                let function = functions.iter().find(|f| Some(f.addr) == known);
+                let name = function.and_then(|function| function.name.as_deref());
+                declared_widths(binary.image(), callee.address, name.unwrap_or(""))
+            },
+            |(_, _, widths)| widths,
+        );
+        callee.widths = widths.params;
+        callee.ret = widths.ret;
     }
     let data = image_data(&binary, &bound);
     let image = binary.image();
@@ -453,7 +560,7 @@ pub fn prepare(path: &Path, label_path: &Path, only: Option<&BTreeSet<String>>) 
     let others = (0..vlk::ir::TEMP_BASE)
         .filter(|index| {
             *index != vlk::arch::stack_pointer(isa)
-                && crate::execution::machine_register(&vlk::ir::reg_name(isa, *index, 64))
+                && crate::support::execution::machine_register(&vlk::ir::reg_name(isa, *index, 64))
         })
         .collect();
 
@@ -528,7 +635,7 @@ fn case(
     if !optimized.stack_params.is_empty() {
         return Err("takes stack arguments (first version)".to_owned());
     }
-    if crate::execution::returns_several(&rendered.code) {
+    if crate::support::execution::returns_several(&rendered.code) {
         return Err("returns a structure (first version)".to_owned());
     }
     let ret = match &optimized.ret_type {
@@ -618,6 +725,18 @@ fn case(
             sites.insert(
                 *at,
                 Site {
+                    undefined: integers
+                        .iter()
+                        .map(|arg| {
+                            matches!(
+                                arg,
+                                Expr::Apply {
+                                    op: vlk::ir::Operation::Undefined,
+                                    ..
+                                }
+                            )
+                        })
+                        .collect(),
                     integers: integers.into_iter().map(width).collect(),
                     floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
                 },
@@ -648,6 +767,18 @@ fn case(
             }
         }
     }
+    let outside = declared_widths(
+        binary.image(),
+        function.addr,
+        function.name.as_deref().unwrap_or(""),
+    );
+    let mut integers = outside.params.iter();
+    let proved = params
+        .iter()
+        .map(|(_, kind)| {
+            !matches!(kind, Kind::Float { .. }) && integers.next() == Some(&kind.bits())
+        })
+        .collect();
     // The lifter ends a call that does not return with a trap.
     let ends = lifted
         .blocks
@@ -664,19 +795,19 @@ fn case(
         lifted,
         sites,
         ends,
+        proved,
         params,
         ret,
         narrow_returns: used
             .iter()
             .filter_map(|(name, address)| {
+                let proved = callees.get(name).and_then(|callee| callee.ret);
                 let bits = match declaration(&code, name) {
                     Some(declared) => declared.ret?,
                     None => vlk::prototypes::for_image(name, binary.image())
-                        .and_then(|prototype| Kind::of(&prototype.ret))
-                        .filter(|kind| matches!(kind, Kind::Integer { .. }))?
-                        .bits(),
+                        .and_then(|prototype| returned_bits(&prototype.ret))?,
                 };
-                (bits < 64).then_some((*address, bits))
+                (bits < 64).then_some((*address, (bits, proved == Some(bits))))
             })
             .collect(),
         declared: used
@@ -705,8 +836,8 @@ pub struct Declared {
     /// Whether a call may pass more: the declaration has no prototype or
     /// takes further arguments.
     pub further: bool,
-    /// The width of the integer it returns, where narrower than a register:
-    /// a caller of it defines only those bits of the result.
+    /// The width of the integer it returns, where narrower than a register,
+    /// and 0 where it returns nothing: it defines only those bits.
     pub ret: Option<u32>,
 }
 
@@ -782,6 +913,7 @@ fn integer_width(ty: &str) -> u32 {
         "int8_t" | "uint8_t" | "char" | "signed char" | "unsigned char" | "bool" | "_Bool" => 8,
         "int16_t" | "uint16_t" | "short" | "unsigned short" => 16,
         "int32_t" | "uint32_t" | "int" | "unsigned" | "unsigned int" => 32,
+        "void" => 0,
         _ => 64,
     }
 }
@@ -1153,13 +1285,38 @@ impl IrRun {
     }
 }
 
+/// Which bits above an integer narrower than its register a run changes:
+/// the convention leaves them undefined in a parameter and in what a call
+/// returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flip {
+    None,
+    /// Those a declaration outside the printed code makes narrow.
+    Proved,
+    /// Those only the printed code makes narrow as well.
+    All,
+}
+
 pub fn interpret(
     unit: &Unit,
     data: &Data,
     case: &Case,
     trial: &Trial,
     registers: &[(u16, u64)],
+    flip: Flip,
 ) -> IrRun {
+    let mut registers = registers.to_vec();
+    if flip != Flip::None {
+        for ((register, kind), proved) in case.params.iter().zip(&case.proved) {
+            if let Kind::Integer { bits, .. } = kind
+                && (*proved || flip == Flip::All)
+                && let Some((_, value)) = registers.iter_mut().find(|(index, _)| index == register)
+            {
+                // The caller extends one narrower than 32 bits to 32.
+                *value ^= !mask((*bits).max(32));
+            }
+        }
+    }
     let isa = case.lifted.isa;
     let top = eval::stack_top(isa);
     let stack = top - vlk::arch::STACK_SPAN..top + vlk::arch::STACK_SPAN;
@@ -1179,7 +1336,7 @@ pub fn interpret(
             arguments: unit.eval_convention.arguments,
             clobbered: unit.eval_convention.clobbered,
         },
-        registers,
+        registers: &registers,
         memory: &[],
         step_limit: trials::STEP_LIMIT,
     };
@@ -1188,6 +1345,8 @@ pub fn interpret(
         blocks: BTreeSet::new(),
         undefined: None,
         touched: BTreeSet::new(),
+        flip,
+        narrow_returns: &case.narrow_returns,
         on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
             let word = |address: u64| {
                 (0..8).fold(0u64, |word, byte| {
@@ -1250,16 +1409,29 @@ pub fn interpret(
 
 /// The calls a run makes, to `on_call`, the blocks it enters, the first
 /// stack byte it reads that nothing wrote and the pages it touches.
-struct Watched<F> {
+struct Watched<'a, F> {
     on_call: F,
+    flip: Flip,
+    narrow_returns: &'a BTreeMap<u64, (u32, bool)>,
     blocks: BTreeSet<u64>,
     undefined: Option<u64>,
     touched: BTreeSet<u64>,
 }
 
-impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer for Watched<F> {
+impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer for Watched<'_, F> {
     fn call(&mut self, call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState) {
         (self.on_call)(call, at, state);
+    }
+
+    fn result(&mut self, target: Option<u64>, _: u16, value: u64) -> u64 {
+        match target.and_then(|target| self.narrow_returns.get(&target)) {
+            Some((bits, proved))
+                if self.flip == Flip::All || self.flip == Flip::Proved && *proved =>
+            {
+                value ^ !mask(*bits)
+            }
+            _ => value,
+        }
     }
 
     fn block(&mut self, start: u64) {
@@ -1424,37 +1596,74 @@ pub enum Compared {
     /// canonicalization.
     Agree(Vec<&'static str>),
     Differ(String),
+    /// They differ only in bits above a type nothing but the printed code
+    /// says is narrow.
+    Unknown(String),
     Skip(String),
 }
+
+/// What makes values equal that differ in undefined bits alone.
+const NARROW: &str = "bits above a narrow type";
 
 struct Context<'a> {
     unit: &'a Unit,
     case: &'a Case,
-    seed: u64,
     top: u64,
     canonical: Vec<&'static str>,
+    trial: &'a Trial,
+    /// The runs with the bits above narrow types changed.
+    flipped: [std::cell::OnceCell<IrRun>; 2],
+}
+
+/// How a value of the machine code and one of the program compare where
+/// they are not the same.
+enum Above {
+    /// They differ in bits the convention leaves undefined.
+    Undefined,
+    /// Or would, were the printed code right that the type is narrow.
+    Unknown,
+    Differ,
 }
 
 impl Context<'_> {
-    /// The bits of a value the printed code defines: where it is what a call
-    /// returned, only those its callee's declaration gives.
-    fn defined_width(&self, value: u64, c: &CRun) -> u32 {
-        let floats = self.unit.convention.float_arguments();
-        let results = self.unit.convention.results();
-        let Some(register) = results.iter().find(|register| !floats.contains(register)) else {
-            return 64;
-        };
-        c.calls
+    /// Why the register `seen` reads from a run holds other bits, `differing`,
+    /// in the program. Bits that change with those above a narrow type are
+    /// its garbage passed on, unless they lie within the narrow type: the
+    /// function then moved them down, and so reads them.
+    fn above(&self, differing: u64, seen: impl Fn(&IrRun) -> Option<u64>, value: u64) -> Above {
+        let narrowest = self
+            .case
+            .params
             .iter()
-            .enumerate()
-            .filter(|(at, _)| {
-                eval::hash(
-                    self.seed ^ (*at as u64 + 1),
-                    0x2_0000 + u64::from(*register),
-                ) == value
+            .filter_map(|(_, kind)| match kind {
+                Kind::Integer { bits, .. } if *bits < 64 => Some((*bits).max(32)),
+                _ => None,
             })
-            .find_map(|(_, call)| self.case.narrow_returns.get(&call.target).copied())
-            .unwrap_or(64)
+            .chain(self.case.narrow_returns.values().map(|(bits, _)| *bits))
+            .min();
+        let Some(narrowest) = narrowest.filter(|bits| differing & mask(*bits) == 0) else {
+            return Above::Differ;
+        };
+        debug_assert!(narrowest < 64);
+        for (run, flip, found) in [
+            (&self.flipped[0], Flip::Proved, Above::Undefined),
+            (&self.flipped[1], Flip::All, Above::Unknown),
+        ] {
+            let run = run.get_or_init(|| {
+                interpret(
+                    self.unit,
+                    &self.unit.data,
+                    self.case,
+                    self.trial,
+                    &self.trial.registers,
+                    flip,
+                )
+            });
+            if seen(run).is_some_and(|other| differing & !(value ^ other) == 0) {
+                return found;
+            }
+        }
+        Above::Differ
     }
 
     fn ir_stack(&self, value: u64) -> bool {
@@ -1534,7 +1743,7 @@ impl Context<'_> {
         self.unit
             .data
             .byte(address)
-            .unwrap_or(eval::hash(self.seed, address) as u8)
+            .unwrap_or(eval::hash(self.trial.seed, address) as u8)
     }
 }
 
@@ -1580,9 +1789,10 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
     let mut context = Context {
         unit,
         case,
-        seed: trial.seed,
         top: c.top,
         canonical: Vec::new(),
+        trial,
+        flipped: Default::default(),
     };
     let ended = matches!((&c.end.0[..], trapped), ("v", false) | ("trap", true));
     if !ended {
@@ -1601,12 +1811,12 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
         ));
     }
     if let Some(difference) = compare_calls(&mut context, ir, c) {
-        return Compared::Differ(difference);
+        return difference;
     }
     if let (Some(value), Some(kind)) = (value, case.ret) {
         let bits = match kind {
             Kind::Float { bits } => bits,
-            _ => kind.bits().min(context.defined_width(value, c)),
+            _ => kind.bits(),
         };
         let same = match kind {
             Kind::Float { bits } => {
@@ -1619,11 +1829,24 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
             _ => context.same_value(value, c.end.1, bits, c.returned_pointee.as_deref()),
         };
         if !same {
-            return Compared::Differ(format!(
+            let detail = format!(
                 "returns {} where the interpreter returns {}",
                 shown(c.end.1 & mask(bits)),
                 shown(value & mask(bits))
-            ));
+            );
+            let seen = |run: &IrRun| match run.outcome {
+                Outcome::Return { value, .. } => Some(value),
+                _ => None,
+            };
+            let above = match kind {
+                Kind::Float { .. } => Above::Differ,
+                _ => context.above((value ^ c.end.1) & mask(bits), seen, value),
+            };
+            match above {
+                Above::Undefined => context.canonical.push(NARROW),
+                Above::Unknown => return Compared::Unknown(detail),
+                Above::Differ => return Compared::Differ(detail),
+            }
         }
     }
     let addresses: BTreeSet<u64> = memory.keys().chain(c.written.keys()).copied().collect();
@@ -1674,7 +1897,7 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
     Compared::Agree(context.canonical)
 }
 
-fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> {
+fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared> {
     for (ordinal, (a, b)) in ir.calls.iter().zip(&c.calls).enumerate() {
         let ordinal = ordinal + 1;
         let target_same = match a.target {
@@ -1682,12 +1905,12 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
             None => false,
         };
         if !target_same {
-            return Some(format!(
+            return Some(Compared::Differ(format!(
                 "call {ordinal} goes to {} where the interpreter's goes to {}",
                 shown(b.target),
                 a.target
                     .map_or_else(|| "an unknown place".to_owned(), shown)
-            ));
+            )));
         }
         let Some(site) = a.at.and_then(|at| context.case.sites.get(&at)) else {
             continue;
@@ -1737,15 +1960,33 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
                 .into_iter()
                 .copied()
                 .chain(declared)
-                .fold(*bits, |bits, declared| bits.min(declared))
-                .min(context.defined_width(binary, c));
+                .fold(*bits, |bits, declared| bits.min(declared));
             if !context.same_value(binary, host, bits, pointee) {
-                return Some(format!(
+                let detail = format!(
                     "call {ordinal} passes {} as argument {} where the interpreter passes {}",
                     shown(host & mask(bits)),
                     position + 1,
                     shown(binary & mask(bits))
-                ));
+                );
+                // Nothing but vlk says that the machine code passes garbage.
+                if site.undefined[position] {
+                    return Some(Compared::Unknown(format!("{detail}, undefined in the IR")));
+                }
+                let seen = |run: &IrRun| {
+                    let call = run
+                        .calls
+                        .get(ordinal - 1)
+                        .filter(|call| call.target == a.target)?;
+                    call.integers
+                        .get(position)
+                        .or_else(|| call.stack.get(position - call.integers.len()))
+                        .copied()
+                };
+                match context.above((binary ^ host) & mask(bits), seen, binary) {
+                    Above::Undefined => context.canonical.push(NARROW),
+                    Above::Unknown => return Some(Compared::Unknown(detail)),
+                    Above::Differ => return Some(Compared::Differ(detail)),
+                }
             }
         }
         if let Some(floats) = &site.floats
@@ -1765,12 +2006,12 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
                     None => *bits,
                 };
                 if (binary ^ host) & mask(bits) != 0 {
-                    return Some(format!(
+                    return Some(Compared::Differ(format!(
                         "call {ordinal} passes {} as float argument {} where the interpreter passes {}",
                         shown(host & mask(bits)),
                         position + 1,
                         shown(binary & mask(bits))
-                    ));
+                    )));
                 }
             }
         }
@@ -1782,22 +2023,22 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<String> 
                 host.starts_with(bytes)
             };
             if !same {
-                return Some(format!(
+                return Some(Compared::Differ(format!(
                     "call {ordinal} passes the string {:?} as argument {} where the interpreter passes {:?}",
                     String::from_utf8_lossy(&host),
                     position + 1,
                     String::from_utf8_lossy(bytes)
-                ));
+                )));
             }
             context.canonical.push("string argument");
         }
     }
     if ir.calls.len() != c.calls.len() {
-        return Some(format!(
+        return Some(Compared::Differ(format!(
             "the program makes {} calls where the interpreter makes {}",
             c.calls.len(),
             ir.calls.len()
-        ));
+        )));
     }
     None
 }
@@ -1855,7 +2096,7 @@ pub struct Checked {
 }
 
 pub fn flags() -> Vec<&'static str> {
-    let mut flags = crate::execution::FLAGS.to_vec();
+    let mut flags = crate::support::execution::FLAGS.to_vec();
     // What the printed code leaves undefined holds the same bytes in every
     // run, in a variable as on the stack the driver fills.
     flags.extend([
@@ -1898,7 +2139,7 @@ pub fn write_image(data: &Data, code: &[u64], path: &Path) {
 }
 
 fn clang(scratch: &Path, arguments: &[&str]) -> std::process::Output {
-    crate::execution::COMPILATIONS.set(crate::execution::COMPILATIONS.get() + 1);
+    crate::support::execution::COMPILATIONS.set(crate::support::execution::COMPILATIONS.get() + 1);
     Command::new(compiler())
         .current_dir(scratch)
         .args(arguments)
@@ -1912,7 +2153,7 @@ fn clang(scratch: &Path, arguments: &[&str]) -> std::process::Output {
 /// given beyond that bounds a run that waits rather than computes.
 pub fn run_program(program: &Path, image: &Path, input: &str) -> (String, bool) {
     use std::io::{Read as _, Write as _};
-    let mut child = crate::execution::program_command(program)
+    let mut child = crate::support::execution::program_command(program)
         .arg(image)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1957,7 +2198,7 @@ pub fn run_program(program: &Path, image: &Path, input: &str) -> (String, bool) 
 fn driver_object(host: &Host) -> &'static Path {
     static DRIVER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DRIVER.get_or_init(|| {
-        let directory = crate::execution::scratch_dir("execution-driver");
+        let directory = crate::support::execution::scratch_dir("execution-driver");
         std::fs::write(
             directory.join("driver.c"),
             format!("{}\n{}", host.header, include_str!("oracle/driver.c")),
@@ -2217,7 +2458,7 @@ fn check_batch(
         let mut runs = Vec::new();
         let mut requests = String::new();
         for trial in &trials {
-            let run = interpret(unit, &unit.data, case, trial, &trial.registers);
+            let run = interpret(unit, &unit.data, case, trial, &trial.registers, Flip::None);
             // A trial the interpreter does not finish is not compared, so
             // the program does not run it.
             if matches!(run.outcome, Outcome::Unknown(_)) {
@@ -2230,7 +2471,7 @@ fn check_batch(
                     others.push((
                         *register,
                         eval::hash(
-                            crate::execution::OTHER_SEED + trial.seed,
+                            crate::support::execution::OTHER_SEED + trial.seed,
                             0x1_0000 + u64::from(*register),
                         ),
                     ));
@@ -2239,12 +2480,19 @@ fn check_batch(
             let foreign = !same_run(
                 case,
                 &run,
-                &interpret(unit, &unit.data, case, trial, &others),
+                &interpret(unit, &unit.data, case, trial, &others, Flip::None),
             );
             let unwritten = !same_run(
                 case,
                 &run,
-                &interpret(unit, &unit.framed, case, trial, &trial.registers),
+                &interpret(
+                    unit,
+                    &unit.framed,
+                    case,
+                    trial,
+                    &trial.registers,
+                    Flip::None,
+                ),
             );
             if foreign || unwritten {
                 runs.push((run, foreign, unwritten, false));
@@ -2316,6 +2564,7 @@ fn check_batch(
             }
         };
         let mut difference = None;
+        let mut unknown = None;
         let mut covered: BTreeSet<u64> = BTreeSet::new();
         let unrun = CRun::default();
         let mut c_runs = c_runs.iter();
@@ -2352,10 +2601,14 @@ fn check_batch(
                     }
                 }
                 Compared::Skip(reason) => *result.skipped.entry(reason).or_default() += 1,
-                Compared::Differ(detail) => {
+                Compared::Differ(ref detail) | Compared::Unknown(ref detail) => {
                     let arguments: Vec<String> =
                         trial.arguments.iter().map(|value| shown(*value)).collect();
-                    difference.get_or_insert(format!(
+                    let first = match compared {
+                        Compared::Unknown(_) => &mut unknown,
+                        _ => &mut difference,
+                    };
+                    first.get_or_insert(format!(
                         "trial {} ({}): {detail}",
                         trial.seed,
                         arguments.join(", ")
@@ -2366,6 +2619,9 @@ fn check_batch(
         result.coverage.0 = covered.len();
         result.verdict = match difference {
             Some(detail) => Verdict::Disagree { detail },
+            None if unknown.is_some() => {
+                Verdict::NotComparable(format!("{UNKNOWN}: {}", unknown.unwrap_or_default()))
+            }
             None if result.trials > 0 => Verdict::Agree {
                 trials: result.trials,
             },
@@ -2412,6 +2668,10 @@ impl Counts {
     }
 }
 
+/// Why a function whose bits above an unproved narrow type differ is not
+/// compared.
+const UNKNOWN: &str = "width not known";
+
 /// The reason a function is not compared, without the compiler's message.
 pub fn reason(text: &str) -> &str {
     text.split_once(": ").map_or(text, |(reason, _)| reason)
@@ -2432,6 +2692,7 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     let mut canonical: BTreeMap<&str, usize> = BTreeMap::new();
     let mut disagreements = Vec::new();
     let mut uncompiled = Vec::new();
+    let mut unknown = Vec::new();
     let mut trials = 0;
     let (mut entered, mut blocks) = (0, 0);
     for (unit, settled, checked) in results {
@@ -2453,6 +2714,8 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
                     *reasons.entry(reason(text).to_owned()).or_default() += 1;
                     if text.starts_with("the printed C does not compile") {
                         uncompiled.push(format!("{label}: {text}"));
+                    } else if text.starts_with(UNKNOWN) {
+                        unknown.push(format!("{label}: {text}"));
                     }
                 }
                 Verdict::Agree { .. } => {}
@@ -2511,6 +2774,10 @@ pub fn report(results: &[UnitResults<'_>]) -> (Counts, String) {
     )
     .expect("writing to a String");
     for line in &uncompiled {
+        writeln!(text, "  {line}").expect("writing to a String");
+    }
+    writeln!(text, "\n{UNKNOWN} ({}):", unknown.len()).expect("writing to a String");
+    for line in &unknown {
         writeln!(text, "  {line}").expect("writing to a String");
     }
     (total, text)

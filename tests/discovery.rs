@@ -1,6 +1,6 @@
 //! Proven entries inside a symbol extent, including code beyond the new entry.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

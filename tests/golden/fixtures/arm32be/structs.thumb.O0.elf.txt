@@ -10,16 +10,18 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct flags;
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
 /* end vlk prelude */
 
 == 0x2011c rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x2011c */
+struct point { __attribute__((aligned(4))) int x; int y; };
+struct rect { __attribute__((aligned(4))) struct point min; struct point max; };
 int rect_area(struct rect *r) {
-    struct S1 *v1 = (struct S1 *)r;
-    return (v1->f_c - v1->f_4) * (v1->f_8 - v1->f_0);
+    struct rect *v1 = r;
+    return ((uint32_t)v1->max.y - v1->min.y) * ((uint32_t)v1->max.x - v1->min.x);
 }
 
 == 0x20134 record_total
@@ -38,7 +40,7 @@ int32_t record_total(struct record *items, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        struct S2 *v1 = (struct S2 *)((uint8_t *)items + (int32_t)((uint32_t)i * 3 << 2));
+        struct S1 *v1 = (struct S1 *)((uint8_t *)items + (int32_t)((uint32_t)i * 3 << 2));
         result += v1->f_4 * v1->f_8;
     }
     return result;
@@ -119,8 +121,6 @@ unsigned int flags_level(struct flags f) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x20220 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    uintptr_t v2;
-
-    v2 = (uintptr_t)f;
+    struct flags *v2 = f;
     *(uint8_t *)v2 = *(uint8_t *)v2 & 0x8f | (mode & 0x7) << 4;
 }

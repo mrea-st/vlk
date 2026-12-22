@@ -2843,9 +2843,11 @@ fn readonly_floating_views_keep_a_capture_for_raw_integer_reads() {
 }
 
 #[test]
-fn readonly_floating_views_reject_written_and_call_clobbered_formals() {
+fn readonly_floating_views_reject_formals_written_or_read_after_a_clobber() {
     let low = vlk_arch::arch::aarch64::V0;
-    for clobber in [false, true] {
+    // Whether a call may change `a` rather than the body, and whether the body
+    // reads it again.
+    for (clobber, again) in [(false, false), (true, true), (true, false)] {
         let mut stmts = vec![Stmt::Assign {
             dest: RegRef {
                 index: VARIABLE_BASE,
@@ -2877,7 +2879,14 @@ fn readonly_floating_views_reject_written_and_call_clobbered_formals() {
             stmts.push(assign(low, Expr::Const(0x401e_0000_0000_0000)));
         }
         stmts.push(Stmt::Ret {
-            value: Expr::reg(VARIABLE_BASE, 64),
+            value: if again {
+                Expr::apply(
+                    Operation::FloatAdd(Precision::Double),
+                    vec![Expr::reg(VARIABLE_BASE, 64), Expr::reg(low, 64)],
+                )
+            } else {
+                Expr::reg(VARIABLE_BASE, 64)
+            },
             at: None,
         });
         let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
@@ -2891,6 +2900,12 @@ fn readonly_floating_views_reject_written_and_call_clobbered_formals() {
             .collect();
         ir.ret_type = CType::Named("double".to_owned());
         let code = rendered(&ir);
+        if clobber && !again {
+            // The callee cannot change the parameter itself.
+            assert!(code.contains("v1 = a + b"), "{code}");
+            assert!(!code.contains(".bits"), "{code}");
+            continue;
+        }
         assert!(code.contains("{ .value = a }).bits;"), "{code}");
         assert!(!code.contains(".value = a + b"), "{code}");
         assert!(!code.contains("v1 = a + b"), "{code}");

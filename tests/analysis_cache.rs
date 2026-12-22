@@ -1,6 +1,6 @@
 //! Persistence must preserve public results, including compiled C behavior.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::io::Write;

@@ -57,10 +57,20 @@ pub(super) fn apply_call_return(ir: &mut FunctionIr, program: &Program) {
         let Some(carried) = output.map(|output| output.dest.index) else {
             return;
         };
-        if returned != carried || width.as_ref().is_some_and(|width| *width != returned_type) {
+        if returned != carried {
             return;
         }
-        width = Some(returned_type);
+        let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+        let word = |ty: &CType| {
+            ty.is_pointer() || matches!(ty, CType::Int { bytes, .. } if *bytes == pointer)
+        };
+        width = match width {
+            None => Some(returned_type),
+            Some(width) if width == returned_type => Some(width),
+            // A pointer and an integer of its size are as wide as either.
+            Some(width) if word(&width) && word(&returned_type) => Some(CType::int(pointer, false)),
+            Some(_) => return,
+        };
     }
     match (width, &ir.ret_type) {
         (Some(CType::Void), _) => {
@@ -106,7 +116,8 @@ fn returning_call<'a>(
         .then_some(only)
 }
 
-/// `None` for anything but an integer or nothing, and for a function already being
+/// An integer, a pointer to nothing in particular, since the structures a
+/// function names are its own, or nothing; `None` for anything else, and for a function already being
 /// analysed further up, as mutual tail calls are.
 pub(super) fn returned_type(program: &Program, addr: u64) -> Option<vlk_types::types::CType> {
     let image = &program.image;
@@ -136,6 +147,9 @@ pub(super) fn returned_type(program: &Program, addr: u64) -> Option<vlk_types::t
             Some(vlk_types::types::CType::int(bytes, false))
         }
         Ok(vlk_types::types::CType::Void) => Some(vlk_types::types::CType::Void),
+        Ok(ty) if ty.is_pointer() => Some(vlk_types::types::CType::pointer_to(
+            vlk_types::types::CType::Void,
+        )),
         _ => None,
     };
     // An answer made while a function under way was left out holds only

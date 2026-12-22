@@ -315,14 +315,20 @@ impl Prelude {
     }
 }
 
-/// The record `definition` defines, or the function it declares, either
+/// The record `definition` defines or declares, or the function it declares, either
 /// from the signature data as `int (name)(int);`, which it marks, or
 /// without parameters. Where a header the code includes declares it, the
 /// declaration gives way to that header's, which it could conflict with.
 /// One from the signature data agrees with the platform's header, so it
 /// gives way only to a header that declares it on both systems.
 fn library_declaration(definition: &str) -> Option<(headers::Declared, &str, bool)> {
-    if let Some((record, _)) = definition.split_once(" {")
+    let forward = definition
+        .strip_suffix(';')
+        .filter(|record| !record.contains(['(', '{', ';']));
+    if let Some(record) = definition
+        .split_once(" {")
+        .map(|(record, _)| record)
+        .or(forward)
         && (record.starts_with("struct ") || record.starts_with("union "))
     {
         return Some((headers::Declared::Record, record, false));
@@ -412,7 +418,62 @@ fn combine_from(code: impl AsRef<str>) -> String {
     let body = prelude.extract_from(resolved);
     let body = repeated_definitions_removed(&body, &prelude.definitions);
     prelude.bind_definitions(&body);
-    calls::conform_after(&prelude.render(), &body)
+    let mut support = prelude.render();
+    let tags = undeclared_tags(&support, &body);
+    if !tags.is_empty() {
+        prelude.definitions.extend(tags);
+        support = prelude.render();
+    }
+    calls::conform_after(&support, &body)
+}
+
+/// A declaration of each structure or union that the parameters of a
+/// function are the first to name: a tag declared there means another type
+/// in every other declaration.
+fn undeclared_tags(support: &str, body: &str) -> BTreeSet<String> {
+    fn tags(text: &str) -> impl Iterator<Item = String> + '_ {
+        let mut words = text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|word| !word.is_empty());
+        std::iter::from_fn(move || {
+            let kind = words.find(|word| matches!(*word, "struct" | "union"))?;
+            Some(format!("{kind} {};", words.next()?))
+        })
+    }
+    let mut declared = rustc_hash::FxHashSet::default();
+    let mut found = BTreeSet::new();
+    for line in support.lines().chain(body.lines()) {
+        if line.starts_with(|c: char| c.is_whitespace() || matches!(c, '/' | '#' | '}')) {
+            continue;
+        }
+        let line = without_attributes(line);
+        let (before, parameters) = line.split_once('(').unwrap_or((&line, ""));
+        let parameters = parameters.split('{').next().unwrap_or("");
+        declared.extend(tags(before));
+        found.extend(tags(parameters).filter(|tag| !declared.contains(tag)));
+    }
+    found
+}
+
+fn without_attributes(line: &str) -> std::borrow::Cow<'_, str> {
+    const ATTRIBUTE: &str = "__attribute__";
+    let mut rest = line;
+    let mut kept = String::new();
+    while let Some(start) = rest.find(ATTRIBUTE) {
+        kept.push_str(&rest[..start]);
+        rest = &rest[start + ATTRIBUTE.len()..];
+        let mut depth = 0;
+        let end = rest.find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        });
+        rest = end.map_or("", |end| &rest[end + 1..]);
+    }
+    if kept.is_empty() && rest.len() == line.len() {
+        return line.into();
+    }
+    kept.push_str(rest);
+    kept.into()
 }
 
 /// The code without the second and later copies of a structure or union
@@ -538,6 +599,47 @@ mod tests {
         );
         assert!(combined.contains("struct item *read_value(uint64_t address) {"));
         assert_eq!(combine(&combined), combined);
+    }
+
+    #[test]
+    fn a_tag_the_parameters_name_first_is_declared_before_them() {
+        let user = "void set(struct flags *f, union u *u) {\n    f = 0;\n}\n";
+        let combined = combine(user);
+        for tag in ["struct flags;", "union u;"] {
+            assert!(
+                combined.find(tag).unwrap() < combined.find("void set(").unwrap(),
+                "{combined}"
+            );
+        }
+        assert_eq!(combine(&combined), combined);
+        // A header the prelude names may declare it.
+        let file = format!(
+            "{}int size(struct stat *s) {{\n    return 0;\n}}\n",
+            section("#include <sys/stat.h>\n")
+        );
+        assert!(!combine(&file).contains("struct stat;"));
+        // The header may come with another function printed alone before.
+        let alone = combine("int mode(struct stat *s) {\n    return 0;\n}\n");
+        assert!(alone.contains("struct stat;"));
+        assert!(!combine(&format!("{alone}{file}")).contains("struct stat;\n"));
+        // The definition the body gives after a prototype comes too late.
+        let late = format!(
+            "{}struct flags {{ int x; }};\n{user}",
+            section("void get(struct flags *);\n")
+        );
+        assert!(combine(&late).contains("struct flags;\n"));
+        // One defined or named outside the parameters first needs none.
+        for before in [
+            "struct s { int x; };\n",
+            "struct s *p;\n",
+            "struct __attribute__((packed, aligned(4))) s { int x; };\n",
+        ] {
+            let code = format!("{before}void set(struct s *f) {{\n    f = 0;\n}}\n");
+            assert!(!combine(&code).contains("struct s;"), "{code}");
+        }
+        let code =
+            "int f(void) { struct __attribute__((packed)) s { int x; } s = {1}; return s.x; }\n";
+        assert_eq!(combine(code), code);
     }
 
     #[test]

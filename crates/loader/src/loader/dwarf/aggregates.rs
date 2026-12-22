@@ -261,12 +261,13 @@ type StructureFields = rustc_hash::FxHashMap<
 /// that is itself a structure or union names the fields inside it with a
 /// path, as `max.x`, since an access reaches those; the second list holds
 /// those structures and unions themselves, whose address a pointer to them
-/// takes.
+/// takes. Of the fields that share an offset, as in a union, the first list
+/// has the first and the third list the others.
 pub(super) fn structure_members(
     dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>,
     unit: &Unit<EndianSlice<'_, RunTimeEndian>>,
     definitions: &[Definition],
-) -> (Vec<Member>, Vec<Member>) {
+) -> (Vec<Member>, Vec<Member>, Vec<Member>) {
     let (fields, aliases) = direct_fields(dwarf, unit, definitions);
     let resolve = |mut ty: gimli::UnitOffset| {
         for _ in 0..8 {
@@ -279,13 +280,13 @@ pub(super) fn structure_members(
     };
     let mut members = Vec::new();
     let mut embedded = Vec::new();
+    let mut others = Vec::new();
     for (offset, (name, _)) in &fields {
         let Some(structure) = name else {
             continue;
         };
         let mut flat = Vec::new();
         flatten(*offset, 0, "", 0, &fields, &resolve, &mut flat);
-        // Fields sharing an offset, as in a union, keep the first.
         let mut seen = rustc_hash::FxHashSet::default();
         for (field_offset, path, ty_offset, aggregate) in flat {
             let Some(ty) = type_name(dwarf, unit, ty_offset, 8).filter(plausible_type) else {
@@ -308,12 +309,15 @@ pub(super) fn structure_members(
                 embedded.push(member);
             } else if seen.insert(field_offset) {
                 members.push(member);
+            } else {
+                others.push(member);
             }
         }
     }
-    members.sort_by(|a, b| (&a.structure, a.offset).cmp(&(&b.structure, b.offset)));
-    embedded.sort_by(|a, b| (&a.structure, a.offset).cmp(&(&b.structure, b.offset)));
-    (members, embedded)
+    for list in [&mut members, &mut embedded, &mut others] {
+        list.sort_by(|a, b| (&a.structure, a.offset).cmp(&(&b.structure, b.offset)));
+    }
+    (members, embedded, others)
 }
 
 /// The direct fields of each structure and union of the unit, where

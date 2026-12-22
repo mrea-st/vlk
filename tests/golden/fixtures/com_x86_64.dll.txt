@@ -14,9 +14,12 @@
 #include <stdint.h>
 
 struct IDispatch;
+struct IDispatchVtbl;
 struct IStream;
+struct IStreamVtbl;
 struct ITypeInfo;
 struct IUnknown;
+struct IUnknownVtbl;
 struct _GUID;
 struct tagDISPPARAMS;
 struct tagEXCEPINFO;

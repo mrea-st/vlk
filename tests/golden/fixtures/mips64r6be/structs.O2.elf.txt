@@ -10,6 +10,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct flags;
+struct record;
 struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 /* end vlk prelude */
 

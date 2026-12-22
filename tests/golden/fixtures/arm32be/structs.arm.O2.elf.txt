@@ -10,6 +10,8 @@
 /* vlk prelude */
 #include <stdbool.h>
 #include <stdint.h>
+
+struct flags;
 /* end vlk prelude */
 
 == 0x2011c rect_area

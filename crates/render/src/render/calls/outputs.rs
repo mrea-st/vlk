@@ -452,6 +452,10 @@ fn passed_on(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 }
 
 pub(in crate::render) fn returned(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
+    // `va_end` comes between the call and the return.
+    if ctx.variadic.is_some() {
+        return None;
+    }
     if let Some(text) = passed_on(call, value, ctx) {
         return Some(text);
     }

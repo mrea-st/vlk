@@ -667,3 +667,41 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         );
     }
 }
+
+#[test]
+fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
+    let copy = vlk_ir::ir::VARIABLE_BASE;
+    // The copy holds what the save stores, too little of it, or something
+    // else by then.
+    for (width, read, changed, expected) in [
+        (64, 64, false, true),
+        (32, 64, false, true),
+        (64, 32, false, true),
+        (16, 64, false, false),
+        (64, 16, false, false),
+        (32, 64, true, false),
+    ] {
+        let mut ir = powerpc_entry(-0x70, |stmts| {
+            let Stmt::Store { value, .. } = &mut stmts[0] else {
+                unreachable!()
+            };
+            *value = Expr::reg(copy, 32);
+            let assign = |value: Expr| Stmt::Assign {
+                dest: vlk_ir::ir::RegRef { index: copy, width },
+                value,
+                at: None,
+            };
+            if changed {
+                stmts.insert(0, assign(Expr::Const(1)));
+            }
+            stmts.insert(0, assign(Expr::reg(0, read)));
+        });
+        super::mark_variadic(&mut ir);
+        assert_eq!(
+            ir.variadic,
+            expected,
+            "{width} {read} {changed}: {}",
+            ir.render()
+        );
+    }
+}

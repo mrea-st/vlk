@@ -347,6 +347,9 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
                 parts.join(", ")
             )
         }
+        Operation::VaList => ctx
+            .variadic
+            .map_or_else(|| "varargs".to_owned(), |plan| plan.name.clone()),
         // Any value would do; the comment says none was meant.
         Operation::Undefined => "0 /* undefined */".to_owned(),
         Operation::CountLeadingZeros(bits) => zero_count("clz", bits, &args[0], ctx),

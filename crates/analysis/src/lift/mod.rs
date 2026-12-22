@@ -4,6 +4,7 @@ mod convention;
 pub use arm32::disassembly as arm32_disassembly;
 pub use arm32::fold_literals;
 pub use arm32::literal as arm32_literal;
+pub use arm32::literal_address as arm32_literal_address;
 pub use arm32::position_independent_instruction as arm32_position_independent_instruction;
 #[cfg(test)]
 mod atomic_tests;

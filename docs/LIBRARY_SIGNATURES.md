@@ -133,7 +133,7 @@ recorded in the manifests, and the scripts reject other tool versions.
 
 ```sh
 docker compose run --rm signatures
-cargo test --release --test library_signatures -- --include-ignored --test-threads 3
+cargo test --release --test suite -- library_signatures:: --include-ignored --test-threads 3
 ```
 
 The first command fetches the sources into `target/library-signatures/sources`, verifies

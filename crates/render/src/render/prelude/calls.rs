@@ -190,15 +190,7 @@ fn pointer_type(tokens: &[Token<'_>]) -> u64 {
         }
     }
     let base = words.join(" ");
-    let base = match base.as_str() {
-        "int8_t" => "signed char",
-        "uint8_t" => "unsigned char",
-        "int16_t" | "signed short" | "signed short int" | "short int" => "short",
-        "uint16_t" | "unsigned short int" => "unsigned short",
-        "int32_t" | "signed" | "signed int" => "int",
-        "uint32_t" | "unsigned" => "unsigned int",
-        _ => &base,
-    };
+    let base = vlk_types::types::fixed_width_integer(&base).map_or(base, |ty| ty.to_string());
     base.hash(&mut hash);
     if void && depth == 1 {
         return 0;

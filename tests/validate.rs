@@ -305,6 +305,13 @@ impl Kept {
         }
     }
 
+    /// How many solver replies and verdicts the run has not had to ask for again.
+    fn found(&self) -> usize {
+        self.replies.recalled.load(Ordering::Relaxed)
+            + self.reused[1].load(Ordering::Relaxed)
+            + self.reused[2].load(Ordering::Relaxed)
+    }
+
     /// An application's verdict, when a build of the same checks proved it, or a run ran
     /// out of time on it with no more time than `seconds` allows; any other is found
     /// again, for what it reports.
@@ -769,6 +776,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
     for (number, (fixture, share)) in fixtures.iter().enumerate() {
         let tag = fixture.to_string_lossy().into_owned();
         let begun = std::time::Instant::now();
+        let found = kept.found();
         let mut statements = 0;
         let mut local = std::time::Duration::ZERO;
         let mut wanted = BTreeSet::new();
@@ -1011,12 +1019,13 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
         }
         eprintln!(
             "{}/{} {tag}{share}: {statements} statement checks in {local}s, {} applications checked whole, \
-             {}s of {}s",
+             {}s of {}s, {} answers found kept",
             number + 1,
             fixtures.len(),
             wanted.len(),
             begun.elapsed().as_secs(),
-            start.elapsed().as_secs()
+            start.elapsed().as_secs(),
+            kept.found() - found
         );
         // Counted as a second, such a fixture overloads the job it falls in.
         if begun.elapsed().as_secs() >= 60 && !listed.contains_key(&tag) {

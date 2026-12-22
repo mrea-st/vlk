@@ -9,6 +9,8 @@
 0x2103d0 48 flags_set_mode symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct flags;
 /* end vlk prelude */
 
 == 0x2101fc rect_area

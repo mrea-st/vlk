@@ -8,7 +8,7 @@ mod simd;
 
 pub use disassembly::{disassembly, position_independent_instruction};
 pub(super) use literals::resolve_internal_pc_loads;
-pub use literals::{fold_literals, literal};
+pub use literals::{fold_literals, literal, literal_address};
 
 use rustc_hash::FxHashSet;
 

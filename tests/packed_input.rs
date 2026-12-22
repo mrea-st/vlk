@@ -1,6 +1,6 @@
 //! Direct UPX recovery is complete before normal analysis or saving begins.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

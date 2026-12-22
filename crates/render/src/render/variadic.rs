@@ -17,11 +17,13 @@ pub(super) struct Plan {
 
 /// What recovery takes from the program, when the C the function prints can
 /// use the names of the argument list macros.
-pub(super) fn facts(
+pub(super) fn facts<'a>(
     ir: &FunctionIr,
     symbols: &Symbols,
-) -> Option<vlk_analysis::passes::va_list::Facts> {
+    takes_list: &'a dyn Fn(&Stmt) -> Option<usize>,
+) -> Option<vlk_analysis::passes::va_list::Facts<'a>> {
     let clashes = ir.params.iter().any(|param| param.name == "va_list")
+        || ir.stack_params.iter().any(|param| param.name == "va_list")
         || ["va_list", "va_start", "va_arg", "va_end", "va_copy"]
             .iter()
             .any(|name| {
@@ -33,8 +35,51 @@ pub(super) fn facts(
             });
     (!clashes).then(|| vlk_analysis::passes::va_list::Facts {
         format: symbols.target_format,
-        declared_variadic: symbols.variadic_functions.get(&ir.addr) == Some(&ir.params.len()),
+        declared_variadic: symbols.variadic_functions.get(&ir.addr)
+            == Some(&(ir.params.len() + ir.stack_params.len())),
+        takes_list,
     })
+}
+
+/// The position of the `va_list` that the library function a call reaches
+/// takes.
+pub(super) fn takes_list(call: &Stmt, symbols: &super::FunctionSymbols<'_>) -> Option<usize> {
+    let Stmt::Call {
+        target, through, ..
+    } = call
+    else {
+        return None;
+    };
+    let name = match (through, target) {
+        (Some(Expr::Load { addr, .. }), _) if let Expr::Const(slot) = addr.as_ref() => {
+            symbols.import_name(slot)?.clone()
+        }
+        (None, Some(target)) if symbols.import_thunks.contains(target) => {
+            symbols.function_name(*target)
+        }
+        _ => return None,
+    };
+    symbols
+        .library_prototypes
+        .get(&vlk_types::types::sanitize(&name))
+        .or_else(|| {
+            vlk_prototypes::prototypes::of(
+                &name,
+                symbols.target_format == Some(vlk_base::target::Format::MachO),
+            )
+        })?
+        .list()
+}
+
+/// Whether the ABI of `ir` makes `va_list` a structure rather than an array
+/// or a pointer.
+pub(super) fn is_structure(ir: &FunctionIr, symbols: &Symbols) -> bool {
+    use vlk_types::types::Convention;
+    match ir.convention {
+        Convention::Aapcs32 => true,
+        Convention::Aapcs64 => symbols.target_format != Some(vlk_base::target::Format::MachO),
+        _ => false,
+    }
 }
 
 /// The names of the list `ir` sets up, when it has `va_start`.
@@ -68,6 +113,7 @@ pub(super) fn plan(ir: &FunctionIr, symbols: &Symbols) -> Option<Plan> {
     );
     reserved.extend(ir.debug_registers.iter().map(|(_, name)| name.clone()));
     reserved.extend(ir.params.iter().map(|param| param.name.clone()));
+    reserved.extend(ir.stack_params.iter().map(|param| param.name.clone()));
     reserved.extend(ir.debug_locals.iter().map(|local| local.name.clone()));
     for index in used {
         reserved.insert(vlk_ir::ir::reg_name(ir.isa, index, 64));
@@ -75,7 +121,10 @@ pub(super) fn plan(ir: &FunctionIr, symbols: &Symbols) -> Option<Plan> {
     Some(Plan {
         name: super::vacant_name("varargs", &mut reserved),
         result: super::vacant_name("variadic_result", &mut reserved),
-        last: ir.params.last()?.name.clone(),
+        last: match ir.stack_params.last() {
+            Some(param) => param.name.clone(),
+            None => ir.params.last()?.name.clone(),
+        },
     })
 }
 

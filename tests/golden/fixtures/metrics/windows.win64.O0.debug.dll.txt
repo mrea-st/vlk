@@ -39,10 +39,9 @@ int large_frame(int index) {
 /* vlk pseudo-C: saved_xmm @ 0x180001070 */
 /* ref: 0x1800020a0 .rdata */
 double saved_xmm(double value) {
-    uint64_t v1 = ((union { double value; uint64_t bits; }){ .value = value }).bits;
     double local_0; /* [sp-10] */
 
-    local_0 = ((union { uint64_t bits; double value; }){ .bits = v1 }).value;
+    local_0 = value;
     uint32_t v2 = imported_value(7);
     return local_0 + (int32_t)v2;
 }

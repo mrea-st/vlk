@@ -418,7 +418,7 @@ otherwise is not recovered; emulation runs to another limit and reports no unpac
 
 ## Tests
 
-`cargo test --release --test emulation -- --test-threads 3` builds C fixtures with
+`cargo test --release --test suite -- emulation:: --test-threads 3` builds C fixtures with
 [tests/scripts/make_emulation_fixtures.sh](../tests/scripts/make_emulation_fixtures.sh) at `-O0`
 and `-O2` as ELF for x86-64, AArch64, x86-32, ARM32 and Thumb. It compares return values and
 buffers with compiled C, compares full reports across the library, CLI, JavaScript and MCP, and

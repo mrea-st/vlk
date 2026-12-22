@@ -91,15 +91,45 @@ pub(super) fn body_variable_types(
     variable_types
 }
 
-/// The floating-point parameters that arrive in a register the body
-/// never writes, with their names and precisions.
+/// The registers of `parameters` that some read finds without the value the
+/// function is entered with: the body sets them, or reads them after a call
+/// that may change them.
+fn replaced(
+    ir: &FunctionIr,
+    parameters: &rustc_hash::FxHashSet<u16>,
+) -> rustc_hash::FxHashSet<u16> {
+    let mut found = rustc_hash::FxHashSet::default();
+    if parameters.is_empty() {
+        return found;
+    }
+    let exits = vlk_ir::ir::cfg::live_out(ir);
+    for (block, mut live) in ir.blocks.iter().zip(exits) {
+        for stmt in block.stmts.iter().rev() {
+            let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
+            for register in writes {
+                let unnamed = matches!(stmt, Stmt::Call { outputs, .. }
+                    if outputs.iter().all(|output| output.dest.index != register));
+                if parameters.contains(&register) && (!unnamed || live.contains(&register)) {
+                    found.insert(register);
+                }
+                live.remove(&register);
+            }
+            live.extend(reads);
+        }
+    }
+    found
+}
+
+/// The floating-point parameters whose register holds them wherever the
+/// body reads it, with their names and precisions.
 pub(super) fn readonly_floats(
+    ir: &FunctionIr,
     interface: &Interface,
     float_entries: &rustc_hash::FxHashSet<u16>,
-    written_registers: &rustc_hash::FxHashSet<u16>,
 ) -> FxHashMap<u16, (String, vlk_types::types::Precision)> {
+    let replaced = replaced(ir, float_entries);
     interface.params.iter()
-        .filter(|param| float_entries.contains(&param.index) && !written_registers.contains(&param.index))
+        .filter(|param| float_entries.contains(&param.index) && !replaced.contains(&param.index))
         .filter(|param| matches!(&param.ty, CType::Named(name) if name.split_whitespace().all(|word| matches!(word, "const" | "float" | "double"))))
         .filter_map(|param| param.ty.precision().map(|precision| (param.index, (param.name.clone(), precision))))
         .collect()
@@ -322,18 +352,35 @@ pub(super) fn local_floats(
         .collect()
 }
 
+/// The locals, parameters on the stack and fields of these that C reads with
+/// a sign.
 pub(super) fn signed_locals(
     locals: &[super::super::locals::Local],
+    ir: &FunctionIr,
 ) -> rustc_hash::FxHashSet<String> {
-    locals
+    let signed = |ty: &CType| ty.integer().is_some_and(|(_, signed)| signed);
+    let mut names: rustc_hash::FxHashSet<String> = locals
         .iter()
         .flat_map(|local| local.named())
-        .filter(|local| match &local.ty {
-            Some(ty) => ty.integer().is_some_and(|(_, signed)| signed),
-            None => local.signed,
-        })
+        .filter(|local| local.ty.as_ref().map_or(local.signed, signed))
         .map(|local| local.name.clone())
-        .collect()
+        .collect();
+    for param in &ir.stack_params {
+        if signed(&param.ty) {
+            names.insert(param.name.clone());
+        }
+        let spelling = param.ty.to_string();
+        let structure = ir
+            .structures
+            .iter()
+            .find(|structure| format!("struct {}", structure.name) == spelling);
+        for (offset, ty) in structure.iter().flat_map(|structure| &structure.fields) {
+            if signed(ty) {
+                names.insert(format!("{}.f_{offset:x}", param.name));
+            }
+        }
+    }
+    names
 }
 
 pub(super) struct StructureMembers {
@@ -536,3 +583,6 @@ pub(super) fn local_structures(
     }
     found
 }
+
+#[cfg(test)]
+mod tests;

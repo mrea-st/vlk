@@ -39,7 +39,9 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
     let params: FxHashSet<u16> = ir
         .params
         .iter()
-        .filter(|param| param.ty.is_pointer() || param.ty.integer().is_some())
+        .filter(|param| {
+            param.ty.is_pointer() || param.ty.integer().is_some() || param.ty.precision().is_some()
+        })
         .map(|param| param.index)
         .collect();
     if !ir.landing_pads.is_empty() || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
@@ -1047,6 +1049,7 @@ fn stack_only_as_slots(ir: &FunctionIr, sp: u16) -> bool {
                 true
             }
             Expr::Load { addr, .. } => stack_pointer_use_is_safe(addr, sp, true),
+            list if vlk_ir::ir::va_list::is_list(list) => true,
             other => vlk_ir::ir::visit::children(other)
                 .into_iter()
                 .all(|child| stack_pointer_use_is_safe(child, sp, false)),

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 pub fn run(command: &mut Command, source: Option<&str>) -> Output {
@@ -38,6 +38,19 @@ pub fn compile_x86_64_assembly(compiler: &Path, assembly: &Path, object: &Path, 
         assembly,
         source,
     );
+}
+
+/// The compiler that builds objects for other targets, and whether it is
+/// one that has them all: the system's own may not.
+pub fn cross() -> (PathBuf, bool) {
+    if let Some(chosen) = std::env::var_os("VLK_TEST_CC") {
+        return (chosen.into(), true);
+    }
+    let installed = PathBuf::from("/opt/homebrew/opt/llvm/bin/clang");
+    if installed.exists() {
+        return (installed, true);
+    }
+    ("clang".into(), false)
 }
 
 /// Compiles a program of printed C and its checks for this host at two

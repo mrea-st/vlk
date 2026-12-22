@@ -117,6 +117,13 @@ pub trait Observer {
         let _ = (call, at, state);
     }
 
+    /// What `register` holds after a call, `value` unless the observer
+    /// gives another.
+    fn result(&mut self, target: Option<u64>, register: u16, value: u64) -> u64 {
+        let _ = (target, register);
+        value
+    }
+
     /// The start of each block as the run enters it.
     fn block(&mut self, start: u64) {
         let _ = start;
@@ -692,10 +699,9 @@ impl Machine<'_> {
         self.calls.push(call);
         let ordinal = self.calls.len() as u64;
         for index in self.convention.clobbered {
-            self.registers.insert(
-                *index,
-                hash(self.seed ^ ordinal, 0x2_0000 + u64::from(*index)),
-            );
+            let value = hash(self.seed ^ ordinal, 0x2_0000 + u64::from(*index));
+            self.registers
+                .insert(*index, observe.result(target, *index, value));
         }
     }
 
@@ -881,7 +887,9 @@ impl Machine<'_> {
                             .map(|index| {
                                 let value =
                                     if outputs.iter().any(|output| output.register == *index) {
-                                        hash(self.seed ^ ordinal, 0x2_0000 + u64::from(*index))
+                                        let value =
+                                            hash(self.seed ^ ordinal, 0x2_0000 + u64::from(*index));
+                                        observe.result(target, *index, value)
                                     } else {
                                         0
                                     };

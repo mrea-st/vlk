@@ -44,6 +44,9 @@ pub struct FunctionTypes {
     /// The structures and unions held by value inside another, each by its
     /// path and offset in the outermost.
     pub embedded_members: Vec<Member>,
+    /// The members of a union, at whatever depth, that `members` leaves out for
+    /// another at the same offset.
+    pub union_members: Vec<Member>,
     pub definitions: Vec<Definition>,
     pub param_layouts: Vec<Result<TypeLayout, AbiIssue>>,
     pub ret_layout: Result<Option<TypeLayout>, AbiIssue>,
@@ -563,10 +566,10 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         } else {
             Vec::new()
         };
-        let (members, embedded_members) = if details == TypeDetails::Complete {
+        let (members, embedded_members, union_members) = if details == TypeDetails::Complete {
             structure_members(&dwarf, &unit, &definitions)
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
         return Some(FunctionTypes {
             globals: if details == TypeDetails::Complete {
@@ -584,6 +587,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             variadic,
             members,
             embedded_members,
+            union_members,
             definitions,
             param_layouts,
             ret_layout,

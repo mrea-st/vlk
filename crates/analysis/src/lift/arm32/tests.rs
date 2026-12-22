@@ -1051,3 +1051,21 @@ fn floating_point_after_a_status_write_lifts_where_its_modes_do_not_change_the_r
         );
     }
 }
+
+#[test]
+fn a_load_from_beside_the_code_names_its_word() {
+    let address = |mode, code: &[u8]| {
+        let mut image = Image::from_code(vlk_base::target::Isa::Arm32, 0x100, code.to_vec());
+        image.arm_modes.insert(0x100, mode);
+        super::literal_address(&image, 0x100)
+    };
+    use vlk_loader::loader::ArmMode::{Arm, Thumb};
+    // ldr r0, [pc, #4]; ldr r0, [pc, #-4]; mov r1, #60
+    assert_eq!(address(Arm, &[0x04, 0, 0x9f, 0xe5]), Some(0x10c));
+    assert_eq!(address(Arm, &[0x04, 0, 0x1f, 0xe5]), Some(0x104));
+    assert_eq!(address(Arm, &[0x3c, 0x10, 0xa0, 0xe3]), None);
+    // ldr r0, [pc, #8]; ldr.w r0, [pc, #8]; movs r1, #60
+    assert_eq!(address(Thumb, &[0x02, 0x48]), Some(0x10c));
+    assert_eq!(address(Thumb, &[0xdf, 0xf8, 0x08, 0]), Some(0x10c));
+    assert_eq!(address(Thumb, &[0x3c, 0x21]), None);
+}

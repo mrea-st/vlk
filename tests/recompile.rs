@@ -28,13 +28,12 @@ mod counted_loops;
 
 #[path = "recompile/casts.rs"]
 mod casts;
-mod common;
+use crate::common;
 #[path = "recompile/debug_locals.rs"]
 mod debug_locals;
 #[path = "recompile/division.rs"]
 mod division;
-#[path = "support/execution/mod.rs"]
-mod execution;
+use crate::support::execution;
 #[path = "recompile/forward_exits.rs"]
 mod forward_exits;
 #[path = "recompile/forwarding.rs"]
@@ -3815,6 +3814,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         accesses: Vec::new(),
         members: Vec::new(),
         embedded_members: Vec::new(),
+        union_members: Vec::new(),
         definitions: Vec::new(),
         structures: Vec::new(),
         shared_structures: Default::default(),

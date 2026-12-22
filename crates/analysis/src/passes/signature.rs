@@ -3,14 +3,17 @@
 //! whole registers, and values used only as pointers a callee takes.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Expr, FunctionIr, Stmt};
-use vlk_types::types::CType;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_types::types::{CType, Precision};
 
 /// The parameter and result types the program's symbols give the functions
 /// a function calls, by address.
 #[derive(Debug, Default)]
 pub struct Prototypes {
     pub parameters: FxHashMap<u64, Vec<CType>>,
+    /// The parameters recovered for the program's own functions, in the
+    /// order a call passes them.
+    pub recovered: FxHashMap<u64, Vec<CType>>,
     pub returns: FxHashMap<u64, CType>,
 }
 
@@ -107,21 +110,77 @@ fn name_main_parameters(ir: &mut FunctionIr, apple: bool) {
 /// Types as whole registers the float parameters in vector registers that
 /// the function reads past their float bits, and gives the ones it reads
 /// only as floats.
-pub fn physical_float_parameters(ir: &mut FunctionIr) -> FxHashSet<u16> {
-    super::checked(
-        "passes::signature::physical_float_parameters",
-        ir,
-        float_parameters,
-    )
+pub fn physical_float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u16> {
+    super::checked("passes::signature::physical_float_parameters", ir, |ir| {
+        float_parameters(ir, prototypes)
+    })
 }
 
-fn float_parameters(ir: &mut FunctionIr) -> FxHashSet<u16> {
+/// Whether the argument at `position` of a call taking `parameters` holds a
+/// single-precision float, if it is passed in a vector register.
+fn single_argument(parameters: &[CType], position: usize) -> bool {
+    let precision = |ty: &CType| ty.precision();
+    let single = |ty: &CType| precision(ty) == Some(Precision::Single);
+    if parameters
+        .iter()
+        .filter_map(precision)
+        .all(|p| p == Precision::Single)
+    {
+        return parameters.iter().any(single);
+    }
+    // The arguments list the integers first, and the declaration may not.
+    parameters.is_sorted_by_key(|ty| precision(ty).is_some())
+        && parameters.get(position).is_some_and(single)
+}
+
+/// Passes only the low half of a register to a callee that takes a
+/// single-precision float in it.
+fn narrow_single_arguments(ir: &mut FunctionIr, prototypes: &Prototypes) {
+    let isa = ir.isa;
+    let floats: FxHashSet<u16> = ir
+        .params
+        .iter()
+        .filter(|param| param.ty.precision() == Some(Precision::Single))
+        .map(|param| param.index)
+        .filter(|index| vlk_arch::arch::vector_half(isa, *index).is_some())
+        .collect();
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        let Stmt::Call {
+            target: Some(target),
+            through: None,
+            args: Some(args),
+            ..
+        } = stmt
+        else {
+            continue;
+        };
+        let Some(parameters) = prototypes
+            .recovered
+            .get(target)
+            .or_else(|| prototypes.parameters.get(target))
+            .filter(|parameters| parameters.len() == args.len())
+        else {
+            continue;
+        };
+        for (position, arg) in args.iter_mut().enumerate() {
+            if let Expr::Reg { index, width: 64 } = arg
+                && floats.contains(index)
+                && single_argument(parameters, position)
+            {
+                *arg = Expr::bin(BinOp::And, arg.clone(), Expr::Const(0xffff_ffff));
+            }
+        }
+    }
+}
+
+fn float_parameters(ir: &mut FunctionIr, prototypes: &Prototypes) -> FxHashSet<u16> {
     let mut captured = FxHashSet::default();
     if !ir.params.iter().any(|param| {
         param.ty.is_sse_float() && vlk_arch::arch::vector_half(ir.isa, param.index).is_some()
     }) {
         return captured;
     }
+    narrow_single_arguments(ir, prototypes);
     let reads = crate::ssa::entry_demands(ir, &[]);
     for param in &mut ir.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {

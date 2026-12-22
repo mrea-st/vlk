@@ -5,8 +5,6 @@
 0x20240 132 sum_arr symtab,dwarf
 /* vlk prelude */
 #include <stdint.h>
-
-struct S1 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x20150 sum3
@@ -30,9 +28,10 @@ int helper(int x) {
 == 0x20208 pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x20208 */
+struct pair { int a; int b; };
 int pair_sum(struct pair *p) {
-    struct S1 *v1 = (struct S1 *)p;
-    return v1->f_0 + v1->f_4;
+    struct pair *v1 = p;
+    return (uint32_t)v1->a + v1->b;
 }
 
 == 0x20240 sum_arr

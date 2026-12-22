@@ -25,7 +25,8 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
 
 - `cargo test --workspace` tests the `vlk` package and every crate under `crates/`; without
   `--workspace`, only the `vlk` package is tested. The `test` profile checks integer overflow and
-  debug assertions that a release build leaves out. `cargo test --test mips32` runs one test file,
+  debug assertions that a release build leaves out. `cargo test --test suite mips32::` runs the
+  tests of one file, each a module of [suite.rs](../tests/suite.rs),
   and `cargo test -p vlk-analysis lift::mips32` the unit tests of one module.
 - [tests/scripts/smoke.sh](../tests/scripts/smoke.sh) runs the command line and the MCP server end to end.
 - [tests/scripts/ladder.sh](../tests/scripts/ladder.sh) checks expected results on functions of
@@ -118,6 +119,10 @@ as after a week without one. To write it again, download the `test-seconds-N` ar
 uv run tests/scripts/test_partition.py --table test-seconds-*/test-seconds.tsv > tests/test_seconds.tsv
 ```
 
+The files of `tests/` are modules of one test binary, [suite.rs](../tests/suite.rs), so that the
+libraries are linked for them once; a new file needs a `mod` line there. `tests/validate.rs` is a
+binary of its own, since it needs the `validate` feature.
+
 The rewrite validation (`tests/validate.rs`) is too long for every change. The
 [Validate workflow](../.github/workflows/validate.yml) runs it once CI has finished on a commit to
 `main`, so the two do not compete for runners, split over parallel jobs with `VLK_VALIDATE_SHARD`;
@@ -126,7 +131,8 @@ the next run shorter. It reports problems but blocks nothing. The jobs share the
 seconds each took in a run without kept answers, listed in
 [validate_seconds.tsv](../tests/validate_seconds.tsv); a fixture that would keep one job busy too
 long is split by function into shares, which several jobs run. Update a fixture's row from its
-progress lines, adding those of all its shares, when it grows or is added. A fixture built from the
+progress lines, adding those of all its shares, when it grows or is added; leave it as it is
+where the line says that many answers were found kept. A fixture built from the
 same code as another, as a stripped copy, names that one in the third column: it runs right after it
 in the same job, where the answers kept from it leave little to check, and its row gives the seconds
 of such a run.

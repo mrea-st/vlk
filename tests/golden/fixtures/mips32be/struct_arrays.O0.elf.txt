@@ -4,6 +4,9 @@
 0x2022c 204 item_last_key symtab,dwarf
 /* vlk prelude */
 #include <stdint.h>
+
+struct cell;
+struct item;
 /* end vlk prelude */
 
 == 0x20150 item_weight

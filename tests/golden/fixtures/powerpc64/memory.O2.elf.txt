@@ -106,8 +106,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
         uint64_t v55 = v3;
         if (v54 != 0) {
             int64_t v56 = v3 - 1;
-            uint8_t *v34 = (uint8_t *)(src + v56);
-            uint8_t *v35 = (uint8_t *)(dst + v56);
+            uint8_t *v34 = src + v56;
+            uint8_t *v35 = dst + v56;
             v55 = v3;
             do {
                 uint8_t v36 = v34[1];
@@ -120,8 +120,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
         }
         if (v3 - n <= -8) {
             int64_t v57 = v55 - 8;
-            uint8_t *v40 = (uint8_t *)(src + v57);
-            uint8_t *v41 = (uint8_t *)(dst + v57);
+            uint8_t *v40 = src + v57;
+            uint8_t *v41 = dst + v57;
             uint64_t i_2 = ((n - v55 - 0x8) >> 3) + 1;
             do {
                 uint8_t v44 = v40[8];

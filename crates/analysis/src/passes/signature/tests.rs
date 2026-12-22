@@ -42,7 +42,7 @@ fn passed_on_under_a_landing_pad(argument: Expr) -> FunctionIr {
 #[test]
 fn a_float_parameter_read_as_a_float_stays_one_under_a_landing_pad() {
     let mut ir = passed_on_under_a_landing_pad(Expr::reg(V0, 64));
-    let captured = super::physical_float_parameters(&mut ir);
+    let captured = super::physical_float_parameters(&mut ir, &super::Prototypes::default());
     assert_eq!(ir.params[0].ty, CType::Named("double".into()));
     assert!(captured.contains(&V0));
 }
@@ -55,6 +55,42 @@ fn a_single_read_past_its_bits_under_a_landing_pad_is_a_whole_register() {
         Expr::Const(1),
     ));
     ir.params[0].ty = CType::Named("float".into());
-    super::physical_float_parameters(&mut ir);
+    super::physical_float_parameters(&mut ir, &super::Prototypes::default());
     assert_eq!(ir.params[0].ty, CType::U64);
+}
+
+#[test]
+fn a_float_passed_on_whole_to_a_callee_taking_a_float_stays_one() {
+    let float = || CType::Named("float".into());
+    let double = || CType::Named("double".into());
+    let kept = |parameters: Vec<CType>, position: usize| {
+        let mut ir = passed_on_under_a_landing_pad(Expr::reg(V0, 64));
+        ir.params[0].ty = float();
+        let Stmt::Call { args, .. } = &mut ir.blocks[0].stmts[0] else {
+            unreachable!("the function begins with its call");
+        };
+        *args = Some(
+            (0..parameters.len())
+                .map(|at| {
+                    if at == position {
+                        Expr::reg(V0, 64)
+                    } else {
+                        Expr::Const(0)
+                    }
+                })
+                .collect(),
+        );
+        let mut prototypes = super::Prototypes::default();
+        prototypes.parameters.insert(0x2000, parameters);
+        super::physical_float_parameters(&mut ir, &prototypes);
+        ir.params[0].ty == float()
+    };
+    assert!(kept(vec![float()], 0));
+    assert!(kept(vec![float(), CType::I32], 1));
+    assert!(kept(vec![CType::I32, double(), float()], 2));
+    // A callee reading the whole register, and one whose declared order
+    // does not tell which float the argument is.
+    assert!(!kept(vec![double()], 0));
+    assert!(!kept(vec![CType::I32, double(), float()], 1));
+    assert!(!kept(vec![double(), float(), CType::I32], 1));
 }

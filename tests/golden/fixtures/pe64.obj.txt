@@ -60,9 +60,12 @@ int32_t reg_abs(int32_t a0) {
 == 0x60 msg_first
 -- decompile
 /* vlk pseudo-C: msg_first @ 0x60 */
+/* ref: 0xb0 -> 0xb8 "test-ref-string" */
 int32_t msg_first(void) {
     return *(int8_t *)(kMsg + 0x1);
 }
+-- references
+0xb0 -> 0xb8 "test-ref-string"
 
 == 0x70 reg_div
 -- decompile

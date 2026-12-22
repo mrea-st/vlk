@@ -8367,6 +8367,34 @@ fn addresses_wrap_at_the_pointer_width() {
         met(1 << 31)
     )));
 
+    // A word stored two bytes past another shares two bytes with it, also where the end of
+    // the address space lies between them.
+    let bits = |expr: Expr, mask| raw_bin(BinOp::And, expr, Expr::Const(mask));
+    let across = [assign(5, load(low(r(0)), 4)), store_of(low(r(3)), r(2), 4)];
+    let joined = || {
+        raw_bin(
+            BinOp::Or,
+            bits(r(5), 0xffff),
+            raw_bin(BinOp::Shl, bits(r(2), 0xffff), Expr::Const(16)),
+        )
+    };
+    let shared = |past_the_end: Expr| {
+        let ending = select(Cond::Cc, low(r(3)), Expr::Const(2), past_the_end, joined());
+        select(
+            Cond::Eq,
+            low(r(3)),
+            low(plus(0, 2)),
+            ending,
+            load(low(r(0)), 4),
+        )
+    };
+    assert_eq!(
+        checked(true, &across, load(low(r(0)), 4), shared(joined())),
+        Verdict::Proved
+    );
+    let verdict = checked(true, &across, load(low(r(0)), 4), shared(r(5)));
+    assert!(not_proved(&verdict), "{verdict:?}");
+
     // Stores a whole turn apart keep their order.
     let swapped = |narrow: bool| {
         let stores = [store(r(0), r(1)), store(plus(0, 1 << 32), r(2))];
@@ -8754,6 +8782,43 @@ fn a_hint_chooses_what_is_tried_first_and_never_the_verdict() {
             assert!(not_proved(&verdict), "{hint}: {verdict:?}");
         }
     }
+}
+
+/// A check whose every reply is kept asks for nothing the run that kept them did not.
+#[test]
+fn a_check_repeats_the_run_whose_replies_are_kept() {
+    if !crate::smt::z3_available("kept replies") {
+        return;
+    }
+    let step = raw_bin(BinOp::Sub, r(2), Expr::Const(u64::MAX));
+    let application = application(
+        entered_for_one_value(7 << 40, plus(2, 1), r(6)),
+        entered_for_one_value(7 << 40, step, Expr::Const(7 << 40)),
+    );
+    let kept = std::sync::Arc::new(Kept::default());
+    let (verdict, first) = checked_keeping(&application, &kept);
+    assert_eq!(verdict, Verdict::Proved);
+    let mut replies = kept.0.lock().expect("kept replies").clone();
+    let models = replies
+        .values()
+        .filter(|reply| reply.starts_with("(("))
+        .count();
+    assert!(models > 0, "a check that goes on from a model");
+    let hint = hints::key(&application);
+    replies.remove(&hint).expect("a hint");
+    let asked: BTreeSet<_> = replies.keys().copied().collect();
+    let again = std::sync::Arc::new(Kept(std::sync::Mutex::new(replies)));
+    let (verdict, second) = checked_keeping(&application, &again);
+    assert_eq!((verdict, second), (Verdict::Proved, first));
+    let more: Vec<_> = again
+        .0
+        .lock()
+        .expect("kept replies")
+        .keys()
+        .filter(|&key| !asked.contains(key) && *key != hint)
+        .copied()
+        .collect();
+    assert!(more.is_empty(), "{} more requests", more.len());
 }
 
 #[test]

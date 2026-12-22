@@ -7,7 +7,6 @@ struct Row {
     layout: Layout,
     floating: bool,
     offset: Option<i64>,
-    gp: i64,
     stack: i64,
     top: i64,
     fields: &'static [(i64, u8)],
@@ -37,7 +36,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::SysV,
             floating: false,
             offset: Some(100),
-            gp: 100,
             stack: 108,
             top: 116,
             fields: &[(100, 4), (104, 4), (108, 8), (116, 8)],
@@ -55,7 +53,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::SysV,
             floating: true,
             offset: Some(104),
-            gp: 100,
             stack: 108,
             top: 116,
             fields: &[(100, 4), (104, 4), (108, 8), (116, 8)],
@@ -73,7 +70,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::Aapcs64,
             floating: false,
             offset: Some(124),
-            gp: 124,
             stack: 100,
             top: 108,
             fields: &[(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
@@ -91,7 +87,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::Aapcs64,
             floating: true,
             offset: Some(128),
-            gp: 124,
             stack: 100,
             top: 116,
             fields: &[(100, 8), (108, 8), (116, 8), (124, 4), (128, 4)],
@@ -106,10 +101,9 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "Apple general",
-            layout: Layout::Apple,
+            layout: Layout::Stack { start: 0, word: 8 },
             floating: false,
             offset: None,
-            gp: 100,
             stack: 100,
             top: 108,
             fields: &[(100, 8)],
@@ -124,10 +118,9 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         },
         Row {
             name: "Apple floating",
-            layout: Layout::Apple,
+            layout: Layout::Stack { start: 0, word: 8 },
             floating: true,
             offset: None,
-            gp: 100,
             stack: 100,
             top: 116,
             fields: &[(100, 8)],
@@ -145,7 +138,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::PowerPc,
             floating: false,
             offset: Some(100),
-            gp: 100,
             stack: 104,
             top: 108,
             fields: &[(100, 1), (101, 1), (104, 4), (108, 4)],
@@ -165,7 +157,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::PowerPc,
             floating: true,
             offset: Some(101),
-            gp: 100,
             stack: 104,
             top: 108,
             fields: &[(100, 1), (101, 1), (104, 4), (108, 4)],
@@ -183,7 +174,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::Pointer { area: 32, word: 8 },
             floating: false,
             offset: None,
-            gp: 100,
             stack: 100,
             top: 108,
             fields: &[(100, 8)],
@@ -202,7 +192,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::Pointer { area: -16, word: 4 },
             floating: false,
             offset: None,
-            gp: 100,
             stack: 100,
             top: 104,
             fields: &[(100, 4)],
@@ -220,7 +209,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
             layout: Layout::Pointer { area: -16, word: 4 },
             floating: true,
             offset: None,
-            gp: 100,
             stack: 100,
             top: 108,
             fields: &[(100, 4)],
@@ -246,7 +234,6 @@ fn layouts_place_fields_saves_and_overflow_arguments() {
         };
         let name = row.name;
         assert_eq!(list.offset(), row.offset, "{name}");
-        assert_eq!(list.gp_offset(), row.gp, "{name}");
         assert_eq!(list.stack(), row.stack, "{name}");
         assert_eq!(
             list.base + row.layout.descriptor().tops[usize::from(row.floating)],
@@ -1364,7 +1351,7 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
             give(Expr::bin(BinOp::Sub, value(3, 8), value(4, 8))),
         ]],
     );
-    let replaced = from_list(&pointer, Layout::Apple);
+    let replaced = from_list(&pointer, Layout::Stack { start: 0, word: 8 });
     assert!(!reads_variable(&replaced, 1) && !reads_variable(&replaced, 2));
     same(&pointer, &replaced, &[word(&[(LIST_AT, AREA_AT)])]);
 
@@ -1425,7 +1412,7 @@ fn registers_that_hold_fields_of_the_list_are_read_from_it() {
 #[test]
 fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
     let list = List {
-        layout: Layout::Apple,
+        layout: Layout::Stack { start: 0, word: 8 },
         base: 0,
         sp: LIST,
         ..powerpc(false)
@@ -1648,6 +1635,7 @@ fn an_argument_read_where_it_arrives_is_recovered() {
         let facts = Facts {
             format: Some(Format::Elf),
             declared_variadic: false,
+            takes_list: &|_| None,
         };
         recover(&mut ir, &facts);
         let instructions: Vec<_> = ir.blocks[0]

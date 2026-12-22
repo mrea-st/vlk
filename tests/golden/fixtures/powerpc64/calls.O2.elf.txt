@@ -251,7 +251,7 @@ int is_even(int n) {
 -- decompile
 /* vlk pseudo-C: sum9 @ 0x100106f0 */
 long sum9(long a, long b, long c, long d, long e, long f, long g, long h, long i) {
-    return (int64_t)((uint64_t)b + a + c + d + e + f + g + h) + i;
+    return (uint64_t)b + a + c + d + e + f + g + h + i;
 }
 
 == 0x10010730 call_sum9

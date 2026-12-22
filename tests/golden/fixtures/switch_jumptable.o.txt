@@ -9,6 +9,7 @@ extern uint32_t g; /* address: 0x2e0 */
 == 0x0 d7
 -- decompile
 /* vlk pseudo-C: d7 @ 0x0 */
+/* ref: 0x2e0 .bss */
 int32_t d7(int32_t a0) {
     int32_t v1 = -1;
     switch (a0) {
@@ -93,3 +94,5 @@ int32_t d7(int32_t a0) {
     g = v1;
     return g;
 }
+-- references
+0x2e0 .bss

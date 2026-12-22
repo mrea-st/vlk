@@ -1,6 +1,6 @@
 //! Chained and classic Mach-O pointers must describe the same program.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::process::Command;

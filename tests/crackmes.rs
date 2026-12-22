@@ -1,6 +1,6 @@
 //! Regression coverage for constant-table loads and optimized byte sums.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

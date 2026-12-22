@@ -993,6 +993,7 @@ pub(super) fn modeled(op: Operation) -> bool {
         Operation::MultiplyAddPairs
         | Operation::Results
         | Operation::LongDouble(_)
+        | Operation::VaList
         | Operation::Undefined
         | Operation::Crc32 { .. }
         | Operation::Aes { .. }

@@ -234,9 +234,10 @@ fn prototype_argument(
         return super::super::expr::float_operand(value, precision, ctx, 0, false);
     }
     let pointer = ty.is_pointer().then(|| ty.to_string());
-    // A newly typed pointer need not refer to a null-terminated byte string.
-    let preserve_address = pointer.is_some()
-        && retyped
+    // A newly typed pointer need not refer to a null-terminated byte string, and
+    // memory a library function takes untyped may extend beyond the terminator.
+    let untyped = matches!(pointer.as_deref(), Some("void *" | "const void *"));
+    let preserve_address = (untyped || pointer.is_some() && retyped)
         && matches!(value, Expr::Const(address) if ctx.strings.contains_key(address));
     let printed = if preserve_address {
         super::super::expr::print_address(value, ctx)
@@ -496,21 +497,17 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             format_arguments(&mut args, values, prototype, *convention, ctx);
         }
     }
-    // Recovered va_list storage has a different C type from the header's
-    // compiler-internal array element. The object address is unchanged.
-    if callee == "vprintf"
-        && ctx
-            .symbols
-            .library_prototypes
-            .get(&callee)
-            .is_some_and(|prototype| {
-                matches!(prototype.params.get(1), Some(vlk_types::types::CType::Pointer(target))
-                if target.as_ref() == &vlk_types::types::CType::Void)
-            })
-        && let Some((text, value)) = args
-            .get_mut(1)
-            .zip(values.as_ref().and_then(|values| values.get(1)))
-        && super::super::naming::pointer_target(value, ctx) != Some(vlk_types::types::CType::Void)
+    // A list left as the frame object it is has a type of its own; where
+    // `va_list` is a structure, no cast makes it one.
+    let list = super::super::variadic::takes_list(call, ctx.symbols).filter(|position| {
+        values
+            .as_ref()
+            .and_then(|values| values.get(*position))
+            .is_none_or(|value| !vlk_ir::ir::va_list::is_list(value))
+    });
+    let unlike_list = list.is_some() && super::super::variadic::is_structure(ctx.ir, ctx.symbols);
+    if !unlike_list
+        && let Some(text) = list.and_then(|position| args.get_mut(position))
         && !text.starts_with("(void *)")
     {
         *text = format!("(void *)({text})");
@@ -539,8 +536,9 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             .is_some_and(|params| params.len() != args.len())
     {
         Some(&ctx.interface.ret_type)
-    } else if prototype.is_none()
-        && super::super::support::header_declares_import(&callee, ctx.symbols)
+    } else if unlike_list
+        || prototype.is_none()
+            && super::super::support::header_declares_import(&callee, ctx.symbols)
     {
         Some(return_type(call, ctx).unwrap_or(&vlk_types::types::CType::U64))
     } else if let Some(prototype) = prototype

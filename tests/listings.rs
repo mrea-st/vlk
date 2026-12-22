@@ -3,7 +3,7 @@
 //! decoded text and operand order that does not come from the decoder itself.
 //! Skipped without that tool.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::path::Path;

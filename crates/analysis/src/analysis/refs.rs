@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+
+use rustc_hash::FxHashSet;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
@@ -96,25 +99,29 @@ pub fn name_hints(strings: &[String]) -> Vec<String> {
 
 pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     let image = &program.image;
+    let relocated = relocated_constants(ir, program);
+    let address = |value: u64| value > SMALL_CONSTANT || relocated.contains(&value);
     let mut candidates = Vec::new();
     for block in &ir.blocks {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Assign { value, .. } => expr_constants(value, &mut candidates),
+                Stmt::Assign { value, .. } => expr_constants(value, &address, &mut candidates),
                 Stmt::Store { addr, value, .. } => {
-                    expr_constants(addr, &mut candidates);
-                    expr_constants(value, &mut candidates);
+                    expr_constants(addr, &address, &mut candidates);
+                    expr_constants(value, &address, &mut candidates);
                 }
                 Stmt::Brif { lhs, rhs, .. } => {
-                    expr_constants(lhs, &mut candidates);
-                    expr_constants(rhs, &mut candidates);
+                    expr_constants(lhs, &address, &mut candidates);
+                    expr_constants(rhs, &address, &mut candidates);
                 }
-                Stmt::Ret { value, .. } => expr_constants(value, &mut candidates),
-                Stmt::BrIndirect { target, .. } => expr_constants(target, &mut candidates),
-                Stmt::Switch { index, .. } => expr_constants(index, &mut candidates),
+                Stmt::Ret { value, .. } => expr_constants(value, &address, &mut candidates),
+                Stmt::BrIndirect { target, .. } => {
+                    expr_constants(target, &address, &mut candidates)
+                }
+                Stmt::Switch { index, .. } => expr_constants(index, &address, &mut candidates),
                 Stmt::Call { .. } => {
                     for value in stmt.operands() {
-                        expr_constants(value, &mut candidates);
+                        expr_constants(value, &address, &mut candidates);
                     }
                 }
                 _ => {}
@@ -361,6 +368,99 @@ pub fn collect(ir: &FunctionIr, program: &Program) -> Vec<Reference> {
     references
 }
 
+/// The small constants of `ir` that are addresses, as relocations put them into the code
+/// of an object. One that an instruction without a relocation holds as well stays a number.
+fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
+    let image = &program.image;
+    let mut constants = FxHashSet::default();
+    if image.relocated_addresses.is_empty() && image.relocated_distances.is_empty() {
+        return constants;
+    }
+    let size = image
+        .functions
+        .get(&ir.addr)
+        .and_then(|function| function.size)
+        .unwrap_or(super::UNKNOWN_SIZE);
+    let fields = || {
+        image
+            .relocated_addresses
+            .range(ir.addr..ir.addr.saturating_add(size))
+    };
+    constants.extend(
+        fields()
+            .map(|(_, address)| *address)
+            .filter(|address| *address <= SMALL_CONSTANT),
+    );
+    let distances = image
+        .relocated_distances
+        .range(ir.addr..ir.addr.saturating_add(size))
+        .next();
+    if constants.is_empty() && distances.is_none() {
+        return constants;
+    }
+    let Ok(blocks) = crate::lift::lift(program, ir.addr, size, &FxHashSet::default()) else {
+        return FxHashSet::default();
+    };
+    let stmts = || blocks.iter().flat_map(|block| &block.stmts);
+    let instructions: BTreeSet<u64> = stmts().filter_map(Stmt::origin).collect();
+    // The instruction a field is in is the last that starts by it.
+    let mut relocated: FxHashSet<u64> = fields()
+        .filter_map(|(field, _)| instructions.range(..=*field).next_back().copied())
+        .collect();
+    // An ARM instruction holds the word it loads from beside the code. Where the word is a
+    // distance, the instruction that adds the program counter to it forms the address.
+    if image.isa == vlk_base::target::Isa::Arm32 {
+        let mut distances = Vec::new();
+        for stmt in stmts() {
+            let Some(at) = stmt.origin() else { continue };
+            let Some(word) = crate::lift::arm32_literal_address(image, at) else {
+                continue;
+            };
+            if image.relocated_addresses.contains_key(&word) {
+                relocated.insert(at);
+            } else if image.relocated_distances.contains(&word)
+                && let Stmt::Assign { dest, .. } = stmt
+                && let Some(distance) = image.read_vaddr(word, 4)
+            {
+                distances.push((dest.index, image.value(distance)));
+            }
+        }
+        for stmt in stmts() {
+            let Some(at) = stmt.origin() else { continue };
+            let thumb = image.arm_mode(at) == vlk_loader::loader::ArmMode::Thumb;
+            let counter = at + if thumb { 4 } else { 8 };
+            let mut read = Vec::new();
+            for value in stmt.operands() {
+                expr_constants(value, &|value| value == counter, &mut read);
+            }
+            if read.is_empty() {
+                continue;
+            }
+            constants.extend(
+                distances
+                    .iter()
+                    .filter(|(register, _)| {
+                        vlk_ir::ir::visit::statement_reads_register(stmt, *register)
+                    })
+                    .map(|(_, distance)| u64::from(counter.wrapping_add(*distance) as u32))
+                    .filter(|address| *address <= SMALL_CONSTANT),
+            );
+        }
+    }
+    let mut numbers = Vec::new();
+    for stmt in stmts() {
+        if stmt.origin().is_none_or(|at| !relocated.contains(&at)) {
+            for value in stmt.operands() {
+                expr_constants(value, &|value| constants.contains(&value), &mut numbers);
+            }
+        }
+    }
+    for number in numbers {
+        constants.remove(&number);
+    }
+    constants
+}
+
 /// The address and text of a string the word at `addr` points to, up to
 /// its zero byte.
 fn pointed_string(image: &Image, addr: u64) -> Option<(u64, String)> {
@@ -603,17 +703,17 @@ fn sized_string(
     ))
 }
 
-fn expr_constants(expr: &Expr, out: &mut Vec<u64>) {
+fn expr_constants(expr: &Expr, address: &impl Fn(u64) -> bool, out: &mut Vec<u64>) {
     match expr {
         Expr::Reg { .. } => {}
-        Expr::Const(value) if *value > SMALL_CONSTANT => out.push(*value),
+        Expr::Const(value) if address(*value) => out.push(*value),
         Expr::Const(_) => {}
         Expr::Bin { lhs, rhs, .. } => {
-            expr_constants(lhs, out);
-            expr_constants(rhs, out);
+            expr_constants(lhs, address, out);
+            expr_constants(rhs, address, out);
         }
-        Expr::Load { addr, .. } => expr_constants(addr, out),
-        Expr::SignExtend { value, .. } => expr_constants(value, out),
+        Expr::Load { addr, .. } => expr_constants(addr, address, out),
+        Expr::SignExtend { value, .. } => expr_constants(value, address, out),
         Expr::Select {
             lhs,
             rhs,
@@ -621,14 +721,14 @@ fn expr_constants(expr: &Expr, out: &mut Vec<u64>) {
             els,
             ..
         } => {
-            expr_constants(lhs, out);
-            expr_constants(rhs, out);
-            expr_constants(then, out);
-            expr_constants(els, out);
+            expr_constants(lhs, address, out);
+            expr_constants(rhs, address, out);
+            expr_constants(then, address, out);
+            expr_constants(els, address, out);
         }
         Expr::Apply { args, .. } => {
             for arg in args {
-                expr_constants(arg, out);
+                expr_constants(arg, address, out);
             }
         }
     }
@@ -1132,5 +1232,52 @@ mod tests {
             texts(&program, vec![assign(header)]),
             [(header, Some("%s: failed to unlock %s\n".to_owned()))]
         );
+    }
+
+    /// Objects start at zero, so their addresses are as small as numbers.
+    #[test]
+    fn a_small_constant_is_an_address_where_a_relocation_puts_it() {
+        let data = 0x40;
+        let texts = |code: &[u8]| {
+            let mut bytes = code.to_vec();
+            bytes.resize(0x30, 0xc3);
+            bytes.extend_from_slice(RODATA);
+            let mut image = Image::from_code(Isa::X86_64, 0, bytes);
+            image.format = Format::Elf;
+            image.sections[0].size = 0x30;
+            image.sections[0].file_size = 0x30;
+            image.sections.push(Section {
+                name: ".rodata".to_owned(),
+                vaddr: data,
+                size: RODATA.len() as u64,
+                file_offset: Some(0x30),
+                file_size: RODATA.len() as u64,
+                executable: false,
+                loaded: true,
+                read_only: true,
+            });
+            image.functions.insert(
+                0,
+                Function {
+                    addr: 0,
+                    size: Some(code.len() as u64),
+                    size_estimated: false,
+                    name: Some("function".to_owned()),
+                    aliases: Vec::new(),
+                    sources: vec![NameSource::Symtab],
+                    library: None,
+                },
+            );
+            // mov edi, 0x40
+            image.relocated_addresses.insert(1, data);
+            texts(
+                &Program::new(image),
+                vec![call(0x20, vec![Expr::Const(data)])],
+            )
+        };
+        let first = "%s: failed to unlock %s\n".to_owned();
+        assert_eq!(texts(&[0xbf, 0x40, 0, 0, 0, 0xc3]), [(data, Some(first))]);
+        // mov esi, 0x40, without a relocation
+        assert_eq!(texts(&[0xbf, 0x40, 0, 0, 0, 0xbe, 0x40, 0, 0, 0, 0xc3]), []);
     }
 }

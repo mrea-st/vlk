@@ -75,6 +75,6 @@ than four characters are left unchanged.
 
 `sh tests/scripts/make_string_decoding_fixtures.sh` builds the example functions in
 `target/string-decoding-fixtures/`. Substitute `target/string-decoding-fixtures/x86_64.O0.elf`
-for `app.elf` above. `cargo test --release --test string_decoding -- --test-threads 3 --nocapture`
+for `app.elf` above. `cargo test --release --test suite -- string_decoding:: --test-threads 3 --nocapture`
 compares recovered text with the source and native execution, reports found, wrong and missed
 counts per style and architecture, and runs the examples on this page.

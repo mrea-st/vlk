@@ -6,6 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct state;
 struct S1 {
     uint8_t gap_0x0[0x4];
     uint32_t f_4;

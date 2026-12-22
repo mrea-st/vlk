@@ -1,15 +1,14 @@
 //! Every fixture's printed functions against tests/golden/fixtures/, and readability counts
 //! against tests/golden/readability.txt. After an intended change, regenerate with
-//! `VLK_BLESS=1 cargo test --test golden` and review the diff. Finer counts (casts, locals,
+//! `VLK_BLESS=1 cargo test --test suite golden::` and review the diff. Finer counts (casts, locals,
 //! structure types, language groups) go to reports in target/reports, which nothing checks.
 
-mod common;
+use crate::common;
 #[path = "golden/goto_causes.rs"]
 mod goto_causes;
 #[path = "corpus/invariants.rs"]
 mod invariants;
-#[path = "support/readability.rs"]
-mod readability;
+use crate::support::readability;
 #[path = "golden/variable_webs.rs"]
 mod variable_webs;
 

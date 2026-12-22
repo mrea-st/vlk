@@ -115,12 +115,13 @@ fn every_declaration_parses_into_a_type_the_analysis_knows() {
         let (name, prototype) = parse(declaration);
         assert!(!name.is_empty(), "{declaration}");
         for ty in prototype.params.iter().chain([&prototype.ret]) {
-            // Every scalar has a known width; anything else is a pointer
-            // or a float.
+            // Every scalar has a known width; anything else is a pointer,
+            // a float or an argument list.
             assert!(
                 matches!(ty, CType::Void | CType::Pointer(_))
                     || ty.is_sse_float()
-                    || ty.integer().is_some(),
+                    || ty.integer().is_some()
+                    || *ty == CType::Named("va_list".to_owned()),
                 "{declaration}: {ty}"
             );
         }
@@ -448,4 +449,17 @@ fn integer_arguments_keep_floats_where_the_convention_passes_them_there() {
         .len(),
         2
     );
+}
+
+#[test]
+fn a_register_holds_an_address_for_an_argument_list() {
+    let vsnprintf = of("vsnprintf", false).expect("known");
+    assert_eq!(vsnprintf.list(), Some(3));
+    assert_eq!(vsnprintf.params[3], CType::Named("va_list".to_owned()));
+    let passed: Vec<_> = vsnprintf
+        .integer_params()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(passed, ["char *", "size_t", "const char *", "void *"]);
+    assert_eq!(vsnprintf.pointers(), 0b1101);
 }

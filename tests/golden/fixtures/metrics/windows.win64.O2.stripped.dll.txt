@@ -40,9 +40,7 @@ int32_t sub_180001020(int32_t a0) {
 /* vlk pseudo-C: sub_180001050 @ 0x180001050 */
 /* ref: 0x1800020a0 .rdata */
 double sub_180001050(double a0) {
-    uint64_t v2 = ((union { double value; uint64_t bits; }){ .value = a0 }).bits;
-
-    double v1 = ((union { uint64_t bits; double value; }){ .bits = v2 }).value;
+    double v1 = a0;
     uint32_t v3 = imported_value(7);
     return v1 + (int32_t)v3;
 }

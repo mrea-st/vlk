@@ -464,6 +464,7 @@ fn aapcs32_types(params: &[(&str, u64)]) -> vlk_loader::loader::dwarf::FunctionT
         variadic: false,
         members: Vec::new(),
         embedded_members: Vec::new(),
+        union_members: Vec::new(),
         definitions: Vec::new(),
         param_layouts: params
             .iter()

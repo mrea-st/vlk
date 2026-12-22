@@ -97,7 +97,7 @@ expressions stay as they were.
 
 The fixture sources are in `tests/cases/memory/`; `sh tests/scripts/make_memory_fixtures.sh`
 builds x86-64, i386, AArch64, ARM, Thumb and big-endian AArch64 images in
-`tests/data/byte_search/`, and `cargo test --release --test memory -- --test-threads 3` checks
+`tests/data/byte_search/`, and `cargo test --release --test suite -- memory:: --test-threads 3` checks
 the CLI, JavaScript and MCP against them.
 
 ## Inlined memory functions

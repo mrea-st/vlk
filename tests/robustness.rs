@@ -1,7 +1,7 @@
 //! Damaged files: truncated or with flipped bytes, a fixture either loads or
 //! fails with an error, and every function it lists analyzes without a panic.
 
-mod common;
+use crate::common;
 
 use vlk::eval;
 use vlk::service::Binary;

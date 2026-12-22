@@ -9,6 +9,8 @@
 0x2013c0 36 flags_set_mode symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct flags;
 /* end vlk prelude */
 
 == 0x201240 rect_area

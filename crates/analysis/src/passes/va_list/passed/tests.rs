@@ -1,0 +1,307 @@
+use super::*;
+use vlk_base::target::{Format, Isa};
+use vlk_ir::ir::RegRef;
+use vlk_types::types::{CType, Convention, Param};
+
+const PRINT: u64 = 0x1000;
+const OTHER: u64 = 0x2000;
+const LIST: i64 = -96;
+const COPY: i64 = -160;
+const BUFFER: i64 = -400;
+
+fn at(isa: Isa, offset: i64) -> Expr {
+    address(vlk_arch::arch::stack_pointer(isa), offset)
+}
+
+fn put(isa: Isa, offset: i64, value: Expr) -> Stmt {
+    Stmt::Store {
+        addr: at(isa, offset),
+        value,
+        width: 8,
+        at: None,
+    }
+}
+
+fn call(isa: Isa, target: u64, args: Vec<Expr>) -> Stmt {
+    let image = vlk_loader::loader::Image::from_code(isa, 0, Vec::new());
+    let mut call = crate::lift::call(
+        vlk_types::types::CallKind::Invoke,
+        &image,
+        &|_| Default::default(),
+        Some(target),
+        0,
+    );
+    if let Stmt::Call { args: passed, .. } = &mut call {
+        *passed = Some(args);
+    }
+    call
+}
+
+/// A function with one named argument that saves the others, then runs
+/// `body`.
+fn variadic(isa: Isa, convention: Convention, body: Vec<Stmt>) -> FunctionIr {
+    let arguments = convention.arguments();
+    let mut stmts: Vec<Stmt> = (1..8)
+        .map(|position| {
+            put(
+                isa,
+                -64 + 8 * position as i64,
+                Expr::reg(arguments[position], 64),
+            )
+        })
+        .collect();
+    if convention == Convention::Aapcs64 {
+        for (position, register) in convention.float_arguments().iter().enumerate() {
+            for half in 0..2 {
+                stmts.push(put(
+                    isa,
+                    -336 + 16 * position as i64 + 8 * i64::from(half),
+                    Expr::reg(register + half, 64),
+                ));
+            }
+        }
+    }
+    stmts.extend(body);
+    stmts.push(Stmt::Ret {
+        value: Expr::Const(0),
+        at: None,
+    });
+    let mut ir = FunctionIr::single_block(isa, stmts);
+    ir.convention = convention;
+    ir.variadic = true;
+    ir.ret_type = CType::I32;
+    ir.params = vec![Param {
+        index: arguments[0],
+        name: "format".to_owned(),
+        ty: CType::I64,
+    }];
+    ir
+}
+
+fn recovered(ir: &FunctionIr) -> bool {
+    let facts = Facts {
+        format: Some(Format::Elf),
+        declared_variadic: false,
+        takes_list: &|stmt| {
+            matches!(stmt, Stmt::Call { target: Some(target), .. } if *target == PRINT).then_some(1)
+        },
+    };
+    let mut after = ir.clone();
+    super::super::recover(&mut after, &facts);
+    let stmts = || after.blocks.iter().flat_map(|block| &block.stmts);
+    let started = stmts().any(vlk_ir::ir::va_list::is_list_access);
+    let passed = stmts()
+        .flat_map(Stmt::operands)
+        .any(vlk_ir::ir::va_list::is_list);
+    assert_eq!(started, passed, "{}", after.render());
+    assert_eq!(!started, after.render() == ir.render());
+    started
+}
+
+#[test]
+fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
+    let isa = Isa::RiscV64;
+    let format = Expr::reg(Convention::Lp64.arguments()[0], 64);
+    let load = |offset| Expr::Load {
+        addr: Box::new(at(isa, offset)),
+        width: 8,
+        signed: false,
+    };
+    let first = -56;
+    let set = put(isa, LIST, at(isa, first));
+    let print = |list: Expr| call(isa, PRINT, vec![format.clone(), list]);
+    let other = |value: Expr| call(isa, OTHER, vec![value]);
+    let keep = |value: Expr| Stmt::Assign {
+        dest: RegRef {
+            index: vlk_ir::ir::VARIABLE_BASE,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    for (name, body, expected) in [
+        ("directly", vec![set.clone(), print(at(isa, first))], true),
+        ("from its slot", vec![set.clone(), print(load(LIST))], true),
+        (
+            "with the buffer of another call",
+            vec![
+                other(at(isa, BUFFER)),
+                set.clone(),
+                print(load(LIST)),
+                other(at(isa, BUFFER)),
+            ],
+            true,
+        ),
+        (
+            "past the first argument",
+            vec![set.clone(), print(at(isa, first + 8))],
+            false,
+        ),
+        (
+            "twice",
+            vec![set.clone(), print(load(LIST)), print(load(LIST))],
+            false,
+        ),
+        (
+            "after a callee got the list",
+            vec![set.clone(), other(at(isa, LIST)), print(load(LIST))],
+            false,
+        ),
+        (
+            "after a callee got a saved register",
+            vec![set.clone(), other(at(isa, first + 16)), print(load(LIST))],
+            false,
+        ),
+        (
+            "with an argument read too",
+            vec![
+                set.clone(),
+                print(load(LIST)),
+                keep(load(first)),
+                other(Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64)),
+            ],
+            false,
+        ),
+        (
+            "with an argument on the stack read too",
+            vec![set.clone(), print(load(LIST)), other(load(8))],
+            false,
+        ),
+    ] {
+        let ir = variadic(isa, Convention::Lp64, body);
+        assert_eq!(recovered(&ir), expected, "{name}: {}", ir.render());
+    }
+    // In a loop the second turn passes a spent list.
+    let mut looping = variadic(isa, Convention::Lp64, vec![set]);
+    let ret = looping.blocks[0].stmts.pop().unwrap();
+    let start = looping.blocks[0].start + 0x100;
+    looping.blocks.push(vlk_ir::ir::Block {
+        start,
+        stmts: vec![
+            print(load(LIST)),
+            Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Ne,
+                lhs: format.clone(),
+                rhs: Expr::Const(0),
+                target: start,
+                at: None,
+            },
+        ],
+    });
+    looping.blocks.push(vlk_ir::ir::Block {
+        start: start + 0x100,
+        stmts: vec![ret],
+    });
+    assert!(!recovered(&looping), "{}", looping.render());
+}
+
+#[test]
+fn a_list_passed_as_a_copy_needs_every_field_copied() {
+    let isa = Isa::AArch64;
+    let format = Expr::reg(Convention::Aapcs64.arguments()[0], 64);
+    let fields = [
+        at(isa, 0),
+        at(isa, 0),
+        at(isa, -208),
+        Expr::Const(0xffff_ff80_ffff_ffc8),
+    ];
+    let body = |left_out: Option<usize>| {
+        let mut body: Vec<Stmt> = fields
+            .iter()
+            .enumerate()
+            .map(|(index, value)| put(isa, LIST + 8 * index as i64, value.clone()))
+            .collect();
+        body.extend(
+            (0..4)
+                .filter(|index| Some(*index) != left_out)
+                .map(|index| {
+                    let offset = 8 * index as i64;
+                    put(
+                        isa,
+                        COPY + offset,
+                        Expr::Load {
+                            addr: Box::new(at(isa, LIST + offset)),
+                            width: 8,
+                            signed: false,
+                        },
+                    )
+                }),
+        );
+        body.push(call(isa, PRINT, vec![format.clone(), at(isa, COPY)]));
+        body
+    };
+    let whole = variadic(isa, Convention::Aapcs64, body(None));
+    assert!(recovered(&whole), "{}", whole.render());
+    // The address of the copy comes from a slot of no list, which a callee
+    // given another local may have written.
+    for (called, expected) in [(false, true), (true, false)] {
+        let mut kept = body(None);
+        kept.pop();
+        kept.push(put(isa, BUFFER, at(isa, COPY)));
+        if called {
+            kept.push(call(isa, OTHER, vec![at(isa, BUFFER - 8)]));
+        }
+        let list = Expr::Load {
+            addr: Box::new(at(isa, BUFFER)),
+            width: 8,
+            signed: false,
+        };
+        kept.push(call(isa, PRINT, vec![format.clone(), list]));
+        let ir = variadic(isa, Convention::Aapcs64, kept);
+        assert_eq!(recovered(&ir), expected, "{}", ir.render());
+    }
+    for field in 0..4 {
+        let partial = variadic(isa, Convention::Aapcs64, body(Some(field)));
+        assert!(!recovered(&partial), "{field}: {}", partial.render());
+    }
+}
+
+#[test]
+fn a_list_on_the_stack_starts_past_the_named_parameters() {
+    let isa = Isa::I386;
+    let word = |offset: i64, value: Expr| Stmt::Store {
+        addr: at(isa, offset),
+        value,
+        width: 4,
+        at: None,
+    };
+    for (what, first, second, passed, expected) in [
+        ("past two words", (4, 4), (8, 4), 12, true),
+        ("past a double", (4, 4), (8, 8), 16, true),
+        ("at the second word of a double", (4, 4), (8, 8), 12, false),
+        ("past an argument with no name", (4, 4), (8, 4), 16, false),
+        ("past parameters with a gap", (4, 4), (12, 4), 16, false),
+    ] {
+        let format = Expr::Load {
+            addr: Box::new(at(isa, 4)),
+            width: 4,
+            signed: false,
+        };
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![
+                word(-8, at(isa, passed)),
+                call(isa, PRINT, vec![format, at(isa, passed)]),
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+        );
+        ir.convention = Convention::Cdecl;
+        ir.variadic = true;
+        ir.ret_type = CType::I32;
+        ir.stack_params = [first, second]
+            .into_iter()
+            .enumerate()
+            .map(|(position, (offset, size))| vlk_types::types::StackParam {
+                offset,
+                size,
+                name: format!("a{position}"),
+                ty: CType::I32,
+                position,
+            })
+            .collect();
+        assert_eq!(recovered(&ir), expected, "{what}: {}", ir.render());
+    }
+}

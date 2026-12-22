@@ -67,7 +67,7 @@ struct S3 *sub_201310(struct S3 *result, uint64_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_201350 @ 0x201350 */
 int64_t sub_201350(struct sub_201350_a0 a0) {
-    return a0.f_0 + a0.f_8 + a0.f_10 + a0.f_18;
+    return (uint64_t)a0.f_0 + a0.f_8 + a0.f_10 + a0.f_18;
 }
 
 == 0x201370 -

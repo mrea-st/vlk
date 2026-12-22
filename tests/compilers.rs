@@ -1,7 +1,7 @@
 //! The same programs built by compilers from about four years back to the
 //! latest release, from `tests/scripts/make_compiler_fixtures.sh`.
 
-mod common;
+use crate::common;
 
 use vlk::service::Binary;
 

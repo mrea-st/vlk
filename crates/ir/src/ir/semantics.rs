@@ -65,7 +65,8 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Compress { .. }
             | Operation::LaneMask(_)
             | Operation::Results
-            | Operation::LongDouble(_) => 64,
+            | Operation::LongDouble(_)
+            | Operation::VaList => 64,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
             Operation::HalfToFloat(precision) => u32::from(precision.bits()),
@@ -220,7 +221,10 @@ pub fn fold(op: Operation, args: &[u64]) -> Option<u64> {
     if faults(op, args)
         || matches!(
             op,
-            Operation::Undefined | Operation::Results | Operation::LongDouble(_)
+            Operation::Undefined
+                | Operation::Results
+                | Operation::LongDouble(_)
+                | Operation::VaList
         )
     {
         return None;
@@ -376,6 +380,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::LaneMask(_)
         | Operation::Results
         | Operation::LongDouble(_)
+        | Operation::VaList
         | Operation::Undefined => 64,
         Operation::WideDivide { bits, .. } => bits,
         Operation::IntToFloat { bits, .. }
@@ -606,7 +611,9 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             });
             sum as u64 & mask(2 * bits)
         }
-        Operation::Results | Operation::LongDouble(_) => args.first().copied().unwrap_or(0),
+        Operation::Results | Operation::LongDouble(_) | Operation::VaList => {
+            args.first().copied().unwrap_or(0)
+        }
         Operation::Undefined => 0,
         Operation::Crc32 { castagnoli, bits } => {
             let polynomial: u32 = if castagnoli { 0x82f6_3b78 } else { 0xedb8_8320 };

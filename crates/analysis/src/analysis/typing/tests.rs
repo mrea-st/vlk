@@ -595,6 +595,57 @@ fn pointer_returns_follow_parameter_copies_and_same_type_selects() {
     );
 }
 
+/// A null pointer returned on one path has the type of the pointer returned
+/// on the other; null alone, or beside another number, stays an integer.
+#[test]
+fn a_null_pointer_has_the_type_of_the_pointer_returned_beside_it() {
+    use vlk_ir::ir::Block;
+    let variable = vlk_ir::ir::VARIABLE_BASE;
+    let null_unless_called = |given: Vec<Stmt>, constant| {
+        let mut ir = pointer_case(vec![Stmt::Brif {
+            cond: vlk_ir::ir::Cond::Eq,
+            lhs: Expr::reg(2, 64),
+            rhs: Expr::Const(0),
+            target: 8,
+            at: None,
+        }]);
+        let mut called = given;
+        called.push(Stmt::Br {
+            target: Some(12),
+            at: None,
+        });
+        let null = assign(variable, Expr::Const(constant));
+        for (start, stmts) in [
+            (4, called),
+            (8, vec![null]),
+            (12, returned(Expr::reg(variable, 64))),
+        ] {
+            ir.blocks.push(Block { start, stmts });
+        }
+        ir
+    };
+    for (name, ir, expected) in [
+        (
+            "a call's pointer beside null",
+            null_unless_called(vec![pointer_import(variable)], 0),
+            CType::pointer_to(CType::Void),
+        ),
+        (
+            "a call's pointer beside a number",
+            null_unless_called(vec![pointer_import(variable)], 1),
+            CType::I64,
+        ),
+        (
+            "null on both paths",
+            null_unless_called(vec![assign(variable, Expr::Const(0))], 0),
+            CType::I64,
+        ),
+    ] {
+        eprintln!("{name}");
+        check_pointer_return(ir, expected);
+    }
+}
+
 fn pointer_join(second: CType) -> FunctionIr {
     use vlk_ir::ir::Block;
     let variable = vlk_ir::ir::VARIABLE_BASE;

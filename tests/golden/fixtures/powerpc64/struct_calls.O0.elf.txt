@@ -65,14 +65,14 @@ int state_fill(struct state *s, int flush) {
         if (*(int32_t *)((uint8_t *)s->owner + 0x8) == 0) {
             return flush;
         }
-        uint64_t *v3 = (uint64_t *)s->owner;
-        uint8_t *v4 = (uint8_t *)*v3;
-        *v3 = (uintptr_t)(v4 + 0x1);
+        struct stream *v3 = s->owner;
+        uint8_t *v4 = v3->next;
+        v3->next = v4 + 0x1;
         s->window[s->position + s->lookahead] = *v4;
-        uint32_t *v7 = (uint32_t *)s->owner;
-        v7[2] += -1;
-        uint8_t *v8 = (uint8_t *)s;
-        *(uint32_t *)(v8 + 0x1c) = *(uint32_t *)(v8 + 0x1c) + 1;
+        struct stream *v7 = s->owner;
+        v7->avail += -1;
+        struct state *v8 = s;
+        v8->lookahead += 1;
     }
     return 0;
 }

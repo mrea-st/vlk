@@ -5,7 +5,7 @@
 //! again to decompile alone; here they check a fixed sample, and the Validate
 //! workflow checks every function (`--ignored`).
 
-mod common;
+use crate::common;
 
 use vlk::service::Binary;
 

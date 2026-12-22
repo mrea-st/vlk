@@ -12,6 +12,7 @@ extern uint32_t sink; /* address: 0x204 */
 == 0x0 sum_while
 -- decompile
 /* vlk pseudo-C: sum_while @ 0x0 */
+/* ref: 0x204 .bss */
 int32_t sum_while(int32_t a0) {
     uint32_t v2;
     int32_t v3;
@@ -63,10 +64,13 @@ int32_t sum_while(int32_t a0) {
     } while (v1 != 0);
     return v3;
 }
+-- references
+0x204 .bss
 
 == 0xf0 count_down
 -- decompile
 /* vlk pseudo-C: count_down @ 0xf0 */
+/* ref: 0x204 .bss */
 int32_t count_down(int32_t a0) {
     uint32_t v6;
 
@@ -100,10 +104,13 @@ int32_t count_down(int32_t a0) {
     }
     return v1;
 }
+-- references
+0x204 .bss
 
 == 0x190 sum_skip_odd
 -- decompile
 /* vlk pseudo-C: sum_skip_odd @ 0x190 */
+/* ref: 0x204 .bss */
 int32_t sum_skip_odd(int32_t a0) {
     int32_t v2;
 
@@ -128,6 +135,8 @@ int32_t sum_skip_odd(int32_t a0) {
     }
     return v2;
 }
+-- references
+0x204 .bss
 
 == 0x1e0 find_first
 -- decompile

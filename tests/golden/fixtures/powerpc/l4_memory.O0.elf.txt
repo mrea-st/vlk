@@ -6,8 +6,6 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; };
-
 extern int g_counter; /* address: 0x100202dc */
 extern uint32_t banner; /* address: 0x100202d8 */
 /* end vlk prelude */
@@ -17,9 +15,9 @@ extern uint32_t banner; /* address: 0x100202d8 */
 /* vlk pseudo-C: point_dot @ 0x10010170 */
 struct point { int x; int y; };
 int point_dot(struct point *a, struct point *b) {
-    struct S1 *v1 = (struct S1 *)a;
+    struct point *v1 = a;
     struct point *v2 = b;
-    return v1->f_0 * v2->x + v1->f_4 * v2->y;
+    return (uint32_t)v1->x * v2->x + (uint32_t)v1->y * v2->y;
 }
 
 == 0x100101b4 array_sum

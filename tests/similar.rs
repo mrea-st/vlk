@@ -1,6 +1,6 @@
 //! Ranking against symbol ground truth; function names are not scoring features.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeMap;
 use std::fs;

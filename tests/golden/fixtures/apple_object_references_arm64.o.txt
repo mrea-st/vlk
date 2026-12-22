@@ -37,9 +37,12 @@ unsigned long greet(const char *who) {
 == 0x4c _name_of
 -- decompile
 /* vlk pseudo-C: _name_of @ 0x4c */
+/* ref: 0x98 -> 0x86 "zero" */
 char *name_of(unsigned char index) {
     return (char *)names[index - (uint32_t)(index * 0xab >> 9) * 3 & 0xff];
 }
+-- references
+0x98 -> 0x86 "zero"
 
 == 0x74 _narrow_sum
 -- decompile

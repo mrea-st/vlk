@@ -257,7 +257,7 @@ impl Side {
                             let value = match &stored.within[usize::from(written)] {
                                 Some(within) => format!(
                                     "(ite {within} {} {value})",
-                                    self.select(&layer.memory, &load.address, byte)
+                                    self.select(&layer.memory, load, byte)
                                 ),
                                 None => value,
                             };
@@ -285,12 +285,10 @@ impl Side {
                 let mut left = Vec::new();
                 let mut tests = Vec::new();
                 for &byte in &pending {
-                    let at = self.byte_address(&load.address, byte);
+                    let at = self.byte_address(&load.address, byte, load.width);
                     match self.keeps(writes, load.addr, byte, &at).as_str() {
                         "true" => left.push(byte),
-                        "false" => {
-                            found.push((byte, self.select(&layer.memory, &load.address, byte)))
-                        }
+                        "false" => found.push((byte, self.select(&layer.memory, load, byte))),
                         kept => {
                             left.push(byte);
                             tests.push(kept.to_owned());
@@ -345,7 +343,7 @@ impl Side {
                 writes,
                 load.addr,
                 byte,
-                &self.byte_address(&load.address, byte),
+                &self.byte_address(&load.address, byte, load.width),
             ) == "true")
                 .then_some(None),
         }
@@ -365,8 +363,14 @@ impl Side {
         pending: &[u8],
         before: String,
     ) -> String {
-        let distance = format!("(bvsub {} {})", load.address, stored.base);
-        let distance = script.define(BITS, wrapped(&distance, self.pointer_bits));
+        // Of two whole addresses, as the solver looks through the low bits of a difference and
+        // the two sides' would no longer be of one address.
+        let base = if self.pointer_bits < 64 {
+            script.define(BITS, wrapped(&stored.base, self.pointer_bits))
+        } else {
+            stored.base.clone()
+        };
+        let distance = script.define(BITS, format!("(bvsub {} {base})", load.address));
         let before = script.define(BITS, before);
         let bytes: Vec<(u8, String)> = pending
             .iter()
@@ -381,16 +385,17 @@ impl Side {
                 // `past - byte` past the store's, modulo the pointers' range, so
                 // `offset + past - byte` past the store's base.
                 for past in 0..stored.width {
-                    let at = format!(
-                        "(= {distance} {})",
-                        constant(
-                            stored
-                                .offset
-                                .wrapping_add(u64::from(past))
-                                .wrapping_sub(u64::from(byte))
-                                & mask(self.pointer_bits)
-                        )
-                    );
+                    let past_base = stored
+                        .offset
+                        .wrapping_add(u64::from(past))
+                        .wrapping_sub(u64::from(byte))
+                        & mask(self.pointer_bits);
+                    let mut at = format!("(= {distance} {})", constant(past_base));
+                    if self.pointer_bits < 64 {
+                        // Or a turn less, where the load's address is below the base.
+                        let below = past_base.wrapping_sub(1 << self.pointer_bits);
+                        at = format!("(or {at} (= {distance} {}))", constant(below));
+                    }
                     let at = match &stored.within[usize::from(past)] {
                         Some(within) => format!("(and {at} (not {within}))"),
                         None => at,
@@ -407,7 +412,7 @@ impl Side {
     fn selected(&self, script: &mut Script, load: &Load, memory: &str, pending: &[u8]) -> String {
         let bytes: Vec<(u8, String)> = pending
             .iter()
-            .map(|&byte| (byte, self.select(memory, &load.address, byte)))
+            .map(|&byte| (byte, self.select(memory, load, byte)))
             .collect();
         self.assemble(script, load, &bytes, None)
     }
@@ -459,18 +464,25 @@ impl Side {
         value
     }
 
-    /// The byte `byte` past `address`, which is one the target has.
-    fn byte_address(&self, address: &str, byte: u8) -> String {
+    /// The byte `byte` past `address`, which is one the target has, of an access of `width`
+    /// bytes. Only an access at the end of the address space wraps; elsewhere its bytes are
+    /// written from its whole address, so that they are equal on both sides once that is.
+    fn byte_address(&self, address: &str, byte: u8, width: u8) -> String {
         if byte == 0 {
-            address.to_owned()
-        } else {
-            let at = format!("(bvadd {address} {})", constant(u64::from(byte)));
-            wrapped(&at, self.pointer_bits)
+            return address.to_owned();
         }
+        let at = format!("(bvadd {address} {})", constant(u64::from(byte)));
+        if self.pointer_bits == 64 {
+            return at;
+        }
+        let last = (1 << self.pointer_bits) - u64::from(width);
+        let turned = wrapped(&at, self.pointer_bits);
+        format!("(ite (bvule {address} {}) {at} {turned})", constant(last))
     }
 
-    fn select(&self, memory: &str, address: &str, byte: u8) -> String {
-        format!("(select {memory} {})", self.byte_address(address, byte))
+    fn select(&self, memory: &str, load: &Load, byte: u8) -> String {
+        let at = self.byte_address(&load.address, byte, load.width);
+        format!("(select {memory} {at})")
     }
 
     /// Whether a change of memory that `writes` keeps the byte `byte` past `addr`, at `at`.
@@ -650,7 +662,7 @@ impl Side {
 
     /// Stores `value` at `addr` and adds the store to the layers.
     pub(super) fn store(&mut self, script: &mut Script, addr: &str, value: &str, width: u8) {
-        let address = script.define(BITS, addr.to_owned());
+        let address = script.define(BITS, wrapped(addr, self.pointer_bits));
         let stored = script.define(BITS, value.to_owned());
         let inner = self.memory.clone();
         let mut memory = self.memory.clone();
@@ -662,9 +674,13 @@ impl Side {
             } else {
                 byte
             };
-            let at = format!("(bvadd {address} {})", constant(u64::from(place)));
             // Written as the loads' addresses are.
-            let at = script.normalized(wrapped(&at, self.pointer_bits));
+            let at = if self.pointer_bits == 64 {
+                format!("(bvadd {address} {})", constant(u64::from(place)))
+            } else {
+                self.byte_address(&address, place, width)
+            };
+            let at = script.normalized(at);
             let value = format!("((_ extract {} {first}) {stored})", first + 7);
             memory = match crate::smt::within_constant_data("at") {
                 Some(inside) => {

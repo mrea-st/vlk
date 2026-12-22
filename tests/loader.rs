@@ -1,7 +1,7 @@
 //! What the loader reads where the program reads it: pointers a dynamic
 //! loader fills, and data a damaged header places out of reach.
 
-mod common;
+use crate::common;
 
 use vlk::service::Binary;
 

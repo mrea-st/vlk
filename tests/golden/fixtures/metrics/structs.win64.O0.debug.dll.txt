@@ -9,6 +9,8 @@
 0x180001180 39 flags_set_mode symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct flags;
 /* end vlk prelude */
 
 == 0x180001000 rect_area

@@ -10,6 +10,7 @@ extern uint32_t g_sink; /* address: 0x14c */
 == 0x0 dense
 -- decompile
 /* vlk pseudo-C: dense @ 0x0 */
+/* ref: 0x14c .bss */
 int32_t dense(uint32_t a0) {
     int32_t v3;
 
@@ -76,6 +77,8 @@ int32_t dense(uint32_t a0) {
     g_sink = v3;
     return g_sink;
 }
+-- references
+0x14c .bss
 
 == 0x10c sparse
 -- decompile

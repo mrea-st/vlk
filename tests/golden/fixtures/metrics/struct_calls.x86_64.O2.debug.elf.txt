@@ -6,8 +6,6 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct state_fill_s1 { uint8_t *f_0; uint32_t f_8; };
-
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
 static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
@@ -81,15 +79,15 @@ int state_fill(struct state *s, int flush) {
     if (v1 > 3) {
         return 0;
     }
-    struct state_fill_s1 *v2 = (struct state_fill_s1 *)s->owner;
-    int32_t v3 = v2->f_8;
+    struct stream *v2 = s->owner;
+    int32_t v3 = v2->avail;
     while (v3 != 0) {
-        uint8_t *v4 = v2->f_0;
-        v2->f_0 = v4 + 0x1;
+        uint8_t *v4 = v2->next;
+        v2->next = v4 + 0x1;
         s->window[v1 + s->position] = *v4;
-        v2 = (struct state_fill_s1 *)s->owner;
-        v3 = v2->f_8 - 1;
-        v2->f_8 = v3;
+        v2 = s->owner;
+        v3 = v2->avail - 1;
+        v2->avail = v3;
         v1 = s->lookahead + 1;
         s->lookahead = v1;
         if (v1 >= 4) {

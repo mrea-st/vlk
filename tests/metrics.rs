@@ -2,7 +2,7 @@
 //! of their `*.debug.elf` / `*.debug.dll` builds. Results are kept in
 //! tests/golden/metrics.txt; any change fails until blessed with `VLK_BLESS=1`.
 
-mod common;
+use crate::common;
 #[path = "metrics/structures.rs"]
 mod structures;
 

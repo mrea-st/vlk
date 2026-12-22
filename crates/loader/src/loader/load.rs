@@ -107,7 +107,7 @@ pub fn load(
     if arm_be32 {
         relocate::arm_be32_to_be8(&file, &mut relocated);
     }
-    relocate::apply(
+    let (relocated_addresses, relocated_distances) = relocate::apply(
         &file,
         &bases,
         &externals,
@@ -316,6 +316,8 @@ pub fn load(
         landing_sites: Default::default(),
         relocations,
         relocation_symbols,
+        relocated_addresses,
+        relocated_distances,
         relocatable: file.kind() == object::ObjectKind::Relocatable,
         imports: plt::imports(&file).into_iter().collect(),
         import_addends: BTreeMap::new(),

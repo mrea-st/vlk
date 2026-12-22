@@ -462,7 +462,7 @@ fn node_facts(ir: &FunctionIr, facts: &super::structures::Facts, node: Node) -> 
     };
     match node {
         Node::Register(_, register) => {
-            let strides = Strides::of_register(ir, register, &facts.touches);
+            let strides = Strides::of_register(ir, register, &facts.writes, &facts.touches);
             let size = strides.as_ref().and_then(Strides::size);
             let given = ir
                 .params

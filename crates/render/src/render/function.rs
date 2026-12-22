@@ -181,13 +181,14 @@ fn prepare_function(
     };
     let prototypes = |ir: &FunctionIr| variables::prototypes(ir, symbols);
     let call_names = super::locals::call_names(symbols);
+    let takes_list = |call: &vlk_ir::ir::Stmt| super::variadic::takes_list(call, symbols);
     let inputs = vlk_analysis::passes::printing::Inputs {
         format: symbols.target_format,
         name: symbols
             .original_or_printed_function_name(ir.addr)
             .map(String::as_str),
         keeps_target: &keeps_target,
-        va_list: super::variadic::facts(ir, symbols),
+        va_list: super::variadic::facts(ir, symbols, &takes_list),
         prototypes: &prototypes,
         variable_types: symbols
             .variable_types
@@ -492,7 +493,7 @@ fn render_with(
     // Any other machine register the body uses is a variable of its own;
     // Go keeps the running goroutine in r14.
     let (used_registers, written_registers) = machine_registers(ir);
-    let readonly_floats = readonly_floats(interface, &float_entries, &written_registers);
+    let readonly_floats = readonly_floats(ir, interface, &float_entries);
     let project_names = project_names(ir, symbols, &variable_types, &names, &mut machine_reserved);
     for (index, name) in &project_names {
         names.insert(*index, name);
@@ -736,7 +737,7 @@ fn render_with(
                     .map(|precision| (param.name.clone(), precision))
             }))
             .collect(),
-        signed_locals: signed_locals(&locals.declarations),
+        signed_locals: signed_locals(&locals.declarations, ir),
         local_element_types: local_element_types(&locals.declarations),
         local_structures: local_structures(&locals.declarations),
         local_scaled: scaled_locals(&locals.declarations),

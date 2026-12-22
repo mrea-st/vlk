@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use rustc_hash::FxHashSet;
 use std::fmt::Write as _;
@@ -551,4 +551,44 @@ fn a_halfword_table_branch_prints_as_a_switch() {
     assert!(rendered.contains("switch ("), "{rendered}");
     assert_eq!(rendered.matches("case ").count(), 16, "{rendered}");
     assert!(!rendered.contains("sub_"), "{rendered}");
+}
+
+/// Code in a shared object reads the constants beside it, but for a word the
+/// dynamic loader relocates. Skipped without the compiler or the linker.
+#[test]
+fn constants_in_the_code_of_a_shared_object_are_read() {
+    let scratch = common::root().join("target/arm32-shared-constants");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("constants.s");
+    std::fs::write(
+        &source,
+        ".text\n.arm\n\
+         .global fixed\n.type fixed, %function\nfixed:\n ldr r0, 1f\n bx lr\n1: .word 0x12345678\n.size fixed, .-fixed\n\
+         .global moved\n.type moved, %function\nmoved:\n ldr r0, 1f\n bx lr\n1: .word fixed\n.size moved, .-moved\n",
+    )
+    .unwrap();
+    let object = scratch.join("constants.so");
+    let built = Command::new("clang")
+        .args([
+            "--target=armv7a-linux-gnueabihf",
+            "-shared",
+            "-nostdlib",
+            "-fuse-ld=lld",
+            "-Wl,-z,notext",
+        ])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !built.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test("the shared constants check: no compiler for the target on PATH");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap();
+    for (name, read) in [("fixed", false), ("moved", true)] {
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        assert_eq!(code.contains("*("), read, "{code}");
+        assert_eq!(code.contains("0x12345678"), !read, "{code}");
+    }
 }

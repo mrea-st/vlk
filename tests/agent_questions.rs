@@ -1,7 +1,7 @@
 //! Questions an agent asks about a binary, each answered by one MCP tool
 //! call against a program whose answers are known.
 
-mod common;
+use crate::common;
 
 use std::io::Write;
 use std::process::{Command, Stdio};

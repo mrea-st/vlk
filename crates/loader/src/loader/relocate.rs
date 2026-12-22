@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use object::read::{File as ObjFile, Object, ObjectSection, ObjectSymbol, ObjectSymbolTable};
 use object::{
@@ -315,7 +316,8 @@ fn riscv_high_parts(
 }
 
 /// A relocation against an undefined symbol, or of a kind this does not model, leaves
-/// its place as the object has it.
+/// its place as the object has it. Returns the addresses put into code, but for those of
+/// branches, by the address of the field each is put in.
 pub(super) fn apply(
     file: &ObjFile,
     bases: &FxHashMap<SectionIndex, u64>,
@@ -323,7 +325,9 @@ pub(super) fn apply(
     got: &got::Got,
     branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
     bytes: &mut Cow<'_, [u8]>,
-) {
+) -> (BTreeMap<u64, u64>, BTreeSet<u64>) {
+    let mut addresses = BTreeMap::new();
+    let mut distances = BTreeSet::new();
     // Debug information is not loaded: it and the offsets into it start at
     // zero.
     let debug = |index: SectionIndex| {
@@ -353,13 +357,19 @@ pub(super) fn apply(
             continue;
         };
         for (offset, relocation) in section.relocations() {
+            let pc = base.wrapping_add(offset);
+            let mut put = |address: u64| {
+                if !bases.is_empty()
+                    && section.kind() == SectionKind::Text
+                    && !branch(&section, offset, &relocation)
+                {
+                    addresses.insert(pc, address);
+                }
+            };
             if got::reaches_through(file.architecture(), &relocation)
                 && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
             {
-                let at = got::Place {
-                    place,
-                    pc: base.wrapping_add(offset),
-                };
+                let at = got::Place { place, pc };
                 got::patch(
                     file,
                     bases,
@@ -369,6 +379,10 @@ pub(super) fn apply(
                     &at,
                     &relocation,
                 );
+                if let Some(address) = got::reached_from_table(file, got, bytes, place, &relocation)
+                {
+                    put(address);
+                }
                 continue;
             }
             let target = match relocation.target() {
@@ -389,6 +403,15 @@ pub(super) fn apply(
                 // A Mach-O place holds the address in the section as the
                 // object places it, which the layout keeps.
                 RelocationTarget::Section(_) if file.format() == object::BinaryFormat::MachO => {
+                    if file.architecture() == object::Architecture::X86_64
+                        && relocation.kind() == RelocationKind::Relative
+                        && relocation.size() == 32
+                        && let Ok(place) = usize::try_from(file_offset.saturating_add(offset))
+                        && let Some(distance) = read_u32(bytes, place)
+                    {
+                        let end = pc.wrapping_add(4);
+                        put(end.wrapping_add_signed(i64::from(distance as i32)));
+                    }
                     continue;
                 }
                 RelocationTarget::Section(index) => match bases.get(&index) {
@@ -411,10 +434,12 @@ pub(super) fn apply(
             let Some(place) = usize::try_from(file_offset.saturating_add(offset)).ok() else {
                 continue;
             };
-            let pc = base.wrapping_add(offset);
             if riscv {
                 if let RelocationFlags::Elf { r_type } = relocation.flags() {
                     let value = target.wrapping_add_signed(relocation.addend());
+                    // The relocation of a pc-relative low part names the instruction
+                    // with the high part.
+                    put(high_parts.get(&value).copied().unwrap_or(value));
                     patch_riscv(bytes.to_mut(), place, pc, value, r_type, &high_parts);
                 }
                 continue;
@@ -422,7 +447,7 @@ pub(super) fn apply(
             if file.architecture() == object::Architecture::Arm
                 && (file.is_little_endian() || arm_be32(file))
                 && let RelocationFlags::Elf { r_type } = relocation.flags()
-                && patch_arm(
+                && let Some(value) = patch_arm(
                     bytes.to_mut(),
                     place,
                     pc,
@@ -431,6 +456,16 @@ pub(super) fn apply(
                     !file.is_little_endian(),
                 )
             {
+                match r_type {
+                    // The code adds its own address to the word.
+                    object::elf::R_ARM_REL32
+                        if !bases.is_empty() && section.kind() == SectionKind::Text =>
+                    {
+                        distances.insert(pc);
+                    }
+                    object::elf::R_ARM_REL32 | object::elf::R_ARM_PREL31 => {}
+                    _ => put(value),
+                }
                 continue;
             }
             if file.architecture() == object::Architecture::PowerPc {
@@ -465,7 +500,7 @@ pub(super) fn apply(
                 }
             };
             turn(bytes.to_mut());
-            patch(
+            let value = patch(
                 file.architecture(),
                 bytes.to_mut(),
                 place,
@@ -474,8 +509,20 @@ pub(super) fn apply(
                 &relocation,
             );
             turn(bytes.to_mut());
+            let x86 = matches!(
+                file.architecture(),
+                object::Architecture::I386 | object::Architecture::X86_64
+            );
+            match relocation.kind() {
+                // Counted from the end of the instruction, whose last four bytes the
+                // field is where the instruction takes an address.
+                RelocationKind::Relative if x86 => put(value.wrapping_add(4)),
+                RelocationKind::Relative => {}
+                _ => put(value),
+            }
         }
     }
+    (addresses, distances)
 }
 
 pub(super) fn end_of_sections(
@@ -857,6 +904,7 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
     }
 }
 
+/// Puts `symbol` and its addend into the field at `place`, and returns their sum.
 fn patch(
     architecture: object::Architecture,
     bytes: &mut [u8],
@@ -864,7 +912,7 @@ fn patch(
     pc: u64,
     symbol: u64,
     relocation: &object::Relocation,
-) {
+) -> u64 {
     let r_type = elf_type(architecture, relocation, || read_u32(bytes, place));
     let implicit = if field_holds_addend(architecture, relocation) {
         match relocation.size() {
@@ -881,7 +929,7 @@ fn patch(
     if let Some(r_type) = r_type
         && let Some(()) = patch_aarch64(bytes, place, pc, value, r_type)
     {
-        return;
+        return value;
     }
     match (relocation.kind(), relocation.encoding(), relocation.size()) {
         (RelocationKind::Absolute, object::RelocationEncoding::Generic, 64) => {
@@ -904,6 +952,7 @@ fn patch(
         }
         _ => {}
     }
+    value
 }
 
 fn patch_aarch64(
@@ -1140,8 +1189,8 @@ pub(super) fn arm_be32_to_be8(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) {
 /// Patches a word holding the distance from itself to the symbol, in all
 /// its bits or in the low 31 of an exception index entry, or the 16-bit
 /// immediate of a 32-bit ARM or Thumb MOVW or MOVT with half of the
-/// symbol's address; the field holds the addend, signed. Returns whether the
-/// relocation is of such a kind.
+/// symbol's address; the field holds the addend, signed. Returns the symbol's
+/// address plus the addend, or None for a relocation left to `patch`.
 fn patch_arm(
     bytes: &mut [u8],
     place: usize,
@@ -1149,36 +1198,37 @@ fn patch_arm(
     symbol: u64,
     r_type: object::elf::RelocationType,
     big: bool,
-) -> bool {
+) -> Option<u64> {
     use object::elf;
     if r_type == elf::R_ARM_REL32 {
-        if let Some(addend) = read_u32(bytes, place) {
-            let addend = turned(addend, big);
-            let value = symbol.wrapping_add_signed(i64::from(addend as i32));
-            write_u32(bytes, place, turned(value.wrapping_sub(pc) as u32, big));
-        }
-        return true;
+        let Some(addend) = read_u32(bytes, place) else {
+            return Some(symbol);
+        };
+        let value = symbol.wrapping_add_signed(i64::from(turned(addend, big) as i32));
+        write_u32(bytes, place, turned(value.wrapping_sub(pc) as u32, big));
+        return Some(value);
     }
     // The low 31 bits hold the distance, the top bit is kept.
     if r_type == elf::R_ARM_PREL31 {
-        if let Some(word) = read_u32(bytes, place) {
-            let word = turned(word, big);
-            let addend = i64::from(((word << 1) as i32) >> 1);
-            let distance = symbol.wrapping_add_signed(addend).wrapping_sub(pc) as u32;
-            let patched = word & 0x8000_0000 | distance & 0x7fff_ffff;
-            write_u32(bytes, place, turned(patched, big));
-        }
-        return true;
+        let Some(word) = read_u32(bytes, place) else {
+            return Some(symbol);
+        };
+        let word = turned(word, big);
+        let value = symbol.wrapping_add_signed(i64::from(((word << 1) as i32) >> 1));
+        let distance = value.wrapping_sub(pc) as u32;
+        let patched = word & 0x8000_0000 | distance & 0x7fff_ffff;
+        write_u32(bytes, place, turned(patched, big));
+        return Some(value);
     }
     let (thumb, high) = match r_type {
         elf::R_ARM_MOVW_ABS_NC => (false, false),
         elf::R_ARM_MOVT_ABS => (false, true),
         elf::R_ARM_THM_MOVW_ABS_NC => (true, false),
         elf::R_ARM_THM_MOVT_ABS => (true, true),
-        _ => return false,
+        _ => return None,
     };
     let Some(word) = read_u32(bytes, place) else {
-        return true;
+        return Some(symbol);
     };
     // A Thumb instruction is two halfwords, the first in the low half here.
     let (imm16, clear) = if thumb {
@@ -1200,7 +1250,7 @@ fn patch_arm(
         (field >> 12 & 0xf) << 16 | field & 0xfff
     };
     write_u32(bytes, place, word & !clear | encoded);
-    true
+    Some(value)
 }
 
 fn turned(value: u32, big: bool) -> u32 {

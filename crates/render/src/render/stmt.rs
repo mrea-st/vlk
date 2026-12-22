@@ -90,14 +90,30 @@ pub(super) fn returned(value: &Expr, ctx: &Ctx<'_>) -> String {
 
 /// The value as C takes it into a pointer of type `pointer`, or into an
 /// integer when that is None: C converts between the two only by a cast.
-/// Whether a pointer to `target` is a pointer of type `ty`, or differs from
-/// it only in the signedness of an integer it points to, which C converts
-/// without a cast.
+/// Whether a pointer to `target` is a pointer of type `ty`, however the two spell an
+/// integer, or differs from it only in the signedness of an integer it points to, which
+/// C converts without a cast.
 fn same_pointer_up_to_sign(target: &CType, ty: &str) -> bool {
-    let matches =
-        |target: &CType| CType::pointer_to(target.clone()).to_string().trim_end() == ty.trim_end();
-    matches(target)
-        || matches!(target, CType::Int { bytes, signed } if matches(&CType::int(*bytes, !signed)))
+    fn pointed(ty: &str) -> (String, usize) {
+        let base = ty.trim_end_matches(['*', ' ']);
+        let depth = ty.bytes().filter(|byte| *byte == b'*').count();
+        let base = vlk_types::types::fixed_width_integer(base)
+            .map_or_else(|| base.to_owned(), |ty| ty.to_string());
+        (base, depth)
+    }
+    let spelled = CType::pointer_to(target.clone()).to_string();
+    if spelled.trim_end() == ty.trim_end() {
+        return true;
+    }
+    if [spelled.as_str(), ty].iter().any(|ty| ty.contains('(')) {
+        return false;
+    }
+    let (from, to) = (pointed(&spelled), pointed(ty));
+    let unsigned = |(base, depth): &(String, usize)| match base.strip_prefix("int") {
+        Some(width) if *depth == 1 && width.ends_with("_t") => (format!("uint{width}"), 1),
+        _ => (base.clone(), *depth),
+    };
+    from == to || unsigned(&from) == unsigned(&to)
 }
 
 pub(super) fn conformed(
@@ -146,13 +162,7 @@ pub(super) fn conformed(
     {
         return format!("({ty})({address})");
     }
-    // Untyped memory may extend beyond the first string terminator.
-    let raw_memory = pointer.is_some_and(|ty| matches!(ty.trim(), "void *" | "const void *"))
-        && matches!(value, Expr::Const(addr) if ctx.strings.contains_key(addr));
-    let printed = if pointer.is_some()
-        && matches!(value, Expr::Const(_))
-        && (!printed.is_pointer() || raw_memory)
-    {
+    let printed = if pointer.is_some() && matches!(value, Expr::Const(_)) && !printed.is_pointer() {
         expr::print_address(value, ctx)
     } else {
         printed
@@ -774,11 +784,43 @@ mod tests {
     }
 
     #[test]
+    fn pointers_to_one_integer_spelled_two_ways_convert_without_a_cast() {
+        let named = |name: &str| CType::Named(name.to_owned());
+        assert!(same_pointer_up_to_sign(
+            &named("short unsigned int"),
+            "uint16_t *"
+        ));
+        assert!(same_pointer_up_to_sign(
+            &CType::int(1, false),
+            "unsigned char *"
+        ));
+        assert!(same_pointer_up_to_sign(
+            &CType::pointer_to(named("unsigned int")),
+            "uint32_t **"
+        ));
+        // `long` and `long long` are types of their own, as `char` is.
+        for (target, ty) in [
+            ("long unsigned int", "uint64_t *"),
+            ("char", "int8_t *"),
+            ("const unsigned char", "uint8_t *"),
+            ("short unsigned int", "uint32_t *"),
+        ] {
+            assert!(!same_pointer_up_to_sign(&named(target), ty), "{target}");
+        }
+        assert!(!same_pointer_up_to_sign(
+            &named("short unsigned int"),
+            "uint16_t **"
+        ));
+    }
+
+    #[test]
     fn pointers_differing_only_in_integer_signedness_convert_without_a_cast() {
         assert!(same_pointer_up_to_sign(&CType::int(8, true), "uint64_t *"));
         assert!(same_pointer_up_to_sign(&CType::int(1, false), "int8_t *"));
         assert!(same_pointer_up_to_sign(&CType::int(4, false), "uint32_t *"));
         assert!(!same_pointer_up_to_sign(&CType::int(8, true), "uint16_t *"));
+        let pointer = CType::pointer_to(CType::int(4, true));
+        assert!(!same_pointer_up_to_sign(&pointer, "uint32_t **"));
         assert!(!same_pointer_up_to_sign(
             &CType::Named("_Bool".into()),
             "int8_t *"

@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use rustc_hash::FxHashSet;
 use std::fmt::Write as _;

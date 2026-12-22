@@ -3,7 +3,7 @@
 //! on arm64.
 
 use rustc_hash::FxHashMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use vlk_ir::ir::Stmt;
 use vlk_loader::loader::{Image, NameSource};
@@ -98,6 +98,10 @@ pub struct Prototype {
     pub scans: bool,
 }
 
+fn is_list(ty: &CType) -> bool {
+    matches!(ty, CType::Named(name) if name == "va_list")
+}
+
 impl Prototype {
     #[must_use]
     pub fn fixed(&self) -> usize {
@@ -110,9 +114,14 @@ impl Prototype {
     }
 
     /// The types of the integer and pointer arguments, in the order the
-    /// argument registers take them.
+    /// argument registers take them. What a register holds for a `va_list`
+    /// is an address, whatever the ABI makes of the type.
     pub fn integer_params(&self) -> impl Iterator<Item = &CType> {
-        self.params.iter().filter(|ty| !ty.is_sse_float())
+        static ADDRESS: LazyLock<CType> = LazyLock::new(|| CType::pointer_to(CType::Void));
+        self.params
+            .iter()
+            .filter(|ty| !ty.is_sse_float())
+            .map(|ty| if is_list(ty) { &*ADDRESS } else { ty })
     }
 
     /// The integer arguments it takes as pointers, one bit for each.
@@ -123,6 +132,12 @@ impl Prototype {
             .take(32)
             .filter(|(_, ty)| ty.is_pointer())
             .fold(0, |bits, (position, _)| bits | 1 << position)
+    }
+
+    /// The position of the parameter that is a `va_list`.
+    #[must_use]
+    pub fn list(&self) -> Option<usize> {
+        self.params.iter().position(is_list)
     }
 
     /// It returns a 32-bit integer, which leaves the upper half of the
@@ -361,24 +376,6 @@ pub fn of(name: &str, macho: bool) -> Option<&'static Prototype> {
 pub fn for_image(name: &str, image: &Image) -> Option<&'static Prototype> {
     if let Some(prototype) = generated::for_image(name, image) {
         return Some(prototype);
-    }
-    let c_name = undecorated(name, image.format == vlk_base::target::Format::MachO);
-    let c_name = if image.format == vlk_base::target::Format::MachO {
-        c_name.strip_prefix('_').unwrap_or(c_name)
-    } else {
-        c_name
-    };
-    if c_name == "vprintf"
-        && image.isa == vlk_base::target::Isa::X86_64
-        && matches!(
-            image.format,
-            vlk_base::target::Format::Elf | vlk_base::target::Format::MachO
-        )
-    {
-        // The array va_list parameter decays to a pointer on System V x86-64.
-        // Its element tag is compiler-internal, so use an untyped object pointer.
-        static VPRINTF: OnceLock<Prototype> = OnceLock::new();
-        return Some(VPRINTF.get_or_init(|| parse("int vprintf(const char *, void *)").1));
     }
     of(name, image.format == vlk_base::target::Format::MachO).or_else(|| runtime(name))
 }

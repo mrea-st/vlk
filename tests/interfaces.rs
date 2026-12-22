@@ -5,7 +5,7 @@
 //! features are tested through the engine or the service, and the framing
 //! (ids, errors, paging, limits) in mcp.rs and serve.rs.
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};

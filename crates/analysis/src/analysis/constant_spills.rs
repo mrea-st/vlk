@@ -237,6 +237,8 @@ struct FrameUses {
     loads: Vec<(i64, u8)>,
     /// The lowest frame address used as a value; the lowest there is where
     /// one is computed from more than constants.
+    /// Nothing says yet where the object it lies in ends, so a callee given
+    /// it may write anything above.
     given: i64,
 }
 

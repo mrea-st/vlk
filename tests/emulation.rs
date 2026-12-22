@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 #[path = "emulation/cxx.rs"]
 mod cxx;
 #[path = "emulation/edges.rs"]

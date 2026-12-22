@@ -164,6 +164,7 @@ pub fn operation_name(op: Operation) -> String {
         Operation::LaneMask(bits) => format!("lane_mask{bits}"),
         Operation::Results => "results".to_owned(),
         Operation::LongDouble(words) => format!("long_double{words}"),
+        Operation::VaList => "va_list".to_owned(),
         Operation::Undefined => "undefined".to_owned(),
         Operation::CountLeadingZeros(bits) => format!("clz{bits}"),
         Operation::CountTrailingZeros(bits) => format!("ctz{bits}"),

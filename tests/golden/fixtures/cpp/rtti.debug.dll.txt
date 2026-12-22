@@ -51,12 +51,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct Multiple;
+struct Other;
+struct Root;
+struct Single;
+struct Virtual;
 struct Root { uint8_t gap_0x0[0x8]; int number; uint8_t gap_0xc[0x4]; };
-struct S3 { uint8_t gap_0x0[0x2c]; uint32_t f_2c; uint8_t gap_0x30[0x8]; uint64_t f_38; };
-struct S4 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x10]; uint64_t f_38; };
-struct S5 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0xc]; uint32_t f_34; };
-struct S6 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x8]; uint64_t f_30; };
-struct S7 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x14]; uint32_t f_3c; };
+struct S1 { uint8_t gap_0x0[0x2c]; uint32_t f_2c; uint8_t gap_0x30[0x8]; uint64_t f_38; };
+struct S2 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x10]; uint64_t f_38; };
+struct S3 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0xc]; uint32_t f_34; };
+struct S4 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x8]; uint64_t f_30; };
+struct S5 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x14]; uint32_t f_3c; };
 struct Virtual { uint8_t gap_0x0[0x8]; int extra; uint8_t gap_0xc[0x1c]; };
 
 extern uint32_t destroyed; /* address: 0x1800030e0 */
@@ -321,7 +326,7 @@ int catch_one(int value) {
 /* Exception metadata only; exception dispatch is not represented by standard C. */
 /* C++ try states [0, 0]: catch handler at 0x1800012e0. */
 /* vlk pseudo-C: ?catch$2@?0?catch_one@4HA @ 0x1800012e0 */
-int64_t _catch_2__0_catch_one_4HA(int64_t a0, struct S3 *a1) {
+int64_t _catch_2__0_catch_one_4HA(int64_t a0, struct S1 *a1) {
     a1->f_2c = *(uint32_t *)a1->f_38;
     return 0x1800012cb;
 }
@@ -354,7 +359,7 @@ int catch_many(int value) {
 /* C++ try states [0, 0]: catch handler at 0x180001370. */
 /* C++ try states [0, 0]: catch handler at 0x1800013a0. */
 /* vlk pseudo-C: ?catch$2@?0?catch_many@4HA @ 0x180001340 */
-int64_t _catch_2__0_catch_many_4HA(int64_t a0, struct S4 *a1) {
+int64_t _catch_2__0_catch_many_4HA(int64_t a0, struct S2 *a1) {
     a1->f_24 = *(uint32_t *)a1->f_38 + 1;
     return 0x18000132b;
 }
@@ -367,7 +372,7 @@ int64_t _catch_2__0_catch_many_4HA(int64_t a0, struct S4 *a1) {
 /* C++ try states [0, 0]: catch handler at 0x180001370. */
 /* C++ try states [0, 0]: catch handler at 0x1800013a0. */
 /* vlk pseudo-C: ?catch$3@?0?catch_many@4HA @ 0x180001370 */
-int64_t _catch_3__0_catch_many_4HA(int64_t a0, struct S5 *a1) {
+int64_t _catch_3__0_catch_many_4HA(int64_t a0, struct S3 *a1) {
     a1->f_24 = a1->f_34 + 2;
     return 0x18000132b;
 }
@@ -413,7 +418,7 @@ int catch_nested(int value) {
 /* C++ try states [1, 1]: catch handler at 0x180001430. */
 /* C++ try states [0, 2]: catch handler at 0x180001400. */
 /* vlk pseudo-C: ?catch$2@?0?catch_nested@4HA @ 0x180001400 */
-int64_t _catch_2__0_catch_nested_4HA(int64_t a0, struct S6 *a1) {
+int64_t _catch_2__0_catch_nested_4HA(int64_t a0, struct S4 *a1) {
     a1->f_24 = *(uint32_t *)a1->f_30 + 3;
     return 0x1800013eb;
 }
@@ -426,7 +431,7 @@ int64_t _catch_2__0_catch_nested_4HA(int64_t a0, struct S6 *a1) {
 /* C++ try states [0, 2]: catch handler at 0x180001400. */
 /* vlk pseudo-C: ?catch$3@?0?catch_nested@4HA @ 0x180001430 */
 /* ref: 0x180002488 .rdata */
-int64_t _catch_3__0_catch_nested_4HA(int64_t a0, struct S7 *a1) {
+int64_t _catch_3__0_catch_nested_4HA(int64_t a0, struct S5 *a1) {
     a1->f_24 = _imported_value__YAHH_Z(a1->f_3c);
     return 0x1800013eb;
 }

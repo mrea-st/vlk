@@ -365,6 +365,41 @@ impl CType {
     }
 }
 
+/// The fixed-width integer that `name` is another spelling of, whatever the order of
+/// its words. `long` has no fixed width, and `char` is a type of its own.
+#[must_use]
+pub fn fixed_width_integer(name: &str) -> Option<CType> {
+    let (mut unsigned, mut signed) = (false, false);
+    let mut bytes = None;
+    let mut int = false;
+    for word in name.split_whitespace() {
+        let seen = match word {
+            "unsigned" => std::mem::replace(&mut unsigned, true),
+            "signed" => std::mem::replace(&mut signed, true),
+            "int" => std::mem::replace(&mut int, true),
+            "short" => bytes.replace(2).is_some(),
+            "char" => bytes.replace(1).is_some(),
+            "int8_t" | "uint8_t" | "int16_t" | "uint16_t" | "int32_t" | "uint32_t"
+                if word == name.trim() =>
+            {
+                return CType::Named(word.to_owned())
+                    .integer()
+                    .map(|(bits, signed)| CType::int((bits / 8) as u8, signed));
+            }
+            _ => return None,
+        };
+        if seen {
+            return None;
+        }
+    }
+    let plain_char = bytes == Some(1) && !unsigned && !signed;
+    if unsigned && signed || int && bytes == Some(1) || plain_char {
+        return None;
+    }
+    let named = unsigned || signed || int || bytes.is_some();
+    named.then(|| CType::int(bytes.unwrap_or(4), !unsigned))
+}
+
 /// The width and sign of the system's integer typedefs, as Linux and macOS
 /// on 64-bit machines define them. `mode_t` is 16 bits on macOS, but a
 /// register passes it extended to 32.

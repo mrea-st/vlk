@@ -159,6 +159,9 @@ and a model only drops candidate invariants, so any model serves as well as anot
 after a change to the checker asks everything and writes only the replies it used, so the store
 then holds what the checker asks; a run that reuses proofs keeps every reply as well.
 
+The values of a model the check goes on from are kept as a reply is: without them a check whose
+replies are kept would take another way than the run that kept them, and ask what that run did not.
+
 Beside the replies, under a key of its own, each proved application keeps a hint: the equations
 that proved it and how its memory was modelled. After a change to the checker that alters its
 queries, the next check starts with those equations. It proves again every one it uses and asks

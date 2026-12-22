@@ -37,9 +37,12 @@ unsigned long greet(char *who) {
 == 0x50 _name_of
 -- decompile
 /* vlk pseudo-C: _name_of @ 0x50 */
+/* ref: 0x94 __const */
 char *name_of(unsigned char index) {
     return (char *)((int64_t)(int32_t)_names_rel[index - (uint32_t)(index * 171 >> 9) * 3 & 0xff] + 148);
 }
+-- references
+0x94 __const
 
 == 0x80 _narrow_sum
 -- decompile

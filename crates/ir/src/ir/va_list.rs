@@ -516,6 +516,18 @@ impl Arg {
     }
 }
 
+/// Whether `expr` is a list a call takes.
+#[must_use]
+pub fn is_list(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Apply {
+            op: super::Operation::VaList,
+            ..
+        }
+    )
+}
+
 /// Whether `stmt` is `va_start` or `va_arg`, which hand the frame addresses
 /// they take to nothing but each other.
 #[must_use]
@@ -551,9 +563,26 @@ pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
     }
 }
 
-/// `blocks` with each `va_start` and `va_arg` in plain statements.
+/// Reads each list a call takes as the value it is.
+fn expand_lists(expr: &mut Expr) {
+    if is_list(expr)
+        && let Expr::Apply { args, .. } = expr
+        && let Some(value) = args.pop()
+    {
+        *expr = value;
+    }
+    for child in super::visit::children_mut(expr) {
+        expand_lists(child);
+    }
+}
+
+/// `blocks` with each `va_start` and `va_arg`, and each list a call takes,
+/// in plain statements.
 pub fn expand(blocks: &mut [Block], big_endian: bool) {
     for block in blocks {
+        for expr in block.stmts.iter_mut().flat_map(Stmt::operands_mut) {
+            expand_lists(expr);
+        }
         if !block
             .stmts
             .iter()

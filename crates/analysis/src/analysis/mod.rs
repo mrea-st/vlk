@@ -33,7 +33,7 @@ mod semantics_tests;
 pub mod shared_structures;
 pub(crate) mod signature;
 mod stack_protector;
-mod structures;
+pub(crate) mod structures;
 pub mod summary;
 pub mod typing;
 pub mod value_width;

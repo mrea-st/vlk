@@ -1,6 +1,6 @@
 //! Export hash comparisons checked against source execution.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

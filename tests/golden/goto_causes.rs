@@ -143,7 +143,7 @@ fn goto_causes() {
     }
     let mut summary = String::from(
         "# Every printed goto, counted once by the first matching control-flow shape.\n\
-         # Reproduce: cargo test --release --test golden goto_causes -- --ignored --nocapture\n\
+         # Reproduce: cargo test --release --test suite golden::goto_causes -- --ignored --nocapture\n\
          # Includes named, stripped, x86-64, AArch64 and ARM fixtures.\n\
          # These are structural classifications, not recovered source constructs.\n\
          shape | Rust | Go | C/C++ | total\n",

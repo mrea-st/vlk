@@ -937,17 +937,22 @@ pub(crate) fn apply_pointer_return_with(
     use rustc_hash::FxHashMap;
     use vlk_ir::ir::{Expr, Stmt};
 
-    fn known(value: &Expr, types: &FxHashMap<u16, CType>, bits: u8) -> Option<CType> {
+    /// The type of a pointer, or none for a null one, which has any.
+    type Pointer = Option<CType>;
+
+    fn joined(one: Pointer, other: Pointer) -> Option<Pointer> {
+        match (one, other) {
+            (None, ty) | (ty, None) => Some(ty),
+            (Some(one), Some(other)) => (one == other).then_some(Some(one)),
+        }
+    }
+
+    fn known(value: &Expr, types: &FxHashMap<u16, Pointer>, bits: u8) -> Option<Pointer> {
         match value {
+            Expr::Const(0) => Some(None),
             Expr::Reg { index, width } if *width == bits => types.get(index).cloned(),
             Expr::Select { then, els, .. } => {
-                let Some(ty) = known(then, types, bits) else {
-                    return None;
-                };
-                let Some(else_type) = known(els, types, bits) else {
-                    return None;
-                };
-                (else_type == ty).then_some(ty)
+                joined(known(then, types, bits)?, known(els, types, bits)?)
             }
             _ => None,
         }
@@ -979,10 +984,11 @@ pub(crate) fn apply_pointer_return_with(
         if param.ty.is_pointer()
             && let Some(value) = ssa.entry.get(&param.index)
         {
-            if types.get(value).is_some_and(|ty| *ty != param.ty) {
+            let ty = Some(param.ty.clone());
+            if types.get(value).is_some_and(|known| *known != ty) {
                 return;
             }
-            types.insert(*value, param.ty.clone());
+            types.insert(*value, ty);
         }
     }
     for (original, renamed) in ir.blocks.iter().zip(&ssa.ir.blocks) {
@@ -995,7 +1001,7 @@ pub(crate) fn apply_pointer_return_with(
                     vlk_prototypes::prototypes::scalar_call_output(renamed, &prototype.ret)
                 && output.dest.width == bits
             {
-                types.insert(output.dest.index, prototype.ret.clone());
+                types.insert(output.dest.index, Some(prototype.ret.clone()));
             }
         }
     }
@@ -1014,8 +1020,10 @@ pub(crate) fn apply_pointer_return_with(
             }
         }
         for phi in ssa.phis.iter().flatten() {
-            if let Some(ty) = phi.args.first().and_then(|arg| types.get(arg)).cloned()
-                && phi.args.iter().all(|arg| types.get(arg) == Some(&ty))
+            if let Some(ty) = phi
+                .args
+                .iter()
+                .try_fold(None, |ty, arg| joined(ty, types.get(arg)?.clone()))
             {
                 types.insert(phi.value, ty);
             }
@@ -1024,18 +1032,15 @@ pub(crate) fn apply_pointer_return_with(
             break;
         }
     }
-    let mut returned: Option<CType> = None;
+    let mut returned: Pointer = None;
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt::Ret { value, .. } = stmt else {
             continue;
         };
-        let Some(ty) = known(value, &types, bits) else {
+        let Some(ty) = known(value, &types, bits).and_then(|ty| joined(returned.take(), ty)) else {
             return;
         };
-        if returned.as_ref().is_some_and(|previous| *previous != ty) {
-            return;
-        }
-        returned = Some(ty);
+        returned = ty;
     }
     if let Some(ty) = returned {
         ir.ret_type = ty;
@@ -1491,6 +1496,42 @@ pub(crate) fn declared_parameters(
     placed_parameters(types, ir).map_or_else(Vec::new, |(params, _)| params)
 }
 
+/// Cuts what the function returns to its low byte, all a `_Bool` defines of
+/// its register: C makes one of a value by testing every bit of it.
+fn return_low_byte(ir: &mut FunctionIr) {
+    use vlk_ir::ir::{BinOp, Expr, Stmt};
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let Stmt::Ret { value, .. } = stmt {
+            let whole = std::mem::replace(value, Expr::Const(0));
+            *value = Expr::bin(BinOp::And, low_byte(whole), Expr::Const(0xff));
+        }
+    }
+}
+
+/// `expr` without the terms that set only bits above its low byte.
+fn low_byte(expr: vlk_ir::ir::Expr) -> vlk_ir::ir::Expr {
+    use vlk_ir::ir::{BinOp, Expr};
+    match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if matches!(*rhs, Expr::Const(mask) if matches!(mask & 0xff, 0 | 0xff)) => {
+            if matches!(*rhs, Expr::Const(mask) if mask & 0xff == 0) {
+                Expr::Const(0)
+            } else {
+                low_byte(*lhs)
+            }
+        }
+        Expr::Bin {
+            op: op @ (BinOp::And | BinOp::Or | BinOp::Xor),
+            lhs,
+            rhs,
+        } => Expr::bin(op, low_byte(*lhs), low_byte(*rhs)),
+        expr => expr,
+    }
+}
+
 pub(crate) fn apply_dwarf_types(
     types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
     ir: &mut FunctionIr,
@@ -1500,6 +1541,7 @@ pub(crate) fn apply_dwarf_types(
     };
     ir.members = types.members.clone();
     ir.embedded_members = types.embedded_members.clone();
+    ir.union_members = types.union_members.clone();
     ir.debug_globals = types.globals.clone();
     ir.definitions = types.definitions.clone();
     // An aggregate result is returned as its pieces or through memory the
@@ -1508,6 +1550,9 @@ pub(crate) fn apply_dwarf_types(
         && types.ret_aggregate_size.is_none()
     {
         ir.ret_type = ret.clone();
+        if matches!(ret, CType::Named(name) if matches!(name.as_str(), "_Bool" | "bool")) {
+            return_low_byte(ir);
+        }
     }
     if ir.convention == vlk_types::types::Convention::Aapcs32
         && !super::abi::aapcs32_words(&types, ir.float_abi)

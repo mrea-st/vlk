@@ -64,8 +64,8 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
     }
 L_2102a4:;
     uint64_t v14 = n - v1;
-    uint8_t *v15 = (uint8_t *)(dst + v1);
-    uint8_t *v16 = (uint8_t *)(src + v1);
+    uint8_t *v15 = dst + v1;
+    uint8_t *v16 = src + v1;
     do {
         uint8_t v17 = *v16;
         ++v16;

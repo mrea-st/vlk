@@ -2,7 +2,7 @@
 //! every declared method runs, every returned object carries the declared
 //! fields, and nothing undeclared.
 
-mod common;
+use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 

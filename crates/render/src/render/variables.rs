@@ -4,8 +4,11 @@ use vlk_ir::ir::{FunctionIr, Stmt};
 /// calls directly.
 pub(super) fn prototypes(
     ir: &FunctionIr,
-    symbols: &super::Symbols,
+    symbols: &super::FunctionSymbols<'_>,
 ) -> vlk_analysis::passes::signature::Prototypes {
+    // Not what the analysis of the function adds: a value typed as a pointer
+    // by that prints the address of a string and not the string.
+    let program: &super::Symbols = symbols;
     let mut prototypes = vlk_analysis::passes::signature::Prototypes::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         let Stmt::Call {
@@ -16,7 +19,10 @@ pub(super) fn prototypes(
         else {
             continue;
         };
-        let parameters = symbols
+        if let Some(parameters) = symbols.function_parameters.get(target) {
+            prototypes.recovered.insert(*target, parameters.clone());
+        }
+        let parameters = program
             .function_parameters
             .get(target)
             .cloned()
@@ -40,7 +46,7 @@ pub(super) fn prototypes(
         if let Some(parameters) = parameters {
             prototypes.parameters.insert(*target, parameters);
         }
-        if let Some(ty) = symbols.function_returns.get(target) {
+        if let Some(ty) = program.function_returns.get(target) {
             prototypes.returns.insert(*target, ty.clone());
         }
     }

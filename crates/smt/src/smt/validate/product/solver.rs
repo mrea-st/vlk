@@ -643,13 +643,23 @@ impl Solver {
     }
 
     /// The values of `symbols` in the model z3 holds of `query`, if it holds one: asking for
-    /// no other query.
+    /// no other query. Kept as the replies are, so that a check whose replies are all kept
+    /// goes on from each as it did when z3 gave it.
     pub(super) fn held_model(&mut self, query: &str, symbols: &[&str]) -> Option<String> {
-        if symbols.is_empty() || self.satisfied.as_deref() != Some(query) {
+        if symbols.is_empty() {
             return None;
         }
-        self.reply(&format!("(get-value ({}))", symbols.join(" ")))
-            .ok()
+        let key = kept_key(&["model", query, &symbols.join(" ")]);
+        if self.satisfied.as_deref() != Some(query) {
+            return self.kept.as_ref()?.recall(&key);
+        }
+        let values = self
+            .reply(&format!("(get-value ({}))", symbols.join(" ")))
+            .ok()?;
+        if let Some(kept) = &self.kept {
+            kept.keep(&key, &values);
+        }
+        Some(values)
     }
 
     /// The values of `symbols` in a model of `query`, which the solver

@@ -46,6 +46,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct Multiple;
+struct Other;
+struct Root;
+struct Single;
+struct Virtual;
 struct Root { uint8_t gap_0x0[0x8]; int number; uint8_t gap_0xc[0x4]; };
 struct Virtual { uint8_t gap_0x0[0x8]; int extra; uint8_t gap_0xc[0x14]; };
 

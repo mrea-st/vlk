@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -763,26 +763,31 @@ fn optimized_integer_lists_recompile() {
     );
 }
 
-/// `VLK_TEST_CC`, or clang, when it builds objects for `target`; the tests
-/// that need one are skipped without it.
+/// A compiler that builds objects for `target`. One chosen by `VLK_TEST_CC`
+/// or installed for its targets has to; a test is reported as skipped where
+/// only the system's compiler is there and builds none.
 fn cross_compiler(directory: &str, target: &str) -> Option<PathBuf> {
-    let compiler =
-        std::env::var_os("VLK_TEST_CC").map_or_else(|| PathBuf::from("clang"), PathBuf::from);
+    let (compiler, promised) = common::compiler::cross();
     let dir = common::root().join("target").join(directory);
     fs::create_dir_all(&dir).expect("the test output directory must be creatable");
     let source = dir.join("probe.c");
     fs::write(&source, SOURCE).expect("the generated test files must be writable");
-    let built = Command::new(&compiler)
+    let output = Command::new(&compiler)
         .args(["-target", target, "-c"])
         .arg(&source)
         .arg("-o")
         .arg(dir.join("probe.o"))
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !built {
-        eprintln!("skipped: {} builds no {target} objects", compiler.display());
+        .output();
+    if output.as_ref().is_ok_and(|output| output.status.success()) {
+        return Some(compiler);
     }
-    built.then_some(compiler)
+    let reason = format!(
+        "{directory}: {} builds no {target} objects",
+        compiler.display()
+    );
+    assert!(!promised, "{reason}: {output:?}");
+    vlk_base::skip_test(reason);
+    None
 }
 
 const POWERPC_TARGETS: [(&str, &str); 2] = [
@@ -1469,7 +1474,7 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
     ] {
         let object = dir.join(format!("{target}.o"));
         common::compiler::compile_file(
-            Command::new("clang")
+            Command::new(common::compiler::cross().0)
                 .args([&format!("--target={target}"), "-O2", "-c"])
                 .arg(&source)
                 .arg("-o")
@@ -1700,6 +1705,246 @@ fn an_x87_long_double_parameter_is_declared_and_passed_on_as_one() {
                 "passed(7, \"text\", 2.25L); last(1, 2, 3, 4, 5, 6, -0.5L);",
             );
             assert_eq!(decompiled, expected, "{code}");
+        }
+    }
+}
+
+/// Functions that hand their list to one that takes a `va_list`, and a call
+/// of each.
+const WRAPPERS: &[(&str, &str)] = &[
+    (
+        "formatted",
+        r#"int formatted(char *out, const char *format, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, format);
+    int length = vsnprintf(out, 250, format, args);
+    __builtin_va_end(args);
+    return length;
+}"#,
+    ),
+    (
+        "copied_out",
+        r#"int copied_out(char *out, int level, const char *format, ...) {
+    char text[128];
+    __builtin_va_list args;
+    if (level < 3) return -1;
+    __builtin_va_start(args, format);
+    vsnprintf(text, sizeof text, format, args);
+    __builtin_va_end(args);
+    strcpy(out, text);
+    return level;
+}"#,
+    ),
+    (
+        "between_calls",
+        r#"int between_calls(char *out, const char *format, ...) {
+    __builtin_va_list args;
+    strcpy(out, format);
+    __builtin_va_start(args, format);
+    int length = vsprintf(out + strlen(format), format, args);
+    __builtin_va_end(args);
+    return length + (int)strlen(out);
+}"#,
+    ),
+];
+
+const WRAPPER_TARGETS: &[(&str, &str)] = &[
+    ("sysv", "x86_64-unknown-linux-gnu"),
+    ("sysv-macho", "x86_64-apple-macos11"),
+    ("aapcs", "aarch64-unknown-linux-gnu"),
+    ("apple", "arm64-apple-macos11"),
+    ("riscv64", "riscv64-unknown-linux-gnu"),
+    ("elfv2", "powerpc64le-unknown-linux-gnu"),
+    ("mips64", "mips64-unknown-linux-gnu"),
+    ("mips64el", "mips64el-unknown-linux-gnu"),
+    ("powerpc", "powerpc-unknown-linux-gnu"),
+    ("riscv32", "riscv32-unknown-linux-gnu"),
+    ("mips32", "mips-unknown-linux-gnu"),
+    ("i386", "i386-unknown-linux-gnu"),
+    ("arm", "armv7-unknown-linux-gnueabihf"),
+    ("thumb", "thumbv7-unknown-linux-gnueabihf"),
+];
+
+#[test]
+fn lists_passed_to_library_functions_recompile() {
+    let prelude = "typedef __SIZE_TYPE__ size_t;
+int vsnprintf(char *, size_t, const char *, __builtin_va_list);
+int vsprintf(char *, const char *, __builtin_va_list);
+char *strcpy(char *, const char *);
+size_t strlen(const char *);
+";
+    for (name, target) in WRAPPER_TARGETS {
+        let directory = format!("variadic-wrapper-tests-{name}");
+        let Some(compiler) = cross_compiler(&directory, target) else {
+            continue;
+        };
+        let dir = common::root().join("target").join(&directory);
+        let functions: Vec<&str> = WRAPPERS.iter().map(|case| case.1).collect();
+        let source = dir.join("input.c");
+        fs::write(&source, format!("{prelude}{}", functions.join("\n"))).unwrap();
+        for level in ["-O0", "-O2"] {
+            let object = dir.join(format!("{name}{level}.o"));
+            let output = Command::new(&compiler)
+                .args(["-target", target, level, "-g", "-fno-builtin", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut binary = Binary::open(&object).unwrap();
+            for (function_name, function) in WRAPPERS {
+                let tag = format!("{name}{level}-{function_name}");
+                let address = binary.find(function_name).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                assert!(code.contains(", varargs)"), "{tag}: {code}");
+                assert!(code.contains("va_end(varargs);"), "{tag}: {code}");
+                assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
+                // The code of a 32-bit target keeps addresses in 32 bits,
+                // which cannot hold the host's.
+                if !target.contains("64") {
+                    continue;
+                }
+                let (first, middle) = if *function_name == "copied_out" {
+                    ("out", ", count + 2")
+                } else {
+                    ("out", "")
+                };
+                // Unoptimized MIPS code keeps the address of the global offset
+                // table, which an object file does not have.
+                let table: String = code
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("extern uint8_t "))
+                    .filter_map(|line| line.split_once(';'))
+                    .map(|(name, _)| format!("uint8_t {name};\n"))
+                    .collect();
+                let driver = format!(
+                    r#"
+#include <stdbool.h>
+{code}
+{table}
+#include <stdarg.h>
+#include <string.h>
+#include <stdio.h>
+#define {function_name} expected_function
+{function}
+#undef {function_name}
+int main(void) {{
+    const char *few = "%d %s %.3f|";
+    const char *many = "%d %s %.3f %lld %d %d %s %.1f %d %d %d %.2f %s %d %f %f %f %f %f %f %f %d|";
+    for (int count = 0; count < 4; ++count) {{
+        char out[512] = {{0}}, expected[512] = {{0}};
+        if ({function_name}({first}{middle}, few, count, "text", count + 0.5)
+            != expected_function(expected{middle}, few, count, "text", count + 0.5)) return 1;
+        if (strcmp(out, expected)) return 2;
+        #define MANY many, count, "a", 1.25, 1LL << 40, 4, -5, "b", 2.5, 7, 8, 9, 3.75, "c", count, \
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 99
+        if ({function_name}({first}{middle}, MANY) != expected_function(expected{middle}, MANY)) return 3;
+        if (strcmp(out, expected)) return 4;
+    }}
+    return 0;
+}}
+"#
+                );
+                let driver_path = dir.join(format!("{tag}-driver.c"));
+                fs::write(&driver_path, driver).unwrap();
+                let executable = dir.join(&tag);
+                let output = Command::new("clang")
+                    .args(["-O0", "-fwrapv", "-fno-strict-aliasing", "-w"])
+                    .arg(&driver_path)
+                    .arg("-o")
+                    .arg(&executable)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{tag}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let status = Command::new(&executable).status().unwrap();
+                assert!(status.success(), "{tag}: {status} {code}");
+            }
+        }
+    }
+}
+
+const RECEIVERS: &[(&str, &str)] = &[
+    (
+        "passed_on",
+        r#"int passed_on(char *out, const char *format, __builtin_va_list args) {
+    return vsnprintf(out, 250, format, args);
+}"#,
+    ),
+    (
+        "passed_after_a_test",
+        r#"int passed_after_a_test(int level, char *out, const char *format, __builtin_va_list args) {
+    char text[128];
+    if (level < 3) return -1;
+    int length = vsnprintf(text, sizeof text, format, args);
+    strcpy(out, text);
+    return length;
+}"#,
+    ),
+];
+
+#[test]
+fn a_function_that_receives_a_list_compiles() {
+    let prelude = "typedef __SIZE_TYPE__ size_t;
+int vsnprintf(char *, size_t, const char *, __builtin_va_list);
+char *strcpy(char *, const char *);
+";
+    for (name, target) in WRAPPER_TARGETS {
+        let directory = format!("variadic-receiver-tests-{name}");
+        let Some(compiler) = cross_compiler(&directory, target) else {
+            continue;
+        };
+        let dir = common::root().join("target").join(&directory);
+        let functions: Vec<&str> = RECEIVERS.iter().map(|case| case.1).collect();
+        let source = dir.join("input.c");
+        fs::write(&source, format!("{prelude}{}", functions.join("\n"))).unwrap();
+        for (level, debug) in [("-O0", "-g"), ("-O0", "-g0"), ("-O2", "-g"), ("-O2", "-g0")] {
+            let object = dir.join(format!("{name}{level}{debug}.o"));
+            let output = Command::new(&compiler)
+                .args(["-target", target, level, debug, "-fno-builtin", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut binary = Binary::open(&object).unwrap();
+            for (function_name, _) in RECEIVERS {
+                let tag = format!("{name}{level}{debug}-{function_name}");
+                let address = binary.find(function_name).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                assert!(code.contains("vsnprintf"), "{tag}: {code}");
+                // The code of a 32-bit target keeps addresses in 32 bits,
+                // which cannot hold the host's.
+                if !target.contains("64") {
+                    assert!(!code.contains(" va_list "), "{tag}: {code}");
+                    continue;
+                }
+                let printed = dir.join(format!("{tag}.c"));
+                fs::write(&printed, &code).unwrap();
+                let output = Command::new(&compiler)
+                    .arg("-fsyntax-only")
+                    .arg(&printed)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{tag}: {}{code}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
         }
     }
 }

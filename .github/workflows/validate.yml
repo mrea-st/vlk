@@ -62,6 +62,8 @@ jobs:
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL vlk-reference
           sh -c 'cargo test --release --features validate --test validate --no-run 2>&1 | tee build.log;
           cp "$(grep -o "target/release/deps/validate-[0-9a-f]*" build.log | head -n 1)" validate-runner'
+      # The container writes as root, whose files the cache cannot save.
+      - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: validate-runner
@@ -89,7 +91,8 @@ jobs:
       - run: >
           docker run --rm -v "$PWD:/work" -v "$HOME/.cargo/registry:/root/.cargo/registry"
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL vlk-reference
-          cargo test --release --test single_request -- --ignored
+          cargo test --release --test suite -- --ignored single_request::
+      - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
 
   # Which functions each rule check reaches, measured on a coverage build; see
   # docs/SMT_RULES.md. Coverage moves slowly, so only the weekly run, which

@@ -2,7 +2,7 @@
 //! convention and the prototypes their debug information gives, and the Go
 //! functions keep Go's register convention.
 
-mod common;
+use crate::common;
 
 use vlk::service::Binary;
 

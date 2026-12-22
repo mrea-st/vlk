@@ -66,6 +66,31 @@ pub(in crate::loader) fn reaches_through(
         .is_some_and(|r_type| usage(architecture, r_type).is_some())
 }
 
+/// The address code reaches by adding the table's to the field `relocation` patched at
+/// `place`, where it holds a symbol's distance from the table.
+pub(in crate::loader) fn reached_from_table(
+    file: &ObjFile,
+    got: &Got,
+    bytes: &[u8],
+    place: usize,
+    relocation: &object::Relocation,
+) -> Option<u64> {
+    let r_type = super::elf_type(file.architecture(), relocation, || None)?;
+    if !matches!(
+        usage(file.architecture(), r_type),
+        Some(Use::SymbolFromTable)
+    ) {
+        return None;
+    }
+    let field = read_u32(bytes, place)?;
+    let field = if file.is_little_endian() {
+        field
+    } else {
+        field.swap_bytes()
+    };
+    Some(u64::from((got.address as u32).wrapping_add(field)))
+}
+
 /// The entry a RISC-V instruction holding the high part of its distance
 /// reaches, for the low part that names the instruction.
 pub(in crate::loader) fn riscv_entry(got: &Got, relocation: &object::Relocation) -> Option<u64> {

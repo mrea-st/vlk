@@ -6,8 +6,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct state;
+struct stream;
+
 int state_fill();
-uint64_t state_step();
+int state_step();
 void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 /* end vlk prelude */
 
@@ -92,16 +95,15 @@ int state_step(struct state *s, int flush) {
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x2042c */
 int stream_run(struct stream *strm, int flush) {
-    uintptr_t v1;
     uintptr_t v3;
     uint32_t local_0; /* [sp-10] */
     uint32_t local_1; /* [sp-18] */
 
     local_0 = (uintptr_t)strm;
-    v1 = *(uint32_t *)((uint8_t *)strm + 0x8);
-    local_1 = v1;
+    struct state *v1 = (struct state *)(uintptr_t)*(uint32_t *)((uint8_t *)strm + 0x8);
+    local_1 = (uintptr_t)v1;
     if (v1 != 0 && (uint32_t)(*(uint32_t *)v1 ^ (uintptr_t)strm) == 0) {
-        int32_t v2 = (uint32_t)(state_step(v1, (uint32_t)flush));
+        int32_t v2 = state_step(v1, (uint32_t)flush);
         v3 = local_0;
         *(uint32_t *)((v3 + 12) & 0xffffffff) = *(uint32_t *)((v3 + 12) & 0xffffffff) + *(uint32_t *)(uintptr_t)(local_1 + 8);
         return v2;

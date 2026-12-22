@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use vlk_arch::arch::pointer_bytes;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
-use vlk_types::types::{CType, Structure};
+use vlk_types::types::{CType, Member, Structure};
 
 mod members;
 mod pointers;
@@ -50,12 +50,15 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         })
         .collect();
     let mut structures = Vec::new();
-    let mut known_copies = None;
+    let mut scans = Scans::default();
     let pointer = pointer_bytes(ir.isa);
     for at in 0..ir.params.len() {
         let param = &ir.params[at];
         let masked = (pointer == 4).then(|| unmasked(ir, param.index)).flatten();
-        let original = masked.map(|blocks| std::mem::replace(&mut ir.blocks, blocks));
+        let original = masked.map(|blocks| {
+            scans = Scans::default();
+            std::mem::replace(&mut ir.blocks, blocks)
+        });
         let param = &ir.params[at];
         // An integer only ever offset may be the pointer into an array too.
         let integer = match &param.ty {
@@ -71,6 +74,7 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
             _ => {
                 if let Some(original) = original {
                     ir.blocks = original;
+                    scans = Scans::default();
                 }
                 continue;
             }
@@ -78,10 +82,9 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         let index = param.index;
         let direct = !assigned.contains(&index);
         let name = format!("{function}_{}", param.name);
-        let touches = memory_accesses(ir);
-        let sources = holders(ir, index, direct);
-        let mut found =
-            Strides::of(&sources, index, direct, &touches).and_then(|strides| strides.array(2));
+        let sources = holders(ir, scans.writes(ir), index, direct);
+        let mut found = Strides::of(&sources, index, direct, scans.touches(ir))
+            .and_then(|strides| strides.array(2));
         // An index the code scaled into a register of its own is put back
         // into the addresses, where it shows the size.
         if found.is_none()
@@ -91,14 +94,17 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
             found = array(ir, index, direct, &memory_accesses(ir), 2);
             if found.is_none() {
                 ir.blocks = original;
+            } else {
+                scans = Scans::default();
             }
         }
         let structure = match found {
             Some(mut array) => {
-                known_copies = None;
-                array
-                    .elements
-                    .extend(pointers::normalize(ir, &array.phases));
+                let normalized = pointers::normalize(ir, &array.phases);
+                if !normalized.is_empty() {
+                    scans = Scans::default();
+                }
+                array.elements.extend(normalized);
                 array.elements.sort_unstable();
                 array.elements.dedup();
                 Structure {
@@ -111,15 +117,16 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
             None if !direct || integer => {
                 if let Some(original) = original {
                     ir.blocks = original;
+                    scans = Scans::default();
                 }
                 continue;
             }
             None => {
-                let Some(FixedLayout { layout, aliases }) =
-                    fixed_layout(ir, index, &touches, &mut known_copies)
+                let Some(FixedLayout { layout, aliases }) = fixed_layout(ir, index, &mut scans)
                 else {
                     if let Some(original) = original {
                         ir.blocks = original;
+                        scans = Scans::default();
                     }
                     continue;
                 };
@@ -143,9 +150,16 @@ fn parameter_structures(ir: &mut FunctionIr, function: &str) -> Vec<Structure> {
         // arithmetic wraps at 32 bits, may read a field address without it.
         if let Some(original) = original {
             ir.blocks = original;
+            scans = Scans::default();
         }
     }
     structures
+}
+
+/// Whether `width` bits of a register hold a whole pointer where pointers have `bits`:
+/// that many, or all 64 of a register that an address is widened to.
+fn holds_pointer(width: u8, bits: u8) -> bool {
+    width == 64 || width == bits
 }
 
 /// The width in bits of the registers that hold pointers on the target of `ir`.
@@ -270,13 +284,12 @@ fn variable_structures(
     declared: &[CType],
 ) {
     let stepped = stepped_variables(ir);
-    let mut touches = memory_accesses(ir);
+    let mut scans = Scans::default();
     let mut number = 0;
-    let mut known_copies = None;
     // The layouts named so far, to share a name between equal ones.
     let mut named: Vec<(String, Layout, Option<u64>)> = Vec::new();
     let pointer = pointer_bytes(ir.isa);
-    for variable in pointer_variables(ir, &touches) {
+    for variable in pointer_variables(ir, scans.touches(ir)) {
         if stepped.contains(&variable)
             || ir
                 .value_types
@@ -289,31 +302,29 @@ fn variable_structures(
             continue;
         }
         let masked = (pointer == 4).then(|| unmasked(ir, variable)).flatten();
-        let original = masked.map(|blocks| std::mem::replace(&mut ir.blocks, blocks));
-        if original.is_some() {
-            touches = memory_accesses(ir);
-        }
-        let sources = holders(ir, variable, true);
-        let mut found =
-            Strides::of(&sources, variable, true, &touches).and_then(|strides| strides.array(2));
+        let original = masked.map(|blocks| {
+            scans = Scans::default();
+            std::mem::replace(&mut ir.blocks, blocks)
+        });
+        let sources = holders(ir, scans.writes(ir), variable, true);
+        let mut found = Strides::of(&sources, variable, true, scans.touches(ir))
+            .and_then(|strides| strides.array(2));
         if found.is_none()
             && let Some(blocks) = inline_indexes(ir, &sources)
         {
             let original = std::mem::replace(&mut ir.blocks, blocks);
-            let inlined = memory_accesses(ir);
-            found = array(ir, variable, true, &inlined, 2);
+            found = array(ir, variable, true, &memory_accesses(ir), 2);
             if found.is_none() {
                 ir.blocks = original;
             } else {
-                touches = inlined;
+                scans = Scans::default();
             }
         }
         let (layout, size, aliases) = match found {
             Some(mut array) => {
-                known_copies = None;
                 let normalized = pointers::normalize(ir, &array.phases);
                 if !normalized.is_empty() {
-                    touches = memory_accesses(ir);
+                    scans = Scans::default();
                 }
                 array.elements.extend(normalized);
                 array.elements.sort_unstable();
@@ -323,16 +334,14 @@ fn variable_structures(
                 (Layout::scalars(array.fields), Some(array.size), aliases)
             }
             None => {
-                let Some(FixedLayout { layout, aliases }) =
-                    fixed_layout(ir, variable, &touches, &mut known_copies)
+                let Some(FixedLayout { layout, aliases }) = fixed_layout(ir, variable, &mut scans)
                 else {
                     if let Some(original) = original {
                         ir.blocks = original;
-                        touches = memory_accesses(ir);
+                        scans = Scans::default();
                     }
                     continue;
                 };
-                touches = memory_accesses(ir);
                 (layout, None, aliases)
             }
         };
@@ -382,7 +391,7 @@ fn variable_structures(
         }
         if let Some(original) = original {
             ir.blocks = original;
-            touches = memory_accesses(ir);
+            scans = Scans::default();
         }
     }
 }
@@ -451,31 +460,16 @@ struct FixedLayout {
     aliases: Vec<u16>,
 }
 
-/// `known_copies` keeps the copy sources of `ir` between calls, as its code stays the same
-/// for most of the pointers asked about; it is replaced where the code changes.
-fn fixed_layout(
-    ir: &mut FunctionIr,
-    base: u16,
-    touches: &[MemoryAccess],
-    known_copies: &mut Option<CopySources>,
-) -> Option<FixedLayout> {
-    if let Some(layout) = adjusted_layout(ir, base, touches, known_copies) {
+fn fixed_layout(ir: &mut FunctionIr, base: u16, scans: &mut Scans) -> Option<FixedLayout> {
+    if let Some(layout) = adjusted_layout(ir, base, scans) {
         return Some(layout);
     }
-    let aliases = copies_among(
-        known_copies.get_or_insert_with(|| copy_sources(ir, &FrameSlots::of(ir))),
-        base,
-    );
-    layout(ir, &aliases, touches).map(|layout| FixedLayout { layout, aliases })
+    let aliases = copies_among(scans.copies(ir), base);
+    layout(ir, &aliases, scans.touches(ir)).map(|layout| FixedLayout { layout, aliases })
 }
 
-fn adjusted_layout(
-    ir: &mut FunctionIr,
-    base: u16,
-    touches: &[MemoryAccess],
-    known_copies: &mut Option<CopySources>,
-) -> Option<FixedLayout> {
-    let sources = holders(ir, base, true);
+fn adjusted_layout(ir: &mut FunctionIr, base: u16, scans: &mut Scans) -> Option<FixedLayout> {
+    let sources = holders(ir, scans.writes(ir), base, true);
     let mut offsets = FxHashMap::from_iter([(Base::Register(base), 0i64), (Base::Slot, 0)]);
     loop {
         let mut changed = false;
@@ -520,11 +514,9 @@ fn adjusted_layout(
         }
     }
     if phases.is_empty() {
-        let aliases = copies_among(
-            known_copies.get_or_insert_with(|| copy_sources(ir, &FrameSlots::of(ir))),
-            base,
-        );
-        return layout(ir, &aliases, touches).map(|layout| FixedLayout { layout, aliases });
+        let aliases = copies_among(scans.copies(ir), base);
+        return layout(ir, &aliases, scans.touches(ir))
+            .map(|layout| FixedLayout { layout, aliases });
     }
     if ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(
@@ -572,11 +564,38 @@ fn adjusted_layout(
         return None;
     }
     *ir = candidate;
-    *known_copies = Some(candidate_sources);
+    *scans = Scans {
+        copies: Some(candidate_sources),
+        ..Scans::default()
+    };
     Some(FixedLayout {
         layout: found,
         aliases,
     })
+}
+
+/// What the pointers of a function are found from, each read from its code when first
+/// asked for. They hold until the code changes, when they start anew.
+#[derive(Default)]
+struct Scans {
+    touches: Option<Vec<MemoryAccess>>,
+    writes: Option<Writes>,
+    copies: Option<CopySources>,
+}
+
+impl Scans {
+    fn touches(&mut self, ir: &FunctionIr) -> &[MemoryAccess] {
+        self.touches.get_or_insert_with(|| memory_accesses(ir))
+    }
+
+    fn writes(&mut self, ir: &FunctionIr) -> &Writes {
+        self.writes.get_or_insert_with(|| Writes::of(ir))
+    }
+
+    fn copies(&mut self, ir: &FunctionIr) -> &CopySources {
+        self.copies
+            .get_or_insert_with(|| copy_sources(ir, &FrameSlots::of(ir)))
+    }
 }
 
 type CopySources = BTreeMap<u16, Vec<Option<u16>>>;
@@ -837,6 +856,7 @@ fn layout(ir: &FunctionIr, aliases: &[u16], touches: &[MemoryAccess]) -> Option<
 /// pointers asked about.
 pub(super) struct Facts {
     pub(super) touches: Vec<MemoryAccess>,
+    pub(super) writes: Writes,
     frame: FrameSlots,
     copies: CopySources,
     pointer: u8,
@@ -846,6 +866,7 @@ impl Facts {
     pub(super) fn of(ir: &FunctionIr, frame: FrameSlots) -> Self {
         Facts {
             touches: memory_accesses(ir),
+            writes: Writes::of(ir),
             copies: copy_sources(ir, &frame),
             frame,
             pointer: pointer_bytes(ir.isa),
@@ -1114,113 +1135,428 @@ pub(crate) fn declare_slot_values(ir: &mut FunctionIr) {
     }
 }
 
-/// The type of the member at `addr`, a register the debug information declares as
-/// a pointer to a structure plus the offset of one of the structure's members,
-/// where that member points at a structure the debug information defines. Members
-/// of a union, which share their offset, give none.
-/// `copies` gives the parameter a variable holds as its one definition.
-fn declared_member<'ir>(
-    ir: &'ir FunctionIr,
-    addr: &Expr,
-    copies: &FxHashMap<u16, u16>,
-) -> Option<&'ir CType> {
-    let (register, offset) = match addr {
-        Expr::Reg { index, .. } => (*index, 0),
+/// The members of each structure the debug information gives, with those of a union
+/// that share bytes with one before them.
+struct DeclaredMembers<'ir> {
+    structures: FxHashMap<&'ir str, Vec<&'ir Member>>,
+    /// The structures and unions each holds by value.
+    embedded: &'ir [Member],
+    defined: FxHashSet<&'ir str>,
+}
+
+impl<'ir> DeclaredMembers<'ir> {
+    fn of(ir: &'ir FunctionIr) -> Self {
+        let mut structures: FxHashMap<&str, Vec<&Member>> = FxHashMap::default();
+        for member in ir.members.iter().chain(&ir.union_members) {
+            structures
+                .entry(&member.structure)
+                .or_default()
+                .push(member);
+        }
+        DeclaredMembers {
+            structures,
+            embedded: &ir.embedded_members,
+            defined: ir
+                .definitions
+                .iter()
+                .filter_map(|definition| definition.name.strip_prefix("struct "))
+                .collect(),
+        }
+    }
+
+    /// Whether `ty` points at a structure the debug information defines.
+    fn defines(&self, ty: &CType) -> bool {
+        ty.pointee_struct()
+            .is_some_and(|name| self.defined.contains(name))
+    }
+
+    /// Whether no member of `structure` shares bytes with `member` but those `within` it.
+    fn alone(&self, member: &Member, within: impl Fn(&Member) -> bool) -> bool {
+        let end = |member: &Member| i128::from(member.offset) + i128::from(member.width);
+        self.structures[member.structure.as_str()]
+            .iter()
+            .all(|other| {
+                within(other)
+                    || other.offset != member.offset
+                        && (end(other) <= i128::from(member.offset)
+                            || end(member) <= i128::from(other.offset))
+            })
+    }
+
+    /// The type of the member of `structure` at `offset`, where it points at a structure
+    /// the debug information defines and shares its bytes with no other member.
+    fn pointer(&self, structure: &str, offset: i64) -> Option<CType> {
+        let member = *self
+            .structures
+            .get(structure)?
+            .iter()
+            .find(|member| member.offset == offset)?;
+        (self.defines(&member.ty) && self.alone(member, |other| std::ptr::eq(other, member)))
+            .then(|| member.ty.clone())
+    }
+
+    /// The type of the member of `structure` at `offset`, where it points at a scalar and
+    /// shares its bytes with no other member.
+    fn scalar_pointer(&self, structure: &str, offset: i64) -> Option<CType> {
+        let member = *self
+            .structures
+            .get(structure)?
+            .iter()
+            .find(|member| member.offset == offset)?;
+        (member.ty.pointee_size().is_some_and(|size| size != 0)
+            && self.alone(member, |other| std::ptr::eq(other, member)))
+        .then(|| member.ty.clone())
+    }
+
+    /// The type of the address of the structure that `structure` holds by value at
+    /// `offset`, where it is the only one there and shares its bytes with no other member.
+    fn address(&self, structure: &str, offset: i64) -> Option<CType> {
+        let mut held = self
+            .embedded
+            .iter()
+            .filter(|member| member.structure == structure && member.offset == offset);
+        let member = held.next()?;
+        let ty = CType::pointer_to(member.ty.clone());
+        (held.next().is_none()
+            && self.structures.contains_key(structure)
+            && self.defines(&ty)
+            && self.alone(member, |other| {
+                other
+                    .name
+                    .strip_prefix(&member.name)
+                    .is_some_and(|path| path.starts_with('.'))
+            }))
+        .then_some(ty)
+    }
+}
+
+/// Where the pointer a variable holds is held as well.
+enum HeldAt<'ir> {
+    Register(u16),
+    /// In memory, at this address.
+    Memory(&'ir Expr),
+    /// As the address of a structure another holds.
+    Address(&'ir Expr),
+}
+
+impl<'ir> HeldAt<'ir> {
+    /// Where the pointer `bits` wide that `value` reads is.
+    fn by(value: &'ir Expr, bits: u8) -> Option<Self> {
+        match value {
+            Expr::Load { addr, width, .. } if *width * 8 == bits => Some(HeldAt::Memory(addr)),
+            Expr::Reg { index, width } if holds_pointer(*width, bits) => {
+                Some(HeldAt::Register(*index))
+            }
+            Expr::Bin { .. } => Some(HeldAt::Address(value)),
+            _ => None,
+        }
+    }
+}
+
+/// Gives the variables of split code the types that declared slots and members give the
+/// pointers they hold: a web of values split off a typed variable is a variable without
+/// a type.
+pub(crate) fn declare_split_variables(ir: &mut FunctionIr) {
+    for (variable, ty) in declared_variables(ir, &declared_slots(ir)) {
+        let typed = ir.value_types.get(&variable);
+        if typed.is_none_or(|ty| ty.pointee_struct().is_none()) {
+            ir.value_types.insert(variable, ty);
+        }
+    }
+}
+
+/// The bytes that adding `term` to a pointer moves it by are a multiple of `size`.
+fn whole_elements(term: &Expr, size: u64) -> bool {
+    match term {
+        _ if size == 1 => true,
+        Expr::Const(value) => value.is_multiple_of(size),
         Expr::Bin {
-            op: BinOp::Add,
+            op: BinOp::Mul,
+            rhs,
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(factor) if factor.is_multiple_of(size)),
+        Expr::Bin {
+            op: BinOp::Shl,
+            rhs,
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(shift)
+            if *shift < 64 && (1u64 << shift).is_multiple_of(size)),
+        _ => false,
+    }
+}
+
+/// What `value` adds to `variable`, a pointer of `bits`, where it is that variable moved.
+fn moved_by(value: &Expr, variable: u16, bits: u8) -> Option<Vec<&Expr>> {
+    let value = match value {
+        Expr::Bin {
+            op: BinOp::And,
             lhs,
             rhs,
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (Expr::Reg { index, .. }, Expr::Const(offset)) => {
-                (*index, i64::try_from(*offset).ok()?)
-            }
-            _ => return None,
-        },
-        _ => return None,
+        } if bits == 32 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs,
+        _ => value,
     };
-    let register = copies.get(&register).copied().unwrap_or(register);
-    let structure = ir
-        .params
-        .iter()
-        .find(|param| param.index == register)
-        .map(|param| &param.ty)
-        .or_else(|| ir.value_types.get(&register))?
-        .pointee_struct()?;
-    let mut at = ir
-        .members
-        .iter()
-        .filter(|member| member.structure == structure && member.offset == offset);
-    let member = at.next()?;
-    if at.next().is_some() {
-        return None;
+    let mut terms = Vec::new();
+    vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
+    let base = terms.iter().position(|(term, negative)| {
+        !negative
+            && matches!(term, Expr::Reg { index, width }
+                if *index == variable && holds_pointer(*width, bits))
+    })?;
+    terms.swap_remove(base);
+    Some(terms.into_iter().map(|(term, _)| term).collect())
+}
+
+/// Gives a variable the type of the declared members that hold it, a pointer to a scalar,
+/// where every definition loads one of that type, moves the variable by whole elements or
+/// sets it to null, unless `types` already gives it a more specific pointer type; whether
+/// any variable took one.
+pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16, CType>) -> bool {
+    if ir.members.is_empty() {
+        return false;
     }
-    let target = member.ty.pointee_struct()?;
-    ir.definitions
-        .iter()
-        .any(|definition| definition.name == format!("struct {target}"))
-        .then_some(&member.ty)
+    let bits = pointer_bits(ir);
+    let members = DeclaredMembers::of(ir);
+    let slots = declared_slots(ir);
+    let pointers = DeclaredPointers {
+        ir,
+        slots: &slots,
+        frame: FrameSlots::of(ir),
+        variables: ir
+            .value_types
+            .iter()
+            .filter(|(_, ty)| members.defines(ty))
+            .map(|(variable, ty)| (*variable, Some(ty.clone())))
+            .collect(),
+        members,
+    };
+    let mut moves: Vec<(u16, Vec<&Expr>)> = Vec::new();
+    // None for a variable whose definitions differ.
+    let mut held: BTreeMap<u16, Option<CType>> = BTreeMap::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        match stmt {
+            Stmt::Assign {
+                value: Expr::Const(0),
+                ..
+            } => {}
+            Stmt::Assign { dest, value, .. } => {
+                if holds_pointer(dest.width, bits)
+                    && let Some(terms) = moved_by(value, dest.index, bits)
+                {
+                    moves.push((dest.index, terms));
+                    continue;
+                }
+                let ty = match HeldAt::by(value, bits) {
+                    Some(HeldAt::Memory(addr)) if holds_pointer(dest.width, bits) => pointers
+                        .member(addr, DeclaredMembers::scalar_pointer)
+                        .flatten(),
+                    _ => None,
+                };
+                let known = held.entry(dest.index).or_insert_with(|| ty.clone());
+                if *known != ty {
+                    *known = None;
+                }
+            }
+            _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                held.insert(register, None);
+            }),
+        }
+    }
+    for (variable, terms) in moves {
+        if let Some(ty) = held.get_mut(&variable)
+            && let Some(size) = ty.as_ref().and_then(CType::pointee_size)
+            && !terms
+                .iter()
+                .all(|term| whole_elements(term, u64::from(size)))
+        {
+            *ty = None;
+        }
+    }
+    let typed = |variable: &u16| {
+        types
+            .get(variable)
+            .is_some_and(|ty| ty.is_pointer() && !vlk_prototypes::prototypes::void_pointer(ty))
+    };
+    held.retain(|variable, ty| {
+        *variable >= vlk_ir::ir::VARIABLE_BASE && ty.is_some() && !typed(variable)
+    });
+    let mut changed = false;
+    for (variable, ty) in held {
+        let Some(ty) = ty else {
+            continue;
+        };
+        if !ir.pointer_values.contains(&variable) {
+            ir.pointer_values.push(variable);
+        }
+        changed |= ir.value_types.insert(variable, ty.clone()) != Some(ty);
+    }
+    changed
+}
+
+/// The type of a pointer, or None for one that two types reach.
+type PointerType = Option<CType>;
+
+/// The types of the pointers that variables, declared slots and declared members hold.
+struct DeclaredPointers<'ir> {
+    ir: &'ir FunctionIr,
+    slots: &'ir BTreeMap<i64, CType>,
+    frame: FrameSlots,
+    members: DeclaredMembers<'ir>,
+    variables: FxHashMap<u16, PointerType>,
+}
+
+impl<'ir> DeclaredPointers<'ir> {
+    /// Gives each variable of `links` the type of what holds the same pointer, until no
+    /// type reaches further.
+    fn settle(&mut self, links: &[(u16, HeldAt<'_>)]) {
+        loop {
+            let mut changed = false;
+            for (variable, place) in links {
+                let Some(ty) = self.at(place) else {
+                    continue;
+                };
+                match self.variables.get(variable) {
+                    Some(known) if *known == ty || known.is_none() => {}
+                    known => {
+                        let joined = if known.is_none() { ty } else { None };
+                        self.variables.insert(*variable, joined);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    fn at(&self, place: &HeldAt<'_>) -> Option<PointerType> {
+        match place {
+            HeldAt::Register(register) => self.register(*register),
+            HeldAt::Memory(addr) => self.memory(addr),
+            HeldAt::Address(addr) => self.member(addr, DeclaredMembers::address),
+        }
+    }
+
+    fn register(&self, register: u16) -> Option<PointerType> {
+        self.variables.get(&register).cloned().or_else(|| {
+            self.ir
+                .params
+                .iter()
+                .find(|param| param.index == register && self.members.defines(&param.ty))
+                .map(|param| Some(param.ty.clone()))
+        })
+    }
+
+    /// The pointer held at `addr`, a declared slot or a member.
+    fn memory(&self, addr: &Expr) -> Option<PointerType> {
+        match self.frame.places.get(addr) {
+            Some(slot) => self.slots.get(slot).cloned().map(Some),
+            None => self.member(addr, DeclaredMembers::pointer),
+        }
+    }
+
+    /// What `find` gives for the structure and the offset in it that `addr` names, by a
+    /// pointer of known type and a constant.
+    fn member(
+        &self,
+        addr: &Expr,
+        find: impl Fn(&DeclaredMembers<'ir>, &str, i64) -> Option<CType>,
+    ) -> Option<PointerType> {
+        let pointer = pointer_bytes(self.ir.isa);
+        // A member lies within the address space, so its address never wraps.
+        let addr = match addr {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff)) => lhs,
+            _ => addr,
+        };
+        let (base, offset) = match addr {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => match rhs.as_ref() {
+                Expr::Const(offset) => (lhs.as_ref(), i64::try_from(*offset).ok()?),
+                _ => return None,
+            },
+            _ => (addr, 0),
+        };
+        let base = match base {
+            Expr::Reg { index, width } if holds_pointer(*width, pointer * 8) => {
+                self.register(*index)
+            }
+            Expr::Load { addr, width, .. } if *width == pointer => self.memory(addr),
+            _ => None,
+        }?;
+        let Some(base) = base else {
+            return Some(None);
+        };
+        find(&self.members, base.pointee_struct()?, offset).map(Some)
+    }
 }
 
 /// The variables holding the pointer a declared slot or member holds: those stored to
 /// it whole, those loaded from it whole, and their whole copies, each with the slot's
-/// or the member's type, where the variable has that one definition. One that two
-/// types reach has neither.
+/// or the member's type. So are those holding the address of a structure that another
+/// holds by value. A variable of several definitions takes a type only where each of them
+/// gives it that type or null, as it may hold another thing after each. The structure a
+/// member is in is known from the type of a parameter, or of another such variable. One
+/// that two types reach has neither.
 fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMap<u16, CType> {
-    let mut found: FxHashMap<u16, Option<CType>> = FxHashMap::default();
     if slots.is_empty() && ir.members.is_empty() {
         return FxHashMap::default();
     }
-    let frame = FrameSlots::of(ir);
     let bits = pointer_bits(ir);
-    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
-    let take = |found: &mut FxHashMap<u16, Option<CType>>, variable: u16, ty: &CType| {
-        if variable < vlk_ir::ir::VARIABLE_BASE || definitions.of(variable).len() != 1 {
-            return false;
-        }
-        match found.get(&variable) {
-            Some(Some(known)) if known == ty => false,
-            Some(None) => false,
-            Some(Some(_)) => {
-                found.insert(variable, None);
-                true
-            }
-            None => {
-                found.insert(variable, Some(ty.clone()));
-                true
-            }
-        }
-    };
-    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    let copies: FxHashMap<u16, u16> = statements()
-        .filter_map(|stmt| match stmt {
-            Stmt::Assign {
-                dest,
-                value: Expr::Reg { index, .. },
-                ..
-            } if dest.index >= vlk_ir::ir::VARIABLE_BASE
-                && definitions.of(dest.index).len() == 1
-                && ir.params.iter().any(|param| param.index == *index) =>
-            {
-                Some((dest.index, *index))
-            }
-            _ => None,
-        })
+    let members = DeclaredMembers::of(ir);
+    // A type the variable already has from a declaration stays.
+    let typed: FxHashMap<u16, PointerType> = ir
+        .value_types
+        .iter()
+        .filter(|(_, ty)| members.defines(ty))
+        .map(|(variable, ty)| (*variable, Some(ty.clone())))
         .collect();
-    for stmt in statements() {
+    let definitions = vlk_ir::ir::def_use::Definitions::new(&ir.blocks);
+    let source = |(block, position): (usize, usize)| {
+        let Stmt::Assign { dest, value, .. } = &ir.blocks[block].stmts[position] else {
+            return None;
+        };
+        holds_pointer(dest.width, bits)
+            .then(|| HeldAt::by(value, bits))
+            .flatten()
+    };
+    let null = |(block, position): (usize, usize)| {
+        matches!(
+            ir.blocks[block].stmts[position],
+            Stmt::Assign {
+                value: Expr::Const(0),
+                ..
+            }
+        )
+    };
+    let open = |variable: u16| {
+        let definitions = definitions.of(variable);
+        variable >= vlk_ir::ir::VARIABLE_BASE
+            && !typed.contains_key(&variable)
+            && (definitions.len() == 1
+                || definitions
+                    .iter()
+                    .all(|at| null(*at) || source(*at).is_some()))
+    };
+    let mut links: Vec<(u16, HeldAt<'_>)> = Vec::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         match stmt {
-            Stmt::Assign { dest, value, .. } if dest.width == bits => {
-                let member = || match value {
-                    Expr::Load { addr, width, .. } if u32::from(*width) * 8 == u32::from(bits) => {
-                        declared_member(ir, addr, &copies)
+            Stmt::Assign { dest, value, .. } if holds_pointer(dest.width, bits) => {
+                if let Some(place) = HeldAt::by(value, bits) {
+                    if let HeldAt::Register(from) = place
+                        && open(from)
+                    {
+                        links.push((from, HeldAt::Register(dest.index)));
                     }
-                    _ => None,
-                };
-                if let Some(ty) = frame
-                    .loaded(value)
-                    .and_then(|slot| slots.get(&slot))
-                    .or_else(member)
-                {
-                    take(&mut found, dest.index, ty);
+                    if open(dest.index) {
+                        links.push((dest.index, place));
+                    }
                 }
             }
             Stmt::Store {
@@ -1228,52 +1564,45 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
                 value: Expr::Reg { index, width },
                 width: stored,
                 ..
-            } if *width == bits => {
-                if let Some(ty) = frame
-                    .places
-                    .get(addr)
-                    .and_then(|slot| slots.get(slot))
-                    .or_else(|| {
-                        (u32::from(*stored) * 8 == u32::from(bits))
-                            .then(|| declared_member(ir, addr, &copies))
-                            .flatten()
-                    })
-                {
-                    take(&mut found, *index, ty);
-                }
+            } if holds_pointer(*width, bits) && *stored * 8 == bits && open(*index) => {
+                links.push((*index, HeldAt::Memory(addr)));
             }
             _ => {}
         }
     }
+    let mut pointers = DeclaredPointers {
+        ir,
+        slots,
+        frame: FrameSlots::of(ir),
+        members,
+        variables: typed.clone(),
+    };
     loop {
-        let mut changed = false;
-        for stmt in statements() {
-            if let Stmt::Assign {
-                dest,
-                value: Expr::Reg { index, width },
-                ..
-            } = stmt
-                && dest.width == bits
-                && *width == bits
-            {
-                for (from, to) in [(*index, dest.index), (dest.index, *index)] {
-                    match found.get(&from).cloned() {
-                        Some(Some(ty)) => changed |= take(&mut found, to, &ty),
-                        // A copy holds the same value, of either type.
-                        Some(None) if matches!(found.get(&to), Some(Some(_))) => {
-                            found.insert(to, None);
-                            changed = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if !changed {
+        pointers.settle(&links);
+        let unsettled: FxHashSet<u16> = links
+            .iter()
+            .map(|(variable, _)| *variable)
+            .filter(|variable| {
+                let definitions = definitions.of(*variable);
+                definitions.len() > 1
+                    && matches!(pointers.variables.get(variable), Some(Some(_)))
+                    && !definitions.iter().all(|at| {
+                        null(*at)
+                            || source(*at).is_some_and(|place| {
+                                pointers.at(&place) == pointers.register(*variable)
+                            })
+                    })
+            })
+            .collect();
+        if unsettled.is_empty() {
             break;
         }
+        // What their types gave other variables goes with them.
+        links.retain(|(variable, _)| !unsettled.contains(variable));
+        pointers.variables.clone_from(&typed);
     }
-    found
+    pointers
+        .variables
         .into_iter()
         .filter_map(|(variable, ty)| Some((variable, ty?)))
         .collect()
@@ -1557,9 +1886,10 @@ impl Strides {
     pub(super) fn of_register(
         ir: &FunctionIr,
         base: u16,
+        writes: &Writes,
         touches: &[MemoryAccess],
     ) -> Option<Self> {
-        Self::of(&holders(ir, base, true), base, true, touches)
+        Self::of(&holders(ir, writes, base, true), base, true, touches)
     }
 
     fn splits(&self) -> impl Iterator<Item = &AddressParts> {
@@ -1757,7 +2087,13 @@ fn array(
     touches: &[MemoryAccess],
     minimum: usize,
 ) -> Option<Array> {
-    Strides::of(&holders(ir, param, direct), param, direct, touches)?.array(minimum)
+    Strides::of(
+        &holders(ir, &Writes::of(ir), param, direct),
+        param,
+        direct,
+        touches,
+    )?
+    .array(minimum)
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -1784,109 +2120,169 @@ struct PointerSources<'ir> {
     pointer: u8,
 }
 
-fn holders(ir: &FunctionIr, param: u16, direct: bool) -> PointerSources<'_> {
-    let pointer = pointer_bytes(ir.isa);
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    let mut stored: FxHashMap<&Expr, bool> = FxHashMap::default();
-    let mut values: BTreeMap<u16, Vec<Option<&Expr>>> = BTreeMap::new();
-    for stmt in stmts() {
-        match stmt {
-            Stmt::Store {
-                addr, value, width, ..
-            } => {
-                let from_param = *width == pointer
-                    && matches!(value, Expr::Reg { index, .. } if *index == param);
-                *stored.entry(addr).or_insert(true) &= from_param;
+/// Where a statement is: its block and its place there.
+type Position = (usize, usize);
+
+/// How a function writes its registers and memory, for finding what holds a pointer.
+pub(super) struct Writes {
+    /// The assignments to each register that only assignments as wide as a pointer write.
+    values: FxHashMap<u16, Vec<Position>>,
+    /// A store to each address that every store writes the same whole register to, by
+    /// that register.
+    slots: FxHashMap<u16, Vec<Position>>,
+    /// The registers of `values` that some assignment sets to a sum with each register,
+    /// or with what is loaded whole from the address of a store in `slots`.
+    register_sums: FxHashMap<u16, Vec<u16>>,
+    slot_sums: FxHashMap<Position, Vec<u16>>,
+}
+
+impl Writes {
+    fn of(ir: &FunctionIr) -> Self {
+        let pointer = pointer_bytes(ir.isa);
+        let stmts = || {
+            ir.blocks.iter().enumerate().flat_map(|(at, block)| {
+                block
+                    .stmts
+                    .iter()
+                    .enumerate()
+                    .map(move |(position, stmt)| ((at, position), stmt))
+            })
+        };
+        let mut stored: FxHashMap<&Expr, (Position, Option<u16>)> = FxHashMap::default();
+        let mut values: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
+        let mut others: FxHashSet<u16> = FxHashSet::default();
+        let mut atomic = false;
+        for (at, stmt) in stmts() {
+            match stmt {
+                Stmt::Store {
+                    addr, value, width, ..
+                } => {
+                    let register = match value {
+                        Expr::Reg { index, .. } if *width == pointer => Some(*index),
+                        _ => None,
+                    };
+                    let (_, known) = stored.entry(addr).or_insert((at, register));
+                    if *known != register {
+                        *known = None;
+                    }
+                }
+                Stmt::Assign { dest, .. } => {
+                    if dest.width == pointer * 8 {
+                        values.entry(dest.index).or_default().push(at);
+                    } else {
+                        others.insert(dest.index);
+                    }
+                }
+                _ => {
+                    atomic |= matches!(
+                        stmt,
+                        Stmt::Machine {
+                            instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
+                            ..
+                        }
+                    );
+                    vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                        others.insert(register);
+                    });
+                }
             }
-            Stmt::Assign { dest, value, .. } => values
-                .entry(dest.index)
+        }
+        values.retain(|register, _| !others.contains(register));
+        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        if atomic && !crate::passes::memory::fixed_private_frame(ir, sp) {
+            stored.clear();
+        } else if atomic {
+            stored.retain(|addr, _| crate::passes::memory::private_address(addr, 8, sp));
+        }
+        stored.retain(|_, (_, register)| register.is_some());
+        let mut slots: FxHashMap<u16, Vec<Position>> = FxHashMap::default();
+        for (at, register) in stored.values() {
+            slots
+                .entry(register.expect("a register"))
                 .or_default()
-                .push((dest.width == pointer * 8).then_some(value)),
-            _ => {}
+                .push(*at);
+        }
+        let mut register_sums: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+        let mut slot_sums: FxHashMap<Position, Vec<u16>> = FxHashMap::default();
+        for (_, stmt) in stmts() {
+            let Stmt::Assign { dest, value, .. } = stmt else {
+                continue;
+            };
+            if !values.contains_key(&dest.index) {
+                continue;
+            }
+            let mut terms = Vec::new();
+            vlk_ir::ir::visit::sum_terms(value, false, &mut terms);
+            for (term, negative) in terms {
+                match term {
+                    Expr::Reg { index, width } if !negative && *width == pointer * 8 => {
+                        register_sums.entry(*index).or_default().push(dest.index);
+                    }
+                    Expr::Load { addr, width, .. } if !negative && *width == pointer => {
+                        if let Some((at, _)) = stored.get(&**addr) {
+                            slot_sums.entry(*at).or_default().push(dest.index);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Writes {
+            values,
+            slots,
+            register_sums,
+            slot_sums,
         }
     }
+}
+
+fn holders<'ir>(
+    ir: &'ir FunctionIr,
+    writes: &Writes,
+    param: u16,
+    direct: bool,
+) -> PointerSources<'ir> {
+    let stmt = |(block, position): Position| &ir.blocks[block].stmts[position];
+    let slots = writes.slots.get(&param).map_or(&[][..], Vec::as_slice);
     let mut holders = PointerSources {
         direct: direct.then_some(param),
-        slots: stored
-            .into_iter()
-            .filter_map(|(slot, only)| only.then_some(slot))
+        slots: slots
+            .iter()
+            .filter_map(|at| match stmt(*at) {
+                Stmt::Store { addr, .. } => Some(addr),
+                _ => None,
+            })
             .collect(),
         definitions: BTreeMap::new(),
-        pointer,
+        pointer: pointer_bytes(ir.isa),
     };
-    if stmts().any(|stmt| {
-        matches!(
-            stmt,
-            Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::Atomic { .. },
-                ..
-            }
-        )
-    }) {
-        let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        if !crate::passes::memory::fixed_private_frame(ir, sp) {
-            holders.slots.clear();
-        } else {
-            let private: FxHashSet<_> = stmts()
-                .filter_map(|stmt| match stmt {
-                    Stmt::Store { addr, .. }
-                        if crate::passes::memory::private_address(addr, 8, sp) =>
-                    {
-                        Some(addr)
-                    }
-                    _ => None,
-                })
-                .collect();
-            holders.slots.retain(|slot| private.contains(slot));
-        }
-    }
     // Every register some definition of which adds to a holder, and then
     // only those every definition of which splits, stepping themselves or
     // each other as loops do. Only registers assignments alone define can
-    // become holders; what else writes registers is found when first asked.
-    let assigned = |values: &[Option<&Expr>]| values.iter().all(Option::is_some);
-    let mut written: Option<FxHashSet<u16>> = None;
-    loop {
-        let mut grew = false;
-        for (register, values) in &values {
-            if *register == param || holders.definitions.contains_key(register) || !assigned(values)
-            {
-                continue;
-            }
-            if values.iter().flatten().any(|value| holders.adds_to(value))
-                && !written
-                    .get_or_insert_with(|| {
-                        let mut written = FxHashSet::default();
-                        for stmt in stmts() {
-                            if !matches!(stmt, Stmt::Store { .. } | Stmt::Assign { .. }) {
-                                vlk_ir::ir::visit::for_each_write(stmt, |register| {
-                                    written.insert(register);
-                                });
-                            }
-                        }
-                        written
-                    })
-                    .contains(register)
-            {
-                holders.definitions.insert(*register, Vec::new());
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
+    // become holders.
+    let sums = |register: u16| writes.register_sums.get(&register).into_iter().flatten();
+    let mut reached: Vec<u16> = slots
+        .iter()
+        .filter_map(|at| writes.slot_sums.get(at))
+        .flatten()
+        .chain(direct.then(|| sums(param)).into_iter().flatten())
+        .copied()
+        .collect();
+    while let Some(register) = reached.pop() {
+        if register != param && !holders.definitions.contains_key(&register) {
+            holders.definitions.insert(register, Vec::new());
+            reached.extend(sums(register));
         }
     }
     loop {
         let registers: Vec<u16> = holders.definitions.keys().copied().collect();
         let mut shrank = false;
         for register in registers {
-            let splits: Option<Vec<AddressParts>> = values[&register]
+            let splits: Option<Vec<AddressParts>> = writes.values[&register]
                 .iter()
-                .map(|value| {
-                    let Some(value) = value else {
-                        return None;
-                    };
-                    holders.split(value)
+                .map(|at| match stmt(*at) {
+                    Stmt::Assign { value, .. } => holders.split(value),
+                    _ => None,
                 })
                 .collect();
             match splits {

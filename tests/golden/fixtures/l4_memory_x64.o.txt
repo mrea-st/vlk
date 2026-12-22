@@ -36,13 +36,19 @@ int32_t array_sum(uint32_t *a0, int32_t a1) {
 == 0x30 bump
 -- decompile
 /* vlk pseudo-C: bump @ 0x30 */
+/* ref: 0x4c .bss */
 void bump(void) {
     g_counter += 1;
 }
+-- references
+0x4c .bss
 
 == 0x40 banner_first
 -- decompile
 /* vlk pseudo-C: banner_first @ 0x40 */
+/* ref: 0x60 -> 0x50 "test ladder" */
 int32_t banner_first(void) {
     return *(int8_t *)banner;
 }
+-- references
+0x60 -> 0x50 "test ladder"

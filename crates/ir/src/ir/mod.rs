@@ -372,6 +372,9 @@ pub enum Operation {
     /// as wide as an address, in the order memory holds them; as a value,
     /// the first word. Only a call passes it.
     LongDouble(u8),
+    /// The argument list at the address in the argument, or for a list that
+    /// is a pointer the pointer itself, as a call takes it: that value.
+    VaList,
     /// What a register holds after a call that changes it without returning
     /// anything in it: no value the code may rely on. It takes no
     /// arguments, and the interpreter reads it as zero.
@@ -509,6 +512,7 @@ impl Operation {
             | Operation::LaneMask(_)
             | Operation::HalfToFloat(_)
             | Operation::FloatToHalf(_)
+            | Operation::VaList
             | Operation::ReciprocalEstimate { .. } => 1,
             Operation::Permute { tables, .. } => 1 + usize::from(tables),
             Operation::LongDouble(words) => usize::from(words),
@@ -1306,6 +1310,9 @@ pub struct FunctionIr {
     /// The structures and unions held by value inside another, each by its
     /// path and offset in the outermost.
     pub embedded_members: Vec<Member>,
+    /// The members of a union, at whatever depth, that `members` leaves out for
+    /// another at the same offset.
+    pub union_members: Vec<Member>,
     pub definitions: Vec<Definition>,
     /// Structures recovered from the accesses through pointer parameters.
     pub structures: Vec<Structure>,
@@ -1402,6 +1409,7 @@ impl FunctionIr {
             accesses: Vec::new(),
             members: Vec::new(),
             embedded_members: Vec::new(),
+            union_members: Vec::new(),
             definitions: Vec::new(),
             structures: Vec::new(),
             shared_structures: std::collections::BTreeSet::new(),

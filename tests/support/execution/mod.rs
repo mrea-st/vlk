@@ -1,6 +1,7 @@
 //! Compiles printed C and runs it against the IR interpreter.
 
 pub mod cache;
+pub mod oracle;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

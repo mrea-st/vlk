@@ -237,14 +237,7 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
     use object::elf;
     let patched = |word: u32, r_type| {
         let mut bytes = word.to_le_bytes().to_vec();
-        assert!(super::patch_arm(
-            &mut bytes,
-            0,
-            0,
-            0x1234_5678,
-            r_type,
-            false
-        ));
+        assert!(super::patch_arm(&mut bytes, 0, 0, 0x1234_5678, r_type, false).is_some());
         u32::from_le_bytes(bytes.try_into().unwrap())
     };
     // movw r1, #4 and movt r1, #4: the addend is in the field.
@@ -259,25 +252,11 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
     );
     assert_eq!(patched(0x0104_f2c0, elf::R_ARM_THM_MOVT_ABS), 0x2134_f2c1);
     let mut word = 8u32.to_le_bytes().to_vec();
-    assert!(super::patch_arm(
-        &mut word,
-        0,
-        0x100,
-        0x1000,
-        elf::R_ARM_REL32,
-        false
-    ));
+    assert!(super::patch_arm(&mut word, 0, 0x100, 0x1000, elf::R_ARM_REL32, false).is_some());
     assert_eq!(word, 0xf08u32.to_le_bytes());
     // A big-endian word holds its addend big-endian.
     let mut word = 8u32.to_be_bytes().to_vec();
-    assert!(super::patch_arm(
-        &mut word,
-        0,
-        0x100,
-        0x1000,
-        elf::R_ARM_REL32,
-        true
-    ));
+    assert!(super::patch_arm(&mut word, 0, 0x100, 0x1000, elf::R_ARM_REL32, true).is_some());
     assert_eq!(word, 0xf08u32.to_be_bytes());
     // An exception index entry: the low 31 bits take the distance, a
     // negative addend included, and the top bit stays.
@@ -288,14 +267,7 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
             word.to_le_bytes()
         }
         .to_vec();
-        assert!(super::patch_arm(
-            &mut bytes,
-            0,
-            pc,
-            0x1000,
-            elf::R_ARM_PREL31,
-            big
-        ));
+        assert!(super::patch_arm(&mut bytes, 0, pc, 0x1000, elf::R_ARM_PREL31, big).is_some());
         let bytes = bytes.try_into().unwrap();
         if big {
             u32::from_be_bytes(bytes)
@@ -307,14 +279,7 @@ fn arm_moves_take_halves_of_the_address_plus_the_addend_they_hold() {
     assert_eq!(prel31(0x8000_0008, 0x100, true), 0x8000_0f08);
     assert_eq!(prel31(0x7fff_fffc, 0x2000, false), 0x7fff_effc);
     let mut other = 0u32.to_le_bytes().to_vec();
-    assert!(!super::patch_arm(
-        &mut other,
-        0,
-        0,
-        0,
-        elf::R_ARM_ABS32,
-        false
-    ));
+    assert!(super::patch_arm(&mut other, 0, 0, 0, elf::R_ARM_ABS32, false).is_none());
 }
 
 #[test]

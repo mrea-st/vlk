@@ -111,3 +111,34 @@ fn reserved_identifiers_cover_the_c23_keywords_and_the_names_printed_code_uses()
         assert!(!super::reserved_identifier(name), "{name}");
     }
 }
+
+#[test]
+fn integers_of_a_fixed_width_are_known_by_any_spelling() {
+    use super::fixed_width_integer;
+    for (name, ty) in [
+        ("short unsigned int", CType::int(2, false)),
+        ("unsigned short", CType::int(2, false)),
+        ("short", CType::int(2, true)),
+        ("signed char", CType::int(1, true)),
+        ("unsigned", CType::int(4, false)),
+        ("int", CType::int(4, true)),
+        ("uint8_t", CType::int(1, false)),
+    ] {
+        assert_eq!(fixed_width_integer(name), Some(ty), "{name}");
+    }
+    for name in [
+        "char",
+        "long int",
+        "long unsigned int",
+        "uint64_t",
+        "const int",
+        "float",
+        "_Bool",
+        "short short",
+        "unsigned uint8_t",
+        "struct int",
+        "",
+    ] {
+        assert_eq!(fixed_width_integer(name), None, "{name}");
+    }
+}

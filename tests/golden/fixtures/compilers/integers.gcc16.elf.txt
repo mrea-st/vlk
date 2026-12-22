@@ -38,9 +38,7 @@ long long int mixed_sign(int a, unsigned int b) {
 -- decompile
 /* vlk pseudo-C: in_range @ 0x201270 */
 _Bool in_range(int x, int lo, int hi) {
-    uint64_t v1;
-
-    return (v1 & 0xffffffffffffff00 | (x >= lo)) & (hi & 0xffffffffffffff00 | (x <= hi));
+    return (x >= lo) & (x <= hi);
 }
 
 == 0x201280 rotate_left

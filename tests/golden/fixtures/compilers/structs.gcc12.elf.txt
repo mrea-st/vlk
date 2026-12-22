@@ -10,6 +10,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct flags;
+
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
 static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {

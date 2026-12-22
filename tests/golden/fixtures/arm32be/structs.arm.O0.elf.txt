@@ -9,6 +9,8 @@
 0x20344 60 flags_set_mode symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct flags;
 /* end vlk prelude */
 
 == 0x2011c rect_area
@@ -118,8 +120,6 @@ unsigned int flags_level(struct flags f) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x20344 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    uintptr_t v2;
-
-    v2 = (uintptr_t)f;
+    struct flags *v2 = f;
     *(uint8_t *)v2 = *(uint8_t *)v2 & 0xffffff8f | (mode & 0x7) << 4;
 }

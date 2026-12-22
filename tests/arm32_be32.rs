@@ -5,7 +5,7 @@
 //! register of a pair holds the high word and which bits of a word hold each byte
 //! of a structure passed in it.
 
-mod common;
+use crate::common;
 
 use std::process::Command;
 

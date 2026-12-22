@@ -5,7 +5,7 @@
 //! pseudocode written out here: through the interpreter and through the
 //! printed C compiled and run on the host.
 
-mod common;
+use crate::common;
 
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;

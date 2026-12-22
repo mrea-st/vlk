@@ -4,8 +4,8 @@
     test_partition.py --seconds JUNIT
     test_partition.py --table SECONDS...
 
-INDEX counts from 1. The tests listed in TABLE, and the rest of each test
-binary it lists with `*`, go largest first to the partition with the least
+INDEX counts from 1. The tests listed in TABLE, and the rest of each module of
+a test binary it lists with `module::*`, go largest first to the partition with the least
 seconds so far. BINARIES is the binaries-metadata.json of the build: a table
 from an older run may list a binary since removed, which a filter must not
 name. A test since removed or renamed can leave a partition with nothing to
@@ -27,9 +27,9 @@ import pathlib
 import sys
 import xml.etree.ElementTree as ET
 
-# A test this long is listed by itself; shorter ones add to their binary's rest.
+# A test this long is listed by itself; shorter ones add to their module's rest.
 LISTED_SECONDS = 20
-# The rest of a binary is listed from this many seconds.
+# The rest of a module is listed from this many seconds.
 REST_SECONDS = 10
 
 
@@ -58,6 +58,11 @@ def seconds(report):
     return "\n".join(["test\tseconds", *lines])
 
 
+def module(test):
+    """The outermost module of a test, empty for one at the root of its crate."""
+    return test.partition("::")[0] if "::" in test else ""
+
+
 def table(lists):
     took = {}
     for path in lists:
@@ -69,15 +74,19 @@ def table(lists):
         if seconds >= LISTED_SECONDS:
             rows[f"{binary} {name}"] = seconds
         else:
-            rest[binary] += seconds
+            rest[(binary, module(name))] += seconds
     rows.update(
         {
-            f"{binary} *": seconds
-            for binary, seconds in rest.items()
-            if seconds >= REST_SECONDS
+            f"{binary} {name}::*": seconds
+            for (binary, name), seconds in rest.items()
+            if name and seconds >= REST_SECONDS
         }
     )
-    rows["* *"] = sum(seconds for seconds in rest.values() if seconds < REST_SECONDS)
+    rows["* *"] = sum(
+        seconds
+        for (_, name), seconds in rest.items()
+        if not name or seconds < REST_SECONDS
+    )
     return "\n".join(
         [
             "test\tseconds",
@@ -111,17 +120,17 @@ def partitions(rows, count):
 def expression(rows, part):
     listed = {}
     for binary, name, _ in rows:
-        if name != "*":
-            listed.setdefault(binary, []).append(name)
+        if not name.endswith("*"):
+            listed.setdefault((binary, module(name)), []).append(name)
     terms = []
     for binary, name, _ in sorted(part):
-        if name != "*":
+        if not name.endswith("*"):
             terms.append(f"(binary_id({binary}) & test(={name}))")
-        elif binary in listed:
-            names = " | ".join(f"test(={name})" for name in sorted(listed[binary]))
-            terms.append(f"(binary_id({binary}) & not ({names}))")
-        else:
-            terms.append(f"binary_id({binary})")
+            continue
+        term = f"binary_id({binary}) & test(/^{name.removesuffix('*')}/)"
+        if names := sorted(listed.get((binary, module(name)), [])):
+            term += f" & not ({' | '.join(f'test(={name})' for name in names)})"
+        terms.append(f"({term})")
     return " | ".join(terms)
 
 

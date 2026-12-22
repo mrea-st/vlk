@@ -83,10 +83,10 @@ int state_fill(struct state *s, int flush) {
     while (true) {
         struct stream *v1 = s->owner;
         if (v1->avail == 0) break;
-        uint8_t *v2 = (uint8_t *)v1->next;
-        v1->next = (unsigned char *)(v2 + 0x1);
+        uint8_t *v2 = v1->next;
+        v1->next = v2 + 0x1;
         s->window[s->lookahead + s->position] = *v2;
-        uint32_t *t1 = (uint32_t *)&s->owner->avail;
+        uint32_t *t1 = &s->owner->avail;
         *t1 -= 1;
         uint32_t v3 = s->lookahead + 1;
         s->lookahead = v3;

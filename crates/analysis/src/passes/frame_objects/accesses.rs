@@ -9,12 +9,16 @@ fn stack_offset(expr: &Expr, frame: i64, sp: u16) -> Option<i64> {
 }
 
 /// The operands of `stmt` that may hold frame addresses the C names: none
-/// of `va_start` and `va_arg`, whose list and save area `va_list` names.
+/// of `va_start` and `va_arg`, whose list and save area `va_list` names, and
+/// no list a call takes.
 pub fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
     if vlk_ir::ir::va_list::is_list_access(stmt) {
         Vec::new()
     } else {
-        stmt.operands().into_iter().collect()
+        stmt.operands()
+            .into_iter()
+            .filter(|expr| !vlk_ir::ir::va_list::is_list(expr))
+            .collect()
     }
 }
 

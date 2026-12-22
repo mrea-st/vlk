@@ -103,7 +103,7 @@ int is_odd(int n) {
 -- decompile
 /* vlk pseudo-C: sum9 @ 0x201390 */
 long int sum9(long int a, long int b, long int c, long int d, long int e, long int f, long int g, long int h, long int i) {
-    return (int64_t)((uint64_t)a + b + c + d + e + f) + g + h + i;
+    return (uint64_t)a + b + c + d + e + f + g + h + i;
 }
 
 == 0x2013b0 call_sum9

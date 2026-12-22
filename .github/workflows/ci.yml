@@ -50,8 +50,8 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test-seconds
-          key: test-seconds-${{ github.run_id }}
-          restore-keys: test-seconds-
+          key: test-seconds-suite-${{ github.run_id }}
+          restore-keys: test-seconds-suite-
       - run: |
           if [ "$(find test-seconds -mindepth 2 -maxdepth 2 -name test-seconds.tsv 2>/dev/null | wc -l)" = 5 ]; then
             python3 -I tests/scripts/test_partition.py --table test-seconds/*/test-seconds.tsv > table.tsv
@@ -74,18 +74,17 @@ jobs:
     permissions:
       contents: read
       packages: write
-    # Full debug information made the archive 4.8 GB; a backtrace needs only the lines.
+    # Every test job downloads the archive, and a panic names its file and line
+    # without debug information.
     env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/reference
         with:
           publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # The validator's own unit tests build only with the validate feature,
-      # which the archive leaves out, so they run here.
       - run: >
           docker run --rm
           -v "$PWD:/work"
@@ -93,14 +92,42 @@ jobs:
           -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL
           -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG vlk-reference
           sh -c 'cargo nextest archive --workspace --profile ci --archive-file target/tests.tar.zst
-          && cargo test --workspace --doc
-          && VLK_REQUIRE_TOOLS=1 cargo nextest run -p vlk-smt --lib --features validate --profile ci'
+          && cargo test --workspace --doc'
+      # The container writes as root, whose files the cache cannot save.
+      - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests
           path: target/tests.tar.zst
           retention-days: 1
           compression-level: 0
+
+  # The validator's own unit tests need the validate feature, with which every
+  # crate from vlk-analysis up is compiled again, so they run beside the build
+  # rather than hold up the tests that wait for it.
+  validator:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/reference
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: >
+          docker run --rm
+          -v "$PWD:/work"
+          -v "$HOME/.cargo/registry:/root/.cargo/registry"
+          -e CARGO_TERM_COLOR -e CARGO_INCREMENTAL
+          -e CARGO_PROFILE_DEV_DEBUG -e CARGO_PROFILE_TEST_DEBUG
+          -e VLK_REQUIRE_TOOLS=1 vlk-reference
+          cargo nextest run -p vlk-smt --lib --features validate --profile ci
+      - run: sudo chown -R "$(id -u):$(id -g)" target ~/.cargo/registry
 
   # The tests are shared among five runners by the seconds each took, so no
   # runner gets several of the longest.
@@ -209,7 +236,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: test-seconds
-          key: test-seconds-${{ github.run_id }}
+          key: test-seconds-suite-${{ github.run_id }}
 
   # A short coverage-guided run of each fuzz target from the corpus the last
   # run left, seeded again from the small fixtures. A crash fails the job and

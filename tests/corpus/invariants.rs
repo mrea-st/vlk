@@ -1,7 +1,7 @@
 //! Properties every decompiled function should have, checked in the corpus
 //! pass of tests/golden.rs. Current violations are listed in
 //! tests/golden/invariants.txt: a new one fails the test, and a fixed one must
-//! be removed from the list with `VLK_BLESS=1 cargo test --test golden`.
+//! be removed from the list with `VLK_BLESS=1 cargo test --test suite golden::`.
 
 use rustc_hash::FxHashSet;
 use std::path::Path;

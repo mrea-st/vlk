@@ -505,11 +505,58 @@ fn slot(addr: &Expr, sp: u16) -> Option<u64> {
     }
 }
 
+/// The function with each entry store of a copy of an argument register
+/// storing the register itself, as one that also passes the argument on
+/// may save it from the copy. None when there is no such store.
+fn with_direct_saves(ir: &FunctionIr) -> Option<FunctionIr> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let arguments = ir.convention.arguments();
+    let mut direct = ir.clone();
+    // Each copy, the argument register it holds and how many of its bits.
+    let mut copies: Vec<(u16, u16, u8)> = Vec::new();
+    let mut written: FxHashSet<u16> = FxHashSet::default();
+    let mut found = false;
+    for stmt in &mut direct.blocks.first_mut()?.stmts {
+        if let Stmt::Store {
+            addr, value, width, ..
+        } = stmt
+            && slot(addr, sp).is_some()
+            && let Expr::Reg { index, .. } = value
+            && let Some((_, argument, _)) = copies
+                .iter()
+                .find(|(copy, _, bits)| copy == index && *bits >= 8 * *width)
+        {
+            *index = *argument;
+            found = true;
+        }
+        let writes = vlk_ir::ir::visit::statement_writes(stmt);
+        copies.retain(|(copy, argument, _)| !writes.contains(copy) && !writes.contains(argument));
+        written.extend(writes);
+        if let Stmt::Assign {
+            dest,
+            value: Expr::Reg { index, width },
+            ..
+        } = stmt
+            && arguments.contains(index)
+            && !written.contains(index)
+        {
+            copies.push((dest.index, *index, dest.width.min(*width)));
+        }
+    }
+    found.then_some(direct)
+}
+
 pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     // A function stores an aggregate it takes in registers to its argument
     // save area the same way: only its declaration tells them apart.
     if argument_save_area(ir.convention).is_some() {
         return;
+    }
+    if register_saves(ir).is_none()
+        && let Some(direct) = with_direct_saves(ir)
+        && register_saves(&direct).is_some()
+    {
+        *ir = direct;
     }
     let Some(saves) = register_saves(ir) else {
         return;

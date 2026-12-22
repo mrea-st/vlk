@@ -10,16 +10,20 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
-struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct flags;
+struct record;
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct S2 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
 /* end vlk prelude */
 
 == 0x1122c rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x1122c */
+struct point { int x; int y; };
+struct rect { struct point min; struct point max; };
 int rect_area(struct rect *r) {
-    struct S1 *v1 = (struct S1 *)r;
-    return (v1->f_8 - v1->f_0) * (v1->f_c - v1->f_4);
+    struct rect *v1 = r;
+    return ((uint32_t)v1->max.x - v1->min.x) * ((uint32_t)v1->max.y - v1->min.y);
 }
 
 == 0x11250 record_total
@@ -31,7 +35,7 @@ int32_t record_total(struct record *items, int n) {
 
     result = 0;
     for (i = 0; i < n; i++) {
-        struct S2 *v5 = (struct S2 *)((int32_t)((uint32_t)i * 12) + (uint8_t *)items);
+        struct S1 *v5 = (struct S1 *)((int32_t)((uint32_t)i * 12) + (uint8_t *)items);
         result += v5->f_4 * v5->f_8;
     }
     return result;
@@ -47,8 +51,8 @@ int32_t point_add(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
 == 0x112cc big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x112cc */
-int32_t big_make(struct S1 *a0, uint32_t a1) {
-    struct S1 *v1 = a0;
+int32_t big_make(struct S2 *a0, uint32_t a1) {
+    struct S2 *v1 = a0;
     v1->f_0 = a1;
     v1->f_4 = a1 + 1;
     v1->f_8 = a1 << 1;
@@ -60,8 +64,8 @@ int32_t big_make(struct S1 *a0, uint32_t a1) {
 == 0x11300 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x11300 */
-int32_t big_sum(struct S1 *a0) {
-    struct S1 *v1 = a0;
+int32_t big_sum(struct S2 *a0) {
+    struct S2 *v1 = a0;
     return v1->f_0 + v1->f_4 + v1->f_8 + v1->f_c;
 }
 
@@ -88,8 +92,6 @@ unsigned int flags_level(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x1136c */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    uintptr_t v2;
-
-    v2 = (uintptr_t)f;
+    struct flags *v2 = f;
     *(uint8_t *)v2 = *(uint8_t *)v2 & 0xf1 | (mode & 0x7) << 1;
 }

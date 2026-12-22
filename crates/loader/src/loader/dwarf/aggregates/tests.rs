@@ -149,7 +149,7 @@ fn a_structure_held_by_value_is_listed_beside_its_fields() {
     .unwrap();
     let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
     let definitions = super::definitions(&dwarf, &unit, None);
-    let (members, embedded) = super::structure_members(&dwarf, &unit, &definitions);
+    let (members, embedded, _) = super::structure_members(&dwarf, &unit, &definitions);
     let outer: Vec<_> = members
         .iter()
         .filter(|member| member.structure == "outer")
@@ -172,6 +172,94 @@ fn a_structure_held_by_value_is_listed_beside_its_fields() {
         embedded,
         [("outer", 4, "in", CType::Named("struct inner".into()), 8)]
     );
+}
+
+/// `union word { int number; int code; }; struct token { int kind; union word u; };`
+fn union_held() -> (Vec<u8>, Vec<u8>) {
+    let mut abbrev = Vec::new();
+    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
+    let entries: &[Abbreviation] = &[
+        (1, 0x11, true, &[]),
+        (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
+        (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
+        (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
+        (5, 0x17, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
+        (6, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13)]),
+    ];
+    for (code, tag, children, attributes) in entries {
+        abbrev.extend([*code, *tag, u8::from(*children)]);
+        for (name, form) in *attributes {
+            abbrev.extend([*name, *form]);
+        }
+        abbrev.extend([0, 0]);
+    }
+    abbrev.push(0);
+    let header = 11;
+    let mut dies = vec![1];
+    let integer = dies.len() + header;
+    dies.push(2);
+    dies.extend(b"int\0");
+    dies.extend([4, 5]);
+    let word = dies.len() + header;
+    dies.push(5);
+    dies.extend(b"word\0");
+    dies.push(4);
+    let mut integers = Vec::new();
+    for name in ["number", "code"] {
+        dies.push(6);
+        dies.extend(name.as_bytes());
+        dies.push(0);
+        integers.push(reference(&mut dies));
+    }
+    dies.push(0);
+    dies.push(3);
+    dies.extend(b"token\0");
+    dies.push(8);
+    dies.push(4);
+    dies.extend(b"kind\0");
+    integers.push(reference(&mut dies));
+    dies.push(0);
+    dies.push(4);
+    dies.extend(b"u\0");
+    let held = reference(&mut dies);
+    dies.push(4);
+    dies.push(0);
+    dies.push(0);
+    for at in integers {
+        patch(&mut dies, at, integer);
+    }
+    patch(&mut dies, held, word);
+    (information(&dies), abbrev)
+}
+
+#[test]
+fn the_members_of_a_union_beyond_the_first_are_listed_apart() {
+    let (info, abbrev) = union_held();
+    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
+        Ok(EndianSlice::new(
+            match id {
+                SectionId::DebugInfo => &info[..],
+                SectionId::DebugAbbrev => &abbrev[..],
+                _ => &[],
+            },
+            RunTimeEndian::Little,
+        ))
+    })
+    .unwrap();
+    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let definitions = super::definitions(&dwarf, &unit, None);
+    let (members, _, others) = super::structure_members(&dwarf, &unit, &definitions);
+    let token = |list: &[vlk_types::types::Member]| -> Vec<(i64, String)> {
+        list.iter()
+            .filter(|member| member.structure == "token")
+            .map(|member| (member.offset, member.name.clone()))
+            .collect()
+    };
+    assert_eq!(
+        token(&members),
+        [(0, "kind".to_owned()), (4, "u.number".to_owned())]
+    );
+    assert_eq!(token(&others), [(4, "u.code".to_owned())]);
 }
 
 /// `struct node { char *name; int count; };` for a target with 4-byte
@@ -247,7 +335,7 @@ fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
     let definitions = super::definitions(&dwarf, &unit, None);
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].members, ["char *name;", "int count;"]);
-    let (members, _) = super::structure_members(&dwarf, &unit, &definitions);
+    let (members, _, _) = super::structure_members(&dwarf, &unit, &definitions);
     let layout: Vec<_> = members
         .iter()
         .map(|member| (member.offset, member.name.as_str(), member.width))

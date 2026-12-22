@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use object::Object;
 use vlk::loader::NameSource;

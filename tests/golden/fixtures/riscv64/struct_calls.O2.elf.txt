@@ -6,8 +6,6 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct state_fill_s2 { uint8_t *f_0; int32_t f_8; };
-
 int state_fill();
 int state_step();
 void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
@@ -67,22 +65,22 @@ int state_fill(struct state *s, int flush) {
     uint32_t v1 = s->lookahead;
     if (3 >= v1) {
         int32_t v3 = flush;
-        struct state_fill_s2 *v4 = (struct state_fill_s2 *)s->owner;
-        uint32_t v5 = v4->f_8;
+        struct stream *v4 = s->owner;
+        uint32_t v5 = v4->avail;
         do {
             if (v5 == 0) {
                 return v3;
             }
-            uint8_t *v6 = v4->f_0;
+            uint8_t *v6 = v4->next;
             int32_t v7 = s->position;
-            int64_t v9 = (uintptr_t)s->window;
-            v4->f_0 = v6 + 0x1;
+            unsigned char *v9 = s->window;
+            v4->next = v6 + 0x1;
             uint64_t v11 = (int64_t)(int32_t)v1 + v7;
-            *(uint8_t *)((v11 << 32 >> 32) + v9) = *v6;
-            v4 = (struct state_fill_s2 *)s->owner;
-            v5 = (uint32_t)v4->f_8 - 1;
+            v9[v11 << 32 >> 32] = *v6;
+            v4 = s->owner;
+            v5 = v4->avail - 1;
             v1 = s->lookahead + 1;
-            v4->f_8 = v5;
+            v4->avail = v5;
             s->lookahead = v1;
         } while (v1 < 4);
     }

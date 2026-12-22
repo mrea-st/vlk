@@ -6,8 +6,6 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct state_fill_s2 { uint8_t *f_0; uint32_t f_8; };
-
 int state_fill();
 int state_step();
 void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
@@ -65,18 +63,18 @@ struct state {
 int state_fill(struct state *s, int flush) {
     uint32_t v1 = s->lookahead;
     if (v1 <= 3) {
-        struct state_fill_s2 *v3 = (struct state_fill_s2 *)s->owner;
-        uint32_t v4 = v3->f_8;
+        struct stream *v3 = s->owner;
+        uint32_t v4 = v3->avail;
         while (v4 != 0) {
-            uint8_t *v5 = v3->f_0;
-            v3->f_0 = v5 + 0x1;
+            uint8_t *v5 = v3->next;
+            v3->next = v5 + 0x1;
             uint8_t v6 = *v5;
             uint32_t v7 = s->position + v1;
             s->window[v7] = v6;
-            v3 = (struct state_fill_s2 *)s->owner;
-            v4 = v3->f_8 - 1;
+            v3 = s->owner;
+            v4 = v3->avail - 1;
             int32_t v8 = s->lookahead;
-            v3->f_8 = v4;
+            v3->avail = v4;
             v1 = (uint32_t)v8 + 1;
             s->lookahead = v1;
             if (v1 >= 4) {

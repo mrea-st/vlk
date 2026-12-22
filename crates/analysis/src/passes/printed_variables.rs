@@ -71,13 +71,14 @@ pub fn split(
 
 /// The types of the variables of `ir`, whose result has the precision `ret` where it
 /// is a float: a variable passed only where callees take a pointer, or holding only
-/// a pointer field, takes the pointer's type.
+/// a pointer field or member, takes the pointer's type.
 pub fn types(
     ir: &mut FunctionIr,
     prototypes: &Prototypes,
     ret: Option<Precision>,
 ) -> BTreeMap<u16, CType> {
     super::signature::call_pointer_types(ir, prototypes);
+    crate::analysis::structures::declare_split_variables(ir);
     let typed = |ir: &FunctionIr| {
         crate::analysis::variables::variable_types(
             ir,
@@ -87,7 +88,8 @@ pub fn types(
         )
     };
     let mut types = typed(ir);
-    if crate::analysis::variables::field_value_types(ir, &types) {
+    let fields = crate::analysis::variables::field_value_types(ir, &types);
+    if crate::analysis::structures::declare_scalar_pointers(ir, &types) || fields {
         types = typed(ir);
     }
     types
