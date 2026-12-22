@@ -163,6 +163,12 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         &["below -O1", "computed -O1"],
         "the read of the table stays beside the switch",
     ),
+    (
+        "cases",
+        &["arm32"],
+        &["guarded", "falling", "alone", "below", "computed"],
+        "a jump by a move to the program counter is not lifted",
+    ),
 ];
 
 /// A case of a probe on a target, and what went wrong in it.
@@ -226,10 +232,16 @@ fn build(
         .arg(&executable)
         .arg(&object)
         .output();
-    if !linked.is_ok_and(|output| output.status.success()) {
+    let Ok(linked) = linked else {
         vlk_base::skip_test(format!("{probe} for {}: no linker on PATH", target.name));
         return None;
-    }
+    };
+    assert!(
+        linked.status.success(),
+        "{probe} for {}: {}",
+        target.name,
+        String::from_utf8_lossy(&linked.stderr)
+    );
     Some(Binary::open(&executable).unwrap_or_else(|error| panic!("{error}")))
 }
 
@@ -1167,9 +1179,15 @@ fn cases_are_compared_at_the_width_of_the_check() {
         emulation: "",
         fixed: &[],
     };
+    const I386_PIC: Target = Target {
+        name: "i386-pic",
+        flags: &["--target=i386-linux-gnu", "-fPIC"],
+        emulation: "elf_i386",
+        fixed: &[],
+    };
     let levels: Vec<(&Target, &'static str)> = TARGETS
         .iter()
-        .chain([&MACOS])
+        .chain([&MACOS, &I386_PIC])
         .flat_map(|target| ["-O0", "-O1"].map(|level| (target, level)))
         .collect();
     let scratch = scratch("cases");
@@ -1177,7 +1195,12 @@ fn cases_are_compared_at_the_width_of_the_check() {
         let source = scratch.join(format!("{}{level}.c", target.name));
         std::fs::write(&source, CASES).expect("the source is written");
         let linked = !target.emulation.is_empty();
-        let flags = [target.fixed, &[*level]].concat();
+        // Without the instruction, a division calls a library this does not link.
+        let divides: &[&str] = match target.name {
+            "arm32" => &["-mcpu=cortex-a15"],
+            _ => &[],
+        };
+        let flags = [target.fixed, divides, &[*level]].concat();
         let Some(mut binary) = build(target, "cases", &source, &flags, linked) else {
             return Vec::new();
         };

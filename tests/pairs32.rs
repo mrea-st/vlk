@@ -1115,3 +1115,103 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
         );
     }
 }
+
+/// Without debug information or a caller, what the code leaves in the second
+/// result register shows a 64-bit result: the other half of an operation on
+/// both words, or a word nothing but the caller can want.
+#[test]
+fn the_second_result_register_shows_a_64_bit_result() {
+    let scratch = common::root().join("target/pairs32-results");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("results.c");
+    std::fs::write(
+        &source,
+        "long long bits(long long a, long long b) { return a ^ b; }\n\
+         long long flip(long long a) { return ~a; }\n\
+         long long scaled(long long a, int b, long long c) { return a * b - c; }\n\
+         long long extend(int a) { return a; }\n\
+         long long up(long long a, int n) { return a << n; }\n\
+         long long choice(int a) { return a ? 5 : -7; }\n\
+         __attribute__((noinline)) long long line(long long a, long long b) { return a * b + 3; }\n\
+         long long pass(long long a) { return line(a, 5); }\n\
+         long long next(long long a) { return line(a, 5) + 1; }\n\
+         long long both(long long a) { return line(a, 7) + line(a, 9); }\n\
+         int fold(long long a, long long b) { a ^= b; return (int)a | (int)(a >> 32); }\n\
+         int equal(long long a, long long b) { return a == b; }\n\
+         int tenth(unsigned a) { return a / 10; }\n",
+    )
+    .unwrap();
+    let wide = [
+        "line", "bits", "flip", "scaled", "extend", "up", "choice", "pass", "next", "both",
+    ];
+    let narrow = ["fold", "equal", "tenth"];
+    for target in [
+        "i386-linux-gnu",
+        "armv7a-linux-gnueabihf",
+        "mipsel-linux-gnu",
+        "powerpc-linux-gnu",
+        "riscv32-linux-gnu",
+    ] {
+        let object = scratch.join(format!("{target}.o"));
+        let output = common::compiler::run(
+            Command::new("clang")
+                .args(["-target", target, "-c", "-fno-pic", "-O2"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            None,
+        );
+        if !output.status.success() {
+            vlk_base::skip_test(format!("64-bit results on {target}: no compiler"));
+            continue;
+        }
+        let mut binary = Binary::open(&object).unwrap();
+        let mut printed = String::from("#include <stdint.h>\n#include <stdbool.h>\n");
+        for (function, words) in wide
+            .iter()
+            .map(|name| (name, 2))
+            .chain(narrow.iter().map(|name| (name, 1)))
+        {
+            let address = binary.find(function).unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            assert_eq!(
+                code.contains(&format!("int64_t {function}(")),
+                words == 2,
+                "{target}: {code}"
+            );
+            printed.push_str(&code);
+        }
+        let check = scratch.join(format!("{target}.c"));
+        std::fs::write(
+            &check,
+            format!(
+                "{printed}\nint main(void) {{\n\
+                 uint64_t a = 0x00000001ffffffffull, b = 0x0000000200000003ull;\n\
+                 return bits(a, b) != (a ^ b) || flip(a) != ~a\n\
+                 || scaled(a, -3, b) != a * -3 - b || extend(-2) != -2ull\n\
+                 || up(a, 4) != a << 4 || up(a, 40) != a << 40\n\
+                 || choice(1) != 5 || choice(0) != -7ull\n\
+                 || pass(a) != a * 5 + 3 || next(a) != a * 5 + 4 || both(a) != a * 16 + 6;\n}}\n"
+            ),
+        )
+        .unwrap();
+        let executable = scratch.join(target);
+        let output = common::compiler::run(
+            Command::new("clang")
+                .args(["-std=c17", "-O2"])
+                .arg(&check)
+                .arg("-o")
+                .arg(&executable),
+            None,
+        );
+        assert!(
+            output.status.success(),
+            "{target}: {}\n{printed}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            Command::new(executable).output().unwrap().status.success(),
+            "{target}: {printed}"
+        );
+    }
+}

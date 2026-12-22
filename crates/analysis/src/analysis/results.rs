@@ -650,6 +650,22 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
                         }
                         continue;
                     }
+                    // A conditional jump to a function, as its last call.
+                    if bytes[at] == 0x0f
+                        && bytes[at + 1] & 0xf0 == 0x80
+                        && let Some(displacement) = bytes.get(at + 2..at + 6)
+                    {
+                        let displacement =
+                            i32::from_le_bytes(displacement.try_into().expect("four bytes"));
+                        let site = section.vaddr + at as u64;
+                        let target = site
+                            .wrapping_add(6)
+                            .wrapping_add(displacement as i64 as u64);
+                        if image.functions.contains_key(&target) {
+                            out.entry(target).or_default().push(site);
+                        }
+                        continue;
+                    }
                     if !matches!(bytes[at], 0xe8 | 0xe9) {
                         continue;
                     }
@@ -723,6 +739,11 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
     }
     for (site, target) in &image.relocations {
         out.entry(*target).or_default().push(*site);
+    }
+    for (stub, target) in &image.local_stubs {
+        if let Some(sites) = out.remove(stub) {
+            out.entry(*target).or_default().extend(sites);
+        }
     }
     out
 }

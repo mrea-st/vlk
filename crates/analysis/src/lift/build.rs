@@ -386,7 +386,10 @@ fn build<M: Machine>(
         &mut blocks,
     );
     if image.isa == Isa::I386 {
-        calls::guess_stack_arguments(image.isa, summaries, &mut blocks);
+        // What a pointer's type says of a call is not known here.
+        let named = |target: Option<u64>| Some(usize::from(summaries(target?).further_from));
+        let own = super::convention_of(image, start);
+        calls::guess_stack_arguments(image.isa, own, named, &mut blocks);
     }
     drop_unread_compare_operands(&mut blocks);
     Ok((blocks, exits, pulled))

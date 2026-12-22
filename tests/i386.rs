@@ -203,7 +203,7 @@ fn unknown_call_arguments_remain_visible_and_compile() {
             .arg("-o")
             .arg(&object),
         &source,
-        "int uncertain(int (*callback)(int), int value) { return callback(value); }\n",
+        "int uncertain(int (*callback)(void)) { return callback(); }\n",
     );
     let mut binary = vlk::service::Binary::open(&object).expect("call fixture");
     let address = binary.find("uncertain").expect("call function").addr;
@@ -315,5 +315,32 @@ fn a_structure_behind_a_stack_parameter_is_read_by_its_members() {
         assert!(!code.contains("0xffffffff"), "{name}\n{code}");
         let signature = code.lines().find(|line| line.contains("move(struct "));
         assert!(signature.is_some(), "{name}\n{code}");
+    }
+}
+
+/// A call through a table whose functions nothing declares passes the words
+/// stored for it, right before the call.
+#[test]
+fn a_call_through_a_table_passes_the_words_stored_for_it() {
+    let directory = common::root().join("target/i386-table-calls");
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let source = directory.join("table.c");
+    for level in ["-O0", "-O2"] {
+        let object = directory.join(format!("table{level}.o"));
+        common::compiler::compile_file(
+            std::process::Command::new("clang")
+                .args(["--target=i386-linux-gnu", level, "-fno-pic", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            &source,
+            "extern int (*table[4])(int, int);\n\
+             int apply(int i, int a) { return table[i](a, 7) + 1; }\n",
+        );
+        let mut binary = vlk::service::Binary::open(&object).expect("table fixture");
+        let address = binary.find("apply").expect("apply").addr;
+        let code = binary.decompile(address, None, None).expect("decompiled");
+        assert!(code.contains(")(a1, 7)"), "{level}\n{code}");
+        assert!(!code.contains("local_"), "{level}\n{code}");
     }
 }

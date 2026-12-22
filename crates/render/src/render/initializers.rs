@@ -41,8 +41,24 @@ fn discover(
     let mut stack = Vec::new();
     let mut labels = FxHashMap::default();
     let mut jumps = Vec::new();
+    let mut cases = Vec::new();
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut start = 0;
+    // The lines each word is on.
+    let mut words: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     for (position, line) in lines.iter().enumerate() {
+        starts.push(start);
+        start += line.len();
+        for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            let at = words.entry(word).or_default();
+            if at.last() != Some(&position) {
+                at.push(position);
+            }
+        }
         let text = line.trim();
+        if text.starts_with("case ") || text == "default:" {
+            cases.push(position);
+        }
         if text.starts_with('}') {
             stack.pop();
         }
@@ -61,7 +77,10 @@ fn discover(
     let mut replacements = FxHashMap::default();
     for (name, declaration) in candidates {
         let search = super::variables::WordSearch::new(&name);
-        let Some(position) = lines.iter().position(|line| search.contains(line)) else {
+        let Some((&position, later)) = words
+            .get(name.as_str())
+            .and_then(|mentioned| mentioned.split_first())
+        else {
             continue;
         };
         let line = lines[position];
@@ -99,7 +118,7 @@ fn discover(
                     !text.is_empty() && !text.starts_with("/*")
                 })
                 .is_some_and(|line| line.trim_end().ends_with(':'));
-            let consumed: usize = lines[..=position].iter().map(|line| line.len()).sum();
+            let consumed = starts[position] + line.len();
             if indentation < 4
                 || after_label
                 || (indentation != 4 && !scoped_uses(&body[consumed..], indentation, &search))
@@ -115,37 +134,26 @@ fn discover(
             // An escaped pointer can keep the object live beyond a nested block.
             let address = format!("&{name}");
             if !scope.is_empty()
-                && body.match_indices(&address).any(|(at, value)| {
-                    let tail = &body[at + value.len()..];
-                    !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                        && !tail.starts_with("->")
-                        && !tail.starts_with('[')
+                && later.iter().chain([&position]).any(|&mentioned| {
+                    let line = lines[mentioned];
+                    line.match_indices(&address).any(|(at, value)| {
+                        let tail = &line[at + value.len()..];
+                        !tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                            && !tail.starts_with("->")
+                            && !tail.starts_with('[')
+                    })
                 })
             {
                 continue;
             }
-            if lines
-                .iter()
-                .enumerate()
-                .skip(position + 1)
-                .any(|(at, line)| search.contains(line) && !scopes[at].starts_with(scope))
-            {
+            if later.iter().any(|&at| !scopes[at].starts_with(scope)) {
                 continue;
             }
-            let last_use = lines
-                .iter()
-                .rposition(|line| search.contains(line))
-                .expect("first assignment mentions the local");
+            let last_use = later.last().copied().unwrap_or(position);
             // A switch dispatch or a goto must not bypass the initializer.
-            if lines
+            if cases
                 .iter()
-                .enumerate()
-                .take(last_use + 1)
-                .skip(position + 1)
-                .any(|(at, line)| {
-                    let text = line.trim();
-                    scopes[at] == *scope && (text.starts_with("case ") || text == "default:")
-                })
+                .any(|&at| position < at && at <= last_use && scopes[at] == *scope)
                 || jumps.iter().any(|(source, target)| {
                     labels.get(target).is_some_and(|target| {
                         *target >= position
@@ -161,9 +169,8 @@ fn discover(
         let Some(at) = declarations.find(&old) else {
             continue;
         };
-        let mut others = declarations.clone();
-        others.replace_range(at..at + old.len(), "");
-        if search.contains(&others) {
+        if search.contains(&declarations[..at]) || search.contains(&declarations[at + old.len()..])
+        {
             continue;
         }
         declarations.replace_range(at..at + old.len(), "");

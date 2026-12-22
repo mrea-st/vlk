@@ -63,7 +63,7 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
         // Registers holding an address the block computed from the stack pointer.
         let mut stack_addresses = rustc_hash::FxHashSet::default();
         for (position, stmt) in block.stmts.iter_mut().enumerate() {
-            let frame = bases.as_ref().map(|bases| &bases[index][position]);
+            let frame = bases.as_ref().map(|bases| bases[index][position].as_ref());
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 stack_addresses.remove(&register);
             });

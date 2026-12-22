@@ -101,6 +101,7 @@ fn evidence() -> Evidence {
         values: 0,
         numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
+        bitwise: Vec::new(),
         floats: None,
     }
 }
@@ -182,7 +183,7 @@ fn words_loaded_four_bytes_apart_through_one_value_are_placed_by_it() {
     let masked = evidence.eval(&word(load(Expr::reg(0, 64))), &state);
     assert_eq!(masked.place, low);
     // The argument word the address is made of is used for the word loaded.
-    assert_eq!(masked.address_inputs, 1);
+    assert_eq!(evidence.used & 1, 1);
     // Anything else computed from it was not loaded there.
     let sum = Expr::bin(BinOp::Add, load(Expr::reg(0, 64)), Expr::constant(1));
     assert_eq!(evidence.eval(&sum, &state).place, None);
@@ -273,30 +274,112 @@ fn words_loaded_at_an_index_lie_beside_each_other() {
 
 #[test]
 fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
+    let mut state = State::default();
+    let mut evidence = evidence();
     let (a, b) = (word(Expr::reg(4, 64)), word(Expr::reg(6, 64)));
+    evidence.hold(&a, &mut state);
+    evidence.hold(&b, &mut state);
     let ones = Expr::constant(0xffff_ffff);
     let complement = |value: &Expr| Expr::bin(BinOp::Xor, value.clone(), ones.clone());
-    let sum = Sum::carried_by(&Expr::truth(Cond::Hi, a.clone(), complement(&b))).unwrap();
-    assert!(sum.is(BinOp::Add, &a, &b));
-    assert!(sum.is(BinOp::Add, &b, &a));
-    assert!(!sum.is(BinOp::Sub, &a, &b));
-    assert!(sum.reads(4) && sum.reads(6) && !sum.reads(5));
-    let difference = Sum::carried_by(&Expr::truth(Cond::Cs, b.clone(), a.clone())).unwrap();
-    assert!(difference.is(BinOp::Sub, &b, &a));
-    assert!(!difference.is(BinOp::Sub, &a, &b));
+    let carried = |cond, lhs: &Expr, rhs: &Expr| {
+        Sum::carried_by(&Expr::truth(cond, lhs.clone(), rhs.clone()), &state)
+    };
+    let of = |op, lhs, rhs| Sum::of(op, lhs, rhs, &state).unwrap();
+    let sum = carried(Cond::Hi, &a, &complement(&b)).unwrap();
+    assert!(sum.is(&of(BinOp::Add, &a, &b)));
+    assert!(sum.is(&of(BinOp::Add, &b, &a)));
+    assert!(!sum.is(&of(BinOp::Sub, &a, &b)));
+    let difference = carried(Cond::Cs, &b, &a).unwrap();
+    assert!(difference.is(&of(BinOp::Sub, &b, &a)));
+    assert!(!difference.is(&of(BinOp::Sub, &a, &b)));
     let zero = Expr::Const(0);
-    let negation = Sum::carried_by(&Expr::truth(Cond::Cs, zero.clone(), a.clone())).unwrap();
-    assert!(negation.is(BinOp::Sub, &zero, &a));
+    let negation = carried(Cond::Cs, &zero, &a).unwrap();
+    assert!(negation.is(&of(BinOp::Sub, &zero, &a)));
     // A comparison that tells no carry, or of something else than registers.
-    assert_eq!(
-        Sum::carried_by(&Expr::truth(Cond::Hi, a.clone(), b.clone())),
-        None
+    assert_eq!(carried(Cond::Hi, &a, &b), None);
+    assert_eq!(carried(Cond::Gt, &a, &complement(&b)), None);
+    assert_eq!(carried(Cond::Cs, &load(a.clone()), &b), None);
+}
+
+/// The value assigned last of `statements`, and that of each before it.
+fn values(evidence: &mut Evidence, state: &mut State, statements: &[(u16, Expr)]) -> Vec<Value> {
+    statements
+        .iter()
+        .map(|(register, value)| evidence.assigned(*register, value, state))
+        .collect()
+}
+
+#[test]
+fn a_carry_belongs_to_a_sum_whose_word_was_overwritten() {
+    let register = |index| word(Expr::reg(index, 64));
+    let ones = || Expr::constant(0xffff_ffff);
+    let hi = |lhs, rhs| Expr::truth(Cond::Hi, lhs, Expr::bin(BinOp::Xor, rhs, ones()));
+    // The word saved before the sum replaces it.
+    let copied = [
+        (50, register(4)),
+        (4, word(Expr::bin(BinOp::Add, register(6), register(4)))),
+        (vlk_ir::ir::EXCHANGE, hi(register(6), register(50))),
+    ];
+    // The word found again from the sum, while the other one is replaced.
+    let undone = [
+        (4, word(Expr::bin(BinOp::Add, register(4), register(6)))),
+        (50, Expr::bin(BinOp::Sub, register(4), register(6))),
+        (52, register(6)),
+        (6, load(Expr::reg(20, 64))),
+        (vlk_ir::ir::EXCHANGE, hi(register(50), register(52))),
+    ];
+    for statements in [&copied[..], &undone[..]] {
+        let (mut evidence, mut state) = (evidence(), State::default());
+        evidence.name(state.registers.entry(4).or_default());
+        let values = values(&mut evidence, &mut state, statements);
+        let sum = values.iter().find_map(|value| value.low_of);
+        assert!(sum.is_some());
+        assert_eq!(values.last().and_then(|value| value.carry_of), sum);
+    }
+    // A borrow from a word that is itself a product.
+    let (mut evidence, mut state) = (evidence(), State::default());
+    let difference = values(
+        &mut evidence,
+        &mut state,
+        &[
+            (4, word(Expr::bin(BinOp::Mul, register(4), register(5)))),
+            (0, word(Expr::bin(BinOp::Sub, register(4), register(6)))),
+            (
+                vlk_ir::ir::EXCHANGE,
+                Expr::truth(Cond::Cs, register(4), register(6)),
+            ),
+        ],
     );
-    assert_eq!(
-        Sum::carried_by(&Expr::truth(Cond::Gt, a.clone(), complement(&b))),
-        None
-    );
-    assert_eq!(Sum::carried_by(&Expr::truth(Cond::Cs, load(a), b)), None);
+    assert_eq!(difference[2].carry_of, difference[1].low_of);
+}
+
+#[test]
+fn a_bitwise_operation_on_the_words_of_two_values_makes_one() {
+    let register = |index| word(Expr::reg(index, 64));
+    let both = |op, low: (u16, Expr), high: (u16, Expr)| {
+        let (mut evidence, mut state) = (evidence(), State::default());
+        for index in 0..4u16 {
+            state
+                .registers
+                .insert(10 + index, Value::input(u32::from(index)));
+        }
+        let result = values(
+            &mut evidence,
+            &mut state,
+            &[
+                (0, word(Expr::bin(op, register(low.0), low.1))),
+                (2, word(Expr::bin(op, register(high.0), high.1))),
+            ],
+        );
+        evidence.halves(&result[0], &result[1])
+    };
+    let mask = |value| Expr::constant(value);
+    assert!(both(BinOp::Xor, (10, register(12)), (11, register(13))));
+    assert!(both(BinOp::Xor, (10, register(12)), (13, register(11))));
+    assert!(both(BinOp::And, (10, mask(0xff)), (11, mask(0xf))));
+    // Two words that are not beside each other, or the high one first.
+    assert!(!both(BinOp::Xor, (10, register(12)), (12, register(13))));
+    assert!(!both(BinOp::Xor, (11, register(13)), (10, register(12))));
 }
 
 #[test]

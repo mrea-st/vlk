@@ -1315,9 +1315,12 @@ fn compute(
         let shown = super::import_arguments::shown(program, addr, outside());
         return (shown, named_kinds, None);
     }
-    let Some(blocks) = body(program, addr, summaries) else {
+    let Some(mut blocks) = body(program, addr, summaries) else {
         return (named, named_kinds, None);
     };
+    if super::import_arguments::hands_on(program, &blocks) {
+        super::import_arguments::hand_on(program, Arc::make_mut(&mut blocks).as_mut_slice());
+    }
     let convention = crate::lift::convention_of(image, addr);
     let extent = addr..addr.saturating_add(function.size.unwrap_or(UNKNOWN_SIZE));
     let landing_pads = image.landing_pads_of(extent);

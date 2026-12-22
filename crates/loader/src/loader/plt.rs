@@ -432,7 +432,8 @@ fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
             8
         };
         for (position, entry) in indices.iter().enumerate() {
-            // A slot the linker bound to a local definition names no import.
+            // A slot the linker bound to a local definition names no import, but a stub
+            // may reach a weak definition of this file.
             let Some(index) = entry.get(endian).index() else {
                 continue;
             };
@@ -442,7 +443,7 @@ fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
             let Ok(name) = symbol.name() else {
                 continue;
             };
-            if name.is_empty() || !symbol.is_undefined() {
+            if name.is_empty() || !stubs && !symbol.is_undefined() {
                 continue;
             }
             let Some(address) = (position as u64)
@@ -521,24 +522,30 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     slots
 }
 
+/// `(stub address, function address)` for each stub of a function the file defines.
+pub(super) fn local_stubs(file: &ObjFile) -> FxHashMap<u64, u64> {
+    let definitions = |symbols: object::SymbolIterator<'_, '_>| -> FxHashMap<String, u64> {
+        symbols
+            .filter(|symbol| !symbol.is_undefined() && symbol.kind() == object::SymbolKind::Text)
+            .filter_map(|symbol| Some((symbol.name().ok()?.to_owned(), symbol.address())))
+            .collect()
+    };
+    let definitions = if file.format() == object::BinaryFormat::MachO {
+        definitions(file.symbols())
+    } else {
+        definitions(file.dynamic_symbols())
+    };
+    stubs(file)
+        .into_iter()
+        .filter_map(|(stub, name)| definitions.get(&name).map(|target| (stub, *target)))
+        .collect()
+}
+
 pub(super) fn local_branches(file: &ObjFile) -> BTreeMap<u64, u64> {
     if file.architecture() != object::Architecture::I386 {
         return Default::default();
     }
-    let definitions: FxHashMap<_, _> = file
-        .dynamic_symbols()
-        .filter_map(|symbol| {
-            if symbol.is_undefined() {
-                return None;
-            }
-            let Ok(name) = symbol.name() else { return None };
-            Some((name.to_owned(), symbol.address()))
-        })
-        .collect();
-    let targets: FxHashMap<_, _> = stubs(file)
-        .into_iter()
-        .filter_map(|(stub, name)| definitions.get(&name).copied().map(|target| (stub, target)))
-        .collect();
+    let targets = local_stubs(file);
     let mut branches: BTreeMap<_, _> = targets
         .iter()
         .map(|(stub, target)| (*stub, *target))

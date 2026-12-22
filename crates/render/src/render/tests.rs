@@ -3239,6 +3239,14 @@ fn walked_frame_object_offsets_cover_every_address_into_the_object() {
 }
 
 #[test]
+fn a_cast_to_long_before_one_to_double_names_no_long_double() {
+    let named = |code| super::function::names_x87_type(vlk_base::target::Isa::X86_64, code);
+    assert!(named("long double x = y;"));
+    assert!(!named("return (long)(double)x;"));
+    assert!(!named("/* long */ double x;"));
+}
+
+#[test]
 fn indexed_mentions_preserve_word_boundaries_and_code_context() {
     for text in [
         "",

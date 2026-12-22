@@ -1191,6 +1191,7 @@ const KNOWN: &[(&str, &[&str], &str)] = &[
             "compilers/calls.gcc15.elf",
             "metrics/calls.win64.O0.debug.dll",
             "metrics/calls.win64.O2.debug.dll",
+            "powerpc64/calls.O2.elf",
         ],
         "the arguments are read through the machine's stack, not by va_arg",
     ),

@@ -2,6 +2,7 @@
 //! the validator, which checks them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::{BinOp, Block, Expr, MachineInstruction, Stmt};
 
@@ -376,19 +377,34 @@ pub fn statement_frame_bases(
     blocks: &[Block],
     sp: u16,
     landing_pads: &[(u64, Vec<(u64, u64)>)],
-) -> Option<Vec<Vec<FrameBases>>> {
+) -> Option<Vec<Vec<Arc<FrameBases>>>> {
     let entries = frame_bases(blocks, sp, landing_pads)?;
     let statements = blocks
         .iter()
         .zip(entries)
-        .map(|(block, mut bases)| {
+        .map(|(block, bases)| {
+            let mut bases = Arc::new(bases);
             block
                 .stmts
                 .iter()
                 .map(|stmt| {
                     let before = bases.clone();
-                    // The entries were found by following every statement.
-                    let _ = step_frame_bases(&mut bases, stmt, sp);
+                    // Following every statement found the entries, so no address
+                    // escapes, and most statements change no base.
+                    match stmt {
+                        Stmt::Assign { dest, value, .. } => {
+                            if bases.contains_key(&dest.index)
+                                || frame_offset(value, &bases).is_some()
+                            {
+                                assign_frame_base(Arc::make_mut(&mut bases), *dest, value);
+                            }
+                        }
+                        other => super::visit::for_each_write(other, |register| {
+                            if bases.contains_key(&register) {
+                                Arc::make_mut(&mut bases).remove(&register);
+                            }
+                        }),
+                    }
                     before
                 })
                 .collect()

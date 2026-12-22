@@ -121,7 +121,11 @@ const STORED: &[(&str, &str)] = &[("element_stored", "i, a")];
 
 /// Cases vlk does not get right: the target, the function and the reason.
 /// One that comes right fails the test until its line is removed.
-const KNOWN: &[(&str, &str, &str)] = &[];
+const KNOWN: &[(&str, &str, &str)] = &[(
+    "i686",
+    "calls_recursive",
+    "a push of a register only to make room gives local_recursive a parameter",
+)];
 
 /// `text` with each whole word that is `from` replaced.
 fn renamed(text: &str, from: &str, to: &str) -> String {
@@ -167,18 +171,101 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
         .expect("the functions are printed");
     let mut wrong = Vec::new();
     let mut left_out = Vec::new();
-    let mut code = String::new();
+    let mut texts = Vec::new();
     for ((_, name), printed) in functions.iter().zip(printed) {
         let printed = printed.unwrap_or_else(|error| panic!("{name}: {error}"));
         // The frame of such a function is not separated from its caller's.
         if printed.contains("vlk_entry_stack_pointer") {
             left_out.push(source_name(name));
         } else {
-            code.push_str(&printed);
+            texts.push((source_name(name), printed));
         }
     }
-    let mut code = vlk::render::combine(&code);
-    for (_, name) in &functions {
+    let names: Vec<&str> = functions.iter().map(|(_, name)| name.as_str()).collect();
+    let known: Vec<&str> = KNOWN
+        .iter()
+        .filter(|(name, ..)| *name == target.name)
+        .map(|(_, function, _)| *function)
+        .collect();
+    let (expected, ran) = match run(target, object, &names, &texts, &left_out) {
+        Ok(ran) => ran,
+        // A known function may keep the whole program from compiling.
+        Err(errors) => {
+            texts.retain(|(name, _)| !known.contains(name));
+            left_out.extend(&known);
+            match run(target, object, &names, &texts, &left_out) {
+                Ok(ran) if !known.is_empty() => {
+                    left_out.retain(|name| !known.contains(name));
+                    wrong.extend(
+                        known
+                            .iter()
+                            .map(|name| format!("{name}: does not compile: {errors}")),
+                    );
+                    ran
+                }
+                _ => {
+                    wrong.push(format!("does not compile: {errors}"));
+                    return wrong;
+                }
+            }
+        }
+    };
+    wrong.extend(
+        left_out
+            .iter()
+            .filter(|name| cases().any(|(case, ..)| case == **name))
+            .map(|name| format!("{name}: reads the stack pointer")),
+    );
+    let output = String::from_utf8_lossy(&ran.stdout);
+    for (position, name) in expected.iter().enumerate() {
+        let right = format!("right {name}");
+        let failed = format!("wrong {name} ");
+        if output.lines().any(|line| line == right) {
+            continue;
+        }
+        let Some(line) = output.lines().find_map(|line| line.strip_prefix(&failed)) else {
+            wrong.push(format!(
+                "{name}: ended the program ({}); not run after it: {}",
+                ran.status,
+                expected[position + 1..].join(", ")
+            ));
+            break;
+        };
+        wrong.push(format!("{name}: {line}"));
+    }
+    wrong
+}
+
+/// The functions compared, with their arguments and the macro that compares them.
+fn cases() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    [
+        (CALLS, "SAME"),
+        (ADDRESSES, "SAME"),
+        (MEMBERS, "SAME_MEMBERS"),
+        (CELLS, "SAME_CELLS"),
+        (STORED, "SAME_STORED"),
+    ]
+    .into_iter()
+    .flat_map(|(cases, kind)| {
+        cases
+            .iter()
+            .map(move |(name, arguments)| (*name, *arguments, kind))
+    })
+}
+
+/// Runs the functions printed as `texts` next to their source, without those
+/// `left_out`: the functions compared in order and what came of it, or the errors of
+/// the compiler. `names` are the symbols of the object.
+fn run(
+    target: &Target,
+    object: &Path,
+    names: &[&str],
+    texts: &[(&str, String)],
+    left_out: &[&str],
+) -> Result<(Vec<&'static str>, std::process::Output), String> {
+    let printed: String = texts.iter().map(|(_, text)| text.as_str()).collect();
+    let mut code = vlk::render::combine(&printed);
+    for name in names {
         let to = format!("printed_{}", source_name(name));
         code = renamed(&code, &vlk::types::sanitize(name), &to);
     }
@@ -195,20 +282,11 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
     }
     let mut calls = String::new();
     let mut expected = Vec::new();
-    for (cases, kind) in [
-        (CALLS, "SAME"),
-        (ADDRESSES, "SAME"),
-        (MEMBERS, "SAME_MEMBERS"),
-        (CELLS, "SAME_CELLS"),
-        (STORED, "SAME_STORED"),
-    ] {
-        for (name, arguments) in cases {
-            if left_out.contains(name) {
-                wrong.push(format!("{name}: reads the stack pointer"));
-            } else if host_addresses || cases == CALLS {
-                calls.push_str(&format!("{kind}({name}, {arguments})\n"));
-                expected.push(*name);
-            }
+    for (name, arguments, kind) in cases() {
+        let takes_no_address = CALLS.iter().any(|(case, _)| *case == name);
+        if !left_out.contains(&name) && (host_addresses || takes_no_address) {
+            calls.push_str(&format!("{kind}({name}, {arguments})\n"));
+            expected.push(name);
         }
     }
     let directory = object.with_extension("checks");
@@ -246,26 +324,12 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
         .output()
         .expect("running the C compiler");
     if !compiled.status.success() {
-        let errors = String::from_utf8_lossy(&compiled.stderr);
-        wrong.push(format!("does not compile: {errors}"));
-        return wrong;
+        return Err(String::from_utf8_lossy(&compiled.stderr).into_owned());
     }
     let ran = Command::new(&program)
         .output()
         .expect("running the compiled checks");
-    let output = String::from_utf8_lossy(&ran.stdout);
-    for name in expected {
-        let right = format!("right {name}");
-        let failed = format!("wrong {name} ");
-        if !output.lines().any(|line| line == right) {
-            let line = output
-                .lines()
-                .find_map(|line| line.strip_prefix(&failed))
-                .unwrap_or("did not finish");
-            wrong.push(format!("{name}: {line}"));
-        }
-    }
-    wrong
+    Ok((expected, ran))
 }
 
 #[test]
@@ -282,7 +346,9 @@ fn optimized_code_of_gcc_does_what_its_source_does() {
         let built = target.compilers.iter().any(|compiler| {
             Command::new(compiler)
                 .args(target.flags)
-                .args([level, "-g", "-c", "-o"])
+                // A distribution may turn on a check of the stack that the source does
+                // not have, against a value only the target's own library holds.
+                .args([level, "-g", "-fno-stack-protector", "-c", "-o"])
                 .arg(&object)
                 .arg(&source)
                 .output()

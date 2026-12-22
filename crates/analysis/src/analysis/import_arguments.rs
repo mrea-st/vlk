@@ -333,6 +333,14 @@ fn undecided(
     })
 }
 
+/// Whether [`hand_on`] has parameters to list in `blocks`.
+pub(super) fn hands_on(program: &Program, blocks: &[Block]) -> bool {
+    blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| may_pass_more(program, stmt).is_some_and(|call| !call.handed.is_empty()))
+}
+
 /// Lists the parameters each call in `blocks` that may pass more still has in the next
 /// argument registers.
 pub(super) fn hand_on(program: &Program, blocks: &mut [Block]) {
@@ -528,15 +536,19 @@ fn all(program: &Program) -> ImportArguments {
     let mut parameters = Parameters {
         program,
         lifted: callers,
-        read,
         calls: sites
             .iter()
             .filter(|(target, _)| !imports.contains(target))
             .map(|(target, sites)| {
-                let sites = sites.iter().map(|(_, site)| site.clone()).collect();
-                (*target, sites)
+                let sites = sites.iter().map(|(caller, site)| {
+                    let registers =
+                        argument_registers(image, crate::lift::convention_of(image, *caller));
+                    handing(site.clone(), &registers, &read[caller])
+                });
+                (*target, sites.collect())
             })
             .collect(),
+        read,
         known: FxHashMap::default(),
     };
     let mut entered: BTreeMap<u64, FxHashSet<u16>> = BTreeMap::new();
@@ -637,7 +649,7 @@ fn parameters_read(image: &Image, blocks: &[Block], convention: Convention) -> F
             if !matches!(stmt, Stmt::Call { .. }) {
                 let mut used = FxHashSet::default();
                 for operand in stmt.operands() {
-                    super::call_arguments::collect_used(operand, &mut used);
+                    vlk_ir::ir::visit::expr_reads(operand, &mut used);
                 }
                 for (register, sources) in registers.iter().zip(&sources) {
                     if used.contains(register) && sources.iter().eq([&Source::Entered]) {
@@ -761,7 +773,14 @@ impl Parameters<'_> {
         let mut wanted = Vec::new();
         let mut further = BTreeSet::new();
         for (&function, asked) in functions {
-            if let Some(held) = declared_registers(image, function) {
+            // Debug information kept for line numbers alone lists no parameters.
+            let reads = self
+                .read
+                .get(&function)
+                .is_some_and(|read| !read.is_empty());
+            if let Some(held) = declared_registers(image, function)
+                && !(held.is_empty() && reads)
+            {
                 let known = asked
                     .iter()
                     .map(|register| (*register, held.contains(register)));
@@ -787,7 +806,10 @@ impl Parameters<'_> {
         for caller in further {
             if let Some(blocks) = lifted(self.program, caller) {
                 let convention = crate::lift::convention_of(image, caller);
+                let read = parameters_read(image, &blocks, convention);
+                let registers = argument_registers(image, convention);
                 for site in sites_of(image, &blocks, convention, &targets) {
+                    let site = handing(site, &registers, &read);
                     self.calls.entry(site.target).or_default().push(site);
                 }
             }
@@ -803,6 +825,7 @@ impl Parameters<'_> {
         let image = &self.program.image;
         let registers = argument_registers(image, crate::lift::convention_of(image, function));
         let mut known = FxHashMap::default();
+        let mut handed = Vec::new();
         for site in self.calls.get(&function).into_iter().flatten() {
             for (register, state) in registers
                 .iter()
@@ -815,9 +838,14 @@ impl Parameters<'_> {
                     Register::Lost => {
                         known.entry(*register).or_insert(false);
                     }
+                    Register::Handed => handed.push(*register),
                     _ => {}
                 }
             }
+        }
+        // A caller that leaves a parameter of its own there may pass it on.
+        for register in handed {
+            known.entry(register).or_insert(true);
         }
         for register in self.read.get(&function).into_iter().flatten() {
             known.insert(*register, true);
@@ -848,6 +876,20 @@ impl Parameters<'_> {
         }
         site
     }
+}
+
+/// `site`, a call in a function that reads its parameters in the registers `read`, with
+/// those it still holds told apart from what the function was merely entered with.
+fn handing(mut site: Site, registers: &[u16], read: &FxHashSet<u16>) -> Site {
+    for (register, state) in registers
+        .iter()
+        .zip(site.integers.iter_mut().chain(&mut site.floats))
+    {
+        if *state == Register::Entered && read.contains(register) {
+            *state = Register::Handed;
+        }
+    }
+    site
 }
 
 /// The integer argument registers, then those for floats, as a [`Site`] has them.
@@ -1035,6 +1077,12 @@ fn sites_of(
         let Some(mut sources) = entry else {
             continue;
         };
+        // A function jumped to as the last call may have its code lifted in place.
+        if block != 0 && targets.contains(&blocks[block].start) {
+            let at = (block, usize::MAX);
+            let start = blocks[block].start;
+            calls.push((start, None, CallKind::Tail, at, sources.clone()));
+        }
         for (position, stmt) in blocks[block].stmts.iter().enumerate() {
             let call = matches!(stmt, Stmt::Call { .. });
             for (register, sources) in registers.iter().zip(&sources) {

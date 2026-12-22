@@ -3,6 +3,8 @@ use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
+mod own_address;
+
 #[derive(Debug, Clone)]
 pub struct Recovered {
     pub block_start: u64,
@@ -54,6 +56,10 @@ fn recover_once(
     known: &[Recovered],
 ) -> Vec<Recovered> {
     let image = &program.image;
+    let resolved = (image.isa == vlk_base::target::Isa::I386)
+        .then(|| own_address::resolved(blocks, known))
+        .flatten();
+    let blocks = resolved.as_deref().unwrap_or(blocks);
     let starts = program
         .addressed
         .get_or_init(|| referenced_addresses(image));
@@ -511,6 +517,32 @@ fn held_constants(
     known: &[Recovered],
     table: Option<&dyn Fn(u64) -> bool>,
 ) -> Vec<Held> {
+    flow(
+        blocks,
+        known,
+        Held::default(),
+        |block, held| held_after(block, held, table),
+        |one, other| {
+            one.iter()
+                .filter(|(register, value)| other.get(register) == Some(value))
+                .map(|(register, value)| (*register, value.clone()))
+                .collect()
+        },
+    )
+    .into_iter()
+    .map(Option::unwrap_or_default)
+    .collect()
+}
+
+/// What holds whenever each block starts, given what holds at the entry. `meet` only takes
+/// facts away, so the search ends.
+fn flow<S: Clone + PartialEq>(
+    blocks: &[Block],
+    known: &[Recovered],
+    first: S,
+    after: impl Fn(&Block, S) -> S,
+    meet: impl Fn(&S, &S) -> S,
+) -> Vec<Option<S>> {
     if blocks.is_empty() {
         return Vec::new();
     }
@@ -527,14 +559,14 @@ fn held_constants(
         })
         .collect();
     let successors = vlk_ir::ir::cfg::known_successors(blocks);
-    let mut entry: Vec<Option<Held>> = vec![None; blocks.len()];
-    entry[0] = Some(Held::default());
+    let mut entry: Vec<Option<S>> = vec![None; blocks.len()];
+    entry[0] = Some(first);
     let mut pending = vec![0];
     while let Some(at) = pending.pop() {
         let Some(before) = entry[at].clone() else {
             continue;
         };
-        let held = held_after(&blocks[at], before, table);
+        let held = after(&blocks[at], before);
         let next = match blocks[at].stmts.last() {
             Some(Stmt::BrIndirect { .. }) => {
                 tables.get(&blocks[at].start).map_or(&[][..], Vec::as_slice)
@@ -544,11 +576,7 @@ fn held_constants(
         for &successor in next {
             let merged = match &entry[successor] {
                 None => held.clone(),
-                Some(existing) => existing
-                    .iter()
-                    .filter(|(register, value)| held.get(register) == Some(value))
-                    .map(|(register, value)| (*register, value.clone()))
-                    .collect(),
+                Some(existing) => meet(existing, &held),
             };
             if entry[successor].as_ref() != Some(&merged) {
                 entry[successor] = Some(merged);
@@ -556,7 +584,7 @@ fn held_constants(
             }
         }
     }
-    entry.into_iter().map(Option::unwrap_or_default).collect()
+    entry
 }
 
 /// The addresses `lea r, [rip + d]`, or `adrp` and the `add` right after it,
@@ -786,6 +814,18 @@ fn recognize(
     // MIPS64 code adds a table's page and its offset in two steps.
     let resolved = if image.isa == vlk_base::target::Isa::Mips64 {
         join_sums(resolved)
+    } else {
+        resolved
+    };
+    // A 32-bit address wraps at 32 bits, whether or not the code's sum says so.
+    let resolved = if vlk_arch::arch::pointer_bytes(image.isa) == 4
+        && matches!(resolved, Expr::Bin { op: BinOp::Add, .. })
+    {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs: Box::new(resolved),
+            rhs: Box::new(Expr::Const(0xffff_ffff)),
+        }
     } else {
         resolved
     };

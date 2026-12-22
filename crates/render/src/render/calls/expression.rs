@@ -605,6 +605,14 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         }
     } else {
         for (position, (text, value)) in args.iter_mut().zip(values.iter().flatten()).enumerate() {
+            // On the stack of i386 a double takes the two words its bits do.
+            let double = vlk_types::types::Precision::Double;
+            if ctx.isa == vlk_base::target::Isa::I386
+                && super::super::stmt::value_precision(value, ctx) == Some(double)
+            {
+                *text = super::super::expr::float_operand(value, double, ctx, 0, false);
+                continue;
+            }
             let wide = through.is_none()
                 && target
                     .is_some_and(|target| ctx.ir.wide_parameters.contains(&(target, position)));

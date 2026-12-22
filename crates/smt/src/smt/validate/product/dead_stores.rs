@@ -3,6 +3,7 @@
 //! A store other than to the function's own frame is written over in its block.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use vlk_ir::ir::memory::{
     FrameAddresses, FrameBases, NARROW_FRAME, split_offset, statement_frame_bases,
@@ -112,9 +113,9 @@ fn loads_of(expr: &Expr, state: &FrameAddresses, loads: &mut Vec<(i64, u8)>) {
     }
 }
 
-fn kept_states(bases: Vec<Vec<FrameBases>>) -> Vec<Vec<FrameAddresses>> {
+fn kept_states(bases: Vec<Vec<Arc<FrameBases>>>) -> Vec<Vec<FrameAddresses>> {
     let state = |bases| FrameAddresses {
-        bases,
+        bases: Arc::unwrap_or_clone(bases),
         others: BTreeSet::new(),
         escaped: false,
         narrow: false,

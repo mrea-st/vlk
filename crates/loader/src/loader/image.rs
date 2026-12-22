@@ -319,6 +319,9 @@ pub struct Image {
     /// not define: the address of each, and the table entry that stands
     /// for its symbol.
     pub outside_calls: FxHashMap<u64, u64>,
+    /// The functions of the image itself that its linkage stubs reach, by the address of
+    /// the stub, unless another module replaces them.
+    pub local_stubs: FxHashMap<u64, u64>,
     /// Go functions called through the assembly ABI: their callers zero
     /// xmm15 again right after each call. Built on first use.
     pub go_abi0: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
@@ -563,6 +566,7 @@ impl Image {
             subprograms: Default::default(),
             function_types: Default::default(),
             outside_calls: Default::default(),
+            local_stubs: Default::default(),
             go_types: Default::default(),
             go_stack_spills: Default::default(),
             go_argument_registers: Default::default(),

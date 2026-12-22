@@ -1134,6 +1134,7 @@ fn placed_call(
     target: Option<u64>,
     caller: u64,
 ) -> Stmt {
+    let target = target.map(|target| *image.local_stubs.get(&target).unwrap_or(&target));
     if let Some(module) = &image.wasm {
         let ty = target
             .and_then(|target| module.type_at(target))
@@ -1309,8 +1310,8 @@ fn placed_call(
 }
 
 /// The function a pointer in data names, for a call or jump through it:
-/// `call [slot]`, where the slot holds a known function's address and the
-/// program cannot write another there.
+/// `call [slot]`, where the slot holds a known function's address and neither the
+/// program nor its loader writes another there.
 pub(crate) fn pointer_target(image: &Image, through: &Expr) -> Option<u64> {
     let Some(slot) = vlk_prototypes::prototypes::pointer_slot(image, through) else {
         return None;
@@ -1318,7 +1319,7 @@ pub(crate) fn pointer_target(image: &Image, through: &Expr) -> Option<u64> {
     let Some(section) = image.section_at(slot) else {
         return None;
     };
-    if section.executable || !section.read_only {
+    if section.executable || !section.read_only || image.imports.contains_key(&slot) {
         return None;
     }
     let word = vlk_arch::arch::pointer_bytes(image.isa);
@@ -1490,16 +1491,20 @@ pub(crate) fn returned(isa: Isa) -> Expr {
 #[cfg(test)]
 mod tests;
 
-/// The arguments of a direct call whose callee says nothing of them, under a convention that
-/// passes them all on the stack: the words the block stores from where the stack
-/// pointer is at the call upwards, each before the call and not read again, up to the
-/// first word it leaves alone. A store after the block's previous call is all that
-/// counts, as the callee could not see the stores before it, and a register the
-/// function saves as it starts is no argument. A call through a pointer is left to
-/// what the pointer's type says.
-pub(super) fn guess_stack_arguments(
+/// The arguments of a call whose callee says nothing of them, under a convention that
+/// passes them all on the stack: the values of one or two words the block stores from
+/// where the stack pointer is at the call upwards, each before the call and not read
+/// again, up to the first word it leaves alone. A store after the block's previous call
+/// is all that counts, as the callee could not see the stores before it. A register the
+/// function, of convention `own`, stores as it found it is no argument unless it holds
+/// one of its own: the function saves it, or makes room for a word. Neither is what the
+/// function reads back after the call: the callee may write over its arguments. `named`
+/// is how many words the callee at an address, or one a pointer reaches, takes at least;
+/// `None` leaves the call.
+pub(crate) fn guess_stack_arguments(
     isa: Isa,
-    summaries: Summaries<'_>,
+    own: Convention,
+    named: impl Fn(Option<u64>) -> Option<usize>,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
     let sp = vlk_arch::arch::stack_pointer(isa);
@@ -1545,31 +1550,44 @@ pub(super) fn guess_stack_arguments(
         Expr::Reg { index, .. } => Some(*index),
         _ => None,
     };
+    let guessed = |stmt: &Stmt| match stmt {
+        Stmt::Call {
+            kind: CallKind::Invoke,
+            target,
+            convention,
+            args: None,
+            ..
+        } if convention.arguments().is_empty() && convention.stack_arguments().is_some() => {
+            Some((*convention, named(*target)?))
+        }
+        _ => None,
+    };
+    if !blocks
+        .iter()
+        .any(|block| block.stmts.iter().any(|stmt| guessed(stmt).is_some()))
+    {
+        return;
+    }
+    let (entries, reads) = frame_reads(blocks, sp, offset);
     for (position, block) in blocks.iter_mut().enumerate() {
+        let mut depth = entries[position];
         for at in 0..block.stmts.len() {
-            let Stmt::Call {
-                kind: CallKind::Invoke,
-                target: Some(target),
-                convention,
-                args: None,
-                ..
-            } = &block.stmts[at]
-            else {
+            if let Stmt::Assign { dest, value, .. } = &block.stmts[at]
+                && dest.index == sp
+            {
+                depth = moved(depth, value, offset);
+            }
+            let Some((convention, named)) = guessed(&block.stmts[at]) else {
                 continue;
             };
-            let convention = *convention;
-            let named = usize::from(summaries(*target).further_from);
-            if !convention.arguments().is_empty() || convention.stack_arguments().is_none() {
-                continue;
-            }
             // Where the stack pointer is, from where it is at the call.
             let mut shift = 0i64;
-            let mut stored: Vec<i64> = Vec::new();
-            let mut read: Vec<i64> = Vec::new();
+            let mut stored: Vec<(i64, i64)> = Vec::new();
+            let mut read: Vec<(i64, i64)> = Vec::new();
             let saves = |before: &[Stmt], value: &Expr| {
                 position == 0
                     && register(value).is_some_and(|register| {
-                        !convention.clobbered().contains(&register)
+                        !own.arguments().contains(&register)
                             && !before.iter().any(|stmt| {
                                 vlk_ir::ir::visit::statement_writes_register(stmt, register)
                             })
@@ -1579,10 +1597,10 @@ pub(super) fn guess_stack_arguments(
                 if matches!(stmt, Stmt::Call { .. }) {
                     break;
                 }
-                let read_by = |expr: &Expr, read: &mut Vec<i64>| {
-                    loads(expr, &mut |addr| {
+                let read_by = |expr: &Expr, read: &mut Vec<(i64, i64)>| {
+                    loads(expr, &mut |addr, width| {
                         if let Some(at) = offset(addr) {
-                            read.push(at + shift);
+                            read.push((at + shift, width));
                         }
                     });
                 };
@@ -1603,12 +1621,20 @@ pub(super) fn guess_stack_arguments(
                 match stmt {
                     Stmt::Store {
                         addr, value, width, ..
-                    } if i64::from(*width) == word => {
+                    } if [word, 2 * word].contains(&i64::from(*width)) => {
+                        let width = i64::from(*width);
                         if let Some(at) = offset(addr).map(|at| at + shift)
-                            && !read.contains(&at)
+                            && !read.iter().any(|read| overlap(*read, (at, width)))
+                            && !depth.is_some_and(|depth| {
+                                reads.iter().any(|read| {
+                                    overlap(read.place, (at + depth, width))
+                                        && (read.block != position
+                                            || read.stored.is_none_or(|stored| stored <= place))
+                                })
+                            })
                             && !saves(&block.stmts[..place], value)
                         {
-                            stored.push(at);
+                            stored.push((at, width));
                         }
                     }
                     Stmt::Assign { dest, value, .. } if dest.index == sp => match offset(value) {
@@ -1618,23 +1644,113 @@ pub(super) fn guess_stack_arguments(
                     _ => {}
                 }
             }
-            let count = (0..)
-                .take_while(|slot| stored.contains(&(slot * word)))
-                .count()
-                .max(named);
+            let mut count = 0;
+            let mut pairs = Vec::new();
+            while let Some((_, width)) = stored.iter().find(|(at, _)| *at == count as i64 * word) {
+                if *width != word {
+                    pairs.push(count);
+                    count += 1;
+                }
+                count += 1;
+            }
+            let count = count.max(named);
             if count == 0 {
                 continue;
             }
+            let mut passed = arguments(CallKind::Invoke, convention, isa, Some(count), count);
+            if let Some(passed) = &mut passed {
+                for first in pairs.into_iter().rev() {
+                    passed.remove(first + 1);
+                    if let Expr::Load { width, .. } = &mut passed[first] {
+                        *width *= 2;
+                    }
+                }
+            }
             if let Stmt::Call { args, .. } = &mut block.stmts[at] {
-                *args = arguments(CallKind::Invoke, convention, isa, Some(count), count);
+                *args = passed;
             }
         }
     }
 }
 
-fn loads(expr: &Expr, found: &mut impl FnMut(&Expr)) {
-    if let Expr::Load { addr, .. } = expr {
-        found(addr);
+/// A read of the frame that sees more than what its block stored there before it.
+struct FrameRead {
+    block: usize,
+    /// Its first byte, from where the stack pointer is as the function starts, and its
+    /// width.
+    place: (i64, i64),
+    /// The last statement of the block before the read that stores there.
+    stored: Option<usize>,
+}
+
+fn overlap((left, left_width): (i64, i64), (right, right_width): (i64, i64)) -> bool {
+    left < right + right_width && right < left + left_width
+}
+
+/// Where the stack pointer is after `value` is assigned to it.
+fn moved(depth: Option<i64>, value: &Expr, offset: impl Fn(&Expr) -> Option<i64>) -> Option<i64> {
+    depth?.checked_add(offset(value)?)
+}
+
+/// Where the stack pointer is as each block starts, from where it is as the function
+/// does, and the reads of the frame through it.
+fn frame_reads(
+    blocks: &[vlk_ir::ir::Block],
+    sp: u16,
+    offset: impl Fn(&Expr) -> Option<i64> + Copy,
+) -> (Vec<Option<i64>>, Vec<FrameRead>) {
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+    let mut entries: Vec<Option<i64>> = vec![None; blocks.len()];
+    entries[0] = Some(0);
+    let mut reads = Vec::new();
+    let mut seen = vec![false; blocks.len()];
+    seen[0] = true;
+    let mut pending = vec![0];
+    while let Some(position) = pending.pop() {
+        let mut depth = entries[position];
+        let mut written: Vec<(i64, i64, usize)> = Vec::new();
+        for (index, stmt) in blocks[position].stmts.iter().enumerate() {
+            for operand in stmt.operands() {
+                loads(operand, &mut |addr, width| {
+                    if let Some(at) = depth.and_then(|depth| depth.checked_add(offset(addr)?)) {
+                        let stored = written
+                            .iter()
+                            .rev()
+                            .find(|(from, bytes, _)| overlap((*from, *bytes), (at, width)))
+                            .map(|(.., index)| *index);
+                        reads.push(FrameRead {
+                            block: position,
+                            place: (at, width),
+                            stored,
+                        });
+                    }
+                });
+            }
+            match stmt {
+                Stmt::Store { addr, width, .. } => {
+                    if let Some(at) = depth.and_then(|depth| depth.checked_add(offset(addr)?)) {
+                        written.push((at, i64::from(*width), index));
+                    }
+                }
+                Stmt::Assign { dest, value, .. } if dest.index == sp => {
+                    depth = moved(depth, value, offset);
+                }
+                _ => {}
+            }
+        }
+        for &next in &successors[position] {
+            if !std::mem::replace(&mut seen[next], true) {
+                entries[next] = depth;
+                pending.push(next);
+            }
+        }
+    }
+    (entries, reads)
+}
+
+fn loads(expr: &Expr, found: &mut impl FnMut(&Expr, i64)) {
+    if let Expr::Load { addr, width, .. } = expr {
+        found(addr, i64::from(*width));
     }
     for child in vlk_ir::ir::visit::children(expr) {
         loads(child, found);

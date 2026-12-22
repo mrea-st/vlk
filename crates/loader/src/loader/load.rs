@@ -307,6 +307,10 @@ pub fn load(
         subprograms: Default::default(),
         function_types: Default::default(),
         outside_calls: Default::default(),
+        local_stubs: plt::local_stubs(&file)
+            .into_iter()
+            .map(|(stub, target)| (stub, physical(target, arm)))
+            .collect(),
         go_types: Default::default(),
         go_stack_spills: Default::default(),
         go_argument_registers: Default::default(),
@@ -1199,10 +1203,11 @@ fn constant_regions(
     // An object file's relocations still change the bytes they apply to.
     if file.kind() == object::ObjectKind::Relocatable {
         for section in file.sections() {
-            let base = bases
-                .get(&section.index())
-                .copied()
-                .unwrap_or(section.address());
+            // Those of a section that is not loaded, such as debug
+            // information, apply to no address.
+            let Some(base) = bases.get(&section.index()) else {
+                continue;
+            };
             relocated.extend(
                 section
                     .relocations()

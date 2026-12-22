@@ -449,7 +449,8 @@ fn a_function_whose_result_no_caller_reads_returns_nothing() {
     }
 }
 
-const TARGETS: [(&str, &[&str]); 13] = [
+const TARGETS: [(&str, &[&str]); 14] = [
+    ("i386-linux-gnu", &[]),
     ("x86_64-linux-gnu", &[]),
     ("x86_64-pc-windows-msvc", &[]),
     ("aarch64-linux-gnu", &[]),
@@ -579,7 +580,10 @@ fn calls_of_undeclared_imports_leave_no_argument_out_without_a_note() {
             if words && callee == "plot" {
                 continue;
             }
-            let split = words && callee == "mix";
+            // On i386 a constant double is stored as two words.
+            let stacked =
+                target.starts_with("i386") && matches!(caller, "between" | "constants" | "handed");
+            let split = words && callee == "mix" || stacked;
             assert!(noted || arguments.len() >= count, "{target}: {code}");
             assert!(
                 split || noted || code.contains(value) && !code.contains("undefined"),
@@ -624,6 +628,11 @@ double wide(double x, int k) { return real(x, k) * 2; }
             let code = binary.decompile(address, None, None).unwrap();
             let (arguments, noted) =
                 printed_call(&code, "out").unwrap_or_else(|| panic!("{target}: {code}"));
+            // The words stored for the call show them on i386.
+            if target.starts_with("i386") {
+                assert!(!noted && arguments.len() == 2, "{target}: {code}");
+                continue;
+            }
             let expected: &[&str] = if debug.is_some() { &["a", "b"] } else { &[] };
             assert_eq!(arguments, expected, "{target}: {code}");
             assert_eq!(noted, debug.is_some(), "{target}: {code}");
@@ -746,4 +755,106 @@ fn a_bool_parameter_is_read_without_a_mask() {
             assert!(code.contains("pick(b)"), "{target}\n{code}");
         }
     }
+}
+
+/// A function that only hands its argument on to an undeclared import shows none of its
+/// own, but its caller leaves a parameter where it takes one.
+#[test]
+fn an_argument_handed_on_through_a_function_is_passed() {
+    let source = "long outside(long);
+__attribute__((noinline)) long inside(long v) { return outside(v) * 3; }
+long in(long v) { return v ? inside(v) : 0; }
+";
+    // ARM sets the zero in the argument register under the opposite condition of the jump,
+    // and the register is not followed for each condition apart.
+    let others = TARGETS
+        .into_iter()
+        .filter(|(target, _)| !target.starts_with("arm"));
+    for (target, options) in others {
+        let Some(object) = compiled_imports("inside", source, target, options) else {
+            continue;
+        };
+        let mut binary = Binary::open(&object).unwrap();
+        for (caller, callee) in [("inside", "outside"), ("in", "inside")] {
+            let address = binary.find(caller).unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            let (arguments, _) =
+                printed_call(&code, callee).unwrap_or_else(|| panic!("{target}: {code}"));
+            let copied = code.contains(" v1 = a0;");
+            assert!(
+                arguments == ["a0"] || copied && arguments == ["v1"],
+                "{target}: {code}"
+            );
+        }
+    }
+}
+
+/// A library calls its own functions through linkage stubs where another module may
+/// replace them. The definition tells what the call passes all the same.
+#[test]
+fn a_call_through_a_stub_of_the_librarys_own_function_passes_what_it_reads() {
+    let source = "__attribute__((weak)) unsigned long top(const char *n, unsigned long v) {
+    return v >> 8 ^ (unsigned long)n[0];
+}
+__attribute__((weak)) unsigned long check(const unsigned long *p, unsigned given) {
+    if (given >= 132 && p[1] >= given) return 1;
+    return top(\"name\", given);
+}
+";
+    let linux: &[&str] = &["-shared", "-fPIC", "-nostdlib", "-fuse-ld=lld"];
+    let directory = common::root().join("target/own-stubs");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("input.c");
+    fs::write(&path, source).unwrap();
+    for (target, options) in [
+        ("x86_64-linux-gnu", linux),
+        ("aarch64-linux-gnu", linux),
+        ("armv7-linux-gnueabihf", linux),
+        ("i386-linux-gnu", linux),
+        ("arm64-apple-macos13", &["-dynamiclib"]),
+        ("x86_64-apple-macos13", &["-dynamiclib"]),
+    ] {
+        let library = directory.join(format!("{target}.so"));
+        let compiled = Command::new("clang")
+            .arg(format!("--target={target}"))
+            .arg("-O2")
+            .args(options)
+            .arg(&path)
+            .arg("-o")
+            .arg(&library)
+            .output();
+        if !compiled.is_ok_and(|output| output.status.success()) {
+            vlk_base::skip_test(format!("own stubs: no compiler for {target}"));
+            continue;
+        }
+        let mut binary = Binary::open(&library).unwrap();
+        let address = binary.find("check").unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        let (arguments, noted) =
+            printed_call(&code, "top").unwrap_or_else(|| panic!("{target}: {code}"));
+        assert!(!noted && arguments.len() == 2, "{target}: {code}");
+        assert!(
+            arguments[0].contains("\"name\"") || arguments[0].starts_with("0x"),
+            "{target}: {code}"
+        );
+    }
+}
+
+/// Debug information for line numbers alone names a function without its parameters. One
+/// the code reads is still there to be handed on.
+#[test]
+fn a_parameter_the_debug_information_leaves_out_is_handed_on() {
+    let source = "long release(long *);
+static inline long first(long *p) { return *p; }
+long clean(long *p) { if (first(p) != 5) { release(p); return 0; } return p[1]; }
+";
+    let options = ["-gline-tables-only", "-fno-plt", "-fPIC"];
+    let Some(object) = compiled_imports("release", source, "x86_64-linux-gnu", &options) else {
+        return;
+    };
+    let mut binary = Binary::open(&object).unwrap();
+    let address = binary.find("clean").unwrap().addr;
+    let code = binary.decompile(address, None, None).unwrap();
+    let (arguments, noted) = printed_call(&code, "release").unwrap_or_else(|| panic!("{code}"));
+    assert!(noted && arguments == ["a0"], "{code}");
 }

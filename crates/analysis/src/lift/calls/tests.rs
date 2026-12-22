@@ -268,7 +268,7 @@ fn guessed(stmts: Vec<Stmt>) -> Option<usize> {
         start: START,
         stmts,
     }];
-    super::guess_stack_arguments(Isa::I386, &|_| Default::default(), &mut blocks);
+    super::guess_stack_arguments(Isa::I386, Convention::Cdecl, |_| Some(0), &mut blocks);
     blocks[0].stmts.iter().find_map(|stmt| match stmt {
         Stmt::Call {
             target: Some(CALLEE),
@@ -325,8 +325,12 @@ fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() 
         i386_call(),
     ]);
     assert_eq!(guessed(framed), Some(1));
-    // mov ebp, 1; push ebp; push eax; call: two arguments.
-    let mut passed = vec![assign(5, Expr::Const(1))];
+    // push eax; call: what eax held for the caller only makes room.
+    let mut aligned = push(Expr::reg(0, 32)).to_vec();
+    aligned.push(i386_call());
+    assert_eq!(guessed(aligned), None);
+    // mov ebp, 1; mov eax, 2; push ebp; push eax; call: two arguments.
+    let mut passed = vec![assign(5, Expr::Const(1)), assign(0, Expr::Const(2))];
     passed.extend(push(Expr::reg(5, 32)));
     passed.extend(push(Expr::reg(0, 32)));
     passed.push(i386_call());
@@ -529,16 +533,40 @@ fn doubles_take_the_vector_registers_and_then_the_stack_beside_the_integers() {
 }
 
 #[test]
+fn a_stack_call_passes_a_double_whole_and_no_value_read_back_after_it() {
+    let double = |offset| Stmt::Store {
+        at: None,
+        addr: esp(offset),
+        value: Expr::Const(1),
+        width: 8,
+    };
+    let reload = assign(
+        0,
+        Expr::Load {
+            addr: Box::new(esp(12)),
+            width: 8,
+            signed: false,
+        },
+    );
+    let stmts = |last: Option<Stmt>| {
+        let stored = [assign(4, esp(-20)), double(12), double(4), store(esp(0), 1)];
+        stored
+            .into_iter()
+            .chain([i386_call()])
+            .chain(last)
+            .collect()
+    };
+    assert_eq!(guessed(stmts(None)), Some(3));
+    assert_eq!(guessed(stmts(Some(reload))), Some(2));
+}
+
+#[test]
 fn a_stack_call_passes_at_least_what_its_callee_names() {
     let mut blocks = vec![vlk_ir::ir::Block {
         start: START,
         stmts: vec![i386_call()],
     }];
-    let summary = Summary {
-        further_from: 2,
-        ..Default::default()
-    };
-    super::guess_stack_arguments(Isa::I386, &|_| summary, &mut blocks);
+    super::guess_stack_arguments(Isa::I386, Convention::Cdecl, |_| Some(2), &mut blocks);
     let Stmt::Call { args, .. } = &blocks[0].stmts[0] else {
         panic!("a call");
     };

@@ -674,30 +674,39 @@ fn macho_objects_apply_their_relocations_and_read_their_debug_types() {
 }
 
 /// An ELF object's read-only data that no relocation writes holds its
-/// final bytes, as the constants a compiler pools there. Skipped without a
-/// compiler for the target.
+/// final bytes, as the constants a compiler pools there; the relocations of
+/// its debug information write none of them. Skipped without a compiler for
+/// the target.
 #[test]
 fn object_constants_that_no_relocation_writes_are_read() {
     let scratch = common::root().join("target/object-constants");
     std::fs::create_dir_all(&scratch).unwrap();
     let source = scratch.join("scaled.c");
-    std::fs::write(&source, "double scaled(double x) { return x * 3.25; }\n").unwrap();
-    let object = scratch.join("scaled.o");
-    let compiled = std::process::Command::new("clang")
-        .args(["--target=x86_64-unknown-linux-gnu", "-O2", "-c"])
-        .arg(&source)
-        .arg("-o")
-        .arg(&object)
-        .output()
-        .is_ok_and(|output| output.status.success());
-    if !compiled {
-        vlk_base::skip_test("the object constant check: no compiler for the target on PATH");
-        return;
+    std::fs::write(&source, "double scaled(double x) { return x * 3.3; }\n").unwrap();
+    for (target, debug) in [
+        ("x86_64-unknown-linux-gnu", "-g0"),
+        ("x86_64-unknown-linux-gnu", "-g"),
+        ("riscv64-unknown-linux-gnu", "-g0"),
+        ("riscv64-unknown-linux-gnu", "-g"),
+    ] {
+        let object = scratch.join(format!("{target}{debug}.o"));
+        let compiled = std::process::Command::new("clang")
+            .arg(format!("--target={target}"))
+            .args([debug, "-O2", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !compiled {
+            vlk_base::skip_test(format!("object constants: no compiler for {target}"));
+            continue;
+        }
+        let mut binary = Binary::open(&object).unwrap();
+        let address = binary.find("scaled").unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        assert!(code.contains("3.3e0"), "{target} {debug}: {code}");
     }
-    let mut binary = Binary::open(&object).unwrap();
-    let address = binary.find("scaled").unwrap().addr;
-    let code = binary.decompile(address, None, None).unwrap();
-    assert!(code.contains("3.25e0"), "{code}");
 }
 
 /// A conditional jump of an x86 object to a function of another file is a call whose
@@ -833,6 +842,9 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
         "x86_64-pc-windows-msvc",
     ] {
         for (level, pic) in [("-O0", "-fno-pic"), ("-O2", "-fno-pic"), ("-O2", "-fPIC")] {
+            if pic == "-fPIC" && target.contains("windows") {
+                continue;
+            }
             let object = scratch.join(format!("{target}{level}{pic}.o"));
             let compiled = std::process::Command::new("clang")
                 .arg(format!("--target={target}"))

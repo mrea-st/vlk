@@ -40,7 +40,7 @@ use build::lift_continuing;
 use calls::tail_call;
 pub(crate) use calls::{
     arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
-    import_called, pointer_target, returned,
+    guess_stack_arguments, import_called, pointer_target, returned,
 };
 use carry::flag_predecessors;
 #[cfg(test)]

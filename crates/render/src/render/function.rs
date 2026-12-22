@@ -1294,10 +1294,14 @@ const X87_TYPE_CHECK: &str = "#if __LDBL_MANT_DIG__ != 64\n#error \"this code ne
 
 /// Whether `code`, printed for a target whose `long double` is the x87 format,
 /// uses that type.
-fn names_x87_type(isa: vlk_base::target::Isa, code: &str) -> bool {
+pub(super) fn names_x87_type(isa: vlk_base::target::Isa, code: &str) -> bool {
     use vlk_base::target::Isa;
     matches!(isa, Isa::I386 | Isa::X86_64)
         && code_names(code)
             .zip(code_names(code).skip(1))
-            .any(|pair| pair == ("long", "double"))
+            .any(|(first, second)| {
+                // `(long)(double)x` has both words too.
+                let apart = second.as_ptr() as usize - first.as_ptr() as usize;
+                (first, second) == ("long", "double") && apart == "long ".len()
+            })
 }

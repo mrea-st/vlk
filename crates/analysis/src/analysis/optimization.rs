@@ -121,6 +121,10 @@ fn prepare_frame(
         passes::checked("ssa::count_variadic_arguments", ir, |ir| {
             crate::ssa::count_variadic_arguments(ir, image)
         });
+        passes::checked("lift::guess_stack_arguments", ir, |ir| {
+            let pointer = |target: Option<u64>| target.is_none().then_some(0);
+            crate::lift::guess_stack_arguments(ir.isa, ir.convention, pointer, &mut ir.blocks)
+        });
         passes::frame_slots::settle_i386(ir);
     } else if ir.isa == vlk_base::target::Isa::Arm32 {
         // The arguments past the registers are read from the stack as the

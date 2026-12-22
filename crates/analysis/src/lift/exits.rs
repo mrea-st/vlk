@@ -33,7 +33,8 @@ pub(super) fn resolve_exits(
     let extent = own.and_then(|function| function.size).unwrap_or(0);
     let starts: FxHashSet<u64> = blocks.iter().map(|block| block.start).collect();
     let heights = stack_heights(blocks, image.isa);
-    let mut exits: Vec<u64> = Vec::new();
+    // The place each is reached from first.
+    let mut exits: BTreeMap<u64, Option<u64>> = BTreeMap::new();
     let mut continued_code = ContinuedCode::new();
     let mut jumps: Vec<usize> = Vec::new();
     for (index, block) in blocks.iter().enumerate() {
@@ -81,7 +82,9 @@ pub(super) fn resolve_exits(
         if jump {
             jumps.push(index);
         } else {
-            exits.push(target);
+            exits
+                .entry(target)
+                .or_insert_with(|| block.stmts.last().and_then(Stmt::origin));
         }
     }
     for index in jumps {
@@ -96,8 +99,6 @@ pub(super) fn resolve_exits(
     if exits.is_empty() {
         return continued_code;
     }
-    exits.sort_unstable();
-    exits.dedup();
     // The last block must not fall through into the exits; past its end
     // is code that a call which does not return never reaches.
     if let Some(last) = blocks.last_mut()
@@ -115,10 +116,11 @@ pub(super) fn resolve_exits(
     {
         last.stmts.push(Stmt::Trap { at: None });
     }
-    for target in exits {
+    for (target, at) in exits {
+        let [call, result] = tail_call(image, summaries, Some(target), function);
         blocks.push(Block {
             start: target,
-            stmts: tail_call(image, summaries, Some(target), function).into(),
+            stmts: vec![call.with_origin(at), result],
         });
     }
     continued_code

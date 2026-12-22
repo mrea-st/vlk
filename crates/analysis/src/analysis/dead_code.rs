@@ -58,7 +58,8 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
     fn constant_loads(expr: &Expr, constant: &dyn Fn(u64) -> bool, sp: u16) -> bool {
         match expr {
             Expr::Load { addr, .. } => {
-                let mut base = None;
+                let mut base: Option<u64> = None;
+                let mut wrap = u64::MAX;
                 let mut frame = false;
                 let mut indexed = false;
                 let mut terms = vec![addr.as_ref()];
@@ -74,8 +75,13 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
                             op: vlk_ir::ir::BinOp::And,
                             lhs,
                             rhs,
-                        } if **rhs == Expr::Const(0xffff_ffff) => terms.push(lhs),
-                        Expr::Const(value) => base = Some(*value),
+                        } if **rhs == Expr::Const(0xffff_ffff) => {
+                            wrap = 0xffff_ffff;
+                            terms.push(lhs);
+                        }
+                        Expr::Const(value) => {
+                            base = Some(base.unwrap_or(0).wrapping_add(*value));
+                        }
                         Expr::Reg { index, .. } if *index == sp => frame = true,
                         other if !constant_loads(other, constant, sp) => return false,
                         _ => indexed = true,
@@ -85,7 +91,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
                     (true, offset) => {
                         !indexed && offset.is_none_or(|offset| (offset as i64).abs() < 0x1_0000)
                     }
-                    (false, base) => base.is_some_and(constant),
+                    (false, base) => base.is_some_and(|base| constant(base & wrap)),
                 }
             }
             other => vlk_ir::ir::visit::children(other)
