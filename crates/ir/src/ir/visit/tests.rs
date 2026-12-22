@@ -110,6 +110,11 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
     let mut all = FxHashSet::default();
     for stmt in &statements {
         let (writes, reads) = statement_registers(stmt);
+        let mut each = FxHashSet::default();
+        for_each_read(stmt, |register| {
+            each.insert(register);
+        });
+        assert_eq!(each, reads, "{stmt:?}");
         let joined: FxHashSet<u16> = writes.into_iter().chain(reads).collect();
         assert_eq!(statements_registers([stmt]), joined, "{stmt:?}");
         all.extend(joined);

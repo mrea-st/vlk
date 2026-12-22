@@ -173,12 +173,16 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     }
     let live = live_in(ir);
 
-    let mut defining: FxHashMap<u16, FxHashSet<usize>> = FxHashMap::default();
+    // The blocks defining each register, ascending.
+    let mut defining: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
     for (block, contents) in ir.blocks.iter().enumerate() {
         for stmt in &contents.stmts {
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                defining.entry(register).or_default().insert(block);
-            }
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                let blocks = defining.entry(register).or_default();
+                if blocks.last() != Some(&block) {
+                    blocks.push(block);
+                }
+            });
         }
     }
     // A φ wherever two definitions meet and the register is still live.
@@ -191,7 +195,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
     let mut registers: Vec<u16> = defining.keys().copied().collect();
     registers.sort_unstable();
     for register in &registers {
-        let mut work: Vec<usize> = defining[register].iter().copied().collect();
+        let mut work = defining[register].clone();
         let mut placed: FxHashSet<usize> = FxHashSet::default();
         while let Some(block) = work.pop() {
             for join in &frontier[block] {
@@ -251,7 +255,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
             }
             for position in 0..renamed.blocks[block].stmts.len() {
                 let stmt = &mut renamed.blocks[block].stmts[position];
-                let (writes, reads) = statement_registers(stmt);
+                let writes = vlk_ir::ir::visit::statement_writes(stmt);
                 // A call reads its argument registers whether or not it also
                 // names one, as the address it calls through.
                 let unnamed: Vec<u16> = match &*stmt {
@@ -283,14 +287,8 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                         sources.dedup();
                         sources
                     }
-                    _ => {
-                        let explicit = explicit_reads(stmt);
-                        reads
-                            .iter()
-                            .filter(|register| !explicit.contains(register))
-                            .copied()
-                            .collect()
-                    }
+                    // Other statements read only what their operands name.
+                    _ => Vec::new(),
                 };
                 let mut implicit: Vec<(u16, u16)> = unnamed
                     .into_iter()
@@ -303,13 +301,12 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                 rename_reads(stmt, &mut |register| builder.current(register));
                 // The writes come ascending, and so `defined` does too.
                 let mut defined = Vec::new();
+                let mut destinations = vlk_ir::ir::visit::statement_destinations_mut(stmt);
                 for register in writes {
                     let value = builder.fresh(register);
                     builder.stacks.entry(register).or_default().push(value);
                     pushed.push(register);
-                    if let Some(dest) = vlk_ir::ir::visit::statement_destinations_mut(stmt)
-                        .into_iter()
-                        .find(|dest| dest.index == register)
+                    if let Some(dest) = destinations.iter_mut().find(|dest| dest.index == register)
                     {
                         dest.index = value;
                     } else {

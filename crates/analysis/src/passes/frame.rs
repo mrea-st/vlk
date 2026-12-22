@@ -696,7 +696,7 @@ fn elide_frame_pointer_block(block: &mut vlk_ir::ir::Block, sp: u16, word: u8) {
         return;
     };
     for position in prologue.end..epilogue.start {
-        let (_, reads) = statement_registers(&block.stmts[position]);
+        let reads = statement_reads(&block.stmts[position]);
         if reads.contains(&frame) || reads.contains(&sp) {
             return;
         }

@@ -400,3 +400,59 @@ fn closed_blocks_name_every_target() {
     blocks[0].stmts = vec![jump(None)];
     assert!(!super::closed(&blocks, &[], Branches));
 }
+
+#[test]
+fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
+    use rustc_hash::FxHashSet;
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let assign = |dest: u16, value: Expr| Stmt::Assign {
+        dest: crate::ir::RegRef {
+            index: dest,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    let temp = crate::ir::TEMP_BASE + 5;
+    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+    ir.blocks = vec![
+        Block {
+            start: 0,
+            stmts: vec![
+                assign(temp, Expr::reg(2, 64)),
+                assign(1, Expr::reg(temp, 64)),
+                Stmt::Brif {
+                    cond: crate::ir::Cond::Eq,
+                    lhs: Expr::reg(3, 64),
+                    rhs: Expr::Const(0),
+                    target: 16,
+                    at: None,
+                },
+            ],
+        },
+        Block {
+            start: 8,
+            stmts: vec![
+                Stmt::Unsupported {
+                    at: None,
+                    text: "opaque".to_owned(),
+                    writes: Some(Vec::new()),
+                },
+                ret(),
+            ],
+        },
+        Block {
+            start: 16,
+            stmts: vec![call(), ret()],
+        },
+    ];
+    let live = super::live_in(&ir);
+    let everything: FxHashSet<u16> = super::registers_used_or_machine(&ir).into_iter().collect();
+    // An opaque block reads every register, and only those.
+    assert_eq!(live[1], everything);
+    assert!(live[2].contains(&sp));
+    assert!(!live[2].contains(&temp));
+    assert!(live[0].contains(&2) && live[0].contains(&3));
+    assert!(!live[0].contains(&temp) && !live[0].contains(&1));
+    assert_eq!(super::live_outs(&ir, &live)[0], &live[1] | &live[2]);
+}

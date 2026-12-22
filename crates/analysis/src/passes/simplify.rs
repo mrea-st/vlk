@@ -183,15 +183,15 @@ fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
 /// enough to copy, until a statement writes the register, what a word
 /// reads, or memory a word loads.
 fn record_packed(stmt: &Stmt, packed: &mut FxHashMap<u16, (Expr, Expr)>) {
-    let writes = vlk_ir::ir::visit::statement_writes(stmt);
+    let writes = |register: u16| vlk_ir::ir::visit::statement_writes_register(stmt, register);
     // Only an assignment leaves memory as it was.
     let assigns = matches!(stmt, Stmt::Assign { .. });
     packed.retain(|register, (low, high)| {
         let mut reads = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::expr_reads(low, &mut reads);
         vlk_ir::ir::visit::expr_reads(high, &mut reads);
-        !writes.contains(register)
-            && writes.iter().all(|written| !reads.contains(written))
+        !writes(*register)
+            && !reads.iter().any(|read| writes(*read))
             && (assigns
                 || !(vlk_ir::ir::visit::reads_memory(low) || vlk_ir::ir::visit::reads_memory(high)))
     });
@@ -485,11 +485,11 @@ fn word_loads(ir: &FunctionIr, layout: Layout) -> FxHashSet<Expr> {
 /// Records the half of a value a 32-bit register takes, and forgets the
 /// halves of values whose registers a statement writes.
 fn record_word(stmt: &Stmt, words: &mut FxHashMap<u16, (Half, Expr)>) {
-    let writes = vlk_ir::ir::visit::statement_writes(stmt);
+    let writes = |register: u16| vlk_ir::ir::visit::statement_writes_register(stmt, register);
     words.retain(|register, (_, whole)| {
         let mut reads = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::expr_reads(whole, &mut reads);
-        !writes.contains(register) && writes.iter().all(|written| !reads.contains(written))
+        !writes(*register) && !reads.iter().any(|read| writes(*read))
     });
     if let Stmt::Assign { dest, value, .. } = stmt {
         let half = match value {

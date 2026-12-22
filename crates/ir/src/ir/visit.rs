@@ -109,17 +109,23 @@ pub fn expr_width(expr: &Expr) -> Option<u8> {
 }
 
 pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<u16>) {
+    for_each_expr_read(expr, &mut |register| {
+        out.insert(register);
+    });
+}
+
+/// Calls `read` with each register `expr` reads, once for each time it
+/// names the register.
+pub fn for_each_expr_read(expr: &Expr, read: &mut impl FnMut(u16)) {
     match expr {
-        Expr::Reg { index, .. } => {
-            out.insert(*index);
-        }
+        Expr::Reg { index, .. } => read(*index),
         Expr::Const(_) => {}
         Expr::Bin { lhs, rhs, .. } => {
-            collect_reads(lhs, out);
-            collect_reads(rhs, out);
+            for_each_expr_read(lhs, read);
+            for_each_expr_read(rhs, read);
         }
-        Expr::Load { addr, .. } => collect_reads(addr, out),
-        Expr::SignExtend { value, .. } => collect_reads(value, out),
+        Expr::Load { addr, .. } => for_each_expr_read(addr, read),
+        Expr::SignExtend { value, .. } => for_each_expr_read(value, read),
         Expr::Select {
             lhs,
             rhs,
@@ -127,14 +133,14 @@ pub fn collect_reads(expr: &Expr, out: &mut rustc_hash::FxHashSet<u16>) {
             els,
             ..
         } => {
-            collect_reads(lhs, out);
-            collect_reads(rhs, out);
-            collect_reads(then, out);
-            collect_reads(els, out);
+            for_each_expr_read(lhs, read);
+            for_each_expr_read(rhs, read);
+            for_each_expr_read(then, read);
+            for_each_expr_read(els, read);
         }
         Expr::Apply { args, .. } => {
             for arg in args {
-                collect_reads(arg, out);
+                for_each_expr_read(arg, read);
             }
         }
     }
@@ -377,37 +383,60 @@ pub fn named_wide_x86_registers<'a>(
 }
 
 pub fn collect_statement_reads(stmt: &Stmt, reads: &mut rustc_hash::FxHashSet<u16>) {
+    for_each_operand_read(stmt, &mut |register| {
+        reads.insert(register);
+    });
+    if let Stmt::Call { .. } = stmt {
+        reads.extend(stmt.unnamed_call_reads());
+        reads.extend(
+            stmt.preserved_output_sources()
+                .into_iter()
+                .map(|(_, register)| register),
+        );
+    }
+}
+
+/// Calls `read` with each register [`collect_statement_reads`] gathers for
+/// `stmt`; one the statement reads in more than one way comes more than once.
+pub fn for_each_read(stmt: &Stmt, mut read: impl FnMut(u16)) {
+    for_each_operand_read(stmt, &mut read);
+    if let Stmt::Call { .. } = stmt {
+        for register in stmt.unnamed_call_reads() {
+            read(register);
+        }
+        for (_, register) in stmt.preserved_output_sources() {
+            read(register);
+        }
+    }
+}
+
+/// The registers the expressions of `stmt` read, without what a call reads
+/// unnamed.
+fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(u16)) {
     match stmt {
         Stmt::Machine { inputs, .. } => {
             for input in inputs {
-                expr_reads(input, reads);
+                for_each_expr_read(input, read);
             }
         }
-        Stmt::Assign { value, .. } => expr_reads(value, reads),
+        Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => for_each_expr_read(value, read),
         Stmt::Store { addr, value, .. } => {
-            expr_reads(addr, reads);
-            expr_reads(value, reads);
+            for_each_expr_read(addr, read);
+            for_each_expr_read(value, read);
         }
         Stmt::Brif { lhs, rhs, .. } => {
-            expr_reads(lhs, reads);
-            expr_reads(rhs, reads);
+            for_each_expr_read(lhs, read);
+            for_each_expr_read(rhs, read);
         }
-        Stmt::Ret { value, .. } => expr_reads(value, reads),
-        Stmt::BrIndirect { target, .. } => expr_reads(target, reads),
-        Stmt::Switch { index, .. } => expr_reads(index, reads),
+        Stmt::BrIndirect { target, .. } => for_each_expr_read(target, read),
+        Stmt::Switch { index, .. } => for_each_expr_read(index, read),
         Stmt::Call { through, args, .. } => {
             if let Some(through) = through {
-                expr_reads(through, reads);
+                for_each_expr_read(through, read);
             }
             for arg in args.iter().flatten() {
-                expr_reads(arg, reads);
+                for_each_expr_read(arg, read);
             }
-            reads.extend(stmt.unnamed_call_reads());
-            reads.extend(
-                stmt.preserved_output_sources()
-                    .into_iter()
-                    .map(|(_, register)| register),
-            );
         }
         _ => {}
     }

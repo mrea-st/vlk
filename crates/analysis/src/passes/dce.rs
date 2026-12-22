@@ -80,7 +80,7 @@ fn drop_self_updates(ir: &mut FunctionIr) {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let mut read = rustc_hash::FxHashSet::default();
     for stmt in statements() {
-        let (_, reads) = statement_registers(stmt);
+        let reads = vlk_ir::ir::visit::statement_reads(stmt);
         match stmt {
             Stmt::Assign { dest, .. } => {
                 read.extend(reads.into_iter().filter(|r| *r != dest.index))

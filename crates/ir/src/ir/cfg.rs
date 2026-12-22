@@ -2,7 +2,7 @@ use std::cell::OnceCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::ir::visit::{collect_statement_reads, for_each_write};
+use crate::ir::visit::{for_each_read, for_each_write};
 use crate::ir::{Block, Expr, FunctionIr, Stmt};
 
 mod dominators;
@@ -456,38 +456,34 @@ pub fn opaque(block: &Block) -> bool {
 pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
     let count = ir.blocks.len();
     let registers = registers_used_or_machine(ir);
-    let register_positions: FxHashMap<u16, usize> = registers
-        .iter()
-        .enumerate()
-        .map(|(position, register)| (*register, position))
-        .collect();
+    // The position of each register in `registers`, indexed by register.
+    let mut positions = vec![0u16; registers.last().map_or(0, |last| usize::from(*last) + 1)];
+    for (position, register) in (0..=u16::MAX).zip(&registers) {
+        positions[usize::from(*register)] = position;
+    }
     let words = registers.len().div_ceil(64);
     let set = |bits: &mut [u64], register: u16| {
-        let at = register_positions[&register];
+        let at = usize::from(positions[usize::from(register)]);
         bits[at / 64] |= 1 << (at % 64);
     };
     let clear = |bits: &mut [u64], register: u16| {
-        let at = register_positions[&register];
+        let at = usize::from(positions[usize::from(register)]);
         bits[at / 64] &= !(1 << (at % 64));
     };
     let mut uses = vec![vec![0u64; words]; count];
     let mut defs = vec![vec![0u64; words]; count];
-    let mut reads = FxHashSet::default();
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let sp_named = registers.binary_search(&sp).is_ok();
     for (index, block) in ir.blocks.iter().enumerate() {
         for stmt in block.stmts.iter().rev() {
             for_each_write(stmt, |written| {
                 clear(&mut uses[index], written);
                 set(&mut defs[index], written);
             });
-            reads.clear();
-            collect_statement_reads(stmt, &mut reads);
+            for_each_read(stmt, |read| set(&mut uses[index], read));
             // A callee is entered with the stack pointer.
-            if matches!(stmt, Stmt::Call { .. }) && register_positions.contains_key(&sp) {
-                reads.insert(sp);
-            }
-            for &read in &reads {
-                set(&mut uses[index], read);
+            if matches!(stmt, Stmt::Call { .. }) && sp_named {
+                set(&mut uses[index], sp);
             }
         }
         if opaque(block) {
@@ -513,12 +509,20 @@ pub fn live_in(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
     );
     live.iter()
         .map(|bits| {
-            registers
-                .iter()
-                .enumerate()
-                .filter(|(position, _)| bits[position / 64] >> (position % 64) & 1 == 1)
-                .map(|(_, register)| *register)
-                .collect()
+            let mut live = FxHashSet::default();
+            for (word, &held) in bits.iter().enumerate() {
+                let mut held = held;
+                while held != 0 {
+                    // An opaque block sets the bits past the last register too.
+                    let Some(register) = registers.get(word * 64 + held.trailing_zeros() as usize)
+                    else {
+                        break;
+                    };
+                    live.insert(*register);
+                    held &= held - 1;
+                }
+            }
+            live
         })
         .collect()
 }
@@ -552,7 +556,7 @@ fn registers_used_or_machine(ir: &FunctionIr) -> Vec<u16> {
         .collect();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         crate::ir::visit::for_each_write(stmt, |register| registers.push(register));
-        registers.extend(crate::ir::visit::statement_reads(stmt));
+        crate::ir::visit::for_each_read(stmt, |register| registers.push(register));
     }
     registers.sort_unstable();
     registers.dedup();
