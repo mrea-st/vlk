@@ -193,6 +193,21 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     assert_eq!(ir.params.len(), 1);
     super::drop_register_saves(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 1);
+    // A named register kept elsewhere is no part of the area.
+    let mut ir = saves_from_register(2);
+    let mut kept = ir.blocks[0].stmts[0].clone();
+    let Stmt::Store { addr, value, .. } = &mut kept else {
+        unreachable!()
+    };
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    *addr = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-0xd0i64 as u64));
+    *value = Expr::reg(1, 64);
+    ir.blocks[0].stmts.insert(0, kept);
+    super::mark_variadic(&mut ir);
+    assert!(ir.variadic);
+    assert_eq!(ir.params.len(), 2);
+    super::drop_register_saves(&mut ir);
+    assert_eq!(ir.blocks[0].stmts.len(), 2);
     // Saving every argument register is an unoptimized function's spill
     // of its parameters.
     let mut ir = saves_from_register(0);

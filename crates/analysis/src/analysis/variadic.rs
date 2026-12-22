@@ -96,28 +96,18 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             .map(|(_, offset)| *offset)
     };
     // The integer registers past the named ones, each 8 bytes past the one
-    // before, up to the last.
+    // before, up to the last. A named one may be kept elsewhere.
     let arguments = ir.convention.arguments();
-    let Some(first) = arguments
-        .iter()
-        .position(|register| offset_of(*register).is_some())
-    else {
-        return None;
-    };
+    let last = arguments.len() - 1;
+    let end = offset_of(arguments[last])?;
+    let first = (0..=last)
+        .rev()
+        .take_while(|&position| {
+            offset_of(arguments[position]) == Some(end.wrapping_sub(8 * (last - position) as u64))
+        })
+        .last()?;
     if first == 0 {
         return None;
-    }
-    let Some(base) = offset_of(arguments[first]) else {
-        return None;
-    };
-    let trailing_arguments = arguments.iter().enumerate().skip(first);
-    for (position, register) in trailing_arguments {
-        let Some(offset) = offset_of(*register) else {
-            return None;
-        };
-        if offset != base.wrapping_add(8 * (position - first) as u64) {
-            return None;
-        }
     }
     // Every floating-point argument register, both halves, 16 bytes apart.
     let floats = ir.convention.float_arguments();

@@ -503,6 +503,9 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 
 pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     if let (Stmt::Ret { value, .. }, Some(plan)) = (stmt, ctx.variadic) {
+        if ctx.void_return {
+            return format!("{{ va_end({}); return; }}", plan.name);
+        }
         let (ty, value) = match ctx.float_return {
             Some(precision) => (
                 if precision == vlk_types::types::Precision::Double {

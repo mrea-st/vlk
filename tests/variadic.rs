@@ -1210,7 +1210,8 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
     }
 }
 
-/// Functions that read their list with and without a loop: a `long long`,
+/// Functions that read their list in a loop, which an optimizer unrolls to
+/// read several arguments a pass, and without one: a `long long`,
 /// which 32-bit `PowerPC` passes in an even pair of registers, a double, and
 /// single reads, which an optimizer makes from the count the list starts
 /// with. Each comes with a call that passes more arguments than the
@@ -1241,6 +1242,58 @@ const READS: &[(&str, &str, &str)] = &[
         "sum_d(count, 0.5, -1.25, 3.0, 1e10, -7.5, 0.125, 2.0, 9.75, -0.5, 4.0)",
     ),
     (
+        "sum_i",
+        r#"int sum_i(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int total = 0;
+    for (int i = 0; i < count; i++) total += __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return total;
+}"#,
+        "sum_i(count, 1, -20, 300, -4000, 50000, -600000, 7, 8, 9, 10)",
+    ),
+    (
+        "sum_pairs",
+        r#"int sum_pairs(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+        int scale = __builtin_va_arg(args, int);
+        total += scale * __builtin_va_arg(args, int);
+    }
+    __builtin_va_end(args);
+    return total;
+}"#,
+        "sum_pairs(count, 1, -20, 300, -4000, 5, -6, 7, 8, 9, 10, 11, 12)",
+    ),
+    (
+        "sum_mixed",
+        r#"double sum_mixed(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    double total = 0;
+    for (int i = 0; i < count; i++) {
+        int scale = __builtin_va_arg(args, int);
+        total += scale * __builtin_va_arg(args, double);
+    }
+    __builtin_va_end(args);
+    return total;
+}"#,
+        "sum_mixed(count, 1, -0.5, 2, 0.25, 3, 4.0, 4, 5.5, 5, 6.0, 6, 7.0)",
+    ),
+    (
+        "keep_all",
+        r#"void keep_all(int *kept, int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    for (int i = 0; i < count; i++) kept[i] = __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+}"#,
+        "(keep_all(kept, count, 5, -6, 7, -8, 9, 10, 11), kept[0] + 3 * kept[count / 2] + 7 * kept[count ? count - 1 : 0])",
+    ),
+    (
         "first_ll",
         r#"long long first_ll(int count, ...) {
     __builtin_va_list args;
@@ -1258,7 +1311,7 @@ const READS: &[(&str, &str, &str)] = &[
     __builtin_va_start(args, count);
     double value = __builtin_va_arg(args, double);
     __builtin_va_end(args);
-    return value * 2;
+    return value * count;
 }"#,
         "first_d(count, -2.75)",
     ),
@@ -1286,12 +1339,29 @@ const READS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Not recovered yet: loops whose second read of a turn shares blocks with the
+/// first, and a single read next to the setup of a list that is a pointer.
+const UNRECOVERED: &[&str] = &[
+    "powerpc-O2-sum_pairs",
+    "powerpc-O2-sum_mixed",
+    "aapcs-O2-sum_pairs",
+    "aapcs-O2-sum_mixed",
+    "sysv-O2-sum_pairs",
+    "apple-O0-first_ll",
+    "apple-O0-first_d",
+    "apple-O0-first_i",
+    "apple-O2-first_ll",
+    "apple-O2-first_d",
+    "apple-O2-first_i",
+];
+
 #[test]
 fn single_and_wide_reads_recompile() {
     for (name, target) in [
         ("powerpc", "powerpc-unknown-linux-gnu"),
         ("sysv", "x86_64-unknown-linux-gnu"),
         ("aapcs", "aarch64-unknown-linux-gnu"),
+        ("apple", "arm64-apple-macos11"),
     ] {
         let directory = format!("variadic-read-tests-{name}");
         let Some(compiler) = cross_compiler(&directory, target) else {
@@ -1303,18 +1373,8 @@ fn single_and_wide_reads_recompile() {
         fs::write(&source, functions.join("\n")).unwrap();
         for level in ["-O0", "-O2"] {
             let object = dir.join(format!("{name}{level}.o"));
-            // A loop unrolled to read several arguments a pass is not
-            // recovered yet.
             let output = Command::new(&compiler)
-                .args([
-                    "-target",
-                    target,
-                    level,
-                    "-g",
-                    "-fno-inline",
-                    "-fno-unroll-loops",
-                    "-c",
-                ])
+                .args(["-target", target, level, "-g", "-fno-inline", "-c"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&object)
@@ -1330,8 +1390,16 @@ fn single_and_wide_reads_recompile() {
                 let address = binary.find(function_name).unwrap().addr;
                 let code = binary.decompile(address, None, None).unwrap();
                 let tag = format!("{name}{level}-{function_name}");
+                if UNRECOVERED.contains(&tag.as_str()) {
+                    assert!(!code.contains("va_arg("), "{tag}: {code}");
+                    continue;
+                }
                 assert!(code.contains("va_arg("), "{tag}: {code}");
                 assert!(!code.contains("vlk_entry_stack_pointer"), "{tag}: {code}");
+                // A pointer of a 32-bit target cannot hold one of the host's.
+                if name == "powerpc" && function.contains("int *kept") {
+                    continue;
+                }
                 let driver = format!(
                     r#"
 #include <stdint.h>
@@ -1341,6 +1409,7 @@ fn single_and_wide_reads_recompile() {
 {function}
 #undef {function_name}
 int main(void) {{
+    int kept[8] = {{0}};
     for (int count = 0; count <= 6; ++count) {{
         if ({call} != ({call_expected})) return 1;
     }}

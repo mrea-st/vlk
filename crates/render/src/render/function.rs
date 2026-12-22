@@ -1144,8 +1144,9 @@ fn render_body(
     }
     let mut body = String::new();
     // A function that returns nothing needs no return at its end, unless a
-    // label stands before it.
+    // label stands before it or `va_end` goes with it.
     if ctx.void_return
+        && ctx.variadic.is_none()
         && matches!(nodes.last(), Some(Node::Stmt(Stmt::Ret { .. })))
         && !matches!(nodes.iter().rev().nth(1), Some(Node::Label(_)))
     {

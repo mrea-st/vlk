@@ -1325,3 +1325,127 @@ fn a_narrow_argument_is_signed_when_no_use_needs_its_upper_bits() {
         assert_eq!(signed(&ir), expected, "{width}");
     }
 }
+
+/// Whether `ir` reads variable `n`.
+fn reads_variable(ir: &FunctionIr, n: u16) -> bool {
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&variable(n)))
+}
+
+#[test]
+fn registers_that_hold_fields_of_the_list_are_read_from_it() {
+    let list = |layout| List {
+        layout,
+        base: 0,
+        sp: LIST,
+        ..powerpc(false)
+    };
+    let from_list = |original: &FunctionIr, layout| {
+        let mut replaced = original.clone();
+        read_from_list(&mut replaced, &list(layout));
+        replaced
+    };
+    let word = |words: &[(u64, u64)]| (memory(words), Vec::new());
+
+    // The pointer read once and stored back past each of two arguments.
+    let pointer = function(
+        Isa::AArch64,
+        false,
+        vec![vec![
+            set(1, 8, read(field(0), 8)),
+            set(2, 8, plus(value(1, 8), 8)),
+            put(field(0), value(2, 8), 8),
+            set(3, 8, read(value(1, 8), 8)),
+            set(2, 8, plus(value(1, 8), 16)),
+            put(field(0), value(2, 8), 8),
+            set(4, 8, read(plus(value(1, 8), 8), 8)),
+            give(Expr::bin(BinOp::Sub, value(3, 8), value(4, 8))),
+        ]],
+    );
+    let replaced = from_list(&pointer, Layout::Apple);
+    assert!(!reads_variable(&replaced, 1) && !reads_variable(&replaced, 2));
+    same(&pointer, &replaced, &[word(&[(LIST_AT, AREA_AT)])]);
+
+    // The count kept over a branch that stores it on one side only.
+    let count = |stored: i64| {
+        let step = |by| Expr::bin(BinOp::And, plus(value(1, 4), by), Expr::Const(0xffff_ffff));
+        function(
+            Isa::X86_64,
+            false,
+            vec![
+                vec![
+                    set(1, 8, read(field(0), 4)),
+                    branch(vlk_ir::ir::Cond::Hi, value(1, 4), 40, 2),
+                ],
+                vec![set(1, 8, step(8)), put(field(0), step(stored), 4), jump(2)],
+                vec![give(plus(value(1, 8), 1))],
+            ],
+        )
+    };
+    let states: Vec<_> = [8, 40, 48, 0xffff_fffc]
+        .map(|count| word(&[(LIST_AT, count)]))
+        .into();
+    let kept = count(0);
+    let replaced = from_list(&kept, Layout::SysV);
+    assert!(!reads_variable(&replaced, 1));
+    same(&kept, &replaced, &states);
+    // What is stored is not what the register holds.
+    let apart = count(8);
+    let replaced = from_list(&apart, Layout::SysV);
+    assert!(reads_variable(&replaced, 1));
+    same(&apart, &replaced, &states);
+
+    // A register may hold bits the field does not, which a use that drops
+    // them does not need.
+    let narrow = |used: Expr| {
+        function(
+            Isa::PowerPc,
+            true,
+            vec![vec![put(field(0), value(1, 4), 1), give(used)]],
+        )
+    };
+    let entry = [(memory(&[]), vec![(variable(1), 0x1234_5678)])];
+    let masked = narrow(Expr::bin(BinOp::And, plus(value(1, 4), 1), Expr::Const(6)));
+    let replaced = from_list(&masked, Layout::PowerPc);
+    assert_eq!(
+        replaced.blocks[0].stmts[1],
+        give(Expr::bin(
+            BinOp::And,
+            plus(read(field(0), 1), 1),
+            Expr::Const(6)
+        ))
+    );
+    same(&masked, &replaced, &entry);
+    let whole = narrow(plus(value(1, 4), 1));
+    assert!(reads_variable(&from_list(&whole, Layout::PowerPc), 1));
+}
+
+#[test]
+fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
+    let list = List {
+        layout: Layout::Apple,
+        base: 0,
+        sp: LIST,
+        ..powerpc(false)
+    };
+    let stored = |kept_at| {
+        function(
+            Isa::AArch64,
+            false,
+            vec![vec![
+                put(field(kept_at), field(0), 8),
+                set(1, 8, read(field(0), 8)),
+                put(value(5, 8), Expr::Const(1), 8),
+                give(value(1, 8)),
+            ]],
+        )
+    };
+    // What the list itself holds points to arguments, never to the list.
+    for (kept_at, taken) in [(-16, true), (0, false)] {
+        let mut ir = stored(kept_at);
+        read_from_list(&mut ir, &list);
+        assert_eq!(reads_variable(&ir, 1), taken);
+    }
+}
