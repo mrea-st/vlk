@@ -1306,3 +1306,30 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
     }
     proofs.check();
 }
+
+#[test]
+fn flips_by_constants_are_one_flip() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let flip = |value, bits| raw_bin(BinOp::Xor, value, Expr::Const(bits));
+    for (first, second) in [(0x8000_0000, 0x8000_0000), (0xff, 0x0f), (1, u64::MAX)] {
+        let before = FunctionIr::single_block(
+            Isa::PowerPc,
+            vec![Stmt::Ret {
+                value: flip(flip(Expr::reg(3, 64), first), second),
+                at: None,
+            }],
+        );
+        let mut after = before.clone();
+        vlk_analysis::passes::simplify::simplify(&mut after);
+        assert_ne!(before.blocks[0].stmts, after.blocks[0].stmts);
+        proofs.function(
+            format!("flips by {first:x} and {second:x}"),
+            &before,
+            &after,
+        );
+    }
+    proofs.check();
+}

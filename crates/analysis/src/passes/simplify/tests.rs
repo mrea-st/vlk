@@ -984,3 +984,29 @@ fn a_double_made_of_an_integer_word_is_the_integer_converted() {
         }
     }
 }
+
+#[test]
+fn flips_by_constants_are_one_flip() {
+    let x = Expr::reg(3, 64);
+    let flip = |value: Expr, bits: u64| Expr::Bin {
+        op: BinOp::Xor,
+        lhs: Box::new(value),
+        rhs: Box::new(Expr::Const(bits)),
+    };
+    for (value, expected) in [
+        (flip(flip(x.clone(), 0x8000_0000), 0x8000_0000), x.clone()),
+        (flip(flip(x.clone(), 0xff), 0x0f), flip(x.clone(), 0xf0)),
+        (flip(flip(flip(x.clone(), 1), 2), 3), x.clone()),
+        (
+            flip(Expr::bin(BinOp::Add, x.clone(), Expr::Const(1)), 1),
+            flip(Expr::bin(BinOp::Add, x, Expr::Const(1)), 1),
+        ),
+    ] {
+        let mut ir = FunctionIr::single_block(Isa::PowerPc, vec![Stmt::Ret { value, at: None }]);
+        simplify(&mut ir);
+        let Stmt::Ret { value, .. } = &ir.blocks[0].stmts[0] else {
+            panic!("return");
+        };
+        assert_eq!(*value, expected);
+    }
+}

@@ -1464,6 +1464,10 @@ fn fold_offsets(expr: Expr) -> Expr {
     let Expr::Const(offset) = inner.as_ref() else {
         return Expr::Bin { op, lhs, rhs };
     };
+    // Two flips are one of the bits in which they differ.
+    if op == BinOp::Xor && *inner_op == BinOp::Xor {
+        return Expr::bin(op, base.as_ref().clone(), Expr::constant(offset ^ delta));
+    }
     let outer = match op {
         vlk_ir::ir::BinOp::Add => *delta,
         vlk_ir::ir::BinOp::Sub => delta.wrapping_neg(),
