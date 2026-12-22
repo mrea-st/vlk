@@ -565,7 +565,8 @@ fn check_model(
         return Verdict::Proved;
     }
     // The candidates left out may have related those kept.
-    if product.keep_unbroken() && quickly_proved(&mut product, solver) {
+    let related = product.relate_every(application);
+    if (product.keep_unbroken() || related) && quickly_proved(&mut product, solver) {
         return Verdict::Proved;
     }
     solver.wholly = true;
@@ -581,6 +582,17 @@ fn check_model(
     };
     let Some(failed) = first.failed else {
         return Verdict::Proved;
+    };
+    // An equation left out may be the one the state found breaks. Where that state came of a
+    // guess, the check made again without them says so.
+    let failed = match failed {
+        Verdict::NotProved { what, .. } if !product.whole && (solver.exact || !solver.guessed) => {
+            Verdict::Unknown {
+                what,
+                reason: "more candidate equations than the check takes".to_owned(),
+            }
+        }
+        failed => failed,
     };
     // Equations cut short by the deadline leave no blocks for the clauses.
     if !clauses || solver.expired() {
@@ -637,6 +649,10 @@ struct Product {
     /// The candidates an inference has proved each block to start with, which prove one
     /// another and so stay proved whatever else the blocks start with.
     settled: Vec<BTreeSet<usize>>,
+    /// Whether every candidate is among these.
+    all: bool,
+    /// Whether the blocks start with every candidate no run of the function breaks.
+    whole: bool,
     /// Whether concrete runs follow both sides, and the candidates they follow.
     runnable: bool,
     followed: Vec<bool>,
@@ -667,10 +683,16 @@ struct Equations {
 
 impl Product {
     fn new(application: &Application) -> Result<Self, &'static str> {
+        Self::relating(application, false)
+    }
+
+    /// The product with the candidates of the registers read together, or of `every` pair
+    /// of renamed registers.
+    fn relating(application: &Application, every: bool) -> Result<Self, &'static str> {
         let before = &application.before;
         let blocks = vlk_ir::ir::cfg::index(before);
         let masked = poison::registers(before).ok_or("a register past the masks' registers")?;
-        let mut candidates = candidates(application);
+        let (mut candidates, all) = candidates(application, every);
         candidates.extend(masked.iter().map(|&register| poison::candidate(register)));
         let too_many = "more candidate equations and blocks than the check takes";
         // Even the candidates a block does without are looked at for each block.
@@ -751,6 +773,8 @@ impl Product {
             kept: read.clone(),
             read,
             settled: vec![BTreeSet::new(); broken.len()],
+            all,
+            whole: false,
             broken,
             runnable: samples::runnable(application),
             followed,
@@ -771,6 +795,39 @@ impl Product {
         }
     }
 
+    /// Takes in the candidates left out of these, unless all are too many.
+    fn relate_every(&mut self, application: &Application) -> bool {
+        if self.all {
+            return false;
+        }
+        let Ok(mut every) = Self::relating(application, true) else {
+            return false;
+        };
+        if !every.all {
+            return false;
+        }
+        let numbers: rustc_hash::FxHashMap<String, usize> = every
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(number, candidate)| (format!("{candidate:?}"), number))
+            .collect();
+        let number = |old: &usize| {
+            numbers
+                .get(&format!("{:?}", self.candidates[*old]))
+                .copied()
+        };
+        // Those settled prove one another only all together.
+        let settled: Option<Vec<BTreeSet<usize>>> = self
+            .settled
+            .iter()
+            .map(|settled| settled.iter().map(number).collect())
+            .collect();
+        every.settle(settled);
+        *self = every;
+        true
+    }
+
     /// Starts the blocks with every candidate no run of the function breaks, or with those
     /// they read where all are too many, and tells whether any were left out before.
     fn keep_unbroken(&mut self) -> bool {
@@ -783,11 +840,9 @@ impl Product {
                     .collect()
             })
             .collect();
-        let kept = if all.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
-            self.read.clone()
-        } else {
-            all
-        };
+        let fits = all.iter().map(BTreeSet::len).sum::<usize>() <= SIZE;
+        self.whole = self.all && fits;
+        let kept = if fits { all } else { self.read.clone() };
         let more = kept != self.kept;
         self.kept = kept;
         more

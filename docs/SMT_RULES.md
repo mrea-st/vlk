@@ -312,8 +312,13 @@ a time, the application is checked as a whole:
   relate, through it, the other registers they read. Where one side keeps a parameter's high half
   in a register and the other computes it again from the parameter, the equation of the
   parameter on the first side with the register on the other is what relates the two at a later
-  block. So when the inference with a tenth of the limits fails without these candidates, it is
-  made again with them, and so is the rest of the check. Registers that equations of a block's
+  block. Registers joined by renaming are related at first only where a block enters with one to
+  be read on the first side and the other on the second, and a candidate that runs taking every
+  way out of each block break is left out as well, though it may need what a branch says. So when
+  the inference with a tenth of the limits fails, it is made again with every candidate that no
+  run of the function breaks, and so is the rest of the check; what the first inference proved is
+  not asked again. Only a check with all of them reports a counterexample to the equations: where
+  they are too many, the application is undecided. Registers that equations of a block's
   entry state make equal across the two sides, the same register or one the rewrite renamed,
   directly or through a chain of such equations, are one symbol on both sides, in the inference
   as in the final check, so a value both sides compute alike from them is one term, and an
@@ -337,7 +342,9 @@ a time, the application is checked as a whole:
   and addresses masked to 32 bits. Only proofs are taken from this phase.
 - When the equations do not prove an application, it goes to Z3's Horn engine, which may find any
   invariant, including ranges, or report a path from the function's start on which an obligation
-  fails. The engine runs in its own process, limited to 120 seconds and 2 GB; when it stops, the
+  fails. Such a path counts only where the clauses hold no value the engine may choose: with a
+  product, a floating-point computation or an operation without a model it is no counterexample.
+  The engine runs in its own process, limited to 120 seconds and 2 GB; when it stops, the
   verdict of the equations stands. A load whose value compares addresses with earlier stores
   reaches the engine as the bytes read from the memory at the load, the same value by the
   read-over-write law: the engine handles those reads itself, and the comparisons made it take
@@ -373,7 +380,8 @@ a time, the application is checked as a whole:
 - No code may rely on an undefined value. Bits that may be undefined in the original are tracked
   per register. Where the function hands a value on, as a returned value, a call argument or a
   register a call reads, the rewritten value may differ in those bits; branches, addresses, stored
-  values and switch indexes are still compared whole.
+  values and switch indexes are still compared whole. No bit of a register is undefined where
+  the function starts.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
   sides, in an assignment and in what a store, branch, switch, return or call takes alike. A
   statement other than an assignment that applies the undefined value itself is not checked.

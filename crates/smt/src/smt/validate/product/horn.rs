@@ -92,8 +92,8 @@ impl Drop for Asked {
 
 /// One relation per block between the two sides' entry states, satisfiable when some
 /// invariant keeps every obligation the equations left open from failing, and whether
-/// exactly then: slow computations are values of their own in the clauses, which then
-/// admit more states than the function reaches. A relation takes only what its block or
+/// exactly then: slow computations and those of unmodeled operations are values of their
+/// own in the clauses, which then admit more states than the function reaches. A relation takes only what its block or
 /// a later one still reads.
 pub(super) fn horn(
     application: &Application,
@@ -203,9 +203,14 @@ pub(super) fn horn(
         .iter()
         .map(|(name, _)| {
             if name == "m" {
-                "m".to_owned()
+                return "m".to_owned();
+            }
+            let register = name[1..].parse().expect("a register's entry symbol");
+            // No bit of a register is undefined where the function starts.
+            if super::poison::is(register) {
+                constant(0)
             } else {
-                application.entry(name[1..].parse().expect("a register's entry symbol"))
+                application.entry(register)
             }
         })
         .collect();
@@ -216,6 +221,9 @@ pub(super) fn horn(
         .filter(|name| *name != "m")
     {
         let index: u16 = name[1..].parse().expect("a register's entry symbol");
+        if super::poison::is(index) {
+            continue;
+        }
         match application.entry_pairs.get(&index) {
             Some((low, high)) => entered.extend([*low, *high]),
             None => {
@@ -265,12 +273,15 @@ pub(super) fn horn(
     }
     .expect("writing to a String");
     let mut exact = true;
-    let mut push = |clause: &str| match opaque_clause(clause) {
-        Some(opaque) => {
-            exact = false;
-            clauses.push_str(&opaque);
+    let mut push = |clause: &str, applies: bool| {
+        exact &= !applies;
+        match opaque_clause(clause) {
+            Some(opaque) => {
+                exact = false;
+                clauses.push_str(&opaque);
+            }
+            None => clauses.push_str(clause),
         }
-        None => clauses.push_str(clause),
     };
     for (block, checked_block) in checked.iter().enumerate() {
         let names: Vec<&str> = taken(block).iter().map(|(name, _)| name.as_str()).collect();
@@ -300,18 +311,18 @@ pub(super) fn horn(
                 .map(|(_, at)| edge.exit[*at].as_str())
                 .collect();
             let body = format!("(and {holds} {})", edge.path);
-            let (clause, count) = checked_block
+            let (clause, count, applies) = checked_block
                 .run
                 .script
                 .clause(&body, &relation(target, &values));
-            push(&clause);
+            push(&clause, applies);
             counts |= count;
         }
         for &number in &checked_block.open {
             let mismatch = &checked_block.run.obligations[number].1;
             let body = format!("(and {holds} {mismatch})");
-            let (clause, count) = checked_block.run.script.clause(&body, "false");
-            push(&clause);
+            let (clause, count, applies) = checked_block.run.script.clause(&body, "false");
+            push(&clause, applies);
             counts |= count;
         }
     }

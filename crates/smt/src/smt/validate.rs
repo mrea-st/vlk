@@ -1184,8 +1184,9 @@ impl Script {
 
     /// The Horn clause `body => head` over the free symbols, and whether it needs the
     /// bit-counting function. An unmodeled operation's applications are values of their own,
-    /// equal where their arguments are, so the solver cannot choose the function.
-    fn clause(&self, body: &str, head: &str) -> (String, bool) {
+    /// equal where their arguments are, so the solver cannot choose the function; the last
+    /// says whether there are any, as those of two clauses may then be of two functions.
+    fn clause(&self, body: &str, head: &str) -> (String, bool, bool) {
         let (needed, free) = self.reached(&[body, head], true);
         let mut variables = String::new();
         let mut premises = String::new();
@@ -1229,7 +1230,8 @@ impl Script {
         } else {
             format!("(assert (forall ({variables}) {implication}))\n")
         };
-        (clause, self.counts(&needed, &[body, head], true))
+        let counts = self.counts(&needed, &[body, head], true);
+        (clause, counts, !applications.is_empty())
     }
 }
 

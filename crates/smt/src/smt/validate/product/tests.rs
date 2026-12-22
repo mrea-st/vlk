@@ -4,6 +4,11 @@ use vlk_ir::ir::memory::stack_offsets;
 use vlk_ir::ir::{BinOp, Cond, RegRef, Stmt};
 use vlk_types::types::Convention;
 
+/// The candidates a check starts with.
+fn candidates(application: &Application) -> Vec<Candidate> {
+    super::candidates(application, false).0
+}
+
 fn assign(index: u16, value: Expr) -> Stmt {
     Stmt::Assign {
         at: None,
@@ -4487,7 +4492,7 @@ fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
             compares,
             "{addr:?}"
         );
-        let (clause, _) = script.clause("true", &format!("(= {term} {term})"));
+        let (clause, ..) = script.clause("true", &format!("(= {term} {term})"));
         assert!(!clause.contains("(bvsub "), "{addr:?}: {clause}");
         // The body the clauses take is the load's value in every model, shown a byte at a
         // time, which takes the solver a small part of the work the whole value does.
@@ -7192,9 +7197,9 @@ fn a_frame_pointer_kept_across_a_loop_reads_as_the_settled_stack_pointer() {
     let application = followed(before, after);
     // The frame pointer is offered as the settled stack pointer less its distance.
     assert!(
-        super::candidates::candidates(&application).contains(&(r(5), plus(4, -8))),
+        candidates(&application).contains(&(r(5), plus(4, -8))),
         "{:?}",
-        super::candidates::candidates(&application)
+        candidates(&application)
     );
     assert_eq!(
         check(&application, 50_000_000, 1_000_000_000),
@@ -7863,6 +7868,14 @@ fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
     );
     let verdict = check(&wrong, 50_000_000, 1_000_000_000);
     assert!(matches!(verdict, Verdict::NotProved { .. }), "{verdict:?}");
+    // The clauses follow the difference from the function's start. The equations alone,
+    // which are too many to try all, refute nothing.
+    let mut solver = Solver::start().expect("z3");
+    let verdict = check_model(&wrong, &mut solver, 50_000_000, 1_000_000_000, false);
+    assert!(
+        matches!(&verdict, Verdict::Unknown { reason, .. } if reason.starts_with("more candidate")),
+        "{verdict:?}"
+    );
 }
 
 #[test]
@@ -8104,4 +8117,161 @@ fn what_one_inference_settles_the_next_does_not_ask_again() {
     let (second, fewer) = infer(&mut product);
     assert_eq!(first, second);
     assert!(fewer < asked, "{fewer} after {asked}");
+}
+
+#[test]
+fn a_register_dead_past_its_copy_still_relates_what_it_set() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // The end of a pointer walk is computed from r10, a 32-bit copy of r3, and the
+    // rewritten loop counts to a bound computed from r3: no block enters with r10 to be
+    // read, yet the two bounds agree only as r10 holds the low half of r3.
+    let exit = |lhs: Expr, rhs: Expr| Stmt::Brif {
+        at: None,
+        cond: Cond::Ne,
+        lhs,
+        rhs,
+        target: 2,
+    };
+    let low = |value: Expr| Expr::SignExtend {
+        value: Box::new(value),
+        width: 4,
+    };
+    let shifted = |by: u64| raw_bin(BinOp::Shl, low(Expr::reg(10, 32)), Expr::Const(by));
+    let entry = vec![
+        Stmt::Assign {
+            at: None,
+            dest: RegRef {
+                index: 10,
+                width: 32,
+            },
+            value: r(3),
+        },
+        assign(11, plus(2, 16)),
+        assign(
+            12,
+            raw_bin(
+                BinOp::Add,
+                r(11),
+                raw_bin(BinOp::Add, shifted(4), shifted(3)),
+            ),
+        ),
+        assign(13, Expr::Const(0)),
+    ];
+    let function = |entry: Vec<Stmt>, element: Expr, step: Stmt, exit: Stmt| {
+        vec![
+            block(
+                0,
+                vec![Stmt::Brif {
+                    at: None,
+                    cond: Cond::Le,
+                    lhs: r(3),
+                    rhs: Expr::Const(0),
+                    target: 4,
+                }],
+            ),
+            block(1, entry),
+            block(
+                2,
+                vec![
+                    assign(13, raw_bin(BinOp::Add, r(13), load_of(element, 8))),
+                    step,
+                    exit,
+                ],
+            ),
+            block(3, vec![ret(r(13))]),
+            block(4, vec![ret(Expr::Const(0))]),
+        ]
+    };
+    let before = function(
+        entry.clone(),
+        r(11),
+        assign(11, plus(11, 24)),
+        exit(r(11), r(12)),
+    );
+    let checked = |less: u64| {
+        let count = raw_bin(
+            BinOp::Add,
+            raw_bin(
+                BinOp::And,
+                raw_bin(
+                    BinOp::Sub,
+                    low(raw_bin(BinOp::And, r(3), Expr::Const(0xffff_ffff))),
+                    Expr::Const(less),
+                ),
+                Expr::Const((1 << 61) - 1),
+            ),
+            Expr::Const(1),
+        );
+        let element = raw_bin(
+            BinOp::Add,
+            raw_bin(
+                BinOp::Add,
+                r(2),
+                raw_bin(BinOp::Mul, r(14), Expr::Const(24)),
+            ),
+            Expr::Const(16),
+        );
+        let after = function(
+            [entry.clone(), vec![assign(14, Expr::Const(0))]].concat(),
+            element,
+            assign(14, plus(14, 1)),
+            exit(r(14), count),
+        );
+        let application = application(before.clone(), after);
+        let pair = (Expr::reg(10, 32), Expr::reg(3, 32));
+        assert!(!candidates(&application).contains(&pair));
+        let (every, all) = super::candidates(&application, true);
+        assert!(all && every.contains(&pair));
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(1), Verdict::Proved);
+    let wrong = checked(2);
+    assert!(not_proved(&wrong), "{wrong:?}");
+}
+
+#[test]
+fn clauses_refute_only_with_the_values_every_block_shares() {
+    if !crate::smt::z3_available("horn clauses") {
+        return;
+    }
+    let unmodeled = |value: Expr| {
+        Expr::apply(
+            vlk_ir::ir::Operation::Crc32 {
+                castagnoli: true,
+                bits: 32,
+            },
+            vec![r(2), value],
+        )
+    };
+    let refuted = |second: &dyn Fn(Expr) -> Expr| {
+        let side = |last: Expr| {
+            vec![
+                block(0, vec![assign(5, second(r(1))), br(1)]),
+                block(1, vec![ret(last)]),
+            ]
+        };
+        let application = application(side(r(5)), side(second(r(1))));
+        let mut product = Product::new(&application).expect("a product");
+        // Without an equation the clauses alone relate the blocks.
+        product.kept = vec![BTreeSet::new(); 2];
+        let mut solver = Solver::start().expect("z3");
+        let equations = product.equations(
+            &application,
+            &mut solver,
+            &[(Strategy::WordLevel, 50_000_000)],
+            false,
+        );
+        assert!(equations.failed.is_some());
+        let (text, exact) = horn(&application, &equations.checked, &product.registers);
+        (solver.horn(&text, 50_000_000), exact)
+    };
+    assert!(matches!(
+        refuted(&|value| raw_bin(BinOp::Add, value, Expr::Const(3))),
+        (Reply::Sat(_), true)
+    ));
+    // Each clause takes the operation's value alone, so what they refute may be no run.
+    let (reply, exact) = refuted(&unmodeled);
+    assert!(matches!(reply, Reply::Unsat) && !exact);
 }

@@ -60,7 +60,9 @@ fn by_instruction<'a>(old: &'a [Stmt], new: &'a [Stmt]) -> Option<Vec<(&'a Stmt,
 
 /// Every register equal on the two sides, and an equation for each pair of differing
 /// subexpressions of paired statements, while what they read is what the block entered with.
-pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
+/// Registers renamed to one another are related where a block enters with both to be read,
+/// or `every` pair of them unless those are too many; and whether these are all.
+pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candidate>, bool) {
     let mut registers = BTreeSet::new();
     // The widths each register is read, written, stored or masked at: a
     // register whose low bits alone agree on the two sides is equal at those
@@ -412,9 +414,10 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             .or_default()
             .push(register);
     }
-    // Only registers some block enters with both still to be read, the first on the
-    // original side and the second on the rewritten one, as a variable split into
-    // many registers has a few of them live in each block.
+    // First only registers some block enters with both still to be read, the first on
+    // the original side and the second on the rewritten one, as a variable split into
+    // many registers has a few of them live in each block. One no longer read may still
+    // say what another holds.
     let successors =
         vlk_ir::ir::cfg::Cfg::new(&application.before, &application.landing_pads).successors;
     let (old, new) = (
@@ -422,7 +425,18 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
         live(&application.after, &successors),
     );
     let mut related: BTreeSet<(u16, u16)> = BTreeSet::new();
+    let pairs = members
+        .values()
+        .map(|class| class.len() * (class.len() - 1))
+        .sum::<usize>();
+    let every = every && pairs.saturating_mul(old.len()) <= super::LOOKED_AT;
     for class in members.values() {
+        if every {
+            for &a in class {
+                related.extend(class.iter().filter(|&&b| a != b).map(|&b| (a, b)));
+            }
+            continue;
+        }
         let entering = |live: &BTreeSet<u16>| -> Vec<u16> {
             class
                 .iter()
@@ -439,6 +453,7 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             }
         }
     }
+    let all = related.len() == pairs;
     for (a, b) in related {
         push((Expr::reg(a, 64), Expr::reg(b, 64)));
         for width in narrow(a, b) {
@@ -752,7 +767,7 @@ pub(super) fn candidates(application: &Application) -> Vec<Candidate> {
             }
         }
     }
-    found
+    (found, all)
 }
 
 pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u8>>) {

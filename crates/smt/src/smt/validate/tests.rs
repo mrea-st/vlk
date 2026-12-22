@@ -15,7 +15,7 @@ fn horn_clauses_relate_unmodeled_applications_by_their_arguments() {
     let b = script.function(op, &["y".to_owned()]);
     let (query, _) = script.query(&format!("(distinct {a} {b})"));
     assert!(query.contains("(declare-fun op1_Crc32"), "{query}");
-    let (clause, _) = script.clause("true", &format!("(= {a} {b})"));
+    let (clause, ..) = script.clause("true", &format!("(= {a} {b})"));
     assert!(!clause.contains("op1_"), "{clause}");
     assert!(
         clause.contains(&format!("(=> (and true (= y x)) (= {b} {a}))")),
