@@ -199,6 +199,7 @@ pub(super) struct State {
     fill: Option<u8>,
     /// The constant data, which no store changes.
     constants: std::rc::Rc<BTreeMap<u64, u8>>,
+    pointer_bits: u32,
     big_endian: bool,
 }
 
@@ -216,7 +217,7 @@ impl State {
 
     fn load(&self, address: u64, width: u8) -> u64 {
         (0..u64::from(width)).fold(0, |value, byte| {
-            let at = address.wrapping_add(byte);
+            let at = address.wrapping_add(byte) & mask(self.pointer_bits);
             let held = self
                 .constants
                 .get(&at)
@@ -239,7 +240,7 @@ impl State {
     fn store(&mut self, address: u64, value: u64, width: u8) {
         for byte in 0..u64::from(width) {
             let place = self.place(byte, width);
-            let at = address.wrapping_add(byte);
+            let at = address.wrapping_add(byte) & mask(self.pointer_bits);
             if !self.constants.contains_key(&at) {
                 self.memory.insert(at, (value >> (8 * place)) as u8);
             }
@@ -528,6 +529,7 @@ pub(super) fn modelled(
             memory: memory.clone(),
             fill,
             constants: std::rc::Rc::new(application.constant_reads.clone()),
+            pointer_bits: application.pointer_bits(),
             big_endian: application.big_endian,
         })
     };
@@ -903,6 +905,7 @@ fn loaded_from<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
 /// `run::start` and `run::starting` state of it.
 fn starting(application: &Application, seed: u64) -> Option<State> {
     let mut state = State {
+        pointer_bits: application.pointer_bits(),
         seed,
         registers: FxHashMap::default(),
         memory: FxHashMap::default(),

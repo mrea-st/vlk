@@ -78,6 +78,12 @@ pub fn low(value: &str, bits: u32) -> String {
     }
 }
 
+/// Where a target with pointers of `pointer_bits` bits finds the byte at `address`: its
+/// address space is circular.
+pub(crate) fn wrapped(address: &str, pointer_bits: u32) -> String {
+    low(address, pointer_bits)
+}
+
 pub fn signed(value: &str, bits: u32) -> String {
     if bits >= 64 {
         value.to_owned()
@@ -360,11 +366,11 @@ pub fn value(expr: &Expr, registers: &BTreeMap<u16, String>) -> Value {
 }
 
 pub fn memory_value(expr: &Expr, registers: &BTreeMap<u16, String>, memory: &str) -> Value {
-    memory_value_resolved(expr, registers, memory, false, &[])
+    memory_value_resolved(expr, registers, memory, (64, false), &[])
 }
 
 pub fn resolved_value(expr: &Expr, operands: &[(&Expr, &str)]) -> Value {
-    memory_value_resolved(expr, &BTreeMap::new(), "memory", false, operands)
+    memory_value_resolved(expr, &BTreeMap::new(), "memory", (64, false), operands)
 }
 
 #[cfg(feature = "validate")]
@@ -440,22 +446,25 @@ pub(crate) fn holds_constant_data(memory: &str) -> Option<String> {
     })
 }
 
-/// The value of `expr`, with memory holding the most significant byte of
-/// a value first when `big_endian`, and `resolved` giving the terms of the
-/// operands it lists.
+/// The value of `expr` on a target with pointers of `pointer_bits` bits, with memory
+/// holding the most significant byte of a value first when `big_endian`, and `resolved`
+/// giving the terms of the operands it lists.
 pub(crate) fn memory_value_resolved(
     expr: &Expr,
     registers: &BTreeMap<u16, String>,
     memory: &str,
-    big_endian: bool,
+    (pointer_bits, big_endian): (u32, bool),
     resolved: &[(&Expr, &str)],
 ) -> Value {
     let mut read = |addr_expr: &Expr, addr: &str, width: u8| {
         let mut loaded = constant(0);
         for byte in 0..width {
             let address = binary("bvadd", addr, &constant(u64::from(byte)));
+            let address = wrapped(&address, pointer_bits);
             let held = match addr_expr {
-                Expr::Const(at) => constant_byte(at.wrapping_add(u64::from(byte))),
+                Expr::Const(at) => constant_byte(
+                    at.wrapping_add(u64::from(byte)) & vlk_ir::ir::semantics::mask(pointer_bits),
+                ),
                 _ => None,
             };
             let byte_value = match held {

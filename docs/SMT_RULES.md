@@ -257,13 +257,18 @@ a time, the application is checked as a whole:
   convention lets it, alike on both sides: both make one call, and a pass describes the frame
   anew, as settling it does, without moving where the callee runs. A function with landing pads,
   or a call that may write any memory, keeps one memory.
+- Each byte of an access lies at its address modulo the range of the target's pointers, 2^32 or
+  2^64, whatever masks the expression has: on a 32-bit target the word after one at `0xfffffffc`
+  is at 0, so two word stores at `p` and `(p + 4) & 0xffffffff` are one store of eight bytes at
+  `p`, which on a 64-bit target they are not. The width comes from the architecture, and
+  addresses are compared at it.
 - A load reads its bytes through the changes of memory before it in its block, newest first,
   rather than from the array all of them leave
   ([`Side::held`](../crates/smt/src/smt/validate/product/side.rs)). A store at the same term as
   the load's address plus another constant, or at a frame base whose distance from the entry
   stack pointer is known as the load's is, gives the bytes it wrote and is passed by for the
   others while the query is built: such addresses are equal exactly when their constants or
-  distances are, modulo 2^64. Past any other store the query names the distance from the term
+  distances are, modulo the range of the target's pointers. Past any other store the query names the distance from the term
   the store's address adds its constant to, to the load's whole address, once for each such
   pair, and each byte still to be read is the stored byte that distance and the store's
   constant make it meet, where one does and the store wrote it, and otherwise what memory held

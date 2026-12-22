@@ -819,3 +819,47 @@ fn every_kind_of_obligation_refutes_a_wrong_rewrite() {
         proofs.refuted().check();
     }
 }
+
+/// Two words a machine with 32-bit pointers writes at `p` and `p + 4` lie together even
+/// where the second address wraps; a machine with 64-bit pointers whose code masks that
+/// address writes the second word elsewhere there.
+#[test]
+fn word_stores_join_where_addresses_wrap() {
+    if !Proofs::available() {
+        return;
+    }
+    let store = |addr, value, width| Stmt::Store {
+        at: None,
+        addr,
+        value,
+        width,
+    };
+    let word = |register| Expr::reg(register, 32);
+    let next = raw_bin(
+        BinOp::And,
+        raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(4)),
+        Expr::Const(0xffff_ffff),
+    );
+    let pair = vec![store(Expr::reg(0, 64), word(1), 4), store(next, word(2), 4)];
+    let whole = raw_bin(
+        BinOp::Or,
+        raw_bin(BinOp::Shl, word(2), Expr::Const(32)),
+        word(1),
+    );
+    let joined = vec![store(Expr::reg(0, 64), whole, 8)];
+    let proofs = |isa| {
+        let function = |stmts: &[Stmt]| {
+            let mut stmts = stmts.to_vec();
+            stmts.push(Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            });
+            FunctionIr::single_block(isa, stmts)
+        };
+        let mut proofs = Proofs::default();
+        proofs.function("joined words", &function(&pair), &function(&joined));
+        proofs
+    };
+    proofs(Isa::Arm32).check();
+    proofs(Isa::X86_64).refuted().check();
+}

@@ -1,4 +1,4 @@
-use super::{Proofs, Value, condition, constant, low, memory_value};
+use super::{Proofs, Value, condition, constant, low, memory_value_resolved, wrapped};
 use std::collections::BTreeMap;
 use vlk_ir::ir::{FunctionIr, Stmt};
 
@@ -17,6 +17,7 @@ struct Returned {
 fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>) -> Returned {
     assert!(!path.contains(&block), "SMT CFG templates must be acyclic");
     path.push(block);
+    let pointer_bits = u32::from(vlk_arch::arch::pointer_bytes(ir.isa)) * 8;
     let target = |address| {
         ir.blocks
             .iter()
@@ -24,7 +25,10 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
             .expect("branch target exists")
     };
     for statement in &ir.blocks[block].stmts {
-        let read = |expr| memory_value(expr, &state.registers, &state.memory);
+        let read = |expr| {
+            let target = (pointer_bits, false);
+            memory_value_resolved(expr, &state.registers, &state.memory, target, &[])
+        };
         match statement {
             Stmt::Assign { dest, value, .. } => {
                 let value = read(value);
@@ -41,12 +45,12 @@ fn execute(ir: &FunctionIr, block: usize, mut state: State, mut path: Vec<usize>
                 state.defined =
                     format!("(and {} {} {})", state.defined, addr.defined, value.defined);
                 for byte in 0..*width {
-                    let offset = constant(u64::from(byte));
+                    let at = format!("(bvadd {} {})", addr.term, constant(u64::from(byte)));
                     let first = u32::from(byte) * 8;
                     state.memory = format!(
-                        "(store {} (bvadd {} {offset}) ((_ extract {} {first}) {}))",
+                        "(store {} {} ((_ extract {} {first}) {}))",
                         state.memory,
-                        addr.term,
+                        wrapped(&at, pointer_bits),
                         first + 7,
                         value.term
                     );

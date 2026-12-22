@@ -102,8 +102,9 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
     script.declare("m", MEMORY);
     let unshared = Rc::default();
     let layers = Rc::default();
-    let mut before = Side::new("r", &unshared, "m", application.big_endian, &layers);
-    let mut after = Side::new("r", &unshared, "m", application.big_endian, &layers);
+    let target = (application.pointer_bits(), application.big_endian);
+    let mut before = Side::new("r", &unshared, "m", target, &layers);
+    let mut after = Side::new("r", &unshared, "m", target, &layers);
     // A narrow register enters zero-extended, one the ABI extends from its
     // low bits extended, and a parameter in two registers as the two joined.
     let mut entered = BTreeSet::new();
@@ -319,16 +320,17 @@ fn undefined_after(path: &str, before: &Side, after: &Side) -> Option<String> {
 }
 
 /// That none of the `width` bytes from `address` lies in a range of `loaded`: the first
-/// byte is not among the addresses, taken modulo 2^64, from `width - 1` before a range's
+/// byte is not among the addresses, which wrap at `pointer_bits`, from `width - 1` before a range's
 /// start up to its end.
-fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)]) -> String {
+fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)], pointer_bits: u32) -> String {
     let reach = u64::from(width) - 1;
     let outside: Vec<String> = loaded
         .iter()
         .map(|&(start, end)| {
+            let past = format!("(bvsub {address} {})", constant(start.wrapping_sub(reach)));
             format!(
-                "(bvuge (bvsub {address} {}) {})",
-                constant(start.wrapping_sub(reach)),
+                "(bvuge {} {})",
+                crate::smt::wrapped(&past, pointer_bits),
                 constant(end - start + reach)
             )
         })
@@ -350,11 +352,7 @@ pub(super) fn run(
     let masked = &poison::masked(registers);
     let old = &application.before[index].stmts;
     let new = &application.after[index].stmts;
-    let pointer_bits = if application.narrow_stack.is_some() {
-        32
-    } else {
-        64
-    };
+    let pointer_bits = application.pointer_bits() as u8;
     let mut script = Script::default();
     script.declare("m", MEMORY);
     for &register in registers {
@@ -362,9 +360,10 @@ pub(super) fn run(
         script.declare(&format!("a{register}"), BITS);
     }
     let layers = Rc::default();
+    let target = (application.pointer_bits(), application.big_endian);
     let [before, after] = shared.clone().map(Rc::new);
-    let mut before = Side::new("b", &before, "m", application.big_endian, &layers);
-    let mut after = Side::new("a", &after, "m", application.big_endian, &layers);
+    let mut before = Side::new("b", &before, "m", target, &layers);
+    let mut after = Side::new("a", &after, "m", target, &layers);
     for (side, entries) in [&mut before, &mut after]
         .into_iter()
         .zip(&application.frame_addresses)
@@ -513,7 +512,7 @@ pub(super) fn run(
                     &mut after,
                     addr,
                     new_addr,
-                    64,
+                    application.pointer_bits(),
                     false,
                     &mut obligations,
                 );
@@ -536,7 +535,8 @@ pub(super) fn run(
                     .as_ref()
                     .is_some_and(|frame| frame.offset(addr).is_some())
                 {
-                    let outside = outside_loaded(&a.term, *width, &application.loaded);
+                    let outside =
+                        outside_loaded(&a.term, *width, &application.loaded, pointer_bits.into());
                     before.assume(&mut script, &outside);
                     after.assume(&mut script, &outside);
                 }

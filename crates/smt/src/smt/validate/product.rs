@@ -311,6 +311,12 @@ fn extended(value: &str, extension: vlk_types::types::Extension) -> String {
     }
 }
 
+impl Application {
+    fn pointer_bits(&self) -> u32 {
+        if self.narrow_stack.is_some() { 32 } else { 64 }
+    }
+}
+
 /// The 32-bit half of `register` at `shift`.
 fn half(register: &str, shift: u32) -> String {
     format!(

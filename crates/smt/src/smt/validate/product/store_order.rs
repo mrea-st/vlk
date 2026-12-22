@@ -12,12 +12,12 @@ pub(super) fn stores_in_order(application: &Application) -> Option<Application> 
     let mut ordered = application.clone();
     let mut changed = false;
     for (old, new) in application.before.iter().zip(&mut ordered.after) {
-        changed |= follow(old, new);
+        changed |= follow(old, new, application.pointer_bits());
     }
     changed.then_some(ordered)
 }
 
-fn follow(old: &Block, new: &mut Block) -> bool {
+fn follow(old: &Block, new: &mut Block, pointer_bits: u32) -> bool {
     let old: Vec<&Stmt> = old.stmts.iter().filter(|stmt| observable(stmt)).collect();
     // Stores pair by position only between blocks that make as many.
     if new.stmts.iter().filter(|stmt| observable(stmt)).count() != old.len() {
@@ -33,7 +33,7 @@ fn follow(old: &Block, new: &mut Block) -> bool {
                 .take_while(|stmt| matches!(stmt, Stmt::Store { .. }))
                 .count();
         if end > start + 1
-            && commute(&new.stmts[start..end])
+            && commute(&new.stmts[start..end], pointer_bits)
             && let Some(original) = old.get(seen..seen + (end - start))
             && let Some(order) = matching(original, &new.stmts[start..end])
         {
@@ -76,8 +76,8 @@ fn matching(original: &[&Stmt], run: &[Stmt]) -> Option<Vec<usize>> {
 }
 
 /// Whether the stores of `run` write apart at constant offsets from one
-/// register and store values that read no memory.
-fn commute(run: &[Stmt]) -> bool {
+/// register, all in one turn of the address space, and store values that read no memory.
+fn commute(run: &[Stmt], pointer_bits: u32) -> bool {
     let mut base = None;
     let mut spans = Vec::with_capacity(run.len());
     for stmt in run {
@@ -97,6 +97,10 @@ fn commute(run: &[Stmt]) -> bool {
     }
     spans.sort_unstable();
     spans.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+        && spans
+            .first()
+            .zip(spans.last())
+            .is_none_or(|(first, last)| last.1 - first.0 <= 1 << pointer_bits)
 }
 
 /// The register and the constant offset from it that `addr` is.

@@ -671,7 +671,7 @@ fn record(
                 frame_disputed,
                 landing_pads: original.landing_pads.clone(),
                 separated: None,
-                narrow_stack: (vlk_arch::arch::pointer_bytes(original.isa) == 4).then_some(sp),
+                narrow_stack: (pointer_bits(original.isa) == 32).then_some(sp),
                 big_endian: original.big_endian,
                 stack_entries: (sp, stack_entries),
                 private_frame,
@@ -748,7 +748,7 @@ fn record(
             }
             continue;
         }
-        let mut state = Block::new(ir.big_endian);
+        let mut state = Block::new((pointer_bits(ir.isa), ir.big_endian));
         for (old, new) in original.stmts.iter().zip(&block.stmts) {
             state.rewrite(site, application, old, new);
             state.advance(new);
@@ -880,6 +880,10 @@ fn expressions(stmt: &Stmt) -> Vec<&Expr> {
     }
 }
 
+fn pointer_bits(isa: vlk_base::target::Isa) -> u32 {
+    u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8
+}
+
 /// What a statement makes observable: values at the bits it keeps, or the
 /// truth of the condition it branches on.
 enum Effect<'s> {
@@ -887,13 +891,13 @@ enum Effect<'s> {
     Truth(Cond, &'s Expr, &'s Expr),
 }
 
-fn effects(stmt: &Stmt) -> Vec<Effect<'_>> {
+fn effects(stmt: &Stmt, pointer_bits: u32) -> Vec<Effect<'_>> {
     match stmt {
         Stmt::Assign { dest, value, .. } => vec![Effect::Bits(value, u32::from(dest.width))],
         Stmt::Store {
             addr, value, width, ..
         } => vec![
-            Effect::Bits(addr, 64),
+            Effect::Bits(addr, pointer_bits),
             Effect::Bits(value, u32::from(*width) * 8),
         ],
         Stmt::Brif { cond, lhs, rhs, .. } => vec![Effect::Truth(*cond, lhs, rhs)],
@@ -1079,9 +1083,10 @@ impl Script {
         text
     }
 
-    /// `term` as a base term plus a constant, through the definitions: two terms with
-    /// one base are equal exactly when their constants are, modulo 2^64.
-    fn offset<'a>(&'a self, mut term: &'a str) -> (&'a str, u64) {
+    /// The address `term` as a base term plus a constant, through the definitions and what
+    /// keeps its low `pointer_bits` bits: two addresses with one base are of one byte
+    /// exactly when their constants are equal.
+    fn offset<'a>(&'a self, mut term: &'a str, pointer_bits: u32) -> (&'a str, u64) {
         let mut offset = 0u64;
         loop {
             if let Some(&index) = self.named.get(term)
@@ -1090,8 +1095,14 @@ impl Script {
                 term = &self.definitions[index].2;
                 continue;
             }
+            if pointer_bits == 32
+                && let Some(word) = extended_word(term)
+            {
+                term = word;
+                continue;
+            }
             let Some((op, base, constant)) = constant_operand(term) else {
-                return (term, offset);
+                return (term, offset & vlk_ir::ir::semantics::mask(pointer_bits));
             };
             offset = match op {
                 "bvadd" => offset.wrapping_add(constant),
@@ -1244,6 +1255,7 @@ pub(crate) struct Block {
     /// After a call, the prefix of the fresh symbols registers read as.
     clobbered: Option<String>,
     memory: String,
+    pointer_bits: u32,
     big_endian: bool,
     defined: String,
     /// Why the state no longer describes the block, once it does not.
@@ -1251,7 +1263,7 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    pub(crate) fn new(big_endian: bool) -> Self {
+    pub(crate) fn new((pointer_bits, big_endian): (u32, bool)) -> Self {
         let mut script = Script::default();
         script.declare("memory", MEMORY);
         Self {
@@ -1259,6 +1271,7 @@ impl Block {
             registers: BTreeMap::new(),
             clobbered: None,
             memory: "memory".to_owned(),
+            pointer_bits,
             big_endian,
             defined: "true".to_owned(),
             lost: None,
@@ -1269,7 +1282,7 @@ impl Block {
     /// of order.
     #[cfg(test)]
     pub(crate) fn after(prefix: &[Stmt]) -> Self {
-        let mut block = Self::new(false);
+        let mut block = Self::new((64, false));
         for stmt in prefix {
             block.advance(stmt);
         }
@@ -1304,8 +1317,8 @@ impl Block {
 
     fn read(&mut self, expr: &Expr) -> Value {
         self.prepare(expr);
-        let value =
-            super::memory_value_resolved(expr, &self.registers, &self.memory, self.big_endian, &[]);
+        let target = (self.pointer_bits, self.big_endian);
+        let value = super::memory_value_resolved(expr, &self.registers, &self.memory, target, &[]);
         self.script.normal_value(value)
     }
 
@@ -1355,6 +1368,7 @@ impl Block {
                         byte
                     };
                     let at = format!("(bvadd {address} {})", constant(u64::from(place)));
+                    let at = super::wrapped(&at, self.pointer_bits);
                     let value = format!("((_ extract {} {first}) {stored})", first + 7);
                     memory = match super::within_constant_data("at") {
                         Some(within) => {
@@ -1440,7 +1454,8 @@ impl Block {
             return;
         }
         let mut differences = Vec::new();
-        for (old, new) in effects(before).into_iter().zip(effects(after)) {
+        let bits = self.pointer_bits;
+        for (old, new) in effects(before, bits).into_iter().zip(effects(after, bits)) {
             let (old, new) = match (old, new) {
                 (Effect::Bits(old, bits), Effect::Bits(new, _)) => {
                     let old = self.read(old);
@@ -1514,6 +1529,14 @@ impl Block {
     fn query(&self, mismatch: &str) -> (String, Vec<String>) {
         self.script.query(mismatch)
     }
+}
+
+/// The term whose low 32 bits `term` extends.
+fn extended_word(term: &str) -> Option<&str> {
+    ["zero", "sign"].iter().find_map(|kind| {
+        term.strip_prefix(&format!("((_ {kind}_extend 32) ((_ extract 31 0) "))?
+            .strip_suffix("))")
+    })
 }
 
 /// The operation, the other operand and the constant of `(bvadd t c)` or `(bvsub t c)`,

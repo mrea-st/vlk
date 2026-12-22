@@ -4421,7 +4421,7 @@ fn loading() -> (crate::smt::validate::Script, side::Side) {
         "b",
         &std::rc::Rc::default(),
         "m",
-        false,
+        (64, false),
         &std::rc::Rc::default(),
     );
     (script, side)
@@ -8274,4 +8274,103 @@ fn clauses_refute_only_with_the_values_every_block_shares() {
     // Each clause takes the operation's value alone, so what they refute may be no run.
     let (reply, exact) = refuted(&unmodeled);
     assert!(matches!(reply, Reply::Unsat) && !exact);
+}
+
+/// On a target with 32-bit pointers, addresses that differ by a multiple of 2^32 are of one
+/// byte, whether the query compares them or their constants do.
+#[test]
+fn addresses_wrap_at_the_pointer_width() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let low = |expr: Expr| raw_bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let checked = |narrow: bool, stores: &[Stmt], loaded: Expr, returned: Expr| {
+        let side = |value: Expr| {
+            let mut stmts = stores.to_vec();
+            stmts.push(ret(value));
+            vec![block(0, stmts)]
+        };
+        let mut application = application(side(loaded), side(returned));
+        application.narrow_stack = narrow.then_some(13);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let word = |index| Expr::reg(index, 32);
+    let load = |addr: Expr, width| Expr::Load {
+        addr: Box::new(addr),
+        width,
+        signed: false,
+    };
+
+    let pair = [
+        store_of(r(0), word(1), 4),
+        store_of(low(plus(0, 4)), word(2), 4),
+    ];
+    let whole = || {
+        raw_bin(
+            BinOp::Or,
+            raw_bin(BinOp::Shl, word(2), Expr::Const(32)),
+            word(1),
+        )
+    };
+    assert_eq!(
+        checked(true, &pair, load(r(0), 8), whole()),
+        Verdict::Proved
+    );
+    assert!(not_proved(&checked(false, &pair, load(r(0), 8), whole())));
+
+    // The second store writes over the first only where 2^32 is one turn.
+    let turn = [store(r(0), r(1)), store(plus(0, 1 << 32), r(2))];
+    assert_eq!(checked(true, &turn, load(r(0), 8), r(2)), Verdict::Proved);
+    assert!(not_proved(&checked(true, &turn, load(r(0), 8), r(1))));
+    assert_eq!(checked(false, &turn, load(r(0), 8), r(1)), Verdict::Proved);
+    assert!(not_proved(&checked(false, &turn, load(r(0), 8), r(2))));
+
+    // The same through a register the query knows only to be some address.
+    let other = [store(r(0), r(1)), store(r(3), r(2))];
+    let met = |high: u64| {
+        select(
+            Cond::Eq,
+            r(3),
+            raw_bin(BinOp::Xor, r(0), Expr::Const(high)),
+            r(2),
+            load(r(0), 8),
+        )
+    };
+    assert_eq!(
+        checked(true, &other, load(r(0), 8), met(1 << 32)),
+        Verdict::Proved
+    );
+    assert!(not_proved(&checked(
+        false,
+        &other,
+        load(r(0), 8),
+        met(1 << 32)
+    )));
+    assert!(not_proved(&checked(
+        true,
+        &other,
+        load(r(0), 8),
+        met(1 << 31)
+    )));
+
+    // Stores a whole turn apart keep their order.
+    let swapped = |narrow: bool| {
+        let stores = [store(r(0), r(1)), store(plus(0, 1 << 32), r(2))];
+        let [first, second] = stores.clone();
+        let mut application = application(
+            vec![block(0, vec![first, second, ret(Expr::Const(0))])],
+            vec![block(
+                0,
+                stores
+                    .into_iter()
+                    .rev()
+                    .chain([ret(Expr::Const(0))])
+                    .collect(),
+            )],
+        );
+        application.narrow_stack = narrow.then_some(13);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(swapped(false), Verdict::Proved);
+    assert!(not_proved(&swapped(true)));
 }
