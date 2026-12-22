@@ -32,6 +32,7 @@ mod samples;
 mod side;
 pub mod slots;
 mod solver;
+mod state_reads;
 mod store_order;
 #[cfg(test)]
 mod tests;
@@ -486,6 +487,8 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
+    let read = state_reads::without_unread(application);
+    let application = read.as_ref().unwrap_or(application);
     let split = stores_split(application);
     let application = split.as_ref().unwrap_or(application);
     let ordered = stores_in_order(application);

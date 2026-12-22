@@ -594,8 +594,9 @@ fn recover_in(
         _ => (convention.arguments(), convention.float_arguments()),
     };
     let RegisterInputs {
-        inputs,
-        incoming,
+        mut inputs,
+        read_at,
+        mut incoming,
         wide_inputs,
         known_inputs,
     } = register_inputs(
@@ -608,6 +609,12 @@ fn recover_in(
         float_arguments,
         callees,
     );
+    if isa == Isa::AArch64
+        && let Some(register) = stored_unset(blocks, float_arguments, &read_at)
+    {
+        inputs.remove(&register);
+        incoming.remove(register);
+    }
 
     // Arguments are passed in order, so every register before the last one
     // the body reads is a parameter too, even one only passed on.
@@ -820,6 +827,65 @@ fn recover_in(
             .is_some_and(|register| inputs.contains(&register)),
         aggregate,
     }
+}
+
+/// The only floating-point argument register the body reads as the caller left it, by
+/// `read_at`, where it does so just to store all of it, in one instruction with the
+/// register before it. Such an instruction stores registers that follow each other, and
+/// compilers leave one unset whose bytes they have no value for; an argument there
+/// would leave the ones before it unread, and its upper half is not the caller's to
+/// set. A call that names no arguments does not tell that it passes the register on.
+fn stored_unset(
+    blocks: &[Block],
+    float_arguments: &[u16],
+    read_at: &FxHashMap<u16, Vec<(usize, usize)>>,
+) -> Option<u16> {
+    let mut read = float_arguments
+        .iter()
+        .filter(|register| read_at.contains_key(register));
+    let (Some(&register), None) = (read.next(), read.next()) else {
+        return None;
+    };
+    let whole = |first: u16| [first, first + 1];
+    let before = float_arguments
+        .iter()
+        .take_while(|argument| **argument != register)
+        .last()?;
+    let mut stored = false;
+    for &(block, position) in &read_at[&register] {
+        let stmts = &blocks[block].stmts;
+        let mut reads = FxHashSet::default();
+        for operand in stmts[position].operands() {
+            vlk_ir::ir::visit::expr_reads(operand, &mut reads);
+        }
+        match &stmts[position] {
+            Stmt::Call { .. } if !reads.contains(&register) => continue,
+            Stmt::Store { at: Some(at), .. } => {
+                let mut together = FxHashSet::default();
+                for stmt in stmts {
+                    if let Stmt::Store {
+                        at: Some(other),
+                        value,
+                        ..
+                    } = stmt
+                        && other == at
+                    {
+                        vlk_ir::ir::visit::expr_reads(value, &mut together);
+                    }
+                }
+                if !whole(*before)
+                    .iter()
+                    .chain(&whole(register))
+                    .all(|half| together.contains(half))
+                {
+                    return None;
+                }
+                stored = true;
+            }
+            _ => return None,
+        }
+    }
+    stored.then_some(register)
 }
 
 fn parameter_types(
@@ -1212,6 +1278,9 @@ fn parameter_accesses(blocks: &[Block], params: &[Param]) -> Vec<Access> {
 
 struct RegisterInputs {
     inputs: FxHashSet<u16>,
+    /// The block and position of each statement that reads one of them as the caller
+    /// left it.
+    read_at: FxHashMap<u16, Vec<(usize, usize)>>,
     incoming: vlk_types::types::Registers,
     wide_inputs: FxHashSet<u16>,
     known_inputs: bool,
@@ -1266,6 +1335,7 @@ fn register_inputs(
             )
     });
     let mut inputs: FxHashSet<u16> = FxHashSet::default();
+    let mut read_at: FxHashMap<u16, Vec<(usize, usize)>> = FxHashMap::default();
     let mut incoming = vlk_types::types::Registers::default();
     let mut wide_inputs: FxHashSet<u16> = FxHashSet::default();
     // Go runtime entry points can use registers beyond the source ABI.
@@ -1437,6 +1507,7 @@ fn register_inputs(
             for register in used.drain() {
                 if !written.contains(register) {
                     inputs.insert(register);
+                    read_at.entry(register).or_default().push((index, position));
                     // A write of the low bits keeps the rest without reading it.
                     let operands = match stmt {
                         Stmt::Assign { dest, value, .. } => {
@@ -1479,6 +1550,7 @@ fn register_inputs(
 
     RegisterInputs {
         inputs,
+        read_at,
         incoming,
         wide_inputs,
         known_inputs,

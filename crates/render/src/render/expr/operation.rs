@@ -323,6 +323,12 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
         Operation::RoundExtended(to) if let Some(name) = extended_parameter(args, ctx) => {
             format!("({}){name}", float_type(to))
         }
+        Operation::RoundExtended(to)
+            if let Some(text) = super::extended::rounded(to, args, ctx) =>
+        {
+            text
+        }
+        Operation::Extended(op) => super::extended::operation(op, args, ctx),
         // C does not say whether a copy of a signalling NaN is quiet.
         Operation::FloatQuiet(p) => float_operand(&args[0], p, ctx, 0, false),
         Operation::ExtendSignificand(p) | Operation::ExtendTop(p) => {
@@ -366,6 +372,13 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
             }) =>
         {
             name
+        }
+        Operation::LongDouble(_)
+            if !vlk_arch::arch::x87_registers(ctx.isa).is_empty()
+                && let Some(text) = extended_words(args)
+                    .and_then(|words| super::extended::long_double(&words, ctx)) =>
+        {
+            text
         }
         Operation::LongDouble(words) => {
             let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
@@ -444,7 +457,7 @@ pub(super) fn widened(args: &[Expr]) -> Option<(Precision, &Expr)> {
 
 /// The significand and top of the extended value whose words in memory `args`
 /// are.
-fn extended_words(args: &[Expr]) -> Option<[Expr; 2]> {
+pub(in crate::render) fn extended_words(args: &[Expr]) -> Option<[Expr; 2]> {
     match args {
         [significand, top] => Some([significand.clone(), top.clone()]),
         [
@@ -471,7 +484,7 @@ fn extended_words(args: &[Expr]) -> Option<[Expr; 2]> {
 }
 
 /// The `long double` parameter whose ten bytes `args` load, in order.
-fn extended_parameter(args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
+pub(super) fn extended_parameter(args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
     let mut start = None;
     let mut loaded = 0;
     for arg in args {
@@ -493,7 +506,7 @@ fn extended_parameter(args: &[Expr], ctx: &Ctx<'_>) -> Option<String> {
 }
 
 /// The address and width of an unsigned load, under a mask that keeps all of it.
-fn whole_load(expr: &Expr) -> Option<(&Expr, u8)> {
+pub(super) fn whole_load(expr: &Expr) -> Option<(&Expr, u8)> {
     match expr {
         Expr::Load {
             addr,
@@ -678,5 +691,11 @@ pub(super) fn is_comparison(op: Operation) -> bool {
             | Operation::FloatLess(_)
             | Operation::FloatLessEqual(_)
             | Operation::FloatUnordered(_)
+            | Operation::Extended(
+                vlk_ir::ir::ExtendedOp::Equal
+                    | vlk_ir::ir::ExtendedOp::Less
+                    | vlk_ir::ir::ExtendedOp::LessEqual
+                    | vlk_ir::ir::ExtendedOp::Unordered,
+            )
     )
 }

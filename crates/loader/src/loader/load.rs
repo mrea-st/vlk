@@ -278,6 +278,7 @@ pub fn load(
         mips_r6: matches!(isa_of(file.architecture()), Isa::Mips32 | Isa::Mips64)
             && matches!(file.flags(), object::FileFlags::Elf { e_flags, .. }
                 if matches!(e_flags.0 & 0xf000_0000, 0x9000_0000 | 0xa000_0000)),
+        x87_precision: None,
         entry,
         stripped,
         bytes: match relocated {
@@ -346,6 +347,8 @@ pub fn load(
         image.outside_calls.extend(table.outside_calls);
     }
     find_global_pointer(&mut image, scan);
+    image.x87_precision =
+        super::x87::on_entry(&image, file.kind() == object::ObjectKind::Executable);
     for (address, binding) in bindings {
         image.imports.insert(address, binding.name);
         image.import_addends.insert(address, binding.addend);

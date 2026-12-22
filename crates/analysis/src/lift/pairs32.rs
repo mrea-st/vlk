@@ -202,11 +202,7 @@ pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>,
             return None;
         };
         let abi = super::soft_float::float_abi_at(image, address);
-        if params
-            .iter()
-            .chain([&ret])
-            .all(|ty| placeable(image.isa, &passed_as(ty, abi)))
-        {
+        if declarable(image.isa, abi, &params, &ret) {
             return Some((params, ret));
         }
         return None;
@@ -222,12 +218,12 @@ pub(crate) fn declared_types(image: &Image, address: u64) -> Option<(Vec<CType>,
     };
     if let Some(prototype) = prototype
         && !prototype.variadic
-        && prototype.params.iter().chain([&prototype.ret]).all(|ty| {
-            placeable(
-                image.isa,
-                &passed_as(ty, super::soft_float::float_abi_at(image, address)),
-            )
-        })
+        && declarable(
+            image.isa,
+            super::soft_float::float_abi_at(image, address),
+            &prototype.params,
+            &prototype.ret,
+        )
     {
         return Some((prototype.params.clone(), prototype.ret.clone()));
     }
@@ -242,6 +238,25 @@ pub fn passed_as(ty: &CType, abi: vlk_base::target::FloatAbi) -> CType {
         Some(vlk_types::types::Precision::Double) if !abi.in_registers(8) => CType::U64,
         _ => ty.clone(),
     }
+}
+
+/// What carries an argument of type `ty`: on i386, which passes every float on
+/// the stack and returns it on the x87 stack, not as [`passed_as`] has it.
+pub(crate) fn argument_as(isa: Isa, abi: vlk_base::target::FloatAbi, ty: &CType) -> CType {
+    let abi = if isa == Isa::I386 {
+        vlk_base::target::FloatAbi::Soft
+    } else {
+        abi
+    };
+    passed_as(ty, abi)
+}
+
+fn declarable(isa: Isa, abi: vlk_base::target::FloatAbi, params: &[CType], ret: &CType) -> bool {
+    params
+        .iter()
+        .all(|ty| placeable(isa, &argument_as(isa, abi, ty)))
+        && (placeable(isa, &passed_as(ret, abi))
+            || isa == Isa::I386 && (ret.precision().is_some() || ret.is_long_double()))
 }
 
 fn supported(ty: &CType) -> bool {
@@ -594,7 +609,10 @@ fn allocate_with(
                 continue;
             }
         };
-        let ty = &passed_as(ty, abi);
+        // Every convention of i386 passes a float on the stack, and what follows it
+        // may still take a register.
+        let on_stack = isa == Isa::I386 && ty.precision().is_some();
+        let ty = &argument_as(isa, abi, ty);
         if let Some(precision) = float_register(isa, ty) {
             let double = precision == Precision::Double;
             match vfp.allocate(1, double) {
@@ -628,7 +646,7 @@ fn allocate_with(
             word += words;
             continue;
         }
-        if word < registers {
+        if word < registers && !on_stack {
             if pair && isa == Isa::I386 && convention != Convention::Regparm {
                 match after_pair {
                     AfterPair::Register => {}
@@ -668,7 +686,9 @@ fn allocate_with(
                 continue;
             }
         }
-        word = registers;
+        if !on_stack {
+            word = registers;
+        }
         if pair && starts >> ((registers + stack) % 64) & 1 == 0 {
             stack += 1;
         }
@@ -1351,7 +1371,7 @@ pub(crate) fn argument_bits(
     abi: vlk_base::target::FloatAbi,
     ty: &CType,
 ) -> Option<Precision> {
-    let passed = passed_as(ty, abi);
+    let passed = argument_as(isa, abi, ty);
     ty.precision().filter(|_| {
         passed != *ty || float_register(isa, &passed).is_some() || o32_float(isa, &passed).is_some()
     })

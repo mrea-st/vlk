@@ -954,6 +954,7 @@ fn simplify_expr(expr: Expr, constants: &FxHashMap<u16, u64>) -> Expr {
                     counted_bits(&applied)
                         .or_else(|| converted_word(&applied))
                         .or_else(|| rounded_back(&applied))
+                        .or_else(|| crate::passes::x87::on_floats(&applied))
                         .unwrap_or(applied)
                 }
             }

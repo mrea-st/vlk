@@ -8,6 +8,7 @@ pub mod classes;
 mod com_calls;
 mod cost;
 mod expr;
+mod extended_values;
 mod float_conversions;
 mod forwarding;
 mod frame_registers;

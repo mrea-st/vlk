@@ -239,6 +239,47 @@ pub enum Rounding {
     Up,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ExtendedArithmetic {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    /// Of the first value alone.
+    Sqrt,
+}
+
+/// An operation on values in the x87 80-bit format, each given as its
+/// significand and its sign and exponent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ExtendedOp {
+    /// The significand of the result, rounded to the 64 bits of the format, to
+    /// nearest, ties to even.
+    Significand(ExtendedArithmetic),
+    /// The sign and exponent of the same result.
+    Top(ExtendedArithmetic),
+    /// The significand of a signed 64-bit integer, which the format holds
+    /// exactly.
+    IntegerSignificand,
+    IntegerTop,
+    /// The signed integer of `bits` bits, the lowest one where it has none.
+    ToInteger {
+        bits: u8,
+        rounding: Rounding,
+    },
+    Equal,
+    Less,
+    LessEqual,
+    Unordered,
+    /// How the first value relates to the second, as the condition bits of the
+    /// x87 status word: 0 for greater, C0 for less, C3 for equal, and those
+    /// with C2 for unordered.
+    Relation,
+}
+
+/// The values of [`ExtendedOp::Relation`]: greater, less, equal, unordered.
+pub const RELATIONS: [u64; 4] = [0, 0x100, 0x4000, 0x4500];
+
 /// Which AES round: encryption or decryption, and whether it is the last,
 /// which leaves out mixing the columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -455,6 +496,7 @@ pub enum Operation {
     RoundExtended(Precision),
     /// The same float, a NaN made quiet.
     FloatQuiet(Precision),
+    Extended(ExtendedOp),
     /// The estimate Advanced SIMD gives, to 8 bits, of the reciprocal or,
     /// with `square_root`, of the reciprocal square root of a 32-bit value:
     /// an unsigned fraction below one, or with `float` a single whose
@@ -542,6 +584,13 @@ impl Operation {
             Operation::FloatMulAdd(_) => 3,
             Operation::Aes { .. } => 4,
             Operation::WideDivide { .. } => 3,
+            Operation::Extended(op) => match op {
+                ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => 1,
+                ExtendedOp::ToInteger { .. }
+                | ExtendedOp::Significand(ExtendedArithmetic::Sqrt)
+                | ExtendedOp::Top(ExtendedArithmetic::Sqrt) => 2,
+                _ => 4,
+            },
             _ => 2,
         }
     }
@@ -805,6 +854,9 @@ pub enum MachineInstruction {
         mnemonic: Mnemonic,
         mode: u8,
     },
+    /// The x87 status or control word read into the output. The status word's
+    /// condition bits are not the IR's, which holds them apart.
+    X87Word { status: bool },
     /// `AArch64` DMB (0), DSB (1), or ISB (2), with its domain/type option.
     ArmBarrier { kind: u8, option: u8 },
     /// DC ZVA: zero the cache block containing the input address.

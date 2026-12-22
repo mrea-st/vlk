@@ -326,6 +326,12 @@ fn lane_operands(
             | Operation::FloatLess(_)
             | Operation::FloatLessEqual(_)
             | Operation::FloatUnordered(_)
+            | Operation::Extended(
+                vlk_ir::ir::ExtendedOp::Equal
+                | vlk_ir::ir::ExtendedOp::Less
+                | vlk_ir::ir::ExtendedOp::LessEqual
+                | vlk_ir::ir::ExtendedOp::Unordered,
+            )
             | Operation::IntToFloat { .. }
             | Operation::FloatToInt { .. }
             | Operation::FloatRound(..)
@@ -333,7 +339,8 @@ fn lane_operands(
             | Operation::ExtendSignificand(_)
             | Operation::ExtendTop(_)
             | Operation::RoundExtended(_)
-            | Operation::FloatQuiet(_) => *float = true,
+            | Operation::FloatQuiet(_)
+            | Operation::Extended(_) => *float = true,
             _ => {}
         }
     }

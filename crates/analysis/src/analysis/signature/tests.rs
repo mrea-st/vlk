@@ -1896,3 +1896,54 @@ fn a_windows_stack_argument_follows_the_four_register_places() {
     // The space reserved for the register arguments holds none of the others.
     assert_eq!(read(16), (vec![1], Vec::new()));
 }
+
+#[test]
+fn a_register_stored_whole_with_the_ones_before_it_is_no_argument() {
+    let vector = |number: u16| vlk_arch::arch::aarch64::V0 + 2 * number;
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    let set = |number: u16| {
+        [0, 1].map(|half| Stmt::Assign {
+            dest: RegRef {
+                index: vector(number) + half,
+                width: 64,
+            },
+            value: Expr::Const(1),
+            at: Some(0),
+        })
+    };
+    // st1 {v2.2d, v3.2d}, [sp]
+    let store = |halves: &[(u16, u16)]| -> Vec<Stmt> {
+        halves
+            .iter()
+            .enumerate()
+            .map(|(place, (number, half))| Stmt::Store {
+                addr: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8 * place as u64)),
+                value: Expr::reg(vector(*number) + half, 64),
+                width: 8,
+                at: Some(4),
+            })
+            .collect()
+    };
+    let whole = store(&[(2, 0), (2, 1), (3, 0), (3, 1)]);
+    let ret = |value| Stmt::Ret { value, at: None };
+    let done = vec![ret(Expr::Const(0))];
+    let params = |parts: &[&[Stmt]]| params_of(parts.concat(), Isa::AArch64);
+    let all = [0, 1, 2, 3].map(vector).to_vec();
+    assert!(params(&[&set(2), &whole, &done]).is_empty());
+    let mut call = test_call();
+    if let Stmt::Call { args, .. } = &mut call {
+        *args = None;
+    }
+    assert!(params(&[&set(2), &whole, &[call], &done]).is_empty());
+    // The register is used for something else later.
+    let reused = [ret(Expr::reg(vector(3), 64))];
+    assert!(params(&[&set(2), &whole, &set(3), &reused]).is_empty());
+    // An argument is stored without the upper half of its register.
+    let low = store(&[(2, 0), (2, 1), (3, 0)]);
+    assert_eq!(params(&[&set(2), &low, &done]), all);
+    // The register before it comes from the caller too.
+    assert_eq!(params(&[&whole, &done]), all);
+    // The value is used besides.
+    let used = [ret(Expr::reg(vector(3), 64))];
+    assert_eq!(params(&[&set(2), &whole, &used]), all);
+}

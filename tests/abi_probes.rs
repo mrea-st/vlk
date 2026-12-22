@@ -152,12 +152,6 @@ const TARGETS: &[Target] = &[
 /// reason. One that comes right fails its test until its line is removed.
 const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     (
-        "floats",
-        &["i386"],
-        &["calls", "signature", "run"],
-        "a float returned on the x87 stack is lost",
-    ),
-    (
         "formats",
         &["i386"],
         &["many"],

@@ -4,7 +4,7 @@
 
 mod extended;
 
-use super::{BinOp, Cond, Expr, LaneOp, Operation, Rounding};
+use super::{BinOp, Cond, Expr, ExtendedOp, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
 pub fn mask(bits: u32) -> u64 {
@@ -74,6 +74,16 @@ pub fn width(expr: &Expr) -> u32 {
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
             Operation::HalfToFloat(precision) => u32::from(precision.bits()),
             Operation::FloatToHalf(_) | Operation::ExtendTop(_) => 16,
+            Operation::Extended(op) => match op {
+                ExtendedOp::Significand(_) | ExtendedOp::IntegerSignificand => 64,
+                ExtendedOp::Top(_) | ExtendedOp::IntegerTop => 16,
+                ExtendedOp::ToInteger { bits, .. } => u32::from(*bits),
+                ExtendedOp::Equal
+                | ExtendedOp::Less
+                | ExtendedOp::LessEqual
+                | ExtendedOp::Unordered => 1,
+                ExtendedOp::Relation => 16,
+            },
             Operation::WideDivide { bits, .. } => u32::from(*bits),
             Operation::SignBits(bits) => 64 / u32::from(*bits),
             // A count of up to 64 bits, with no sign.
@@ -388,6 +398,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::LongDouble(_)
         | Operation::VaList
         | Operation::RoundExtended(_)
+        | Operation::Extended(_)
         | Operation::Undefined => 64,
         Operation::WideDivide { bits, .. } => bits,
         Operation::IntToFloat { bits, .. }
@@ -707,6 +718,43 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
         Operation::ExtendTop(precision) => extended::widen(args[0], precision).1,
         Operation::RoundExtended(precision) => extended::round(args[0], args[1], precision),
         Operation::FloatQuiet(precision) => extended::quiet(args[0], precision),
+        Operation::Extended(op) => {
+            let pair = |at: usize| (args[at], args[at + 1]);
+            match op {
+                ExtendedOp::Significand(op) => extended::arithmetic::arithmetic(op, args).0,
+                ExtendedOp::Top(op) => extended::arithmetic::arithmetic(op, args).1,
+                ExtendedOp::IntegerSignificand => extended::arithmetic::from_integer(args[0]).0,
+                ExtendedOp::IntegerTop => extended::arithmetic::from_integer(args[0]).1,
+                ExtendedOp::ToInteger { bits, rounding } => {
+                    extended::arithmetic::to_integer(args[0], args[1], bits, rounding)
+                }
+                ExtendedOp::Equal => {
+                    u64::from(extended::arithmetic::compare(pair(0), pair(2), true))
+                }
+                ExtendedOp::Less => {
+                    u64::from(extended::arithmetic::compare(pair(0), pair(2), false))
+                }
+                ExtendedOp::LessEqual => u64::from(
+                    extended::arithmetic::compare(pair(0), pair(2), false)
+                        || extended::arithmetic::compare(pair(0), pair(2), true),
+                ),
+                ExtendedOp::Unordered => {
+                    u64::from(extended::arithmetic::unordered(pair(0), pair(2)))
+                }
+                ExtendedOp::Relation => {
+                    let [greater, less, equal, unordered] = super::RELATIONS;
+                    if extended::arithmetic::unordered(pair(0), pair(2)) {
+                        unordered
+                    } else if extended::arithmetic::compare(pair(0), pair(2), true) {
+                        equal
+                    } else if extended::arithmetic::compare(pair(0), pair(2), false) {
+                        less
+                    } else {
+                        greater
+                    }
+                }
+            }
+        }
         Operation::ReciprocalEstimate {
             square_root,
             float: false,

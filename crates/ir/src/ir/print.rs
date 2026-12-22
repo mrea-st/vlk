@@ -1,6 +1,6 @@
 use super::{
-    AesRound, BinOp, CallOutput, Expr, FunctionIr, LaneOp, Limit, Operation, Rounding, Stmt,
-    Unrepresentable, reg_name,
+    AesRound, BinOp, CallOutput, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, LaneOp, Limit,
+    Operation, Rounding, Stmt, Unrepresentable, reg_name,
 };
 use vlk_base::target::Isa;
 use vlk_types::types::{Param, Precision};
@@ -32,6 +32,16 @@ pub(crate) fn lane_op_name(op: LaneOp) -> &'static str {
         LaneOp::MulHighUnsigned => "mul_high_lanes_u",
         LaneOp::PopCount => "popcount_lanes",
         LaneOp::CountLeadingZeros => "clz_lanes",
+    }
+}
+
+fn arithmetic_name(op: ExtendedArithmetic) -> &'static str {
+    match op {
+        ExtendedArithmetic::Add => "add",
+        ExtendedArithmetic::Sub => "sub",
+        ExtendedArithmetic::Mul => "mul",
+        ExtendedArithmetic::Div => "div",
+        ExtendedArithmetic::Sqrt => "sqrt",
     }
 }
 
@@ -133,6 +143,22 @@ pub fn operation_name(op: Operation) -> String {
         Operation::ExtendTop(from) => format!("{}_to_extended_top", precision_name(from)),
         Operation::RoundExtended(to) => format!("extended_to_{}", precision_name(to)),
         Operation::FloatQuiet(x) => format!("fquiet.{}", precision_suffix(x)),
+        Operation::Extended(op) => match op {
+            ExtendedOp::Significand(op) => {
+                format!("extended_{}_significand", arithmetic_name(op))
+            }
+            ExtendedOp::Top(op) => format!("extended_{}_top", arithmetic_name(op)),
+            ExtendedOp::IntegerSignificand => "int64_to_extended_significand".to_owned(),
+            ExtendedOp::IntegerTop => "int64_to_extended_top".to_owned(),
+            ExtendedOp::ToInteger { bits, rounding } => {
+                format!("extended_to_int{bits}{}", rounding_name(rounding))
+            }
+            ExtendedOp::Equal => "extended_equal".to_owned(),
+            ExtendedOp::Less => "extended_less".to_owned(),
+            ExtendedOp::LessEqual => "extended_less_equal".to_owned(),
+            ExtendedOp::Unordered => "extended_unordered".to_owned(),
+            ExtendedOp::Relation => "extended_relation".to_owned(),
+        },
         Operation::ReciprocalEstimate { square_root, float } => format!(
             "reciprocal{}_estimate_{}32",
             if square_root { "_sqrt" } else { "" },

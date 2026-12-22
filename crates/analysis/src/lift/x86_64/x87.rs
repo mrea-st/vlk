@@ -1,21 +1,25 @@
-//! The x87 instructions that move values on the register stack and between
-//! it and memory, without arithmetic: each register holds the 80-bit
+//! The x87 instructions that move values on the register stack and between it
+//! and memory, compute, compare and convert: each register holds the 80-bit
 //! extended format, its 64-bit significand in one slot and its sign and
-//! exponent in the next. The other x87 instructions are left unmodeled,
-//! with the registers they may write.
+//! exponent in the next. The others are left unmodeled, with the registers
+//! they may write, as is one that rounds in a way not known here.
 
+mod control;
 mod depth;
 
 use super::{
     Decoded, Expr, Instruction, Lifter, Mnemonic, OpKind, Register, Stmt, Write, memory_address,
 };
+use control::Modes;
+pub(super) use control::SignificandBits;
 use depth::Depths;
-use iced_x86::{CpuidFeature, MemorySize, OpAccess};
+use iced_x86::{ConditionCode, CpuidFeature, FlowControl, MemorySize, OpAccess};
 use rustc_hash::FxHashSet;
-use vlk_arch::arch::x86::{RSP, X87_RESULT, st};
+use vlk_arch::arch::x86::{RSP, X87_RESULT, X87_STATUS, st};
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{BinOp, Block, Operation, RegRef};
+use vlk_ir::ir::{BinOp, Block, ExtendedArithmetic, ExtendedOp, Operation, RegRef, Rounding};
+use vlk_loader::loader::X87Precision;
 use vlk_types::types::Precision;
 
 use crate::passes::frame::reads_outside_frame;
@@ -27,9 +31,12 @@ type Extended = (Expr, Expr);
 #[derive(Default)]
 pub(super) struct Stack {
     depths: Option<Depths>,
-    /// Whether an instruction may set another rounding than to the nearest,
-    /// which the ABIs promise at a function's entry.
-    rounding_set: bool,
+    modes: Modes,
+    /// Whether the function may hold values on the stack that a double does not.
+    extended: bool,
+    /// Whether the stack holds one value at every return: the function's
+    /// result, as the ABIs leave it empty otherwise.
+    returns_value: bool,
 }
 
 impl Stack {
@@ -38,25 +45,35 @@ impl Stack {
         extra_targets: &FxHashSet<u64>,
         returns: &dyn Fn(u64) -> bool,
         target: &dyn Fn(&Instruction) -> Option<u64>,
+        keeps_stack: &dyn Fn(&Instruction) -> bool,
     ) -> Self {
         if !decoded.iter().any(|decoded| is_x87(&decoded.instruction)) {
             return Self::default();
         }
+        let depths = Depths::find(decoded, extra_targets, target, returns);
+        let mut held = decoded
+            .iter()
+            .filter(|decoded| decoded.instruction.flow_control() == FlowControl::Return)
+            .map(|decoded| depths.as_ref()?.before(decoded.pc))
+            .peekable();
+        let returns_value = held.peek().is_some() && held.all(|held| held == Some(1));
         Self {
-            depths: Depths::find(decoded, extra_targets, target, returns),
-            rounding_set: decoded.iter().any(|decoded| {
-                matches!(
-                    decoded.instruction.mnemonic(),
-                    Mnemonic::Fldcw
-                        | Mnemonic::Fldenv
-                        | Mnemonic::Frstor
-                        | Mnemonic::Fxrstor
-                        | Mnemonic::Fxrstor64
-                        | Mnemonic::Xrstor
-                        | Mnemonic::Xrstor64
-                )
-            }),
+            depths,
+            returns_value,
+            extended: decoded
+                .iter()
+                .any(|decoded| loads_extended(&decoded.instruction)),
+            modes: Modes::find(decoded, extra_targets, target, keeps_stack),
         }
+    }
+
+    /// What a return gives the caller there, in words of `bits` bits.
+    pub(super) fn returned(&self, bits: u8) -> Option<Expr> {
+        self.returns_value.then(|| long_double_result(bits))
+    }
+
+    fn rounding(&self, instruction: &Instruction) -> Option<Rounding> {
+        self.modes.before(instruction.ip()).rounding
     }
 
     /// How many registers from the top may hold a value before the
@@ -69,12 +86,32 @@ impl Stack {
     }
 }
 
+/// Whether `instruction` puts a value on the stack that may need more bits than a
+/// double has.
+fn loads_extended(instruction: &Instruction) -> bool {
+    match instruction.mnemonic() {
+        Mnemonic::Fld => instruction.memory_size() == MemorySize::Float80,
+        Mnemonic::Fild => instruction.memory_size() == MemorySize::Int64,
+        Mnemonic::Fldpi
+        | Mnemonic::Fldl2t
+        | Mnemonic::Fldl2e
+        | Mnemonic::Fldlg2
+        | Mnemonic::Fldln2
+        | Mnemonic::Fbld
+        | Mnemonic::Frstor
+        | Mnemonic::Fxrstor => true,
+        _ => false,
+    }
+}
+
 fn is_x87(instruction: &Instruction) -> bool {
     instruction.mnemonic() == Mnemonic::Fisttp
-        || instruction
-            .cpuid_features()
-            .iter()
-            .any(|feature| matches!(feature, CpuidFeature::FPU | CpuidFeature::FPU387))
+        || instruction.cpuid_features().iter().any(|feature| {
+            matches!(
+                feature,
+                CpuidFeature::FPU | CpuidFeature::FPU287 | CpuidFeature::FPU387
+            )
+        })
 }
 
 pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
@@ -107,12 +144,342 @@ pub(super) fn lift_x87(lifter: &mut Lifter, instruction: &Instruction) -> Option
                 set(out, other, held(0));
             })
         }
+        mnemonic if let Some(value) = named_constant(mnemonic) => {
+            (lifter.x87.rounding(instruction) == Some(Rounding::NearestEven))
+                .then(|| push(&mut lifter.out.stmts, live, value))
+        }
+        Mnemonic::Fild => loaded_integer(lifter, instruction, 0)
+            .map(|value| push(&mut lifter.out.stmts, live, value)),
+        Mnemonic::Fist | Mnemonic::Fistp | Mnemonic::Fisttp => stored_integer(lifter, instruction)
+            .map(|()| {
+                if instruction.mnemonic() != Mnemonic::Fist {
+                    pop(&mut lifter.out.stmts, live);
+                }
+            }),
+        Mnemonic::Fchs | Mnemonic::Fabs => {
+            let (_, top) = slot(0);
+            let (op, bits) = if instruction.mnemonic() == Mnemonic::Fchs {
+                (BinOp::Xor, 0x8000)
+            } else {
+                (BinOp::And, 0x7fff)
+            };
+            let top = Expr::bin(op, top, Expr::constant(bits));
+            assign(&mut lifter.out.stmts, st(0, true), top);
+            Some(())
+        }
+        Mnemonic::Fsqrt => calculated(lifter, instruction, live),
+        mnemonic if operation(mnemonic).is_some() => calculated(lifter, instruction, live),
+        mnemonic if comparison(mnemonic).is_some() => compared(lifter, instruction, live),
+        Mnemonic::Fnstcw => stored_control(lifter, instruction),
+        Mnemonic::Fldcw => {
+            // What it asks for is told of each instruction after it.
+            let mode = lifter.x87.modes.before(instruction.next_ip());
+            (mode.rounding.is_some() && mode.bits.is_some()).then_some(())
+        }
+        mnemonic if let Some(condition) = moved_when(mnemonic) => {
+            position(instruction.op1_register()).and_then(|other| {
+                let test = lifter.condition_test(condition);
+                let (from, current) = (slot(other), slot(0));
+                let significand = test.clone().select(from.0, current.0)?;
+                let top = test.select(from.1, current.1)?;
+                let (low, high) = held_registers(0);
+                let out = &mut lifter.out.stmts;
+                assign(out, low, significand);
+                assign(out, high, top);
+                set(out, 0, held(0));
+                Some(())
+            })
+        }
+        Mnemonic::Fnstsw => stored_status(lifter, instruction),
+        Mnemonic::Fnop | Mnemonic::Wait => Some(()),
         _ => None,
     };
     if lifted.is_none() {
         unmodeled(lifter, instruction, live);
     }
     Some(())
+}
+
+/// When `fcmov` moves the other register to the top.
+fn moved_when(mnemonic: Mnemonic) -> Option<ConditionCode> {
+    Some(match mnemonic {
+        Mnemonic::Fcmovb => ConditionCode::b,
+        Mnemonic::Fcmove => ConditionCode::e,
+        Mnemonic::Fcmovbe => ConditionCode::be,
+        Mnemonic::Fcmovu => ConditionCode::p,
+        Mnemonic::Fcmovnb => ConditionCode::ae,
+        Mnemonic::Fcmovne => ConditionCode::ne,
+        Mnemonic::Fcmovnbe => ConditionCode::a,
+        Mnemonic::Fcmovnu => ConditionCode::np,
+        _ => return None,
+    })
+}
+
+/// The constants that have an instruction, rounded to nearest.
+fn named_constant(mnemonic: Mnemonic) -> Option<Extended> {
+    let (significand, exponent) = match mnemonic {
+        Mnemonic::Fldpi => (0xc90f_daa2_2168_c235, 0x4000),
+        Mnemonic::Fldl2t => (0xd49a_784b_cd1b_8afe, 0x4000),
+        Mnemonic::Fldl2e => (0xb8aa_3b29_5c17_f0bc, 0x3fff),
+        Mnemonic::Fldlg2 => (0x9a20_9a84_fbcf_f799, 0x3ffd),
+        Mnemonic::Fldln2 => (0xb172_17f7_d1cf_79ac, 0x3ffe),
+        _ => return None,
+    };
+    Some(constant(significand, exponent))
+}
+
+/// The signed integer in memory at `instruction`'s operand, loaded aside to the
+/// held pair `at`, as an extended value.
+fn loaded_integer(lifter: &mut Lifter, instruction: &Instruction, at: u16) -> Option<Extended> {
+    let width = match instruction.memory_size() {
+        MemorySize::Int16 => 2,
+        MemorySize::Int32 => 4,
+        MemorySize::Int64 => 8,
+        _ => return None,
+    };
+    let load = Expr::Load {
+        addr: Box::new(memory_address(instruction)?),
+        width,
+        signed: width < 8,
+    };
+    let (register, _) = held_registers(at);
+    if width == 8 {
+        assign(&mut lifter.out.stmts, register, load);
+        let of = |op| Expr::apply(Operation::Extended(op), vec![Expr::reg(register, 64)]);
+        return Some((
+            of(ExtendedOp::IntegerSignificand),
+            of(ExtendedOp::IntegerTop),
+        ));
+    }
+    // A double holds every such integer.
+    let double = Operation::IntToFloat {
+        signed: true,
+        bits: 32,
+        to: Precision::Double,
+    };
+    assign(
+        &mut lifter.out.stmts,
+        register,
+        Expr::apply(double, vec![load]),
+    );
+    Some(widened(Precision::Double, &Expr::reg(register, 64)))
+}
+
+fn stored_integer(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let bits = match instruction.memory_size() {
+        MemorySize::Int16 => 16,
+        MemorySize::Int32 => 32,
+        MemorySize::Int64 => 64,
+        _ => return None,
+    };
+    let rounding = if instruction.mnemonic() == Mnemonic::Fisttp {
+        Rounding::TowardZero
+    } else {
+        lifter.x87.rounding(instruction)?
+    };
+    let (significand, top) = slot(0);
+    let value = Expr::apply(
+        Operation::Extended(ExtendedOp::ToInteger { bits, rounding }),
+        vec![significand, top],
+    );
+    store(lifter, memory_address(instruction)?, value, bits / 8);
+    Some(())
+}
+
+fn store(lifter: &mut Lifter, addr: Expr, value: Expr, width: u8) {
+    lifter.out.preserve(Write::Memory);
+    lifter.out.stmts.push(Stmt::Store {
+        addr,
+        value,
+        width,
+        at: None,
+    });
+}
+
+/// What `mnemonic` computes, and whether of its operands in reverse.
+fn operation(mnemonic: Mnemonic) -> Option<(ExtendedArithmetic, bool)> {
+    Some(match mnemonic {
+        Mnemonic::Fadd | Mnemonic::Faddp | Mnemonic::Fiadd => (ExtendedArithmetic::Add, false),
+        Mnemonic::Fmul | Mnemonic::Fmulp | Mnemonic::Fimul => (ExtendedArithmetic::Mul, false),
+        Mnemonic::Fsub | Mnemonic::Fsubp | Mnemonic::Fisub => (ExtendedArithmetic::Sub, false),
+        Mnemonic::Fsubr | Mnemonic::Fsubrp | Mnemonic::Fisubr => (ExtendedArithmetic::Sub, true),
+        Mnemonic::Fdiv | Mnemonic::Fdivp | Mnemonic::Fidiv => (ExtendedArithmetic::Div, false),
+        Mnemonic::Fdivr | Mnemonic::Fdivrp | Mnemonic::Fidivr => (ExtendedArithmetic::Div, true),
+        _ => return None,
+    })
+}
+
+/// The arithmetic instructions where the result rounds to nearest: with all bits
+/// of the significand, or with a double's where the operands are doubles. The
+/// latter are operations on doubles but for results outside a double's range.
+fn calculated(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option<()> {
+    let mode = lifter.x87.modes.before(instruction.ip());
+    if mode.rounding != Some(Rounding::NearestEven) {
+        return None;
+    }
+    let precision = lifter.x87_precision(mode.bits?)?;
+    if precision == X87Precision::Double && lifter.x87.extended {
+        return None;
+    }
+    let (op, target, args) = if instruction.mnemonic() == Mnemonic::Fsqrt {
+        let (significand, top) = slot(0);
+        (ExtendedArithmetic::Sqrt, 0, vec![significand, top])
+    } else {
+        let (op, reversed) = operation(instruction.mnemonic())?;
+        let (target, other) = if instruction.op0_kind() == OpKind::Register {
+            (
+                position(instruction.op0_register())?,
+                slot(position(instruction.op1_register())?),
+            )
+        } else {
+            (0, operand(lifter, instruction, 0)?)
+        };
+        let (a, b) = if reversed {
+            (other, slot(target))
+        } else {
+            (slot(target), other)
+        };
+        (op, target, vec![a.0, a.1, b.0, b.1])
+    };
+    // Both halves are computed before either is written.
+    let (low, high) = held_registers(1);
+    let out = &mut lifter.out.stmts;
+    match precision {
+        X87Precision::Extended => {
+            let of = |op| Expr::apply(Operation::Extended(op), args.clone());
+            assign(out, low, of(ExtendedOp::Significand(op)));
+            assign(out, high, of(ExtendedOp::Top(op)));
+            set(out, target, held(1));
+        }
+        X87Precision::Double => {
+            let doubles = args
+                .chunks(2)
+                .map(|pair| Expr::apply(Operation::RoundExtended(Precision::Double), pair.to_vec()))
+                .collect();
+            let op = match op {
+                ExtendedArithmetic::Add => Operation::FloatAdd(Precision::Double),
+                ExtendedArithmetic::Sub => Operation::FloatSub(Precision::Double),
+                ExtendedArithmetic::Mul => Operation::FloatMul(Precision::Double),
+                ExtendedArithmetic::Div => Operation::FloatDiv(Precision::Double),
+                ExtendedArithmetic::Sqrt => Operation::FloatSqrt(Precision::Double),
+            };
+            assign(out, low, Expr::apply(op, doubles));
+            set(out, target, widened(Precision::Double, &Expr::reg(low, 64)));
+        }
+    }
+    if instruction.fpu_stack_increment_info().increment() > 0 {
+        pop(out, live);
+    }
+    Some(())
+}
+
+/// The float or integer in memory at `instruction`'s operand, loaded aside to
+/// the held pair `at`.
+fn operand(lifter: &mut Lifter, instruction: &Instruction, at: u16) -> Option<Extended> {
+    if instruction.op0_kind() != OpKind::Memory {
+        return None;
+    }
+    match narrower(instruction) {
+        Some(precision) => {
+            let address = memory_address(instruction)?;
+            Some(loaded_float(lifter, address, precision, at))
+        }
+        None => loaded_integer(lifter, instruction, at),
+    }
+}
+
+/// How many values `mnemonic`, a comparison, takes off the stack.
+fn comparison(mnemonic: Mnemonic) -> Option<u8> {
+    Some(match mnemonic {
+        Mnemonic::Fcom
+        | Mnemonic::Fucom
+        | Mnemonic::Ficom
+        | Mnemonic::Ftst
+        | Mnemonic::Fcomi
+        | Mnemonic::Fucomi => 0,
+        Mnemonic::Fcomp
+        | Mnemonic::Fucomp
+        | Mnemonic::Ficomp
+        | Mnemonic::Fcomip
+        | Mnemonic::Fucomip => 1,
+        Mnemonic::Fcompp | Mnemonic::Fucompp => 2,
+        _ => return None,
+    })
+}
+
+fn compared(lifter: &mut Lifter, instruction: &Instruction, live: u16) -> Option<()> {
+    let pops = comparison(instruction.mnemonic())?;
+    let other = match instruction.mnemonic() {
+        Mnemonic::Ftst => constant(0, 0),
+        _ if instruction.op_count() == 0 => slot(1),
+        _ if instruction.op0_kind() == OpKind::Memory => operand(lifter, instruction, 0)?,
+        _ => slot(position(
+            instruction.op_register(instruction.op_count() - 1),
+        )?),
+    };
+    let (significand, top) = slot(0);
+    let relation = Expr::apply(
+        Operation::Extended(ExtendedOp::Relation),
+        vec![significand, top, other.0, other.1],
+    );
+    lifter.out.preserve(Write::Register(X87_STATUS, None));
+    assign(&mut lifter.out.stmts, X87_STATUS, relation);
+    if matches!(
+        instruction.mnemonic(),
+        Mnemonic::Fcomi | Mnemonic::Fcomip | Mnemonic::Fucomi | Mnemonic::Fucomip
+    ) {
+        // C0, C2 and C3 lie over the carry, parity and zero flags.
+        let byte = Expr::bin(BinOp::Shr, Expr::reg(X87_STATUS, 64), Expr::constant(8));
+        lifter.set_flags(super::Flags::stored(byte, Some(Expr::constant(0))));
+    }
+    for popped in 0..u16::from(pops) {
+        pop(&mut lifter.out.stmts, live.saturating_sub(popped));
+    }
+    Some(())
+}
+
+/// Stores the control word.
+fn stored_control(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let address = memory_address(instruction)?;
+    let word = read_word(lifter, false);
+    store(lifter, address, word, 2);
+    Some(())
+}
+
+/// Stores the status word: the last comparison, and what else the unit holds.
+fn stored_status(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
+    let compared = vlk_ir::ir::RELATIONS[3];
+    let others = Expr::constant(0xffff & !compared);
+    let word = Expr::bin(BinOp::And, read_word(lifter, true), others);
+    let value = Expr::bin(BinOp::Or, Expr::reg(X87_STATUS, 64), word);
+    if instruction.op0_kind() == OpKind::Memory {
+        let address = memory_address(instruction)?;
+        store(lifter, address, value, 2);
+    } else {
+        super::write_destination(lifter, instruction, value);
+    }
+    Some(())
+}
+
+fn read_word(lifter: &mut Lifter, status: bool) -> Expr {
+    let output = super::machine::OUTPUT;
+    lifter
+        .out
+        .preserve(crate::lift::Write::Register(output, None));
+    lifter.out.stmts.push(Stmt::Machine {
+        at: None,
+        instruction: vlk_ir::ir::MachineInstruction::X87Word { status },
+        inputs: Vec::new(),
+        outputs: vec![vlk_ir::ir::RegRef {
+            index: output,
+            width: 64,
+        }],
+    });
+    Expr::reg(output, 64)
+}
+
+fn empty() -> Expr {
+    Expr::apply(Operation::Undefined, Vec::new())
 }
 
 /// The place on the register stack of x87 register `register`.
@@ -141,11 +508,13 @@ fn constant(significand: u64, top: u64) -> Extended {
     (Expr::constant(significand), Expr::constant(top))
 }
 
+fn held_registers(index: u16) -> (u16, u16) {
+    (X86_HELD + 2 * index, X86_HELD + 2 * index + 1)
+}
+
 fn held(index: u16) -> Extended {
-    (
-        Expr::reg(X86_HELD + 2 * index, 64),
-        Expr::reg(X86_HELD + 2 * index + 1, 64),
-    )
+    let (significand, top) = held_registers(index);
+    (Expr::reg(significand, 64), Expr::reg(top, 64))
 }
 
 fn assign(out: &mut Vec<Stmt>, index: u16, value: Expr) {
@@ -197,7 +566,6 @@ fn pop(out: &mut Vec<Stmt>, live: u16) {
     for position in 0..last {
         set(out, position, slot(position + 1));
     }
-    let empty = || Expr::apply(Operation::Undefined, Vec::new());
     set(out, last, (empty(), empty()));
 }
 
@@ -211,19 +579,24 @@ fn loaded(lifter: &mut Lifter, instruction: &Instruction) -> Option<Extended> {
             let Some(precision) = narrower(instruction) else {
                 return (instruction.memory_size() == MemorySize::Float80).then(|| memory(address));
             };
-            assign(
-                &mut lifter.out.stmts,
-                X86_HELD,
-                Expr::Load {
-                    addr: Box::new(address),
-                    width: precision.bits() / 8,
-                    signed: false,
-                },
-            );
-            Some(widened(precision, &Expr::reg(X86_HELD, precision.bits())))
+            Some(loaded_float(lifter, address, precision, 0))
         }
         _ => None,
     }
+}
+
+fn loaded_float(lifter: &mut Lifter, address: Expr, precision: Precision, at: u16) -> Extended {
+    let (register, _) = held_registers(at);
+    assign(
+        &mut lifter.out.stmts,
+        register,
+        Expr::Load {
+            addr: Box::new(address),
+            width: precision.bits() / 8,
+            signed: false,
+        },
+    );
+    widened(precision, &Expr::reg(register, precision.bits()))
 }
 
 /// The precision of the single or double in memory that `instruction` names.
@@ -259,7 +632,9 @@ fn stored(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
     }
     let address = memory_address(instruction)?;
     let stores = match narrower(instruction) {
-        Some(_) if lifter.x87.rounding_set => return None,
+        Some(_) if lifter.x87.rounding(instruction) != Some(Rounding::NearestEven) => {
+            return None;
+        }
         Some(precision) => vec![(
             0,
             Expr::apply(Operation::RoundExtended(precision), vec![significand, top]),
@@ -310,6 +685,8 @@ fn unmodeled(lifter: &mut Lifter, instruction: &Instruction, live: u16) {
             .filter_map(|used| position(used.register()))
             .collect()
     };
+    lifter.out.preserve(Write::Register(X87_STATUS, None));
+    writes.push(X87_STATUS);
     writes.extend(
         positions
             .into_iter()
@@ -346,7 +723,7 @@ pub(super) fn call_leaving_results(lifter: &mut Lifter, instruction: &Instructio
 }
 
 /// Whether `stmt` is the note of a call that left one value.
-pub(in crate::lift) fn unknown_result(stmt: &Stmt) -> bool {
+pub(crate) fn unknown_result(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Unsupported { writes: Some(writes), .. }
         if *writes == [st(0, false), st(0, true)])
 }

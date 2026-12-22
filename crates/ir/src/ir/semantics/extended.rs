@@ -4,6 +4,8 @@
 use super::mask;
 use vlk_types::types::Precision;
 
+pub(super) mod arithmetic;
+
 const SPECIAL: u64 = 0x7fff;
 
 struct Format {

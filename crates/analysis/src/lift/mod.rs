@@ -33,7 +33,7 @@ mod windows;
 mod x86_64;
 pub(crate) use x86_64::{
     drop_unread as drop_unread_x87, float_result as x87_float_result,
-    long_double_result as x87_long_double_result,
+    long_double_result as x87_long_double_result, unknown_result as x87_unknown_result,
 };
 
 use build::lift_continuing;

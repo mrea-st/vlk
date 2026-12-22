@@ -5,8 +5,15 @@
 use vlk_arch::arch::x86::{X87_FLOATS, st};
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{Expr, FunctionIr, Operation, RegRef, Stmt};
+use vlk_ir::ir::{Block, Expr, ExtendedOp, FunctionIr, Operation, RegRef, Stmt};
 use vlk_types::types::Precision;
+
+mod comparisons;
+mod definitions;
+mod halves;
+
+pub use comparisons::settle_comparisons;
+pub use halves::join_halves;
 
 /// The register stack, then the places its values are held in while an
 /// instruction writes it.
@@ -41,7 +48,7 @@ fn read_floats_unchecked(ir: &mut FunctionIr) {
     {
         return;
     }
-    let entries = entries(ir);
+    let entries = entries(&ir.blocks, &ir.landing_pads);
     for (block, entry) in ir.blocks.iter_mut().zip(entries) {
         let Some(mut state) = entry else {
             continue;
@@ -78,33 +85,53 @@ fn read_floats_unchecked(ir: &mut FunctionIr) {
     }
 }
 
+/// For each block, whether the top of the stack is a single widened, and whether
+/// a double, where it ends.
+pub(crate) fn top_at_ends(blocks: &[Block], isa: vlk_base::target::Isa) -> Vec<[bool; 2]> {
+    if vlk_arch::arch::x87_registers(isa).is_empty() {
+        return vec![[false; 2]; blocks.len()];
+    }
+    entries(blocks, &[])
+        .into_iter()
+        .zip(blocks)
+        .map(|(entry, block)| entry.map_or([false; 2], |entry| through(entry, &block.stmts)[0]))
+        .collect()
+}
+
+/// `state` after `stmts`.
+fn through(mut state: State, stmts: &[Stmt]) -> State {
+    let mut at = 0;
+    while let Some(stmt) = stmts.get(at) {
+        match stmts.get(at + 1).and_then(|next| Written::by(stmt, next)) {
+            Some(written) => {
+                state[written.place] = written.floats(&state);
+                at += 2;
+            }
+            None => {
+                forget(stmt, &mut state);
+                at += 1;
+            }
+        }
+    }
+    state
+}
+
 /// What each block is entered with; nothing for one no path reaches.
-fn entries(ir: &FunctionIr) -> Vec<Option<State>> {
-    let successors = vlk_ir::ir::cfg::block_successors(&ir.blocks);
-    let mut entries: Vec<Option<State>> = vec![None; ir.blocks.len()];
+fn entries(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)]) -> Vec<Option<State>> {
+    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let mut entries: Vec<Option<State>> = vec![None; blocks.len()];
     let mut work = Vec::new();
-    for (index, block) in ir.blocks.iter().enumerate() {
-        if index == 0 || ir.landing_pads.iter().any(|(pad, _)| *pad == block.start) {
+    for (index, block) in blocks.iter().enumerate() {
+        if index == 0 || landing_pads.iter().any(|(pad, _)| *pad == block.start) {
             entries[index] = Some(UNKNOWN);
             work.push(index);
         }
     }
     while let Some(index) = work.pop() {
-        let mut state = entries[index].expect("a block reached");
-        let stmts = &ir.blocks[index].stmts;
-        let mut at = 0;
-        while let Some(stmt) = stmts.get(at) {
-            match stmts.get(at + 1).and_then(|next| Written::by(stmt, next)) {
-                Some(written) => {
-                    state[written.place] = written.floats(&state);
-                    at += 2;
-                }
-                None => {
-                    forget(stmt, &mut state);
-                    at += 1;
-                }
-            }
-        }
+        let state = through(
+            entries[index].expect("a block reached"),
+            &blocks[index].stmts,
+        );
         for &next in &successors[index] {
             let joined = match entries[next] {
                 None => state,
@@ -287,6 +314,147 @@ fn read(expr: &mut Expr, state: &State) {
             }
             _ => read(child, state),
         }
+    }
+}
+
+/// The float `significand` and `top` are widened from, a constant one where a
+/// float holds it exactly.
+fn narrowed(significand: &Expr, top: &Expr) -> Option<(Precision, Expr)> {
+    match (significand, top) {
+        (Expr::Const(significand), Expr::Const(top)) => {
+            PRECISIONS.into_iter().find_map(|precision| {
+                let bits = apply(Operation::RoundExtended(precision), &[*significand, *top]);
+                (apply(Operation::ExtendSignificand(precision), &[bits]) == *significand
+                    && apply(Operation::ExtendTop(precision), &[bits]) == *top)
+                    .then_some((precision, Expr::Const(bits)))
+            })
+        }
+        (
+            Expr::Apply {
+                op: Operation::ExtendSignificand(precision),
+                args,
+            },
+            Expr::Apply {
+                op: Operation::ExtendTop(other),
+                args: same,
+            },
+        ) if precision == other && args == same => Some((*precision, args[0].clone())),
+        _ => None,
+    }
+}
+
+/// The operation on floats an operation on them widened is: widening loses
+/// nothing, and a comparison or a conversion to an integer rounds none of it.
+pub fn on_floats(expr: &Expr) -> Option<Expr> {
+    use vlk_ir::ir::{Limit, Unrepresentable};
+    let Expr::Apply { op, args } = expr else {
+        return None;
+    };
+    match *op {
+        Operation::RoundExtended(to) => match args.as_slice() {
+            // A choice between floats is made after rounding each.
+            [
+                Expr::Select {
+                    cond,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                },
+                Expr::Select {
+                    cond: other,
+                    lhs: same_lhs,
+                    rhs: same_rhs,
+                    then: top_then,
+                    els: top_els,
+                },
+            ] if cond == other
+                && lhs == same_lhs
+                && rhs == same_rhs
+                && narrowed(then, top_then).is_some()
+                && narrowed(els, top_els).is_some() =>
+            {
+                let rounded = |significand: &Expr, top: &Expr| {
+                    let args = vec![significand.clone(), top.clone()];
+                    Box::new(Expr::apply(Operation::RoundExtended(to), args))
+                };
+                Some(Expr::Select {
+                    cond: *cond,
+                    lhs: lhs.clone(),
+                    rhs: rhs.clone(),
+                    then: rounded(then, top_then),
+                    els: rounded(els, top_els),
+                })
+            }
+            [
+                Expr::Apply {
+                    op: Operation::Extended(ExtendedOp::IntegerSignificand),
+                    args: value,
+                },
+                Expr::Apply {
+                    op: Operation::Extended(ExtendedOp::IntegerTop),
+                    args: same,
+                },
+            ] if value == same => Some(Expr::apply(
+                Operation::IntToFloat {
+                    signed: true,
+                    bits: 64,
+                    to,
+                },
+                value.clone(),
+            )),
+            _ => None,
+        },
+        Operation::Extended(ExtendedOp::ToInteger {
+            bits: bits @ (32 | 64),
+            rounding,
+        }) => {
+            let (from, value) = narrowed(&args[0], &args[1])?;
+            Some(Expr::apply(
+                Operation::FloatToInt {
+                    signed: true,
+                    bits,
+                    from,
+                    invalid: Unrepresentable::constant(Limit::Least),
+                    rounding,
+                },
+                vec![value],
+            ))
+        }
+        Operation::Extended(
+            op @ (ExtendedOp::Equal
+            | ExtendedOp::Less
+            | ExtendedOp::LessEqual
+            | ExtendedOp::Unordered),
+        ) => {
+            let (a, b) = (narrowed(&args[0], &args[1])?, narrowed(&args[2], &args[3])?);
+            let precision = if a.0 == b.0 { a.0 } else { Precision::Double };
+            let at = |(from, value): (Precision, Expr)| match (from, value) {
+                (from, value) if from == precision => value,
+                (from, Expr::Const(bits)) => Expr::Const(apply(
+                    Operation::FloatConvert {
+                        from,
+                        to: precision,
+                    },
+                    &[bits],
+                )),
+                (from, value) => Expr::apply(
+                    Operation::FloatConvert {
+                        from,
+                        to: precision,
+                    },
+                    vec![value],
+                ),
+            };
+            let op = match op {
+                ExtendedOp::Equal => Operation::FloatEqual(precision),
+                ExtendedOp::Less => Operation::FloatLess(precision),
+                ExtendedOp::LessEqual => Operation::FloatLessEqual(precision),
+                _ => Operation::FloatUnordered(precision),
+            };
+            Some(Expr::apply(op, vec![at(a), at(b)]))
+        }
+        _ => None,
     }
 }
 

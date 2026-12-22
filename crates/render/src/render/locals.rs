@@ -325,6 +325,7 @@ pub(super) fn stack_locals_with_roles(
         read_once: Default::default(),
         exact_steps: Default::default(),
         transfer_values: Default::default(),
+        extended_values: Default::default(),
         taken: Default::default(),
         memo: Default::default(),
     };

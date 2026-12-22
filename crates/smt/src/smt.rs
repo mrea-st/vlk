@@ -682,6 +682,8 @@ pub fn z3_available(what: &str) -> bool {
 /// must leave as it is through [`Proofs::kept`].
 #[derive(Default)]
 pub struct Proofs {
+    /// Whether the solver's own strategy is asked first.
+    default_strategy: bool,
     cases: Vec<(String, String)>,
     negative_cases: Vec<(String, String)>,
     unfired: Vec<String>,
@@ -699,6 +701,16 @@ impl Proofs {
 
     pub fn available() -> bool {
         z3_available("SMT proofs")
+    }
+
+    /// Proofs the solver's own strategy finds sooner than the one [`Proofs::check`]
+    /// starts with.
+    #[cfg(test)]
+    fn with_default_strategy() -> Proofs {
+        Proofs {
+            default_strategy: true,
+            ..Proofs::default()
+        }
     }
 
     /// Expects every obligation added so far to have a counterexample.
@@ -841,7 +853,11 @@ impl Proofs {
             .expect("start z3");
         let mut stdin = child.stdin.take().expect("piped z3 stdin");
         let mut stdout = BufReader::new(child.stdout.take().expect("piped z3 stdout"));
-        let check = "(check-sat-using (then (using-params simplify :som true :sort-sums true :bv-sort-ac true :bv-extract-prop true) reduce-bv-size smt))";
+        let check = if self.default_strategy {
+            "(check-sat)"
+        } else {
+            "(check-sat-using (then (using-params simplify :som true :sort-sums true :bv-sort-ac true :bv-extract-prop true) reduce-bv-size smt))"
+        };
         let mut seen = FxHashSet::default();
         let cases = self.cases.iter().map(|case| (case, "unsat"));
         let negative_cases = self.negative_cases.iter().map(|case| (case, "sat"));
@@ -856,7 +872,7 @@ impl Proofs {
             let mut answer = String::new();
             stdout.read_line(&mut answer).expect("read z3 answer");
             // Some obligations the tactic gives up on the default strategy settles.
-            if answer.trim() == "unknown" {
+            if answer.trim() == "unknown" && !self.default_strategy {
                 writeln!(stdin, "(check-sat)").expect("write SMT query");
                 stdin.flush().expect("flush SMT query");
                 answer.clear();

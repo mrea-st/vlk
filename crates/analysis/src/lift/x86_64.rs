@@ -21,9 +21,9 @@ use operands::{
 use packed::lift_packed;
 use string::{lift_string, string_size};
 use vector::lift_vector;
+pub(super) use x87::returned_float;
 use x87::{call_leaving_results, lift_x87};
-pub(crate) use x87::{drop_unread, float_result, long_double_result};
-pub(super) use x87::{returned_float, unknown_result};
+pub(crate) use x87::{drop_unread, float_result, long_double_result, unknown_result};
 
 use iced_x86::{
     ConditionCode, Decoder, DecoderOptions, EncodingKind, FlowControl, Instruction, Mnemonic,
@@ -36,6 +36,7 @@ use super::flags::{Flags, Test};
 use super::{Decoded, Machine, Write, call_through_as, flags, reverse_bytes, rotate};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
 use vlk_loader::loader::Image;
+use vlk_loader::loader::X87Precision;
 use vlk_types::types::{CallKind, Precision};
 
 /// The flags conditions read; the direction flag is none of them.
@@ -650,8 +651,10 @@ fn lift_instruction(
             return true;
         }
         Mnemonic::Ret => {
+            let bits = lifter.word_bits();
+            let value = lifter.x87.returned(bits);
             lifter.out.stmts.push(Stmt::Ret {
-                value: Lifter::read_reg(RAX, lifter.word_bits()),
+                value: value.unwrap_or_else(|| Lifter::read_reg(RAX, bits)),
                 at: None,
             });
             return true;
@@ -932,6 +935,18 @@ pub(super) fn decode_mode(
     (decoded, None)
 }
 
+impl Lifter<'_> {
+    /// The bits x87 arithmetic keeps where the control word asks for `bits`: a
+    /// function that asks for a double's itself is left alone.
+    fn x87_precision(&self, bits: x87::SignificandBits) -> Option<X87Precision> {
+        match bits {
+            x87::SignificandBits::All => Some(X87Precision::Extended),
+            x87::SignificandBits::Double => None,
+            x87::SignificandBits::Entry => self.image.x87_precision,
+        }
+    }
+}
+
 impl Machine for Lifter<'_> {
     type Instruction = Instruction;
 
@@ -959,6 +974,23 @@ impl Machine for Lifter<'_> {
                     Some(resolved_target(instruction, relocated))
                 }
                 _ => self.branch_target(instruction, instruction.ip()),
+            },
+            &|instruction| {
+                // A function that takes its arguments off the stack leaves the
+                // pointer past them.
+                self.image.isa != vlk_base::target::Isa::I386
+                    || instruction.flow_control() == FlowControl::Call
+                        && matches!(
+                            super::convention_of(
+                                self.image,
+                                resolved_target(
+                                    instruction,
+                                    self.image.relocations.get(&instruction.ip()).copied(),
+                                ),
+                            ),
+                            vlk_types::types::Convention::Cdecl
+                                | vlk_types::types::Convention::Regparm
+                        )
             },
         );
     }

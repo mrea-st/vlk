@@ -1199,7 +1199,7 @@ fn an_x87_store_is_left_unmodeled_where_the_rounding_may_be_another() {
 
 #[test]
 fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
-    use vlk_arch::arch::x86::st;
+    use vlk_arch::arch::x86::{X87_STATUS, st};
     let written = |code: &[u8]| -> Vec<u16> {
         blocks(code.to_vec())
             .iter()
@@ -1211,26 +1211,44 @@ fn an_unmodeled_x87_instruction_changes_the_registers_in_use() {
             .expect("an unmodeled instruction")
     };
     let slots = |positions: std::ops::Range<u16>| -> Vec<u16> {
-        positions
-            .flat_map(|position| [st(position, false), st(position, true)])
+        std::iter::once(X87_STATUS)
+            .chain(positions.flat_map(|position| [st(position, false), st(position, true)]))
             .collect()
     };
-    // fld1; fldz; fchs; ret
+    // fld1; fldz; fsin; ret
     assert_eq!(
-        written(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xe0, 0xc3]),
+        written(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xfe, 0xc3]),
         slots(0..1)
     );
-    // fld1; fldz; faddp st(1), st; ret
+    // fld1; fldz; fyl2x; ret
     assert_eq!(
-        written(&[0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xc1, 0xc3]),
+        written(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xf1, 0xc3]),
         slots(0..2)
     );
-    // fild dword [rdi]; ret
-    assert_eq!(written(&[0xdb, 0x07, 0xc3]), slots(0..1));
-    // fld1; fistp dword [rdi]; ret: the pop empties the register.
-    assert_eq!(written(&[0xd9, 0xe8, 0xdb, 0x1f, 0xc3]), slots(0..1));
-    // fchs; ret: of a value the function was not called with, by the ABI.
-    assert_eq!(written(&[0xd9, 0xe0, 0xc3]), slots(0..1));
+    // fbld tbyte [rdi]; ret
+    assert_eq!(written(&[0xdf, 0x27, 0xc3]), slots(0..1));
+    // fld1; fbstp tbyte [rdi]; ret: the pop empties the register.
+    assert_eq!(written(&[0xd9, 0xe8, 0xdf, 0x37, 0xc3]), slots(0..1));
+    // fsin; ret: of a value the function was not called with, by the ABI.
+    assert_eq!(written(&[0xd9, 0xfe, 0xc3]), slots(0..1));
+}
+
+#[test]
+fn the_x87_status_word_holds_the_last_comparison_wherever_it_is_stored() {
+    use vlk_arch::arch::x86::X87_STATUS;
+    // fldz; fld1; fcompp; then fnstsw ax or fnstsw [rdi]; ret
+    for store in [&[0xdf, 0xe0][..], &[0xdd, 0x3f]] {
+        let code = [&[0xd9, 0xee, 0xd9, 0xe8, 0xde, 0xd9][..], store, &[0xc3]].concat();
+        let blocks = blocks(code);
+        let stmts: Vec<&Stmt> = blocks.iter().flat_map(|block| &block.stmts).collect();
+        let unmodeled = |stmt: &&Stmt| matches!(stmt, Stmt::Unsupported { .. });
+        assert!(!stmts.iter().any(unmodeled), "{stmts:?}");
+        let reads = |expr: &Expr| vlk_ir::ir::visit::count_register(expr, X87_STATUS) == 1;
+        let stored = stmts
+            .iter()
+            .any(|stmt| stmt.operands().into_iter().any(reads));
+        assert!(stored, "{stmts:?}");
+    }
 }
 
 #[test]
@@ -1252,8 +1270,8 @@ fn what_only_an_unmodeled_x87_instruction_reads_is_dropped() {
             })
             .collect()
     };
-    // fld qword [rdi]; fadd qword [rsi]; ret: the load is all that stays.
-    assert_eq!(kept(&[0xdd, 0x07, 0xdc, 0x06, 0xc3]), [false]);
+    // fld qword [rdi]; fsin; ret: the load is all that stays.
+    assert_eq!(kept(&[0xdd, 0x07, 0xd9, 0xfe, 0xc3]), [false]);
     // fld qword [rdi]; fstp qword [rsi]; ret
     assert_eq!(kept(&[0xdd, 0x07, 0xdd, 0x1e, 0xc3]), [false, true, true]);
     // fld qword [rdi]; test eax, eax; je +2; fstp qword [rsi]; ret: read on

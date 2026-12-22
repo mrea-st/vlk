@@ -219,7 +219,8 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::ExtendSignificand(_)
                 | Operation::ExtendTop(_)
                 | Operation::RoundExtended(_)
-                | Operation::FloatQuiet(_) => *scalar = true,
+                | Operation::FloatQuiet(_)
+                | Operation::Extended(_) => *scalar = true,
                 _ => {}
             }
         }

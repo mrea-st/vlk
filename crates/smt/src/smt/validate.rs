@@ -14,7 +14,7 @@ pub mod objects;
 pub mod product;
 
 use super::{Value, condition, constant, low};
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Operation, Stmt};
+use vlk_ir::ir::{BinOp, Cond, Expr, ExtendedOp, FunctionIr, Operation, Stmt};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State {
@@ -1054,6 +1054,7 @@ pub(super) fn modeled(op: Operation) -> bool {
         | Operation::RoundExtended(_)
         | Operation::FloatQuiet(_)
         | Operation::ReciprocalEstimate { .. } => true,
+        Operation::Extended(op) => !matches!(op, ExtendedOp::Significand(_) | ExtendedOp::Top(_)),
         Operation::MultiplyAddPairs
         | Operation::Results
         | Operation::LongDouble(_)

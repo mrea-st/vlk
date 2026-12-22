@@ -1544,3 +1544,183 @@ fn a_float_through_the_x87_stack_is_the_float_made_quiet() {
     proofs.check();
     wrong.refuted().check();
 }
+
+fn x87_returned(value: Expr) -> FunctionIr {
+    FunctionIr::single_block(Isa::I386, vec![Stmt::Ret { value, at: None }])
+}
+
+/// `before` as the rules leave it, which must change it.
+fn x87_simplified(before: &FunctionIr) -> FunctionIr {
+    let mut after = before.clone();
+    vlk_analysis::passes::simplify::simplify(&mut after);
+    assert_ne!(before.blocks[0].stmts, after.blocks[0].stmts);
+    after
+}
+
+/// The float in `register`, widened.
+fn x87_widened(precision: vlk_types::types::Precision, register: u16) -> [Expr; 2] {
+    use vlk_ir::ir::Operation;
+    [
+        Operation::ExtendSignificand(precision),
+        Operation::ExtendTop(precision),
+    ]
+    .map(|op| Expr::apply(op, vec![Expr::reg(register, 64)]))
+}
+
+#[test]
+fn comparisons_of_widened_floats_are_those_of_the_floats() {
+    use vlk_ir::ir::{ExtendedOp, Operation};
+    use vlk_types::types::Precision::{Double, Single};
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::with_default_strategy();
+    let mut wrong = Proofs::with_default_strategy();
+    let compared = |op, a: [Expr; 2], b: [Expr; 2]| {
+        let args = a.into_iter().chain(b).collect();
+        x87_returned(Expr::apply(Operation::Extended(op), args))
+    };
+    let comparisons = [
+        ExtendedOp::Equal,
+        ExtendedOp::Less,
+        ExtendedOp::LessEqual,
+        ExtendedOp::Unordered,
+    ];
+    for (position, op) in comparisons.into_iter().enumerate() {
+        for (first, second) in [
+            (Single, Single),
+            (Double, Double),
+            (Single, Double),
+            (Double, Single),
+        ] {
+            let name = format!("{op:?} of {first:?} and {second:?}");
+            let before = compared(op, x87_widened(first, 1), x87_widened(second, 2));
+            let after = x87_simplified(&before);
+            proofs.function(name.clone(), &before, &after);
+            let other = comparisons[(position + 1) % comparisons.len()];
+            let other = compared(other, x87_widened(first, 1), x87_widened(second, 2));
+            wrong.function(name, &other, &after);
+        }
+        // One, and minus zero, which a float holds.
+        for constant in [[1 << 63, 0x3fff], [0, 0x8000]] {
+            let before = compared(op, x87_widened(Double, 1), constant.map(Expr::Const));
+            let after = x87_simplified(&before);
+            proofs.function(format!("{op:?} with a constant"), &before, &after);
+        }
+        // No double holds it.
+        let before = compared(
+            op,
+            x87_widened(Double, 1),
+            [u64::MAX, 0x3fff].map(Expr::Const),
+        );
+        let mut after = before.clone();
+        vlk_analysis::passes::simplify::simplify(&mut after);
+        assert_eq!(before.blocks[0].stmts, after.blocks[0].stmts);
+    }
+    proofs.check();
+    wrong.refuted().check();
+}
+
+#[test]
+fn conversions_of_widened_floats_are_those_of_the_floats() {
+    use vlk_ir::ir::{ExtendedOp, Operation, Rounding};
+    use vlk_types::types::Precision::{Double, Single};
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::with_default_strategy();
+    let mut wrong = Proofs::with_default_strategy();
+    for from in [Single, Double] {
+        for bits in [32, 64] {
+            let converted = |rounding| {
+                let op = Operation::Extended(ExtendedOp::ToInteger { bits, rounding });
+                x87_returned(Expr::apply(op, x87_widened(from, 1).to_vec()))
+            };
+            let roundings = [
+                Rounding::TowardZero,
+                Rounding::NearestEven,
+                Rounding::Down,
+                Rounding::Up,
+            ];
+            for (position, rounding) in roundings.into_iter().enumerate() {
+                let name = format!("{from:?} to {bits} bits, {rounding:?}");
+                let before = converted(rounding);
+                let after = x87_simplified(&before);
+                proofs.function(name.clone(), &before, &after);
+                let other = converted(roundings[(position + 1) % roundings.len()]);
+                wrong.function(name, &other, &after);
+            }
+        }
+    }
+    proofs.check();
+    wrong.refuted().check();
+}
+
+#[test]
+fn an_integer_on_the_x87_stack_rounds_like_its_conversion() {
+    use vlk_ir::ir::{ExtendedOp, Operation};
+    use vlk_types::types::Precision::{Double, Single};
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::with_default_strategy();
+    for from in [Single, Double] {
+        let integer = |op| Expr::apply(Operation::Extended(op), vec![Expr::reg(1, 64)]);
+        let before = x87_returned(Expr::apply(
+            Operation::RoundExtended(from),
+            vec![
+                integer(ExtendedOp::IntegerSignificand),
+                integer(ExtendedOp::IntegerTop),
+            ],
+        ));
+        let after = x87_simplified(&before);
+        proofs.function(format!("an integer rounded to {from:?}"), &before, &after);
+    }
+    proofs.check();
+}
+
+#[test]
+fn a_choice_of_widened_floats_is_made_between_the_floats() {
+    use vlk_ir::ir::Operation;
+    use vlk_types::types::Precision::{Double, Single};
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::with_default_strategy();
+    let mut wrong = Proofs::with_default_strategy();
+    let chosen = |to, first, second, conditions: [Cond; 2]| {
+        let [then, els] = [x87_widened(first, 1), x87_widened(second, 2)];
+        let halves = conditions
+            .into_iter()
+            .zip(then.into_iter().zip(els))
+            .map(|(cond, (then, els))| Expr::Select {
+                cond,
+                lhs: Box::new(Expr::reg(6, 32)),
+                rhs: Box::new(Expr::constant(0)),
+                then: Box::new(then),
+                els: Box::new(els),
+            })
+            .collect();
+        x87_returned(Expr::apply(Operation::RoundExtended(to), halves))
+    };
+    for to in [Single, Double] {
+        for (first, second) in [(Single, Double), (Double, Single), (Double, Double)] {
+            let name = format!("{first:?} or {second:?} rounded to {to:?}");
+            let before = chosen(to, first, second, [Cond::Eq; 2]);
+            let after = x87_simplified(&before);
+            proofs.function(name.clone(), &before, &after);
+            let other = chosen(to, first, second, [Cond::Ne; 2]);
+            wrong.function(name, &other, &after);
+            // Halves chosen by different conditions are of no one float.
+            let mixed = chosen(to, first, second, [Cond::Eq, Cond::Ne]);
+            let mut after = mixed.clone();
+            vlk_analysis::passes::simplify::simplify(&mut after);
+            let Stmt::Ret { value, .. } = &after.blocks[0].stmts[0] else {
+                panic!("{after:?}");
+            };
+            assert!(matches!(value, Expr::Apply { .. }), "{value:?}");
+        }
+    }
+    proofs.check();
+    wrong.refuted().check();
+}

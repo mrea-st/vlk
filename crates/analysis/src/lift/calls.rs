@@ -1380,7 +1380,7 @@ pub(crate) fn call_through_as(
 /// The `float` or `double` a callee on i386 returns.
 fn x87_result(image: &Image, summary: Option<&vlk_loader::loader::Summary>) -> Option<CallOutput> {
     let bytes = summary.map_or(0, |summary| summary.float_return);
-    (image.isa == Isa::I386 && bytes != 0).then_some(CallOutput {
+    (image.isa == Isa::I386 && matches!(bytes, 4 | 8)).then_some(CallOutput {
         register: X87_RESULT,
         dest: RegRef {
             index: X87_RESULT,

@@ -788,6 +788,7 @@ fn render_with(
         read_once: Default::default(),
         exact_steps: vlk_analysis::analysis::counters::exact_steps(ir),
         transfer_values: super::transfers::single_use_loads(ir),
+        extended_values: Default::default(),
         taken: Default::default(),
         memo: Default::default(),
     };
@@ -855,6 +856,10 @@ fn render_with(
         &mut call_reserved,
     ));
     let decls = locals.declarations;
+    ctx.extended_values = super::extended_values::join(ir, &mut nodes);
+    for high in ctx.extended_values.values() {
+        variable_types.insert(*high, CType::Named("long double".to_owned()));
+    }
     // The body is rendered first so only slots it names get declared.
     let mut body = render_body(
         ir,
@@ -962,6 +967,9 @@ fn render_with(
     out.insert_str(definitions_at, &debug);
     let helpers = super::vector_helpers::definitions(ir, &out);
     out.insert_str(helpers_at, &super::prelude::section(&helpers));
+    if names_x87_type(ir.isa, &out) {
+        out.insert_str(helpers_at, &super::prelude::section(X87_TYPE_CHECK));
+    }
     if uses_machine_instruction(ir, |instruction| {
         matches!(instruction, MachineInstruction::ArmPacGeneric)
     }) {
@@ -1278,4 +1286,18 @@ pub(super) fn code_names(text: &str) -> impl Iterator<Item = &str> {
         }
         None
     })
+}
+
+/// Elsewhere `long double` is another type, and the code would compute
+/// something else without a word.
+const X87_TYPE_CHECK: &str = "#if __LDBL_MANT_DIG__ != 64\n#error \"this code needs the 80-bit long double of x86: compile it for x86, not for Microsoft's compiler\"\n#endif\n\n";
+
+/// Whether `code`, printed for a target whose `long double` is the x87 format,
+/// uses that type.
+fn names_x87_type(isa: vlk_base::target::Isa, code: &str) -> bool {
+    use vlk_base::target::Isa;
+    matches!(isa, Isa::I386 | Isa::X86_64)
+        && code_names(code)
+            .zip(code_names(code).skip(1))
+            .any(|pair| pair == ("long", "double"))
 }

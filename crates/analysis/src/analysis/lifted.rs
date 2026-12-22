@@ -14,6 +14,7 @@ use super::exceptions::{exception_starts, receive_exceptions};
 use super::float_result::{float_result_of, float_return_slot};
 use super::go_entry::{drop_stack_growth_check, initialize_go_registers};
 use super::mips_calls::keep_registers_read_after_calls;
+use super::x87_result::{self, X87Result};
 use super::{UNKNOWN_SIZE, abi, go_types, indirect, jump_table, results, signature, summary};
 use crate::lift;
 
@@ -237,6 +238,8 @@ pub(super) fn set_returns(blocks: &mut [Block], returned: &Expr) {
 
 struct RegisterReturn {
     float: Option<Precision>,
+    /// A `long double` on the x87 stack that no declaration names.
+    extended: bool,
     ignored: bool,
 }
 
@@ -259,8 +262,23 @@ fn settle_register_return(
             &lift::pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)),
         );
     }
+    let x87 = match declared {
+        None if !stack_results => x87_result::x87_result(program, function.addr, blocks),
+        _ => None,
+    };
+    if x87.is_none() {
+        // What the x87 stack holds is no result of this function.
+        for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            if let Stmt::Ret { value, .. } = stmt
+                && x87_result::returns_extended(value)
+            {
+                *value = lift::returned(image.isa);
+            }
+        }
+    }
     // A function returning a float returns it in xmm0 or v0.
     let float = match declared {
+        None if let Some(X87Result::Float(precision)) = x87 => Some(precision),
         Some(_) => declared_bits.as_ref().and_then(CType::precision),
         None if stack_results => None,
         None => float_result_of(blocks, program, function.addr, &|target| {
@@ -275,7 +293,8 @@ fn settle_register_return(
     // Without debug info, a function whose callers all ignore the return register returns
     // nothing; a linkage stub returns what its library function does. A Go function
     // returns as many values as its callers read.
-    let further = if (image.go_code(function.addr) || declared.is_none())
+    let further = if x87.is_none()
+        && (image.go_code(function.addr) || declared.is_none())
         && float.is_none()
         && !stack_results
     {
@@ -291,6 +310,7 @@ fn settle_register_return(
         None
     };
     let ignored = declared.is_none()
+        && x87.is_none()
         && float.is_none()
         && !stack_results
         && further == 0
@@ -321,9 +341,11 @@ fn settle_register_return(
     if let (Some(precision), Isa::I386) = (float, image.isa) {
         set_returns(blocks, &lift::x87_float_result(precision));
     }
-    if declared.is_some_and(CType::is_long_double)
-        && matches!(image.isa, Isa::I386 | Isa::X86_64)
-        && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8
+    let extended = x87 == Some(X87Result::Extended);
+    if extended
+        || declared.is_some_and(CType::is_long_double)
+            && matches!(image.isa, Isa::I386 | Isa::X86_64)
+            && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8
     {
         let word = vlk_arch::arch::pointer_bytes(image.isa) * 8;
         set_returns(blocks, &lift::x87_long_double_result(word));
@@ -345,7 +367,11 @@ fn settle_register_return(
             }
         }
     }
-    RegisterReturn { float, ignored }
+    RegisterReturn {
+        float,
+        extended,
+        ignored,
+    }
 }
 
 /// None when a piece of the result is on the stack.
@@ -668,6 +694,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let stack_results = stack_results(program, function.addr);
     let RegisterReturn {
         float: float_return,
+        extended,
         ignored,
     } = settle_register_return(
         program,
@@ -753,6 +780,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
                 }
                 .to_owned(),
             ),
+            None if extended => CType::Named("long double".to_owned()),
             None => inferred.map_or(signature.ret, |(_, ret)| ret),
         },
         accesses: signature.accesses,

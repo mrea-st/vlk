@@ -125,6 +125,9 @@ pub(crate) struct Ctx<'a> {
     /// value of the counter's signed width.
     pub(in crate::render) exact_steps: rustc_hash::FxHashSet<(u64, u16)>,
     pub(in crate::render) transfer_values: rustc_hash::FxHashSet<(u16, Expr)>,
+    /// For each variable of the IR that holds the significand of a `long double`,
+    /// the one that holds its sign and exponent, which names it.
+    pub(in crate::render) extended_values: FxHashMap<u16, u16>,
     /// The functions whose address the body takes, to declare ahead of it.
     pub(in crate::render) taken: std::cell::RefCell<std::collections::BTreeSet<String>>,
     pub(in crate::render) memo: Memo,

@@ -27,14 +27,7 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
                 keep[position] = false;
                 continue;
             }
-            // Reading the floating-point status register changes nothing.
-            if let Stmt::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::ArmFloatStatus { write: false },
-                outputs,
-                ..
-            } = stmt
-                && outputs.iter().all(|output| !live.contains(&output.index))
-            {
+            if reads_state_unread(stmt, |register| live.contains(&register)) {
                 keep[position] = false;
                 continue;
             }
@@ -55,6 +48,29 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
             .collect();
         ir.blocks[index].stmts = kept;
     }
+}
+
+/// Drops the reads of a floating-point status or control register that the passes
+/// before left unread.
+pub fn drop_unread_state(ir: &mut FunctionIr) {
+    let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
+    if stmts.any(|stmt| reads_state_unread(stmt, |_| false)) {
+        dce(ir);
+    }
+}
+
+/// Whether `stmt` only reads a floating-point status or control register, which
+/// changes nothing, into registers that are not `live`.
+fn reads_state_unread(stmt: &Stmt, live: impl Fn(u16) -> bool) -> bool {
+    use vlk_ir::ir::MachineInstruction::{ArmFloatStatus, X87Word};
+    matches!(
+        stmt,
+        Stmt::Machine {
+            instruction: ArmFloatStatus { write: false } | X87Word { .. },
+            outputs,
+            ..
+        } if !outputs.iter().any(|output| live(output.index))
+    )
 }
 
 /// Per-block dead-store removal: drops an assignment whose destination no
@@ -134,17 +150,19 @@ fn dce_unchecked(ir: &mut FunctionIr) {
                 || live.contains(&register)
                 || reads.elsewhere(index, register)
         };
-        drop_dead_assignments(block, &outer, sp);
+        drop_dead_assignments(block, &outer, live, sp);
     }
 }
 
 fn drop_dead_assignments(
     block: &mut vlk_ir::ir::Block,
     outer_reads: &impl Fn(u16) -> bool,
+    live_out: &rustc_hash::FxHashSet<u16>,
     sp: u16,
 ) {
     // The registers a kept later statement reads before one writes them.
     let mut live = rustc_hash::FxHashSet::default();
+    let mut written = rustc_hash::FxHashSet::default();
     let mut keep: Vec<bool> = vec![true; block.stmts.len()];
     for (index, stmt) in block.stmts.iter().enumerate().rev() {
         // A read of memory outside the frame may be volatile, so it stays;
@@ -157,8 +175,15 @@ fn drop_dead_assignments(
             keep[index] = false;
             continue;
         }
-        for_each_write(stmt, |written| {
-            live.remove(&written);
+        if reads_state_unread(stmt, |register| {
+            live.contains(&register) || !written.contains(&register) && live_out.contains(&register)
+        }) {
+            keep[index] = false;
+            continue;
+        }
+        for_each_write(stmt, |register| {
+            live.remove(&register);
+            written.insert(register);
         });
         collect_statement_reads(stmt, &mut live);
         // A callee is entered with the stack pointer.

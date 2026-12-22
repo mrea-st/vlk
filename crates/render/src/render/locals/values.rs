@@ -60,6 +60,7 @@ fn walk(nodes: &mut Vec<Node>, ctx: &Ctx<'_>, once: &FxHashSet<u16>) -> bool {
         let supported_width = dest.width == 64
             || matches!(dest.width, 8 | 16 | 32) && unsigned_load_fits(value, dest.width);
         if dest.index < VARIABLE_BASE
+            || ctx.extended_values.contains_key(&dest.index)
             || !supported_width
             || !plain_register(dest.index, ctx)
             || !once.contains(&dest.index)

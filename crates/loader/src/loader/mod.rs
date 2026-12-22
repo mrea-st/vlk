@@ -31,6 +31,7 @@ mod tests;
 mod universal;
 pub mod unwind;
 pub mod wasm;
+mod x87;
 
 pub use bytes::hex;
 pub use container::Container;
@@ -48,6 +49,7 @@ pub use load::{debug_path, isa_of, load, load_unpacked};
 #[cfg(test)]
 pub(crate) use load::{load_file, named};
 pub use universal::{Architecture, Slice};
+pub use x87::X87Precision;
 
 pub fn demangle_name(name: &str) -> String {
     symbols::demangle(name).unwrap_or_else(|| name.to_owned())

@@ -4,7 +4,7 @@ use iced_x86::Mnemonic;
 use vlk_arch::arch::x86::{RAX, RDX, RSP};
 use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, Stmt};
 
-const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_OUTPUTS;
+pub(super) const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_OUTPUTS;
 
 pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
     let bytes = match mnemonic {
@@ -85,6 +85,7 @@ pub(super) fn lift(lifter: &mut Lifter<'_>, mnemonic: Mnemonic) {
         | MachineInstruction::ArmExclusive { .. }
         | MachineInstruction::ArmCacheZero
         | MachineInstruction::ArmPacGeneric
+        | MachineInstruction::X87Word { .. }
         | MachineInstruction::VaStart(_)
         | MachineInstruction::VaArg(_) => unreachable!(),
         MachineInstruction::Cpuid => {

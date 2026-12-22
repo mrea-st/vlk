@@ -1,7 +1,7 @@
-use vlk_ir::ir::Operation;
+use vlk_ir::ir::{ExtendedOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
-fn guarded(name: &str, body: &str) -> String {
+pub(super) fn guarded(name: &str, body: &str) -> String {
     let guard = name.to_uppercase();
     format!("#ifndef {guard}\n#define {guard}\n{body}#endif\n\n")
 }
@@ -74,6 +74,56 @@ pub(super) fn half(op: Operation) -> Option<String> {
     return sign | (uint64_t)(power + 15) << 10 | (kept & 0x3ff);
 }}
 "
+            )
+        }
+        _ => return None,
+    };
+    Some(guarded(&name, &body))
+}
+
+/// The conversion of a `long double` to an integer, the lowest one where it has
+/// none, and the comparison of two as the x87 condition bits.
+pub(super) fn extended_operation(op: ExtendedOp) -> Option<String> {
+    let name = super::name(Operation::Extended(op));
+    let body = match op {
+        ExtendedOp::Relation => {
+            let [greater, less, equal, unordered] = vlk_ir::ir::RELATIONS;
+            format!(
+                "static inline uint64_t {name}(long double a, long double b) {{
+    return a > b ? {greater} : a < b ? {less:#x} : a == b ? {equal:#x} : {unordered:#x};
+}}
+"
+            )
+        }
+        ExtendedOp::ToInteger { bits, rounding } => {
+            let up = match rounding {
+                Rounding::TowardZero => "0",
+                Rounding::NearestEven => "rest > half || (rest == half && (whole & 1))",
+                Rounding::NearestAway => "rest >= half",
+                Rounding::Down => "negative && rest",
+                Rounding::Up => "!negative && rest",
+            };
+            format!(
+                "static inline int{bits}_t {name}(long double value) {{
+    union {{ long double value; struct {{ uint64_t significand; uint16_t top; }} parts; }} in = {{ value }};
+    uint64_t bits = in.parts.significand, whole = 0, rest = bits != 0;
+    const uint64_t half = (uint64_t)1 << 63, lowest = (uint64_t)1 << {};
+    int negative = in.parts.top >> 15, exponent = in.parts.top & 0x7fff, power = exponent - 16383;
+    if (exponent && !(bits >> 63)) return (int{bits}_t)lowest;
+    if (power > 63) return (int{bits}_t)lowest;
+    if (power == -1) rest = bits;
+    if (power >= 0) {{
+        whole = bits >> (63 - power);
+        rest = power == 63 ? 0 : bits << (power + 1);
+    }}
+    int up = {up};
+    if (whole > lowest || (up && whole == lowest)) return (int{bits}_t)lowest;
+    whole += up;
+    if (whole == lowest && !negative) return (int{bits}_t)lowest;
+    return (int{bits}_t)(negative ? 0 - whole : whole);
+}}
+",
+                bits - 1
             )
         }
         _ => return None,

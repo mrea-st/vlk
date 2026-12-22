@@ -499,7 +499,13 @@ fn applied(op: Operation) -> Fact {
         Operation::FloatEqual(_)
         | Operation::FloatLess(_)
         | Operation::FloatLessEqual(_)
-        | Operation::FloatUnordered(_) => return Fact::range(0, 1).unwrap_or(Fact::TOP),
+        | Operation::FloatUnordered(_)
+        | Operation::Extended(
+            vlk_ir::ir::ExtendedOp::Equal
+            | vlk_ir::ir::ExtendedOp::Less
+            | vlk_ir::ir::ExtendedOp::LessEqual
+            | vlk_ir::ir::ExtendedOp::Unordered,
+        ) => return Fact::range(0, 1).unwrap_or(Fact::TOP),
         Operation::ReverseBits(bits) | Operation::FloatToInt { bits, .. } => u32::from(bits),
         Operation::SignBits(bits) => 64 / u32::from(bits),
         Operation::Crc32 { .. } => 32,

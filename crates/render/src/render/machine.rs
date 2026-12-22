@@ -280,6 +280,12 @@ fn render_inner(
                 output(3)
             )
         }
+        MachineInstruction::X87Word { status } => format!(
+            "{{ uint16_t {word}; __asm__ volatile (\"{mnemonic} %0\" : \"=m\"({word})); {} = {word}; }}",
+            output(0),
+            word = super::vacant_name("word", &mut reserved),
+            mnemonic = if status { "fnstsw" } else { "fnstcw" },
+        ),
         MachineInstruction::Xgetbv => format!("{} = _xgetbv({});", output(0), input(0)),
         MachineInstruction::Rdtsc => format!("{} = __rdtsc();", output(0)),
         MachineInstruction::Rdtscp => {

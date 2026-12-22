@@ -97,6 +97,7 @@ pub(crate) fn callee_float_returns(
         let name = match super::summary::summary(program, *target).float_return {
             4 => "float",
             8 => "double",
+            super::x87_result::EXTENDED_BYTES => "long double",
             _ => continue,
         };
         found.insert(*target, vlk_types::types::CType::Named(name.to_owned()));
@@ -500,7 +501,7 @@ enum Fate {
     clippy::rc_buffer,
     reason = "Shared blocks retain Vec ownership so an unshared lift can be taken without cloning its blocks."
 )]
-fn body(program: &Program, addr: u64) -> Option<std::sync::Arc<Vec<Block>>> {
+pub(super) fn body(program: &Program, addr: u64) -> Option<std::sync::Arc<Vec<Block>>> {
     let image = &program.image;
     let Some(value) = image.functions.get(&addr) else {
         return None;

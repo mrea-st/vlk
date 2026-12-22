@@ -147,7 +147,8 @@ pub struct Summary {
     /// the low half of the return register.
     pub narrow_return: bool,
     /// The bytes of the float it returns in the float return register: 4
-    /// or 8, or 0 when it returns none there or that is not known.
+    /// or 8, or 0 when it returns none there or that is not known. On x86, 10
+    /// for a `long double` on the x87 stack.
     #[serde(default)]
     pub float_return: u8,
     /// The registers it may return with changed, when every way out of it
@@ -274,6 +275,8 @@ pub struct Image {
     /// MIPS release 6 code, whose encodings reuse those of instructions
     /// the release removed, and whose float registers each hold a double.
     pub mips_r6: bool,
+    /// The bits x87 arithmetic keeps when a function starts, where the image tells.
+    pub x87_precision: Option<super::x87::X87Precision>,
     pub entry: Option<u64>,
     /// The regular symbol table has no named, defined code symbols.
     pub stripped: bool,
@@ -517,6 +520,8 @@ impl Image {
             float_abi: vlk_base::target::FloatAbi::default(),
             mips_nan2008: false,
             mips_r6: false,
+            x87_precision: matches!(isa, Isa::I386 | Isa::X86_64)
+                .then_some(super::x87::X87Precision::Extended),
             byte_order: match isa {
                 Isa::I386
                 | Isa::X86_64

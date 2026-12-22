@@ -1,9 +1,10 @@
 mod condition;
 mod context;
 mod conversion;
+pub(super) mod extended;
 mod memo;
 mod memory;
-mod operation;
+pub(super) mod operation;
 pub(super) use context::ParameterRead;
 pub(crate) use context::{Ctx, Declared};
 
@@ -88,7 +89,8 @@ fn precedence(expr: &Expr) -> u8 {
             | Operation::FloatToInt { .. }
             | Operation::FloatConvert { .. }
             | Operation::FloatNegate(_) => 12,
-            Operation::RoundExtended(_) if operation::widened(args).is_some() => 12,
+            Operation::RoundExtended(to) => extended::rounded_precedence(*to, args),
+            Operation::Extended(op) => extended::precedence(*op),
             Operation::FloatQuiet(_) => precedence(&args[0]),
             _ => 13,
         },

@@ -43,6 +43,7 @@ pub mod value_width;
 pub mod variables;
 pub mod variadic;
 pub mod widths;
+mod x87_result;
 
 use std::time::Instant;
 use vlk_program::program::Program;

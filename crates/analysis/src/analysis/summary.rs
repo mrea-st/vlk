@@ -1289,12 +1289,20 @@ fn compute(
     let image = &program.image;
     let named = by_name(image, addr);
     let named_kinds = Some(kinds_by_name(image, addr));
+    // Without a prototype, only its callers tell what an import returns.
+    let outside = || Summary {
+        float_return: match super::x87_result::taken_by_callers(program, addr) {
+            Some(precision) if named.arity.is_none() => precision.bits() / 8,
+            _ => named.float_return,
+        },
+        ..named
+    };
     let Some(function) = image.functions.get(&addr) else {
-        return (named, named_kinds, None);
+        return (outside(), named_kinds, None);
     };
     // A linkage stub only jumps on: its callee is in another module.
     if function.sources.contains(&NameSource::Plt) {
-        let shown = super::import_arguments::shown(program, addr, named);
+        let shown = super::import_arguments::shown(program, addr, outside());
         return (shown, named_kinds, None);
     }
     let Some(blocks) = body(program, addr, summaries) else {
@@ -1420,35 +1428,45 @@ fn compute(
             vlk_prototypes::prototypes::Prototype::narrow_return,
         ),
         // A float the convention returns as its bits is no float result.
-        float_return: match (runtime, super::calls::declaration(image, addr)) {
-            (Some(prototype), _) => returned_float(&prototype.ret),
-            (None, Ok(Some(declaration))) => returned_float(&declaration.signature.ret),
-            (None, _) if let Some((_, ret)) = crate::lift::pairs32::declared_types(image, addr) => {
-                returned_float(&ret)
+        float_return: 'result: {
+            match (runtime, super::calls::declaration(image, addr)) {
+                (Some(prototype), _) => returned_float(&prototype.ret),
+                (None, Ok(Some(declaration))) => returned_float(&declaration.signature.ret),
+                (None, _)
+                    if let Some((_, ret)) = crate::lift::pairs32::declared_types(image, addr) =>
+                {
+                    returned_float(&ret)
+                }
+                // Whatever its parameters are.
+                (None, _)
+                    if image.isa == vlk_base::target::Isa::I386
+                        && let Some(ret) =
+                            vlk_loader::loader::dwarf::function_types(image, addr)
+                                .and_then(|types| types.ret) =>
+                {
+                    returned_float(&ret)
+                }
+                // A float result the code of an ARM function shows.
+                (None, _)
+                    if let Some((_, ret)) = crate::lift::pairs32::types(program, addr)
+                        .filter(|(_, ret)| ret.precision().is_some()) =>
+                {
+                    returned_float(&ret)
+                }
+                (None, _)
+                    if let Some(result) = super::x87_result::x87_result(program, addr, &blocks) =>
+                {
+                    break 'result result.bytes();
+                }
+                (None, _) if signature.stack_results.is_empty() => {
+                    super::float_result::float_result_of(&blocks, program, addr, &|target| {
+                        summaries(target).float_return
+                    })
+                }
+                (None, _) => None,
             }
-            // Whatever its parameters are.
-            (None, _)
-                if image.isa == vlk_base::target::Isa::I386
-                    && let Some(ret) = vlk_loader::loader::dwarf::function_types(image, addr)
-                        .and_then(|types| types.ret) =>
-            {
-                returned_float(&ret)
-            }
-            // A float result the code of an ARM function shows.
-            (None, _)
-                if let Some((_, ret)) = crate::lift::pairs32::types(program, addr)
-                    .filter(|(_, ret)| ret.precision().is_some()) =>
-            {
-                returned_float(&ret)
-            }
-            (None, _) if signature.stack_results.is_empty() => {
-                super::float_result::float_result_of(&blocks, program, addr, &|target| {
-                    summaries(target).float_return
-                })
-            }
-            (None, _) => None,
-        }
-        .map_or(0, |precision| precision.bits() / 8),
+            .map_or(0, |precision| precision.bits() / 8)
+        },
         clobbers: with_clobbers
             .then(|| clobbers_of(image, addr, &blocks))
             .flatten(),

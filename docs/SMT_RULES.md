@@ -115,6 +115,11 @@ arbitrary bit patterns, including NaNs. Floating-point exception flags, dynamic 
 processor-specific NaN payloads are not modeled, so folds that would produce a NaN are not
 performed.
 
+Rounded arithmetic in the x87 80-bit format is an unknown function of its operands' bits. Loads,
+integer conversions and comparisons in that format are exact and defined on bit-vectors, and the
+rewrites that turn comparisons and conversions of widened values into operations on floats are
+checked against those definitions.
+
 The constants and expression shapes in the templates form a finite corpus. An accepted obligation
 holds for all values of the symbolic registers, not for every constant, tree shape, surrounding
 program or renderer context. Each query is limited to 10,000,000 Z3 resource units rather than a

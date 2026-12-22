@@ -41,7 +41,10 @@ pub mod x86 {
     /// The `float` or `double` a call on i386 returned, as its bits. The
     /// convention returns it in st(0), widened; no instruction names this one.
     pub const X87_RESULT: u16 = 318;
-    pub const SLOTS: u16 = 319;
+    /// The relation the last x87 comparison found, as the condition bits C0, C2
+    /// and C3 of the status word.
+    pub const X87_STATUS: u16 = 319;
+    pub const SLOTS: u16 = 320;
 
     /// The slot of st(`position`): its significand, or, where `high` is
     /// set, its sign and exponent.

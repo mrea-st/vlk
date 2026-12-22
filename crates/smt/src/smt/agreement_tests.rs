@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::{constant, memory_value};
-use vlk_ir::ir::{BinOp, Expr, LaneOp, Operation, Rounding};
+use vlk_ir::ir::{BinOp, Expr, ExtendedOp, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
 struct Random(u64);
@@ -706,6 +706,46 @@ fn constant_operations_agree_with_the_interpreter() {
                     applications.push((Operation::RoundExtended(precision), args));
                 }
             }
+        }
+    }
+    let extended: Vec<[u64; 2]> = EXTENDED_SIGNIFICANDS
+        .into_iter()
+        .flat_map(|significand| {
+            [0, 1, 0x3ffe, 0x3fff, 0x400e, 0x401e, 0x403e, 0x7fff]
+                .into_iter()
+                .flat_map(move |exponent| {
+                    [[significand, exponent], [significand, 0x8000 | exponent]]
+                })
+        })
+        .collect();
+    for [significand, top] in &extended {
+        for bits in [16, 32, 64] {
+            for rounding in [
+                Rounding::TowardZero,
+                Rounding::NearestEven,
+                Rounding::NearestAway,
+                Rounding::Down,
+                Rounding::Up,
+            ] {
+                let op = Operation::Extended(ExtendedOp::ToInteger { bits, rounding });
+                applications.push((op, vec![*significand, *top]));
+            }
+        }
+        for [other, sign] in extended.iter().step_by(5) {
+            for op in [
+                ExtendedOp::Equal,
+                ExtendedOp::Less,
+                ExtendedOp::LessEqual,
+                ExtendedOp::Unordered,
+                ExtendedOp::Relation,
+            ] {
+                let args = vec![*significand, *top, *other, *sign];
+                applications.push((Operation::Extended(op), args));
+            }
+        }
+        for op in [ExtendedOp::IntegerSignificand, ExtendedOp::IntegerTop] {
+            applications.push((Operation::Extended(op), vec![*significand]));
+            applications.push((Operation::Extended(op), vec![*top]));
         }
     }
     let mut failures = Vec::new();

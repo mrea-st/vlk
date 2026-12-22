@@ -1,5 +1,5 @@
 use super::{Value, constant, low};
-use vlk_ir::ir::{Operation, Rounding};
+use vlk_ir::ir::{ExtendedOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
 fn format_widths(precision: Precision) -> (u32, u32) {
@@ -105,6 +105,9 @@ fn half(op: Operation, raw: &str) -> Option<String> {
 /// bit-vectors: through the floating-point theory the solver gives no answer for
 /// a double widened and rounded back.
 fn extended(op: Operation, args: &[Value]) -> Option<String> {
+    if let Operation::Extended(op) = op {
+        return extended_operation(op, args);
+    }
     let (Operation::ExtendSignificand(precision)
     | Operation::ExtendTop(precision)
     | Operation::RoundExtended(precision)
@@ -139,9 +142,39 @@ fn extended(op: Operation, args: &[Value]) -> Option<String> {
     if let Operation::FloatQuiet(_) = op {
         return Some(terms.word("(concat sign exponent quiet)", width));
     }
-    // A subnormal's leading bit becomes the integer bit, moved up by the powers
-    // of two there are zeros for.
-    terms.bind("n6", format!("(concat fraction {})", zeros(64 - fraction)));
+    // A subnormal's leading bit becomes the integer bit.
+    normalize(
+        &mut terms,
+        format!("(concat fraction {})", zeros(64 - fraction)),
+    );
+    let subnormal = format!("(= exponent {})", zeros(exponent));
+    if let Operation::ExtendSignificand(_) = op {
+        return Some(terms.word(
+            &format!(
+                "(ite {subnormal} n0 (concat #b1 quiet {}))",
+                zeros(63 - fraction)
+            ),
+            64,
+        ));
+    }
+    let moved = moved();
+    let rebias = number(rebias(precision), 15);
+    Some(terms.word(
+        &format!(
+            "(concat sign (ite {subnormal} (ite (= fraction {}) {} (bvsub {rebias} ((_ zero_extend 9) {moved}))) (ite {special} {} (bvadd ((_ zero_extend {}) exponent) {rebias}))))",
+            zeros(fraction),
+            zeros(15),
+            ones(15),
+            15 - exponent
+        ),
+        16,
+    ))
+}
+
+/// Binds `n0` to the 64 bits of `value` moved up by the powers of two there are
+/// leading zeros for, which `z5` to `z0` tell.
+fn normalize(terms: &mut Terms, value: String) {
+    terms.bind("n6", value);
     for power in (0..6).rev() {
         let (from, to, shift) = (
             format!("n{}", power + 1),
@@ -161,32 +194,169 @@ fn extended(op: Operation, args: &[Value]) -> Option<String> {
             ),
         );
     }
-    let subnormal = format!("(= exponent {})", zeros(exponent));
-    if let Operation::ExtendSignificand(_) = op {
-        return Some(terms.word(
-            &format!(
-                "(ite {subnormal} n0 (concat #b1 quiet {}))",
-                zeros(63 - fraction)
-            ),
-            64,
-        ));
-    }
-    let moved: String = (0..6)
+}
+
+/// The zeros [`normalize`] found, in six bits.
+fn moved() -> String {
+    let bits: String = (0..6)
         .rev()
         .map(|power| format!(" (ite z{power} #b1 #b0)"))
         .collect();
-    let rebias = number(rebias(precision), 15);
-    Some(terms.word(
-        &format!(
-            "(concat sign (ite {subnormal} (ite (= fraction {}) {} (bvsub {rebias} (concat {}{moved}))) (ite {special} {} (bvadd ((_ zero_extend {}) exponent) {rebias}))))",
-            zeros(fraction),
+    format!("(concat{bits})")
+}
+
+/// The operations on the x87 80-bit format whose results need no arithmetic.
+fn extended_operation(op: ExtendedOp, args: &[Value]) -> Option<String> {
+    let mut terms = Terms::default();
+    match op {
+        ExtendedOp::Significand(_) | ExtendedOp::Top(_) => None,
+        ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => {
+            terms.bind("x", args[0].term.clone());
+            terms.bind("sign", bits_of("x", 63, 63));
+            normalize(&mut terms, "(ite (= sign #b1) (bvneg x) x)".to_owned());
+            Some(if op == ExtendedOp::IntegerSignificand {
+                terms.word("n0", 64)
+            } else {
+                let exponent = format!(
+                    "(bvsub {} ((_ zero_extend 9) {}))",
+                    number(16383 + 63, 15),
+                    moved()
+                );
+                terms.word(
+                    &format!(
+                        "(ite (= x {}) {} (concat sign {exponent}))",
+                        zeros(64),
+                        zeros(16)
+                    ),
+                    16,
+                )
+            })
+        }
+        ExtendedOp::ToInteger { bits, rounding } => {
+            split(&mut terms, "a", args);
+            Some(to_integer(terms, u32::from(bits), rounding))
+        }
+        ExtendedOp::Equal
+        | ExtendedOp::Less
+        | ExtendedOp::LessEqual
+        | ExtendedOp::Unordered
+        | ExtendedOp::Relation => {
+            split(&mut terms, "a", args);
+            split(&mut terms, "b", &args[2..]);
+            terms.bind("unordered", "(or a_none b_none)".to_owned());
+            for side in ["a", "b"] {
+                terms.bind(
+                    &format!("{side}_size"),
+                    format!(
+                        "(ite (= {side} {}) {} (concat #b0 {side}_power {side}))",
+                        zeros(64),
+                        zeros(80)
+                    ),
+                );
+                terms.bind(
+                    &format!("{side}_key"),
+                    format!("(ite {side}_negative (bvneg {side}_size) {side}_size)"),
+                );
+            }
+            if op == ExtendedOp::Relation {
+                let [greater, less, equal, unordered] =
+                    vlk_ir::ir::RELATIONS.map(|bits| number(bits, 16));
+                return Some(terms.word(
+                    &format!(
+                        "(ite unordered {unordered} (ite (= a_key b_key) {equal} (ite (bvslt a_key b_key) {less} {greater})))"
+                    ),
+                    16,
+                ));
+            }
+            let test = match op {
+                ExtendedOp::LessEqual => "(and (not unordered) (bvsle a_key b_key))",
+                ExtendedOp::Equal => "(and (not unordered) (= a_key b_key))",
+                ExtendedOp::Less => "(and (not unordered) (bvslt a_key b_key))",
+                _ => "unordered",
+            };
+            Some(terms.word(&format!("(ite {test} #b1 #b0)"), 1))
+        }
+    }
+}
+
+/// Names the parts of the value whose significand and top are the first two of
+/// `args`: whether it is no number, its sign and the exponent it counts with.
+fn split(terms: &mut Terms, name: &str, args: &[Value]) {
+    let field = format!("{name}_field");
+    terms.bind(name, args[0].term.clone());
+    terms.bind(&field, bits_of(&args[1].term, 14, 0));
+    terms.bind(
+        &format!("{name}_negative"),
+        format!("(= {} #b1)", bits_of(&args[1].term, 15, 15)),
+    );
+    terms.bind(
+        &format!("{name}_power"),
+        format!("(ite (= {field} {}) {} {field})", zeros(15), number(1, 15)),
+    );
+    terms.bind(
+        &format!("{name}_none"),
+        format!(
+            "(or (and (not (= {field} {})) (= {} #b0)) (and (= {field} {}) (not (= {} {}))))",
             zeros(15),
-            zeros(9),
+            bits_of(name, 63, 63),
             ones(15),
-            15 - exponent
+            bits_of(name, 62, 0),
+            zeros(63)
         ),
-        16,
-    ))
+    );
+}
+
+/// The value `a` rounded to an integer of `bits` bits.
+fn to_integer(mut terms: Terms, bits: u32, mode: Rounding) -> String {
+    let largest = number(16383 + 63, 15);
+    terms.bind("dropped", format!("(bvsub {largest} a_power)"));
+    // Past 66 places nothing is left that rounding could see.
+    terms.bind(
+        "placed",
+        format!(
+            "(bvlshr (concat a {}) ((_ zero_extend 115) (ite (bvugt dropped {1}) {1} dropped)))",
+            zeros(66),
+            number(66, 15)
+        ),
+    );
+    terms.bind("whole", bits_of("placed", 129, 66));
+    terms.bind("rest", bits_of("placed", 65, 0));
+    let half = format!("(bvshl {} {})", number(1, 66), number(65, 66));
+    let some = format!("(not (= rest {}))", zeros(66));
+    terms.bind(
+        "up",
+        match mode {
+            Rounding::NearestEven => format!(
+                "(or (bvugt rest {half}) (and (= rest {half}) (= {} #b1)))",
+                bits_of("whole", 0, 0)
+            ),
+            Rounding::NearestAway => format!("(bvuge rest {half})"),
+            Rounding::Down => format!("(and a_negative {some})"),
+            Rounding::Up => format!("(and (not a_negative) {some})"),
+            Rounding::TowardZero => "false".to_owned(),
+        },
+    );
+    terms.bind(
+        "rounded",
+        format!(
+            "(bvadd (concat #b0 whole) (ite up {} {}))",
+            number(1, 65),
+            zeros(65)
+        ),
+    );
+    let lowest = 1u64 << (bits - 1);
+    let limit = number(lowest, 65);
+    let fits = format!(
+        "(and (not a_none) (bvule a_power {largest}) (ite a_negative (bvule rounded {limit}) (bvult rounded {limit})))"
+    );
+    terms.bind("size", bits_of("rounded", bits - 1, 0));
+    terms.word(
+        &format!(
+            "(ite {fits} (ite a_negative (bvneg size) size) {})",
+            number(lowest, bits)
+        ),
+        bits,
+    )
 }
 
 /// `significand` and `top` rounded to nearest, ties to even.

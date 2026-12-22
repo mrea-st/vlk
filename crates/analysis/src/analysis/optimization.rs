@@ -79,6 +79,7 @@ pub(super) fn optimize(
         ir.addresses = refs::addresses(&references);
     }
     simplification.add(changes);
+    passes::dce::drop_unread_state(&mut ir);
     record_callees(&mut ir, program);
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
     ir.numbers = refs::numbers(&ir, program);
@@ -834,6 +835,7 @@ fn cleanup_after_split(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
+    passes::x87::settle_comparisons(ir);
     passes::dce::dce(ir);
     Ok(())
 }
@@ -866,6 +868,7 @@ fn cleanup_after_types(ir: &mut FunctionIr, deadline: Option<Instant>) -> Result
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
+    passes::x87::join_halves(ir);
     passes::dce::dce(ir);
     if let Err(error) = passed(deadline) {
         return Err(error);

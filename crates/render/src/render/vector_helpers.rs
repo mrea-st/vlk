@@ -29,8 +29,8 @@ pub(super) fn definitions(ir: &FunctionIr, code: &str) -> String {
             collect(value, &mut found);
         }
     }
-    if found.is_empty() {
-        return String::new();
+    for (name, body) in super::expr::extended::HELPERS {
+        found.insert(name.to_owned(), float_bits::guarded(name, body));
     }
     let called: rustc_hash::FxHashSet<&str> = super::function::code_names(code).collect();
     found
@@ -47,6 +47,7 @@ fn definition(op: Operation) -> Option<String> {
         Operation::ExtendSignificand(_) | Operation::ExtendTop(_) | Operation::RoundExtended(_) => {
             return float_bits::extended(op);
         }
+        Operation::Extended(op) => return float_bits::extended_operation(op),
         Operation::ReciprocalEstimate { .. } => return float_bits::estimate(op),
         _ => {}
     }

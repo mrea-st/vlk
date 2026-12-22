@@ -94,8 +94,20 @@ instruction set, such as where functions start in code without symbols, is in
 
 ### Instruction set notes
 
-- **x86-32** handles ELF and PE, four-byte stack slots, and cdecl, stdcall, fastcall and thiscall
-  integer arguments; calls with unknown argument counts are rejected.
+- **x86-32** handles ELF and PE, four-byte stack slots, and integer and
+  floating-point arguments under cdecl, stdcall, fastcall, thiscall and the convention that
+  passes the first three words of a local function in eax, edx and ecx; calls with unknown
+  argument counts are rejected. x87 code computes in the
+  80-bit format, and its values print as `long double` where a `float` or `double` would not give
+  the same result; such code stops the compiler where `long double` is another type. A function
+  declared to return a `float` or `double` returns the value rounded to it. Arithmetic is exact
+  where the control word keeps all 64 bits of the significand, as on Linux and macOS and in
+  Windows programs whose start code resets the unit. Where it keeps those of a double, as in
+  Windows programs whose runtime asks for that and on FreeBSD, it prints as arithmetic on
+  doubles, which overflows and underflows earlier than the 80-bit exponents do. Other Windows
+  files do not tell, and their x87 arithmetic is marked unsupported, as it is after a function
+  sets the precision itself or loads values wider than a double in a program that keeps a
+  double's bits.
 - **ARM32** handles A32 and T32, conditional execution, and AAPCS register and stack arguments:
   declared 64-bit values in register pairs, and declared floats in core registers under the base
   standard or in s0 to s15 and d0 to d7 under its VFP variant. Declared structures and unions

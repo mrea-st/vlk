@@ -181,12 +181,19 @@ fn returned(target: &str, level: &str) -> impl Fn(&str) -> String {
     move |name| {
         let mut binary = binary.borrow_mut();
         let address = binary.find(name).expect("the function").addr;
-        let code = binary
+        binary
             .decompile(address, None, None)
-            .expect("the function decompiles");
-        let body = code.rsplit("/* end vlk prelude */").next();
-        body.expect("the code after the prelude").to_owned()
+            .expect("the function decompiles")
     }
+}
+
+/// The function `code` prints, without the definitions before it.
+fn body(code: &str) -> &str {
+    let parts = code.rsplit("/* end vlk prelude */");
+    parts
+        .into_iter()
+        .next()
+        .expect("the code after the prelude")
 }
 
 #[test]
@@ -202,6 +209,7 @@ fn floats_are_returned_on_the_x87_stack() {
             ("up", "long double up("),
         ] {
             let printed = code(name);
+            let printed = body(&printed);
             assert!(printed.contains(expected), "{level}\n{printed}");
             for fault in ["unsupported", "undefined", "vlk_extended_to"] {
                 assert!(!printed.contains(fault), "{level}\n{printed}");
@@ -217,6 +225,7 @@ fn a_long_double_passed_and_returned_prints_as_itself() {
             let code = returned(target, level);
             for name in ["same", "down"] {
                 let printed = code(name);
+                let printed = body(&printed);
                 let line = printed
                     .lines()
                     .find(|line| line.contains("return "))
@@ -230,6 +239,7 @@ fn a_long_double_passed_and_returned_prints_as_itself() {
     }
     // The long double takes no integer register from the parameter after it.
     let printed = returned("x86_64-linux-gnu", "-O2")("after");
+    let printed = body(&printed);
     assert!(printed.contains(" - b;"), "{printed}");
 }
 
@@ -240,4 +250,394 @@ fn a_float_from_an_unknown_callee_is_marked() {
         printed.contains("unsupported: x87 result of the call"),
         "{printed}"
     );
+}
+
+#[test]
+fn a_result_no_declaration_names_is_found_on_the_x87_stack() {
+    let dir = common::root().join("target/x87");
+    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let source = "\
+        extern double outside(int);\n\
+        __attribute__((noinline)) double load(double *p) { return *p; }\n\
+        __attribute__((noinline)) float single(float *p) { return *p; }\n\
+        __attribute__((noinline)) long double whole(long double *p) { return *p; }\n\
+        double last(double *p, int n) { double x = 0; while (n--) x = *p++; return x; }\n\
+        void rounds(long double *p, double *to) { *to = whole(p); }\n\
+        void takes(double *to) { *to = outside(1); }\n\
+        double passed(double *p) { return load(p + 1); }\n\
+        int integer(double *p, double *to) { *to = *p; return 7; }\n";
+    for level in ["-O0", "-O2"] {
+        let input = dir.join(format!("undeclared{level}.c"));
+        let object = input.with_extension("o");
+        common::compiler::compile_file(
+            std::process::Command::new("clang")
+                .args(["--target=i386-linux-gnu", "-mno-sse", level, "-c"])
+                .arg(&input)
+                .arg("-o")
+                .arg(&object),
+            &input,
+            source,
+        );
+        let mut binary =
+            vlk::service::Binary::open(&object).expect("the compiled object must be readable");
+        for (name, start) in [
+            ("load", "double load("),
+            ("single", "float single("),
+            // Its one caller rounds it to a double.
+            ("whole", "double whole("),
+            ("last", "double last("),
+            ("passed", "double passed("),
+            ("integer", "int32_t integer("),
+            ("takes", "takes("),
+        ] {
+            let address = binary.find(name).expect("the function").addr;
+            let code = binary
+                .decompile(address, None, None)
+                .expect("the function decompiles");
+            assert!(code.contains(start), "{level}\n{code}");
+            assert!(!code.contains("unsupported"), "{level}\n{code}");
+        }
+    }
+}
+
+#[test]
+fn code_using_the_x87_type_refuses_another_long_double() {
+    let code = returned("i386-linux-gnu", "-O2")("same");
+    assert!(code.contains("long double same("), "{code}");
+    let input = common::root().join("target/x87/refused.c");
+    std::fs::write(&input, format!("#include <stdint.h>\n{code}"))
+        .expect("the source must be writable");
+    let compiles = |target: &str| {
+        std::process::Command::new("clang")
+            .args([target, "-ffreestanding", "-fsyntax-only"])
+            .arg(&input)
+            .output()
+            .expect("clang must run")
+    };
+    let accepted = compiles("--target=i386-linux-gnu");
+    let message = String::from_utf8_lossy(&accepted.stderr);
+    assert!(accepted.status.success(), "{message}\n{code}");
+    for target in [
+        "--target=aarch64-linux-gnu",
+        "--target=arm64-apple-macos",
+        "--target=i386-pc-windows-msvc",
+    ] {
+        let refused = compiles(target);
+        let message = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{target}\n{code}");
+        assert!(
+            message.contains("needs the 80-bit long double of x86"),
+            "{message}"
+        );
+    }
+}
+
+/// What the functions of [`the_printed_arithmetic_computes_what_the_code_does`]
+/// compute in the 80-bit format, with the results stored as the code stores them:
+/// `kept` is the type a sum is kept in from one round of the loop to the next.
+const ARITHMETIC_REFERENCES: &str = "\
+typedef long double wide;\n\
+static double ref_mul_add(double x, double y, double z) { return (double)((wide)x * y + z); }\n\
+static double ref_quotient(double x, double y, double z) { (void)z; return (double)(((wide)x - y) / ((wide)x + y)); }\n\
+static double ref_reversed(double x, double y, double z) { return (double)(z - (wide)y / x); }\n\
+static double ref_opposite(double x, double y, double z) { (void)z; return (double)-((wide)x * y); }\n\
+static double ref_size(double x, double y, double z) { (void)z; return (double)__builtin_fabsl((wide)x + y); }\n\
+static double ref_root(double x, double y, double z) { (void)z; return (double)__builtin_sqrtl((wide)x + y); }\n\
+static double ref_sum(double x, double y, double z) { kept s = 0; for (int i = 0; i < 3; ++i) s = (kept)((wide)s * x + y - z); return (double)s; }\n\
+static double ref_product(double x, double y, double z) { (void)z; return (float)((wide)(float)x * (float)y); }\n\
+static double ref_counted(double x, double y, double z) { (void)y; (void)z; return (double)((wide)(int)(long long)x + 0.5L); }\n\
+static double ref_scaled(double x, double y, double z) { (void)z; return (double)((wide)(x > -9e18 && x < 9e18 ? (long long)x : 1) * y); }\n\
+static double ref_whole(double x, double y, double z) { (void)y; (void)z; return x > -2147483649.0 && x < 2147483648.0 ? (int)x : -2147483648.0; }\n\
+static double ref_long_whole(double x, double y, double z) { (void)y; (void)z; return x >= -0x1p63 && x < 0x1p63 ? (long long)x : -0x1p63; }\n\
+static double ref_order(double x, double y, double z) { (void)z; return (x < y) | (x <= y) << 1 | (x == y) << 2 | (x != y) << 3 | (x > y) << 4 | (x >= y) << 5; }\n\
+static double ref_branch(double x, double y, double z) { if ((wide)x * y > z) return 1; if (x < y) return 2; return x == z ? 3 : 4; }\n\
+static double ref_twice(double x, double y, double z) { kept a = (kept)((wide)x + y), b = (kept)((wide)x - y); return (double)((wide)a * b + (wide)a / z + b); }\n\
+static double ref_clamped(double x, double y, double z) { return x < y ? y : x > z ? z : x; }\n";
+
+/// The printed code is compiled for x86-64, whose `long double` is the format the
+/// i386 code computed in, and run.
+#[test]
+fn the_printed_arithmetic_computes_what_the_code_does() {
+    let source = "\
+        double mul_add(double x, double y, double z) { return x * y + z; }\n\
+        double quotient(double x, double y, double z) { return (x - y) / (x + y); }\n\
+        double reversed(double x, double y, double z) { return z - y / x; }\n\
+        double opposite(double x, double y, double z) { return -(x * y); }\n\
+        double size(double x, double y, double z) { return __builtin_fabs(x + y); }\n\
+        double root(double x, double y, double z) { return __builtin_sqrt(x + y); }\n\
+        double sum_of(double x, double y, double z, int n) { double s = 0; for (int i = 0; i < n; ++i) s = s * x + y - z; return s; }\n\
+        float product_of(float x, float y) { return x * y; }\n\
+        double counted_of(int n) { return n + 0.5; }\n\
+        double scaled_of(long long n, double y) { return n * y; }\n\
+        int whole_of(double x) { return (int)x; }\n\
+        long long long_whole_of(double x) { return (long long)x; }\n\
+        int order_of(double x, double y) { return (x < y) | (x <= y) << 1 | (x == y) << 2 | (x != y) << 3 | (x > y) << 4 | (x >= y) << 5; }\n\
+        int branch_of(double x, double y, double z) { if (x * y > z) return 1; if (x < y) return 2; return x == z ? 3 : 4; }\n\
+        double twice(double x, double y, double z) { double a = x + y, b = x - y; return a * b + a / z + b; }\n\
+        double clamped(double x, double y, double z) { return x < y ? y : x > z ? z : x; }\n";
+    let wrappers = "\
+static double call_mul_add(double x, double y, double z) { return mul_add(x, y, z); }\n\
+static double call_quotient(double x, double y, double z) { return quotient(x, y, z); }\n\
+static double call_reversed(double x, double y, double z) { return reversed(x, y, z); }\n\
+static double call_opposite(double x, double y, double z) { return opposite(x, y, z); }\n\
+static double call_size(double x, double y, double z) { return size(x, y, z); }\n\
+static double call_root(double x, double y, double z) { return root(x, y, z); }\n\
+static double call_sum(double x, double y, double z) { return sum_of(x, y, z, 3); }\n\
+static double call_product(double x, double y, double z) { (void)z; return product_of((float)x, (float)y); }\n\
+static double call_counted(double x, double y, double z) { (void)y; (void)z; return counted_of((int)(long long)x); }\n\
+static double call_scaled(double x, double y, double z) { (void)z; return scaled_of(x > -9e18 && x < 9e18 ? (long long)x : 1, y); }\n\
+static double call_whole(double x, double y, double z) { (void)y; (void)z; return (int)whole_of(x); }\n\
+static double call_long_whole(double x, double y, double z) { (void)y; (void)z; return (long long)long_whole_of(x); }\n\
+static double call_order(double x, double y, double z) { (void)z; return (int)order_of(x, y); }\n\
+static double call_branch(double x, double y, double z) { return (int)branch_of(x, y, z); }\n\
+static double call_twice(double x, double y, double z) { return twice(x, y, z); }\n\
+static double call_clamped(double x, double y, double z) { return clamped(x, y, z); }\n";
+    let functions = [
+        "mul_add",
+        "quotient",
+        "reversed",
+        "opposite",
+        "size",
+        "root",
+        "sum_of",
+        "product_of",
+        "counted_of",
+        "scaled_of",
+        "whole_of",
+        "long_whole_of",
+        "order_of",
+        "branch_of",
+        "twice",
+        "clamped",
+    ];
+    let checks: String = functions
+        .iter()
+        .map(|name| format!("CHECK({});\n", name.trim_end_matches("_of")))
+        .collect();
+    let (compiler, _) = common::compiler::cross();
+    let dir = common::root().join("target/x87");
+    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    // Compiles to an object or a program at a level.
+    type Compile<'a> = &'a dyn Fn(&str, &std::path::Path) -> std::process::Command;
+    let object: Compile = &|level, input| {
+        let mut command = std::process::Command::new(&compiler);
+        command
+            .args([
+                "--target=i386-linux-gnu",
+                "-mno-sse",
+                "-fno-math-errno",
+                "-g",
+                level,
+                "-c",
+            ])
+            .arg(input);
+        command
+    };
+    // Another compiler's exchanges and comparisons, in a program whose start code
+    // tells the precision.
+    const WINDOWS: &str = "i686-w64-mingw32-gcc";
+    let program: Compile = &|level, input| {
+        let main = input.with_file_name("main.c");
+        std::fs::write(&main, "int main(void) { return 0; }\n").expect("the source is writable");
+        let mut command = std::process::Command::new(WINDOWS);
+        command
+            .args(["-mfpmath=387"])
+            .args(["-fno-math-errno", "-g", level])
+            .args([input, &main]);
+        command
+    };
+    let mut compilers = vec![("elf", object)];
+    if std::process::Command::new(WINDOWS)
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        compilers.push(("windows", program));
+    }
+    for (system, level, kept, compile) in compilers.into_iter().flat_map(|(system, compile)| {
+        [("-O0", "double"), ("-O2", "wide")].map(|(level, kept)| (system, level, kept, compile))
+    }) {
+        let level = &format!("{system}{level}");
+        let input = dir.join(format!("arithmetic-{level}.c"));
+        let object = input.with_extension("o");
+        let flag = level.trim_start_matches(system);
+        common::compiler::compile_file(
+            compile(flag, &input).arg("-o").arg(&object),
+            &input,
+            source,
+        );
+        let mut binary =
+            vlk::service::Binary::open(&object).expect("the compiled object must be readable");
+        let printed: String = functions
+            .iter()
+            .map(|name| {
+                let address = binary.find(name).expect("the function").addr;
+                let code = binary
+                    .decompile(address, None, None)
+                    .expect("the function decompiles");
+                assert!(!code.contains("unsupported"), "{level}\n{code}");
+                assert!(!code.contains("undefined"), "{level}\n{code}");
+                assert!(!code.contains("__asm__"), "{level}\n{code}");
+                for helper in ["vlk_extended_significand(", "vlk_extended_to_"] {
+                    assert!(!body(&code).contains(helper), "{level}\n{code}");
+                }
+                // The names of a Windows program start with an underscore.
+                format!("#define {name} _{name}\n").repeat(usize::from(system == "windows")) + &code
+            })
+            .collect();
+        let program = format!(
+            "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n{}\n{}\n{wrappers}\n\
+             static uint64_t bits(double value) {{ uint64_t out; if (value != value) return 0; memcpy(&out, &value, 8); return out; }}\n\
+             #define CHECK(name) do {{ double got = call_##name(x, y, z), expected = ref_##name(x, y, z); if (bits(got) != bits(expected)) {{ if (failed++ < 20) printf(#name \" %a %a %a: %a, not %a\\n\", x, y, z, got, expected); }} }} while (0)\n\
+             int main(void) {{\n\
+             static const double values[] = {{ 0.0, -0.0, 1.0, -1.0, 0.1, 3.0, 0x1.fffffffffffffp0, 0x1.0000000000001p0, 0x1p-53, 0x1.8p-53, -2.5, 1e16, 123456789.75, -2147483648.5, 2147483647.5, 0x1p62, 0x1.fffffffffffffp1023, 0x1p-1022, 0x1p-1074, 0x1.23456789abcdep-1000, __builtin_inf(), -__builtin_inf(), __builtin_nan(\"\") }};\n\
+             enum {{ COUNT = sizeof values / sizeof *values }};\n\
+             int failed = 0;\n\
+             for (int i = 0; i < COUNT; ++i) for (int j = 0; j < COUNT; ++j) for (int k = 0; k < COUNT; ++k) {{\n\
+             double x = values[i], y = values[j], z = values[k];\n{checks}}}\n\
+             return failed != 0;\n}}\n",
+            vlk::render::combine(&printed),
+            ARITHMETIC_REFERENCES.replace("kept", kept),
+        );
+        let path = dir.join(format!("run-{level}.c"));
+        std::fs::write(&path, program).expect("the program must be writable");
+        if cfg!(all(target_arch = "aarch64", not(target_os = "macos"))) {
+            continue;
+        }
+        for run_level in ["-O0", "-O2"] {
+            let executable = path.with_extension("run");
+            let mut command = std::process::Command::new("cc");
+            if cfg!(target_os = "macos") {
+                command.args(["-arch", "x86_64"]);
+            }
+            let compiled = command
+                .args(["-fwrapv", "-fno-strict-aliasing", run_level])
+                .arg(&path)
+                .arg("-lm")
+                .arg("-o")
+                .arg(&executable)
+                .output()
+                .expect("running the C compiler");
+            let message = String::from_utf8_lossy(&compiled.stderr);
+            assert!(
+                compiled.status.success(),
+                "{level} {}\n{message}",
+                path.display()
+            );
+            let ran = std::process::Command::new(&executable)
+                .output()
+                .expect("running the compiled checks");
+            assert!(
+                ran.status.success(),
+                "{level} {run_level} {}\n{}",
+                path.display(),
+                String::from_utf8_lossy(&ran.stdout)
+            );
+        }
+    }
+}
+
+#[test]
+fn declared_floats_are_read_where_each_i386_convention_passes_them() {
+    let (compiler, _) = common::compiler::cross();
+    let dir = common::root().join("target/x87");
+    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let conventions = [
+        ("plain", "cdecl"),
+        ("standard", "stdcall"),
+        ("fast", "fastcall"),
+        ("member", "thiscall"),
+        ("registers", "regparm(3)"),
+    ];
+    let source: String = conventions
+        .iter()
+        .map(|(name, convention)| {
+            format!(
+                "__attribute__(({convention}, noinline)) double {name}(int a, float x, double y, int b) {{ return (a + b * 3) * y - x; }}\n\
+                 double call_{name}(int a, float *x, double *y, int b) {{ return {name}(a, *x, *y, b); }}\n"
+            )
+        })
+        .collect();
+    for level in ["-O0", "-O2"] {
+        let input = dir.join(format!("conventions{level}.c"));
+        let object = input.with_extension("o");
+        common::compiler::compile_file(
+            std::process::Command::new(&compiler)
+                .args(["--target=i386-linux-gnu", "-mno-sse", "-g", level, "-c"])
+                .arg(&input)
+                .arg("-o")
+                .arg(&object),
+            &input,
+            &source,
+        );
+        let mut binary =
+            vlk::service::Binary::open(&object).expect("the compiled object must be readable");
+        for (name, _) in conventions {
+            let mut printed = |name: &str| {
+                let address = binary.find(name).expect("the function").addr;
+                binary
+                    .decompile(address, None, None)
+                    .expect("the function decompiles")
+            };
+            let code = printed(name);
+            let code = body(&code);
+            assert!(
+                code.contains(&format!(" {name}(int a, float x, double y, int b)")),
+                "{level}\n{code}"
+            );
+            for read in ["a", "x", "y", "b"] {
+                let text = code.split_once('{').expect("a body").1;
+                let mut words = text.split(|at: char| !at.is_alphanumeric() && at != '_');
+                assert!(words.any(|word| word == read), "{level} {read}\n{code}");
+            }
+            for fault in ["unsupported", "undefined", "vlk_entry", "union"] {
+                assert!(!code.contains(fault), "{level}\n{code}");
+            }
+            let code = printed(&format!("call_{name}"));
+            let code = body(&code);
+            let call = code
+                .lines()
+                .find(|line| line.contains(&format!(" {name}(a, ")))
+                .unwrap_or_else(|| panic!("{level}\n{code}"));
+            assert!(call.contains(", b)"), "{level}\n{code}");
+        }
+    }
+}
+
+/// What the code reads of the unit's own words is read there, not made up.
+#[test]
+fn the_words_of_the_x87_unit_are_read_from_it() {
+    let (compiler, _) = common::compiler::cross();
+    let dir = common::root().join("target/x87");
+    std::fs::create_dir_all(&dir).expect("the test output directory must be creatable");
+    let input = dir.join("words.c");
+    let object = input.with_extension("o");
+    let source = "unsigned short status(void) { unsigned short w; __asm__(\"fnstsw %0\" : \"=a\"(w)); return w; }\n\
+                  unsigned short control(void) { unsigned short w; __asm__(\"fnstcw %0\" : \"=m\"(w)); return w; }\n\
+                  int single(void) { unsigned short w; __asm__(\"fnstcw %0\" : \"=m\"(w)); return (w & 0x300) == 0; }\n";
+    common::compiler::compile_file(
+        std::process::Command::new(compiler)
+            .args(["--target=i386-linux-gnu", "-mno-sse", "-O2", "-c"])
+            .arg(&input)
+            .arg("-o")
+            .arg(&object),
+        &input,
+        source,
+    );
+    let mut binary = vlk::service::Binary::open(&object).expect("the object must be readable");
+    for (name, instruction) in [
+        ("status", "fnstsw"),
+        ("control", "fnstcw"),
+        ("single", "fnstcw"),
+    ] {
+        let address = binary.find(name).expect("the function").addr;
+        let code = binary
+            .decompile(address, None, None)
+            .expect("the function decompiles");
+        assert!(
+            code.contains(&format!("__asm__ volatile (\"{instruction} %0\"")),
+            "{code}"
+        );
+        assert!(!code.contains("undefined"), "{code}");
+    }
 }

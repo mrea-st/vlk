@@ -1400,3 +1400,70 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
         );
     }
 }
+
+#[test]
+fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
+    if !crate::smt::z3_available("float status validation") {
+        return;
+    }
+    use vlk_ir::ir::MachineInstruction::{ArmFloatStatus, X87Word};
+    for (isa, instruction) in [
+        (vlk_base::target::Isa::I386, X87Word { status: true }),
+        (vlk_base::target::Isa::I386, X87Word { status: false }),
+        (
+            vlk_base::target::Isa::Arm32,
+            ArmFloatStatus { write: false },
+        ),
+    ] {
+        let word = vlk_ir::ir::VARIABLE_BASE;
+        let read = Stmt::Machine {
+            at: None,
+            instruction,
+            inputs: Vec::new(),
+            outputs: vec![RegRef {
+                index: word,
+                width: 64,
+            }],
+        };
+        let returned = |value| Stmt::Ret { value, at: None };
+        let function = |stmts: Vec<Stmt>| FunctionIr::single_block(isa, stmts);
+        let site = "passes::dce::dce";
+        let unused = function(vec![read.clone(), returned(Expr::reg(0, 32))]);
+        let mut dropped = unused.clone();
+        vlk_analysis::passes::dce::dce(&mut dropped);
+        assert_eq!(dropped.blocks[0].stmts, [returned(Expr::reg(0, 32))]);
+        let verdict = product::check(
+            &application_of(site, unused, &dropped),
+            50_000_000,
+            1_000_000_000,
+        );
+        assert_eq!(verdict, product::Verdict::Proved, "{instruction:?}");
+        let used = function(vec![read, returned(Expr::reg(word, 32))]);
+        let mut kept = used.clone();
+        vlk_analysis::passes::dce::dce(&mut kept);
+        assert_eq!(kept.blocks[0].stmts, used.blocks[0].stmts);
+        let wrong = function(vec![returned(Expr::reg(word, 32))]);
+        let verdict = product::check(
+            &application_of(site, used.clone(), &wrong),
+            50_000_000,
+            1_000_000_000,
+        );
+        assert_ne!(verdict, product::Verdict::Proved, "{instruction:?}");
+        // The next block reads it.
+        let split = |mut ir: FunctionIr| {
+            let stmts = vec![ir.blocks[0].stmts.pop().expect("a return")];
+            let start = ir.blocks[0].start + 0x10;
+            ir.blocks.push(vlk_ir::ir::Block { start, stmts });
+            ir
+        };
+        let mut kept = split(used.clone());
+        vlk_analysis::passes::dce::dce(&mut kept);
+        assert_eq!(kept.blocks[0].stmts.len(), 1);
+        let verdict = product::check(
+            &application_of(site, split(used), &split(wrong)),
+            50_000_000,
+            1_000_000_000,
+        );
+        assert_ne!(verdict, product::Verdict::Proved, "{instruction:?}");
+    }
+}
