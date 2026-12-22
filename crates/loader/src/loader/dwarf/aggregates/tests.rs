@@ -254,3 +254,74 @@ fn a_pointer_without_a_size_is_as_wide_as_the_units_addresses() {
         .collect();
     assert_eq!(layout, [(0, "name", 4), (4, "count", 4)]);
 }
+
+/// `struct table { int counts[3]; int total; };` with the array's upper bound
+/// an implicit constant, which the abbreviation holds.
+fn implicit_bound() -> (Vec<u8>, Vec<u8>) {
+    let mut abbrev = Vec::new();
+    type Abbreviation = (u8, u8, bool, &'static [(u8, u8)]);
+    let entries: &[Abbreviation] = &[
+        (1, 0x11, true, &[]),
+        (2, 0x24, false, &[(0x03, 0x08), (0x0b, 0x0b), (0x3e, 0x0b)]),
+        (3, 0x13, true, &[(0x03, 0x08), (0x0b, 0x0b)]),
+        (4, 0x0d, false, &[(0x03, 0x08), (0x49, 0x13), (0x38, 0x0b)]),
+        (5, 0x01, true, &[(0x49, 0x13)]),
+    ];
+    for (code, tag, children, attributes) in entries {
+        abbrev.extend([*code, *tag, u8::from(*children)]);
+        for (name, form) in *attributes {
+            abbrev.extend([*name, *form]);
+        }
+        abbrev.extend([0, 0]);
+    }
+    // A subrange whose DW_AT_upper_bound is DW_FORM_implicit_const 2.
+    abbrev.extend([6, 0x21, 0, 0x2f, 0x21, 2, 0, 0]);
+    abbrev.push(0);
+    let header = 11;
+    let mut dies = vec![1];
+    let integer = dies.len() + header;
+    dies.push(2);
+    dies.extend(b"int\0");
+    dies.extend([4, 5]);
+    let array = dies.len() + header;
+    dies.push(5);
+    let element = reference(&mut dies);
+    dies.extend([6, 0]);
+    dies.push(3);
+    dies.extend(b"table\0");
+    dies.push(16);
+    let mut fields = Vec::new();
+    for (name, at) in [("counts", 0u8), ("total", 12)] {
+        dies.push(4);
+        dies.extend(name.as_bytes());
+        dies.push(0);
+        fields.push(reference(&mut dies));
+        dies.push(at);
+    }
+    dies.push(0);
+    dies.push(0);
+    patch(&mut dies, element, integer);
+    patch(&mut dies, fields[0], array);
+    patch(&mut dies, fields[1], integer);
+    (information(&dies), abbrev)
+}
+
+#[test]
+fn an_array_bound_given_as_an_implicit_constant_sizes_the_array() {
+    let (info, abbrev) = implicit_bound();
+    let dwarf = Dwarf::load(|id| -> Result<_, gimli::Error> {
+        Ok(EndianSlice::new(
+            match id {
+                SectionId::DebugInfo => &info[..],
+                SectionId::DebugAbbrev => &abbrev[..],
+                _ => &[],
+            },
+            RunTimeEndian::Little,
+        ))
+    })
+    .unwrap();
+    let unit = dwarf.unit(dwarf.units().next().unwrap().unwrap()).unwrap();
+    let definitions = super::definitions(&dwarf, &unit, None);
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].members, ["int counts[3];", "int total;"]);
+}

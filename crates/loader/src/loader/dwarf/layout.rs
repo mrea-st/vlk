@@ -39,17 +39,10 @@ pub(super) fn function_profile(
     }
 }
 
-pub(super) fn number(value: AttributeValue<Reader<'_>>) -> Option<u64> {
-    match value {
-        AttributeValue::Sdata(value) => value.try_into().ok(),
-        value => byte_count(value),
-    }
-}
-
 fn alignment(value: Option<AttributeValue<Reader<'_>>>) -> Result<Option<u64>, AbiIssue> {
     value
         .map(|value| {
-            number(value)
+            byte_count(value)
                 .filter(|n| n.is_power_of_two())
                 .ok_or(AbiIssue::UnknownLayout)
         })
@@ -81,7 +74,7 @@ pub fn read(
         Ok(value) => value,
         Err(error) => return Err(error),
     };
-    let byte_size = attribute(&entry, gimli::DW_AT_byte_size).and_then(number);
+    let byte_size = attribute(&entry, gimli::DW_AT_byte_size).and_then(byte_count);
     if matches!(
         entry.tag(),
         gimli::DW_TAG_typedef
@@ -195,7 +188,7 @@ fn array_layout(
         Err(error) => return Err(error),
     };
     if attribute(entry, gimli::DW_AT_byte_stride)
-        .and_then(number)
+        .and_then(byte_count)
         .is_some_and(|stride| stride != element.size)
         || attribute(entry, gimli::DW_AT_bit_stride).is_some()
     {
@@ -294,12 +287,12 @@ fn aggregate_layout(
             Err(error) => return Err(error),
         };
         trivial &= field_layout.trivial;
-        let bit_size = attribute(child, gimli::DW_AT_bit_size).and_then(number);
+        let bit_size = attribute(child, gimli::DW_AT_bit_size).and_then(byte_count);
         let byte_offset = if union || attribute(child, gimli::DW_AT_data_bit_offset).is_some() {
             0
         } else {
             match attribute(child, gimli::DW_AT_data_member_location)
-                .and_then(number)
+                .and_then(byte_count)
                 .ok_or(AbiIssue::UnknownLayout)
             {
                 Ok(value) => value,
@@ -333,7 +326,7 @@ fn field_bit_offset(
     bit_size: Option<u64>,
 ) -> Result<u64, AbiIssue> {
     if let Some(offset) = attribute(entry, gimli::DW_AT_data_bit_offset) {
-        return number(offset).ok_or(AbiIssue::UnknownLayout);
+        return byte_count(offset).ok_or(AbiIssue::UnknownLayout);
     }
     let start = match byte_offset.checked_mul(8).ok_or(AbiIssue::UnknownLayout) {
         Ok(value) => value,
@@ -341,7 +334,7 @@ fn field_bit_offset(
     };
     match attribute(entry, gimli::DW_AT_bit_offset) {
         Some(offset) => {
-            let offset = match number(offset).ok_or(AbiIssue::UnknownLayout) {
+            let offset = match byte_count(offset).ok_or(AbiIssue::UnknownLayout) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -393,16 +386,16 @@ pub(super) fn array_count(
             continue;
         }
         let lower = match attribute(child, gimli::DW_AT_lower_bound) {
-            Some(value) => match number(value).ok_or(AbiIssue::UnknownLayout) {
+            Some(value) => match byte_count(value).ok_or(AbiIssue::UnknownLayout) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             },
             None => 0,
         };
         let length = match match attribute(child, gimli::DW_AT_count) {
-            Some(value) => number(value),
+            Some(value) => byte_count(value),
             None => attribute(child, gimli::DW_AT_upper_bound)
-                .and_then(number)
+                .and_then(byte_count)
                 .and_then(|upper| upper.checked_sub(lower))
                 .and_then(|n| n.checked_add(1)),
         }
@@ -623,7 +616,7 @@ fn generated_aggregate(
             0
         } else {
             attribute(child, gimli::DW_AT_data_member_location)
-                .and_then(number)
+                .and_then(byte_count)
                 .unwrap_or(0)
         };
         let offset = match type_offset(child) {

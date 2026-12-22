@@ -52,7 +52,7 @@ fn function_ranges_distinguish_address_and_constant_high_pc() {
         (AttributeValue::Flag(true), None),
         (AttributeValue::UnitRef(gimli::UnitOffset(8)), None),
     ] {
-        assert_eq!(super::layout::number(value), expected);
+        assert_eq!(super::byte_count(value), expected);
     }
     let (abbrev, dies) = function_range_data();
     let ranges: Vec<_> = functions(&image(&information(&dies), &abbrev))

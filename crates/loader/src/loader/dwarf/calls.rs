@@ -424,7 +424,7 @@ fn call_dimensions(
         return Err(AbiIssue::UnsupportedType);
     }
     if let Some(stride) = attribute(entry, gimli::DW_AT_byte_stride)
-        && layout::number(stride) != Some(element.size)
+        && byte_count(stride) != Some(element.size)
     {
         return Err(AbiIssue::UnknownLayout);
     }
@@ -462,7 +462,7 @@ fn call_dimensions(
             return Err(AbiIssue::UnknownLayout);
         }
         let lower_bound = match attribute(child, gimli::DW_AT_lower_bound)
-            .map(|value| layout::number(value).ok_or(AbiIssue::UnknownLayout))
+            .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
             .transpose()
         {
             Ok(value) => value,
@@ -473,14 +473,14 @@ fn call_dimensions(
             return Err(AbiIssue::UnsupportedType);
         }
         let count = match attribute(child, gimli::DW_AT_count)
-            .map(|value| layout::number(value).ok_or(AbiIssue::UnknownLayout))
+            .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
             .transpose()
         {
             Ok(value) => value,
             Err(error) => return Err(error),
         };
         let upper_bound = match attribute(child, gimli::DW_AT_upper_bound)
-            .map(|value| layout::number(value).ok_or(AbiIssue::UnknownLayout))
+            .map(|value| byte_count(value).ok_or(AbiIssue::UnknownLayout))
             .transpose()
         {
             Ok(value) => value,

@@ -650,9 +650,12 @@ fn parameter_entries(
     (parameters, variadic)
 }
 
+/// A count or size the attribute gives as a constant; DWARF 5 gives an
+/// implicit constant, one the abbreviation holds, as a signed number.
 fn byte_count(value: AttributeValue<EndianSlice<'_, RunTimeEndian>>) -> Option<u64> {
     match value {
         AttributeValue::Udata(size) => Some(size),
+        AttributeValue::Sdata(size) => u64::try_from(size).ok(),
         AttributeValue::Data1(size) => Some(u64::from(size)),
         AttributeValue::Data2(size) => Some(u64::from(size)),
         AttributeValue::Data4(size) => Some(u64::from(size)),
