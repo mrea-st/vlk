@@ -504,22 +504,19 @@ fn aggregate_return(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
 pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     if let (Stmt::Ret { value, .. }, Some(plan)) = (stmt, ctx.variadic) {
         if ctx.void_return {
-            return format!("{{ va_end({}); return; }}", plan.name);
+            return format!("va_end({});\nreturn;", plan.name);
         }
-        let (ty, value) = match ctx.float_return {
-            Some(precision) => (
-                if precision == vlk_types::types::Precision::Double {
-                    "double"
-                } else {
-                    "float"
-                },
-                expr::float_assignment(value, precision, ctx),
-            ),
-            None => ("uint64_t", returned(value, ctx)),
+        let printed = match ctx.float_return {
+            Some(precision) => expr::float_assignment(value, precision, ctx),
+            None => returned(value, ctx),
         };
+        // Reading an argument, or memory the list may be in, comes first.
+        if super::variadic::unchanged_by_end(value, ctx) {
+            return format!("va_end({});\nreturn {printed};", plan.name);
+        }
         return format!(
-            "{{ {ty} {} = {value}; va_end({}); return {}; }}",
-            plan.result, plan.name, plan.result
+            "{{ {} {} = {printed}; va_end({}); return {}; }}",
+            ctx.return_type, plan.result, plan.name, plan.result
         );
     }
     match stmt {

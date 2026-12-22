@@ -84,7 +84,7 @@ pub(super) fn layouts(locals: &[Local]) -> FxHashMap<String, Aggregate> {
     layouts
 }
 
-fn frame_offset(addr: &Expr, ctx: &Ctx<'_>) -> Option<i64> {
+pub(super) fn frame_offset(addr: &Expr, ctx: &Ctx<'_>) -> Option<i64> {
     let base = match addr {
         Expr::Reg { .. } => addr,
         Expr::Bin { lhs, rhs, .. } => match (lhs.as_ref(), rhs.as_ref()) {

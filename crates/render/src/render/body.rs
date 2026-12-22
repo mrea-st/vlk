@@ -336,9 +336,11 @@ fn returned_assignment(
             _ => None,
         }
     {
-        indent(depth, out);
-        out.push_str(&render_stmt(&Stmt::Ret { value, at: *at }, ctx));
-        out.push('\n');
+        for line in render_stmt(&Stmt::Ret { value, at: *at }, ctx).lines() {
+            indent(depth, out);
+            out.push_str(line);
+            out.push('\n');
+        }
         super::addresses::append(out, *at, ctx.symbols.addresses);
         return Some(2);
     }

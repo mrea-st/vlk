@@ -4,7 +4,7 @@
 use rustc_hash::FxHashSet;
 
 use vlk_ir::ir::va_list::Arg;
-use vlk_ir::ir::{FunctionIr, MachineInstruction, RegRef, Stmt};
+use vlk_ir::ir::{Expr, FunctionIr, MachineInstruction, RegRef, Stmt};
 
 use super::expr::Ctx;
 use super::{Node, Symbols};
@@ -101,6 +101,23 @@ pub(super) fn statement(arg: Arg, dest: RegRef, ctx: &Ctx<'_>) -> String {
         value
     };
     format!("{} = {value};", ctx.register(dest.index, dest.width))
+}
+
+/// Whether `value` comes out the same after `va_end` as before it: it reads
+/// constants and variables alone, none of them printed as the `va_arg` it
+/// holds. The list is no variable of the frame any more.
+pub(super) fn unchanged_by_end(value: &Expr, ctx: &Ctx<'_>) -> bool {
+    match value {
+        Expr::Reg { index, .. } => !ctx
+            .fused
+            .borrow()
+            .as_ref()
+            .is_some_and(|(read, _)| read == index),
+        Expr::Load { addr, .. } => super::aggregates::frame_offset(addr, ctx).is_some(),
+        value => vlk_ir::ir::visit::children(value)
+            .into_iter()
+            .all(|part| unchanged_by_end(part, ctx)),
+    }
 }
 
 /// `va_arg` printed where the statement after it, its one reader, reads it.

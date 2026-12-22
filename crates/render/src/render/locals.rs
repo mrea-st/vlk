@@ -319,6 +319,7 @@ pub(super) fn stack_locals_with_roles(
         pointer_types: FxHashMap::default(),
         local_pointer_types: FxHashMap::default(),
         return_pointer_type: None,
+        return_type: String::new(),
         value_bits: FxHashMap::default(),
         read_once: Default::default(),
         exact_steps: Default::default(),

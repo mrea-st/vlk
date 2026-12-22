@@ -759,6 +759,7 @@ fn render_with(
         pointer_types: register_pointer_types(interface, &variable_types),
         return_pointer_type: (results == 0 && interface.ret_type.is_pointer())
             .then(|| interface.ret_type.to_string().trim_end().to_owned()),
+        return_type: interface.ret_type.to_string().trim_end().to_owned(),
         value_bits,
         read_once: Default::default(),
         exact_steps: vlk_analysis::analysis::counters::exact_steps(ir),

@@ -111,6 +111,8 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) pointer_types: FxHashMap<u16, String>,
     pub(in crate::render) local_pointer_types: FxHashMap<String, String>,
     pub(in crate::render) return_pointer_type: Option<String>,
+    /// The function's return type as C writes it.
+    pub(in crate::render) return_type: String,
     pub(in crate::render) declared: FxHashMap<u16, Declared>,
     pub(in crate::render) value_bits: FxHashMap<u16, u32>,
     pub(in crate::render) read_once: rustc_hash::FxHashSet<u16>,
