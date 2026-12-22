@@ -508,3 +508,76 @@ fn joined_words_compute_what_the_words_did() {
     proofs.predicate("word arithmetic/stored sum", &before.term, &after.term);
     proofs.check();
 }
+
+fn word_at(addr: Expr) -> Expr {
+    Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    }
+}
+
+/// The stores of `r9[1] + b` to `r9[0]`, the high word first, their values
+/// loading the words of `r9[1]` themselves, with `between` after the first.
+fn stored_loads(between: Vec<Stmt>) -> Vec<Stmt> {
+    let low = bin(BinOp::Add, word_at(offset(reg(9), 8)), low(reg(B)));
+    let high = bin(
+        BinOp::Add,
+        bin(BinOp::Add, word_at(offset(reg(9), 12)), high(reg(B))),
+        below(low.clone(), word_at(offset(reg(9), 8))),
+    );
+    let mut stmts = vec![store(offset(reg(9), 4), high)];
+    stmts.extend(between);
+    stmts.extend([
+        store(reg(9), low),
+        Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        },
+    ]);
+    stmts
+}
+
+fn joined_store(ir: &FunctionIr) -> Option<(&Expr, &Expr)> {
+    ir.blocks[0].stmts.iter().find_map(|stmt| match stmt {
+        Stmt::Store {
+            addr,
+            value,
+            width: 8,
+            ..
+        } => Some((addr, value)),
+        _ => None,
+    })
+}
+
+#[test]
+fn stores_join_only_where_nothing_between_touches_what_they_move() {
+    let ir = run(stored_loads(Vec::new()));
+    let loaded = Expr::Load {
+        addr: Box::new(offset(reg(9), 8)),
+        width: 8,
+        signed: false,
+    };
+    assert_eq!(
+        joined_store(&ir),
+        Some((&reg(9), &bin(BinOp::Add, loaded, reg(B)))),
+        "{}",
+        ir.render()
+    );
+    for (name, between) in [
+        // It reads the low word the joined store would write before it.
+        ("read of the low word", vec![assign(13, word_at(reg(9)))]),
+        // It changes a word the joined value loads.
+        (
+            "store to a loaded word",
+            vec![store(offset(reg(9), 8), Expr::Const(0))],
+        ),
+        // It may not go on to the second store.
+        ("trap", vec![Stmt::Trap { at: None }]),
+    ] {
+        let stmts = stored_loads(between);
+        let before = stmts.clone();
+        let ir = run(stmts);
+        assert_eq!(ir.blocks[0].stmts, before, "{name}: {}", ir.render());
+    }
+}

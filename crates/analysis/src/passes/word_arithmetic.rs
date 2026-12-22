@@ -127,6 +127,7 @@ fn join_unchecked(ir: &mut FunctionIr) -> bool {
         held,
         layout: crate::passes::simplify::Layout::new(&ssa.ir, stack),
         stack,
+        private_frame,
         defined,
         writes,
         at: std::cell::Cell::new((0, 0)),
@@ -162,6 +163,9 @@ struct Words {
     writes: Vec<Vec<(usize, bool)>>,
     /// The stack pointer's value on entry.
     stack: u16,
+    /// Whether only accesses through the stack pointer reach the stack
+    /// arguments.
+    private_frame: bool,
     /// The block and statement a joined value is computed at.
     at: std::cell::Cell<(usize, usize)>,
 }
@@ -209,35 +213,55 @@ fn in_address(addr: &Expr, value: u16) -> bool {
     }
 }
 
-/// Whether `stmt` neither reads nor writes the eight bytes from `addr` on,
-/// as it only accesses other bytes from the same base.
-fn apart(stmt: &Stmt, addr: &Expr) -> bool {
+/// Whether the `width` bytes at `access` lie outside the `bytes` bytes at
+/// `addr`, both offsets from one base.
+fn outside(access: &Expr, width: u8, addr: &Expr, bytes: u8) -> bool {
     use vlk_ir::ir::memory::split_offset;
     let (base, offset) = split_offset(address(addr));
-    let around = |access: &Expr, width: u8| {
-        let (other, at) = split_offset(address(access));
-        other == base
-            && (at.wrapping_sub(offset) >= 8 || offset.wrapping_sub(at) >= i64::from(width))
-    };
-    fn loads(expr: &Expr, apart: &dyn Fn(&Expr, u8) -> bool) -> bool {
-        match expr {
-            Expr::Load { addr, width, .. } => apart(addr, *width) && loads(addr, apart),
-            _ => vlk_ir::ir::visit::children(expr)
-                .into_iter()
-                .all(|child| loads(child, apart)),
-        }
-    }
-    let stored = match stmt {
-        Stmt::Store { addr, width, .. } => around(addr, *width),
-        _ => !writes_memory(stmt),
-    };
-    stored
-        && stmt
-            .operands()
-            .into_iter()
-            .all(|operand| loads(operand, &around))
+    let (other, at) = split_offset(address(access));
+    other == base
+        && (at.wrapping_sub(offset) >= i64::from(bytes)
+            || offset.wrapping_sub(at) >= i64::from(width))
 }
 
+/// Whether `stmt` leaves the `bytes` bytes at `addr` as they are.
+fn leaves(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
+    match stmt {
+        Stmt::Store {
+            addr: stored,
+            width,
+            ..
+        } => outside(stored, *width, addr, bytes),
+        _ => !writes_memory(stmt),
+    }
+}
+
+/// Whether `stmt` neither reads nor writes the `bytes` bytes at `addr`.
+fn apart(stmt: &Stmt, addr: &Expr, bytes: u8) -> bool {
+    leaves(stmt, addr, bytes)
+        && stmt.operands().into_iter().all(|operand| {
+            loads(operand)
+                .iter()
+                .all(|(access, width)| outside(access, *width, addr, bytes))
+        })
+}
+
+/// The address and width of every load in `expr`.
+fn loads(expr: &Expr) -> Vec<(&Expr, u8)> {
+    let mut found = Vec::new();
+    let mut pending = vec![expr];
+    while let Some(expr) = pending.pop() {
+        if let Expr::Load { addr, width, .. } = expr {
+            found.push((addr.as_ref(), *width));
+        }
+        pending.extend(vlk_ir::ir::visit::children(expr));
+    }
+    found
+}
+
+/// Whether `stmt` may change memory or not go on to the next statement:
+/// anything but an assignment, a branch or a return, so a call or an
+/// unknown statement too.
 fn writes_memory(stmt: &Stmt) -> bool {
     !matches!(
         stmt,
@@ -405,11 +429,24 @@ impl Words {
                 continue;
             };
             let mut joined = None;
-            for second in first + 1..stmts.len() {
+            for (second, stmt) in stmts.iter().enumerate().skip(first + 1) {
                 if removed.contains(&second) {
                     continue;
                 }
-                if let Some((second_addr, second_value)) = word(&stmts[second]) {
+                if let Some((second_addr, second_value)) = word(stmt) {
+                    // The joined store writes both words where the first is,
+                    // and computes the second value there: nothing between
+                    // may touch the bytes it writes, nor change what the
+                    // second value loads, the first store included.
+                    let between = &stmts[first + 1..second];
+                    let moves = |addr: &Expr| {
+                        between.iter().all(|stmt| apart(stmt, addr, 8))
+                            && loads(&second_value).iter().all(|(access, width)| {
+                                stmts[first..second]
+                                    .iter()
+                                    .all(|stmt| self.leaves(stmt, access, *width))
+                            })
+                    };
                     let ordered = [
                         (&first_addr, &first_value, &second_addr, &second_value),
                         (&second_addr, &second_value, &first_addr, &first_value),
@@ -422,20 +459,30 @@ impl Words {
                                 .whole(address(low_addr), address(high_addr))?
                                 .clone();
                             self.at.set((block, first));
-                            let value = self.whole_of(low, high)?;
+                            // The store keeps only the low word.
+                            let low =
+                                if crate::analysis::value_width::value_width_in(low, &self.widths)
+                                    > 32
+                                {
+                                    Expr::bin(BinOp::And, low.clone(), Expr::constant(WORD))
+                                } else {
+                                    low.clone()
+                                };
+                            let value = self.whole_of(&low, high)?;
                             let mut reads = FxHashSet::default();
                             vlk_ir::ir::visit::expr_reads(&value, &mut reads);
                             vlk_ir::ir::visit::expr_reads(&addr, &mut reads);
-                            reads
+                            (reads
                                 .iter()
                                 .all(|read| self.defined_before(*read, block, first))
-                                .then_some((second, addr, value))
+                                && moves(&addr))
+                            .then_some((second, addr, value))
                         });
                     if joined.is_some() {
                         break;
                     }
                 }
-                if !apart(&stmts[second], &first_addr) {
+                if !apart(stmt, &first_addr, 4) {
                     break;
                 }
             }
@@ -455,6 +502,20 @@ impl Words {
             stmts.remove(*second);
         }
         !removed.is_empty()
+    }
+
+    /// Whether `stmt` leaves the `width` bytes at `addr` as they are, as
+    /// it accesses other bytes from the same base, or as they are stack
+    /// arguments it cannot reach.
+    fn leaves(&self, stmt: &Stmt, addr: &Expr, width: u8) -> bool {
+        let argument = matches!(
+            vlk_ir::ir::memory::split_offset(address(addr)).0,
+            Expr::Reg { index, .. } if *index == self.stack
+        );
+        leaves(stmt, addr, width)
+            || (argument
+                && self.private_frame
+                && matches!(stmt, Stmt::Store { addr, .. } if !reads(addr, self.stack)))
     }
 
     /// Whether `a` and `b` have the same low word.
@@ -844,7 +905,10 @@ impl Search<'_> {
     /// Takes the words `shifted << amount` adds to the high word: one term
     /// `high << amount | shifted >> (32 - amount)`, or the two parts as
     /// terms of their own, where `high` holds the words `inner` needs.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the search state the shifted words are matched against"
+    )]
     fn shifted(
         &mut self,
         negative: bool,
