@@ -14,6 +14,10 @@ pub(crate) fn flatten_early_returns(nodes: &mut Vec<Node>) {
         }
     }
 
+    let leaves_early = |node: &Node| matches!(node, Node::If { then, els, .. } if !els.is_empty() && terminates(then));
+    if !nodes.iter().any(leaves_early) {
+        return;
+    }
     let mut flattened = Vec::with_capacity(nodes.len());
     for node in nodes.drain(..) {
         match node {
@@ -464,7 +468,7 @@ fn drop_unread(nodes: &mut Vec<Node>, read: &rustc_hash::FxHashSet<u16>) {
             Node::Stmt(ret @ Stmt::Ret { .. }),
         ) = (&nodes[index], &nodes[index + 1])
             && dest.index >= vlk_ir::ir::VARIABLE_BASE
-            && !vlk_ir::ir::visit::statement_reads(ret).contains(&dest.index)
+            && !vlk_ir::ir::visit::statement_reads_register(ret, dest.index)
         {
             nodes.remove(index);
             continue;

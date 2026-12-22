@@ -487,6 +487,12 @@ pub(crate) fn shape_forever_loops(nodes: &mut Vec<Node>) {
             shape_forever_loops(body);
         }
     }
+    if !nodes
+        .iter()
+        .any(|node| matches!(node, Node::Forever { .. }))
+    {
+        return;
+    }
     let mut shaped = Vec::with_capacity(nodes.len());
     for node in std::mem::take(nodes) {
         let Node::Forever { body } = node else {
@@ -690,32 +696,40 @@ pub(crate) fn prune_labels(nodes: &mut Vec<Node>, used: &rustc_hash::FxHashSet<u
     }
 }
 
-pub(super) fn children(node: &Node) -> Vec<&Vec<Node>> {
-    match node {
-        Node::If { then, els, .. } => vec![then, els],
-        Node::DoWhile { body, .. } | Node::Forever { body } => vec![body],
-        Node::While { prefix, body, .. } => vec![prefix, body],
-        Node::Switch { arms, default, .. } => arms
-            .iter()
-            .map(|(_, body)| body)
-            .chain(default.iter())
-            .collect(),
-        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => Vec::new(),
-    }
+pub(super) fn children(node: &Node) -> impl IntoIterator<Item = &Vec<Node>> {
+    type Arms = [(Vec<i64>, Vec<Node>)];
+    let (bodies, arms, default): (_, &Arms, _) = match node {
+        Node::If { then, els, .. } => ([Some(then), Some(els)], &[], None),
+        Node::DoWhile { body, .. } | Node::Forever { body } => ([Some(body), None], &[], None),
+        Node::While { prefix, body, .. } => ([Some(prefix), Some(body)], &[], None),
+        Node::Switch { arms, default, .. } => ([None, None], arms, default.as_ref()),
+        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {
+            ([None, None], &[], None)
+        }
+    };
+    bodies
+        .into_iter()
+        .flatten()
+        .chain(arms.iter().map(|(_, body)| body))
+        .chain(default)
 }
 
-pub(in crate::render) fn children_mut(node: &mut Node) -> Vec<&mut Vec<Node>> {
-    match node {
-        Node::If { then, els, .. } => vec![then, els],
-        Node::DoWhile { body, .. } | Node::Forever { body } => vec![body],
-        Node::While { prefix, body, .. } => vec![prefix, body],
-        Node::Switch { arms, default, .. } => arms
-            .iter_mut()
-            .map(|(_, body)| body)
-            .chain(default.iter_mut())
-            .collect(),
-        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => Vec::new(),
-    }
+pub(in crate::render) fn children_mut(node: &mut Node) -> impl IntoIterator<Item = &mut Vec<Node>> {
+    type Arms = [(Vec<i64>, Vec<Node>)];
+    let (bodies, arms, default): (_, &mut Arms, _) = match node {
+        Node::If { then, els, .. } => ([Some(then), Some(els)], &mut [], None),
+        Node::DoWhile { body, .. } | Node::Forever { body } => ([Some(body), None], &mut [], None),
+        Node::While { prefix, body, .. } => ([Some(prefix), Some(body)], &mut [], None),
+        Node::Switch { arms, default, .. } => ([None, None], arms, default.as_mut()),
+        Node::Stmt(_) | Node::Label(_) | Node::Break { .. } | Node::Continue { .. } => {
+            ([None, None], &mut [], None)
+        }
+    };
+    bodies
+        .into_iter()
+        .flatten()
+        .chain(arms.iter_mut().map(|(_, body)| body))
+        .chain(default)
 }
 
 /// After a test that leaves unless `n >= 1`, `i = 0; do { ...; i += 1; } while (i != n);`

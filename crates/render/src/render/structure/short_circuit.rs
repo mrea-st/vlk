@@ -50,29 +50,38 @@ pub(super) fn fold_conditions(nodes: &mut Vec<Node>) {
     }
 }
 
-fn selected_guard(node: &Node) -> Option<(Expr, &[Node])> {
+/// The only side of an `if` with code, when its test compares values.
+fn guarded(node: &Node) -> Option<&[Node]> {
+    match node {
+        Node::If {
+            cond, then, els, ..
+        } if value_comparison(*cond) => match (then.as_slice(), els.as_slice()) {
+            ([], []) => None,
+            (body, []) | ([], body) => Some(body),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The value that is not zero where the code [`guarded`] finds runs.
+fn guard(node: &Node) -> Option<Expr> {
     let Node::If {
         cond,
         lhs,
         rhs,
         then,
-        els,
         ..
     } = node
     else {
         return None;
     };
-    if !value_comparison(*cond) {
-        return None;
-    }
     let condition = truth(*cond, lhs, rhs);
-    if els.is_empty() && !then.is_empty() {
-        Some((condition, then))
-    } else if then.is_empty() && !els.is_empty() {
-        Some((truth(Cond::Eq, &condition, &Expr::Const(0)), els))
+    Some(if then.is_empty() {
+        truth(Cond::Eq, &condition, &Expr::Const(0))
     } else {
-        None
-    }
+        condition
+    })
 }
 
 fn combined_guard(first: Expr, second: Expr, body: &[Node], either: bool) -> Option<Node> {
@@ -102,24 +111,17 @@ fn combined_guard(first: Expr, second: Expr, body: &[Node], either: bool) -> Opt
 }
 
 fn nested_guard(node: &Node) -> Option<Node> {
-    let Some((first, body)) = selected_guard(node) else {
+    let Some([inner]) = guarded(node) else {
         return None;
     };
-    let [inner] = body else {
-        return None;
-    };
-    let Some((second, body)) = selected_guard(inner) else {
-        return None;
-    };
-    combined_guard(first, second, body, false)
+    let body = guarded(inner)?;
+    combined_guard(guard(node)?, guard(inner)?, body, false)
 }
 
 fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
-    use super::merge_exits::comparable_statement;
+    use super::merge_exits::same_statement;
 
-    let (Some((first, body)), Some((second, other))) =
-        (selected_guard(first), selected_guard(second))
-    else {
+    let (Some(body), Some(other)) = (guarded(first), guarded(second)) else {
         return None;
     };
     let (Some((last, prefix)), Some((other_last, other_prefix))) =
@@ -136,7 +138,7 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
                 }),
             ),
             Node::Stmt(two),
-        ) => comparable_statement(one) == comparable_statement(two),
+        ) => same_statement(one, two),
         (Node::Stmt(Stmt::Trap { .. }), Node::Stmt(Stmt::Trap { .. }))
         | (Node::Stmt(Stmt::ExceptionReturn { .. }), Node::Stmt(Stmt::ExceptionReturn { .. }))
         | (Node::Break { .. }, Node::Break { .. })
@@ -152,13 +154,13 @@ fn terminal_guards(first: &Node, second: &Node) -> Option<Node> {
         else {
             return None;
         };
-        if comparable_statement(one) != comparable_statement(two) {
+        if !same_statement(one, two) {
             return None;
         }
     }
     let mut shared = body.to_vec();
     super::merge_origins(&mut shared, other);
-    combined_guard(first, second, &shared, true)
+    combined_guard(guard(first)?, guard(second)?, &shared, true)
 }
 
 /// The function with each block that only tests, entered from one test
