@@ -487,6 +487,68 @@ fn truncated_pointer_addresses_do_not_become_whole_pointer_members() {
     }
 }
 
+/// A member's offset that falls in the image's data still reaches the member
+/// of the structure the pointer beside it points at.
+#[test]
+fn a_member_offset_inside_the_data_is_no_table() {
+    let mut ir = function(vec![ret(load(0x1008, 8))]);
+    ir.ret_type = CType::U64;
+    ir.members = vec![Member {
+        structure: "record".to_owned(),
+        offset: 0x1008,
+        name: "total".to_owned(),
+        ty: CType::U64,
+        width: 8,
+    }];
+    ir.definitions = vec![Definition {
+        name: "struct record".to_owned(),
+        members: vec![
+            "uint8_t gap_0x0[0x1008];".to_owned(),
+            "uint64_t total;".to_owned(),
+        ],
+        fields: vec!["total".to_owned()],
+        contains: Vec::new(),
+        size: 0x1010,
+        alignment: None,
+        compatible_profiles: Vec::new(),
+    }];
+    let symbols = crate::render::Symbols {
+        data: rustc_hash::FxHashMap::from_iter([(0x1000, "counter".to_owned())]),
+        ..Default::default()
+    };
+    let text = crate::render::render(&ir, &[], &symbols, &[(0x1000, 0x100)]);
+    assert!(text.contains("return p->total;"), "{text}");
+    assert!(!text.contains("counter"), "{text}");
+}
+
+/// A recovered structure whose fields all lie at data addresses may have been
+/// made of the very accesses that index tables, so it shows no member there;
+/// one field that no data address reaches shows the others are members.
+#[test]
+fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
+    let text = |fields: Vec<(u64, CType)>| {
+        let mut ir = function(vec![ret(load(0x1008, 8))]);
+        ir.ret_type = CType::U64;
+        ir.params[0].ty = CType::pointer_to(CType::Named("struct S1".to_owned()));
+        ir.structures = vec![Structure {
+            name: "S1".to_owned(),
+            fields,
+            size: None,
+            elements: Vec::new(),
+        }];
+        let symbols = crate::render::Symbols {
+            data: rustc_hash::FxHashMap::from_iter([(0x1000, "counter".to_owned())]),
+            ..Default::default()
+        };
+        crate::render::render(&ir, &[], &symbols, &[(0x1000, 0x100)])
+    };
+    let tables = text(vec![(0x1000, CType::U64), (0x1008, CType::U64)]);
+    assert!(tables.contains("(uintptr_t)g_1008 + (uintptr_t)p"), "{tables}");
+    let member = text(vec![(0x8, CType::U64), (0x1008, CType::U64)]);
+    assert!(member.contains("return p->f_1008;"), "{member}");
+    assert!(!member.contains("counter"), "{member}");
+}
+
 /// A member's address names the member and an array's names the array, while
 /// an access there that is not the member's own stays bytes from the
 /// structure's pointer.

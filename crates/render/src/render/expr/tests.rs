@@ -477,6 +477,47 @@ fn flat_global_indices_keep_wide_products_and_sums_of_narrow_parameters() {
     }
 }
 
+/// A data address beside a value typed as a pointer to no structure stays the
+/// table it names: the value may be an index, typed as a pointer only for
+/// this very access.
+#[test]
+fn a_data_address_beside_a_scalar_pointer_stays_a_table() {
+    let load = |addr: Expr, width: u8| Expr::Load {
+        addr: Box::new(addr),
+        width,
+        signed: false,
+    };
+    let byte = load(
+        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(0x1000)),
+        1,
+    );
+    let text = global_returned(
+        byte,
+        CType::int(1, false),
+        &[CType::pointer_to(CType::int(1, false))],
+    );
+    assert!(text.contains("counter"), "{text}");
+    let row = Expr::bin(
+        BinOp::Mul,
+        Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(3)),
+        Expr::Const(8),
+    );
+    let word = load(
+        Expr::bin(
+            BinOp::Add,
+            Expr::bin(BinOp::Add, Expr::reg(6, 64), row),
+            Expr::Const(0x1000),
+        ),
+        8,
+    );
+    let text = global_returned(
+        word,
+        CType::U64,
+        &[CType::U64, CType::pointer_to(CType::U64)],
+    );
+    assert!(text.contains("counter"), "{text}");
+}
+
 #[test]
 fn address_sums_and_differences_compute_on_unsigned_machine_addresses() {
     for (op, lhs, rhs, expected) in [

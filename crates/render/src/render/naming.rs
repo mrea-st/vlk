@@ -101,7 +101,30 @@ pub(super) fn flat_array_access_as(
     if terms.is_empty() {
         return None;
     }
-    if ctx.globals.containing(base).is_some() {
+    let in_data = |address: u64| {
+        ctx.data_ranges
+            .iter()
+            .any(|(start, size)| address >= *start && address < start.saturating_add(*size))
+    };
+    // A constant that is the offset of a member of the structure another
+    // term points at reaches that member, however it falls in the image. A
+    // recovered structure shows it is one only by a field no data address
+    // reaches, since its fields come from accesses such as this one.
+    let member = |structure: String| {
+        i64::try_from(base)
+            .is_ok_and(|offset| ctx.members.contains_key(&(structure.clone(), offset)))
+            && ctx
+                .ir
+                .structures
+                .iter()
+                .find(|recovered| recovered.name == structure)
+                .is_none_or(|recovered| recovered.fields.iter().any(|(at, _)| !in_data(*at)))
+    };
+    if ctx.globals.containing(base).is_some()
+        || terms
+            .iter()
+            .any(|term| pointee_of(term, ctx).is_some_and(member))
+    {
         return None;
     }
     let Some(_) = global_pointer(&Expr::Const(base), view, ctx) else {
