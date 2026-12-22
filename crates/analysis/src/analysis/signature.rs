@@ -650,7 +650,7 @@ fn recover_in(
                     value: Expr::Reg { index, .. },
                     ..
                 } if *index == register && !passed.contains(&addr) => vec![addr],
-                _ => stmt.operands(),
+                _ => stmt.operands().into_iter().collect(),
             };
             operands.into_iter().all(|value| {
                 let mut read = FxHashSet::default();
@@ -1431,7 +1431,7 @@ fn register_inputs(
                         Stmt::Assign { dest, value, .. } => {
                             vec![assigned_source(value, dest.index)]
                         }
-                        _ => stmt.operands(),
+                        _ => stmt.operands().into_iter().collect(),
                     };
                     let (mut narrow, mut seen) = (true, false);
                     for value in operands {

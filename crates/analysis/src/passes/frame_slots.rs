@@ -193,9 +193,9 @@ fn restore_from_copies_unchecked(ir: &mut FunctionIr) {
                     }
                     _ => None,
                 };
-                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     copies.remove(&register);
-                }
+                });
                 if let Some((register, at)) = copied {
                     copies.insert(register, at);
                 }
@@ -245,7 +245,7 @@ fn address_escapes(ir: &FunctionIr, frames: &[Option<i64>]) -> bool {
                         vec![addr, value]
                     }
                 }
-                other => other.operands(),
+                other => other.operands().into_iter().collect(),
             };
             if operands.into_iter().any(|expr| escapes(expr, frame, sp)) {
                 return true;

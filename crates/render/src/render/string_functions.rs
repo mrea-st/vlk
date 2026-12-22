@@ -568,7 +568,7 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<String> {
             return narrow_reads(value, widths, demand.min(*width));
         }
         vlk_ir::ir::visit::children(value)
-            .iter()
+            .into_iter()
             .all(|child| narrow_reads(child, widths, 64))
     }
     if ctx
@@ -578,7 +578,7 @@ pub(super) fn render(nodes: &[Node], ctx: &Ctx<'_>) -> Option<String> {
         .flat_map(|block| &block.stmts)
         .any(|stmt| {
             stmt.operands()
-                .iter()
+                .into_iter()
                 .any(|value| !narrow_reads(value, &partial, 64))
         })
     {

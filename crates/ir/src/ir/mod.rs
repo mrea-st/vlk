@@ -1183,44 +1183,65 @@ impl Stmt {
         }
     }
 
-    #[must_use]
-    pub fn operands(&self) -> Vec<&Expr> {
-        match self {
-            Stmt::Machine { inputs, .. } => inputs.iter().collect(),
-            Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => vec![value],
-            Stmt::Store { addr, value, .. } => vec![addr, value],
-            Stmt::Brif { lhs, rhs, .. } => vec![lhs, rhs],
-            Stmt::BrIndirect { target, .. } => vec![target],
-            Stmt::Switch { index, .. } => vec![index],
-            Stmt::Call { through, args, .. } => {
-                through.iter().chain(args.iter().flatten()).collect()
+    /// The expressions the statement evaluates, in order.
+    pub fn operands(&self) -> impl IntoIterator<Item = &Expr> {
+        let (named, listed): ([Option<&Expr>; 2], &[Expr]) = match self {
+            Stmt::Machine { inputs, .. } => ([None, None], inputs),
+            Stmt::Assign { value, .. }
+            | Stmt::Ret { value, .. }
+            | Stmt::BrIndirect { target: value, .. }
+            | Stmt::Switch { index: value, .. } => ([Some(value), None], &[]),
+            Stmt::Store {
+                addr: first,
+                value: second,
+                ..
             }
+            | Stmt::Brif {
+                lhs: first,
+                rhs: second,
+                ..
+            } => ([Some(first), Some(second)], &[]),
+            Stmt::Call { through, args, .. } => (
+                [through.as_ref(), None],
+                args.as_deref().unwrap_or_default(),
+            ),
             Stmt::BrifFlags { .. }
             | Stmt::Br { .. }
             | Stmt::Unsupported { .. }
             | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => Vec::new(),
-        }
+            | Stmt::ExceptionReturn { .. } => ([None, None], &[]),
+        };
+        named.into_iter().flatten().chain(listed)
     }
 
-    pub fn operands_mut(&mut self) -> Vec<&mut Expr> {
-        match self {
-            Stmt::Machine { inputs, .. } => inputs.iter_mut().collect(),
-            Stmt::Assign { value, .. } | Stmt::Ret { value, .. } => vec![value],
-            Stmt::Store { addr, value, .. } => vec![addr, value],
-            Stmt::Brif { lhs, rhs, .. } => vec![lhs, rhs],
-            Stmt::BrIndirect { target, .. } => vec![target],
-            Stmt::Switch { index, .. } => vec![index],
-            Stmt::Call { through, args, .. } => through
-                .iter_mut()
-                .chain(args.iter_mut().flatten())
-                .collect(),
+    pub fn operands_mut(&mut self) -> impl IntoIterator<Item = &mut Expr> {
+        let (named, listed): ([Option<&mut Expr>; 2], &mut [Expr]) = match self {
+            Stmt::Machine { inputs, .. } => ([None, None], inputs),
+            Stmt::Assign { value, .. }
+            | Stmt::Ret { value, .. }
+            | Stmt::BrIndirect { target: value, .. }
+            | Stmt::Switch { index: value, .. } => ([Some(value), None], &mut []),
+            Stmt::Store {
+                addr: first,
+                value: second,
+                ..
+            }
+            | Stmt::Brif {
+                lhs: first,
+                rhs: second,
+                ..
+            } => ([Some(first), Some(second)], &mut []),
+            Stmt::Call { through, args, .. } => (
+                [through.as_mut(), None],
+                args.as_deref_mut().unwrap_or_default(),
+            ),
             Stmt::BrifFlags { .. }
             | Stmt::Br { .. }
             | Stmt::Unsupported { .. }
             | Stmt::Trap { .. }
-            | Stmt::ExceptionReturn { .. } => Vec::new(),
-        }
+            | Stmt::ExceptionReturn { .. } => ([None, None], &mut []),
+        };
+        named.into_iter().flatten().chain(listed)
     }
 }
 

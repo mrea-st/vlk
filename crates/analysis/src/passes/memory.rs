@@ -64,9 +64,9 @@ fn forward_stored_values_unchecked(ir: &mut FunctionIr) {
         let mut stack_addresses = rustc_hash::FxHashSet::default();
         for (position, stmt) in block.stmts.iter_mut().enumerate() {
             let frame = bases.as_ref().map(|bases| &bases[index][position]);
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 stack_addresses.remove(&register);
-            }
+            });
             if let Stmt::Assign { dest, value, .. } = stmt
                 && on_stack(value, sp, &stack_addresses)
             {
@@ -854,9 +854,9 @@ fn store_back(
 }
 
 fn fusion_barrier(stmt: &Stmt, sources: &rustc_hash::FxHashSet<u16>) -> bool {
-    if vlk_ir::ir::visit::statement_writes(stmt)
+    if sources
         .iter()
-        .any(|register| sources.contains(register))
+        .any(|register| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
     {
         return true;
     }

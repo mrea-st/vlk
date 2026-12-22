@@ -1085,7 +1085,8 @@ impl Walk {
                 self.signs.push((slot, signed));
                 self.integer_uses.insert(slot);
             } else if !matches!(operand, Expr::Load { .. }) {
-                self.sign(signed, &vlk_ir::ir::visit::children(operand));
+                let children: Vec<_> = vlk_ir::ir::visit::children(operand).into_iter().collect();
+                self.sign(signed, &children);
             }
         }
     }

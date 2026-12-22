@@ -1462,10 +1462,8 @@ pub(super) fn through_copies(old: &[Stmt], position: usize, new: &Expr) -> Optio
             holes.push(*index);
             return true;
         }
-        let (old_children, new_children) = (
-            vlk_ir::ir::visit::children(old),
-            vlk_ir::ir::visit::children(new),
-        );
+        let old_children: Vec<_> = vlk_ir::ir::visit::children(old).into_iter().collect();
+        let new_children: Vec<_> = vlk_ir::ir::visit::children(new).into_iter().collect();
         same_node(old, new)
             && old_children.len() == new_children.len()
             && old_children
@@ -1581,10 +1579,8 @@ fn filled<'a>(old: &'a Expr, new: &Expr, holes: &mut Vec<&'a Expr>) -> bool {
     if old == new {
         return undefined_count(new) == 0;
     }
-    let (old_children, new_children) = (
-        vlk_ir::ir::visit::children(old),
-        vlk_ir::ir::visit::children(new),
-    );
+    let old_children: Vec<_> = vlk_ir::ir::visit::children(old).into_iter().collect();
+    let new_children: Vec<_> = vlk_ir::ir::visit::children(new).into_iter().collect();
     same_node(old, new)
         && old_children.len() == new_children.len()
         && old_children

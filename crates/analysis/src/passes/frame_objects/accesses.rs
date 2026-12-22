@@ -14,7 +14,7 @@ pub fn frame_operands(stmt: &Stmt) -> Vec<&Expr> {
     if vlk_ir::ir::va_list::is_list_access(stmt) {
         Vec::new()
     } else {
-        stmt.operands()
+        stmt.operands().into_iter().collect()
     }
 }
 

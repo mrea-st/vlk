@@ -30,24 +30,30 @@ pub fn blocks(program: &Program, function: &Function) -> Result<Vec<Block>, Lift
 }
 
 pub fn resolve(expr: &Expr, values: &rustc_hash::FxHashMap<u16, Expr>) -> Expr {
+    let mut resolved = expr.clone();
+    resolve_in_place(&mut resolved, values);
+    resolved
+}
+
+fn resolve_in_place(expr: &mut Expr, values: &rustc_hash::FxHashMap<u16, Expr>) {
     if let Expr::Reg { index, width } = expr {
         if let Some(Expr::Const(value)) = values.get(index) {
-            return Expr::Const(if *width >= 64 {
+            *expr = Expr::Const(if *width >= 64 {
                 *value
             } else {
-                *value & ((1u64 << width) - 1)
+                *value & ((1u64 << *width) - 1)
             });
         }
-        return expr.clone();
+        return;
     }
-    let mut resolved = expr.clone();
-    for child in vlk_ir::ir::visit::children_mut(&mut resolved) {
-        *child = resolve(child, values);
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        resolve_in_place(child, values);
     }
-    if let Expr::Bin { op, lhs, rhs } = resolved {
-        return Expr::bin(op, *lhs, *rhs);
+    if let Expr::Bin { .. } = expr
+        && let Expr::Bin { op, lhs, rhs } = std::mem::replace(expr, Expr::Const(0))
+    {
+        *expr = Expr::bin(op, *lhs, *rhs);
     }
-    resolved
 }
 
 pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
@@ -61,9 +67,9 @@ pub fn advance(stmt: &vlk_ir::ir::Stmt, values: &mut FxHashMap<u16, Expr>) {
         }
         _ => None,
     };
-    for register in vlk_ir::ir::visit::statement_writes(stmt) {
+    vlk_ir::ir::visit::for_each_write(stmt, |register| {
         values.remove(&register);
-    }
+    });
     // Propagating a load could invent another read, or reuse stale memory.
     if let Some((register, value @ Expr::Const(_))) = assigned {
         values.insert(register, value);

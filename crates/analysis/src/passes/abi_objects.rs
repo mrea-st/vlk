@@ -311,9 +311,9 @@ fn block_entries(ir: &FunctionIr, entry: &State) -> Option<Vec<Option<State>>> {
 
 fn transfer(stmt: &Stmt, state: &mut State) {
     if let Stmt::Call { .. } = stmt {
-        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
             state.remove(&register);
-        }
+        });
         state.slots.clear();
         return;
     }

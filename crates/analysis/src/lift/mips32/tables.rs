@@ -172,9 +172,9 @@ pub(crate) fn fold_table_slots(
             } => constant(set, known).map(|value| (dest.index, value)),
             _ => None,
         };
-        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
             known.remove(&register);
-        }
+        });
         known.extend(set);
     }
     // An address is often set in two instructions with a block's start between

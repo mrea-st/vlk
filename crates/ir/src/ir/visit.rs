@@ -25,21 +25,25 @@ pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bo
     }
 }
 
-pub fn children(expr: &Expr) -> Vec<&Expr> {
-    match expr {
-        Expr::Bin { lhs, rhs, .. } => vec![lhs.as_ref(), rhs.as_ref()],
+pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
+    // Unused places of the array.
+    let none = &Expr::Const(0);
+    let (operands, count, args): ([&Expr; 4], usize, &[Expr]) = match expr {
+        Expr::Bin { lhs, rhs, .. } => ([lhs, rhs, none, none], 2, &[]),
         Expr::Select {
             lhs,
             rhs,
             then,
             els,
             ..
-        } => vec![lhs.as_ref(), rhs.as_ref(), then.as_ref(), els.as_ref()],
-        Expr::Load { addr, .. } => vec![addr.as_ref()],
-        Expr::SignExtend { value, .. } => vec![value.as_ref()],
-        Expr::Apply { args, .. } => args.iter().collect(),
-        _ => Vec::new(),
-    }
+        } => ([lhs, rhs, then, els], 4, &[]),
+        Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
+            ([value, none, none, none], 1, &[])
+        }
+        Expr::Apply { args, .. } => ([none; 4], 0, args),
+        Expr::Reg { .. } | Expr::Const(_) => ([none; 4], 0, &[]),
+    };
+    operands.into_iter().take(count).chain(args)
 }
 
 pub fn count_register(expr: &Expr, register: u16) -> usize {
@@ -64,21 +68,23 @@ pub fn rename_registers(expr: &mut Expr, renamed: &rustc_hash::FxHashMap<u16, u1
     }
 }
 
-pub fn children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
-    match expr {
-        Expr::Bin { lhs, rhs, .. } => vec![lhs.as_mut(), rhs.as_mut()],
+pub fn children_mut(expr: &mut Expr) -> impl IntoIterator<Item = &mut Expr> {
+    let (operands, args): ([Option<&mut Expr>; 4], &mut [Expr]) = match expr {
+        Expr::Bin { lhs, rhs, .. } => ([Some(lhs), Some(rhs), None, None], &mut []),
         Expr::Select {
             lhs,
             rhs,
             then,
             els,
             ..
-        } => vec![lhs.as_mut(), rhs.as_mut(), then.as_mut(), els.as_mut()],
-        Expr::Load { addr, .. } => vec![addr.as_mut()],
-        Expr::SignExtend { value, .. } => vec![value.as_mut()],
-        Expr::Apply { args, .. } => args.iter_mut().collect(),
-        _ => Vec::new(),
-    }
+        } => ([Some(lhs), Some(rhs), Some(then), Some(els)], &mut []),
+        Expr::Load { addr: value, .. } | Expr::SignExtend { value, .. } => {
+            ([Some(value), None, None, None], &mut [])
+        }
+        Expr::Apply { args, .. } => ([None, None, None, None], args),
+        Expr::Reg { .. } | Expr::Const(_) => ([None, None, None, None], &mut []),
+    };
+    operands.into_iter().flatten().chain(args)
 }
 
 /// The width an expression computes at. `None` for a constant, a sign

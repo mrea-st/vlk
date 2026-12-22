@@ -471,11 +471,10 @@ fn substitute_masked(expr: &mut Expr, dest: RegRef, value: &Expr) {
 }
 
 fn readable(stmt: &Stmt, sp: u16) -> bool {
-    let operands = stmt.operands();
-    let fits = operands
-        .iter()
+    let operands = || stmt.operands().into_iter();
+    let fits = operands()
         .all(|operand| size(operand, sp) <= OPERAND_NODES && depth(operand, sp) <= OPERAND_DEPTH);
-    let total: usize = operands.iter().map(|operand| size(operand, sp)).sum();
+    let total: usize = operands().map(|operand| size(operand, sp)).sum();
     fits && match stmt {
         Stmt::Brif { .. } => total <= CONDITION_NODES,
         Stmt::Call { .. } => total <= ARGUMENT_NODES,

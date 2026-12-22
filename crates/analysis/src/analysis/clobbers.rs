@@ -764,6 +764,29 @@ pub(crate) fn clobbers(blocks: &[Block], convention: Convention, sp: u16) -> Opt
     clobbers_knowing(blocks, convention, sp, &|_| None)
 }
 
+/// Joins `state` into what holds on entry to the block at `target`, queueing
+/// the block when that grows; None when no block starts there.
+fn enter(
+    starts: &rustc_hash::FxHashMap<u64, usize>,
+    entry_states: &mut [Option<State>],
+    pending: &mut std::collections::BTreeSet<usize>,
+    target: u64,
+    state: &State,
+) -> Option<()> {
+    let target = *starts.get(&target)?;
+    let grew = match &mut entry_states[target] {
+        Some(known) => known.join(state),
+        none => {
+            *none = Some(state.clone());
+            true
+        }
+    };
+    if grew {
+        pending.insert(target);
+    }
+    Some(())
+}
+
 pub(crate) fn clobbers_knowing(
     blocks: &[Block],
     convention: Convention,
@@ -803,7 +826,6 @@ pub(crate) fn clobbers_knowing(
         let mut state = entry_states[index]
             .clone()
             .expect("a block is queued once entered");
-        let mut successors: Vec<(u64, State)> = Vec::new();
         let mut block_terminated = false;
         for stmt in &blocks[index].stmts {
             match stmt {
@@ -844,20 +866,20 @@ pub(crate) fn clobbers_knowing(
                     }
                 }
                 Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. } => {
-                    successors.push((*target, state.clone()));
+                    enter(&starts, &mut entry_states, &mut pending, *target, &state)?;
                 }
                 Stmt::Br {
                     target: Some(target),
                     ..
                 } => {
-                    successors.push((*target, state.clone()));
+                    enter(&starts, &mut entry_states, &mut pending, *target, &state)?;
                     block_terminated = true;
                     break;
                 }
                 Stmt::Switch { cases, default, .. } => {
                     let targets = cases.iter().map(|(_, target)| target).chain(default);
                     for target in targets {
-                        successors.push((*target, state.clone()));
+                        enter(&starts, &mut entry_states, &mut pending, *target, &state)?;
                     }
                     block_terminated = true;
                     break;
@@ -889,22 +911,7 @@ pub(crate) fn clobbers_knowing(
             let Some(next) = blocks.get(index + 1) else {
                 return None;
             };
-            successors.push((next.start, state));
-        }
-        for (target, state) in successors {
-            let Some(&target) = starts.get(&target) else {
-                return None;
-            };
-            let grew = match &mut entry_states[target] {
-                Some(known) => known.join(&state),
-                none => {
-                    *none = Some(state);
-                    true
-                }
-            };
-            if grew {
-                pending.insert(target);
-            }
+            enter(&starts, &mut entry_states, &mut pending, next.start, &state)?;
         }
     }
     for register in convention.fixed() {

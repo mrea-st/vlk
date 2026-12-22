@@ -63,9 +63,9 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &[Option<i
             if matches!(stmt, Stmt::Call { .. } | Stmt::Unsupported { .. }) {
                 exceptional.extend(&pointers);
             }
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 pointers.remove(&register);
-            }
+            });
             if assigned && let Stmt::Assign { dest, .. } = stmt {
                 pointers.insert(dest.index);
             }

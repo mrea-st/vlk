@@ -331,7 +331,7 @@ pub(super) fn address_locals(
             if let vlk_ir::ir::Stmt::Store { addr, .. } = stmt {
                 addresses.extend(base(addr));
             }
-            let mut pending = stmt.operands();
+            let mut pending: Vec<&Expr> = stmt.operands().into_iter().collect();
             while let Some(expr) = pending.pop() {
                 if let vlk_ir::ir::Expr::Load { addr, .. } = expr {
                     addresses.extend(base(addr));

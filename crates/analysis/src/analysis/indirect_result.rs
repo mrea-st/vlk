@@ -278,9 +278,9 @@ fn derive(stmt: &Stmt, state: &mut Derived) {
         }
         _ => None,
     };
-    for register in vlk_ir::ir::visit::statement_writes(stmt) {
+    vlk_ir::ir::visit::for_each_write(stmt, |register| {
         state.remove(&register);
-    }
+    });
     state.extend(derived.into_iter().flatten());
 }
 

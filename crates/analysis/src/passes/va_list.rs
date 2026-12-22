@@ -1542,14 +1542,14 @@ impl Access {
                 }
                 if stmt
                     .operands()
-                    .iter()
+                    .into_iter()
                     .any(|expr| references_ranges(expr, list.sp, &temporaries))
                 {
                     return true;
                 }
                 if stmt
                     .operands()
-                    .iter()
+                    .into_iter()
                     .any(|expr| reads_slots(expr, list.sp, &self.writes))
                 {
                     return true;
@@ -2183,7 +2183,12 @@ fn recover_access_from(
         return false;
     };
     if accesses.iter().any(|access| {
-        access.stop != first.stop || access.replacement.operands() != first.replacement.operands()
+        access.stop != first.stop
+            || access
+                .replacement
+                .operands()
+                .into_iter()
+                .ne(first.replacement.operands())
     }) {
         return false;
     }

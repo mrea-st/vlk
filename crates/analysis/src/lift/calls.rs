@@ -181,9 +181,9 @@ impl Calls {
             }
             Stmt::Call { .. } => self.loaded.clear(),
             stmt => {
-                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     self.loaded.remove(&register);
-                }
+                });
             }
         }
     }
@@ -378,9 +378,9 @@ pub(super) fn count_formats(
             format_call_lifted(image, stmt, through.as_ref(), |expr| {
                 super::constants::value(&known, expr, image, rules)
             });
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 loaded.remove(&register);
-            }
+            });
             if let Stmt::Assign {
                 dest,
                 value:

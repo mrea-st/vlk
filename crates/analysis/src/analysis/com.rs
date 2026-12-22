@@ -215,9 +215,9 @@ pub(super) fn recover_i386(
                 count = Some(params.len());
             }
             _ => {
-                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     registers.remove(&register);
-                }
+                });
             }
         }
     }

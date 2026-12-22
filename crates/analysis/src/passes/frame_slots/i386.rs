@@ -121,9 +121,9 @@ fn settle_unchecked(ir: &mut FunctionIr) {
                 }
                 _ => None,
             };
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 aliases.remove(&register);
-            }
+            });
             if let Some((register, offset)) = alias {
                 aliases.insert(register, offset);
             }

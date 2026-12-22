@@ -381,8 +381,9 @@ impl CallerFrame {
         let mut held: FxHashMap<u16, i64> = FxHashMap::default();
         // Registers that hold an argument loaded from its slot.
         let mut arguments: FxHashMap<u16, i64> = FxHashMap::default();
+        let mut loads = Vec::new();
         for stmt in &block.stmts {
-            let mut loads = Vec::new();
+            loads.clear();
             for value in stmt.operands() {
                 all_loads(value, &mut loads);
             }
@@ -412,7 +413,7 @@ impl CallerFrame {
                 }
                 _ => None,
             };
-            for (addr, width) in loads {
+            for &(addr, width) in &loads {
                 let Some(at) = self.located(addr, &frame, &held) else {
                     continue;
                 };

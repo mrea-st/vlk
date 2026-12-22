@@ -102,9 +102,9 @@ fn constants_left(blocks: &[Block]) -> Vec<Constants> {
         .map(|block| {
             let mut constants = Constants::default();
             for stmt in &block.stmts {
-                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     constants.remove(&register);
-                }
+                });
                 if let Stmt::Assign {
                     dest,
                     value: Expr::Const(value),
@@ -263,9 +263,9 @@ pub(super) fn set_up_arguments(
                 _ => None,
             };
             if !matches!(stmt, Stmt::Call { .. }) {
-                for register in vlk_ir::ir::visit::statement_writes(stmt) {
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
                     constants.remove(&register);
-                }
+                });
                 constants.extend(assigned);
             }
             let fixed = variadic_fixed_arguments(

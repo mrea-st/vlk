@@ -280,9 +280,9 @@ pub(super) fn buffer_extents(
                 } => origin(addr, &state).flatten(),
                 _ => None,
             };
-            for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
                 loaded.remove(&register);
-            }
+            });
             if let (Stmt::Assign { dest, .. }, Some(holder)) = (stmt, holder) {
                 loaded.insert(dest.index, holder);
             }

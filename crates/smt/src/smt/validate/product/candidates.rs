@@ -1045,10 +1045,8 @@ pub(super) fn differences(
     {
         found((old, new));
     }
-    let (old_children, new_children) = (
-        vlk_ir::ir::visit::children(old),
-        vlk_ir::ir::visit::children(new),
-    );
+    let old_children: Vec<_> = vlk_ir::ir::visit::children(old).into_iter().collect();
+    let new_children: Vec<_> = vlk_ir::ir::visit::children(new).into_iter().collect();
     if std::mem::discriminant(old) == std::mem::discriminant(new)
         && old_children.len() == new_children.len()
     {
