@@ -93,11 +93,8 @@ impl Data {
             .map(|range| range.bytes[(address - range.start) as usize])
     }
 
-    fn read_only(&self, address: u64, bytes: u64) -> bool {
-        (0..bytes).any(|offset| {
-            self.range(address.wrapping_add(offset))
-                .is_some_and(|range| range.read_only)
-        })
+    fn read_only(&self, address: u64) -> bool {
+        self.range(address).is_some_and(|range| range.read_only)
     }
 }
 
@@ -450,15 +447,41 @@ impl Machine<'_> {
         }
     }
 
+    /// The address of the byte `offset` bytes after `addr`. The address
+    /// space of a target with 32-bit pointers is circular.
+    pub(crate) fn byte_address(&self, addr: u64, offset: u64) -> u64 {
+        let at = addr.wrapping_add(offset);
+        if vlk_arch::arch::pointer_bytes(self.isa) == 4 {
+            at & 0xffff_ffff
+        } else {
+            at
+        }
+    }
+
+    /// The ranges, as start and size, that `bytes` bytes at `addr` cover:
+    /// two where they wrap around the end of a 32-bit address space.
+    fn ranges(&self, addr: u64, bytes: u8) -> impl Iterator<Item = (u64, u64)> {
+        let bytes = u64::from(bytes);
+        let first = if vlk_arch::arch::pointer_bytes(self.isa) == 4 {
+            bytes.min((1 << 32) - addr)
+        } else {
+            bytes
+        };
+        std::iter::once((addr, first)).chain((first < bytes).then_some((0, bytes - first)))
+    }
+
     fn load(&self, addr: u64, bytes: u8) -> u64 {
+        let addr = self.byte_address(addr, 0);
         if let Some(memory) = &self.strict_memory
-            && !memory.check(addr, u64::from(bytes), /* write */ false)
+            && !self
+                .ranges(addr, bytes)
+                .all(|(start, size)| memory.check(start, size, /* write */ false))
         {
             return 0;
         }
         (0..u64::from(bytes)).fold(0, |value, offset| {
             let place = self.place(offset, bytes);
-            let at = addr.wrapping_add(offset);
+            let at = self.byte_address(addr, offset);
             if self.undefined_read.get().is_none()
                 && self.strict_memory.is_none()
                 && !self.memory.contains_key(&at)
@@ -471,27 +494,31 @@ impl Machine<'_> {
     }
 
     fn store(&mut self, addr: u64, value: u64, bytes: u8) {
-        if self
-            .data
-            .is_some_and(|data| data.read_only(addr, u64::from(bytes)))
+        let addr = self.byte_address(addr, 0);
+        if let Some(data) = self.data
+            && (0..u64::from(bytes)).any(|offset| data.read_only(self.byte_address(addr, offset)))
         {
             self.faulted = true;
             return;
         }
         if let Some(memory) = &self.strict_memory
-            && !memory.check(addr, u64::from(bytes), /* write */ true)
+            && !self
+                .ranges(addr, bytes)
+                .all(|(start, size)| memory.check(start, size, /* write */ true))
         {
             return;
         }
         if let Some(memory) = &self.strict_memory
-            && !memory.record_write(addr, u64::from(bytes))
+            && !self
+                .ranges(addr, bytes)
+                .all(|(start, size)| memory.record_write(start, size))
         {
             return;
         }
         for offset in 0..u64::from(bytes) {
             let place = self.place(offset, bytes);
-            self.memory
-                .insert(addr.wrapping_add(offset), (value >> (8 * place)) as u8);
+            let at = self.byte_address(addr, offset);
+            self.memory.insert(at, (value >> (8 * place)) as u8);
         }
     }
 
@@ -1167,6 +1194,71 @@ mod tests {
         assert!(extended(returned(&ir, &[])));
         ir.blocks[0].stmts = vec![call(0x3000), ret];
         assert!(!extended(returned(&ir, &[])));
+    }
+
+    /// A word at the last two bytes of a 32-bit address space ends in its
+    /// first two; a 64-bit address space goes on past them.
+    #[test]
+    fn a_word_at_the_end_of_a_32_bit_address_space_wraps_to_its_start() {
+        let run_on = |isa| {
+            let ir = FunctionIr::single_block(
+                isa,
+                vec![
+                    Stmt::Store {
+                        at: None,
+                        addr: Expr::Const(0xffff_fffe),
+                        value: Expr::Const(0x1122_3344),
+                        width: 4,
+                    },
+                    Stmt::Ret {
+                        at: None,
+                        value: Expr::Load {
+                            addr: Box::new(Expr::Const(0)),
+                            width: 2,
+                            signed: false,
+                        },
+                    },
+                ],
+            );
+            let setup = Setup {
+                seed: 3,
+                convention: Convention {
+                    arguments: &[],
+                    clobbered: &[],
+                },
+                registers: &[],
+                memory: &[],
+                step_limit: 100,
+            };
+            match run(&ir, &setup) {
+                Outcome::Return { value, memory, .. } => (value, memory),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (value, memory) = run_on(vlk_base::target::Isa::RiscV32);
+        assert_eq!(value, 0x1122);
+        assert_eq!(
+            memory,
+            [
+                (0xffff_fffe, 0x44),
+                (0xffff_ffff, 0x33),
+                (0, 0x22),
+                (1, 0x11)
+            ]
+            .into()
+        );
+        let (value, memory) = run_on(vlk_base::target::Isa::RiscV64);
+        assert_ne!(value, 0x1122);
+        assert_eq!(
+            memory,
+            [
+                (0xffff_fffe, 0x44),
+                (0xffff_ffff, 0x33),
+                (0x1_0000_0000, 0x22),
+                (0x1_0000_0001, 0x11)
+            ]
+            .into()
+        );
     }
 }
 

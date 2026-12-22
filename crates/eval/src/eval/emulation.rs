@@ -1670,12 +1670,11 @@ impl Runner<'_> {
         if let Err(stop) = self.memory_error() {
             return Err(stop);
         }
-        for offset in 0..u64::from(width) {
-            if let Some(address) = slot.checked_add(offset)
-                && self.machine.memory.contains_key(&address)
-            {
-                return Ok(value);
-            }
+        if (0..u64::from(width)).any(|offset| {
+            let address = self.machine.byte_address(slot, offset);
+            self.machine.memory.contains_key(&address)
+        }) {
+            return Ok(value);
         }
         Ok(slot)
     }
@@ -2112,8 +2111,9 @@ pub(crate) fn code_range(
 
 #[cfg(test)]
 mod tests {
-    use super::time_limit;
+    use super::{Machine, Memory, time_limit};
     use crate::emulation::Options;
+    use rustc_hash::FxHashMap;
     use std::time::{Duration, Instant};
 
     /// Code is lifted no further than the bytes a segment has in the file:
@@ -2158,5 +2158,50 @@ mod tests {
         let limit = time_limit(Some(10), Some(deadline)).unwrap().unwrap();
         assert!(limit < deadline);
         assert!(limit <= Instant::now() + Duration::from_millis(10));
+    }
+
+    /// A strict run checks a word that wraps around the end of a 32-bit
+    /// address space where its bytes are, at the end and at the start.
+    #[test]
+    fn a_word_at_the_end_of_a_32_bit_address_space_is_checked_where_its_bytes_are() {
+        let mut image = vlk_loader::loader::Image::from_code(
+            vlk_base::target::Isa::I386,
+            0xffff_f000,
+            vec![0; 0x1000],
+        );
+        image.sections[0].executable = false;
+        let mut start = image.sections[0].clone();
+        start.vaddr = 0;
+        image.sections.push(start);
+        let convention = super::super::Convention {
+            arguments: &[],
+            clobbered: &[],
+        };
+        let mut machine = Machine {
+            strict_memory: Some(Memory::new(&image).expect("free ranges for the stack and heap")),
+            data: None,
+            faulted: false,
+            source: None,
+            isa: image.isa,
+            big_endian: false,
+            convention: &convention,
+            seed: 0,
+            registers: FxHashMap::default(),
+            memory: FxHashMap::default(),
+            calls: Vec::new(),
+            blocks: &[],
+            block_indices_by_address: FxHashMap::default(),
+            result_extensions: &super::super::NO_EXTENSIONS,
+            undefined_read: std::cell::Cell::new(None),
+        };
+        machine.store(0xffff_fffe, 0x1122_3344, 4);
+        assert_eq!(machine.load(0, 2), 0x1122);
+        assert_eq!(machine.load(0xffff_fffe, 4), 0x1122_3344);
+        let memory = machine.strict_memory.as_ref().expect("strict memory");
+        assert!(
+            memory.fault.borrow().is_none(),
+            "{:?}",
+            memory.fault.borrow()
+        );
     }
 }
