@@ -501,6 +501,10 @@ fn settle_frame(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
+    // A 64-bit operation a 32-bit target does word by word reads as one.
+    if passes::word_arithmetic::join(ir) {
+        passes::dce::dce(ir);
+    }
     passes::read_once::fold_values_read_once(ir);
     // The stores of a value's words leave their halves unread.
     if passes::simplify::join_words(ir) {

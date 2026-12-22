@@ -25,6 +25,7 @@ pub mod stack_bytes;
 pub mod stack_origins;
 pub mod va_list;
 pub mod widths;
+pub mod word_arithmetic;
 pub mod word_pairs;
 
 use vlk_ir::ir::FunctionIr;

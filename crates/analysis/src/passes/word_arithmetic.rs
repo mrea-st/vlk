@@ -1,0 +1,1069 @@
+//! A 32-bit target computes a 64-bit sum, difference or shift on the two
+//! words of its operands, carrying from the low word into the high one. A
+//! value joined from two such words, `low | high << 32`, is that operation
+//! on the 64-bit operands, and reads as one, as do the two words stored one
+//! after the other.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
+
+const WORD: u64 = 0xffff_ffff;
+
+/// The most steps the search for one joined value takes.
+const BUDGET: usize = 4096;
+
+/// Rewrites each value joined from the words of a 64-bit sum, difference
+/// or shift into that operation on 64-bit values.
+pub fn join(ir: &mut FunctionIr) -> bool {
+    if !vlk_arch::arch::register_pairs(ir.isa) {
+        return false;
+    }
+    crate::passes::checked("passes::word_arithmetic::join", ir, join_unchecked)
+}
+
+fn join_unchecked(ir: &mut FunctionIr) -> bool {
+    fn joins(expr: &Expr) -> bool {
+        joined_words(expr).is_some() || vlk_ir::ir::visit::children(expr).into_iter().any(joins)
+    }
+    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(stmt, Stmt::Store { width: 4, .. }) || stmt.operands().into_iter().any(joins)
+    }) {
+        return false;
+    }
+    let mut assignments: FxHashMap<u16, usize> = FxHashMap::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            *assignments.entry(register).or_default() += 1;
+        }
+    }
+    let Some(mut ssa) = crate::ssa::build(ir) else {
+        return false;
+    };
+    let mut definitions = FxHashMap::default();
+    let mut widths = FxHashMap::default();
+    for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt::Assign { dest, value, .. } = stmt {
+            definitions.insert(dest.index, (dest.width, value.clone()));
+            let width = crate::analysis::value_width::value_width_in(value, &widths)
+                .min(u32::from(dest.width));
+            if width < 64 {
+                widths.insert(dest.index, width);
+            }
+        }
+    }
+    // A value read where its word is joined must still be in its register
+    // there once the function leaves SSA form: the register is assigned
+    // only that value.
+    let entry: FxHashSet<u16> = ssa.entry.values().copied().collect();
+    let held = |value: u16| {
+        let register = if crate::ssa::Ssa::is_value(value) {
+            ssa.register_of(value)
+        } else {
+            value
+        };
+        match assignments.get(&register).copied().unwrap_or(0) {
+            0 => true,
+            1 => !entry.contains(&value),
+            _ => false,
+        }
+    };
+    let held: FxHashSet<u16> = definitions
+        .keys()
+        .copied()
+        .chain(entry.iter().copied())
+        .filter(|value| held(*value))
+        .collect();
+    let mut defined = FxHashMap::default();
+    let stack = vlk_arch::arch::stack_pointer(ssa.ir.isa);
+    let stack = ssa.entry.get(&stack).copied().unwrap_or(stack);
+    // The stack arguments are objects of this function: where it uses the
+    // stack pointer only to access memory, and calls nothing, only accesses
+    // through the stack pointer reach them.
+    let private_frame = ssa
+        .ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .all(|stmt| {
+            matches!(
+                stmt,
+                Stmt::Assign { .. }
+                    | Stmt::Store { .. }
+                    | Stmt::Brif { .. }
+                    | Stmt::BrifFlags { .. }
+                    | Stmt::Br { .. }
+                    | Stmt::Switch { .. }
+                    | Stmt::Ret { .. }
+            ) && match stmt {
+                Stmt::Store { addr, value, .. } => {
+                    !in_address(addr, stack) && !escapes(value, stack)
+                }
+                _ => stmt
+                    .operands()
+                    .into_iter()
+                    .all(|operand| !escapes(operand, stack)),
+            }
+        });
+    let mut writes = Vec::new();
+    for (block, stmts) in ssa.ir.blocks.iter().enumerate() {
+        let mut written = Vec::new();
+        for (index, stmt) in stmts.stmts.iter().enumerate() {
+            if let Stmt::Assign { dest, .. } = stmt {
+                defined.insert(dest.index, (block, index));
+            }
+            if writes_memory(stmt) {
+                let frame = match stmt {
+                    Stmt::Store { addr, .. } => !private_frame || reads(addr, stack),
+                    _ => true,
+                };
+                written.push((index, frame));
+            }
+        }
+        writes.push(written);
+    }
+    let words = Words {
+        definitions,
+        widths,
+        held,
+        layout: crate::passes::simplify::Layout::new(&ssa.ir, stack),
+        stack,
+        defined,
+        writes,
+        at: std::cell::Cell::new((0, 0)),
+    };
+    let mut changed = false;
+    for (index, block) in ssa.ir.blocks.iter_mut().enumerate() {
+        for (at, stmt) in block.stmts.iter_mut().enumerate() {
+            words.at.set((index, at));
+            for operand in stmt.operands_mut() {
+                changed |= words.rewrite(operand);
+            }
+        }
+        changed |= words.join_stores(index, &mut block.stmts);
+    }
+    if changed {
+        *ir = crate::ssa::lower(&ssa);
+    }
+    changed
+}
+
+struct Words {
+    /// Each value an assignment gives, with the width it is assigned at.
+    definitions: FxHashMap<u16, (u8, Expr)>,
+    /// The values assigned narrower than 64 bits, by their width.
+    widths: FxHashMap<u16, u32>,
+    /// The values their register holds wherever they are read.
+    held: FxHashSet<u16>,
+    layout: crate::passes::simplify::Layout,
+    /// The block and statement that assign each value.
+    defined: FxHashMap<u16, (usize, usize)>,
+    /// The statements of each block that may change memory, and whether
+    /// each may change the stack arguments.
+    writes: Vec<Vec<(usize, bool)>>,
+    /// The stack pointer's value on entry.
+    stack: u16,
+    /// The block and statement a joined value is computed at.
+    at: std::cell::Cell<(usize, usize)>,
+}
+
+/// The address `expr` computes, without its wrap to 32 bits: an object
+/// does not wrap around the end of memory.
+fn address(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if **rhs == Expr::Const(WORD) => lhs,
+        _ => expr,
+    }
+}
+
+/// Whether `expr` reads the value `value`.
+fn reads(expr: &Expr, value: u16) -> bool {
+    let mut found = FxHashSet::default();
+    vlk_ir::ir::visit::expr_reads(expr, &mut found);
+    found.contains(&value)
+}
+
+/// Whether `expr` reads the value `value` other than to compute the
+/// address of a load.
+fn escapes(expr: &Expr, value: u16) -> bool {
+    match expr {
+        Expr::Load { addr, .. } => in_address(addr, value),
+        Expr::Reg { index, .. } => *index == value,
+        _ => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|child| escapes(child, value)),
+    }
+}
+
+/// Whether the address `addr` lets `value` escape through what a load in
+/// it reads.
+fn in_address(addr: &Expr, value: u16) -> bool {
+    match addr {
+        Expr::Load { .. } => escapes(addr, value),
+        _ => vlk_ir::ir::visit::children(addr)
+            .into_iter()
+            .any(|child| in_address(child, value)),
+    }
+}
+
+/// Whether `stmt` neither reads nor writes the eight bytes from `addr` on,
+/// as it only accesses other bytes from the same base.
+fn apart(stmt: &Stmt, addr: &Expr) -> bool {
+    use vlk_ir::ir::memory::split_offset;
+    let (base, offset) = split_offset(address(addr));
+    let around = |access: &Expr, width: u8| {
+        let (other, at) = split_offset(address(access));
+        other == base
+            && (at.wrapping_sub(offset) >= 8 || offset.wrapping_sub(at) >= i64::from(width))
+    };
+    fn loads(expr: &Expr, apart: &dyn Fn(&Expr, u8) -> bool) -> bool {
+        match expr {
+            Expr::Load { addr, width, .. } => apart(addr, *width) && loads(addr, apart),
+            _ => vlk_ir::ir::visit::children(expr)
+                .into_iter()
+                .all(|child| loads(child, apart)),
+        }
+    }
+    let stored = match stmt {
+        Stmt::Store { addr, width, .. } => around(addr, *width),
+        _ => !writes_memory(stmt),
+    };
+    stored
+        && stmt
+            .operands()
+            .into_iter()
+            .all(|operand| loads(operand, &around))
+}
+
+fn writes_memory(stmt: &Stmt) -> bool {
+    !matches!(
+        stmt,
+        Stmt::Assign { .. }
+            | Stmt::Brif { .. }
+            | Stmt::BrifFlags { .. }
+            | Stmt::Br { .. }
+            | Stmt::BrIndirect { .. }
+            | Stmt::Switch { .. }
+            | Stmt::Ret { .. }
+    )
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Term {
+    negative: bool,
+    expr: Expr,
+}
+
+/// What an operand of a comparison is, among the operands of a sum or
+/// difference `result` of the words `first` and `second`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    First,
+    Second,
+    Result,
+    NotFirst,
+    NotSecond,
+}
+
+impl Words {
+    fn rewrite(&self, expr: &mut Expr) -> bool {
+        let mut changed = false;
+        for child in vlk_ir::ir::visit::children_mut(expr) {
+            changed |= self.rewrite(child);
+        }
+        if let Some((low, high)) = joined_words(expr)
+            && let Some(whole) = self.whole_of(low, high)
+        {
+            *expr = whole;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The 64-bit value whose low word is `low` and whose high word is
+    /// `high`, where both are the words of an operation the search joins.
+    fn whole_of(&self, low: &Expr, high: &Expr) -> Option<Expr> {
+        if crate::analysis::value_width::value_width_in(low, &self.widths) > 32 {
+            return None;
+        }
+        let mut search = Search {
+            words: self,
+            steps: 0,
+        };
+        let terms = search.terms(high, false);
+        let (whole, joined) = search.whole(low, &terms)?;
+        let mut reads = FxHashSet::default();
+        vlk_ir::ir::visit::expr_reads(&whole, &mut reads);
+        (joined && reads.iter().all(|value| self.held.contains(value))).then_some(whole)
+    }
+
+    /// `expr` as a word: without a mask to 32 bits, and as the value a
+    /// register of at least 32 bits was assigned, where that value reads no
+    /// memory or memory does not change before the joined value.
+    fn view<'e>(&'e self, mut expr: &'e Expr) -> &'e Expr {
+        loop {
+            match expr {
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                } if **rhs == Expr::Const(WORD) => expr = lhs,
+                Expr::Bin {
+                    op: BinOp::And,
+                    lhs,
+                    rhs,
+                } if **lhs == Expr::Const(WORD) => expr = rhs,
+                // A truth value is the same at any width.
+                Expr::Reg { index, width } => match self.definitions.get(index) {
+                    Some((assigned, value))
+                        if (!vlk_ir::ir::visit::reads_memory(value)
+                            || self.unchanged_since(*index))
+                            && ((*width >= 32 && *assigned >= 32) || truth(value)) =>
+                    {
+                        expr = value;
+                    }
+                    _ => return expr,
+                },
+                _ => return expr,
+            }
+        }
+    }
+
+    /// The address `expr` loads a word from, directly or as the value of a
+    /// register.
+    /// Where the value is an assigned load, memory must not change between
+    /// it and where the joined value is computed.
+    fn loaded<'e>(&'e self, expr: &'e Expr) -> Option<&'e Expr> {
+        let expr = match self.view(expr) {
+            Expr::Reg { index, .. } => match self.definitions.get(index) {
+                Some((32.., value)) if self.unchanged_since(*index) => value,
+                _ => return None,
+            },
+            expr => expr,
+        };
+        match expr {
+            Expr::Load {
+                addr,
+                width: 4,
+                signed: false,
+            } => Some(addr),
+            _ => None,
+        }
+    }
+
+    /// Whether nothing changes memory from the assignment of `value` to
+    /// where the joined value is computed, in one block.
+    fn unchanged_since(&self, value: u16) -> bool {
+        let (block, at) = self.at.get();
+        let argument = matches!(
+            self.definitions.get(&value),
+            Some((_, Expr::Load { addr, .. }))
+                if matches!(
+                    vlk_ir::ir::memory::split_offset(address(addr)).0,
+                    Expr::Reg { index, .. } if *index == self.stack
+                )
+        );
+        self.defined.get(&value).is_some_and(|&(defined, index)| {
+            defined == block
+                && index < at
+                && !self.writes[block]
+                    .iter()
+                    .any(|&(write, frame)| (index..at).contains(&write) && (frame || !argument))
+        })
+    }
+
+    /// Whether `value` is assigned before the statement `at` of `block`, or
+    /// on entry.
+    fn defined_before(&self, value: u16, block: usize, at: usize) -> bool {
+        self.defined
+            .get(&value)
+            .is_none_or(|&(defined, index)| defined != block || index < at)
+    }
+
+    /// Joins the stores of the two words of a 64-bit value to the words
+    /// after one another into one store of the value, where the first is,
+    /// when nothing between the two reads or changes memory.
+    fn join_stores(&self, block: usize, stmts: &mut Vec<Stmt>) -> bool {
+        let word = |stmt: &Stmt| match stmt {
+            Stmt::Store {
+                addr,
+                value,
+                width: 4,
+                ..
+            } => Some((addr.clone(), value.clone())),
+            _ => None,
+        };
+        let mut removed = Vec::new();
+        for first in 0..stmts.len() {
+            if removed.contains(&first) {
+                continue;
+            }
+            let Some((first_addr, first_value)) = word(&stmts[first]) else {
+                continue;
+            };
+            let mut joined = None;
+            for second in first + 1..stmts.len() {
+                if removed.contains(&second) {
+                    continue;
+                }
+                if let Some((second_addr, second_value)) = word(&stmts[second]) {
+                    let ordered = [
+                        (&first_addr, &first_value, &second_addr, &second_value),
+                        (&second_addr, &second_value, &first_addr, &first_value),
+                    ];
+                    joined = ordered
+                        .into_iter()
+                        .find_map(|(low_addr, low, high_addr, high)| {
+                            let addr = self
+                                .layout
+                                .whole(address(low_addr), address(high_addr))?
+                                .clone();
+                            self.at.set((block, first));
+                            let value = self.whole_of(low, high)?;
+                            let mut reads = FxHashSet::default();
+                            vlk_ir::ir::visit::expr_reads(&value, &mut reads);
+                            vlk_ir::ir::visit::expr_reads(&addr, &mut reads);
+                            reads
+                                .iter()
+                                .all(|read| self.defined_before(*read, block, first))
+                                .then_some((second, addr, value))
+                        });
+                    if joined.is_some() {
+                        break;
+                    }
+                }
+                if !apart(&stmts[second], &first_addr) {
+                    break;
+                }
+            }
+            if let Some((second, addr, value)) = joined {
+                let at = stmts[first].origin();
+                stmts[first] = Stmt::Store {
+                    at,
+                    addr,
+                    value,
+                    width: 8,
+                };
+                removed.push(second);
+            }
+        }
+        removed.sort_unstable();
+        for second in removed.iter().rev() {
+            stmts.remove(*second);
+        }
+        !removed.is_empty()
+    }
+
+    /// Whether `a` and `b` have the same low word.
+    fn same(&self, a: &Expr, b: &Expr) -> bool {
+        let (a, b) = (self.view(a), self.view(b));
+        if a == b {
+            return true;
+        }
+        match (a, b) {
+            (
+                Expr::Bin { op, lhs, rhs },
+                Expr::Bin {
+                    op: other,
+                    lhs: other_lhs,
+                    rhs: other_rhs,
+                },
+            ) if op == other && word_operation(*op) => {
+                (self.same(lhs, other_lhs) && self.same(rhs, other_rhs))
+                    || (commutative(*op) && self.same(lhs, other_rhs) && self.same(rhs, other_lhs))
+            }
+            _ => false,
+        }
+    }
+}
+
+struct Search<'w> {
+    words: &'w Words,
+    steps: usize,
+}
+
+/// The 64-bit value a low word is the low word of, as the operations that
+/// compute it; each word it starts from is a slot, filled once the high
+/// word tells what that word's own high word is.
+enum Tree {
+    Op(BinOp, Box<Tree>, Box<Tree>),
+    Shl(Box<Tree>, u64),
+    Word(usize),
+}
+
+/// A word the high word must add, or subtract where `negative`.
+struct Want {
+    negative: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    /// The carry out of `first + second` into the high word, or the borrow
+    /// of `first - second`, whose low word is `result`.
+    Carry {
+        first: Expr,
+        second: Expr,
+        result: Expr,
+        difference: bool,
+    },
+    /// The bits `shifted << amount` moves into the high word, with the
+    /// high word of `shifted`, which is `inner`, shifted up.
+    Shifted {
+        shifted: Expr,
+        amount: u64,
+        inner: Vec<Want>,
+    },
+    /// The high word of the word in a slot, which may be none.
+    High(usize),
+}
+
+impl Search<'_> {
+    fn spent(&mut self) -> bool {
+        self.steps += 1;
+        self.steps > BUDGET
+    }
+
+    /// The words a word is the sum of, with their signs.
+    fn terms(&mut self, expr: &Expr, negative: bool) -> Vec<Term> {
+        if self.spent() {
+            return vec![Term {
+                negative,
+                expr: expr.clone(),
+            }];
+        }
+        match self.words.view(expr) {
+            Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => {
+                let mut terms = self.terms(lhs, negative);
+                terms.extend(self.terms(rhs, negative));
+                terms
+            }
+            Expr::Bin {
+                op: BinOp::Sub,
+                lhs,
+                rhs,
+            } => {
+                let mut terms = self.terms(lhs, negative);
+                terms.extend(self.terms(rhs, !negative));
+                terms
+            }
+            Expr::Const(0) => Vec::new(),
+            _ => vec![Term {
+                negative,
+                expr: expr.clone(),
+            }],
+        }
+    }
+
+    /// The 64-bit value with the low word `low` and the high word the sum
+    /// of `terms`, and whether it joins an operation rather than only
+    /// extends a word.
+    fn whole(&mut self, low: &Expr, terms: &[Term]) -> Option<(Expr, bool)> {
+        let mut words = Vec::new();
+        let mut wants = Vec::new();
+        let tree = self.derive(low, false, &mut words, &mut wants)?;
+        let mut highs = vec![None; words.len()];
+        let mut used = vec![false; terms.len()];
+        if !self.matched(&wants, terms, &mut used, &words, &mut highs) || used.contains(&false) {
+            return None;
+        }
+        let joined = !matches!(tree, Tree::Word(_));
+        Some((self.build(&tree, &words, &highs), joined))
+    }
+
+    /// The operations that compute `low`, the words they start from, and
+    /// what each adds to the high word.
+    fn derive(
+        &mut self,
+        low: &Expr,
+        negative: bool,
+        words: &mut Vec<Expr>,
+        wants: &mut Vec<Want>,
+    ) -> Option<Tree> {
+        if self.spent() {
+            return None;
+        }
+        match self.words.view(low) {
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub),
+                lhs,
+                rhs,
+            } => {
+                let difference = *op == BinOp::Sub;
+                let first = self.derive(lhs, negative, words, wants)?;
+                let second = self.derive(rhs, negative != difference, words, wants)?;
+                wants.push(Want {
+                    negative: negative != difference,
+                    kind: Kind::Carry {
+                        first: lhs.as_ref().clone(),
+                        second: rhs.as_ref().clone(),
+                        result: low.clone(),
+                        difference,
+                    },
+                });
+                Some(Tree::Op(*op, Box::new(first), Box::new(second)))
+            }
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Const(1..=31)) => {
+                let Expr::Const(amount) = rhs.as_ref() else {
+                    return None;
+                };
+                let mut inner = Vec::new();
+                let shifted = self.derive(lhs, false, words, &mut inner)?;
+                wants.push(Want {
+                    negative,
+                    kind: Kind::Shifted {
+                        shifted: lhs.as_ref().clone(),
+                        amount: *amount,
+                        inner,
+                    },
+                });
+                Some(Tree::Shl(Box::new(shifted), *amount))
+            }
+            _ => {
+                words.push(low.clone());
+                wants.push(Want {
+                    negative,
+                    kind: Kind::High(words.len() - 1),
+                });
+                Some(Tree::Word(words.len() - 1))
+            }
+        }
+    }
+
+    /// Whether the unused `terms` hold every word `wants` needs, marking
+    /// those it takes; a word's own high word may be absent, and the high
+    /// words found fill `highs`.
+    fn matched(
+        &mut self,
+        wants: &[Want],
+        terms: &[Term],
+        used: &mut [bool],
+        words: &[Expr],
+        highs: &mut [Option<Expr>],
+    ) -> bool {
+        // Carries and shifts first: a word's high word is only taken from
+        // what they leave.
+        for want in wants
+            .iter()
+            .filter(|want| !matches!(want.kind, Kind::High(_)))
+        {
+            if self.spent() {
+                return false;
+            }
+            let found = match &want.kind {
+                Kind::Carry {
+                    first,
+                    second,
+                    result,
+                    difference,
+                } => terms.iter().enumerate().position(|(index, term)| {
+                    !used[index]
+                        && term.negative == want.negative
+                        && self.carries(&term.expr, first, second, result, *difference)
+                }),
+                Kind::Shifted {
+                    shifted,
+                    amount,
+                    inner,
+                } => {
+                    if !self.shifted(
+                        want.negative,
+                        shifted,
+                        *amount,
+                        inner,
+                        terms,
+                        used,
+                        words,
+                        highs,
+                    ) {
+                        return false;
+                    }
+                    continue;
+                }
+                Kind::High(_) => None,
+            };
+            let Some(found) = found else {
+                return false;
+            };
+            used[found] = true;
+        }
+        for want in wants {
+            let Kind::High(slot) = want.kind else {
+                continue;
+            };
+            let found = terms.iter().enumerate().find_map(|(index, term)| {
+                (!used[index] && term.negative == want.negative)
+                    .then(|| {
+                        self.high_of(&words[slot], &term.expr)
+                            .map(|whole| (index, whole))
+                    })
+                    .flatten()
+            });
+            if let Some((index, whole)) = found {
+                used[index] = true;
+                highs[slot] = Some(whole);
+            }
+        }
+        true
+    }
+
+    /// Whether `term` is 1 exactly when the sum of the words `first` and
+    /// `second`, `result`, carries out of 32 bits, or for a difference when
+    /// it borrows.
+    fn carries(
+        &self,
+        term: &Expr,
+        first: &Expr,
+        second: &Expr,
+        result: &Expr,
+        difference: bool,
+    ) -> bool {
+        let Expr::Select {
+            cond,
+            lhs,
+            rhs,
+            then,
+            els,
+        } = self.words.view(term)
+        else {
+            return false;
+        };
+        // Words compare the same at any width that holds them.
+        let word = |expr: &Expr| {
+            crate::analysis::value_width::value_width_in(expr, &self.words.widths) <= 32
+        };
+        let width = vlk_ir::ir::semantics::operand_width(lhs, rhs);
+        if width < 32
+            || (width > 32 && !(word(lhs) && word(rhs)))
+            || (then.as_ref(), els.as_ref()) != (&Expr::Const(1), &Expr::Const(0))
+        {
+            return false;
+        }
+        // The term is whether `less < more`, unsigned.
+        let (less, more) = match cond {
+            Cond::Cc => (lhs, rhs),
+            Cond::Hi => (rhs, lhs),
+            _ => return false,
+        };
+        let part = |expr: &Expr| self.part(expr, first, second, result, difference);
+        let parts = (part(less), part(more));
+        if difference {
+            // `a - b` borrows when `a < b`, and then exactly when the
+            // difference exceeds `a`.
+            matches!(
+                parts,
+                (Some(Part::First), Some(Part::Second | Part::Result))
+            )
+        } else {
+            // `a + b` carries when the sum is below either operand, and
+            // when `b` exceeds `~a`.
+            matches!(
+                parts,
+                (Some(Part::Result), Some(Part::First | Part::Second))
+                    | (Some(Part::NotFirst), Some(Part::Second))
+                    | (Some(Part::NotSecond), Some(Part::First))
+            )
+        }
+    }
+
+    /// Which word of the sum or difference `result = first op second` the
+    /// word `expr` is, including through the other two.
+    fn part(
+        &self,
+        expr: &Expr,
+        first: &Expr,
+        second: &Expr,
+        result: &Expr,
+        difference: bool,
+    ) -> Option<Part> {
+        let words = self.words;
+        let simple = |expr: &Expr| {
+            if words.same(expr, result) {
+                Some(Part::Result)
+            } else if words.same(expr, first) {
+                Some(Part::First)
+            } else if words.same(expr, second) {
+                Some(Part::Second)
+            } else {
+                None
+            }
+        };
+        if let Some(part) = simple(expr) {
+            return Some(part);
+        }
+        let Expr::Bin { op, lhs, rhs } = words.view(expr) else {
+            return None;
+        };
+        let pair = (simple(lhs), simple(rhs));
+        match (op, difference) {
+            (BinOp::Xor, _) => {
+                let inverted = if words.view(rhs) == &Expr::Const(WORD) {
+                    pair.0
+                } else if words.view(lhs) == &Expr::Const(WORD) {
+                    pair.1
+                } else {
+                    None
+                };
+                match inverted {
+                    Some(Part::First) => Some(Part::NotFirst),
+                    Some(Part::Second) => Some(Part::NotSecond),
+                    _ => None,
+                }
+            }
+            // The sum less one operand is the other.
+            (BinOp::Sub, false) => match pair {
+                (Some(Part::Result), Some(Part::Second)) => Some(Part::First),
+                (Some(Part::Result), Some(Part::First)) => Some(Part::Second),
+                _ => None,
+            },
+            // The difference plus what was subtracted is what it was
+            // subtracted from, and that less the difference is the other.
+            (BinOp::Add, true) => match pair {
+                (Some(Part::Result), Some(Part::Second))
+                | (Some(Part::Second), Some(Part::Result)) => Some(Part::First),
+                _ => None,
+            },
+            (BinOp::Sub, true) => match pair {
+                (Some(Part::First), Some(Part::Result)) => Some(Part::Second),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Takes the words `shifted << amount` adds to the high word: one term
+    /// `high << amount | shifted >> (32 - amount)`, or the two parts as
+    /// terms of their own, where `high` holds the words `inner` needs.
+    #[allow(clippy::too_many_arguments)]
+    fn shifted(
+        &mut self,
+        negative: bool,
+        shifted: &Expr,
+        amount: u64,
+        inner: &[Want],
+        terms: &[Term],
+        used: &mut [bool],
+        words: &[Expr],
+        highs: &mut [Option<Expr>],
+    ) -> bool {
+        let words_of = self.words;
+        let up = |expr: &Expr| match words_of.view(expr) {
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } if **rhs == Expr::Const(amount) => Some(lhs.as_ref().clone()),
+            _ => None,
+        };
+        let down = |expr: &Expr| match words_of.view(expr) {
+            Expr::Bin {
+                op: BinOp::Shr,
+                lhs,
+                rhs,
+            } => {
+                **rhs == Expr::Const(32 - amount)
+                    && crate::analysis::value_width::value_width_in(lhs, &words_of.widths) <= 32
+                    && words_of.same(lhs, shifted)
+            }
+            _ => false,
+        };
+        let inner_matches = |search: &mut Self, high: &Expr, highs: &mut [Option<Expr>]| {
+            let saved = highs.to_vec();
+            let terms = search.terms(high, false);
+            let mut inner_used = vec![false; terms.len()];
+            let found = search.matched(inner, &terms, &mut inner_used, words, highs)
+                && !inner_used.contains(&false);
+            if !found {
+                highs.clone_from_slice(&saved);
+            }
+            found
+        };
+        for index in 0..terms.len() {
+            if used[index] || terms[index].negative != negative {
+                continue;
+            }
+            if let Expr::Bin {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+            } = words_of.view(&terms[index].expr)
+            {
+                let parts = [(lhs, rhs), (rhs, lhs)];
+                for (high, out) in parts {
+                    if down(out)
+                        && let Some(high) = up(high)
+                        && inner_matches(self, &high, highs)
+                    {
+                        used[index] = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        let Some(out) = (0..terms.len()).find(|&index| {
+            !used[index] && terms[index].negative == negative && down(&terms[index].expr)
+        }) else {
+            return false;
+        };
+        used[out] = true;
+        for index in 0..terms.len() {
+            if !used[index]
+                && terms[index].negative == negative
+                && let Some(high) = up(&terms[index].expr)
+                && inner_matches(self, &high, highs)
+            {
+                used[index] = true;
+                return true;
+            }
+        }
+        // The shifted word has no high word of its own.
+        inner_matches(self, &Expr::Const(0), highs)
+    }
+
+    /// The 64-bit value whose low word is `low` and whose high word is
+    /// `high`: the two words of one load, the 64-bit value the low word was
+    /// cut from, or the low word extended with its sign.
+    fn high_of(&self, low: &Expr, high: &Expr) -> Option<Expr> {
+        let words = self.words;
+        if let (Some(low), Some(high)) = (words.loaded(low), words.loaded(high))
+            && let Some(whole) = words.layout.whole(address(low), address(high))
+        {
+            return Some(Expr::Load {
+                addr: Box::new(whole.clone()),
+                width: 8,
+                signed: false,
+            });
+        }
+        let view = words.view(low);
+        let whole = match view {
+            Expr::Reg { index, width: 32 } => Expr::reg(*index, 64),
+            _ => view.clone(),
+        };
+        match words.view(high) {
+            Expr::Bin {
+                op: BinOp::Shr,
+                lhs,
+                rhs,
+            } if **rhs == Expr::Const(32)
+                && vlk_ir::ir::semantics::width(&whole) == 64
+                && **lhs == whole =>
+            {
+                Some(whole)
+            }
+            Expr::Bin {
+                op: BinOp::Sar,
+                lhs,
+                rhs,
+            } if **rhs == Expr::Const(31)
+                && vlk_ir::ir::semantics::width(lhs) == 32
+                && words.same(lhs, low) =>
+            {
+                Some(Expr::SignExtend {
+                    value: Box::new(low.clone()),
+                    width: 4,
+                })
+            }
+            Expr::Const(word) => match view {
+                Expr::Const(value) => Some(Expr::constant(value & WORD | (word & WORD) << 32)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The 64-bit value `tree` computes, each word extended with the high
+    /// word found for it, or with zeros.
+    fn build(&self, tree: &Tree, words: &[Expr], highs: &[Option<Expr>]) -> Expr {
+        match tree {
+            Tree::Op(op, first, second) => Expr::bin(
+                *op,
+                self.build(first, words, highs),
+                self.build(second, words, highs),
+            ),
+            Tree::Shl(shifted, amount) => Expr::bin(
+                BinOp::Shl,
+                self.build(shifted, words, highs),
+                Expr::constant(*amount),
+            ),
+            Tree::Word(slot) => highs[*slot].clone().unwrap_or_else(|| {
+                let low = &words[*slot];
+                match self.words.view(low) {
+                    Expr::Const(value) => Expr::constant(value & WORD),
+                    _ if crate::analysis::value_width::value_width_in(low, &self.words.widths)
+                        <= 32 =>
+                    {
+                        low.clone()
+                    }
+                    _ => Expr::bin(BinOp::And, low.clone(), Expr::constant(WORD)),
+                }
+            }),
+        }
+    }
+}
+
+/// The low and high word of `low | high << 32`.
+fn joined_words(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return None;
+    };
+    fn high(expr: &Expr) -> Option<&Expr> {
+        match expr {
+            Expr::Bin {
+                op: BinOp::Shl,
+                lhs,
+                rhs,
+            } if **rhs == Expr::Const(32) => Some(lhs.as_ref()),
+            _ => None,
+        }
+    }
+    match (high(rhs), high(lhs)) {
+        (Some(high), _) => Some((lhs, high)),
+        (None, Some(high)) => Some((rhs, high)),
+        _ => None,
+    }
+}
+
+fn truth(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Select { then, els, .. }
+            if matches!(
+                (then.as_ref(), els.as_ref()),
+                (Expr::Const(0 | 1), Expr::Const(0 | 1))
+            )
+    )
+}
+
+/// Whether the low word of the operation's result depends only on the low
+/// words of its operands.
+fn word_operation(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+    )
+}
+
+fn commutative(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Add | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor
+    )
+}
+
+#[cfg(test)]
+mod tests;

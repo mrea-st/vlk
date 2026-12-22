@@ -251,10 +251,7 @@ fn rejoin(expr: &mut Expr, words: &FxHashMap<u16, (Half, Expr)>) {
 /// ones to the same bytes would read them differently.
 pub fn join_words(ir: &mut FunctionIr) -> bool {
     crate::passes::checked("passes::simplify::join_words", ir, |ir| {
-        let layout = Layout {
-            big: ir.big_endian,
-            stack: vlk_arch::arch::stack_pointer(ir.isa),
-        };
+        let layout = Layout::new(ir, vlk_arch::arch::stack_pointer(ir.isa));
         let loads = word_loads(ir, layout);
         let mut wide = FxHashSet::default();
         let mut joined = false;
@@ -285,15 +282,23 @@ pub fn join_words(ir: &mut FunctionIr) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Layout {
+pub(crate) struct Layout {
     big: bool,
     stack: u16,
 }
 
 impl Layout {
+    /// The layout of `ir`, whose stack pointer is the register `stack`.
+    pub(crate) fn new(ir: &FunctionIr, stack: u16) -> Self {
+        Self {
+            big: ir.big_endian,
+            stack,
+        }
+    }
+
     /// The address of the 64-bit value whose low word is at `low` and high
     /// word at `high`, where the two are its words.
-    fn whole<'a>(self, low: &'a Expr, high: &'a Expr) -> Option<&'a Expr> {
+    pub(crate) fn whole<'a>(self, low: &'a Expr, high: &'a Expr) -> Option<&'a Expr> {
         let ((base, offset), (next, next_offset)) = (split_offset(low), split_offset(high));
         if base != next {
             return None;

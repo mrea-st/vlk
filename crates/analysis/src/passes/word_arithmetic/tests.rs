@@ -1,0 +1,510 @@
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt};
+use vlk_smt::smt::{self, Proofs};
+
+const M: u64 = 0xffff_ffff;
+
+/// The 64-bit arguments the cases join.
+const A: u16 = 4;
+const B: u16 = 6;
+
+fn reg(index: u16) -> Expr {
+    Expr::reg(index, 64)
+}
+
+fn word(index: u16) -> Expr {
+    Expr::reg(index, 32)
+}
+
+fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
+    Expr::bin(op, lhs, rhs)
+}
+
+fn low(expr: Expr) -> Expr {
+    bin(BinOp::And, expr, Expr::Const(M))
+}
+
+fn high(expr: Expr) -> Expr {
+    bin(BinOp::Shr, expr, Expr::Const(32))
+}
+
+fn below(lhs: Expr, rhs: Expr) -> Expr {
+    Expr::truth(Cond::Cc, lhs, rhs)
+}
+
+fn assign(index: u16, value: Expr) -> Stmt {
+    Stmt::Assign {
+        at: None,
+        dest: RegRef { index, width: 32 },
+        value,
+    }
+}
+
+/// `low | high << 32`, as a 32-bit target returns a 64-bit value.
+fn joined(low: Expr, high: Expr) -> Stmt {
+    Stmt::Ret {
+        value: bin(
+            BinOp::Or,
+            low,
+            bin(BinOp::Shl, low_word(high), Expr::Const(32)),
+        ),
+        at: None,
+    }
+}
+
+fn low_word(expr: Expr) -> Expr {
+    bin(BinOp::And, expr, Expr::Const(M))
+}
+
+/// `a + b` word by word, the carry the sum compared with an operand.
+fn sum() -> Vec<Stmt> {
+    vec![
+        assign(10, low(reg(A))),
+        assign(11, bin(BinOp::Add, word(10), low(reg(B)))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Add,
+                bin(BinOp::Add, high(reg(A)), high(reg(B))),
+                below(word(11), word(10)),
+            ),
+        ),
+    ]
+}
+
+/// `a + b` with the carry as a flag sets it: whether `b` exceeds `~a`,
+/// with `b` as the sum less `a`.
+fn flag_sum() -> Vec<Stmt> {
+    vec![
+        assign(11, bin(BinOp::Add, word(A), word(B))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Add,
+                bin(BinOp::Add, high(reg(A)), high(reg(B))),
+                Expr::truth(
+                    Cond::Hi,
+                    bin(BinOp::Sub, word(11), word(A)),
+                    bin(BinOp::Xor, word(A), Expr::Const(M)),
+                ),
+            ),
+        ),
+    ]
+}
+
+/// `a - b` word by word, the borrow whether `a < b`.
+fn difference() -> Vec<Stmt> {
+    vec![
+        assign(11, bin(BinOp::Sub, word(A), word(B))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Sub,
+                bin(BinOp::Sub, high(reg(A)), high(reg(B))),
+                below(word(A), word(B)),
+            ),
+        ),
+    ]
+}
+
+/// `-a`: zero less `a`, borrowing unless `a` is zero.
+fn negation() -> Vec<Stmt> {
+    vec![
+        assign(11, bin(BinOp::Sub, Expr::Const(0), word(A))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Sub,
+                bin(BinOp::Sub, Expr::Const(0), high(reg(A))),
+                below(Expr::Const(0), word(A)),
+            ),
+        ),
+    ]
+}
+
+/// `a * 3 + b`, the product as `(a << 1) + a`, and the high words added in
+/// another order than the low ones.
+fn scaled_sum() -> Vec<Stmt> {
+    vec![
+        assign(10, low(reg(A))),
+        assign(12, high(reg(A))),
+        assign(13, bin(BinOp::Shl, word(10), Expr::Const(1))),
+        assign(14, bin(BinOp::Add, word(13), word(10))),
+        assign(
+            15,
+            bin(
+                BinOp::Or,
+                bin(BinOp::Shl, word(12), Expr::Const(1)),
+                bin(BinOp::Shr, word(10), Expr::Const(31)),
+            ),
+        ),
+        assign(16, bin(BinOp::Add, word(14), word(B))),
+        assign(
+            17,
+            bin(
+                BinOp::Add,
+                bin(BinOp::Add, word(15), high(reg(B))),
+                below(word(14), word(13)),
+            ),
+        ),
+        joined(
+            word(16),
+            bin(
+                BinOp::Add,
+                bin(BinOp::Add, word(17), word(12)),
+                below(word(16), word(14)),
+            ),
+        ),
+    ]
+}
+
+/// `a + (int64_t)x` for a 32-bit `x`, whose high word is its sign.
+fn signed_sum() -> Vec<Stmt> {
+    vec![
+        assign(11, bin(BinOp::Add, word(A), word(8))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Add,
+                bin(
+                    BinOp::Add,
+                    high(reg(A)),
+                    bin(BinOp::Sar, word(8), Expr::Const(31)),
+                ),
+                below(word(11), word(8)),
+            ),
+        ),
+    ]
+}
+
+fn argument_word(offset: u64) -> Expr {
+    Expr::Load {
+        addr: Box::new(bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
+            Expr::Const(offset),
+        )),
+        width: 4,
+        signed: false,
+    }
+}
+
+/// `a + b` for an `a` passed on the stack.
+fn stack_sum() -> Vec<Stmt> {
+    vec![
+        assign(10, argument_word(16)),
+        assign(12, argument_word(20)),
+        assign(11, bin(BinOp::Add, word(10), low(reg(B)))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Add,
+                bin(BinOp::Add, word(12), high(reg(B))),
+                below(word(11), word(10)),
+            ),
+        ),
+    ]
+}
+
+fn offset(base: Expr, offset: u64) -> Expr {
+    bin(BinOp::Add, base, Expr::Const(offset))
+}
+
+fn store(addr: Expr, value: Expr) -> Stmt {
+    Stmt::Store {
+        at: None,
+        addr,
+        value,
+        width: 4,
+    }
+}
+
+/// The register the low word of the stored sum is in.
+const LOW: u16 = 11;
+
+/// The words of `*r8 + b`, stored to `r9` one after the other.
+fn stored_sum() -> Vec<Stmt> {
+    vec![
+        assign(
+            10,
+            Expr::Load {
+                addr: Box::new(reg(8)),
+                width: 4,
+                signed: false,
+            },
+        ),
+        assign(
+            12,
+            Expr::Load {
+                addr: Box::new(offset(reg(8), 4)),
+                width: 4,
+                signed: false,
+            },
+        ),
+        assign(LOW, bin(BinOp::Add, word(10), low(reg(B)))),
+        store(reg(9), word(LOW)),
+        store(offset(reg(9), 4), stored_high()),
+        Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        },
+    ]
+}
+
+fn stored_high() -> Expr {
+    bin(
+        BinOp::Add,
+        bin(BinOp::Add, word(12), high(reg(B))),
+        below(word(LOW), word(10)),
+    )
+}
+
+fn run(stmts: Vec<Stmt>) -> FunctionIr {
+    let mut ir = FunctionIr::single_block(Isa::Mips32, stmts);
+    super::join(&mut ir);
+    ir
+}
+
+fn returned(ir: &FunctionIr) -> &Expr {
+    ir.blocks[0]
+        .stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            Stmt::Ret { value, .. } => Some(value),
+            _ => None,
+        })
+        .expect("the case returns")
+}
+
+#[test]
+fn the_words_of_a_sum_or_difference_join_into_it() {
+    let add = |lhs, rhs| bin(BinOp::Add, lhs, rhs);
+    let sub = |lhs, rhs| bin(BinOp::Sub, lhs, rhs);
+    for (name, stmts, expected) in [
+        ("sum", sum(), add(reg(A), reg(B))),
+        ("flag sum", flag_sum(), add(reg(A), reg(B))),
+        ("difference", difference(), sub(reg(A), reg(B))),
+        ("negation", negation(), sub(Expr::Const(0), reg(A))),
+        (
+            "scaled sum",
+            scaled_sum(),
+            add(add(bin(BinOp::Shl, reg(A), Expr::Const(1)), reg(A)), reg(B)),
+        ),
+        (
+            "signed sum",
+            signed_sum(),
+            add(
+                reg(A),
+                Expr::SignExtend {
+                    value: Box::new(word(8)),
+                    width: 4,
+                },
+            ),
+        ),
+    ] {
+        let ir = run(stmts);
+        assert_eq!(returned(&ir), &expected, "{name}: {}", ir.render());
+    }
+}
+
+#[test]
+fn the_words_of_a_stack_argument_are_one_load_where_nothing_writes_them() {
+    let ir = run(stack_sum());
+    let Expr::Bin { lhs, .. } = returned(&ir) else {
+        panic!("not joined: {}", ir.render());
+    };
+    assert!(
+        matches!(lhs.as_ref(), Expr::Load { width: 8, addr, .. } if **addr == bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
+            Expr::Const(16),
+        )),
+        "{}",
+        ir.render()
+    );
+    let mut stored = stack_sum();
+    stored.insert(
+        2,
+        Stmt::Store {
+            at: None,
+            addr: offset(
+                Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
+                20,
+            ),
+            value: Expr::Const(0),
+            width: 4,
+        },
+    );
+    let before = stored.clone();
+    let ir = run(stored);
+    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+}
+
+#[test]
+fn words_that_are_not_one_operation_stay_as_they_are() {
+    let mut cases = Vec::new();
+    // The carry of another sum.
+    let mut other = sum();
+    other[2] = joined(
+        word(11),
+        bin(
+            BinOp::Add,
+            bin(BinOp::Add, high(reg(A)), high(reg(B))),
+            below(word(10), word(11)),
+        ),
+    );
+    cases.push(("reversed carry", other));
+    // No carry at all.
+    let mut carryless = sum();
+    carryless[2] = joined(word(11), bin(BinOp::Add, high(reg(A)), high(reg(B))));
+    cases.push(("no carry", carryless));
+    // The high word of another value.
+    let mut mixed = sum();
+    mixed[2] = joined(
+        word(11),
+        bin(
+            BinOp::Add,
+            bin(BinOp::Add, high(reg(A)), high(reg(8))),
+            below(word(11), word(10)),
+        ),
+    );
+    cases.push(("other high word", mixed));
+    // A word the register no longer holds where the value is joined.
+    let mut reassigned = flag_sum();
+    reassigned.insert(1, assign(A, Expr::Const(5)));
+    reassigned.insert(0, assign(A, reg(9)));
+    cases.push(("reassigned operand", reassigned));
+    for (name, stmts) in cases {
+        let before = stmts.clone();
+        let ir = run(stmts);
+        assert_eq!(ir.blocks[0].stmts, before, "{name}: {}", ir.render());
+    }
+}
+
+#[test]
+fn the_stored_words_of_a_sum_are_one_store_of_it() {
+    let ir = run(stored_sum());
+    let stores: Vec<_> = ir.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Store {
+                addr, value, width, ..
+            } => Some((addr, value, *width)),
+            _ => None,
+        })
+        .collect();
+    let loaded = Expr::Load {
+        addr: Box::new(reg(8)),
+        width: 8,
+        signed: false,
+    };
+    assert_eq!(
+        stores,
+        [(&reg(9), &bin(BinOp::Add, loaded, reg(B)), 8)],
+        "{}",
+        ir.render()
+    );
+    // Memory changes after the loads, so the words cannot be read later.
+    let mut written = stored_sum();
+    written.insert(2, store(reg(7), Expr::Const(0)));
+    let before = written.clone();
+    let ir = run(written);
+    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+    // What is between the stores reads memory the second may write.
+    let mut read = stored_sum();
+    read.insert(
+        4,
+        assign(
+            13,
+            Expr::Load {
+                addr: Box::new(reg(7)),
+                width: 4,
+                signed: false,
+            },
+        ),
+    );
+    let before = read.clone();
+    let ir = run(read);
+    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+}
+
+/// `a + b` for an `a` passed on the stack, stored after a store through
+/// another pointer.
+fn stored_stack_sum() -> Vec<Stmt> {
+    let mut stmts = stack_sum();
+    let Some(Stmt::Ret { value, .. }) = stmts.pop() else {
+        panic!("the sum is returned");
+    };
+    let Some((low, high)) = super::joined_words(&value) else {
+        panic!("the sum is returned as words");
+    };
+    let (low, high) = (low.clone(), high.clone());
+    stmts.extend([
+        store(offset(reg(9), 8), Expr::Const(1)),
+        store(reg(9), low),
+        store(offset(reg(9), 4), high),
+        Stmt::Ret {
+            value: Expr::Const(0),
+            at: None,
+        },
+    ]);
+    stmts
+}
+
+#[test]
+fn stores_through_other_pointers_leave_the_stack_arguments_as_they_are() {
+    let ir = run(stored_stack_sum());
+    let joined = ir.blocks[0].stmts.iter().any(|stmt| {
+        matches!(stmt, Stmt::Store { width: 8, value: Expr::Bin { lhs, .. }, .. }
+            if matches!(lhs.as_ref(), Expr::Load { width: 8, .. }))
+    });
+    assert!(joined, "{}", ir.render());
+    // Once the stack pointer is copied, another pointer may reach them.
+    let mut escaped = stored_stack_sum();
+    escaped.insert(
+        0,
+        assign(
+            13,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::Mips32), 32),
+        ),
+    );
+    let before = escaped.clone();
+    let ir = run(escaped);
+    assert_eq!(ir.blocks[0].stmts, before, "{}", ir.render());
+}
+
+#[test]
+fn joined_words_compute_what_the_words_did() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    for (name, stmts) in [
+        ("sum", sum()),
+        ("flag sum", flag_sum()),
+        ("difference", difference()),
+        ("negation", negation()),
+        ("scaled sum", scaled_sum()),
+        ("signed sum", signed_sum()),
+        ("stack sum", stack_sum()),
+    ] {
+        let before = smt::returned(&stmts);
+        let after = smt::returned(&run(stmts).blocks[0].stmts);
+        proofs.predicate(format!("word arithmetic/{name}"), &before.term, &after.term);
+    }
+    // The stored value against the words the stores wrote.
+    let mut words = stored_sum();
+    words.truncate(3);
+    words.push(joined(word(LOW), stored_high()));
+    let before = smt::returned(&words);
+    let mut joined_store: Vec<Stmt> = run(stored_sum()).blocks[0].stmts.clone();
+    joined_store.retain(|stmt| !matches!(stmt, Stmt::Ret { .. }));
+    let Some(Stmt::Store { value, .. }) = joined_store.pop() else {
+        panic!("the words are stored as one value");
+    };
+    joined_store.push(Stmt::Ret { value, at: None });
+    let after = smt::returned(&joined_store);
+    proofs.predicate("word arithmetic/stored sum", &before.term, &after.term);
+    proofs.check();
+}
