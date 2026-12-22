@@ -1568,7 +1568,7 @@ predicates_aarch64_O0.o: 45 lines, 3 prelude lines, 4 variables, 0 casts, 0 regi
 predicates_aarch64_O2.o: 32 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 predicates_x86_64_O0.o: 46 lines, 3 prelude lines, 2 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 4 nesting
 predicates_x86_64_O2.o: 32 lines, 3 prelude lines, 0 variables, 0 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
-riscv32/aggregate_abi.O0.elf: 224 lines, 33 prelude lines, 132 variables, 68 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
+riscv32/aggregate_abi.O0.elf: 223 lines, 33 prelude lines, 132 variables, 73 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv32/aggregate_abi.O2.elf: 188 lines, 33 prelude lines, 115 variables, 50 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv32/aggregate_abi.O2.nodebug.elf: 110 lines, 33 prelude lines, 37 variables, 17 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 0 nesting
 riscv32/alt_names.O0.elf: 12 lines, 3 prelude lines, 2 variables, 2 casts, 0 registers, 0 unsigned, 0 traps, 0 gotos, 0 indirect calls, 0 unknowns, 1 nesting
